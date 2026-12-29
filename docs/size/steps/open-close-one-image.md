@@ -681,7 +681,7 @@ image's head, the engine's place with it (`image::take_block`), so a field whose
 all zero bytes holds it before the open writes anything.
 
 - **Left as the take zeroed it** (`bounded::left_empty`, each type `ZeroEmpty`): `released`,
-  `link_came_up` (`bool`); `peer_table`, `links_lost`, `declared_links_lost`,
+  `links_so_far` (`LinksSoFar`); `peer_table`, `links_lost`, `declared_links_lost`,
   `group_places_made` (integers); the test counters (`Cell<usize>`); `lives` (`LifeCensus`), `standing` (`FacesStanding`),
   `seat` (`SeatMark`, a flag and counts), `matching` (`MatchingRead`, two counts) and the
   lend's `departed` (`Departed`). Each type states its zero is its empty value, with a test that

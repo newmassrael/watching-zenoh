@@ -1,0 +1,31 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "fail"
+wz-pico = "pass"
+zenoh = "pass"
+wz-zenoh = "pass"
+zenoh-c = "pass"
+wz-zenoh-c = "pass"
+
+[[why]]
+libraries = ["zenoh-pico"]
+text = '''
+zenoh holds the number of the next Fragment of the message it is rejoining, and drops the message where a
+Frame had that number. zenoh-pico holds one number for the Frames and the Fragments of a channel, so the
+Fragment after the Frame follows for it, and it gives its user the message.
+'''
+sources = [
+    '`io/zenoh-transport/src/common/defragmentation.rs` @ `if sn != self.sn.get() {`',
+    '`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `consecutive = _z_sn_consecutive(ztu->_common._sn_res, peer->_sn_rx_reliable, msg->_sn);`',
+]
+
+[faults]
+JoinsOverFrame = "fail"
+DropsFragments = "pass"
+GivesNoSample = "fail"
+MakesNoEntity = "inconc"
+LosesObservations = "inconc"
+Silent = "inconc"
+NoUpperTester = "inconc"

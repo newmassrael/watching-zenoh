@@ -140,12 +140,12 @@ pub fn finals_in_event(
 
     if let IterationEvent::InPlace(record) = event {
         if let Some(declare) = record.declare() {
-            if let (
-                Some(interest_id),
-                wz_codecs::declare::DeclareViewVariant::CodecZenohDeclFinal(_),
-            ) = (declare.interest_id.as_option().copied(), &declare.body)
-            {
-                each(interest_id);
+            if let wz_codecs::declare::DeclareViewVariant::CodecZenohDeclFinal(_) = &declare.body {
+                // One ends each interest, behind every declaration it asked for.
+                core::hint::cold_path();
+                if let Some(interest_id) = declare.interest_id.as_option().copied() {
+                    each(interest_id);
+                }
             }
         }
     }

@@ -1518,3 +1518,256 @@ fn the_first_step_that_cannot_listen_answers_as_the_open_would_have() {
     });
     world.end([listening]);
 }
+
+/// A program that opens a session that only listens and returns before its links
+/// (`link-activation` `at-first-run`) writes its history at once: every put of its replay publisher
+/// is taken and kept from the first on, before a step made the port listen, and a subscriber that
+/// comes later asks for its history and hears them all, in order. The CONTROL is a session that dials
+/// under the same policy, whose put before its first step no transport took. Under
+/// `dials-at-first-run` the port listens from the open on, and all of it holds alike. Turned red by a
+/// put refused while the port is not listening yet (`-100`, `transport_under` of the engine), or an
+/// open that leaves the port to the first step.
+#[cfg(all(
+    feature = "link-history-gate",
+    feature = "config-policy",
+    feature = "reconnect-pace"
+))]
+#[test]
+fn a_replay_publisher_keeps_every_put_made_before_its_port_listens() {
+    first_puts_are_kept(&[(c"link-activation", c"at-first-run")]);
+    first_puts_are_kept(&[(c"link-activation", c"dials-at-first-run")]);
+}
+
+/// [`a_replay_publisher_keeps_every_put_made_before_its_port_listens`] under `policies`.
+#[cfg(all(
+    feature = "link-history-gate",
+    feature = "config-policy",
+    feature = "reconnect-pace"
+))]
+fn first_puts_are_kept(policies: &'static [(&'static CStr, &'static CStr)]) {
+    use crate::advanced::{
+        ze_advanced_publisher_loan, ze_advanced_publisher_move,
+        ze_advanced_publisher_options_default, ze_advanced_publisher_options_t,
+        ze_advanced_publisher_put, ze_advanced_subscriber_move,
+        ze_advanced_subscriber_options_default, ze_advanced_subscriber_options_t,
+        ze_declare_advanced_publisher, ze_declare_advanced_subscriber,
+        ze_owned_advanced_publisher_t, ze_owned_advanced_subscriber_t,
+        ze_undeclare_advanced_publisher, ze_undeclare_advanced_subscriber,
+    };
+
+    let heard: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+    let world = World::new();
+    world.peer_next_open();
+    policies_next_open(&world, policies);
+    let listening = world.listening();
+    // SAFETY: the view is plain data the door writes, of this frame, and the text a C string.
+    let key = unsafe {
+        let mut key: z_view_keyexpr_t = core::mem::zeroed();
+        assert_eq!(
+            z_view_keyexpr_from_str(&mut key, c"demo/first".as_ptr()),
+            Z_OK
+        );
+        key
+    };
+    // SAFETY: every pointer is to a live value of this frame or the node's session, and the options
+    // are plain data their default fills.
+    let mut publisher = unsafe {
+        let mut options: ze_advanced_publisher_options_t = core::mem::zeroed();
+        ze_advanced_publisher_options_default(&mut options);
+        options.cache.is_enabled = true;
+        options.cache.max_samples = 4;
+        let mut publisher = ze_owned_advanced_publisher_t::null_value();
+        assert_eq!(
+            ze_declare_advanced_publisher(
+                z_session_loan(listening.place()),
+                &mut publisher,
+                z_view_keyexpr_loan(&key),
+                &options,
+            ),
+            Z_OK
+        );
+        publisher
+    };
+    for byte in *b"abc" {
+        let mut owned = z_owned_bytes_t::null_value();
+        // SAFETY: the byte and the payload are this frame's, the put consumes the payload, and the
+        // publisher is declared.
+        let answered = unsafe {
+            assert_eq!(
+                crate::bytes::z_bytes_copy_from_buf(&mut owned, &byte, 1),
+                Z_OK
+            );
+            let mut payload = z_moved_bytes_t { _this: owned };
+            ze_advanced_publisher_put(
+                ze_advanced_publisher_loan(&publisher),
+                &mut payload,
+                core::ptr::null_mut(),
+            )
+        };
+        assert_eq!(answered, Z_OK, "the put of {}", char::from(byte));
+    }
+    assert_eq!(put(&listening), Z_OK, "a put of the session's too");
+    // Its first step, which begins its links: a world whose sessions owe nothing rests without it.
+    world.turn();
+
+    let dialling = world.dialling();
+    world.turns_until("the link to come up", || {
+        faces_up(&dialling) == 1 && faces_up(&listening) == 1
+    });
+    // SAFETY: as the publisher's; the context outlives the subscriber, undeclared below.
+    let mut subscriber = unsafe {
+        let mut options: ze_advanced_subscriber_options_t = core::mem::zeroed();
+        ze_advanced_subscriber_options_default(&mut options);
+        options.history.is_enabled = true;
+        let mut closure = crate::pubsub::z_moved_closure_sample_t {
+            _this: crate::pubsub::z_owned_closure_sample_t {
+                context: core::ptr::from_ref(&heard).cast_mut().cast(),
+                call: Some(keep_byte),
+                drop: None,
+            },
+        };
+        let mut subscriber = ze_owned_advanced_subscriber_t::null_value();
+        assert_eq!(
+            ze_declare_advanced_subscriber(
+                z_session_loan(dialling.place()),
+                &mut subscriber,
+                z_view_keyexpr_loan(&key),
+                &mut closure,
+                &mut options,
+            ),
+            Z_OK
+        );
+        subscriber
+    };
+    world.turns_until("the history", || {
+        *heard.lock().expect("the list") == *b"abc"
+    });
+    // SAFETY: both are live and owned here, and given up by these calls.
+    unsafe {
+        assert_eq!(
+            ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber)),
+            Z_OK
+        );
+        assert_eq!(
+            ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)),
+            Z_OK
+        );
+    }
+    policies_next_open(&world, policies);
+    let dials_later = world.driven();
+    assert_eq!(
+        put(&dials_later),
+        crate::result::Z_ERR_TRANSPORT_TX_FAILED,
+        "CONTROL: the link it dials is ahead"
+    );
+    world.end([dials_later, dialling, listening]);
+}
+
+/// A session whose open leaves its dials to its first step (`link-activation`) and that starts
+/// before the node it dials, whose locator refuses it for 0, 1 and 5 seconds, holds its link
+/// within a second of that node's coming, a client as a peer, with no connect key stated. The
+/// CONTROL is the open that waits, a client's, which dials once and fails. Turned red by a client's
+/// one dial read into an open that no longer waits for it (`UnstatedKeys`), which ends the session.
+#[cfg(feature = "config-policy")]
+#[test]
+fn a_session_started_before_the_node_it_dials_reaches_it_once_it_is_there() {
+    const LATE: [&[(&CStr, &CStr)]; 2] = [
+        &[(c"link-activation", c"at-first-run")],
+        &[(c"link-activation", c"dials-at-first-run")],
+    ];
+    let world = World::new();
+    let listening = world.listening();
+    world.refuse_dials();
+    let refused = world.try_dialling_by(|session, config, options| {
+        // SAFETY: the open's own arguments, handed on whole.
+        unsafe { crate::z_open(session, config, options) }
+    });
+    assert_eq!(
+        refused.err(),
+        Some(crate::result::Z_ERR_TRANSPORT_OPEN_FAILED),
+        "CONTROL: an open that waits fails"
+    );
+    assert_eq!(world.dials(), 1, "CONTROL: dialled once");
+    world.end([listening]);
+
+    for stated in LATE {
+        for peer in [false, true] {
+            for late_ms in [0, 1_000, 5_000] {
+                let cell = format!("{stated:?}, peer {peer}, {late_ms} ms late");
+                let world = World::new();
+                let listening = world.listening();
+                world.refuse_dials();
+                if peer {
+                    world.peer_next_open();
+                }
+                policies_next_open(&world, stated);
+                let dialling = world.driven();
+                let opened_ms = world.now_ms();
+                loop {
+                    world.turn();
+                    if world.now_ms() - opened_ms >= late_ms {
+                        break;
+                    }
+                    world.advance_ms(100);
+                }
+                assert!(world.dials() >= 1, "{cell}: no dial was refused");
+                assert_eq!(faces_up(&dialling), 0, "{cell}: nobody is there");
+                world.refuse_next_dials(0);
+                let there_ms = world.now_ms();
+                world.turns_until("the link to the node that came late", || {
+                    faces_up(&dialling) == 1
+                });
+                let waited_ms = world.now_ms() - there_ms;
+                assert!(waited_ms <= 1_000, "{cell}: {waited_ms} ms");
+                world.end([dialling, listening]);
+            }
+        }
+    }
+}
+
+/// A session whose open leaves its dials to its first step (`link-activation`) and whose first
+/// InitSyn is lost on the way dials again once that try's time is over, though no error told it of
+/// the loss, and holds its link: a client as a peer, over a stream and over datagrams, with no
+/// connect key stated. The CONTROL is the same session with nothing lost, which dials once. Turned
+/// red by a client's one try read into an open that no longer waits for it (`UnstatedKeys`), which
+/// ends the session as the try's time is over.
+#[cfg(feature = "config-policy")]
+#[test]
+fn a_session_whose_first_handshake_goes_unanswered_dials_again() {
+    const LATE: [&[(&CStr, &CStr)]; 2] = [
+        &[(c"link-activation", c"at-first-run")],
+        &[(c"link-activation", c"dials-at-first-run")],
+    ];
+    type Carries = fn() -> std::sync::Arc<World>;
+    let worlds: &[(&str, Carries)] = &[
+        ("streams", World::new),
+        #[cfg(feature = "udp-listen")]
+        ("datagrams", World::datagram),
+    ];
+    for (carried, world_of) in worlds {
+        for stated in LATE {
+            for (peer, lost) in [(false, false), (false, true), (true, false), (true, true)] {
+                let cell = format!("{carried}, {stated:?}, peer {peer}, lost {lost}");
+                let world = world_of();
+                let listening = world.listening();
+                if peer {
+                    world.peer_next_open();
+                }
+                policies_next_open(&world, stated);
+                let dialling = world.driven();
+                assert_eq!(world.dials(), 0, "{cell}: the open dialled");
+                if lost {
+                    // Taken whole by the program's stack, and carried nowhere.
+                    world.answer_next_send(
+                        &dialling,
+                        crate::app_transport::ZEXT_LINK_OK,
+                        crate::sim_world::Taken::All,
+                    );
+                }
+                world.turns_until("the link", || faces_up(&dialling) == 1);
+                assert_eq!(world.dials(), if lost { 2 } else { 1 }, "{cell}");
+                world.end([dialling, listening]);
+            }
+        }
+    }
+}

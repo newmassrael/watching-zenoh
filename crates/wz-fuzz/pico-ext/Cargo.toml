@@ -128,6 +128,7 @@ default = [
     "rx-key-plans",
     "push-runs",
     "concurrent-reads",
+    "lease-beside-read",
     "thread-names",
     "reassembly-router",
     "callbacks-refused",
@@ -280,6 +281,7 @@ commit-rows = ["wz-capi-pico/commit-rows"]
 rx-key-plans = ["wz-capi-pico/rx-key-plans"]
 push-runs = ["wz-capi-pico/push-runs"]
 concurrent-reads = ["wz-capi-pico/concurrent-reads"]
+lease-beside-read = ["wz-capi-pico/lease-beside-read"]
 thread-names = ["wz-capi-pico/thread-names"]
 reassembly-router = ["wz-capi-pico/reassembly-router"]
 callbacks-refused = ["wz-capi-pico/callbacks-refused"]
@@ -332,6 +334,10 @@ entropy-source = ["wz-capi-pico/entropy-source"]
 peer-slots = ["wz-capi-pico/peer-slots"]
 publication-fallback = ["wz-capi-pico/publication-fallback"]
 publication-reached-targets = ["wz-capi-pico/publication-reached-targets"]
+
+# Where each feature comes from (docs/design/neutral-basis.md).
+[package.metadata.wz.basis]
+lease-beside-read = "upstream: zenoh sends a link's keep-alives from a task apart from the one that receives, which a slow callback does not hold (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message: TransportMessage = KeepAlive.into();`)"
 
 [dependencies]
 libfuzzer-sys = "0.4.10"

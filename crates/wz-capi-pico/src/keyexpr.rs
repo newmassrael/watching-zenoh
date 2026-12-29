@@ -1432,7 +1432,7 @@ pub unsafe extern "C" fn z_keyexpr_clone(
 ///
 /// The loan of an owned key is that key, so it is MOVED, its text, its declaration and its hold of
 /// the session with it, and the source is left null, as zenoh-pico moves it. The loan of a view
-/// ([`OWN_KEY`] tells the two apart) reads text its caller keeps, so the key taken is a copy and the
+/// (`OWN_KEY` tells the two apart) reads text its caller keeps, so the key taken is a copy and the
 /// view is left empty.
 ///
 /// # Safety
@@ -3552,9 +3552,11 @@ mod arena_key_tests {
     }
 
     /// The key store is bounded: filled to its bound it refuses one more key, a place given back is
-    /// taken again, and once every place is given back the store holds as many as before. Turned
-    /// red by a store that takes keys past its bound (a fill that never ends), or by a place not
-    /// given back with its holder.
+    /// taken again, and once every place is given back the store holds as many as before. A fill
+    /// after the first may hold a few more: where the store's memory is committed in parts as keys
+    /// reach it (`commit-rows`), the last block of a part keeps the bytes too few for a block of
+    /// their own, and a store reached whole has no such ends. Turned red by a store that takes keys
+    /// past its bound (a fill that never ends), or by a place not given back with its holder.
     #[test]
     #[cfg_attr(
         miri,
@@ -3562,22 +3564,31 @@ mod arena_key_tests {
                   /proc and claims through files, and isolation keeps both from the interpreter"
     )]
     fn the_key_store_refuses_one_past_its_bound_and_takes_a_freed_place_again() {
+        /// The bytes of each key: long, so few keys fill the store.
+        const LEN: usize = 100;
         let (session, engine) = listening();
-        let mut held = fill_with(&engine, 10);
+        let mut held = fill_with(&engine, LEN);
         let bound = held.len();
-        assert!(bound >= 2, "the store holds more than one key of 10 bytes");
-        assert!(!room_for(&engine, 10), "one past the bound is refused");
+        assert!(bound >= 2, "the store holds more than one key");
+        assert!(!room_for(&engine, LEN), "one past the bound is refused");
         give(&engine, held.pop().expect("a place taken"));
-        assert!(room_for(&engine, 10), "the place given back is taken again");
-        let again = take(&engine, "demo/again").expect("the freed place");
         assert!(
-            !room_for(&engine, 10),
+            room_for(&engine, LEN),
+            "the place given back is taken again"
+        );
+        let again = take(&engine, &"a".repeat(LEN)).expect("the freed place");
+        assert!(
+            !room_for(&engine, LEN),
             "and the store is at its bound again"
         );
         give(&engine, again);
         give_back(&engine, held);
-        let refilled = fill_with(&engine, 10);
-        assert_eq!(refilled.len(), bound, "every place came back");
+        let refilled = fill_with(&engine, LEN);
+        let whole = refilled.len();
+        assert!(whole >= bound, "every place came back: {whole} of {bound}");
+        give_back(&engine, refilled);
+        let refilled = fill_with(&engine, LEN);
+        assert_eq!(refilled.len(), whole, "and every place of a store reached");
         give_back(&engine, refilled);
         close(session);
     }

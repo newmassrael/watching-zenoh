@@ -225,50 +225,68 @@ fn the_declarations_of_an_open_that_returned_leave_together() {
     });
 }
 
-/// The frame of a replay its link lost is no declaration told: the link that lost it is ended, and
-/// the one dialled next is told them all. The one frame is lost as the stack refuses it once the
+/// The frame of a replay its datagram link lost is no declaration told, and no end of the link: the
+/// link stands, and its peer is told them all on it once the socket takes a datagram again, each
+/// once. The one frame is lost as the stack refuses it, whatever its code, once the
 /// router opened the link and before the session read that it did, so the declarations were each
-/// answered as taken before it left. The CONTROLs are the link not up when the refusal is set, and
-/// the refusal met by the replay. Turned red by a replay that counts what a lost frame held as
-/// told (`Reach::scatter`).
+/// answered as taken before it left. The CONTROLs are the link not up when the refusal is set, the
+/// refusal met by the replay, and the router told nothing by it. Turned red by a replay that counts
+/// what a lost frame held as told (`Reach::scatter`), or by one that reads the loss as its link's
+/// refusal (`lost_alone`).
 #[cfg(all(
     feature = "query",
     feature = "declaration-refusal-excludes",
     not(wz_told_at_once)
 ))]
 #[test]
-fn a_replay_whose_frame_is_lost_ends_its_link() {
+fn a_replay_whose_datagram_is_lost_is_told_again_on_its_link() {
     use super::sim::SESSION_HOST;
-    use wz_runtime_coop::datagram_loss::DatagramLoss;
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.assembled_ip(sim.config());
-        engine.hold_links_to_first_step();
-        for key in keys(3, 4) {
-            subscribe(&engine, &key);
-        }
-        sim.steps_with_time(&engine, 10, "the router to open the link", || {
-            router.establishes_unread()
+    /// ENOBUFS, EMSGSIZE and EPERM, as Linux numbers them.
+    const REFUSALS: [i32; 3] = [105, 90, 1];
+    for errno in REFUSALS {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.assembled_ip(sim.config());
+            engine.hold_links_to_first_step();
+            for key in keys(3, 4) {
+                subscribe(&engine, &key);
+            }
+            sim.steps_with_time(&engine, 10, "the router to open the link", || {
+                router.establishes_unread()
+            });
+            assert_eq!(
+                engine.faces_up(),
+                0,
+                "CONTROL: seed {seed:#x}: the session has not read it"
+            );
+            // Past a keep-alive, one byte long, which may leave before the replay.
+            sim.refuse_next_datagram_of(SESSION_HOST, 1, errno);
+            sim.reads_until(&engine, "the link to come up", || engine.faces_up() == 1);
+            assert!(
+                !sim.owes_a_refusal(SESSION_HOST),
+                "CONTROL: seed {seed:#x}: the replay met the refusal"
+            );
+            // The router reads only as it is asked what it was told.
+            let told_of = || {
+                let _ = router.establishes_unread();
+                told(&router).2.len()
+            };
+            assert_eq!(told_of(), 0, "CONTROL: seed {seed:#x}: the replay was lost");
+            sim.steps_with_time(&engine, 1, "the router to be told", || told_of() == 3);
+            assert_eq!(
+                (engine.faces_up(), engine.excluded_faces()),
+                (1, 0),
+                "seed {seed:#x}: errno {errno}: the link that lost the replay stands"
+            );
+            for _ in 0..20 {
+                sim.advance_ms(1);
+                let _ = SessionDrive::step_once(&*engine, 0);
+            }
+            assert_eq!(told_of(), 3, "seed {seed:#x}: errno {errno}: each once");
+            SessionDrive::close(&*engine);
         });
-        assert_eq!(
-            engine.faces_up(),
-            0,
-            "CONTROL: seed {seed:#x}: the session has not read it"
-        );
-        // Past a keep-alive, one byte long, which may leave before the replay.
-        sim.refuse_next_datagram_of(SESSION_HOST, 1, DatagramLoss::Oversize);
-        sim.reads_until(&engine, "the link to come up", || engine.faces_up() == 1);
-        assert!(
-            !sim.owes_a_refusal(SESSION_HOST),
-            "CONTROL: seed {seed:#x}: the replay met the refusal"
-        );
-        assert_eq!(
-            engine.excluded_faces(),
-            1,
-            "seed {seed:#x}: the link that lost the replay left the view"
-        );
-    });
+    }
 }
 
 /// The steps that open a session, the first and those that complete the handshake and the first
@@ -280,7 +298,7 @@ fn a_replay_whose_frame_is_lost_ends_its_link() {
 #[test]
 fn the_steps_that_open_a_session_allocate_nothing_of_their_own() {
     use super::listener_heap::{link_blocks, FACES_LIE_IN_THE_OPENS_MEMORY};
-    use super::redial_heap::counted;
+    use super::redial_heap::{counted, FIRST_MESSAGE_BLOCKS};
     if !FACES_LIE_IN_THE_OPENS_MEMORY {
         return;
     }
@@ -305,7 +323,7 @@ fn the_steps_that_open_a_session_allocate_nothing_of_their_own() {
         );
         assert_eq!(
             taken,
-            link_blocks(false),
+            link_blocks(false) + FIRST_MESSAGE_BLOCKS,
             "seed {seed:#x}: the opening's steps allocated"
         );
         SessionDrive::close(&*engine);
@@ -328,7 +346,7 @@ fn unanswered(sim: &Sim, within_ms: u64) -> super::Stated {
 /// waited before it, and is the time an open that waits is given: the CONTROL is that open, which
 /// counts from its call, its call and its first step being one. Either fails as unreachable. Turned
 /// red by a retry whose time counts from the open that returned, which the first step would find
-/// over.
+/// over. An open that leaves its dials alone to that step (`OpenUntil::PortsStand`) gives the same.
 #[test]
 fn the_time_of_the_connection_counts_from_the_first_step() {
     each_seed(|seed| {
@@ -343,24 +361,32 @@ fn the_time_of_the_connection_counts_from_the_first_step() {
             "CONTROL: seed {seed:#x}: {waited:?} after {given_us} us"
         );
 
-        let sim = Sim::new(seed);
-        sim.spend_idle_waits();
-        let engine = returned(&sim, unanswered(&sim, 1_000));
-        sim.advance_ms(600_000);
-        let from_us = sim.clock().now_us();
-        sim.reads_until(&engine, "the session to be given up", || {
-            SessionDrive::is_closed(&*engine)
-        });
-        assert_eq!(
-            sim.clock().now_us() - from_us,
-            given_us,
-            "seed {seed:#x}: another time than the open that waits is given"
-        );
-        assert_eq!(
-            engine.opening_failed(),
-            waited.err(),
-            "seed {seed:#x}: another refusal than the open that waits answers"
-        );
+        for ports_stand in [false, true] {
+            let sim = Sim::new(seed);
+            sim.spend_idle_waits();
+            let engine = if ports_stand {
+                let engine = sim.assembled(unanswered(&sim, 1_000));
+                assert_eq!(engine.open_links_until(OpenUntil::PortsStand), Ok(()));
+                engine
+            } else {
+                returned(&sim, unanswered(&sim, 1_000))
+            };
+            sim.advance_ms(600_000);
+            let from_us = sim.clock().now_us();
+            sim.reads_until(&engine, "the session to be given up", || {
+                SessionDrive::is_closed(&*engine)
+            });
+            assert_eq!(
+                sim.clock().now_us() - from_us,
+                given_us,
+                "seed {seed:#x}: another time than the open that waits is given ({ports_stand})"
+            );
+            assert_eq!(
+                engine.opening_failed().as_ref(),
+                waited.as_ref().err(),
+                "seed {seed:#x}: another refusal than the open that waits answers ({ports_stand})"
+            );
+        }
     });
 }
 
@@ -648,5 +674,238 @@ fn a_get_before_the_links_are_up_asks_nobody() {
         for driven in [false, true] {
             holds(seed, driven);
         }
+    });
+}
+
+/// A session that listens on a port of its host and dials `dial`, its links not begun: a peer whose
+/// program drives it, which refuses a write for want of a link.
+#[cfg(all(feature = "push", feature = "listen"))]
+fn listening_not_begun(sim: &Sim, dial: Vec<String>) -> EngineHold<super::sim::IpEngine> {
+    use super::sim::SESSION_HOST;
+    use wz_session_core::policy::SendWithoutLink;
+
+    let config = super::client_config()
+        .with(|config| CoopConfig {
+            whatami: wz_session_core::WhatAmI::Peer,
+            zid: super::config_zid(0xa1),
+            ..config
+        })
+        .listen(vec![format!("tcp/{SESSION_HOST}:0")])
+        .dial(dial);
+    let mut policy = crate::engine::resolve_policy(&config);
+    policy
+        .select_send_without_link(SendWithoutLink::Refuse)
+        .expect("the test build's domain holds every value");
+    let engine = sim.assembled_ip_under(config, policy);
+    engine.hold_links_to_first_step();
+    engine.driven_by_program();
+    engine
+}
+
+/// A put or a delete to the links of `engine` alone, and how many the session counted refused for
+/// want of a link.
+#[cfg(all(feature = "push", feature = "listen"))]
+fn written(
+    engine: &super::sim::IpEngine,
+    opts: wz_session_core::publish_options::PublishOptions<'_>,
+) -> (Result<usize, wz_capi_port::FanoutError>, u32) {
+    let answered = engine.publish_on_wire_all(
+        "demo/a",
+        &WireKey::literal(),
+        b"v",
+        &opts.with_locality(Locality::Remote),
+    );
+    (answered, engine.take_writes_not_sent())
+}
+
+/// A session that dials nothing answers its writes before its port listens as after, when no peer
+/// is there either: a put and a delete are taken and reach nobody, a batch window opens and closes,
+/// a write filter holds back what no peer asked for, and a subscriber is declared. The CONTROL is a
+/// session that dials too, which refuses a write while its dial is not begun, and that none of it
+/// begins the links. Turned red by a session whose port does not listen yet taken for one with no
+/// link (`LinksSoFar::PortsAlone` not written at the assembly, or not read by `transport_under`).
+#[cfg(all(feature = "push", feature = "listen"))]
+#[test]
+fn a_session_that_only_listens_writes_before_its_port_listens_as_after() {
+    use wz_capi_port::{BatchStep, FanoutError, FilterPlane};
+    use wz_session_core::publish_options::PublishOptions;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let engine = listening_not_begun(&sim, Vec::new());
+        subscribe(&engine, "demo/heard");
+        let filter = engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "demo/a",
+                &WireKey::literal(),
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a row is free")
+            .id;
+        let answers = |at: &str| {
+            for (write, opts) in [
+                ("put", PublishOptions::put()),
+                ("delete", PublishOptions::del()),
+            ] {
+                assert_eq!(
+                    written(&engine, opts),
+                    (Ok(0), 0),
+                    "seed {seed:#x}: a {write} {at}"
+                );
+            }
+            for step in [BatchStep::Start, BatchStep::Stop] {
+                assert_eq!(
+                    engine.batch_door(step),
+                    Some(true),
+                    "seed {seed:#x}: {step:?} {at}"
+                );
+            }
+            assert!(
+                engine.write_filter_holds_back(filter),
+                "seed {seed:#x}: no peer asked for it {at}"
+            );
+        };
+        answers("before the first step");
+        assert!(
+            super::listened(&engine).is_empty(),
+            "CONTROL: seed {seed:#x}: no write begins the links"
+        );
+        SessionDrive::step_once(&*engine, 0).expect("the first step");
+        assert_eq!(super::listened(&engine).len(), 1, "seed {seed:#x}");
+        answers("once the port listens");
+        SessionDrive::close(&*engine);
+    });
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let engine = listening_not_begun(&sim, vec!["tcp/10.0.0.9:7447".to_owned()]);
+        assert_eq!(
+            written(&engine, PublishOptions::put()),
+            (Err(FanoutError::LinkLost), 1),
+            "CONTROL: seed {seed:#x}: a link it dials is ahead"
+        );
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// The session `config` makes as a peer that refuses a write for want of a link, listening on a port
+/// of its host where `listens`: its open, or its start where `started`, returned with its ports
+/// standing and its dials left to its first step.
+#[cfg(all(feature = "push", feature = "listen"))]
+fn ports_standing(
+    sim: &Sim,
+    config: super::Stated,
+    listens: bool,
+    started: bool,
+) -> EngineHold<super::sim::IpEngine> {
+    use super::sim::SESSION_HOST;
+
+    let mut config = config.with(|config| CoopConfig {
+        whatami: wz_session_core::WhatAmI::Peer,
+        zid: super::config_zid(0xa1),
+        ..config
+    });
+    if listens {
+        config = config.listen(vec![format!("tcp/{SESSION_HOST}:0")]);
+    }
+    let mut policy = crate::engine::resolve_policy(&config);
+    policy
+        .select_send_without_link(wz_session_core::policy::SendWithoutLink::Refuse)
+        .expect("the test build's domain holds every value");
+    let engine = sim.assembled_ip_under(config, policy);
+    engine.driven_by_program();
+    if started {
+        engine.hold_links_to_start(crate::AfterStart::Open(OpenUntil::PortsStand));
+        assert_eq!(engine.start_held_links(), Ok(()), "the ports are free");
+    } else {
+        assert_eq!(engine.open_links_until(OpenUntil::PortsStand), Ok(()));
+    }
+    engine
+}
+
+/// An open that leaves its dials to the first step (`link-activation` `dials-at-first-run`) returns
+/// with its port listening and nothing dialled, whatever time passes; the first step dials and binds
+/// no port again, and the steps after it complete the opening. A write is taken from the open on, as
+/// one of zenoh-pico's peer with no peer yet
+/// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `} else if (!_z_transport_peer_unicast_slist_is_empty(zn->_tp._transport._unicast._peers)) {`),
+/// where the session listens, and refused until its link is up where it only dials. One started
+/// after its preparation does the same. Turned red by an open that dials, a first step that binds
+/// the port once more or dials nothing (`OpenTurn`), or a start that lets go of the hold.
+#[cfg(all(feature = "push", feature = "listen"))]
+#[test]
+fn an_open_that_leaves_its_dials_stands_its_port_and_dials_at_the_first_step() {
+    use wz_capi_port::FanoutError;
+    use wz_runtime_coop::stream_link::StreamDial;
+    use wz_session_core::publish_options::PublishOptions;
+
+    each_seed(|seed| {
+        for (listens, started) in [(true, false), (true, true), (false, false), (false, true)] {
+            let case = format!("seed {seed:#x}: listens {listens}, started {started}");
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = ports_standing(&sim, sim.config(), listens, started);
+            subscribe(&engine, "demo/a");
+            sim.advance_ms(600_000);
+            sim.turn();
+            let ports = super::listened(&engine);
+            assert_eq!(ports.len(), usize::from(listens), "{case}");
+            assert_eq!(sim.addressed_to(STAND_IN_AT), 0, "{case}: the open dialled");
+            assert!(engine.opens_by_steps(), "{case}: the dial is a step's");
+            assert!(!engine.waits_for_start(), "{case}");
+            let answered = if listens {
+                (Ok(0), 0)
+            } else {
+                (Err(FanoutError::LinkLost), 1)
+            };
+            assert_eq!(written(&engine, PublishOptions::put()), answered, "{case}");
+
+            SessionDrive::step_once(&*engine, 0).expect("the first step");
+            assert!(sim.addressed_to(STAND_IN_AT) > 0, "{case}: no dial");
+            assert_eq!(super::listened(&engine), ports, "{case}");
+            assert_eq!(
+                written(&engine, PublishOptions::put()),
+                answered,
+                "{case}: the link is still ahead"
+            );
+            sim.steps_until(&engine, 0, "the declaration to be carried", || {
+                router.seen(|s| s.subscribers.len()) == 1
+            });
+            assert!(!engine.opens_by_steps(), "{case}: the opening is over");
+            assert_eq!(engine.peer_identities().len(), 1, "{case}");
+            SessionDrive::close(&*engine);
+        }
+
+        // One that dials nothing is open at its open.
+        let sim = Sim::new(seed);
+        let engine = ports_standing(&sim, sim.config().dial(Vec::<String>::new()), true, false);
+        assert!(!engine.opens_by_steps(), "seed {seed:#x}: nothing is ahead");
+        assert_eq!(
+            written(&engine, PublishOptions::put()),
+            (Ok(0), 0),
+            "seed {seed:#x}"
+        );
+        SessionDrive::close(&*engine);
+
+        // A port the open cannot have fails it there, and no step finds it.
+        let sim = Sim::new(seed);
+        let at = std::net::SocketAddr::new(super::sim::SESSION_HOST, 7447);
+        let _holder = super::sim::SimTcpDial::on(super::sim::SESSION_HOST)
+            .listen(at)
+            .unwrap_or_else(|_| panic!("the port is free"));
+        let engine = sim.assembled_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    whatami: wz_session_core::WhatAmI::Peer,
+                    zid: super::config_zid(0xa1),
+                    ..config
+                })
+                .listen(vec![format!("tcp/{at}")]),
+        );
+        let refused = engine.open_links_until(OpenUntil::PortsStand);
+        assert!(refused.is_err(), "seed {seed:#x}: the port is another's");
+        assert_eq!(sim.addressed_to(STAND_IN_AT), 0, "seed {seed:#x}");
     });
 }

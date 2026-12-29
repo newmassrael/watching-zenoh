@@ -3,10 +3,9 @@ text = '''
 QoS link id 0x1 64-bit integer, shared memory id 0x2 byte sequence, authentication id 0x3 byte
 sequence, multilink id 0x4 byte sequence, low latency id 0x5 unit, compression id 0x6 unit
 '''
-because = "unwritten"
-why = "No case agrees on what these extensions offer."
-
-[[unasked]]
-text = "region name id 0x8 byte sequence"
-because = "unwritten"
-why = "No case sends or reads a region name."
+because = "waits"
+why = '''
+They wait for a configuration whose session agrees on what each of these offers: links of one
+session that carry a part of the priorities each, shared memory, a user and a password, a
+second link, low latency or compression.
+'''

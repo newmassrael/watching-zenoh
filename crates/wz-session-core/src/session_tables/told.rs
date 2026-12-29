@@ -267,7 +267,8 @@ impl FaceMarks {
 /// ([`SessionTables::told_all`]): until then what the peer did not declare is not known to be absent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToldAll {
-    /// The end of the peer's answer to the Interest the filter is told by, heard over the faces named.
+    /// The end of the peer's answer to the Interest the filter is told by, heard over the faces named,
+    /// or of its initial declarations.
     Answered(FaceMarks),
     /// The end of the peer's initial declarations: the filter asks it nothing.
     Initial,
@@ -428,8 +429,8 @@ pub struct MadeRows<const ROWS: usize> {
     /// ([`SessionTables::peers_meet`]).
     pub met: OfMatch,
     /// Whether the write filter's key is one no face lacks once these rows are told
-    /// ([`own_key::Made::named`](super::own_key::Made::named)), so its Interest names it by its id
-    /// with no row asked.
+    /// ([`Made::in_part`](super::own_key::Made::in_part) says one may), so its Interest names it by its
+    /// id with no row asked.
     pub named: OfMatch,
     /// What the rows it declares are told as, where its declaration answered it, while they stand:
     /// a row it says nothing of is read ([`SessionTables::say_owed`]).

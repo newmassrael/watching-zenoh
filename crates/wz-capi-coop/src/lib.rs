@@ -223,10 +223,16 @@ mod faces_lend_tests {
 /// get's rows are the registry's, of its policy (`RowPolicy`).
 pub(crate) type StatePolicy = wz_session_core::bounded::Lent;
 /// How what a remote peer adds to the session is held past the rows the build fixes: a peer past
-/// them refused; or, with `grow-with-peers`, rows grown on the allocator past them up to the bound
-/// the session states, whatever policy the tables are of.
-#[cfg(not(feature = "grow-with-peers"))]
+/// them refused, the rows all made with their table; the rows made each as a member takes it, where
+/// the table lies in the host's pages, which an untouched row takes none of (`host-pages`); or, with
+/// `grow-with-peers`, rows grown on the allocator past them up to the bound the session states,
+/// whatever policy the tables are of.
+#[cfg(not(any(feature = "grow-with-peers", feature = "host-pages")))]
 type GrowthPastRows = wz_session_core::table_growth::FixedTable;
+/// See the form of a build whose tables are memory from the open on.
+#[cfg(all(feature = "host-pages", not(feature = "grow-with-peers")))]
+type GrowthPastRows =
+    wz_session_core::table_growth::SpareTable<{ wz_session_core::caps::MAX_GROUP_MEMBERS }>;
 /// See the form of a build that holds what the peers add to the build's rows.
 #[cfg(feature = "grow-with-peers")]
 type GrowthPastRows = wz_session_core::table_growth::GrowingTable;
@@ -249,6 +255,12 @@ pub(crate) trait ChainGrowth {
 
 /// The chains held to the build's rows take their buffers as the tables take their memory.
 impl ChainGrowth for wz_session_core::table_growth::FixedTable {
+    type Policy = StatePolicy;
+}
+
+/// The chains of a table whose rows are laid out and made as they are taken are held to the build's
+/// rows too.
+impl<const SPARE: usize> ChainGrowth for wz_session_core::table_growth::SpareTable<SPARE> {
     type Policy = StatePolicy;
 }
 
@@ -300,6 +312,8 @@ pub const LINK_MEMORY_REFUSES: bool =
         || cfg!(any(feature = "group", feature = "serial-host"));
 #[cfg(feature = "group-host")]
 pub mod host_group;
+#[cfg(any(feature = "group-host", feature = "listen"))]
+mod host_refusal;
 #[cfg(feature = "serial-host")]
 pub mod host_serial;
 #[cfg(all(
@@ -437,7 +451,7 @@ pub use engine::HeldWriteFilter;
 #[cfg(feature = "queryable")]
 pub use engine::HistoryShareRefused;
 /// The thread that runs those turns beside the read, on a host with `std`.
-#[cfg(all(feature = "lease-beside-read", feature = "std"))]
+#[cfg(all(feature = "paced-window", feature = "std"))]
 pub use engine::LeaseTask;
 /// A place of the ABI's own a door gives back wherever its thread is ([`Session::give_back_place`]).
 #[cfg(feature = "app-transport")]
@@ -493,7 +507,7 @@ pub use engine::{CloseRefusing, CloseWithin, HeldClose, HoldCloseRefused};
 #[cfg(any(feature = "engine-rows", test))]
 pub use engine::{EngineHandle, RowClaim, RowsRefused};
 /// A turn of the keep-alives of a session that sends them beside the read, and why one was not made.
-#[cfg(feature = "lease-beside-read")]
+#[cfg(feature = "paced-window")]
 pub use engine::{LeaseTurn, LeaseTurnRefused};
 /// What a program states of a thread the engine makes for a session's task.
 #[cfg(feature = "task-attributes")]

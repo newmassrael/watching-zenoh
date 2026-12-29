@@ -5,7 +5,7 @@ use super::{first_bit_from, LegColumn, LegNote, LegNotes, LegOwes, OwedLegs};
 
 /// Each group's count is kept by its place: a member's Final takes from its own group's, the bit
 /// clearing at the last, a group's loss ends its own count alone, and a group past the column's
-/// count of groups, or a place past its words, is refused. Turned red by a `take` that ends the
+/// count of groups, or a place past its words, is refused. Turned red by an `end` that ends the
 /// count of a group other than the one at its place.
 #[test]
 fn each_groups_count_is_kept_by_its_place() {
@@ -14,18 +14,51 @@ fn each_groups_count_is_kept_by_its_place() {
     assert_eq!(owed.owe(9, LegOwes::Members(3)), Some(3));
     assert_eq!(owed.owe(12, LegOwes::Members(1)), None, "a third group");
     assert_eq!(owed.owe(64, LegOwes::Final), None, "past the column");
-    assert!(owed.answer(4));
+    assert!(owed.end(4, false));
     assert_eq!((owed.group_finals(4), owed.group_finals(9)), (1, 3));
-    assert!(owed.answer(4));
+    assert!(owed.end(4, false));
     assert!(!owed.owes(4), "the last member's Final clears the bit");
-    assert!(!owed.answer(4), "and one after it is stray");
-    assert_eq!(owed.take(9), 3, "a lost group ends its own count");
+    assert!(!owed.end(4, false), "and one after it is stray");
+    assert!(owed.end(9, true), "a lost group ends its own count");
+    assert_eq!(owed.group_finals(9), 0);
     assert!(owed.is_empty());
     assert_eq!(
         owed.owe(12, LegOwes::Members(1)),
         Some(1),
         "a freed count is taken again"
     );
+    assert_eq!(
+        owed.owe(9, LegOwes::Members(2)),
+        Some(2),
+        "and so is the other: no ended group keeps a count"
+    );
+}
+
+/// The counts that still owe stay found when a group before them ends, by its last Final, its loss or
+/// its legs taken back. CONTROL: each count is read before anything ends. Turned red by a walk of the
+/// counts that stops at an entry that ended, past which it reads nothing, or by a column read as asked
+/// of no group once its first group ended (`asks_group` of the count and not of the place).
+#[test]
+fn a_groups_count_is_found_after_a_group_before_it_ended() {
+    let ends: [fn(&mut OwedLegs<1, 3>); 3] = [
+        |owed| assert!(owed.end(2, false)),
+        |owed| assert!(owed.end(2, true)),
+        |owed| owed.take_links(&[1 << 2]),
+    ];
+    for end in ends {
+        let mut owed = OwedLegs::<1, 3>::NONE;
+        for (place, members) in [(2, 1), (5, 4), (7, 3)] {
+            assert_eq!(owed.owe(place, LegOwes::Members(members)), Some(members));
+            assert_eq!(owed.group_finals(place), members, "CONTROL");
+        }
+        end(&mut owed);
+        assert_eq!([2, 5, 7].map(|at| owed.group_finals(at)), [0, 4, 3]);
+        owed.take_links(&[1 << 5 | 1 << 7]);
+        assert!(owed.is_empty());
+        for place in [1, 3, 4] {
+            assert_eq!(owed.owe(place, LegOwes::Members(1)), Some(1));
+        }
+    }
 }
 
 /// A column of two words owes a place of its second word as it owes one of its first, and refuses
@@ -40,7 +73,8 @@ fn a_place_of_the_last_word_is_owed_and_the_first_past_it_is_refused() {
     assert!(!owed.is_empty());
     assert_eq!(owed.owe(128, LegOwes::Final), None, "past the column");
     assert!(!owed.owes(128));
-    assert_eq!(owed.take(127), 1);
+    assert!(owed.end(127, true));
+    assert!(!owed.end(127, true), "nothing owed is no leg ended");
     assert!(
         owed.is_empty(),
         "nothing owed once the last word's leg is taken"
@@ -103,9 +137,14 @@ fn the_walk_of_the_owing_places_finds_each_from_where_it_starts() {
 fn the_column_takes_back_a_leg_by_its_bit() {
     let mut owed = OwedLegs::<1, 2>::NONE;
     assert_eq!(owed.owe(4, LegOwes::Members(3)), Some(3));
-    owed.take_links(&[1 << 4]);
-    assert!(owed.is_empty(), "the group's whole count");
-    assert_eq!(owed.group_finals(4), 0, "nothing left of its count");
+    assert_eq!(owed.owe(9, LegOwes::Members(2)), Some(2));
+    assert_eq!(owed.owe(1, LegOwes::Final), Some(1));
+    owed.take_links(&[1 << 4 | 1 << 1]);
+    assert_eq!(owed.group_finals(4), 0, "the group's whole count");
+    assert_eq!(owed.group_finals(9), 2, "CONTROL: a group not taken back");
+    assert_eq!(owed.words(), [1 << 9]);
+    owed.take_links(&[1 << 9]);
+    assert!(owed.is_empty());
 }
 
 /// The first bit set at or after a place is found in its own word and in the words after it, from

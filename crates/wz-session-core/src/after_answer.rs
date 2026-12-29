@@ -10,12 +10,28 @@
 //! a node carries a bit for each query it waits for, and nothing is allocated for either: a session
 //! holds the queries in a table of its own, and a caller lends one node however many answers it is
 //! in.
+//!
+//! A node may say its run puts what its program held back for the answer ([`AfterAnswer::putting`]).
+//! Such a run stops at a put a link had no room for and comes again for it, so what it holds leaves
+//! in its order: one such node of a session has its turn at a time ([`AnswerWaits::end_run`]).
 
 use core::cell::Cell;
 use core::ffi::c_void;
 use core::ptr::NonNull;
+use core::sync::atomic::Ordering;
+
+mod link;
+pub use link::{AfterLink, LeftPut, LinkAsk, LinkOf, LinkRun, MOST_PUTS};
+
+// The core's or portable-atomic's, whatever a model run checks: a C caller lays the word out.
+#[cfg(target_has_atomic = "32")]
+use core::sync::atomic::AtomicU32;
+#[cfg(not(target_has_atomic = "32"))]
+use portable_atomic::AtomicU32;
 
 use crate::bounded::{BoundedVec, SeqsGrow, Static};
+#[cfg(feature = "alloc")]
+use crate::handed::FaceSlots;
 use crate::wire_id::RequestId;
 
 /// What a node waits for of a query, the number a C caller writes in its node.
@@ -27,18 +43,57 @@ pub enum Awaited {
     /// Room to go on with its answer after a reply was refused for want of it: the session looked
     /// again at the query's link and sent what it owed it before, or the answer is over.
     Room = 1,
-    /// The end of its answer, which is left short: no Final of it leaves, so its requester waits
-    /// out its get rather than take what it was sent for the whole.
+    /// The end of its answer, which is left short: its requester is told an error before the Final,
+    /// so it does not take what it was sent for the whole.
     OverShort = 2,
 }
 
+/// Added to the number of an answer's end by a node whose run puts what waited for it
+/// ([`AfterAnswer::putting`]).
+pub const PUTS: u32 = 4;
+
+/// Set in the number of a node that waited for an answer's end as its run is taken where no Final
+/// left behind the whole answer, and cleared where one did: the answer was cut, or its link went
+/// or its session closed before the Final left ([`AnswerWaits::went_whole`]). Read by the run of a
+/// node that puts, no other run of which is taken meanwhile.
+pub const CUT: u32 = 8;
+
+/// Added to the number of an answer's end with [`PUTS`] by a node that stands for the link its query
+/// came by: while it stands, the puts of its publisher that are left to it ([`LEFT`]) pass that link
+/// over, and those of its run go there alone.
+pub const LINK: u32 = 16;
+
+/// Set in the number of a node with [`LINK`] once its run is told that the answer ended.
+pub const ENDED: u32 = 32;
+
+/// The number of a node that waits for nothing: what names it makes one put of its publisher that
+/// passes over the links nodes stand for ([`WriteAsks::left_to_nodes`](crate::publish_options::WriteAsks::left_to_nodes)).
+pub const LEFT: u32 = 64;
+
+/// The number of a struct that waits for nothing: the call that names it asks for one more run of the
+/// node it names ([`AnswerWaits::run_again`]). The node says nothing of the asking: whoever lets go of
+/// it writes it meanwhile, and its program may have it stand for another query by then.
+pub const AGAIN: u32 = 128;
+
+/// Set in the number of a node with [`LINK`] as it is taken and never cleared by the library, so a call
+/// that names the node by itself knows the long struct it lies in, whatever its caller cleared.
+pub const HELD: u32 = 1 << 31;
+
 impl Awaited {
-    /// The one `number` names.
+    /// The one `number` names, an end with [`PUTS`] and the [`CUT`] of its last run added or not: a
+    /// run that goes on with its answer puts nothing the answer held back, and is told no end. One that
+    /// stands for a link ([`LINK`]) puts, and has the bits its library wrote.
     pub const fn from_number(number: u32) -> Option<Self> {
-        match number {
-            0 => Some(Self::Over),
-            1 => Some(Self::Room),
-            2 => Some(Self::OverShort),
+        let of_link = LINK | PUTS;
+        let number = if number & of_link == of_link || number & HELD != 0 {
+            number & !(LINK | ENDED | HELD)
+        } else {
+            number
+        };
+        match (number, number & !(PUTS | CUT)) {
+            (1, _) => Some(Self::Room),
+            (_, 0) => Some(Self::Over),
+            (_, 2) => Some(Self::OverShort),
             _ => None,
         }
     }
@@ -54,8 +109,9 @@ pub struct AfterAnswer {
     next: Cell<*const AfterAnswer>,
     /// The queries it waits for, a bit for each place of the table; in the list while any is set.
     waits: Cell<u32>,
-    /// What it waits for ([`Awaited`]), the same of every query it is kept for.
-    awaited: u32,
+    /// What it waits for ([`Awaited`]), the same of every query it is kept for, and [`CUT`]: written
+    /// under the list's lock, and read by who keeps the node again beside it.
+    awaited: AtomicU32,
 }
 
 impl AfterAnswer {
@@ -78,16 +134,49 @@ impl AfterAnswer {
             context,
             next: Cell::new(core::ptr::null()),
             waits: Cell::new(0),
-            awaited: awaited as u32,
+            awaited: AtomicU32::new(awaited as u32),
+        }
+    }
+
+    /// This node, its run putting what waited for the answer: a put the run makes waits for no
+    /// room and is not dropped for want of it, and where a link had none the same run comes again.
+    pub fn putting(mut self) -> Self {
+        *self.awaited.get_mut() |= PUTS;
+        self
+    }
+
+    /// Whether its run puts what waited for the answer ([`Self::putting`]).
+    pub fn puts(&self) -> bool {
+        self.number() & PUTS != 0
+    }
+
+    /// Whether its last run was of an answer no Final left behind the whole of ([`CUT`]).
+    pub fn was_cut(&self) -> bool {
+        self.number() & CUT != 0
+    }
+
+    fn number(&self) -> u32 {
+        self.awaited.load(Ordering::Relaxed)
+    }
+
+    /// Set `bits` in its number and clear `cleared`, whatever its program clears there meanwhile.
+    fn mark(&self, bits: u32, cleared: u32) {
+        self.awaited.fetch_and(!cleared, Ordering::Relaxed);
+        self.awaited.fetch_or(bits, Ordering::Relaxed);
+    }
+
+    /// One run of it.
+    fn taken(&self) -> AfterRun {
+        AfterRun {
+            run: self.run,
+            context: self.context,
+            puts: if self.puts() { self } else { core::ptr::null() },
         }
     }
 
     /// What it waits for; the end of an answer for a number that names nothing.
-    pub const fn awaited(&self) -> Awaited {
-        match Awaited::from_number(self.awaited) {
-            Some(awaited) => awaited,
-            None => Awaited::Over,
-        }
+    pub fn awaited(&self) -> Awaited {
+        Awaited::from_number(self.number()).unwrap_or(Awaited::Over)
     }
 }
 
@@ -95,9 +184,21 @@ impl AfterAnswer {
 pub struct AfterRun {
     run: unsafe extern "C" fn(context: *mut c_void),
     context: *mut c_void,
+    /// The node where its run puts, null for one that does not.
+    puts: *const AfterAnswer,
 }
 
+/// A node whose run puts, which has its turn until its session says how the run ended
+/// ([`AnswerWaits::end_run`]). The node may be gone once the run returned.
+#[derive(Clone, Copy)]
+pub struct PutsRun(*const AfterAnswer);
+
 impl AfterRun {
+    /// The turn this run has where its node puts.
+    pub fn puts(&self) -> Option<PutsRun> {
+        (!self.puts.is_null()).then_some(PutsRun(self.puts))
+    }
+
     /// Call the node's function with its context, which may free the node.
     pub fn run(self) {
         // SAFETY: `AnswerWaits::keep`'s contract: one call for each answer kept, and this is the
@@ -115,6 +216,11 @@ pub enum AfterRefused {
     Waits,
     /// [`MOST_QUERIES`] other queries are waited for.
     Full,
+    /// No link brought the query, or a router sends the session's puts, so a node cannot stand for its
+    /// link ([`LINK`]).
+    NoLink,
+    /// Another thread runs the node that is to be let go of.
+    Runs,
 }
 
 /// The most queries of a session waited for at once: a node's bits.
@@ -142,9 +248,16 @@ pub struct AnswerWaits<P: SeqsGrow = Static> {
     used: u32,
     /// The places whose query is waited for to have room ([`Awaited::Room`]), the others' to be over.
     rooms: u32,
+    /// The places whose query's Final left behind the whole of its answer ([`Self::went_whole`]).
+    whole: u32,
     /// The query of each place given one yet ([`Self::place_for`]), waited for while `used` holds
     /// its place: the places are given from the first on, so one past them all is the next row.
     queries: WaitedQueries<P>,
+    /// The node whose run puts that has the turn while no run of it is under way: it comes again
+    /// once the links that lacked room for its put were looked at. Null for none.
+    comes_again: *const AfterAnswer,
+    /// A node whose run puts has the turn, its run under way or to come again, so no other's comes.
+    putting: bool,
     /// The session closed: a node kept from here would wait for good.
     closed: bool,
 }
@@ -161,14 +274,17 @@ impl<P: SeqsGrow> AnswerWaits<P> {
             last: core::ptr::null(),
             used: 0,
             rooms: 0,
+            whole: 0,
             queries,
+            comes_again: core::ptr::null(),
+            putting: false,
             closed: false,
         }
     }
 
-    /// Whether a node waits, or a query whose nodes all ran is still to be let go of.
+    /// Whether no node waits, nor a query whose nodes all ran is still to be let go of.
     pub const fn is_empty(&self) -> bool {
-        self.used == 0
+        self.used == 0 && self.comes_again.is_null() && self.last.is_null()
     }
 
     /// The query of the place `mask` names, where one is waited for there.
@@ -198,7 +314,57 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         } else {
             self.rooms & !mask
         };
+        self.whole &= !mask;
         Some(mask)
+    }
+
+    /// The Final of each query `names` answers for left behind the whole of its answer, told before
+    /// the query's row goes: the runs of the nodes that wait for its end are told so ([`CUT`]). An
+    /// answer a node gave up ([`Awaited::OverShort`]) is not whole whatever left.
+    pub fn went_whole(&mut self, names: &dyn Fn(u64, RequestId) -> bool) {
+        let mut left = self.used & !self.rooms;
+        while left != 0 {
+            let mask = 1_u32.rotate_left(left.trailing_zeros());
+            left &= !mask;
+            let named = self
+                .query(mask)
+                .is_some_and(|WaitedQuery { generation, rid }| names(generation, rid));
+            if named && !self.is_given_up(mask) {
+                self.whole |= mask;
+            }
+        }
+        self.links_went_whole(names);
+    }
+
+    /// The answer to `query` is given up: no node that waits for its end is told it is whole.
+    fn give_up(&mut self, query: WaitedQuery) {
+        let mut left = self.used & !self.rooms;
+        while left != 0 {
+            let mask = 1_u32.rotate_left(left.trailing_zeros());
+            left &= !mask;
+            if self.query(mask) == Some(query) {
+                self.whole &= !mask;
+            }
+        }
+        self.links_fell_short(query);
+    }
+
+    /// Whether a node that gave its answer up waits for the end of the query of the place `mask`.
+    fn is_given_up(&self, mask: u32) -> bool {
+        let query = self.query(mask);
+        if query.is_some_and(|query| self.link_gave_up(query)) {
+            return true;
+        }
+        let mut at = self.last;
+        // SAFETY: a node in the list stands until it has run for each query it waits for
+        // (`Self::keep`), and it waits for one while it is there.
+        while let Some(node) = unsafe { at.as_ref() } {
+            if node.waits.get() & mask != 0 && node.awaited() == Awaited::OverShort {
+                return true;
+            }
+            at = node.next.get();
+        }
+        false
     }
 
     /// Have `node` run once what it waits for of `query` has come ([`AfterAnswer::awaited`]). The
@@ -220,7 +386,8 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         // SAFETY: the caller's.
         let kept = unsafe { node.as_ref() };
         let query = WaitedQuery { generation, rid };
-        let room = kept.awaited() == Awaited::Room;
+        let awaited = kept.awaited();
+        let room = awaited == Awaited::Room;
         let mask = self.place_for(query, room).ok_or(AfterRefused::Full)?;
         let waits = kept.waits.get();
         if waits & mask != 0 {
@@ -232,13 +399,35 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         }
         kept.waits.set(waits | mask);
         self.used |= mask;
+        if awaited == Awaited::OverShort {
+            self.give_up(query);
+        }
         Ok(())
     }
 
     /// Take one run of a node that waits for a query `over` answers for, asked with whether the node
     /// waits for its room and not for its end, in no order a caller may count on, `None` once no more
-    /// is to run. The caller runs it with the table let go of, and asks again.
-    pub fn take_over(&mut self, over: &dyn Fn(bool, u64, RequestId) -> bool) -> Option<AfterRun> {
+    /// is to run. The caller runs it with the table let go of, and asks again; a run that puts it
+    /// ends first ([`Self::end_run`]). The node that has the turn runs again where `again` says the
+    /// links its put lacked were looked at, and until it is through no other that puts is taken.
+    pub fn take_over(
+        &mut self,
+        over: &dyn Fn(bool, u64, RequestId) -> bool,
+        again: &dyn Fn() -> bool,
+    ) -> Option<AfterRun> {
+        let comes_again = if self.link_runs() {
+            core::ptr::null()
+        } else {
+            self.comes_again
+        };
+        // SAFETY: the node stands until its last run, which this is not known to be
+        // (`Self::end_run`).
+        if let Some(node) = unsafe { comes_again.as_ref() } {
+            if self.closed || again() {
+                self.comes_again = core::ptr::null();
+                return Some(node.taken());
+            }
+        }
         let mut left = self.used;
         while left != 0 {
             let mask = 1_u32.rotate_left(left.trailing_zeros());
@@ -246,33 +435,73 @@ impl<P: SeqsGrow> AnswerWaits<P> {
             let Some(WaitedQuery { generation, rid }) = self.query(mask) else {
                 continue;
             };
-            if !over(self.rooms & mask != 0, generation, rid) {
+            if !self.closed && !over(self.rooms & mask != 0, generation, rid) {
                 continue;
             }
-            if let Some(run) = self.take_of(mask) {
-                return Some(run);
+            match self.take_of(mask) {
+                Taken::Run(run) => return Some(run),
+                Taken::None => self.used &= !mask,
+                Taken::Waits => {}
             }
-            self.used &= !mask;
         }
         None
     }
 
-    /// Take one run of any node, as [`Self::take_over`], and keep none from here on.
+    /// The run of a node that puts ended: with `again` a put of it found a link with no room, so
+    /// the node stands and keeps the turn, and otherwise the turn is free and the node may be gone.
+    pub fn end_run(&mut self, run: PutsRun, again: bool) {
+        self.putting = again;
+        self.comes_again = if again { run.0 } else { core::ptr::null() };
+    }
+
+    /// Whether a node waits for the room of `query` ([`Awaited::Room`]): kept for it and not run since.
+    pub fn awaits_room(&self, (generation, rid): (u64, RequestId)) -> bool {
+        let query = Some(WaitedQuery { generation, rid });
+        let mut asked = 0;
+        let mut left = self.used & self.rooms;
+        while left != 0 {
+            let mask = 1_u32.rotate_left(left.trailing_zeros());
+            left &= !mask;
+            if self.query(mask) == query {
+                asked |= mask;
+            }
+        }
+        let mut at = self.last;
+        // SAFETY: a node in the list stands until it has run for each query it waits for
+        // (`Self::keep`), and it waits for one while it is there.
+        while let Some(node) = unsafe { at.as_ref() } {
+            if node.waits.get() & asked != 0 {
+                return true;
+            }
+            at = node.next.get();
+        }
+        false
+    }
+
+    /// Take one run of any node, as [`Self::take_over`], which from here on takes each whatever it is
+    /// asked, and keep none from here on. A node passed over for another's turn is left to who ends
+    /// that turn.
     pub fn close(&mut self) -> Option<AfterRun> {
         self.closed = true;
-        self.take_over(&|_, _, _| true)
+        self.take_over(&|_, _, _| false, &|| false)
     }
 
     /// Take a node's run for the query of the place `mask`: the node leaves the list with the last
-    /// query it waits for.
-    fn take_of(&mut self, mask: u32) -> Option<AfterRun> {
+    /// query it waits for. One that puts is passed over while another has the turn.
+    fn take_of(&mut self, mask: u32) -> Taken {
+        let turnless = self.putting || self.link_runs();
+        let mut passed = Taken::None;
         let mut before: Option<&AfterAnswer> = None;
         let mut at = self.last;
         // SAFETY: a node in the list stands until it has run for each query it waits for
         // (`Self::keep`), and it waits for one while it is there.
         while let Some(node) = unsafe { at.as_ref() } {
             let waits = node.waits.get();
-            if waits & mask == 0 {
+            let turnless = node.puts() && turnless;
+            if turnless && waits & mask != 0 {
+                passed = Taken::Waits;
+            }
+            if turnless || waits & mask == 0 {
                 before = Some(node);
                 at = node.next.get();
                 continue;
@@ -284,13 +513,188 @@ impl<P: SeqsGrow> AnswerWaits<P> {
                     None => self.last = node.next.get(),
                 }
             }
-            return Some(AfterRun {
-                run: node.run,
-                context: node.context,
-            });
+            self.putting |= node.puts();
+            if self.rooms & mask == 0 {
+                let cut = if self.whole & mask == 0 { CUT } else { 0 };
+                node.awaited
+                    .store(node.number() & !CUT | cut, Ordering::Relaxed);
+            }
+            return Taken::Run(node.taken());
         }
-        None
+        passed
     }
+}
+
+/// What the put of a run that puts stands on ([`AfterAnswer::putting`]): the faces whose links had no
+/// room for it, which it comes back for, across the runs it takes. A session has one, as one such
+/// node has its turn at a time.
+#[cfg(feature = "alloc")]
+#[derive(Clone, Copy)]
+pub struct PutStands<const WORDS: usize> {
+    faces: FaceSlots<WORDS>,
+    /// A link had no room in this run, which makes no other put.
+    lacked: bool,
+    /// A link had none in the run before: the next put is that one made again, to `faces` alone, and
+    /// each may keep a chain of it cut at a fragment.
+    resumes: bool,
+    /// A link or a group beside them took it.
+    took: bool,
+    /// The run's puts lose what they waited for: one of them was sent and nothing took it, or was held
+    /// back by its filter with a link it stood on gone, and nothing took one since.
+    lost: bool,
+    /// The put was sent and nothing took it.
+    untaken: bool,
+    /// A link the put would go to was passed over for the node that stands for it ([`LINK`]), so it is
+    /// sent there by that one's run and is not lost where nothing else took it.
+    passed: bool,
+}
+
+#[cfg(feature = "alloc")]
+impl<const WORDS: usize> PutStands<WORDS> {
+    /// No put of a run waits.
+    pub const NONE: Self = Self {
+        faces: FaceSlots::none(0),
+        lacked: false,
+        resumes: false,
+        took: false,
+        lost: false,
+        untaken: false,
+        passed: false,
+    };
+
+    /// The faces the put waits for.
+    pub const fn faces(&self) -> &FaceSlots<WORDS> {
+        &self.faces
+    }
+
+    /// Whether the run's last put found a link with no room, so none is made behind it.
+    pub const fn lacked(&self) -> bool {
+        self.lacked
+    }
+
+    /// The put found no room on `faces`, and a link or a group took it where `took`.
+    pub fn lacks(&mut self, faces: &FaceSlots<WORDS>, took: bool) {
+        self.took |= took;
+        if !self.lacked {
+            self.lacked = true;
+            self.faces = *faces;
+            return;
+        }
+        let mut from = 0;
+        while let Some(at) = faces.next_from(from) {
+            self.faces.insert(at);
+            from = at.saturating_add(1);
+        }
+    }
+
+    /// What the put is answered whose sends came to `sent`: `back` where a link had no room, and sent
+    /// where a link took it in a run before, whatever became of the others.
+    pub fn settle<E>(&self, sent: Result<usize, E>, back: E) -> Result<usize, E> {
+        if self.lacked {
+            return Err(back);
+        }
+        if self.took && sent.is_err() {
+            return Ok(0);
+        }
+        sent
+    }
+
+    /// The put's links took none of it, though none refused it.
+    pub const fn untaken(&mut self) {
+        self.untaken = true;
+    }
+
+    /// The put passes a link over for the node that stands for it.
+    pub const fn passes_over(&mut self) {
+        self.passed = true;
+    }
+
+    /// Whether the put, which came to no failure and to no subscriber of the session, went nowhere: no
+    /// link took it, or none is up (`up`), and none took it in a run before.
+    pub const fn went_nowhere(&mut self, up: bool) -> bool {
+        if self.passed {
+            return false;
+        }
+        let nowhere = self.untaken || !up;
+        self.lost |= nowhere;
+        nowhere && !self.took
+    }
+
+    /// Whether the put its filter held back is lost and not unwanted: one before it was, or `gone`
+    /// says that a link of those it stood on went, whose peer declares nothing any more.
+    pub fn lost(&mut self, gone: impl FnOnce(&FaceSlots<WORDS>) -> bool) -> bool {
+        self.lost = self.lost || (self.resumes && gone(&self.faces));
+        self.lost && !self.took
+    }
+
+    /// The put ended with `sent`, answered as [`Self::settle`] says: one that no link lacked room for
+    /// stands on nothing more.
+    pub fn end_put<E>(&mut self, sent: Result<usize, E>, back: E) -> Result<usize, E> {
+        let told = self.settle(sent, back);
+        if !self.lacked {
+            *self = self.after_a_put(told.is_ok() && !self.took);
+        }
+        told
+    }
+
+    /// What the run's next put stands on once one ended, `taken` where a link took it as it did.
+    const fn after_a_put(&self, taken: bool) -> Self {
+        Self {
+            lost: self.lost && !taken,
+            ..Self::NONE
+        }
+    }
+
+    /// The put was held back by its filter: the faces whose links may keep a chain of it.
+    pub fn drop_put(&mut self) -> Option<FaceSlots<WORDS>> {
+        let left = self.resumes.then_some(self.faces);
+        *self = self.after_a_put(false);
+        left
+    }
+
+    /// The run ended: the faces its put stands on, and whether it comes again for them. One that came
+    /// again and did not make its put comes for them no more. `None` where no put stands on any.
+    pub fn end_run(&mut self) -> Option<(FaceSlots<WORDS>, bool)> {
+        if self.lacked {
+            self.lacked = false;
+            self.resumes = true;
+            return Some((self.faces, true));
+        }
+        let left = self.resumes.then_some((self.faces, false));
+        *self = Self::NONE;
+        left
+    }
+
+    /// The faces the put made again goes to, of those `up` says hold a link: `None` for a put made the
+    /// first time, and for one whose every link went before any took it, which goes wherever a put
+    /// does.
+    pub fn left(&mut self, up: impl Fn(usize) -> bool) -> Option<FaceSlots<WORDS>> {
+        if !self.resumes {
+            return None;
+        }
+        let mut left = self.faces;
+        left.narrow(false, up);
+        if left.is_empty() && !self.took {
+            self.resumes = false;
+            return None;
+        }
+        Some(left)
+    }
+
+    /// Whether the put is made again and something took it before.
+    pub const fn took_before(&self) -> bool {
+        self.resumes && self.took
+    }
+}
+
+/// What a look for a node of one query found.
+enum Taken {
+    /// A node's run.
+    Run(AfterRun),
+    /// The query's nodes that wait still all put, and another has the turn.
+    Waits,
+    /// No node waits for the query.
+    None,
 }
 
 #[cfg(test)]
@@ -298,6 +702,8 @@ mod tests {
     use super::*;
     use crate::bounded::Lent;
     use core::mem::MaybeUninit;
+    #[cfg(feature = "alloc")]
+    use std::{vec, vec::Vec};
 
     /// A table over rows of its own.
     fn table() -> AnswerWaits {
@@ -324,7 +730,9 @@ mod tests {
     }
 
     fn run_over<P: SeqsGrow>(waits: &mut AnswerWaits<P>, over: &dyn Fn(u64, RequestId) -> bool) {
-        while let Some(run) = waits.take_over(&|_, generation, rid| over(generation, rid)) {
+        while let Some(run) =
+            waits.take_over(&|_, generation, rid| over(generation, rid), &|| false)
+        {
             run.run();
         }
     }
@@ -353,7 +761,7 @@ mod tests {
         let mut given = [RequestId::from_ne_bytes([OTHER; 4]); MOST_QUERIES];
         assert!(waits.is_empty());
         assert_eq!(rids(), given, "the making wrote one");
-        assert!(waits.take_over(&|_, _, _| true).is_none());
+        assert!(waits.take_over(&|_, _, _| true, &|| true).is_none());
         for (ran_before, rid) in [(0, 7), (1, 8)] {
             assert_eq!(ran.get(), ran_before);
             assert_eq!(keep(&mut waits, &node, (1, rid)), Ok(()));
@@ -363,6 +771,29 @@ mod tests {
             assert!(waits.is_empty());
         }
         assert_eq!(ran.get(), 2);
+    }
+
+    /// A query is waited for its room while a node kept for that has not run, and not by a node that
+    /// waits for its end, nor for another query. Turned red by a query still said waited for once its
+    /// node ran, or by a wait for the end of an answer read as one for its room.
+    #[test]
+    fn a_query_awaits_its_room_until_its_node_ran() {
+        let ran = Cell::new(0);
+        let context = core::ptr::from_ref(&ran).cast_mut().cast();
+        let room = AfterAnswer::awaiting(count, context, Awaited::Room);
+        let end = node(&ran);
+        let mut waits = table();
+        assert_eq!(keep(&mut waits, &end, (1, 7)), Ok(()));
+        assert!(!waits.awaits_room((1, 7)), "its end alone");
+        assert_eq!(keep(&mut waits, &room, (1, 7)), Ok(()));
+        assert_eq!(keep(&mut waits, &room, (1, 8)), Ok(()));
+        assert!(waits.awaits_room((1, 7)) && waits.awaits_room((1, 8)));
+        assert!(!waits.awaits_room((2, 7)));
+        run_over(&mut waits, &|_, rid| rid == 7);
+        assert_eq!(ran.get(), 2);
+        assert!(!waits.awaits_room((1, 7)) && waits.awaits_room((1, 8)));
+        run_over(&mut waits, &|_, _| true);
+        assert!(!waits.awaits_room((1, 8)));
     }
 
     /// Every node that waits for one query runs once it is over, and one node that waits for two runs
@@ -406,7 +837,7 @@ mod tests {
         assert_eq!(keep(&mut waits, &room, (1, 7)), Ok(()));
         assert_eq!(keep(&mut waits, &end, (1, 7)), Ok(()));
         let run = |waits: &mut AnswerWaits, room: bool| {
-            while let Some(run) = waits.take_over(&|for_room, _, _| for_room == room) {
+            while let Some(run) = waits.take_over(&|for_room, _, _| for_room == room, &|| false) {
                 run.run();
             }
         };
@@ -431,7 +862,228 @@ mod tests {
         for awaited in [Awaited::Over, Awaited::Room, Awaited::OverShort] {
             assert_eq!(Awaited::from_number(awaited as u32), Some(awaited));
         }
-        assert_eq!(Awaited::from_number(3), None);
+        for awaited in [Awaited::Over, Awaited::OverShort] {
+            assert_eq!(Awaited::from_number(awaited as u32 | PUTS), Some(awaited));
+            let node = AfterAnswer::awaiting(count, core::ptr::null_mut(), awaited);
+            assert_eq!((node.puts(), node.awaited()), (false, awaited));
+            let node = node.putting();
+            assert_eq!((node.puts(), node.awaited()), (true, awaited));
+        }
+        for (number, awaited) in [
+            (CUT, Awaited::Over),
+            (Awaited::OverShort as u32 | PUTS | CUT, Awaited::OverShort),
+        ] {
+            assert_eq!(Awaited::from_number(number), Some(awaited), "kept again");
+        }
+        let node = LINK | PUTS;
+        for awaited in [Awaited::Over, Awaited::OverShort] {
+            assert_eq!(Awaited::from_number(awaited as u32 | node), Some(awaited));
+            let told = node | ENDED | CUT;
+            assert_eq!(Awaited::from_number(awaited as u32 | told), Some(awaited));
+        }
+        let room = Awaited::Room as u32;
+        for number in [3, room | PUTS, 7, room | CUT, LINK, room | node, 64] {
+            assert_eq!(Awaited::from_number(number), None);
+        }
+    }
+
+    /// The run of a node that waited for an answer's end is told whether a Final left behind the whole
+    /// of it: of the query named alone, not where another node gave that answer up, not at a close, and
+    /// anew at each run. Turned red by a query told whole for another's Final, by a place given to a
+    /// second query that keeps what the first was told, or by an answer given up that is told whole.
+    #[test]
+    fn a_run_is_told_whether_its_answer_went_whole() {
+        let ran = Cell::new(0);
+        let end = node(&ran).putting();
+        let context = core::ptr::from_ref(&ran).cast_mut().cast();
+        let gives_up = AfterAnswer::awaiting(count, context, Awaited::OverShort);
+        let mut waits = table();
+        let ends = |waits: &mut AnswerWaits, rid: RequestId, whole: RequestId, given_up: bool| {
+            assert_eq!(keep(waits, &end, (1, rid)), Ok(()));
+            if given_up {
+                // Told whole before it is given up, and again after.
+                waits.went_whole(&|_, at| at == whole);
+                assert_eq!(keep(waits, &gives_up, (1, rid)), Ok(()));
+            }
+            waits.went_whole(&|generation, at| (generation, at) == (1, whole));
+            while let Some(run) = waits.take_over(&|_, _, _| true, &|| false) {
+                let puts = run.puts();
+                run.run();
+                if let Some(puts) = puts {
+                    waits.end_run(puts, false);
+                }
+            }
+            end.was_cut()
+        };
+        assert!(!ends(&mut waits, 7, 7, false), "whole");
+        assert!(ends(&mut waits, 8, 7, false), "another's Final");
+        assert!(!ends(&mut waits, 9, 9, false), "told anew");
+        assert!(ends(&mut waits, 10, 10, true), "given up");
+        assert_eq!(keep(&mut waits, &end, (1, 11)), Ok(()));
+        while let Some(run) = waits.close() {
+            run.run();
+        }
+        assert!(end.was_cut(), "closed before its Final left");
+    }
+
+    /// A node that puts has the turn from its run until the run ended with nothing lacking room:
+    /// meanwhile it alone comes again, once the links it lacked were looked at, and another that
+    /// puts waits though its answer is over, one that puts nothing running past them. The close runs
+    /// both whatever they wait for. Turned red by a second node that puts run beside the first, by
+    /// one lost as it is passed over, or by a run that comes before its links were looked at.
+    #[test]
+    fn one_node_that_puts_has_its_turn_at_a_time() {
+        let ran: [Cell<u32>; 3] = Default::default();
+        let counts = || ran.each_ref().map(Cell::get);
+        let nodes = [
+            node(&ran[0]).putting(),
+            node(&ran[1]).putting(),
+            node(&ran[2]),
+        ];
+        let mut waits = table();
+        assert_eq!(keep(&mut waits, &nodes[0], (1, 7)), Ok(()));
+        let take = |waits: &mut AnswerWaits, again: bool| {
+            let run = waits.take_over(&|_, _, _| true, &|| again)?;
+            let puts = run.puts();
+            run.run();
+            Some(puts)
+        };
+        let Some(Some(first)) = take(&mut waits, false) else {
+            panic!("the first has the turn");
+        };
+        for at in [1, 2] {
+            assert_eq!(keep(&mut waits, &nodes[at], (1, 8)), Ok(()));
+        }
+        assert!(take(&mut waits, false).is_some_and(|puts| puts.is_none()));
+        assert_eq!(counts(), [1, 0, 1], "one that puts nothing alone");
+        waits.end_run(first, true);
+        assert!(take(&mut waits, false).is_none(), "its links have no room");
+        assert!(!waits.is_empty());
+        let Some(Some(first)) = take(&mut waits, true) else {
+            panic!("the first comes again");
+        };
+        assert_eq!(counts(), [2, 0, 1]);
+        assert!(take(&mut waits, true).is_none(), "its run is under way");
+        waits.end_run(first, false);
+        let Some(Some(second)) = take(&mut waits, false) else {
+            panic!("the turn is free");
+        };
+        assert_eq!(counts(), [2, 1, 1]);
+        waits.end_run(second, true);
+        assert_eq!(keep(&mut waits, &nodes[0], (2, 9)), Ok(()));
+        while let Some(run) = waits.close() {
+            let puts = run.puts();
+            run.run();
+            if let Some(puts) = puts {
+                waits.end_run(puts, false);
+            }
+        }
+        assert_eq!(counts(), [3, 2, 1]);
+        assert!(waits.is_empty());
+    }
+
+    /// A put stands on the links that had no room for it from the run that made it to the one that ends
+    /// it: it is answered as one that comes back, goes to those of them that are up alone, and is sent
+    /// once something took it, whatever the last link came to. One whose links all went untaken is made
+    /// as a new put is, and one its program does not make again is given up with its links named. Turned
+    /// red by a put made again to a link that took it, by one refused though a link has it, or by links
+    /// left keeping what no one comes back for.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_put_stands_on_the_links_that_had_no_room_until_each_took_it() {
+        type Stands = PutStands<1>;
+        let set = |places: &[usize]| {
+            let mut set = FaceSlots::<1>::none(0);
+            for &at in places {
+                set.insert(at);
+            }
+            set
+        };
+        let places = |set: &FaceSlots<1>| (0..8).filter(|&at| set.contains(at)).collect::<Vec<_>>();
+        let sent = |sent| -> Result<usize, &str> { sent };
+        let mut stands = Stands::NONE;
+        assert_eq!(stands.settle(sent(Ok(2)), "back"), Ok(2), "CONTROL");
+        assert_eq!(stands.settle(sent(Err("lost")), "back"), Err("lost"));
+        assert!(stands.end_run().is_none() && stands.left(|_| true).is_none());
+
+        stands.lacks(&set(&[1, 3]), true);
+        stands.lacks(&set(&[5]), false);
+        assert!(stands.lacked());
+        assert_eq!(stands.end_put(sent(Ok(1)), "back"), Err("back"));
+        let (faces, again) = stands.end_run().expect("it stands on three");
+        assert_eq!((places(&faces), again), (vec![1, 3, 5], true));
+        assert!(!stands.lacked() && stands.took_before());
+        let left = stands.left(|at| at != 3).expect("made again");
+        assert_eq!(places(&left), [1, 5], "one link went");
+        stands.lacks(&set(&[5]), false);
+        assert_eq!(stands.end_put(sent(Ok(0)), "back"), Err("back"));
+        let (faces, again) = stands.end_run().expect("it stands on one");
+        assert_eq!((places(&faces), again), (vec![5], true));
+        let left = stands.left(|_| false).expect("a link took it");
+        assert!(left.is_empty(), "no other link is sent it");
+        assert_eq!(stands.end_put(sent(Err("lost")), "back"), Ok(0));
+        assert!(!stands.took_before() && stands.end_run().is_none());
+
+        stands.lacks(&set(&[2]), false);
+        assert!(stands.end_run().is_some());
+        assert!(stands.left(|_| false).is_none(), "no link has any of it");
+        assert_eq!(stands.end_put(sent(Err("lost")), "back"), Err("lost"));
+
+        stands.lacks(&set(&[2]), false);
+        assert!(stands.end_run().is_some());
+        let (faces, again) = stands.end_run().expect("given up");
+        assert_eq!((places(&faces), again), (vec![2], false));
+        assert!(stands.end_run().is_none());
+    }
+
+    /// A put of the run that nothing took went nowhere, and one its filter holds back behind it is lost
+    /// with it, as is one held back once a link it stood on went, until something takes one or the run
+    /// ends. One a link took before is not, nor one no peer wants while the links stand, the CONTROL.
+    /// Turned red by a loss the next put forgets, by one that outlives a put a link took, or by one told
+    /// of a put that no one wanted.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_put_of_a_run_that_nothing_took_is_lost_with_the_ones_behind_it() {
+        type Stands = PutStands<1>;
+        let on = |at: usize| {
+            let mut set = FaceSlots::<1>::none(0);
+            set.insert(at);
+            set
+        };
+        let waits = |took: bool| {
+            let mut stands = Stands::NONE;
+            stands.lacks(&on(2), took);
+            assert_eq!(stands.end_put(Ok(0), "back"), Err("back"));
+            assert!(stands.end_run().is_some());
+            stands
+        };
+        let new = || Stands::NONE;
+        assert!(!new().went_nowhere(true), "CONTROL");
+        assert!(new().went_nowhere(false), "no link is up");
+        assert!(!new().lost(|_| true), "it stood on none");
+        assert!(!waits(false).lost(|_| false), "CONTROL: its link stands");
+
+        let mut stands = Stands::NONE;
+        stands.untaken();
+        assert!(stands.went_nowhere(true));
+        assert_eq!(stands.end_put(Err("lost"), "back"), Err("lost"));
+        assert!(stands.lost(|_| false), "the one behind it");
+        assert!(stands.drop_put().is_none(), "no link keeps any of that one");
+        assert!(stands.lost(|_| false), "and the one after");
+        assert!(!stands.went_nowhere(true), "a link took one");
+        assert_eq!(stands.end_put(Ok::<_, &str>(0), "back"), Ok(0));
+        assert!(!stands.lost(|_| true));
+
+        let mut stands = waits(false);
+        assert!(stands.lost(|faces| faces.contains(2)));
+        let kept = stands.drop_put().expect("its link may keep a part of it");
+        assert!(kept.contains(2) && stands.lost(|_| false));
+        assert!(stands.end_run().is_none() && !stands.lost(|_| true));
+
+        let mut stands = waits(true);
+        assert!(!stands.went_nowhere(false), "a link took it");
+        assert_eq!(stands.end_put(Err("lost"), "back"), Ok(0));
+        assert!(stands.lost(|_| false), "none the one behind it");
     }
 
     /// A node is refused where it waits for the query already, and where as many other queries are

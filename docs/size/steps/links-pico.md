@@ -325,7 +325,7 @@ zenoh-pico's client answers `_Z_ERR_TRANSPORT_TX_FAILED` (`vendor/zenoh-pico/src
   requester learns of it by its own timeout. Letting a query go has no answer to give
   (`z_query_drop` returns nothing). Forms with `reader-never-waits`, and the one-lock form, are as they
   were. No image and no CI leg has this form; its test is run by hand
-  (`ends_in_the_call::no_final_follows_a_held_reply_that_was_lost`).
+  (`ends_in_the_call::an_error_precedes_the_final_of_a_held_reply_that_was_lost`).
 
 A lost reply's sequence number is spent, as a put's is. Of a fragmented reply whose first fragment alone
 left, the stand-in hands on nothing, and it hears the replies after it.
@@ -379,8 +379,8 @@ Run from `crates/`, at `d999d1e444`:
 
 725 pass, 13 fail. With `listen` added, 924 pass and 20 fail. The same at `03c4f74667`, by name, so the
 reply's correction changes none of them. Since `36c441acc4` 14 and 21: the one more of both,
-`queryable::no_final_follows_a_held_reply_its_wait_let_go_of`, has the same root, its link keeping no
-frame where the test reads the one it keeps. The 13, of both:
+`queryable::an_error_precedes_the_final_of_a_held_reply_its_wait_let_go_of`, has the same root, its
+link keeping no frame where the test reads the one it keeps. The 13, of both:
 
 - `close_drain::a_close_writes_the_puts_it_accepted_in_either_dialect`
 - `queryable::a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole`

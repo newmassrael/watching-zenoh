@@ -243,7 +243,7 @@ pub trait MessageCount {
 pub struct LinkTotals {
     /// The frames the links did not write.
     pub lost_frames: u64,
-    /// The network messages the session accepted for a link and did not put on the wire, each
+    /// The network messages sent for a link that the session did not put on the wire, each
     /// life's count added as it ends.
     pub lost_messages: u64,
     /// The transport counters (`commons/zenoh-stats/src/stats.rs` @ `fn init_stats`).
@@ -277,7 +277,7 @@ pub struct LinkLoss {
     /// The frames the link did not write, counted over its transmit half's whole life, which a
     /// reconnect on the same half does not end.
     pub frames: u64,
-    /// The network messages the session accepted for the link and did not put on the wire in the
+    /// The network messages sent for the link that the session did not put on the wire in the
     /// link's current life, for any cause on the session's side, a message sent in fragments
     /// counted once.
     pub messages_this_life: u64,
@@ -1217,23 +1217,6 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         })
     }
 
-    /// [`Self::hold_for_placing`] within `wait_ns` of waiting, for the end of the face's link: the
-    /// close left to the place is written by its holder as it lets go or by this take, before the
-    /// caller lets anything of the link go. `None` once the time ran out: the change left is that
-    /// holder's still, and the link is to stand for it.
-    #[inline(never)]
-    pub fn hold_for_placing_within(&self, wait_ns: u64) -> Option<SitePlacing<'_, K, P>> {
-        Self::check_order();
-        let (mut held, left) = self.place.hold_place_noted_for(wait_ns)?;
-        if left != 0 {
-            self.carry_out(&mut held, left);
-        }
-        Some(SitePlacing {
-            site: self,
-            hold: ManuallyDrop::new(held),
-        })
-    }
-
     /// Carry out the change `next` on the parts `place` holds, if any: the close first, through
     /// the parts' wire, then the let go of the parts, dropped where they lie under the hold, so a
     /// part whose drop tried the place would find it held. Out of line: one body for the change a
@@ -1352,6 +1335,42 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         })
     }
 
+    /// [`Self::hold_send`] that waits for no longer than `wait_ns` (none of it on a place whose
+    /// take never waits): [`Lend::Held`] once that time ran out with another thread holding the
+    /// place, and [`Lend::Empty`] while it holds no parts.
+    // Out of line: a send that finds its place free never enters it.
+    #[cold]
+    #[inline(never)]
+    pub fn hold_send_within(&self, wait_ns: u64) -> Lend<SiteSend<'_, K, P>> {
+        Self::check_order();
+        let Some((mut held, left)) = self.place.hold_place_noted_for(wait_ns) else {
+            return Lend::Held;
+        };
+        if left != 0 {
+            self.carry_out(&mut held, left);
+        }
+        self.lent_send(held)
+    }
+
+    /// The send `held`, a hold of the place just taken with no change left to it, is:
+    /// [`Lend::Empty`], the place let go of, while it holds no parts.
+    #[inline(always)]
+    fn lent_send<'a>(&'a self, mut held: PlaceHold<'a, K, InPlace<P>>) -> Lend<SiteSend<'a, K, P>> {
+        if parts_in(&mut held).is_none() {
+            self.let_go(held);
+            return Lend::Empty;
+        }
+        #[cfg(wz_link_owes)]
+        let mark = self.facts.write_mark();
+        Lend::Lent(SiteSend {
+            site: self,
+            held: ManuallyDrop::new(PlaceHold::keep(held)),
+            _lent: core::marker::PhantomData,
+            #[cfg(wz_link_owes)]
+            mark,
+        })
+    }
+
     /// The end of a send held as a value ([`SiteSend`]): what it wrote told, and its hold, kept as
     /// `held`, let go of.
     ///
@@ -1397,22 +1416,10 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     fn try_hold_send_here(&self) -> Lend<SiteSend<'_, K, P>> {
         Self::check_order();
         // A place found free keeps no change.
-        let Some(mut held) = self.place.try_hold_place() else {
-            return Lend::Held;
-        };
-        if parts_in(&mut held).is_none() {
-            self.let_go(held);
-            return Lend::Empty;
+        match self.place.try_hold_place() {
+            Some(held) => self.lent_send(held),
+            None => Lend::Held,
         }
-        #[cfg(wz_link_owes)]
-        let mark = self.facts.write_mark();
-        Lend::Lent(SiteSend {
-            site: self,
-            held: ManuallyDrop::new(PlaceHold::keep(held)),
-            _lent: core::marker::PhantomData,
-            #[cfg(wz_link_owes)]
-            mark,
-        })
     }
 }
 
@@ -2458,7 +2465,7 @@ impl Drop for OneTeller<'_> {
 }
 
 /// What the session's record of a face keeps of the link placed at the face's row while the link
-/// is up or in its handshake ([`Link::Placed`]): a handle on that row, the wait on its room, read
+/// is up or in its handshake (`Link::Placed`): a handle on that row, the wait on its room, read
 /// off the link once, as it is placed, and what it counts (`resource-snapshot`,
 /// `link-loss-count`). The link's parts and its end lie in the row, apart from the session's
 /// state, and are read through the handle ([`Self::wire`]). The wait on its input is told to the
@@ -3290,6 +3297,18 @@ impl EndpointRole {
     }
 }
 
+/// The endpoint a link is made on: where the config lists it, which what the config states of the
+/// link is read by, and the text its row keeps of it, which its link's own config is read of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MadeOn<'e> {
+    /// Where the config lists it, or that a dial named it apart. Kept where a link reads what the
+    /// config states of its endpoint, and nowhere else.
+    #[cfg(any(feature = "link-settings", feature = "key-wire-forms"))]
+    pub at: EndpointAt,
+    /// Its text, as far as its link reads it.
+    pub text: &'e str,
+}
+
 /// Why an endpoint's text has no row ([`EndpointTexts::write`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndpointTextRefused {
@@ -3405,6 +3424,22 @@ impl<P: Storage> EndpointTexts<P> {
     #[inline]
     pub fn listen_text(&self, at: usize) -> &str {
         self.text(EndpointRole::Listen, at)
+    }
+
+    /// The locator of the endpoint to listen on at `at`, without the configuration written after
+    /// it (`#...`), which may hold a key: what a log names the port by. Empty past the last.
+    pub fn listen_locator(&self, at: usize) -> &str {
+        locator_of(self.listen_text(at))
+    }
+
+    /// The endpoint of `role` at `row`, for a link made on it.
+    #[inline]
+    pub fn on(&self, role: EndpointRole, row: usize) -> MadeOn<'_> {
+        MadeOn {
+            #[cfg(any(feature = "link-settings", feature = "key-wire-forms"))]
+            at: role.at(row),
+            text: self.text(role, row),
+        }
     }
 
     /// How many endpoints the session dials.
@@ -3570,31 +3605,23 @@ impl<D> Dial<D> {
         }
     }
 
-    /// The text of the endpoint the dial reaches: the one it names apart from the session's, or
-    /// the session's own to dial in `row`, the row its face's life dials, read in `texts`.
-    pub fn endpoint_text<'a, Q: Storage>(
+    /// The endpoint the dial reaches: the one it names apart from the session's, or the session's
+    /// own to dial in `row`, the row its face's life dials, read in `texts`.
+    pub fn reaches<'a, Q: Storage>(
         &'a self,
         row: usize,
         texts: &'a EndpointTexts<Q>,
-    ) -> &'a str {
-        endpoint_text(&self.named, row, texts)
+    ) -> MadeOn<'a> {
+        #[cfg(feature = "listen")]
+        if let Some(text) = &self.named.text {
+            return MadeOn {
+                #[cfg(any(feature = "link-settings", feature = "key-wire-forms"))]
+                at: EndpointAt::Named,
+                text,
+            };
+        }
+        texts.on(EndpointRole::Dial, row)
     }
-}
-
-/// The text of the endpoint a dial that holds `named` reaches ([`Dial::endpoint_text`]), read
-/// from the dial's field alone, so the dial's other fields can be lent beside it.
-fn endpoint_text<'a, Q: Storage>(
-    named: &'a DialNamed,
-    row: usize,
-    texts: &'a EndpointTexts<Q>,
-) -> &'a str {
-    #[cfg(feature = "listen")]
-    if let Some(text) = &named.text {
-        return text;
-    }
-    #[cfg(not(feature = "listen"))]
-    let DialNamed {} = named;
-    texts.dial_text(row)
 }
 
 /// The endpoint a dial that holds `named` reaches, as each address of it is begun: the one it
@@ -4907,6 +4934,13 @@ impl<
             .is_none_or(|pace| pace.tries_at(now_us))
     }
 
+    /// How many times in a row the port in `row`, to be listened on again, was refused so far
+    /// (`RetryPace::waits`): `0` for one that listens, and in a build whose log is told of none.
+    #[cfg(feature = "listen-in-background")]
+    pub fn port_refusals(&self, row: usize) -> u32 {
+        self.port_kept_pace(row).map_or(0, |pace| pace.waits())
+    }
+
     /// The pace the refusals of the port in `row` left it, where one did.
     #[cfg(feature = "listen-in-background")]
     fn port_kept_pace(&self, row: usize) -> Option<RetryPace> {
@@ -4969,6 +5003,8 @@ impl<
         }
         if self.ports.held() != held {
             self.ports.edit().hold(held);
+            #[cfg(feature = "udp-listen")]
+            self.tell_holds();
             self.moved();
         }
     }
@@ -4992,7 +5028,20 @@ impl<
                 listening.held_apart = held(row);
             }
         }
+        #[cfg(feature = "udp-listen")]
+        self.tell_holds();
         self.moved();
+    }
+
+    /// Tell each port whether it is held now ([`LinkListener::hold`]).
+    #[cfg(all(feature = "listen", feature = "udp-listen"))]
+    fn tell_holds(&self) {
+        let held = self.ports.held();
+        for listening in self.held_ports() {
+            if let Some(listener) = listening.listener.as_ref() {
+                listener.hold(listening.held_by(held));
+            }
+        }
     }
 
     /// Take a connection off the port in row `at`, `found` whether the read's wait found it ready
@@ -5277,7 +5326,7 @@ impl<
     /// place's ([`FacePlaces::role_at`]): the dial role's face is never dropped
     /// ([`Self::drop_face`]). A table of the dial role's face alone reads every place in that role,
     /// and holds no other face to hold a node. `texts` are the session's endpoints, as
-    /// a dial's endpoint is read ([`Dial::endpoint_text`]). This is the one reading of a face's link for its life: every
+    /// a dial's endpoint is read (`Dial::endpoint_text`). This is the one reading of a face's link for its life: every
     /// owner that steps a face's life reads it here.
     // Always inlined: an engine reads its faces in one place, its look at a face's life, which
     // this is the body of.
@@ -7208,7 +7257,6 @@ mod tests {
             // The session dials the dial role's endpoints alone again.
             redial_ms: core::num::NonZeroU64::new(5).filter(|_| role == LinkRole::Dial),
             dial_look_ms: DIAL_LOOK_MS,
-            accept_timeout_ms: 1,
             open_retry,
             pace: wz_session_core::link_life::PaceRule::PICO,
             reconnect: wz_session_core::link_life::Reconnect::AT_ONCE,
@@ -9127,6 +9175,11 @@ mod tests {
         #[cfg(wz_link_owes)]
         fn fact_write_owed_now(&self) -> Result<(), LostCause> {
             Ok(())
+        }
+
+        #[cfg(wz_link_owes)]
+        fn fact_peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
+            None
         }
 
         fn fact_close_turn(&self, _now_us: u64) -> CloseTurn {
@@ -12602,7 +12655,10 @@ mod tests {
         let texts = texts_of(NAMED);
         let found = [0xF0; 16];
         let listed = dialing(None);
-        assert_eq!(listed.endpoint_text(0, &texts), NAMED);
+        let reached = listed.reaches(0, &texts);
+        assert_eq!(reached.text, NAMED);
+        #[cfg(any(feature = "link-settings", feature = "key-wire-forms"))]
+        assert_eq!(reached.at, EndpointAt::Dial(0));
         assert_eq!(listed.name().refused_at(2), EndpointAt::Dial(2));
         assert_eq!(listed.name().dialled_for(Some(found)), Some(found));
         assert_eq!(listed.name().dialled_for(None), None);
@@ -12615,7 +12671,14 @@ mod tests {
                 (DialNamed::for_node(text.clone(), node), Some(node)),
             ] {
                 let dial = Dial::named(named, Begun::alone(Answer(None, None)));
-                assert_eq!(dial.endpoint_text(0, &texts), "tcp/1.2.3.4:1");
+                let reached = dial.reaches(0, &texts);
+                assert_eq!(reached.text, "tcp/1.2.3.4:1");
+                #[cfg(any(feature = "link-settings", feature = "key-wire-forms"))]
+                assert_eq!(
+                    reached.at,
+                    EndpointAt::Named,
+                    "what a row states is not the endpoint's named apart"
+                );
                 assert_eq!(dial.name().refused_at(2), EndpointAt::Named);
                 assert_eq!(dial.name().dialled_for(Some(found)), made_for);
             }

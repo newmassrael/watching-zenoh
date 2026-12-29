@@ -509,6 +509,7 @@ const TASK_PERIOD_MS: u32 = 5;
 #[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
 #[test]
 fn a_task_of_the_library_polls_until_it_is_stopped() {
+    let _program = crate::programs::admit();
     in_every_schedule(task_polls_until_it_is_stopped);
 }
 
@@ -520,6 +521,7 @@ fn a_task_of_the_library_polls_until_it_is_stopped() {
 #[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
 #[test]
 fn a_closure_of_the_programs_poll_is_refused_the_stop_of_the_task() {
+    let _program = crate::programs::admit();
     in_every_schedule(closure_of_a_poll_asks_for_the_stop);
 }
 
@@ -529,6 +531,7 @@ fn a_closure_of_the_programs_poll_is_refused_the_stop_of_the_task() {
 #[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
 #[test]
 fn two_stops_at_once_both_return_after_the_task_has_ended() {
+    let _program = crate::programs::admit();
     in_every_schedule(two_threads_stop_the_task);
 }
 
@@ -539,6 +542,7 @@ fn two_stops_at_once_both_return_after_the_task_has_ended() {
 #[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
 #[test]
 fn a_closure_that_asks_while_the_task_is_being_stopped_is_refused() {
+    let _program = crate::programs::admit();
     in_every_schedule(|| {
         closure_of_the_task_asks_while_it_is_being_stopped(|losses| &losses.stops)
     });
@@ -553,6 +557,7 @@ fn a_closure_that_asks_while_the_task_is_being_stopped_is_refused() {
 #[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
 #[test]
 fn a_closure_that_starts_the_task_while_it_is_being_stopped_is_refused() {
+    let _program = crate::programs::admit();
     in_every_schedule(|| {
         closure_of_the_task_asks_while_it_is_being_stopped(|losses| &losses.starts)
     });

@@ -172,6 +172,71 @@ const TO_END: u8 = 1 << 4;
 /// The sender spent the message's wait before it sent ([`PushDeadline::spent`]).
 #[cfg(feature = "alloc")]
 const SPENT: u8 = 1 << 5;
+/// No chain of the message begins now ([`PushDeadline::holding_chain`]).
+#[cfg(wz_chain_hold)]
+const HOLDS_CHAIN: u8 = 1 << 6;
+
+/// The bit of a sender's name ([`PushDeadline::of_sender`]) that says more than one message is sent
+/// under it, so the name does not tell which of them a kept chain was cut from and the message's
+/// bytes are asked (`send_place`'s `KeptChain`). Without it the name is one message's.
+#[cfg(feature = "tx-kept-chain")]
+pub const MANY_MESSAGES: u64 = 1 << 62;
+
+/// The name `sender` of messages that are not the one its sender names
+/// ([`MANY_MESSAGES`]): the same sender's, and zero, the name of none, for zero.
+#[cfg(feature = "tx-kept-chain")]
+pub const fn of_many_messages(sender: u64) -> u64 {
+    if sender == 0 {
+        0
+    } else {
+        sender | MANY_MESSAGES
+    }
+}
+
+/// What every name of an answer's sends has above its request id ([`answer_sender`]): the marks of a
+/// sender of many messages, below the names an engine keeps for the sends its program comes back for.
+#[cfg(feature = "replay-cache")]
+const ANSWERS: u32 = u32::MAX - 1;
+
+/// The name of the sends of the answer to the query of `rid` on its link, by whoever makes them where
+/// it waits for no room: such an answer makes one reply at a time and comes back with the one it was
+/// refused, the same bytes, before it makes another. One that comes back with other bytes left the
+/// message its kept chain was cut from, whose refusal it was told (`send_place`'s `KeptChain`).
+#[cfg(feature = "replay-cache")]
+pub const fn answer_sender(rid: crate::wire_id::RequestId) -> u64 {
+    ((ANSWERS as u64) << 32) | rid as u64
+}
+
+/// Whether `sender` names an answer's sends ([`answer_sender`]).
+#[cfg(feature = "replay-cache")]
+pub const fn names_an_answer(sender: u64) -> bool {
+    sender >> 32 == ANSWERS as u64
+}
+
+/// The name the chain of a reply to the query of `rid` is kept under while nobody waits for the room its
+/// link refused the reply for, before the program asks for it or once it let go of the reply: no one's,
+/// so the next message with room cuts it, and nothing lost, as the program was told of the refusal.
+#[cfg(feature = "replay-cache")]
+pub const fn refused_answer(rid: crate::wire_id::RequestId) -> u64 {
+    ((ANSWERS - 1) as u64) << 32 | rid as u64
+}
+
+/// Whether a chain kept under `sender` is an answer's that no one holds up the others for
+/// ([`refused_answer`]).
+#[cfg(feature = "replay-cache")]
+pub const fn names_no_ones_answer(sender: u64) -> bool {
+    sender >> 32 == (ANSWERS - 1) as u64
+}
+
+#[cfg(all(feature = "replay-cache", feature = "tx-kept-chain"))]
+const _: () = assert!(refused_answer(0) & MANY_MESSAGES != 0);
+
+/// Whether the names `one` and `other` are the same sender's, whichever messages each says it
+/// sends ([`MANY_MESSAGES`]).
+#[cfg(feature = "tx-kept-chain")]
+pub const fn same_sender(one: u64, other: u64) -> bool {
+    (one ^ other) & !MANY_MESSAGES == 0
+}
 
 impl PushDeadline {
     /// The deadline a message starts with: `wait_before_drop` when it is
@@ -246,6 +311,9 @@ impl PushDeadline {
     /// ([`Self::keeps_chain`]) and goes on with it when that sender comes back, so a chain is
     /// waited for between its fragments as upstream's queue waits for each fragment's batch, with
     /// nothing held. Zero names no sender.
+    ///
+    /// The name is the message's too: the place reads none of its bytes to know the message its
+    /// sender comes back with. One that names more than one message says so ([`MANY_MESSAGES`]).
     #[cfg(feature = "tx-kept-chain")]
     pub fn of_sender(self, sender: u64) -> Self {
         Self { sender, ..self }
@@ -276,6 +344,23 @@ impl PushDeadline {
             marks: probe.marks | TO_END | covered,
             ..probe
         }
+    }
+
+    /// This deadline, of a message its session holds back where it is past one frame
+    /// (`SessionLinkActions::hold_chains`): a chain of it that has not begun is answered as one
+    /// whose first fragment found no room.
+    #[cfg(wz_chain_hold)]
+    pub fn holding_chain(self) -> Self {
+        Self {
+            marks: self.marks | HOLDS_CHAIN,
+            ..self
+        }
+    }
+
+    /// Whether no chain of the message begins now ([`Self::holding_chain`]).
+    #[cfg(wz_chain_hold)]
+    pub fn holds_chain(&self) -> bool {
+        self.marked(HOLDS_CHAIN)
     }
 
     /// Whether a chain of the message goes to its end once begun ([`Self::to_the_end`]).
@@ -592,6 +677,21 @@ mod tests {
         late.made().spend(1);
         assert_eq!(late.made().left_us(), whole - 1);
         assert_eq!(makes.get(), 1);
+    }
+
+    /// A name of many messages is its sender's still and says so, and the name of no sender stays
+    /// that of none; another sender's is not the same whatever it says. Turned red by a mark set on
+    /// zero, which has a chain kept for a sender that never comes back, or one the comparison reads.
+    #[cfg(feature = "tx-kept-chain")]
+    #[test]
+    fn a_name_of_many_messages_is_its_senders() {
+        let many = of_many_messages(7);
+        assert_ne!(many, 7);
+        assert_ne!(many & MANY_MESSAGES, 0);
+        assert_eq!(of_many_messages(many), many);
+        assert_eq!(of_many_messages(0), 0);
+        assert!(same_sender(7, many) && same_sender(many, 7));
+        assert!(!same_sender(8, many));
     }
 
     /// A chain is kept for a probe that names its sender, blocking or droppable, and stays one

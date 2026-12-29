@@ -91,7 +91,7 @@
 //!
 //! The segment is a real POSIX `/dev/shm` mapping, which is what lets the runtime put one
 //! of its chunks on the wire as a descriptor. A C program's own allocator
-//! (`z_shm_provider_new` over callbacks) is a [`ForeignBackend`] that implements
+//! (`z_shm_provider_new` over callbacks) is a `ForeignBackend` that implements
 //! `zenoh-shm`'s backend trait, as zenoh-c's `DynamicShmProviderBackend` does, so the two
 //! kinds of provider share one set of allocation semantics and differ only in where the
 //! memory comes from.
@@ -1688,7 +1688,7 @@ pub unsafe extern "C" fn z_shm_provider_garbage_collect(
 
 /// Defragment the provider (zenoh-c `z_shm_provider_defragment`), reporting
 /// what the BACKEND reports: `0` for the built-in pool, as upstream's default
-/// POSIX backend answers (R2957, [`Provider::available`]); a C-supplied
+/// POSIX backend answers (R2957, `Provider::available`); a C-supplied
 /// backend answers for itself.
 ///
 /// # Safety
@@ -2812,7 +2812,7 @@ pub unsafe extern "C" fn z_shm_try_reloan_mut(
 /// gravestone; failure leaves `this_` one.
 ///
 /// The predicate is the SAME one [`z_shm_try_mut`] answers with --
-/// [`ShmChunk::may_write`], the chunk's sole holder -- because both calls ask one
+/// `ShmChunk::may_write`, the chunk's sole holder -- because both calls ask one
 /// question ("may this buffer be written again?") and a second, disagreeing answer to
 /// it would be a bug the two could not both be right about.
 ///
@@ -3215,7 +3215,7 @@ pub type z_protocol_id_t = u32;
 ///
 /// The NON-thread-safe spelling: upstream's own header promises that callbacks
 /// sharing one instance are never executed concurrently, which is why
-/// [`ForeignBackend`] serialises them.
+/// `ForeignBackend` serialises them.
 #[repr(C)]
 pub struct zc_context_t {
     /// The caller's state, handed back to every callback.
@@ -3239,7 +3239,7 @@ pub struct zc_threadsafe_context_data_t {
 ///
 /// The caller PROMISES the associated callbacks are thread-safe, and that
 /// promise is the only difference between [`z_shm_provider_new`] and
-/// [`z_shm_provider_threadsafe_new`] — see [`Provider::is_threadsafe`] for what
+/// [`z_shm_provider_threadsafe_new`] — see `Provider::is_threadsafe` for what
 /// reads it.
 #[repr(C)]
 pub struct zc_threadsafe_context_t {
@@ -3865,7 +3865,7 @@ pub unsafe extern "C" fn z_chunk_alloc_result_drop(this_: *mut z_moved_chunk_all
 /// Install a C-supplied backend (zenoh-c `z_shm_provider_new`,
 /// `zenoh_commons.h:6134-6137`). The context is CONSUMED.
 ///
-/// The callbacks are SERIALISED — see [`ForeignBackend::serialise`] for why that
+/// The callbacks are SERIALISED — see `ForeignBackend::serialise` for why that
 /// is what upstream's header promises rather than a wz addition.
 ///
 /// # Safety
@@ -4182,7 +4182,7 @@ unsafe fn provider_alloc_async(
 /// `z_shm_provider_alloc_gc_defrag_async`). The context is CONSUMED.
 ///
 /// # Safety
-/// As [`provider_alloc_async`].
+/// As `provider_alloc_async`.
 #[no_mangle]
 pub unsafe extern "C" fn z_shm_provider_alloc_gc_defrag_async(
     out_result: *mut z_buf_layout_alloc_result_t,
@@ -4212,7 +4212,7 @@ pub unsafe extern "C" fn z_shm_provider_alloc_gc_defrag_async(
 /// `z_shm_provider_alloc_gc_defrag_aligned_async`). The context is CONSUMED.
 ///
 /// # Safety
-/// As [`provider_alloc_async`].
+/// As `provider_alloc_async`.
 #[no_mangle]
 pub unsafe extern "C" fn z_shm_provider_alloc_gc_defrag_aligned_async(
     out_result: *mut z_buf_layout_alloc_result_t,
@@ -7156,7 +7156,7 @@ pub struct zc_shm_client_callbacks_t {
 
 /// An attached segment, owned by wz for as long as something can map it.
 ///
-/// The context is `Arc`-shared for the same reason [`PtrInSegment`]'s is: the
+/// The context is `Arc`-shared for the same reason `PtrInSegment`'s is: the
 /// attacher's `delete_fn` must not run while a mapped pointer is still in use.
 pub struct AttachedSegment {
     context: Arc<DroppableContext>,

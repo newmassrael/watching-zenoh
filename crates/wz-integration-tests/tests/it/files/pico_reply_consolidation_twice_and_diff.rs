@@ -20,11 +20,14 @@
 //! has a stale reply.
 //!
 //! Two gets are ended by their deadline while their query is kept, so no Final ends them: a NONE get
-//! is handed its reply as it comes and then ends on both libraries, which says the reply came before
-//! the deadline, and a LATEST get, which holds its reply, ends with no call on zenoh-pico and is
-//! handed what it held first on wz: the cell `z_get 0 scene-deadline-holding-a-reply`.
+//! is handed its reply as it comes on both libraries, which says the reply came before the deadline,
+//! and a LATEST get, which holds its reply, ends with no call on zenoh-pico and is handed what it held
+//! first on wz: the cell `z_get 0 scene-deadline-holding-a-reply`. Each then ends on zenoh-pico with
+//! the drop of its closure alone, which a get answered whole ends with too, and on wz after one error
+//! reply: the cell `z_get 0 scene-ended-before-every-final`. The last scene ends a get the same way by
+//! its peer's leaving, the session it asked of dropped with the query kept.
 //!
-//! A last get is answered once more, by a reply stamped with an id of no set byte, which names no
+//! One more get is answered once more, by a reply stamped with an id of no set byte, which names no
 //! clock: zenoh-pico cannot write such a timestamp
 //! (`vendor/zenoh-pico/src/protocol/codec/message.c` @ `_Z_DEBUG("Attempted to encode invalid ID 0");`),
 //! so what the reply call answers and whether the get hears it are measured on both libraries.
@@ -167,16 +170,34 @@ static void heard_reply(z_loaned_reply_t *reply, void *arg) {
 
 static void heard_end(void *arg) { heard_adds((heard_t *)arg, "end", 3); }
 
-/* A get whose query is answered once and kept past the get's deadline, so no Final ends it: the
-   calls of its closure, in order. The query is let go of after the end, and its Final adds none. */
-static void deadline_leg(const char *tag,
-                         const z_loaned_session_t *cli,
-                         const z_loaned_fifo_handler_query_t *qhandler,
-                         const z_loaned_keyexpr_t *ke,
-                         z_query_consolidation_t consolidation) {
-    static heard_t legs[2];
-    static int used = 0;
-    heard_t *heard = &legs[used++];
+static heard_t kept_legs[3];
+
+/* Whether the closure of `heard` was called with `word` within `turns` looks. */
+static bool heard_within(heard_t *heard, const char *word, int turns) {
+    bool came = false;
+    for (int turn = 0; turn < turns && !came; turn++) {
+        z_sleep_ms(50);
+        z_mutex_lock(z_loan_mut(heard->lock));
+        came = strstr(heard->said, word) != NULL;
+        z_mutex_unlock(z_loan_mut(heard->lock));
+    }
+    return came;
+}
+
+static void print_heard(const char *tag, heard_t *heard) {
+    z_mutex_lock(z_loan_mut(heard->lock));
+    printf("%s.heard=%s\n", tag, heard->said);
+    z_mutex_unlock(z_loan_mut(heard->lock));
+}
+
+/* A get whose query, taken into `q`, is answered once and kept: whether it stands so. */
+static bool kept_get(const char *tag,
+                     const z_loaned_session_t *cli,
+                     const z_loaned_fifo_handler_query_t *qhandler,
+                     const z_loaned_keyexpr_t *ke,
+                     z_query_consolidation_t consolidation,
+                     heard_t *heard,
+                     z_owned_query_t *q) {
     z_mutex_init(&heard->lock);
     z_owned_closure_reply_t rclosure;
     z_closure(&rclosure, heard_reply, heard_end, heard);
@@ -186,26 +207,31 @@ static void deadline_leg(const char *tag,
     gopts.timeout_ms = 3000;
     z_result_t get_rc = z_get(cli, ke, "", z_move(rclosure), &gopts);
     printf("%s.get.rc=%d\n", tag, (int)get_rc);
-    if (get_rc < 0) { return; }
-    z_owned_query_t q;
-    z_result_t q_rc = z_recv(qhandler, &q);
+    if (get_rc < 0) { return false; }
+    z_result_t q_rc = z_recv(qhandler, q);
     printf("%s.query.recv.rc=%d\n", tag, (int)q_rc);
-    if (q_rc != Z_OK) { return; }
+    if (q_rc != Z_OK) { return false; }
     z_owned_bytes_t body;
     z_bytes_copy_from_str(&body, "held");
-    printf("%s.reply.rc=%d\n", tag, (int)z_query_reply(z_loan(q), ke, z_move(body), NULL));
-    bool ended = false;
-    for (int turn = 0; turn < 600 && !ended; turn++) {
-        z_sleep_ms(50);
-        z_mutex_lock(z_loan_mut(heard->lock));
-        ended = strstr(heard->said, " end") != NULL;
-        z_mutex_unlock(z_loan_mut(heard->lock));
-    }
+    printf("%s.reply.rc=%d\n", tag, (int)z_query_reply(z_loan(*q), ke, z_move(body), NULL));
+    return true;
+}
+
+/* A get whose query is answered once and kept past the get's deadline, so no Final ends it: the
+   calls of its closure, in order. The query is let go of after the end, and its Final adds none. */
+static void deadline_leg(const char *tag,
+                         const z_loaned_session_t *cli,
+                         const z_loaned_fifo_handler_query_t *qhandler,
+                         const z_loaned_keyexpr_t *ke,
+                         z_query_consolidation_t consolidation) {
+    static int used = 0;
+    heard_t *heard = &kept_legs[used++];
+    z_owned_query_t q;
+    if (!kept_get(tag, cli, qhandler, ke, consolidation, heard, &q)) { return; }
+    heard_within(heard, " end", 600);
     z_drop(z_move(q));
     z_sleep_ms(200);
-    z_mutex_lock(z_loan_mut(heard->lock));
-    printf("%s.heard=%s\n", tag, heard->said);
-    z_mutex_unlock(z_loan_mut(heard->lock));
+    print_heard(tag, heard);
 }
 
 /* A reply stamped by an id of no set byte, which names no clock: what the reply call answers, and
@@ -292,10 +318,22 @@ int main(int argc, char **argv) {
     deadline_leg("latest-at-deadline", c, h, k, z_query_consolidation_latest());
     unnamed_clock_leg(z_loan(cli), z_loan(qhandler), z_loan(ke));
 
+    /* A get answered once whose peer then leaves: its session is dropped with the query kept, once
+       the get's closure had the reply. */
+    heard_t *left = &kept_legs[2];
+    z_owned_query_t q;
+    bool kept = kept_get("none-at-links-end", c, h, k, z_query_consolidation_none(), left, &q)
+                && heard_within(left, "held", 40);
+    printf("none-at-links-end.kept=%d\n", kept);
     z_drop(z_move(qable));
+    z_drop(z_move(srv));
+    if (kept) {
+        heard_within(left, " end", 600);
+        z_drop(z_move(q));
+        print_heard("none-at-links-end", left);
+    }
     z_drop(z_move(qhandler));
     z_drop(z_move(cli));
-    z_drop(z_move(srv));
     printf("done\n");
     return 0;
 }
@@ -377,8 +415,8 @@ fn anchors() -> Vec<&'static str> {
         "monotonic-mixed.query.recv.rc=0",
         "latest-mixed.query.recv.rc=0",
         "none-at-deadline.reply.rc=0",
-        "none-at-deadline.heard= held end",
         "latest-at-deadline.reply.rc=0",
+        "none-at-links-end.kept=1",
         "unnamed.get.rc=0",
         "unnamed.query.recv.rc=0",
         "done",
@@ -413,8 +451,9 @@ fn deliveries<'o>(stdout: &'o str, tag: &str) -> Vec<&'o str> {
 /// stamped by no clock is answered, are the same on wz's pico ABI and on the real
 /// `libzenohpico.so`. Of stamped replies zenoh-pico hands a MONOTONIC get every one and wz those
 /// later than the one before; an unstamped one is stale to neither, and leaves wz the time it had.
-/// A LATEST get its deadline ends is handed the reply it held and then ends on wz, and ends alone on
-/// zenoh-pico.
+/// A LATEST get its deadline ends is handed the reply it held first on wz, and never on zenoh-pico. A
+/// get that ends before its query's Final, by its deadline or by its peer's leaving, is told so by one
+/// error reply on wz and by nothing on zenoh-pico.
 /// Each is stated here as it is: turned red by either library handing another set, or by any other
 /// line that differs.
 // wz-proves: api-compat-pico wz->pico partial
@@ -458,29 +497,54 @@ fn reply_consolidation_delivers_identically_on_wz_and_libzenohpico() {
         "CONTROL: two replies of no time are both handed on, which the lines below hold wz to"
     );
 
-    let heard = |stdout: &'_ str| -> Vec<String> {
+    let heard = |stdout: &'_ str, tag: &str| -> Vec<String> {
         let said = stdout
             .lines()
-            .find_map(|line| line.strip_prefix("latest-at-deadline.heard="));
+            .find_map(|line| line.strip_prefix(tag)?.strip_prefix(".heard="));
         let calls = said.unwrap_or("nothing printed").split_whitespace();
         calls.map(String::from).collect()
     };
-    each_its_own(
-        &[JudgedCell::named("z_get 0 scene-deadline-holding-a-reply")],
-        Answer {
-            said: heard(&ref_stdout),
-            own: vec![String::from("end")],
-        },
-        Answer {
-            said: heard(&wz_stdout),
-            own: vec![String::from("held"), String::from("end")],
-        },
-    );
+    let untold = JudgedCell::named("z_get 0 scene-ended-before-every-final");
+    let held = JudgedCell::named("z_get 0 scene-deadline-holding-a-reply");
+    for (tag, cells, on_pico, on_wz) in [
+        (
+            "none-at-deadline",
+            &[untold][..],
+            &["held", "end"][..],
+            &["held", "error", "end"],
+        ),
+        (
+            "latest-at-deadline",
+            &[held, untold],
+            &["end"],
+            &["held", "error", "end"],
+        ),
+        (
+            "none-at-links-end",
+            &[untold],
+            &["held", "end"],
+            &["held", "error", "end"],
+        ),
+    ] {
+        each_its_own(
+            cells,
+            Answer {
+                said: heard(&ref_stdout, tag),
+                own: on_pico.iter().map(|call| call.to_string()).collect(),
+            },
+            Answer {
+                said: heard(&wz_stdout, tag),
+                own: on_wz.iter().map(|call| call.to_string()).collect(),
+            },
+        );
+    }
 
     let judged = [
         "monotonic.delivered",
         "monotonic-mixed.delivered",
+        "none-at-deadline.heard",
         "latest-at-deadline.heard",
+        "none-at-links-end.heard",
     ];
     let compared = |line: &&str| !judged.iter().any(|start| line.starts_with(start));
     let wz: Vec<&str> = wz_stdout.lines().filter(compared).collect();

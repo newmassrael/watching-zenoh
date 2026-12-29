@@ -45,13 +45,13 @@ fn read(frame: &[u8]) -> (u64, Priority, usize) {
     (sn, priority, messages.len())
 }
 
-/// A batch size of 0 is one never stated, on either side: the budget is the wire's ceiling and not
-/// nothing. Turned red by a 0 read as a bound.
+/// A batch size this side leaves unset, a configured 0, and one its peer states none of are no
+/// bound: the budget is the wire's ceiling and not nothing. Turned red by either read as a bound.
 #[test]
-fn a_batch_of_zero_bounds_nothing_on_either_side() {
+fn a_batch_left_unset_bounds_nothing_on_either_side() {
     let (actions, _link) = with_peer_batch(RecordingLink::default(), None);
     assert_eq!(actions.negotiated_batch_mtu(), usize::from(u16::MAX));
-    actions.set_peer_init_caps(Some(PeerInitCaps::from_init_body(Some((0, 0)))));
+    actions.set_peer_init_caps(Some(PeerInitCaps::from_init_body(None)));
     assert_eq!(actions.negotiated_batch_mtu(), usize::from(u16::MAX));
 }
 

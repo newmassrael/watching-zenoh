@@ -2146,20 +2146,6 @@ impl OutboundTx {
         st.give_spare(lane, buf);
     }
 
-    /// How many spare buffers are kept, over every lane. For a test to wait until the writer
-    /// has given one back.
-    #[cfg(all(test, feature = "transport-link-tcp"))]
-    pub(crate) fn spare_count(&self) -> usize {
-        self.shared
-            .state
-            .lock()
-            .expect("outbound lanes poisoned")
-            .spare
-            .iter()
-            .map(Vec::len)
-            .sum()
-    }
-
     /// Have the writer run `hook` whenever it is about to wait with nothing queued: the
     /// session's flush of the batch frames it holds, which hands them to this queue.
     ///

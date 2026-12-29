@@ -30,8 +30,15 @@ fn no_jobs() -> HostOut {
     unsafe fn refuse(_at: *const (), _job: JobOut) -> bool {
         false
     }
-    // SAFETY: `refuse` reads nothing.
-    unsafe { HostOut::new(core::ptr::null(), refuse) }
+    /// Told of no block's jobs: none is started.
+    unsafe fn told(
+        _at: *const (),
+        _block: usize,
+        _jobs: core::ptr::NonNull<crate::advanced_subscriber::host::SourceJob>,
+    ) {
+    }
+    // SAFETY: neither reads anything.
+    unsafe { HostOut::new(core::ptr::null(), refuse, told) }
 }
 
 /// The [`Miss`] a source of `zid`/`eid` reports for `nb` skipped samples.
@@ -263,11 +270,11 @@ fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
     let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
     let d = Arc::clone(&delivered);
     // Declared before the state's place, so they stand until the state is dropped.
-    let mut span = Box::new(PendingSpan::empty());
+    let span = zero_span();
     let mut share = Box::new(None);
-    // SAFETY: the span is the test's box, zero, reached by nothing but the share, and both stand
-    // while the state does.
-    let held = unsafe { held_over(PendingSpan::at(NonNull::from(&mut *span)), &mut share) };
+    // SAFETY: the span is the test's, zero, reached by nothing but the share, and both stand while
+    // the state does.
+    let held = unsafe { held_over(PendingSpan::at(span.at()), &mut share) };
     let mut place = Box::<State>::new_zeroed();
     // SAFETY: the hold-back is the test's, reached by nothing but the state, and stands while it
     // does.
@@ -346,6 +353,13 @@ fn recovery_flush_reports_miss_for_unfilled_hole() {
     );
 }
 
+/// A span of the build's for a hold-back, zero.
+#[cfg(feature = "advanced-recovery")]
+fn zero_span() -> crate::advanced_subscriber::held::Leaked<PendingSpan> {
+    // SAFETY: zeroes are a span.
+    unsafe { crate::advanced_subscriber::held::Leaked::zeroed(|_| ()) }
+}
+
 /// The periodic requests `state` hands, in the order it hands them.
 #[cfg(feature = "advanced-recovery")]
 #[cfg(any(
@@ -353,15 +367,11 @@ fn recovery_flush_reports_miss_for_unfilled_hole() {
     not(feature = "periodic-jobs-per-source")
 ))]
 fn periodic(state: &mut State) -> Vec<RecoveryRequest> {
-    let mut requests = Vec::new();
-    state.periodic_requests(Job::Periodic, |request| {
-        requests.push(request);
-        true
-    });
-    requests
+    let mut from = 0;
+    core::iter::from_fn(|| state.periodic_next(Job::Periodic, &mut from)).collect()
 }
 
-/// R311y83 periodic-trigger unit (no session): `periodic_requests` re-asks
+/// R311y83 periodic-trigger unit (no session): `periodic_next` re-asks
 /// every retransmission source `_sn=last+1..` once, marking each with a GET
 /// in flight so a second tick is a no-op until the GET finalises.
 #[cfg(feature = "advanced-recovery")]
@@ -408,8 +418,8 @@ fn periodic_requests_reask_each_source_once() {
 }
 
 /// A get the host could not send leaves its source unmarked, so the next period asks it again, as
-/// zenoh-pico takes back the mark of a periodic get that failed. Turned red by a refused request
-/// whose mark stays: the source is then never asked again.
+/// zenoh-pico takes back the mark of a periodic get that failed. Turned red by a refused get whose
+/// end leaves the mark: the source is then never asked again.
 #[cfg(feature = "advanced-recovery")]
 #[cfg(any(
     feature = "periodic-jobs-at-declare",
@@ -419,12 +429,10 @@ fn periodic_requests_reask_each_source_once() {
 fn a_periodic_get_that_does_not_go_out_is_asked_again_the_next_period() {
     let mut state = silent(true);
     put(&mut state, src(&[0x01], 1), source_at(Some(4)));
-    let mut refused = 0;
-    state.periodic_requests(Job::Periodic, |_| {
-        refused += 1;
-        false
-    });
-    assert_eq!(refused, 1, "the source was asked");
+    let refused = periodic(&mut state);
+    assert_eq!(refused.len(), 1, "the source was asked");
+    // The end a host makes of a get it could not send.
+    state.finish_recovery(refused[0].tag);
     let again = periodic(&mut state);
     assert_eq!(
         again
@@ -440,16 +448,15 @@ fn a_periodic_get_that_does_not_go_out_is_asked_again_the_next_period() {
     );
 }
 
-/// A period's list holds a request for every row of a full table of sources, in the order met.
-/// Turned red by a list shorter than the table: the request past it would be dropped, its source
-/// left unasked for a period.
+/// A period asks every source of a full table, in the order met, whichever block its row lies in.
+/// Turned red by a walk of the rows that stops before the last: its source would go unasked.
 #[cfg(feature = "advanced-recovery")]
 #[cfg(any(
     feature = "periodic-jobs-at-declare",
     not(feature = "periodic-jobs-per-source")
 ))]
 #[test]
-fn a_periods_list_holds_every_source_of_a_full_table() {
+fn a_period_asks_every_source_of_a_full_table() {
     let mut state = silent(true);
     let rows = caps::MAX_ADVANCED_SOURCES;
     for eid in 0..rows {
@@ -457,7 +464,7 @@ fn a_periods_list_holds_every_source_of_a_full_table() {
         let [.., high, low] = eid.to_be_bytes();
         put(&mut state, src(&[0x01, high, low], eid), source_at(Some(0)));
     }
-    let list = state.periodic_list(Job::Periodic);
+    let list = periodic(&mut state);
     assert_eq!(
         list.iter().map(|r| r.source.eid()).collect::<Vec<_>>(),
         (0..rows)
@@ -465,8 +472,8 @@ fn a_periods_list_holds_every_source_of_a_full_table() {
             .collect::<Vec<_>>()
     );
     assert!(
-        state.periodic_list(Job::Periodic).is_empty(),
-        "every listed source has its get in flight"
+        periodic(&mut state).is_empty(),
+        "every source asked has its get in flight"
     );
 }
 
@@ -792,6 +799,52 @@ fn a_beacon_of_a_source_with_nothing_delivered_asks_with_its_get_out_under_zenoh
     );
 }
 
+/// A step that stops at a source's first live sample decides nothing of it but its source's job,
+/// asked for once: admitted again it goes on as any first sample does, or is held where a get of
+/// the source was asked meanwhile. A sample after it stops no more, and neither does one while a
+/// history is out. Turned red by a stop that starts no job, or by one that stands after the first.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_step_that_stops_at_a_first_sample_leaves_it_whole() {
+    let first = sequenced(4, 0xA4);
+    for asked in [false, true] {
+        let jobs = Arc::new(Mutex::new(Vec::<JobOut>::new()));
+        let seen = Arc::clone(&jobs);
+        let mut state = silent(true).with_source_jobs(Box::new(move |job| {
+            seen.lock().unwrap().push(job);
+            true
+        }));
+        state.stop_at_first(0);
+        let record = first.record();
+        let run = state.admit(Delivery(&record), true, NOW);
+        assert!(run.stopped_at_first());
+        assert!(state.lent_goes(&run).is_none());
+        assert_eq!(jobs.lock().unwrap().len(), 1);
+        if asked {
+            let source = SourceKey::Sequenced(src(&[0x02], 7));
+            assert!(state.late_source(&source, NOW).is_some());
+        }
+        let run = state.admit_first(Delivery(&record), NOW);
+        assert!(!run.stopped_at_first());
+        assert_eq!(state.lent_goes(&run).is_some(), !asked);
+        assert_eq!(jobs.lock().unwrap().len(), 1, "one job");
+        let next = sequenced(5, 0xA5);
+        let next = next.record();
+        assert!(!state.admit(Delivery(&next), true, NOW).stopped_at_first());
+    }
+    let mut state = machine(
+        Box::new(|_| {}),
+        MissHandlers::default(),
+        true,
+        1,
+        usize::MAX,
+    );
+    state.stop_at_first(0);
+    let record = first.record();
+    let run = state.admit(Delivery(&record), true, NOW);
+    assert!(!run.stopped_at_first(), "held for the history");
+}
+
 /// A machine walked with no engine's column hands each job's start and stop to its host's
 /// callback, the one outlet a walk stages them through: under zenoh's contract a source a live
 /// sample first meets has its job asked for while the history get is out, and again at the
@@ -831,8 +884,8 @@ fn a_machine_without_an_engine_hands_its_job_starts_and_stops_to_its_callback() 
     );
 
     let empty = SourceTag::of_word(word).slot() + 1;
-    let list = state.periodic_list(Job::Source(empty as u64));
-    assert!(list.is_empty());
+    let asked = state.periodic_next(Job::Source(empty as u64), &mut 0);
+    assert!(asked.is_none());
     assert_eq!(jobs.lock().unwrap()[2..], [JobOut::Stop(empty as u64)]);
 
     taking.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1176,6 +1229,193 @@ fn recovery_completing_mid_history_defers_flush() {
     );
 }
 
+/// A recovering machine that delivered 0 of the source `[0x02]/7` and has met its history's end,
+/// with the first bytes it delivers and the misses it tells.
+#[cfg(feature = "advanced-history")]
+#[allow(clippy::type_complexity)]
+fn past_its_first() -> (State, Arc<Mutex<Vec<u8>>>, Arc<Mutex<Vec<Miss>>>) {
+    let (delivered, misses) = <(Arc<Mutex<Vec<u8>>>, Arc<Mutex<Vec<Miss>>>)>::default();
+    let d = Arc::clone(&delivered);
+    let mut state = machine(
+        Box::new(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
+        recording_miss_handlers(Arc::clone(&misses)),
+        true,
+        0,
+        usize::MAX,
+    );
+    assert!(state.ingest(sequenced(0, 0), true, NOW).is_none());
+    (state, delivered, misses)
+}
+
+/// The hole the bounded history of a publisher met again leaves, 20 of the 100 it put meanwhile,
+/// is asked for at that get's end and told to nobody; the 20 answered again are handed on once.
+/// Turned red by a drain that gives up a hole nobody asked for (`SourceState::unasked`).
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_hole_a_bounded_history_leaves_is_asked_for_and_not_told() {
+    for live_first in [false, true] {
+        let (mut state, delivered, misses) = past_its_first();
+        let tag = state
+            .handle_late_publisher(&[0x02], 7, NOW)
+            .expect("the token asks the history");
+        for sn in 81..=100u8 {
+            assert!(state.ingest(sequenced(sn.into(), sn), false, NOW).is_none());
+        }
+        if live_first {
+            assert!(
+                state.ingest(sequenced(101, 101), true, NOW).is_none(),
+                "the history get is out"
+            );
+        }
+        let request = state
+            .finish_recovery(tag)
+            .expect("the hole is asked for at the history's end");
+        assert_eq!((request.from_sn, request.to_sn), (Some(1), None));
+        assert_eq!(*delivered.lock().unwrap(), [0], "what follows it waits");
+        for sn in 1..=100u8 {
+            let _ = state.ingest(sequenced(sn.into(), sn), false, NOW);
+        }
+        assert!(state.finish_recovery(request.tag).is_none());
+        let _ = state.ingest(sequenced(101, 101), true, NOW);
+        assert_eq!(
+            *delivered.lock().unwrap(),
+            (0..=101).collect::<Vec<u8>>(),
+            "each once and in order, live first {live_first}"
+        );
+        assert!(misses.lock().unwrap().is_empty());
+    }
+}
+
+/// What a hole's own recovery did not bring is told once and asked for no more. Turned red by an
+/// asked hole asked for again, or by one held for good.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_hole_asked_for_and_gone_is_told_once() {
+    let (mut state, delivered, misses) = past_its_first();
+    let tag = state
+        .handle_late_publisher(&[0x02], 7, NOW)
+        .expect("the token asks the history");
+    let _ = state.ingest(sequenced(5, 5), false, NOW);
+    let request = state.finish_recovery(tag).expect("1..=4 are asked for");
+    let _ = state.ingest(sequenced(4, 4), false, NOW);
+    assert!(state.finish_recovery(request.tag).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0, 4, 5]);
+    assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 3)]);
+    assert!(state.ingest(sequenced(6, 6), true, NOW).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0, 4, 5, 6]);
+    assert_eq!(misses.lock().unwrap().len(), 1);
+}
+
+/// A recovery whose answer brought the start of its hole and no more asks for the rest, as an
+/// answer cut short on its way does, and what that one brings none of is told once. Turned red by
+/// one get taken to have asked for good.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn the_rest_of_a_hole_answered_in_part_is_asked_for_again() {
+    let (mut state, delivered, misses) = past_its_first();
+    let first = state
+        .ingest(sequenced(6, 6), true, NOW)
+        .expect("the gap asks for 1..=5");
+    for sn in [1, 2] {
+        let _ = state.ingest(sequenced(sn.into(), sn), false, NOW);
+    }
+    let rest = state.finish_recovery(first.tag).expect("3..=5 are asked");
+    assert_eq!((rest.from_sn, rest.to_sn), (Some(3), None));
+    assert!(misses.lock().unwrap().is_empty());
+    let _ = state.ingest(sequenced(3, 3), false, NOW);
+    let rest = state.finish_recovery(rest.tag).expect("4 and 5 are asked");
+    assert!(state.finish_recovery(rest.tag).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3, 6]);
+    assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 2)]);
+}
+
+/// A hole that opened while a recovery was out, past what was held as it was asked, is asked for
+/// at its end, and the one it asked for is told. Turned red by a get taken to have asked past what
+/// its asker knew the publisher put.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_hole_past_what_a_recovery_asked_for_is_asked_for_next() {
+    let (mut state, delivered, misses) = past_its_first();
+    let first = state
+        .ingest(sequenced(2, 2), true, NOW)
+        .expect("the gap asks for 1");
+    assert!(state.ingest(sequenced(4, 4), true, NOW).is_none());
+    let next = state.finish_recovery(first.tag).expect("3 is asked for");
+    assert_eq!((next.from_sn, next.to_sn), (Some(3), None));
+    assert_eq!(*delivered.lock().unwrap(), [0, 2]);
+    assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 1)]);
+    assert!(state.finish_recovery(next.tag).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0, 2, 4]);
+    assert_eq!(misses.lock().unwrap().len(), 2);
+}
+
+/// A beacon's get asks up to the beacon's number and no further: a hole that runs past it is asked
+/// for whole, though it begins where the beacon's get did. Turned red by a hole judged by its first
+/// number alone.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_hole_past_a_beacons_get_is_asked_for() {
+    let (mut state, delivered, misses) = past_its_first();
+    let beacon = state
+        .handle_heartbeat(&[0x02], 7, 3, NOW)
+        .expect("a beacon ahead asks");
+    assert_eq!((beacon.from_sn, beacon.to_sn), (Some(1), Some(3)));
+    assert!(state.ingest(sequenced(6, 6), true, NOW).is_none());
+    let next = state
+        .finish_recovery(beacon.tag)
+        .expect("4 and 5 are asked");
+    assert_eq!((next.from_sn, next.to_sn), (Some(1), None));
+    assert!(misses.lock().unwrap().is_empty());
+    assert!(state.finish_recovery(next.tag).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0, 6]);
+    assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 5)]);
+}
+
+/// The holes every publisher's history leaves are asked for one source after another once the last
+/// such get ended, and none before. Turned red by a history's end that gives them up, or by a walk
+/// (`State::next_hole`) that asks while a history is out.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn the_holes_a_history_of_all_leaves_are_asked_for_at_its_end() {
+    let (mut state, delivered, misses) = past_its_first();
+    state.open_global_history_slot();
+    state.open_global_history_slot();
+    let _ = state.ingest(sequenced(3, 3), false, NOW);
+    state.finish_history();
+    assert!(state.next_hole(&mut 0).is_none(), "one is still out");
+    state.finish_history();
+    let mut from = 0;
+    let request = state.next_hole(&mut from).expect("1 and 2 are asked for");
+    assert_eq!((request.from_sn, request.to_sn), (Some(1), None));
+    assert!(state.next_hole(&mut from).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0]);
+    for sn in [1, 2] {
+        let _ = state.ingest(sequenced(sn.into(), sn), false, NOW);
+    }
+    assert!(state.finish_recovery(request.tag).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3]);
+    assert!(misses.lock().unwrap().is_empty());
+}
+
+/// A subscriber that recovers no hole asks for none at a history's end: what the get brought goes
+/// on and the hole is told. Turned red by an end that holds back for a recovery it never asks.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_subscriber_with_no_recovery_gives_up_the_hole_at_its_historys_end() {
+    let (mut state, delivered, misses) = past_its_first();
+    state.retransmission = false;
+    seq_mut(&mut state, &src(&[0x02], 7)).last_delivered = None;
+    let tag = state
+        .handle_late_publisher(&[0x02], 7, NOW)
+        .expect("the token asks the history");
+    for sn in [2, 5] {
+        let _ = state.ingest(sequenced(sn.into(), sn), false, NOW);
+    }
+    assert!(state.finish_recovery(tag).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0, 2, 5]);
+    assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 2)]);
+}
+
 /// Every token of a late publisher asks its history, a get of it out or not, as both upstreams'
 /// liveliness callbacks count one more get for each; independent of `retransmission` (a history
 /// trigger). Turned red by a token that asks nothing while a get of its source is out.
@@ -1322,89 +1562,51 @@ fn from_publisher(eid: u32, sn: u32, payload: Vec<u8>) -> Sample {
     s
 }
 
-/// A source met while every row is taken takes the row of the idle source met longest ago, and
-/// the others keep theirs; while every row is busy (a get in flight), the new source's sample is
-/// delivered as it came and takes no row.
-///
-/// # Control
-///
-/// A table that took the row met most recently (`max_by_key` for `min_by_key` in
-/// `Sources::entry`) lets source 0 go, which reds the second assertion; one that took a busy row
-/// reds the last two.
+/// A source met while every row is taken has none and its samples go on as they come, twice where
+/// they come twice, and every source that has a row keeps it and its order: a late or a repeated
+/// sample of the first still goes no further, and a hole of the last is still told. Turned red by a
+/// new source that takes the row of another, which the sources past the table would then each do
+/// to the next.
 #[cfg(feature = "advanced-recovery")]
 #[test]
-fn a_new_source_takes_the_row_of_the_idle_one_met_longest_ago() {
+fn a_source_past_the_table_takes_the_row_of_none() {
     let rows = u32::try_from(caps::MAX_ADVANCED_SOURCES).expect("a table of a u32 of rows");
-    assert!(rows >= 2, "the test meets two sources at least");
-    let delivered = Arc::new(Mutex::new(Vec::<u32>::new()));
+    let delivered = Arc::new(Mutex::new(Vec::<(u32, u32)>::new()));
+    let misses = Arc::new(Mutex::new(Vec::new()));
     let d = Arc::clone(&delivered);
     let mut state = machine(
-        Box::new(move |s: Sample| d.lock().unwrap().push(s.source_info.unwrap().eid())),
-        MissHandlers::default(),
-        true,
+        Box::new(move |s: Sample| {
+            let source = s.source_info.unwrap();
+            d.lock().unwrap().push((source.eid(), source.sn()));
+        }),
+        recording_miss_handlers(Arc::clone(&misses)),
+        false,
         0,
         usize::MAX,
     );
-    for eid in 0..rows {
-        assert!(state
-            .handle_recovered(&from_publisher(eid, 0, vec![0]).record(), NOW)
-            .is_none());
-    }
-    // Source 0 is met again, so source 1 is the one met longest ago.
-    assert!(state
-        .handle_recovered(&from_publisher(0, 1, vec![0]).record(), NOW)
-        .is_none());
-    assert!(state
-        .handle_recovered(&from_publisher(rows, 0, vec![0]).record(), NOW)
-        .is_none());
-    assert!(has(&state, &src(&[0x02], rows)));
-    assert!(
-        has(&state, &src(&[0x02], 0)),
-        "the source met again keeps its row"
-    );
-    assert!(
-        !has(&state, &src(&[0x02], 1)),
-        "the source met longest ago gave its row"
-    );
-
-    // Every row busy: a new source has none, and its sample still goes on.
-    for (_, _, row) in state.sources.iter_mut() {
-        row.pending_queries = 1;
+    for sn in 0..2 {
+        for eid in 0..rows {
+            let _ = state.handle_live(&from_publisher(eid, sn, vec![0]).record(), NOW);
+        }
     }
     delivered.lock().unwrap().clear();
-    assert!(state
-        .handle_recovered(&from_publisher(rows + 1, 0, vec![0]).record(), NOW)
-        .is_none());
-    assert_eq!(*delivered.lock().unwrap(), vec![rows + 1]);
-    assert!(
-        !has(&state, &src(&[0x02], rows + 1)),
-        "no busy row is taken"
-    );
-}
-
-/// While a get of every publisher's history is out, a source something of which was delivered keeps
-/// its row, idle as it is: forgotten, that get's replies would hand its history on once more. The
-/// CONTROL is the same table once the history is in. Turned red by a row given to a new source
-/// while the history is out.
-#[cfg(feature = "advanced-history")]
-#[test]
-fn a_delivered_source_keeps_its_row_while_every_history_is_asked_for() {
-    let rows = u32::try_from(caps::MAX_ADVANCED_SOURCES).expect("a table of a u32 of rows");
-    let mut state = silent(true);
-    for eid in 0..rows {
-        put(&mut state, src(&[0x02], eid), source_at(Some(0)));
+    for (eid, sn) in [
+        (rows, 0),
+        (rows + 1, 5),
+        (rows, 0),
+        (0, 1),
+        (0, 0),
+        (rows - 1, 3),
+    ] {
+        let _ = state.handle_live(&from_publisher(eid, sn, vec![0]).record(), NOW);
     }
-    state.open_global_history_slot();
-    assert!(state
-        .handle_recovered(&from_publisher(rows, 0, vec![0]).record(), NOW)
-        .is_none());
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [(rows, 0), (rows + 1, 5), (rows, 0), (rows - 1, 3)]
+    );
+    assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], rows - 1, 1)]);
     assert!(!has(&state, &src(&[0x02], rows)));
     assert!((0..rows).all(|eid| has(&state, &src(&[0x02], eid))));
-    state.finish_history();
-    assert!(state
-        .handle_recovered(&from_publisher(rows, 1, vec![0]).record(), NOW)
-        .is_none());
-    assert!(has(&state, &src(&[0x02], rows)), "CONTROL");
 }
 
 /// A gap's samples are held in the subscriber's ring until one finds no room; then what the
@@ -1618,7 +1820,7 @@ fn both_kinds_of_source_share_one_table_each_row_of_its_own_kind() {
 #[cfg(feature = "advanced-recovery")]
 #[test]
 fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
-    let mut span = PendingSpan::empty();
+    let span = zero_span();
     let mut share = None;
     #[cfg(feature = "advanced-history")]
     let mut lost = 0;
@@ -1627,7 +1829,7 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
     let mut drained = source_at(Some(4));
     // SAFETY: the test's span, zero, reached by nothing but the outlet's hold-back, which the share
     // and the span outlive.
-    let held = unsafe { held_over(PendingSpan::at(NonNull::from(&mut span)), &mut share) };
+    let held = unsafe { held_over(PendingSpan::at(span.at()), &mut share) };
     let mut out = Outlet {
         held,
         overflow: Overflow::EvictOldest,
@@ -1926,6 +2128,48 @@ fn a_lent_hold_back_that_evicts_gives_up_the_wait_when_full() {
     unsafe { place.assume_init_drop() };
 }
 
+/// A publisher whose history is on its way has its first samples waited for, and one the span has no
+/// room for that comes before all that waits goes on at once, whatever the span does when full, with
+/// what waits kept and handed on in its turn. Turned red by one refused, or by the later ones handed on
+/// before it: either loses the publisher's oldest with no miss told.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_first_sample_a_full_hold_back_has_no_room_for_goes_on_before_what_waits() {
+    for overflow in [Overflow::EvictOldest, Overflow::RefuseNew] {
+        let bytes = bytes_of_records(2, &sequenced(0, 0).record());
+        let mut words = vec![u64::MAX; bytes.div_ceil(8)];
+        let span = span_of(&mut words, bytes);
+        let (delivered, misses) = (
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(Mutex::new(Vec::new())),
+        );
+        let mut share = None;
+        let mut place = Box::<State>::new_zeroed();
+        // SAFETY: as the test above's.
+        let state =
+            unsafe { over_lent(&mut place, &mut share, span, overflow, &delivered, &misses) };
+        let request = state
+            .handle_heartbeat(&[0x02], 7, 4, NOW)
+            .expect("the beacon asks for a history");
+        for sn in [3, 4] {
+            assert!(state.ingest(sequenced(sn, 0), true, NOW).is_none());
+        }
+        assert!(delivered.lock().unwrap().is_empty(), "both wait");
+        assert!(
+            state.handle_heartbeat(&[0x02], 7, 5, NOW).is_none(),
+            "a beacon asks no more while they wait"
+        );
+        for sn in 0..3 {
+            let _ = state.ingest(sequenced(sn, 0), false, NOW);
+        }
+        state.finish_recovery(request.tag);
+        assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3, 4], "{overflow:?}");
+        assert!(misses.lock().unwrap().is_empty(), "{overflow:?}");
+        // SAFETY: as the test above's.
+        unsafe { place.assume_init_drop() };
+    }
+}
+
 /// A machine whose lent ring refuses new samples keeps what it holds when full: the new sample is
 /// neither held nor delivered, and is a hole its source's recovery fills. Turned red by a refusal
 /// that flushes what is held (sn 2 and 3 delivered before sn 1) or delivers the refused sample.
@@ -2145,8 +2389,8 @@ fn a_lent_hold_back_is_refused_misaligned_or_short() {
 #[cfg(feature = "engine-host")]
 #[test]
 fn a_hold_back_span_holds_the_samples_it_is_sized_for() {
-    let mut inline = Box::new(PendingSpan::empty());
-    let span = PendingSpan::at(NonNull::from(&mut *inline));
+    let inline = zero_span();
+    let span = PendingSpan::at(inline.at());
     let built = caps::ADVANCED_SUBSCRIBER_PENDING_BYTES;
     assert_eq!(Some(span.len()), span_aligned(built));
     let zid = [6; 16];

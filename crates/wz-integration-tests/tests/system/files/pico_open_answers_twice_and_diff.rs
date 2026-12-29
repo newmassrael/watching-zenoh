@@ -10,16 +10,18 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
+use wz_codecs::wire_const::T_MID_CLOSE;
 use wz_host_test_support::stall::until;
 use wz_integration_tests::common::{
     wz_capi_pico_cdylib, zenoh_pico_library_dir, zenoh_pico_shared_library,
 };
 use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 use wz_session_wire_fixtures::{
-    craft_initack_wire_with_caps, craft_initack_wire_with_patch, T_MID_KEEP_ALIVE,
+    craft_initack_wire_with_caps, craft_initack_wire_with_patch, craft_openack_wire_with_lease,
+    T_MID_KEEP_ALIVE, T_MID_OPEN,
 };
 
-use super::one_dialled_peer::{answer, dial_of, printed, session_of};
+use super::one_dialled_peer::{answer, dial_of, printed, read_message, send, session_of};
 use super::pico_node_lists_twice_and_diff::compiled;
 
 /// Opens a client on the connect locators the command line gives behind its connect timeout, in
@@ -105,9 +107,9 @@ fn answered(program: &Path, reply: &[u8]) -> (String, Vec<u8>) {
 }
 
 /// A client whose InitSyn is answered with an InitAck of a wider resolution than it offered, with
-/// one of a newer patch, or with a message that is no InitAck, answers the same code on both
+/// one of a newer patch, with one past both, or with a message that is no InitAck, answers the same code on both
 /// libraries, whose open tells the three apart (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`, and of the patch, `ret = _Z_ERR_GENERIC;`). What the
+/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`, and of the patch, read last, `ret = _Z_ERR_GENERIC;`). What the
 /// peer then reads is each library's own: nothing from zenoh-pico, a Close from wz, GENERIC for the
 /// patch, an extension of the InitAck, and INVALID for the rest: cell `z_open 0 scene-refused-answer`.
 /// Turned red by a refused answer read as any failed open, or a session that ends its handshake
@@ -124,10 +126,14 @@ fn a_refused_answer_names_its_cause_and_tells_the_peer() {
     let init_ack = |resolution| craft_initack_wire_with_caps(&[0xC0, 0x01], resolution, 1024);
     // Both offer the patch 1.
     let newer_patch = craft_initack_wire_with_patch(&[0xC0, 0x01], 2);
+    let mut both = newer_patch.clone();
+    // The byte of the resolutions, behind the header, the version, the role and an id of four.
+    both[7] = 0x0b;
     for (case, reply, code, reason) in [
         ("sequence numbers", init_ack(0x0b), "open=-101\n", 0x02),
         ("request ids", init_ack(0x0e), "open=-101\n", 0x02),
         ("a newer patch", newer_patch, "open=-128\n", 0x00),
+        ("a newer patch and the numbers", both, "open=-128\n", 0x00),
         ("a KeepAlive", vec![T_MID_KEEP_ALIVE], "open=-117\n", 0x02),
     ] {
         let said = |program| (case, answered(program, &reply));
@@ -144,6 +150,56 @@ fn a_refused_answer_names_its_cause_and_tells_the_peer() {
             },
         );
     }
+}
+
+/// What `program` says when the peer it dials answers under the program's own id, and the message it
+/// wrote to that peer next, whose handshake goes on where that message is an OpenSyn.
+fn answered_by_itself(program: &Path) -> (String, Vec<u8>) {
+    let (listener, locator) = listener();
+    let mut program = run(program, &["none", &locator]);
+    let mut link = dial_of(&mut program, &listener).expect("the program dials its one locator");
+    let init_syn = read_message(&mut link);
+    // The role and the length of the id, then the id: the InitAck repeats both.
+    let id = init_syn[2] >> 4;
+    let mut reply = craft_initack_wire_with_caps(&[0xC0, 0x01], 0x0a, 1024);
+    reply[2] = id << 4 | reply[2] & 0x0f;
+    reply.splice(3..7, init_syn[3..4 + usize::from(id)].iter().copied());
+    send(&mut link, &reply);
+    let next = read_message(&mut link);
+    let message = next[0] & 0x1f;
+    // A Close says its reason; an OpenSyn's fields are each library's own.
+    let told = if message == T_MID_CLOSE {
+        vec![message, next[1]]
+    } else {
+        send(&mut link, &craft_openack_wire_with_lease(0, 600_000));
+        vec![message]
+    };
+    link.read_to_end(&mut Vec::new()).expect("the link's end");
+    (said(program), told)
+}
+
+/// A client answered under its own id opens a session with itself on zenoh-pico, which compares
+/// the two nowhere, and none on wz, whose Close tells the peer the link is to itself, as zenoh's
+/// does: cell `z_open 0 scene-own-id`. Turned red by an answer whose id is not compared, or one
+/// refused as a message that does not read.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
+            whose ignored-test sweep carries no --skip token this file matches"]
+fn an_answer_of_the_clients_own_id_opens_no_session() {
+    let dir = tempfile::tempdir().expect("tempdir for the compiled programs");
+    let (on_pico, on_wz) = programs(dir.path());
+    each_its_own(
+        &[JudgedCell::named("z_open 0 scene-own-id")],
+        Answer {
+            said: answered_by_itself(&on_pico),
+            own: ("open=0\n".to_owned(), vec![T_MID_OPEN]),
+        },
+        Answer {
+            said: answered_by_itself(&on_wz),
+            own: ("open=-102\n".to_owned(), vec![T_MID_CLOSE, 0x07]),
+        },
+    );
 }
 
 /// What `program` says when the first locator it dials is silent and the second answers as a peer

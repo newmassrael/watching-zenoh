@@ -1,0 +1,12 @@
+title = "a step lays its refusals off its line"
+design = "docs/size/steps/decl-receive.md"
+section = "65"
+status = "branch"
+branch = "drx-seldom-arms-1228"
+change = "Ieb27957581f2df07bf49b832cbcfa79eabd9720c"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-78"]
+estimate = [-20, 20]
+deletes = ["a read's call of delivers_here", "the walk of the delivering threads' places in each body that asks"]

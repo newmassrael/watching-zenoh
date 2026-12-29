@@ -68,10 +68,24 @@ impl HandOut {
     }
 }
 
-/// How a query the router handed a hosted queryable is answered: each call writes one reply into
-/// a responder built as the router's handler's was, and the last drop of it lets the router send
-/// the query's Final.
-pub type RoutedReply = Arc<dyn Fn(&mut dyn FnMut(&mut dyn ReplyOut)) + Send + Sync>;
+/// What answers a query the router handed a hosted queryable: the last drop of it lets the router
+/// send the query's Final.
+pub trait AnswersRouted: Send + Sync {
+    /// Write one reply into a responder built as the router's handler's was.
+    fn reply(&self, answer: &mut dyn FnMut(&mut dyn ReplyOut));
+
+    /// Hold the replies sent to the face that asked, where its session sends them with the Final
+    /// ([`crate::face_io::FaceIo::hold_replies`]), and say whether this call raised the hold,
+    /// which its caller ends with [`Self::end_with_replies`].
+    fn hold_replies(&self) -> bool;
+
+    /// Drop this, then end the hold [`Self::hold_replies`] raised: the Final a last drop sends
+    /// leaves with the replies held.
+    fn end_with_replies(self: Arc<Self>);
+}
+
+/// How a query the router handed a hosted queryable is answered.
+pub type RoutedReply = Arc<dyn AnswersRouted>;
 
 /// The session as the router's local face. `H` is what the engine hosts an entity of the session
 /// as, kept by the row's word (`DeclaredRow::to_bits`) so the engine can let go of it by its row.
@@ -1066,10 +1080,14 @@ mod tests {
                 self.0.fetch_add(1, Ordering::Relaxed);
             }
         }
-        let held = Final(Arc::clone(count));
-        Arc::new(move |_: &mut dyn FnMut(&mut dyn ReplyOut)| {
-            let _ = &held;
-        })
+        impl AnswersRouted for Final {
+            fn reply(&self, _: &mut dyn FnMut(&mut dyn ReplyOut)) {}
+            fn hold_replies(&self) -> bool {
+                false
+            }
+            fn end_with_replies(self: Arc<Self>) {}
+        }
+        Arc::new(Final(Arc::clone(count)))
     }
 
     /// A row is hosted once: a second host of it makes nothing, and unhosting it gives back what

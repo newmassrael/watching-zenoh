@@ -181,11 +181,12 @@ struct Answers {
 
 /// No get ends as answered while a reply its queryable was answered `Ok` for is missing: the
 /// stream takes nothing while the first answers are made, each a message its whole wait lets go of,
-/// and takes all again before the rest, whose Final then leaves. Each answer its link let go of is
+/// and takes all again before the rest, whose Final then leaves behind an Err that says the answer was
+/// cut. Each answer its link let go of is
 /// refused to the callback in the call that makes it, a reply, an Err and a reply cut after its
 /// first fragment alike, and each after it is heard, though the numbers of the lost are never seen.
 /// CONTROL: an answer was lost. Turned red by an answer its link let go of answered `Ok` with the
-/// Final sent behind it.
+/// Final sent behind it, or by a Final read as the end of the whole.
 #[test]
 fn no_final_follows_a_lost_reply_answered_as_sent() {
     let long = 2 * usize::from(super::client_config().batch_size) + 100;
@@ -264,13 +265,17 @@ fn answered_through_a_loss(case: &Answers) {
             let of = |kind: &str| s.answers.iter().filter(|a| **a == kind).count();
             (of("reply"), of("final"))
         });
-        assert!(heard < replies, "CONTROL: an answer was lost");
         let told = made.iter().filter(|answer| answer.is_ok()).count();
+        assert!(told < replies, "CONTROL: an answer was lost");
         assert_eq!(
             (heard, finals),
-            (told, 1),
-            "{replies} answers of {lens:?} B: the answers told as sent, and the Final"
+            (told + 1, 1),
+            "{replies} answers of {lens:?} B: the answers told as sent, an Err that says the \
+             answer was cut, and the Final"
         );
+        let last = router.seen(|s| s.responses.last().cloned().flatten());
+        let cut = wz_session_core::reply_stage::ReplyParts::CUT_PAYLOAD;
+        assert_eq!(last.as_deref(), Some(cut), "the Err last");
         let lost = Err(ReplyError::NoRoom);
         assert!(
             made.iter().take(room_at).all(|answer| *answer == lost),
@@ -295,14 +300,15 @@ enum Loses {
 }
 
 /// Where the replies of an answer are held for its Final, a held frame its link let go of carried
-/// replies already told as sent: the query is then ended with no Final, so its requester never takes
-/// a short answer for a whole one, and each reply after the loss is refused, one made later of a kept
+/// replies already told as sent: the query then ends with an Err before its Final, or with neither
+/// where the link took nothing as it ended, so its requester never takes a short answer for a whole
+/// one, and each reply after the loss is refused, one made later of a kept
 /// query among them. The query after it is answered whole. CONTROL: an answer that loses nothing is
-/// heard whole, its Final after it. Turned red by a Final sent behind a lost frame, by a reply
+/// heard whole, its Final after it. Turned red by a Final sent behind a lost frame with nothing said, by a reply
 /// taken after one, or by a mark that outlives the query.
 #[cfg(feature = "query-replies-with-final")]
 #[test]
-fn no_final_follows_a_held_reply_that_was_lost() {
+fn an_error_precedes_the_final_of_a_held_reply_that_was_lost() {
     for (loses, keeps_query) in [
         (Loses::Nothing, false),
         (Loses::Nothing, true),
@@ -377,30 +383,25 @@ fn held_through_a_loss(loses: Loses, keeps_query: bool) {
     }
     sim.rest(&client);
     assert!(!SessionDrive::is_closed(&*client), "the session is kept");
-    let heard = |of: u32| {
-        router.seen(|s| {
-            let count = |kind: &str| {
-                s.answers
-                    .iter()
-                    .zip(&s.answer_ids)
-                    .filter(|(answer, id)| **answer == kind && **id == of)
-                    .count()
-            };
-            (count("reply"), count("final"))
-        })
-    };
+    let heard = |of: u32| super::queryable::heard_of(&router, of);
     let made = made.lock().unwrap().clone();
     let told = made.iter().filter(|answer| answer.is_ok()).count();
     let what = format!("{loses:?}, kept: {keeps_query}: {made:?}");
     if loses == Loses::Nothing {
         assert_eq!(told, made.len(), "CONTROL: {what}");
-        assert_eq!(heard(70), (told, 1), "CONTROL: {what}");
+        assert_eq!(heard(70), (told, 0, 1), "CONTROL: {what}");
     } else {
         assert!(
             heard(70).0 < told,
             "CONTROL: a reply told as sent was lost: {what}"
         );
-        assert_eq!(heard(70).1, 0, "no Final: {what}");
+        // Ended while the link took nothing: neither found room.
+        let ends = usize::from(loses != Loses::AtTheEnd || keeps_query);
+        assert_eq!(
+            (heard(70).1, heard(70).2),
+            (ends, ends),
+            "an Err first: {what}"
+        );
         let lost = Err(ReplyError::NoRoom);
         let last = made.last().copied();
         if loses == Loses::AtTheEnd && !keeps_query {
@@ -418,7 +419,7 @@ fn held_through_a_loss(loses: Loses, keeps_query: bool) {
         sim.rest(&client);
     }
     assert!(router.seen(|s| s.answers.len()) > before, "{what}");
-    assert_eq!(heard(71), (replies, 1), "the query after it: {what}");
+    assert_eq!(heard(71), (replies, 0, 1), "the query after it: {what}");
 }
 
 /// While a program's blocking put waits for its link's room, the session's own lock is free, so

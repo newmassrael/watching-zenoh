@@ -386,7 +386,7 @@ fn the_door_builds_the_bytes_the_independent_oracle_lays() {
     same(
         "initsyn",
         r#"{"message":"init_syn","version":9,"whatami":"peer","zid":"b0b1b2b3",
-           "resolution":{"frame_sn":"8bit","request_id":"8bit"},"batch_size":0}"#
+           "resolution":{"frame_sn":"8bit","request_id":"8bit"},"batch_size":65535}"#
             .into(),
         oracle::craft_initsyn_wire(),
     );
@@ -394,7 +394,7 @@ fn the_door_builds_the_bytes_the_independent_oracle_lays() {
         "initack",
         format!(
             r#"{{"message":"init_ack","version":9,"whatami":"peer","zid":"a0a1a2a3",
-               "resolution":{{"frame_sn":"8bit","request_id":"8bit"}},"batch_size":0,
+               "resolution":{{"frame_sn":"8bit","request_id":"8bit"}},"batch_size":65535,
                "cookie":"{}"}}"#,
             hex(&cookie)
         ),
@@ -421,7 +421,7 @@ fn the_door_builds_the_bytes_the_independent_oracle_lays() {
             "initack with patch",
             format!(
                 r#"{{"message":"init_ack","version":9,"whatami":"peer","zid":"a0a1a2a3",
-                   "resolution":{{"frame_sn":"8bit","request_id":"8bit"}},"batch_size":0,
+                   "resolution":{{"frame_sn":"8bit","request_id":"8bit"}},"batch_size":65535,
                    "cookie":"{}","extensions":[{{"id":7,"z64":{level}}}]}}"#,
                 hex(&cookie)
             ),
@@ -431,7 +431,7 @@ fn the_door_builds_the_bytes_the_independent_oracle_lays() {
             "initsyn with patch",
             format!(
                 r#"{{"message":"init_syn","version":9,"whatami":"peer","zid":"b0b1b2b3",
-                   "resolution":{{"frame_sn":"8bit","request_id":"8bit"}},"batch_size":0,
+                   "resolution":{{"frame_sn":"8bit","request_id":"8bit"}},"batch_size":65535,
                    "extensions":[{{"id":7,"z64":{level}}}]}}"#
             ),
             oracle::craft_initsyn_wire_with_patch(level),
@@ -442,7 +442,7 @@ fn the_door_builds_the_bytes_the_independent_oracle_lays() {
             "initsyn with region",
             format!(
                 r#"{{"message":"init_syn","version":9,"whatami":"peer","zid":"b0b1b2b3",
-                   "resolution":{{"frame_sn":"8bit","request_id":"8bit"}},"batch_size":0,
+                   "resolution":{{"frame_sn":"8bit","request_id":"8bit"}},"batch_size":65535,
                    "extensions":[{{"id":8,"zbuf":"{}"}}]}}"#,
                 hex(region)
             ),
@@ -452,7 +452,7 @@ fn the_door_builds_the_bytes_the_independent_oracle_lays() {
     same(
         "initsyn as client",
         r#"{"message":"init_syn","version":9,"whatami":"client","zid":"b0b1b2b3",
-           "resolution":{"frame_sn":"8bit","request_id":"8bit"},"batch_size":0}"#
+           "resolution":{"frame_sn":"8bit","request_id":"8bit"},"batch_size":65535}"#
             .into(),
         oracle::craft_initsyn_wire_as_client(),
     );

@@ -1290,18 +1290,13 @@ mod tests {
 
     /// A session becomes a node only with the values its router does: each value of each policy,
     /// selected alone over one that does become a node, keeps it from it exactly where the
-    /// declaration leaves the value out, and is named. A build that leaves out the answer to a
-    /// peer's Interest has no session that becomes one. Turned red by
+    /// declaration leaves the value out, and is named. Turned red by
     /// `SessionPolicy::kept_from_node` that reads another policy's value, or passes over a
     /// policy the build has no row of.
     #[test]
     fn a_value_the_router_does_not_do_keeps_a_session_from_a_node() {
-        use crate::policy::{InterestAnswer, OFF_NODE_UNCARRIED, POLICIES, RUNS_ON_NODE};
-        let mut node = SessionPolicy::defaults();
-        if node.select_interest_answer(InterestAnswer::On).is_err() {
-            assert_eq!(node.kept_from_node(), Some("interest-answer"));
-            return;
-        }
+        use crate::policy::{OFF_NODE_UNCARRIED, POLICIES, RUNS_ON_NODE};
+        let node = SessionPolicy::defaults();
         assert_eq!(OFF_NODE_UNCARRIED, [""; 0]);
         assert_eq!(
             node.kept_from_node(),

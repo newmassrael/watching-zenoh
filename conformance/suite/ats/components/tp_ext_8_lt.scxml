@@ -59,31 +59,7 @@
   <xi:include href="../states/acking.scxml"/>
   <xi:include href="../states/accepting.scxml"/>
   <xi:include href="../states/declaring_subscriber.scxml"/>
-  <state id="sending">
-    <onentry>
-      <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendPush"
-            sce:template-args="sn key first"/>
-      <sce:start-timer timer="t_answer"/>
-    </onentry>
-    <transition sce:receive="ut" sce:test-template="SampleOf" sce:template-args="subscriber keyexpr first"
-                target="refusing">
-      <sce:stop-timer timer="t_answer"/>
-    </transition>
-    <transition sce:receive="ut" sce:test-template="ObservationsLost" target="resetting">
-      <sce:stop-timer timer="t_answer"/>
-      <sce:setverdict value="inconclusive"
-                      reason="'the upper tester lost observations'"/>
-    </transition>
-    <transition sce:receive="ut" target="resetting">
-      <sce:stop-timer timer="t_answer"/>
-      <sce:setverdict value="inconclusive"
-                      reason="'the first sample is not that of the first Push'"/>
-    </transition>
-    <transition sce:timeout="t_answer" target="resetting">
-      <sce:setverdict value="inconclusive"
-                      reason="'no sample of the first Push'"/>
-    </transition>
-  </state>
+  <xi:include href="../states/sending_first.scxml"/>
   <state id="refusing">
     <onentry>
       <assign location="sn" expr="sn + 1"/>

@@ -137,8 +137,13 @@ fn quiet_subscriber(engine: &SimEngine, key: &str) {
     debug_assertions,
     wz_place_waits
 ))]
-fn open_answering_under(sim: &Sim, value: RepeatedCurrentInterest) -> EngineHold<SimEngine> {
-    let (config, mut policy) = answering(sim);
+fn open_answering_as(
+    sim: &Sim,
+    value: RepeatedCurrentInterest,
+    tune: impl FnOnce(&mut super::Stated),
+) -> EngineHold<SimEngine> {
+    let (mut config, mut policy) = answering(sim);
+    tune(&mut config);
     // Both values are in the domain of a build whose policies a document selects, as a test's.
     policy
         .select_repeated_current_interest(value)
@@ -232,9 +237,8 @@ pub(super) fn fenced(sim: &Sim, engine: &SimEngine, peer: &StandIn) {
 #[test]
 fn a_frame_of_more_current_interests_than_the_rows_keep_has_each_answered_once() {
     const FROM: u64 = 300;
-    let asked = u64::try_from(wz_session_core::caps::MAX_INBOUND_SUB_INTERESTS)
-        .expect("a quota of rows a u64 counts")
-        + 2;
+    let quota = wz_session_core::caps::MAX_INBOUND_SUB_INTERESTS.min(16);
+    let asked = u64::try_from(quota).expect("a quota of rows a u64 counts") + 2;
     each_seed(|seed| {
         for value in [
             RepeatedCurrentInterest::AnswerEach,
@@ -243,7 +247,14 @@ fn a_frame_of_more_current_interests_than_the_rows_keep_has_each_answered_once()
             let sim = Sim::new(seed);
             let peer =
                 sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Client, CatchAll::None);
-            let engine = open_answering_under(&sim, value);
+            let engine = open_answering_as(&sim, value, |config| {
+                config
+                    .limits
+                    .select_max_inbound_sub_interests(
+                        wz_session_core::limit_binding::Quota::at_most(quota),
+                    )
+                    .expect("a session may state a quota under its build's");
+            });
             let _asked = counted_subscriber(&engine, "demo/a/x");
             peer.send(Command::AskInFrame(
                 (FROM..FROM + asked).map(|id| (id, "demo/**")).collect(),

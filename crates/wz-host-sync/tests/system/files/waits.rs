@@ -8,11 +8,12 @@
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use wz_host_sync::{
     current_thread, spawn_on, Condvar, Mutex, Parker, RawCondvar, RawLock, RawMutex, ThreadRecord,
 };
-use wz_host_test_support::stall::until;
+use wz_host_test_support::stall::{lasted_at_least, until};
 
 /// Four threads add a hundred each to one counter read and written apart under the lock: no addition
 /// is lost, and no wake of the lock's is. Which orders of them there are is the model's; that real
@@ -78,6 +79,23 @@ fn a_waiter_wakes_on_the_notification_and_sees_the_write() {
             held = changed.wait(held);
         }
     });
+}
+
+/// The system ends a wait for an interval nothing notifies, and says its time ran out only once it
+/// did. Turned red, as a hang, by a wait that never says so, and by one that says so too soon.
+#[test]
+fn a_wait_for_an_interval_says_its_time_ran_out_once_it_did() {
+    let lock = RawLock::new();
+    let changed = RawCondvar::new();
+    lock.lock();
+    // SAFETY: this thread holds the lock, and holds it again after each wait.
+    lasted_at_least(
+        "a wait nothing notifies",
+        Duration::from_millis(1),
+        || unsafe { while !changed.wait_for(&lock, 1_000_000) {} },
+    );
+    // SAFETY: the last wait gave the lock back to this thread.
+    unsafe { lock.unlock() };
 }
 
 /// One notification ends every timed wait on a condition variable, and the waits after it are timed

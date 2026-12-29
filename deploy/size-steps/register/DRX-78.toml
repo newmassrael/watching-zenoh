@@ -1,0 +1,12 @@
+title = "what no steady declaration runs lies behind what each one does"
+design = "docs/size/steps/decl-receive.md"
+section = "64"
+status = "branch"
+branch = "drx-seldom-arms-1228"
+change = "Ica8aeb2e664af62214fb6189a541707f93ac23a2"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-77"]
+estimate = [-150, 0]
+deletes = ["the seldom arms laid among a received declaration's own"]

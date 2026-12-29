@@ -472,7 +472,7 @@ mod searches {
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
-    use wz_capi_port::{SessionDrive, WireKey};
+    use wz_capi_port::{FanoutError, SessionDrive, WireKey};
     use wz_host_sync::model::scope;
     use wz_host_sync::{Condvar, Mutex};
     use wz_runtime_posix::host;
@@ -487,7 +487,7 @@ mod searches {
 
     use super::super::super::app_links;
     use super::super::super::group_stack::{member_config, Engine, GROUP};
-    use super::super::super::sim::drawn_schedules;
+    use super::super::super::sim::drawn_schedules_of_the_host;
     use super::super::{all_or_none, atomic_policy};
     use super::*;
 
@@ -571,8 +571,11 @@ mod searches {
     /// A member that puts under the all-or-none form, over a group's socket behind `room`, whose link
     /// keeps a datagram the socket refuses where `keeps`; and its transport.
     fn narrow_member(room: &Arc<Room>, keeps: bool) -> (EngineHold<Engine>, TransportHold) {
-        let transport =
-            AppTransport::over_port(AppLinkTable::new(), Narrow(Arc::clone(room)), None);
+        let transport = AppTransport::over_port(
+            AppLinkTable::new(),
+            Narrow(Arc::clone(room)),
+            Some(crate::calling_thread),
+        );
         let mut config: crate::tests::Stated = member_config(1, GROUP);
         config.tx_queue.batching = false;
         let mut policy = atomic_policy();
@@ -596,12 +599,14 @@ mod searches {
 
     /// An all-or-none put of several datagrams beside a put that takes the room its group's socket had:
     /// the group is sent every datagram of it, one after another, or none, never a part, whichever
-    /// put asked first and whether the room it was promised was taken since. CONTROL: some schedule
-    /// sent it whole, and, on a link that keeps what a full socket refuses and so is full as the
-    /// puts begin, some sent none of it. Turned red by a promised send the socket is not told to
-    /// hold (`DatagramSocket::hold_next_send`), under which the search meets a schedule that does
-    /// not end, or by a put begun on a group that promised it nothing (`GroupTx::promise_put`),
-    /// under which no schedule sends none of it.
+    /// put asked first and whether the room it was promised was taken since. The put beside is told
+    /// that its wait was spent only where the link keeps what a full socket refuses, since nobody
+    /// here reads the session to send that on; the all-or-none put is answered alike whether it was
+    /// sent or dropped (`atomic::unsent`). CONTROL: some schedule sent it whole, and, on a link that
+    /// keeps and so is full as the puts begin, some sent none of it. Turned red by a promised send
+    /// the socket is not told to hold (`DatagramSocket::hold_next_send`), under which the search
+    /// meets a schedule that does not end, or by a put begun on a group that promised it nothing
+    /// (`GroupTx::promise_put`), under which no schedule sends none of it.
     #[test]
     fn an_all_or_none_put_beside_another_reaches_the_group_whole_or_not_at_all() {
         const KEEPS: &[bool] = if cfg!(feature = "multicast-send-hold") {
@@ -612,7 +617,7 @@ mod searches {
         for &keeps in KEEPS {
             let seen = Arc::new([AtomicBool::new(false), AtomicBool::new(false)]);
             let told = Arc::clone(&seen);
-            drawn_schedules(move |_| {
+            drawn_schedules_of_the_host(move || {
                 let room = Arc::new(Room::default());
                 let (member, transport) = narrow_member(&room, keeps);
                 let fragments = || room.now.lock().fragments.clone();
@@ -632,31 +637,28 @@ mod searches {
                     let options = PublishOptions::put()
                         .with_locality(Locality::Remote)
                         .with_congestion_control(CongestionControl::Block);
-                    assert_eq!(
-                        member.publish_on_wire_all(
-                            "lab/beside",
-                            &WireKey::literal(),
-                            b"v",
-                            &options
-                        ),
-                        Ok(0)
-                    );
+                    member.publish_on_wire_all("lab/beside", &WireKey::literal(), b"v", &options)
                 };
                 room.now.lock().narrow = true;
                 if keeps {
-                    put_beside();
-                    put_beside();
+                    assert_eq!(put_beside(), Ok(0));
+                    assert_eq!(put_beside(), Ok(0));
                     assert!(room.now.lock().refused, "CONTROL: the second is kept");
                 }
 
-                scope(|threads| {
+                let (long, beside) = scope(|threads| {
                     let kernel = threads.spawn(|| room.drained(&transport));
                     let beside = threads.spawn(put_beside);
-                    assert_eq!(put_long(), Ok(0));
-                    beside.join();
+                    let long = put_long();
+                    let beside = beside.join();
                     room.over();
                     kernel.join();
+                    (long, beside)
                 });
+                assert!(
+                    beside == Ok(0) || (keeps && beside == Err(FanoutError::Expired)),
+                    "keeps {keeps}: the put beside was told {beside:?}"
+                );
                 // What the link still keeps leaves with the session's reads.
                 for _ in 0..4 {
                     SessionDrive::read(&*member, false).expect("the session reads");
@@ -667,6 +669,7 @@ mod searches {
                     let unbroken: Vec<usize> = (*first..first + whole).collect();
                     assert_eq!(places, unbroken, "every datagram, one after another");
                 }
+                assert_eq!(long, Ok(0), "keeps {keeps}: sent or dropped");
                 told[usize::from(!places.is_empty())].store(true, Ordering::SeqCst);
                 SessionDrive::close(&*member);
             });

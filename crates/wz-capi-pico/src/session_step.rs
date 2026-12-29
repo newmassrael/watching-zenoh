@@ -20,6 +20,7 @@ use crate::result::{
 };
 use crate::session::{session_handle, z_loaned_session_t};
 use crate::sized::{Out, SizedOut};
+use core::hint::cold_path;
 use wz_capi_port::StepRefused;
 
 /// The result code of a step on `engine`: [`result_of`], and `ZEXT_ERR_STEP_REENTERED` for one made
@@ -126,10 +127,14 @@ pub unsafe extern "C" fn zext_session_step(
         } else {
             match Out::of(report) {
                 Ok(out) => Some(out),
-                Err(code) => return code,
+                Err(code) => {
+                    cold_path();
+                    return code;
+                }
             }
         };
         let Some(handle) = session_handle(session) else {
+            cold_path();
             return Z_ERR_NULL;
         };
         match out {
@@ -176,7 +181,13 @@ fn step_reported(
         }
         None => None,
     };
-    let stepped = crate::session::engine_held(handle).step_reported(timeout_ms);
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+    let by = stepping
+        .as_ref()
+        .and_then(|(drive_thread, _)| drive_thread.thread_word());
+    #[cfg(not(any(feature = "multi-thread", feature = "config-drive")))]
+    let by = None;
+    let stepped = crate::session::engine_held(handle).step_reported_by(timeout_ms, by);
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     let sends_not_made = match stepping {
         Some((drive_thread, step)) => {
@@ -199,7 +210,10 @@ fn step_reported(
             });
             Z_OK
         }
-        Err(refused) => answer_of(handle, Err(refused)),
+        Err(refused) => {
+            cold_path();
+            answer_of(handle, Err(refused))
+        }
     }
 }
 

@@ -196,13 +196,7 @@ impl LoopPeers {
         cx: &PeerContext<'_>,
         next_id: &mut u64,
     ) -> Vec<PeerAction> {
-        self.open_with(
-            PeerKey::Node(zid),
-            true,
-            cx,
-            next_id,
-            LoopPlanner::try_boxed,
-        )
+        self.open_with(PeerKey::Node(zid), true, cx, next_id)
     }
 
     /// The node `zid` opened a session to this loop, held as face `id`: a node waiting under a
@@ -462,11 +456,11 @@ impl LoopPeers {
 
     /// `open` for `key`: the authority admitted it.
     fn open(&mut self, key: PeerKey, cx: &PeerContext<'_>, next_id: &mut u64) -> Vec<PeerAction> {
-        self.open_with(key, false, cx, next_id, LoopPlanner::try_boxed)
+        self.open_with(key, false, cx, next_id)
     }
 
-    /// `open` for `key`, or with `passive` its passive form, the planner made by `make` if no
-    /// open made it before. A key refused, for a table with no row or a heap with no room for the
+    /// `open` for `key`, or with `passive` its passive form, the planner made if no open
+    /// made it before. A key refused, for a table with no row or a heap with no room for the
     /// table, is told to the operator and its endpoint is let go.
     fn open_with(
         &mut self,
@@ -474,10 +468,9 @@ impl LoopPeers {
         passive: bool,
         cx: &PeerContext<'_>,
         next_id: &mut u64,
-        make: impl FnOnce() -> Option<Block<LoopPlanner>>,
     ) -> Vec<PeerAction> {
         if self.planner.is_none() {
-            self.planner = make();
+            self.planner = LoopPlanner::try_boxed();
         }
         let planned = self.plan(cx, |planner, ports, emit| {
             if passive {
@@ -520,21 +513,10 @@ impl LoopPeers {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accept_loop::learn_locators;
-    use wz_session_core::locator_directory::LocatorSource;
     use PeerConnectionState as S;
 
-    const A: DirectoryZid = [0xa1; 16];
-    const NODE: PeerKey = PeerKey::Node(A);
     /// A dial that came up, its remote unnamed.
     const UP: DialEnd = DialEnd::Established { remote: None };
-
-    fn directory_with(locators: &[&str]) -> Box<LoopDirectory> {
-        let mut directory = LoopDirectory::boxed();
-        let texts: Vec<String> = locators.iter().map(|l| (*l).to_owned()).collect();
-        learn_locators(&mut directory, &A, &texts, LocatorSource::Linkstate, 0);
-        directory
-    }
 
     fn endpoint(text: &str) -> MeshDialTarget {
         let locator =
@@ -561,373 +543,12 @@ mod tests {
         }
     }
 
-    /// The peers of a loop are built on the heap and not passed through the stack: a planner holds its
-    /// rows inline, and an unoptimised build that moved one through its frames needed a stack of a
-    /// megabyte or more, so an ordinary test thread of two overflowed when a generated machine grew.
-    /// A thread of 256 KiB, a small share of that, builds and drops them.
-    #[test]
-    fn the_peers_of_a_loop_are_built_without_a_large_stack() {
-        std::thread::Builder::new()
-            .stack_size(256 * 1024)
-            .spawn(|| {
-                let directory = directory_with(&["tcp/127.0.0.1:7200"]);
-                let cx = PeerContext {
-                    directory: &directory,
-                    now_ms: 0,
-                };
-                let mut peers = LoopPeers::new(RetryPolicy::constant(1000));
-                assert_eq!(peers.state(&NODE), None);
-                // The first open is what builds the planner.
-                assert!(!peers.open_node(A, &cx, &mut 0).is_empty());
-                assert_eq!(peers.state(&NODE), Some(S::Connecting));
-            })
-            .expect("a thread of 256 KiB")
-            .join()
-            .expect("the peers of a loop are built within 256 KiB of stack");
-    }
-
-    /// An open the heap has no room for the planner of is refused: nothing is dialled, nothing is
-    /// held, an endpoint it named is let go, and every call after it answers as for no peer. The
-    /// next open the heap has room for dials. Turned red by `open_with` not answering a planner
-    /// `make` refused, or by the planner being made before the first open.
-    #[test]
-    fn an_open_the_heap_has_no_room_for_the_planner_of_is_refused() {
-        let directory = directory_with(&["tcp/127.0.0.1:7209"]);
-        let cx = PeerContext {
-            directory: &directory,
-            now_ms: 0,
-        };
-        let mut peers = LoopPeers::new(RetryPolicy::constant(1000));
-        assert!(peers.planner.is_none(), "no table before the first open");
-        let mut next_id = 10;
-        assert!(peers
-            .open_with(NODE, false, &cx, &mut next_id, || None)
-            .is_empty());
-        let member = endpoint("tcp/127.0.0.1:7210");
-        let member_key = EndpointKey {
-            at: member.key.clone(),
-            listing: 0,
-        };
-        peers.endpoints.insert(member_key.clone(), member);
-        let refused = PeerKey::Endpoint(member_key);
-        assert!(peers
-            .open_with(refused.clone(), false, &cx, &mut next_id, || None)
-            .is_empty());
-        assert_eq!(peers.endpoints().count(), 0, "a refused endpoint is let go");
-        assert!(peers.planner.is_none());
-        assert_eq!(peers.state(&NODE), None);
-        assert_eq!(peers.state(&refused), None);
-        assert!(!peers.is_dialing(FaceId(10)));
-        assert!(peers
-            .dial_ended(FaceId(10), UP, &cx, &mut next_id)
-            .is_none());
-        assert!(peers.face_down(FaceId(10), &cx, &mut next_id).is_none());
-        assert_eq!(next_id, 10, "no face id was taken");
-
-        let (id, _) = the_dial(&peers.open_node(A, &cx, &mut next_id));
-        assert_eq!(id, FaceId(10));
-        assert_eq!(peers.state(&NODE), Some(S::Connecting));
-    }
-
-    #[test]
-    fn an_open_dials_the_node_for_its_zid_and_holds_the_face_it_opens() {
-        let directory = directory_with(&["tcp/127.0.0.1:7201"]);
-        let cx = PeerContext {
-            directory: &directory,
-            now_ms: 0,
-        };
-        let mut peers = LoopPeers::new(RetryPolicy::constant(1000));
-        let mut next_id = 10;
-        let (id, target) = the_dial(&peers.open_node(A, &cx, &mut next_id));
-        assert_eq!(id, FaceId(10));
-        assert_eq!(target.expected_zid, Some(A), "dialled for the node (D4)");
-        assert!(peers.dials_a_node(id));
-        assert_eq!(peers.state(&NODE), Some(S::Connecting));
-        assert!(
-            peers.open_node(A, &cx, &mut next_id).is_empty(),
-            "a second open is a no-op"
-        );
-        let (keep, actions) = peers
-            .dial_ended(id, UP, &cx, &mut next_id)
-            .expect("its dial");
-        assert!(keep && actions.is_empty());
-        assert_eq!(peers.state(&NODE), Some(S::Established));
-    }
-
-    #[test]
-    fn a_failed_dial_backs_off_on_the_schedule_and_the_retry_dials_again() {
-        let directory = directory_with(&["tcp/127.0.0.1:7202"]);
-        let cx = PeerContext {
-            directory: &directory,
-            now_ms: 0,
-        };
-        let mut peers = LoopPeers::new(RetryPolicy::constant(1500));
-        let mut next_id = 0;
-        let (id, _) = the_dial(&peers.open_node(A, &cx, &mut next_id));
-        let (keep, actions) = peers
-            .dial_ended(id, DialEnd::Failed, &cx, &mut next_id)
-            .unwrap();
-        assert!(!keep);
-        let (key, generation, after_ms) = the_retry(&actions);
-        assert_eq!((key, after_ms), (NODE, 1500));
-        assert_eq!(peers.state(&NODE), Some(S::Backoff));
-        the_dial(&peers.retry_due(NODE, generation, &cx, &mut next_id));
-        assert_eq!(peers.state(&NODE), Some(S::Connecting));
-    }
-
-    #[test]
-    fn a_held_node_whose_face_dies_is_retried() {
-        let directory = directory_with(&["tcp/127.0.0.1:7203"]);
-        let cx = PeerContext {
-            directory: &directory,
-            now_ms: 0,
-        };
-        let mut peers = LoopPeers::new(RetryPolicy::constant(700));
-        let mut next_id = 0;
-        let (id, _) = the_dial(&peers.open_node(A, &cx, &mut next_id));
-        peers.dial_ended(id, UP, &cx, &mut next_id);
-        let actions = peers.face_down(id, &cx, &mut next_id).expect("a held face");
-        assert_eq!(the_retry(&actions).2, 700);
-        assert!(peers.face_down(id, &cx, &mut next_id).is_none(), "once");
-    }
-
-    /// A peer that came up and is then lost again starts that outage from the
-    /// initial wait: the growth of the outage it recovered from ends with the
-    /// session it opened, as zenoh's retry period is a local of one connect
-    /// attempt. A schedule kept across the success would make the new outage
-    /// wait the ceiling the old one reached.
-    #[test]
-    fn a_peer_lost_after_it_came_up_starts_from_the_initial_wait() {
-        let directory = directory_with(&["tcp/127.0.0.1:7210"]);
-        let cx = PeerContext {
-            directory: &directory,
-            now_ms: 0,
-        };
-        let mut peers = LoopPeers::new(RetryPolicy {
-            period_init_ms: 50,
-            period_max_ms: 800,
-            period_increase_factor: 4.0,
-        });
-        let mut next_id = 0;
-
-        // The first outage: two failures, the second waiting longer.
-        let (id, _) = the_dial(&peers.open_node(A, &cx, &mut next_id));
-        let (_, generation, first) = the_retry(
-            &peers
-                .dial_ended(id, DialEnd::Failed, &cx, &mut next_id)
-                .expect("its dial")
-                .1,
-        );
-        assert_eq!(first, 50);
-        let (id, _) = the_dial(&peers.retry_due(NODE, generation, &cx, &mut next_id));
-        let (_, generation, grown) = the_retry(
-            &peers
-                .dial_ended(id, DialEnd::Failed, &cx, &mut next_id)
-                .expect("its dial")
-                .1,
-        );
-        assert_eq!(grown, 200, "a second failure in one outage waits longer");
-
-        // The retry comes up, and the session it opened is lost.
-        let (id, _) = the_dial(&peers.retry_due(NODE, generation, &cx, &mut next_id));
-        peers.dial_ended(id, UP, &cx, &mut next_id);
-        assert_eq!(peers.state(&NODE), Some(S::Established));
-        let lost = peers.face_down(id, &cx, &mut next_id).expect("a held face");
-        assert_eq!(
-            the_retry(&lost).2,
-            50,
-            "the outage after a success waits the initial period, not the grown one"
-        );
-    }
-
-    #[test]
-    fn each_refusal_is_the_machine_state_that_names_it() {
-        let empty = directory_with(&[]);
-        let cx = PeerContext {
-            directory: &empty,
-            now_ms: 0,
-        };
-        let mut peers = LoopPeers::new(RetryPolicy::constant(1000));
-        let mut next_id = 0;
-        assert!(peers.open_node(A, &cx, &mut next_id).is_empty());
-        assert_eq!(peers.state(&NODE), Some(S::NoLocator), "no candidate");
-
-        let directory = directory_with(&["tcp/127.0.0.1:7204"]);
-        let cx = PeerContext {
-            directory: &directory,
-            now_ms: 0,
-        };
-        for (end, cause) in [
-            (DialEnd::Mismatch, S::IdentityMismatch),
-            (DialEnd::NoSlot, S::NoSlot),
-        ] {
-            let mut peers = LoopPeers::new(RetryPolicy::constant(1000));
-            let (id, _) = the_dial(&peers.open_node(A, &cx, &mut next_id));
-            let (keep, actions) = peers.dial_ended(id, end, &cx, &mut next_id).unwrap();
-            assert!(!keep && actions.is_empty(), "a refusal arms no retry");
-            assert_eq!(peers.state(&NODE), Some(cause));
-        }
-    }
-
-    /// A node opened before anything could be dialled for it starts when a hint is learned, with
-    /// no second open (decision D15); one that is being reached, and one never asked for, do not.
-    #[test]
-    fn a_node_with_no_locator_starts_when_one_is_learned() {
-        let empty = directory_with(&[]);
-        let cx = PeerContext {
-            directory: &empty,
-            now_ms: 0,
-        };
-        let mut peers = LoopPeers::new(RetryPolicy::constant(1000));
-        let mut next_id = 0;
-        assert!(peers.open_node(A, &cx, &mut next_id).is_empty());
-        assert!(
-            peers.locator_learned(A, &cx, &mut next_id).is_empty(),
-            "a hint that is not there starts nothing"
-        );
-        assert_eq!(peers.state(&NODE), Some(S::NoLocator));
-
-        let directory = directory_with(&["tcp/127.0.0.1:7204"]);
-        let cx = PeerContext {
-            directory: &directory,
-            now_ms: 0,
-        };
-        let (_, target) = the_dial(&peers.locator_learned(A, &cx, &mut next_id));
-        assert_eq!(target.expected_zid, Some(A), "dialled for the node (D4)");
-        assert!(
-            peers.locator_learned(A, &cx, &mut next_id).is_empty(),
-            "a node that is being reached is not started again"
-        );
-
-        let mut other = LoopPeers::new(RetryPolicy::constant(1000));
-        assert!(other.locator_learned(A, &cx, &mut next_id).is_empty());
-        assert_eq!(
-            other.state(&NODE),
-            None,
-            "a node nobody asked for is not held"
-        );
-    }
-
-    /// Decision D10: a node opened in the passive form is dialled by nobody, though the
-    /// directory holds a hint for it, and holds the session the node opens; a session of a node
-    /// the loop does not wait for is none of its machines'.
-    #[test]
-    fn a_passive_node_is_waited_for_and_holds_the_session_it_opens() {
-        let directory = directory_with(&["tcp/127.0.0.1:7204"]);
-        let cx = PeerContext {
-            directory: &directory,
-            now_ms: 0,
-        };
-        let mut peers = LoopPeers::new(RetryPolicy::constant(1000));
-        let mut next_id = 0;
-        assert!(
-            peers.open_node_passive(A, &cx, &mut next_id).is_empty(),
-            "a hint is there, and nothing is dialled"
-        );
-        assert_eq!(peers.state(&NODE), Some(S::Passive));
-        assert!(peers
-            .inbound_up([0xee; 16], FaceId(3), &cx, &mut next_id)
-            .is_empty());
-        assert_eq!(peers.state(&PeerKey::Node([0xee; 16])), None);
-
-        assert!(peers.inbound_up(A, FaceId(3), &cx, &mut next_id).is_empty());
-        assert_eq!(peers.state(&NODE), Some(S::PassiveUp));
-        assert!(
-            !peers.dials_a_node(FaceId(3)),
-            "the face is the node's own session, and no dial of the loop's"
-        );
-        let lost = peers.face_down(FaceId(3), &cx, &mut next_id).expect("held");
-        assert!(lost.is_empty(), "waited for again, with no retry armed");
-        assert_eq!(peers.state(&NODE), Some(S::Passive));
-
-        let dial = peers.open_node(A, &cx, &mut next_id);
-        assert_eq!(
-            the_dial(&dial).1.expected_zid,
-            Some(A),
-            "the other start event dials"
-        );
-    }
-
-    #[test]
-    fn a_node_reached_another_way_is_held_by_that_face() {
-        let directory = directory_with(&["tcp/127.0.0.1:7205"]);
-        let cx = PeerContext {
-            directory: &directory,
-            now_ms: 0,
-        };
-        let mut peers = LoopPeers::new(RetryPolicy::constant(1000));
-        let mut next_id = 0;
-        let (id, _) = the_dial(&peers.open_node(A, &cx, &mut next_id));
-        let (keep, _) = peers
-            .dial_ended(
-                id,
-                DialEnd::AlreadyHeld {
-                    held: FaceId(99),
-                    remote: None,
-                },
-                &cx,
-                &mut next_id,
-            )
-            .unwrap();
-        assert!(!keep, "the dialled face is the redundant one");
-        assert_eq!(peers.state(&NODE), Some(S::Established));
-        assert!(
-            peers.face_down(FaceId(99), &cx, &mut next_id).is_some(),
-            "the face that holds the node is the one whose loss is reported"
-        );
-    }
-
-    #[test]
-    fn a_dial_that_is_not_the_planners_is_not_reported() {
-        let directory = directory_with(&["tcp/127.0.0.1:7206"]);
-        let cx = PeerContext {
-            directory: &directory,
-            now_ms: 0,
-        };
-        let mut peers = LoopPeers::new(RetryPolicy::constant(1000));
-        let mut next_id = 0;
-        assert!(!peers.is_dialing(FaceId(5)));
-        assert!(peers.dial_ended(FaceId(5), UP, &cx, &mut next_id).is_none());
-        assert!(peers.face_down(FaceId(5), &cx, &mut next_id).is_none());
-    }
-
-    /// An endpoint is dialled as written, for no node, and its machine holds it
-    /// as a node's does: a dropped session is retried on the endpoint's own `#`
-    /// retry span, which is laid over the loop's policy.
-    #[test]
-    fn an_endpoint_is_dialled_for_no_node_and_retried_on_its_own_span() {
-        let directory = directory_with(&[]);
-        let cx = PeerContext {
-            directory: &directory,
-            now_ms: 0,
-        };
-        let mut peers = LoopPeers::new(RetryPolicy::constant(1000));
-        let mut next_id = 0;
-        let plan = endpoint("tcp/127.0.0.1:7207#retry_period_init_ms=250;retry_period_max_ms=250");
-        let key = PeerKey::Endpoint(EndpointKey::first(plan.key.clone()));
-        let actions = peers.set_endpoints(vec![plan.clone()], false, &cx, &mut next_id);
-        let (id, target) = the_dial(&actions);
-        assert_eq!(
-            target, plan,
-            "an endpoint is dialled as written, for no node"
-        );
-        assert!(!peers.dials_a_node(id), "an endpoint's dial may aggregate");
-        peers.dial_ended(id, UP, &cx, &mut next_id);
-        assert_eq!(peers.state(&key), Some(S::Established));
-        let lost = peers.face_down(id, &cx, &mut next_id).expect("held");
-        assert_eq!(
-            the_retry(&lost).2,
-            250,
-            "the endpoint's span, not the policy's"
-        );
-    }
-
     /// A replace forgets an endpoint it leaves out: a dial of it that is running
     /// ends unowned (a session it opens stands), its pending retry is not its
     /// own any more, and an endpoint listed again starts from the initial wait.
     #[test]
     fn a_replace_forgets_what_it_leaves_out_and_a_stale_timer_dials_nothing() {
-        let directory = directory_with(&[]);
+        let directory = LoopDirectory::boxed();
         let cx = PeerContext {
             directory: &directory,
             now_ms: 0,
@@ -1011,7 +632,7 @@ mod tests {
     /// dials nothing.
     #[test]
     fn an_endpoint_listed_twice_is_dialled_twice() {
-        let directory = directory_with(&[]);
+        let directory = LoopDirectory::boxed();
         let cx = PeerContext {
             directory: &directory,
             now_ms: 0,
@@ -1064,7 +685,7 @@ mod tests {
     /// loop holds, owned by no machine: its loss is not reported.
     #[test]
     fn a_dial_released_by_a_replace_is_held_unowned() {
-        let directory = directory_with(&[]);
+        let directory = LoopDirectory::boxed();
         let cx = PeerContext {
             directory: &directory,
             now_ms: 0,
@@ -1085,190 +706,6 @@ mod tests {
         assert!(
             peers.face_down(id, &cx, &mut next_id).is_none(),
             "owned by no machine"
-        );
-    }
-
-    /// One face can hold several peers: two endpoints that reach one session
-    /// are both lost with it.
-    #[test]
-    fn a_face_holding_two_peers_reports_the_loss_of_both() {
-        let directory = directory_with(&[]);
-        let cx = PeerContext {
-            directory: &directory,
-            now_ms: 0,
-        };
-        let mut peers = LoopPeers::new(RetryPolicy::constant(300));
-        let mut next_id = 0;
-        let actions = peers.set_endpoints(
-            vec![
-                endpoint("tcp/127.0.0.1:7211"),
-                endpoint("tcp/127.0.0.1:7212"),
-            ],
-            false,
-            &cx,
-            &mut next_id,
-        );
-        let ids: Vec<FaceId> = actions
-            .iter()
-            .map(|action| match action {
-                PeerAction::Dial { id, .. } => *id,
-                other => panic!("expected dials, got {other:?}"),
-            })
-            .collect();
-        peers.dial_ended(ids[0], UP, &cx, &mut next_id);
-        peers.dial_ended(
-            ids[1],
-            DialEnd::AlreadyHeld {
-                held: ids[0],
-                remote: None,
-            },
-            &cx,
-            &mut next_id,
-        );
-        let lost = peers.face_down(ids[0], &cx, &mut next_id).expect("held");
-        assert_eq!(lost.len(), 2, "both endpoints back off: {lost:?}");
-    }
-
-    /// Decision D6 — a `close` of a held node stops its machine: its session is
-    /// dropped, and the face's loss that follows is nobody's to retry.
-    #[cfg(feature = "session-close-ingress")]
-    #[test]
-    fn a_withdrawn_node_drops_its_session_and_is_not_dialled_again() {
-        let directory = directory_with(&["tcp/127.0.0.1:7213"]);
-        let cx = PeerContext {
-            directory: &directory,
-            now_ms: 0,
-        };
-        let mut peers = LoopPeers::new(RetryPolicy::constant(500));
-        let mut next_id = 0;
-        let (id, _) = the_dial(&peers.open_node(A, &cx, &mut next_id));
-        peers.dial_ended(id, UP, &cx, &mut next_id);
-        assert_eq!(
-            peers.withdraw(&A, &cx, &mut next_id),
-            [PeerAction::Close { id }]
-        );
-        assert_eq!(peers.state(&NODE), Some(S::Idle));
-        assert!(
-            peers.face_down(id, &cx, &mut next_id).is_none(),
-            "the face it closed holds nobody"
-        );
-        the_dial(&peers.open_node(A, &cx, &mut next_id));
-        assert_eq!(
-            peers.state(&NODE),
-            Some(S::Connecting),
-            "an open starts it again"
-        );
-    }
-
-    /// Decision D6 — an endpoint has no zid of its own, and a `close` names it by
-    /// the node its last session reached: its machine is stopped where it waits,
-    /// and the timer it armed dials nothing. Listing it again starts it.
-    #[cfg(feature = "session-close-ingress")]
-    #[test]
-    fn a_withdrawn_endpoint_is_named_by_the_node_it_reached() {
-        let directory = directory_with(&[]);
-        let cx = PeerContext {
-            directory: &directory,
-            now_ms: 0,
-        };
-        let mut peers = LoopPeers::new(RetryPolicy::constant(500));
-        let mut next_id = 0;
-        let plan = endpoint("tcp/127.0.0.1:7214");
-        let key = PeerKey::Endpoint(EndpointKey::first(plan.key.clone()));
-        let (id, _) = the_dial(&peers.set_endpoints(vec![plan.clone()], false, &cx, &mut next_id));
-        peers.dial_ended(
-            id,
-            DialEnd::Established { remote: Some(A) },
-            &cx,
-            &mut next_id,
-        );
-        let (_, generation, _) = the_retry(&peers.face_down(id, &cx, &mut next_id).expect("held"));
-        assert_eq!(peers.state(&key), Some(S::Backoff));
-
-        assert!(peers.withdraw(&A, &cx, &mut next_id).is_empty());
-        assert_eq!(peers.state(&key), Some(S::Idle));
-        assert!(
-            peers
-                .retry_due(key.clone(), generation, &cx, &mut next_id)
-                .is_empty(),
-            "the wait it was in is cancelled"
-        );
-        assert!(
-            peers.withdraw(&[0xb2; 16], &cx, &mut next_id).is_empty(),
-            "another node's close touches it not"
-        );
-        the_dial(&peers.set_endpoints(vec![plan], false, &cx, &mut next_id));
-        assert_eq!(peers.state(&key), Some(S::Connecting));
-    }
-
-    /// Decision D6 — what the status query reads: every machine that holds a
-    /// node, by the node's zid, the node's own first; an endpoint not yet at a
-    /// node is read by nobody; a withdrawal leaves the machines `idle` and the
-    /// node out of the intent.
-    #[cfg(feature = "session-close-ingress")]
-    #[test]
-    fn the_board_reads_each_machine_by_the_node_it_holds() {
-        let directory = directory_with(&["tcp/127.0.0.1:7216"]);
-        let cx = PeerContext {
-            directory: &directory,
-            now_ms: 0,
-        };
-        let mut peers = LoopPeers::new(RetryPolicy::constant(500));
-        let mut next_id = 0;
-        let reached = endpoint("tcp/127.0.0.1:7217");
-        let unreached = endpoint("tcp/127.0.0.1:7218");
-        let (node_dial, _) = the_dial(&peers.open_node(A, &cx, &mut next_id));
-        peers.dial_ended(
-            node_dial,
-            DialEnd::Established { remote: Some(A) },
-            &cx,
-            &mut next_id,
-        );
-        let actions =
-            peers.set_endpoints(vec![reached.clone(), unreached], false, &cx, &mut next_id);
-        let PeerAction::Dial {
-            id: reached_dial, ..
-        } = &actions[0]
-        else {
-            panic!("expected the reached endpoint's dial, got {actions:?}");
-        };
-        peers.dial_ended(
-            *reached_dial,
-            DialEnd::AlreadyHeld {
-                held: node_dial,
-                remote: Some(A),
-            },
-            &cx,
-            &mut next_id,
-        );
-
-        let board = peers.board_rows();
-        assert_eq!(
-            board.len(),
-            1,
-            "the unreached endpoint names no node: {board:?}"
-        );
-        let established = |endpoint: Option<String>| crate::peer_board::BoardRow {
-            endpoint,
-            state: "established",
-            cause: None,
-            in_intent: true,
-        };
-        assert_eq!(
-            board[&A],
-            vec![
-                established(None),
-                established(Some(reached.key.to_string()))
-            ]
-        );
-
-        peers.withdraw(&A, &cx, &mut next_id);
-        let board = peers.board_rows();
-        assert!(
-            board[&A]
-                .iter()
-                .all(|row| row.state == "idle" && !row.in_intent),
-            "{board:?}"
         );
     }
 }

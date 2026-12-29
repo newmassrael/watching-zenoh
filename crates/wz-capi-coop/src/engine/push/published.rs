@@ -318,12 +318,14 @@ impl<Row> Reading<'_, Row> {
         self.list().moves
     }
 
-    /// The row the list names `at`th ([`Self::rows`]), while it stands at the same count of changes
-    /// ([`Self::moves`]).
+    /// The row the list names at `place`, the one a walk of [`Self::rows`] found there while the list
+    /// stands at the same count of changes ([`Self::moves`]).
     #[inline]
-    pub(in crate::engine) fn row_at(&self, at: usize) -> Option<&Row> {
+    pub(in crate::engine) fn row_of(&self, place: usize) -> Option<&Row> {
+        let rows = &self.list().rows;
+        let at = rows.binary_search_by_key(&place, |(at, _)| *at).ok()?;
         // SAFETY: as `Self::rows`'s.
-        self.list().rows.get(at).map(|&(_, row)| unsafe { &*row })
+        rows.get(at).map(|&(_, row)| unsafe { &*row })
     }
 
     /// The rows the list names, with their places, in the order of their places; `None` for a list
@@ -459,6 +461,13 @@ mod tests {
     fn found(lists: &PublishedRows<u32>) -> Option<std::vec::Vec<(usize, u32)>> {
         let reading = lists.read();
         let rows = reading.rows()?;
+        // Each is found again by its place, and none one past it unless a row is named there.
+        let mut last = None;
+        for (place, row) in rows.clone() {
+            assert_eq!(reading.row_of(place), Some(row));
+            assert!(last.is_none_or(|last| last + 1 == place || reading.row_of(last + 1).is_none()));
+            last = Some(place);
+        }
         Some(rows.map(|(place, row)| (place, *row)).collect())
     }
 

@@ -17,6 +17,7 @@ pub const E_TRANSPORT: c_int = -0x10001;
 pub const E_NO_PEER_CERT: c_int = -0x10002;
 pub const E_STATE: c_int = -0x10003;
 pub const E_NO_TRUST: c_int = -0x10004;
+pub const E_CHAIN_TOO_LONG: c_int = -0x10005;
 
 pub const IO_WOULD_BLOCK: c_int = -1;
 pub const IO_FAILED: c_int = -2;

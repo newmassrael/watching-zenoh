@@ -80,7 +80,8 @@ pub struct RxHead {
 /// Laid out as declared (`repr(C)`), the gates each frame is judged by last (`peer_row`, "Lines").
 #[repr(C)]
 pub struct PeerCommon<W: WordCell = core::cell::Cell<u64>> {
-    /// The peer's zenoh id; `None` while the row holds no peer.
+    /// The peer's zenoh id; `None` while the row holds no peer, but for one it remembers
+    /// ([`Self::remember`]).
     zid: Option<SessionZid>,
     /// The peer's role, as its Init or JOIN stated it; `None` while the row holds no peer.
     whatami: Option<WhatAmI>,
@@ -150,7 +151,14 @@ impl<W: WordCell> PeerCommon<W> {
             .store(u64::from(crate::extpatch::NO_PATCH), Ordering::Relaxed);
     }
 
-    /// The peer's zenoh id, `None` while the row holds no peer.
+    /// Name `zid` in a row that holds no peer: the peer it held, let go of while it may still
+    /// stand, which its table knows by it when it is met again. Nothing else of the row is told of
+    /// it, and the next admission writes over it.
+    pub fn remember(&mut self, zid: SessionZid) {
+        self.zid = Some(zid);
+    }
+
+    /// The peer's zenoh id, `None` while the row holds no peer and remembers none.
     pub fn zid(&self) -> Option<&SessionZid> {
         self.zid.as_ref()
     }
@@ -811,7 +819,6 @@ mod tests {
         open_counts: crate::link_life::OpenCounts::APART,
         redial_ms: None,
         dial_look_ms: 10,
-        accept_timeout_ms: 1_000,
         open_retry: OpenRetry::Once,
         pace: PaceRule::PICO,
         reconnect: Reconnect::AT_ONCE,

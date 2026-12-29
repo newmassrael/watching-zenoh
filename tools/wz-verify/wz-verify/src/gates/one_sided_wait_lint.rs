@@ -10,7 +10,7 @@
 //! # The rule
 //!
 //! A multi-process test asserts only on a process it has waited on. In each test function that both
-//! waits on a capture (`wait_for_substring`, `wait_for_capture_alive`) and reads one
+//! waits on a capture (`wait_for_substring`, `wait_for_capture_alive`, `until_said`) and reads one
 //! (`read_captured`), every capture an assertion's condition reads positively must come from a
 //! reader the same function waits on. A negated read is an absence claim and out of scope, as is a
 //! `contains` in a panic message or an `if`; an asserted process that is complete without a log
@@ -92,7 +92,7 @@ static TEST_FN_RE: LazyLock<Re> = LazyLock::new(|| {
         pyre::NONE,
     )
 });
-static WAIT_RES: LazyLock<[Re; 2]> = LazyLock::new(|| {
+static WAIT_RES: LazyLock<[Re; 3]> = LazyLock::new(|| {
     [
         Re::new(
             r"\bwait_for_substring\(\s*&mut\s+([A-Za-z0-9_]+)\s*,",
@@ -100,6 +100,10 @@ static WAIT_RES: LazyLock<[Re; 2]> = LazyLock::new(|| {
         ),
         Re::new(
             r"\bwait_for_capture_alive\([^,()]*(?:\([^()]*\))?[^,()]*,\s*&mut\s+([A-Za-z0-9_]+)\s*,",
+            pyre::NONE,
+        ),
+        Re::new(
+            r"\buntil_said\([^,()]*,\s*&mut\s+([A-Za-z0-9_]+)\s*,",
             pyre::NONE,
         ),
     ]
@@ -477,6 +481,15 @@ fn cases() -> Vec<(&'static str, String, usize, usize)> {
             0,
         ),
         (
+            "the wait for a program's line counts as a wait",
+            one.replace(
+                "let a = wait",
+                "until_said(&a_guard, &mut a_reader, \"event\");\n    let a = wait",
+            ),
+            1,
+            0,
+        ),
+        (
             "a fn that never waits is not in the population",
             "#[test]\nfn t() { let c = read_captured(&mut r); assert!(c.contains(\"x\")); }\n".to_string(),
             0,
@@ -606,10 +619,10 @@ mod tests {
     fn one_sided_wait_selftest_cases_behave_as_claimed() {
         let (failures, ran) = selftest_failures();
         assert_eq!(failures, Vec::<String>::new());
-        assert_eq!(ran, 11);
+        assert_eq!(ran, 12);
         assert_eq!(
             selftest().stdout,
-            "one-sided-wait selftest: 11 case(s) behaved as claimed\n"
+            "one-sided-wait selftest: 12 case(s) behaved as claimed\n"
         );
     }
 

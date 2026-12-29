@@ -1434,10 +1434,7 @@ impl CoopSession {
                     ..wz_capi_port::GetOrder::plain(
                         key,
                         wire,
-                        wz_capi_port::GetOf::tokens(
-                            timeout_ms,
-                            wz_session_core::reply_sink::DeadlineTold::Reply,
-                        ),
+                        wz_capi_port::GetOf::tokens(timeout_ms),
                     )
                 };
                 SessionApi::issue_get(engine, &order, token, reply)

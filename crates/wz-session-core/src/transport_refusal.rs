@@ -122,6 +122,9 @@ pub enum Refusal {
     /// The endpoint's text is longer than a row of the session's endpoints, `MAX_LOCATOR_LEN`
     /// bytes.
     TextTooLong,
+    /// The endpoint names a sealed link and states a key the link does not read, which may be a
+    /// check of its peer (`crate::endpoint::EndpointView::admits_keys`). The log names the key.
+    KeyUnread,
     /// The group's endpoint names no group a session joins, read before any stack is asked: it is
     /// longer than the row a member's link is reported in (`MAX_GROUP_ENDPOINT_LEN` bytes), is no
     /// multicast group, or states a key no group is joined with.
@@ -197,18 +200,40 @@ impl Refusal {
             Refusal::SessionClosed => "session_closed",
             Refusal::FacesFull => "faces_full",
             Refusal::TextTooLong => "text_too_long",
+            Refusal::KeyUnread => "key_unread",
             Refusal::GroupEndpoint(why) => why.as_str(),
             Refusal::GroupCapBeyondTable => "group_cap_beyond_table",
         }
     }
 }
 
+/// A refusal as the log tells it ([`Refusal::told`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefusalTold(Refusal);
+
+impl core::fmt::Display for RefusalTold {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.0.cause())?;
+        #[cfg(feature = "log")]
+        if let Refusal::Link(LinkOpenError::NotBound(code)) = self.0 {
+            write!(f, "({code})")?;
+        }
+        Ok(())
+    }
+}
+
 impl Refusal {
+    /// The refusal as the log tells it: the word of its cause ([`Self::cause`]), then the code the
+    /// host's system left in parentheses, where the refusal holds one.
+    pub const fn told(self) -> RefusalTold {
+        RefusalTold(self)
+    }
+
     /// Whether an endpoint refused so is dialled again while the open's retry lasts. A link the
     /// memory had no room for is not, nor one whose handshake this end refused, or closed as
-    /// invalid, for what the peer answered: the same peer would answer a second dial the same. So zenoh-pico's open
-    /// marks a locator that failed for either failed and tries it no more, and answers with that
-    /// error over any later one
+    /// invalid or as this node's own, for what the peer answered: the same peer would answer a
+    /// second dial the same. So zenoh-pico's open marks a locator that failed for a like cause
+    /// failed and tries it no more, and answers with that error over any later one
     /// (`vendor/zenoh-pico/src/transport/manager.c` @
     /// `bool _z_transport_open_error_is_retryable(z_result_t ret) {`,
     /// `vendor/zenoh-pico/src/net/session.c` @ `last_non_retryable_ret = ret;`, and
@@ -216,7 +241,9 @@ impl Refusal {
     pub const fn retries(self) -> bool {
         match self {
             Refusal::Link(LinkOpenError::NoMemory)
-            | Refusal::HandshakeClosed(CloseReason::Invalid) => false,
+            | Refusal::HandshakeClosed(CloseReason::Invalid | CloseReason::ConnectionToSelf) => {
+                false
+            }
             Refusal::HandshakeEnded(how) => !how.is_refusal(),
             _ => true,
         }
@@ -306,6 +333,7 @@ impl core::fmt::Display for Refusal {
                  MAX_LOCATOR_LEN limit",
                 caps::MAX_LOCATOR_LEN
             ),
+            Refusal::KeyUnread => f.write_str("its config states a key its link does not read"),
             Refusal::GroupEndpoint(why) => write!(f, "{why}"),
             Refusal::GroupCapBeyondTable => write!(
                 f,
@@ -408,9 +436,28 @@ pub enum LinkOpenError {
     /// The memory had no room for the link's buffers or its parts. Unlike a stack out of sockets
     /// ([`Self::Exhausted`]), not tried again within the open ([`Refusal::retries`]).
     NoMemory,
+    /// The host gave a port listened on no local end, for the code `.0` its system left
+    /// ([`Self::with_code`]). Worth trying again, as what it stands in for is. Only a build whose
+    /// log tells it holds one.
+    #[cfg(feature = "log")]
+    NotBound(i32),
 }
 
 impl LinkOpenError {
+    /// This refusal of a port listened on, told by the `code` the host's call left where its own
+    /// word says less: [`Self::NotBound`] for one refused or out of sockets, in a build whose log
+    /// tells it, and this refusal otherwise.
+    #[must_use]
+    pub const fn with_code(self, code: Option<i32>) -> Self {
+        #[cfg(feature = "log")]
+        if let (LinkOpenError::Refused | LinkOpenError::Exhausted, Some(code)) = (self, code) {
+            return LinkOpenError::NotBound(code);
+        }
+        #[cfg(not(feature = "log"))]
+        let _ = code;
+        self
+    }
+
     /// The cause in the word a log names it with ([`Refusal::cause`]).
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -420,6 +467,8 @@ impl LinkOpenError {
             LinkOpenError::AddressInUse => "address_in_use",
             LinkOpenError::GroupPortShared => "group_port_shared",
             LinkOpenError::NoMemory => "link_no_memory",
+            #[cfg(feature = "log")]
+            LinkOpenError::NotBound(_) => "not_bound",
         }
     }
 }
@@ -553,6 +602,7 @@ mod tests {
     fn a_link_with_no_memory_or_an_invalid_handshake_is_not_dialled_again() {
         assert!(!Refusal::Link(LinkOpenError::NoMemory).retries());
         assert!(!Refusal::HandshakeClosed(CloseReason::Invalid).retries());
+        assert!(!Refusal::HandshakeClosed(CloseReason::ConnectionToSelf).retries());
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::SizesRefused).retries());
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::MessageRefused).retries());
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::PatchRefused).retries());
@@ -593,6 +643,7 @@ mod tests {
             Refusal::SessionClosed,
             Refusal::FacesFull,
             Refusal::TextTooLong,
+            Refusal::KeyUnread,
             Refusal::GroupCapBeyondTable,
             Refusal::GroupEndpoint(GroupLocatorError::TooLong),
             Refusal::GroupEndpoint(GroupLocatorError::NotAGroup),
@@ -621,6 +672,8 @@ mod tests {
                 LinkOpenError::AddressInUse,
                 LinkOpenError::GroupPortShared,
                 LinkOpenError::NoMemory,
+                #[cfg(feature = "log")]
+                LinkOpenError::NotBound(13),
             ]
             .map(Refusal::Link),
         );
@@ -661,6 +714,36 @@ mod tests {
         assert_eq!(EndpointAt::Group(0).row(), ("group", 0));
         assert_eq!(EndpointAt::Named.row(), ("named", 0));
         assert_eq!(EndpointAt::Unnamed.row(), ("none", 0));
+    }
+
+    /// A port's refusal is told by the code its host left where its own word says less, and by its
+    /// word otherwise; it is tried again as the refusal it stands in for is. Turned red by a code
+    /// that takes the place of an address another socket holds or of a protocol the build has no
+    /// link of, or by one dropped on its way to the log.
+    #[cfg(feature = "log")]
+    #[test]
+    fn a_ports_refusal_is_told_with_the_code_its_host_left() {
+        for (refused, code, told) in [
+            (LinkOpenError::Refused, Some(13), "not_bound(13)"),
+            (LinkOpenError::Exhausted, Some(24), "not_bound(24)"),
+            (LinkOpenError::Refused, None, "link_refused"),
+            (LinkOpenError::AddressInUse, Some(98), "address_in_use"),
+            (LinkOpenError::Unsupported, Some(97), "link_unsupported"),
+        ] {
+            let why = Refusal::Link(refused.with_code(code));
+            assert_eq!(why.told().to_string(), told, "{refused:?} {code:?}");
+            assert_eq!(why.retries(), Refusal::Link(refused).retries());
+        }
+    }
+
+    /// A build whose log is not compiled in holds no code. Turned red by a refusal that changes
+    /// with one.
+    #[cfg(not(feature = "log"))]
+    #[test]
+    fn a_build_without_the_log_holds_no_code() {
+        let refused = LinkOpenError::Refused.with_code(Some(13));
+        assert_eq!(refused, LinkOpenError::Refused);
+        assert_eq!(Refusal::Link(refused).told().to_string(), "link_refused");
     }
 
     /// A group refused for its cap names the key and the build's rows, and the refusal widens no

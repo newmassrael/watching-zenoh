@@ -65,8 +65,11 @@
       `open_ack.timeout` in GotInitAck — so the raised event always has
       a handler in scope and the staleness hazard cannot arise. Both
       target `Closing` with a GENERIC close reason.
-    - The accept deadline (`accepting.inactivity_timeout`) is a SINGLE
-      whole-handshake bound armed once on accept entry and handled on the
+    - The accept deadline (`accepting.inactivity_timeout`) is armed on
+      entry to each `Accepting` child: the peer has the bound for its
+      InitSyn, and again for its OpenSyn from the InitAck, so an acceptor
+      that ran late does not count its own delay as the peer's silence. An
+      accept holds its place for two bounds at most. It is handled on the
       parent `Accepting`, so it is caught from whichever child is current
       when it fires. Exactly one is ever in flight, so the staleness
       hazard cannot arise. It targets `Closed`, NOT `Closing`: a timed-out
@@ -103,6 +106,11 @@
     whole of establishment. An ext reject cannot arise once Established, and
     a handler-less event there is discarded by the engine — so the scope is
     enforced by the statechart rather than by a dispatcher convention.
+
+    `admission.to_self` is the third: an Init of this node's own zid, on
+    either side, closes CONNECTION_TO_SELF, zenoh's reason for a link of a
+    node to itself (`io/zenoh-transport/src/unicast/manager.rs` @
+    `close::reason::CONNECTION_TO_SELF,`).
 -->
 <!--
   Queue depth: a full queue stops the engine, so each queue is sized by what can fill it.
@@ -176,14 +184,16 @@
     <transition event="establishment.ext_rejected" target="Closing">
       <sce:action name="set_close_reason_generic" effect="duty"/>
     </transition>
+    <transition event="admission.to_self" target="Closing">
+      <sce:action name="set_close_reason_to_self" effect="duty"/>
+    </transition>
     <transition event="peer.close" target="Closed"/>
     <transition event="link.lost" target="Closed"/>
   </state>
 
   <!--
-    Accept-side whole-handshake deadline (`accepting.inactivity_timeout`,
-    1s per §2.5) is armed once by the host on accept entry and handled on
-    this parent, so it is caught from whichever child is current; targets
+    Accept-side deadline (`accepting.inactivity_timeout`, 1s per §2.5) is
+    armed by the host on entry to each child and handled on this parent, so it is caught from whichever child is current; targets
     Closed (silent drop, §2.7 anti-amplification). The init_syn / open_syn
     transitions are admission-gated by the dispatcher (see the header
     "Accept-side admission guards"), not by a native cond.
@@ -215,6 +225,9 @@
     </transition>
     <transition event="establishment.ext_rejected" target="Closing">
       <sce:action name="set_close_reason_generic" effect="duty"/>
+    </transition>
+    <transition event="admission.to_self" target="Closing">
+      <sce:action name="set_close_reason_to_self" effect="duty"/>
     </transition>
     <transition event="peer.close" target="Closed"/>
     <transition event="link.lost" target="Closed"/>

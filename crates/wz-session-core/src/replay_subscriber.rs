@@ -23,7 +23,7 @@
 //! The queries of the publishers that appear together make a ROUND, the `replay_round` machine
 //! (`sources/session/replay_round.scxml`): Idle until a publisher is asked, Asking, Answering once
 //! a reply came, then Live once every query of the round has ended, or Abandoned when a deadline
-//! passes first. Both deadlines are the caller's data: the PROGRESS deadline is counted again from
+//! passes first, or once every query ended where one of them ended with an error. Both deadlines are the caller's data: the PROGRESS deadline is counted again from
 //! every reply, the ROUND deadline from the round's start (and, before any publisher was asked,
 //! from the subscriber's creation). A reply of an abandoned round's query is LATE: it is not
 //! judged. A publisher asked once the subscriber is live starts a round of its own.
@@ -196,7 +196,7 @@ pub struct Counts {
     pub held: u64,
     /// Publishers not taken because every row was in use.
     pub table_full: u64,
-    /// Rounds abandoned.
+    /// Rounds abandoned: a deadline passed, the hold was full, or a query ended with an error.
     pub abandoned: u64,
 }
 
@@ -285,6 +285,9 @@ pub struct ReplaySubscriber<'a> {
     live: LiveBeforeAnswer,
     /// The first round is over: nothing is held any more.
     released: bool,
+    /// A query of the round was answered with an error, so the round brings a part at most
+    /// ([`Self::reply_failed`]).
+    short: bool,
     counts: Counts,
     engine: ReplayRoundMachine<RoundBinding>,
 }
@@ -353,6 +356,7 @@ impl<'a> ReplaySubscriber<'a> {
             round,
             live,
             released: false,
+            short: false,
             counts: Counts::default(),
             engine,
         })
@@ -363,6 +367,7 @@ impl<'a> ReplaySubscriber<'a> {
         self.engine.process_event(event);
         let duties: Duties = self.engine.policy().actions().duties.take();
         if duties.has(RoundBinding::BEGIN_ROUND) {
+            self.short = false;
             self.progress.arm(now);
             self.round.arm(now);
         }
@@ -540,6 +545,18 @@ impl<'a> ReplaySubscriber<'a> {
         ReplyFate::Judge
     }
 
+    /// The query of row `slot` was answered with an error: what it brought is a part at most, so its
+    /// round is abandoned once every query of it ended. Its publisher is asked again when it appears
+    /// again alone. One of an abandoned round, or of no row in flight, changes nothing.
+    pub fn reply_failed(&mut self, slot: usize) {
+        let Some(row) = self.slots.get(slot) else {
+            return;
+        };
+        if row.state == ASKED && row.flags & ABANDONED == 0 {
+            self.short = true;
+        }
+    }
+
     /// The query of row `slot` ended at `now`: its final came, it timed out, its session closed,
     /// or it was never sent. Gives the next row to ask, as [`ReplaySubscriber::next_ask`] does.
     /// A row not in flight changes nothing but may still be given a waiting publisher's room.
@@ -567,7 +584,12 @@ impl<'a> ReplaySubscriber<'a> {
             .iter()
             .any(|row| row.state == WAITING || (row.state == ASKED && row.flags & ABANDONED == 0));
         if !open {
-            self.drive(ReplayRoundEvent::QueriesDone, now);
+            let done = if self.short {
+                ReplayRoundEvent::QueriesShort
+            } else {
+                ReplayRoundEvent::QueriesDone
+            };
+            self.drive(done, now);
         }
     }
 
@@ -1019,6 +1041,55 @@ mod tests {
         assert_eq!(sub.query_ended(0, Some(192)), None);
         assert_eq!(sub.in_flight(), 0);
         assert_eq!(sub.phase(), Phase::Abandoned);
+    }
+
+    /// A round one of whose queries was answered with an error is abandoned, once and as its last query
+    /// ends: until then the other publishers' replies are judged and the live samples held. The next
+    /// round is its own. The CONTROL is that next round, whole. Turned red by an error read as the end
+    /// of a whole answer, by one that ends the round over the others' heads, or by one the next round
+    /// remembers.
+    #[test]
+    fn a_round_with_an_error_is_abandoned_once_its_last_query_ended() {
+        let mut store = Store::new(2, 2, 4);
+        let mut sub = store.subscriber(4, Quota::at_most(2), LiveBeforeAnswer::HoldBack);
+        assert_eq!(sub.appeared(A, 1, Some(0)), Ok(Some(0)));
+        assert_eq!(sub.appeared(B, 2, Some(0)), Ok(Some(1)));
+        assert_eq!(sub.reply(0, Some(1)), ReplyFate::Judge);
+        sub.reply_failed(0);
+        assert_eq!(
+            sub.query_ended(0, Some(2)),
+            None,
+            "not asked again by itself"
+        );
+        assert_eq!(sub.phase(), Phase::Answering, "B answers yet");
+        assert_eq!(sub.live(b"live"), LiveFate::Held);
+        assert_eq!(sub.reply(1, Some(3)), ReplyFate::Judge);
+        assert_eq!(sub.query_ended(1, Some(4)), None);
+        assert_eq!(sub.phase(), Phase::Abandoned);
+        assert_eq!(sub.counts().abandoned, 1);
+        assert_eq!(released(&mut sub), [b"live"]);
+        assert_eq!(sub.appeared(A, 1, Some(5)), Ok(Some(0)), "A came back");
+        assert_eq!(sub.reply(0, Some(6)), ReplyFate::Judge);
+        assert_eq!(sub.query_ended(0, Some(7)), None);
+        assert_eq!(sub.phase(), Phase::Live, "CONTROL: whole");
+        assert_eq!(sub.counts().abandoned, 1);
+    }
+
+    /// An error of a query whose round was abandoned already, or of no query in flight, is counted by
+    /// neither round. Turned red by a late error that abandons the round after it.
+    #[test]
+    fn a_late_error_abandons_no_other_round() {
+        let mut store = Store::new(2, 0, 0);
+        let mut sub = store.subscriber(0, Quota::at_most(2), LiveBeforeAnswer::Deliver);
+        assert_eq!(sub.appeared(A, 1, Some(0)), Ok(Some(0)));
+        assert!(sub.poll(Some(50)), "no reply within the progress deadline");
+        assert_eq!(sub.appeared(B, 2, Some(60)), Ok(Some(1)));
+        sub.reply_failed(0);
+        sub.reply_failed(7);
+        assert_eq!(sub.query_ended(0, Some(61)), None);
+        assert_eq!(sub.query_ended(1, Some(62)), None);
+        assert_eq!(sub.phase(), Phase::Live);
+        assert_eq!(sub.counts().abandoned, 1, "the deadline's alone");
     }
 
     #[test]

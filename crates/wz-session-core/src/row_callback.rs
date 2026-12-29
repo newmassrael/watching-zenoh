@@ -355,6 +355,10 @@ pub trait RowLatch: Default {
     /// callbacks only while they are held ([`NoCalls`]).
     const CALLS: bool;
 
+    /// Whether a call may run on another thread than the one that holds the tables
+    /// ([`ThreadForm::OTHER_THREADS`]).
+    const OTHER_THREADS: bool;
+
     /// Count one more call: `false` once the row is retired.
     fn begin(&self) -> bool;
 
@@ -386,6 +390,7 @@ pub trait RowLatch: Default {
 impl RowLatch for CallLatch {
     const ENDS_HELD: bool = CallLatch::ENDS_HELD;
     const CALLS: bool = true;
+    const OTHER_THREADS: bool = true;
 
     #[inline]
     fn begin(&self) -> bool {
@@ -432,6 +437,7 @@ impl RowLatch for CallLatch {
 impl RowLatch for LocalLatch {
     const ENDS_HELD: bool = LocalLatch::ENDS_HELD;
     const CALLS: bool = true;
+    const OTHER_THREADS: bool = false;
 
     #[inline]
     fn begin(&self) -> bool {
@@ -483,6 +489,7 @@ pub struct NoCalls;
 impl RowLatch for NoCalls {
     const ENDS_HELD: bool = false;
     const CALLS: bool = false;
+    const OTHER_THREADS: bool = false;
 
     #[inline]
     fn begin(&self) -> bool {
