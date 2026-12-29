@@ -1002,18 +1002,19 @@ where
         }
     }
 
-    // The stack beside is handed the text that states its socket's options; a line states none.
-    #[cfg(any(feature = "stream-socket-buffers", feature = "link-socket-place"))]
+    // The stack beside is handed the text and the row, which state its socket's options and name its
+    // material; a line has neither.
     fn open_listener_for(
         &self,
         at: Locator,
         endpoint: &str,
+        row: Option<usize>,
     ) -> Result<Self::Listener, LinkOpenError> {
         if at.as_serial().is_some() {
             return self.open_listener(at);
         }
         self.links
-            .open_listener_for(at, endpoint)
+            .open_listener_for(at, endpoint, row)
             .map(ListenerBeside::Stack)
     }
 
@@ -1297,6 +1298,17 @@ mod tests {
             self.dials.set(self.dials.get() + 1);
             Err(LinkOpenError::Unsupported)
         }
+
+        fn open_listener_for(
+            &self,
+            _at: Locator,
+            endpoint: &str,
+            row: Option<usize>,
+        ) -> Result<Self::Listener, LinkOpenError> {
+            Err(crate::session_drive::listen_row_tests::answer(
+                endpoint, row,
+            ))
+        }
     }
 
     crate::ip_link::places_behind_tables!(
@@ -1306,6 +1318,15 @@ mod tests {
 
     fn links(open: &TestOpen) -> SerialLinks<NoLinks, TestOpen> {
         SerialLinks::new(NoLinks::default(), open.clone())
+    }
+
+    /// A port of the stack beside is asked for by its endpoint's text and row. Turned red by a stack
+    /// that drops either.
+    #[test]
+    fn the_stack_beside_is_handed_an_endpoint_and_its_row() {
+        crate::session_drive::listen_row_tests::the_stack_beside_is_handed_the_row(&links(
+            &TestOpen::default(),
+        ));
     }
 
     fn serial(timeout_us: u64, release_on_close: bool) -> Locator {

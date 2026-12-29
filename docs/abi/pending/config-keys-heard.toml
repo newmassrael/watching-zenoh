@@ -1,0 +1,17 @@
+summary = '''
+An open acts on what its config states where it was held and passed over. Z_CONFIG_MULTICAST_SCOUTING_KEY
+at false: an open whose config names no locator sends no Scout and answers _Z_ERR_SCOUT_NO_RESULTS at
+once, a peer under the policy `listen-in-background` starting without a node as after a scout that found
+none; z_scout is the program's own ask and scouts as before. Z_CONFIG_ADD_TIMESTAMP_KEY at true: a put or
+a delete of the session or of a publisher that states no timestamp carries the session's, as
+z_timestamp_new gives it, and a reply carries the one its options state alone, as zenoh's does. A value of
+either that is neither true nor false is refused with _Z_ERR_CONFIG_INVALID_VALUE (-89) by the open, as the
+other flags of a config are. ZEXT_CONFIG_LIMITS_KEY in a library without config-limits: the insert records
+the value and the open refuses the config with ZEXT_ERR_UNSUPPORTED, where it opened under the build's
+limits. A config that states none of them opens as before.
+'''
+change = "meaning"
+reason = '''
+The owner's standing rule of 2026-12-26 that an existing public contract is put right, without a release note: a setting a program states and the library passes over in silence is a defect. The delegate's judgement: a key the library cannot act on is refused where the session would have run otherwise than stated.
+'''
+approved_by = "the owner's delegate, 2026-12-29"

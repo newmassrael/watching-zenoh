@@ -6764,7 +6764,7 @@ mod chain_cut_without_a_stop_fragment {
 
     /// A chain whose link lends no slot for its second fragment ends there: the put is refused
     /// for want of a slot, nothing follows the first fragment, and the number the second fragment
-    /// took is not taken, so the next frame carries it. Turned red by a chain that mints a
+    /// took is not taken, so the next frame carries it. One refusal is counted, the fragment's. Turned red by a chain that mints a
     /// fragment's number before its slot is lent, or a stop no slot was lent for that takes one
     /// (the next frame on SN 2), or by a stop fragment written with no slot.
     #[test]
@@ -6777,6 +6777,11 @@ mod chain_cut_without_a_stop_fragment {
             Some(Err(SendWireError::LinkRefused(LinkDropCause::NoTxSlot)))
         );
         assert_eq!(link.held(), 1, "only the first fragment left");
+        assert_eq!(
+            actions.tx_refusals().no_slot,
+            1,
+            "the fragment's refusal, and none of the stop"
+        );
         link.free();
         assert_eq!(put(&actions, 1), Some(Ok(())));
         let sent = link.sent.lock().expect("the sends");
@@ -6790,6 +6795,21 @@ mod chain_cut_without_a_stop_fragment {
             sent[1][1], 1,
             "the next frame carries the cut fragment's SN"
         );
+    }
+
+    /// A chain whose link has room for its first fragment alone, and lends no slot for the stop
+    /// behind it, is one drop, its message's: the stop is no message, and none is refused for want
+    /// of a slot. Turned red by a stop whose refused claim is counted (`PlaceState::send_empty`).
+    #[test]
+    fn a_stop_its_link_lends_no_slot_for_is_no_drop_of_its_own() {
+        let link = CuttingLink::new(1, 1);
+        let actions = session(&link);
+        let long = chain_len(&actions);
+        assert_eq!(put(&actions, long), Some(Ok(())), "dropped, not refused");
+        assert_eq!(link.held(), 1, "only the first fragment left");
+        assert_eq!(actions.tx_refusals().no_slot, 0, "no message lacked a slot");
+        #[cfg(feature = "transport-stats")]
+        assert_eq!(actions.stats_report().tx.n_dropped, 1, "the message alone");
     }
 
     /// The first fragment of a message its frame's slot is found too small for is written in that
@@ -21596,7 +21616,7 @@ mod handshake_axes {
                 batch_size: 512,
             })
         });
-        let given: Vec<_> = (0..256).map(|_| actions.alloc_next_request_id()).collect();
+        let given: std::vec::Vec<_> = (0..256).map(|_| actions.alloc_next_request_id()).collect();
         assert!(given.iter().all(|rid| *rid <= 255), "{given:?}");
         assert_eq!(given[..2], [1, 2]);
     }

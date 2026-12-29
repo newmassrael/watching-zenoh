@@ -4061,8 +4061,10 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     }
 
     /// [`Self::open_listener`] on `at` for `endpoint`, the text the session listens on: what the
-    /// session calls for every port, as [`Self::begin_initiator_for`] is for a dial. A stack that
-    /// listens on a stream it sizes by the endpoint hands the text on
+    /// session calls for every port, as [`Self::begin_initiator_for`] is for a dial. `row` is the
+    /// endpoint's among those the session listens on, by which a secure link finds the material
+    /// of the endpoint, or `None` for a port no row of the session's holds. A stack that listens on
+    /// a stream it sizes by the endpoint hands both on
     /// (`StreamDial::listen_for`); the provided form refuses an endpoint that states an
     /// option of its socket (`crate::stream_link::refuse_stated_options`), as a stack that hands no
     /// text on applies none.
@@ -4071,7 +4073,9 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         &self,
         at: Locator,
         endpoint: &str,
+        row: Option<usize>,
     ) -> Result<Self::Listener, LinkOpenError> {
+        let _ = row;
         crate::stream_link::refuse_stated_options(endpoint)?;
         self.open_listener(at)
     }
@@ -4086,9 +4090,10 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         &self,
         at: Locator,
         endpoint: &str,
+        row: Option<usize>,
         keep: impl FnOnce(Self::Listener) -> Result<(), LinkOpenError>,
     ) -> Result<(), LinkOpenError> {
-        keep(self.open_listener_for(at, endpoint)?)
+        keep(self.open_listener_for(at, endpoint, row)?)
     }
 
     /// The multicast group `group` names, joined: the halves of the transport ([`Self::Group`]) a
@@ -4200,11 +4205,12 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         &self,
         at: Locator,
         endpoint: &str,
+        row: Option<usize>,
         carrier: wz_session_core::link_settings::LinkCarrier,
         keep: impl FnOnce(Self::Listener) -> Result<(), LinkOpenError>,
     ) -> Result<(), LinkOpenError> {
         let _ = carrier;
-        self.listen_in(at, endpoint, keep)
+        self.listen_in(at, endpoint, row, keep)
     }
 
     /// [`Self::open_group`] over the stack a link stated to ride `carrier` rides
@@ -9528,6 +9534,67 @@ mod serial_line_tests {
             (size_of::<SerialPath>() + 2 * size_of::<u32>())
                 .div_ceil(core::mem::align_of::<SerialLine>())
                 * core::mem::align_of::<SerialLine>()
+        );
+    }
+}
+
+/// What each stack that listens on links of its own beside a stack that carries `tls/` is held to:
+/// the stack beside is handed an endpoint's text and its row, by which its material is found.
+#[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
+pub(crate) mod listen_row_tests {
+    use core::net::{Ipv4Addr, SocketAddr};
+
+    use super::{LinkOpenError, Locator, SessionLinks};
+    use crate::stream_link::{NoDial, StreamDial};
+
+    const AT: SocketAddr = SocketAddr::new(core::net::IpAddr::V4(Ipv4Addr::new(192, 0, 2, 9)), 0);
+    const ENDPOINT: &str = "tls/192.0.2.9:0#k=v";
+    const ROW: usize = 4;
+
+    /// The answer of a stand-in asked for a port: one way for the endpoint and the row a test
+    /// hands ([`the_stack_beside_is_handed_the_row`]), another for any other.
+    pub(crate) fn answer(endpoint: &str, row: Option<usize>) -> LinkOpenError {
+        if endpoint == ENDPOINT && row == Some(ROW) {
+            LinkOpenError::AddressInUse
+        } else {
+            LinkOpenError::Unsupported
+        }
+    }
+
+    /// A `tls/` dial that opens nothing and says what its listen was handed ([`answer`]).
+    #[derive(Clone, Copy)]
+    pub(crate) struct Secure;
+
+    impl StreamDial for Secure {
+        type Stream = <NoDial as StreamDial>::Stream;
+        type Listener = <NoDial as StreamDial>::Listener;
+
+        fn dial(&self, _to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
+            Err(LinkOpenError::Unsupported)
+        }
+
+        fn listen_for(
+            &self,
+            _at: SocketAddr,
+            endpoint: &str,
+            row: Option<usize>,
+        ) -> Result<Self::Listener, LinkOpenError> {
+            Err(answer(endpoint, row))
+        }
+    }
+
+    /// The stack beside `links` is handed the endpoint's text and its row, and neither for a port
+    /// no text names (the CONTROL).
+    pub(crate) fn the_stack_beside_is_handed_the_row(links: &impl SessionLinks) {
+        let at = Locator::tls(AT);
+        assert_eq!(
+            links.open_listener_for(at, ENDPOINT, Some(ROW)).err(),
+            Some(LinkOpenError::AddressInUse)
+        );
+        assert_eq!(
+            links.open_listener(at).err(),
+            Some(LinkOpenError::Unsupported),
+            "CONTROL"
         );
     }
 }

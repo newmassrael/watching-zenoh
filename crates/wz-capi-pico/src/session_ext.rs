@@ -45,13 +45,13 @@ pub(crate) struct PicoSessionExt {
     /// clock that stamps nothing where [`holds_node_clock`] says the session holds none.
     #[cfg(feature = "advanced")]
     pub(crate) clock: NodeClockHold,
+    /// Whether a put or a delete on a key of the session's that states no time carries the
+    /// session's, as its config states (`crate::session::SessionFlags`); a publisher keeps it in
+    /// its own word.
+    pub(crate) stamps: bool,
     /// Every time this session gives, through `z_timestamp_new`: the last one given, which the
-    /// session's clock learns.
-    #[cfg(not(wz_session_value))]
-    pub(crate) time: crate::last_timestamp::SessionTime,
-    /// As in every build, kept in the value the session's engine holds, where its advanced
+    /// session's clock learns. Kept in the value the session's engine holds, where its advanced
     /// publishers and a publisher that timestamps its writes reach it.
-    #[cfg(wz_session_value)]
     pub(crate) time: crate::session_value::TimeHold,
     /// Whether the admin space runs, and what it reports as the transport's link.
     #[cfg(feature = "admin-space")]
@@ -145,6 +145,8 @@ impl LimitsTold {
 pub(crate) struct ExtParts<'a> {
     /// The session's own role.
     pub(crate) mode: WhatAmI,
+    /// Whether a write that states no time carries the session's.
+    pub(crate) stamps: bool,
     /// The policies the session runs under, read where the open holds them and copied into the
     /// state only where a door reads them.
     pub(crate) policy: &'a SessionPolicy,
@@ -162,7 +164,6 @@ pub(crate) struct ExtParts<'a> {
     #[cfg(feature = "admin-space")]
     pub(crate) transport: crate::admin_space::TransportEnd,
     /// The place of the session's value, which is made there with the session's tables.
-    #[cfg(wz_session_value)]
     pub(crate) value: NonNull<crate::session_value::SessionValue>,
 }
 
@@ -185,6 +186,7 @@ impl PicoSessionExt {
     pub(crate) unsafe fn make_in(at: NonNull<Self>, parts: ExtParts<'_>) {
         let ExtParts {
             mode,
+            stamps,
             policy,
             #[cfg(wz_limits_told)]
             limits,
@@ -194,16 +196,10 @@ impl PicoSessionExt {
             e2e,
             #[cfg(feature = "admin-space")]
             transport,
-            #[cfg(wz_session_value)]
             value,
         } = parts;
-        // The last time given lies in the value the session's engine keeps where an entity stamps
-        // with it apart from the handle, and in the session's own state otherwise.
-        #[cfg(not(wz_session_value))]
-        let time = crate::last_timestamp::SessionTime::new();
         // SAFETY: the caller's: the place is the session's own, which stands while the engine the
         // handle holds does, and no door reads the handle before the session's tables are made.
-        #[cfg(wz_session_value)]
         let time = unsafe { crate::session_value::TimeHold::of(value) };
         #[cfg(feature = "advanced")]
         let sweeps_sources = crate::advanced::sweeps_sources(policy);
@@ -215,6 +211,7 @@ impl PicoSessionExt {
         let _every_field = |ext: &Self| {
             let Self {
                 mode: _,
+                stamps: _,
                 #[cfg(feature = "advanced")]
                     clock: _,
                 time: _,
@@ -256,6 +253,7 @@ impl PicoSessionExt {
         // SAFETY: the caller's: each field is written once through a pointer to it.
         unsafe {
             addr_of_mut!((*at).mode).write(mode);
+            addr_of_mut!((*at).stamps).write(stamps);
             #[cfg(feature = "advanced")]
             addr_of_mut!((*at).clock).write(NodeClockHold {});
             addr_of_mut!((*at).time).write(time);
@@ -375,13 +373,14 @@ mod heapless_tests {
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::WhatAmI;
 
-    /// A build whose sessions keep no value makes the session's state with the heap full, so its
-    /// open has no refusal of memory here, and the state's time gives from the session's own last
-    /// time given. Turned red by the last time given taken from the heap in
-    /// `PicoSessionExt::make_in`, which the refusal leaves the state without.
+    /// The session's state is made with the heap full, so its open has no refusal of memory here,
+    /// and the state's time gives from the session's own last time given. Turned red by the last
+    /// time given taken from the heap in `PicoSessionExt::make_in`, which the refusal leaves the
+    /// state without.
     #[test]
     fn a_sessions_state_without_the_advanced_plane_is_made_with_the_heap_full() {
         let mut place = MaybeUninit::<PicoSessionExt>::uninit();
+        let value = crate::session_value::SessionValue::new();
         crate::test_heap::refused(|| {
             // SAFETY: the place is a `PicoSessionExt`'s, aligned for it.
             unsafe {
@@ -389,6 +388,7 @@ mod heapless_tests {
                     NonNull::from(&mut place).cast(),
                     ExtParts {
                         mode: WhatAmI::Client,
+                        stamps: false,
                         policy: &SessionPolicy::defaults(),
                         #[cfg(wz_limits_told)]
                         limits: super::LimitsTold::of(
@@ -398,6 +398,7 @@ mod heapless_tests {
                         link_sets: crate::link_table::LinkSets::default(),
                         #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
                         e2e: None,
+                        value: NonNull::from(&value),
                     },
                 )
             }
