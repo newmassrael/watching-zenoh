@@ -14,7 +14,7 @@ use std::collections::{HashMap, VecDeque};
 use std::ffi::c_int;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use rustls::pki_types::ServerName;
@@ -147,6 +147,8 @@ struct Shared {
     waits: AtomicU64,
     running: Mutex<Vec<(Far, Box<dyn Peer>)>>,
     ports: Mutex<HashMap<u16, Port>>,
+    /// Whether the peers run before each write of the channel ([`Network::run_before_writes`]).
+    before_writes: AtomicBool,
 }
 
 /// The peers of a test and the connections to them.
@@ -166,7 +168,14 @@ impl Network {
             waits: AtomicU64::new(0),
             running: Mutex::default(),
             ports: Mutex::default(),
+            before_writes: AtomicBool::new(false),
         }))
+    }
+
+    /// From now on the peers run before each write of the channel, and one to a peer that closed
+    /// its end fails, as a host's does once the peer's stack answered that nobody reads.
+    pub fn run_before_writes(&self) {
+        self.0.before_writes.store(true, Ordering::SeqCst);
     }
 
     fn moved(&self) -> u64 {
@@ -670,6 +679,12 @@ impl StreamSocket for Wire {
     }
 
     fn write(&self, bytes: &[u8]) -> Result<usize, ConnectRefused> {
+        if self.network.0.before_writes.load(Ordering::SeqCst) {
+            self.network.settle();
+            if lock(&self.out.way).ended {
+                return Err(ConnectRefused);
+            }
+        }
         self.out.put(bytes);
         Ok(bytes.len())
     }
