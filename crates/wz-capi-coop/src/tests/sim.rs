@@ -6734,6 +6734,18 @@ impl Sim {
         self.net.state().rewrites.push((of.to_vec(), into.to_vec()));
     }
 
+    /// The next message on the literal key `key` names it as what follows the key of an id no peer
+    /// declared: what is left of a key whose declaration found no row.
+    #[cfg(feature = "query")]
+    pub(super) fn unname_next(&self, key: &str) {
+        const UNDECLARED: u8 = 77;
+        let named = |id| {
+            let len = u8::try_from(key.len()).expect("a key of a few bytes");
+            [&[id, len], key.as_bytes()].concat()
+        };
+        self.rewrite_next(&named(0), &named(UNDECLARED));
+    }
+
     /// Have `fault` befall one `Fragment` the datagram end at `from` sends: the one it sends after
     /// `before` others from now on.
     #[cfg(all(feature = "push", feature = "listen"))]
