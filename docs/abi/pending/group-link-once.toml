@@ -1,0 +1,10 @@
+summary = '''
+A session whose policy `group-link-once` is `on` sends a put or a delete that leaves both on a link
+and to a group with one number on both copies, and hands its program the first of the two copies it
+hears from a node that reaches it by a link and by a group. A copy whose other did not come is handed
+on. The policy is `off` where a program states none: no message carries a number and each copy is
+handed on, as before. A get that reaches a node both ways is answered by it twice under either, and
+its program hears both answers unless the get keeps the latest reply of each key.
+'''
+change = "addition"
+adds = ["group-link-once"]
