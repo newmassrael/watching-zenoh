@@ -7776,7 +7776,7 @@ mod kept_at_close {
     use std::sync::Mutex;
 
     use super::{params, NoEntropy, PlainRuntime, StillClock};
-    use crate::link::{BoxedLinkDriver, LinkSendOutcome, TxSlot, TxSlotGrant};
+    use crate::link::{BoxedLinkDriver, Carried, LinkSendOutcome, TxSlot, TxSlotGrant};
     use crate::qos::Priority;
     use crate::reliability::Reliability;
     use crate::session_actions::{SessionActionsBinding, SessionLinkActions};
@@ -7848,6 +7848,7 @@ mod kept_at_close {
             len: usize,
             reliability: Reliability,
             priority: Priority,
+            _carried: Carried,
         ) -> Option<LinkSendOutcome> {
             if self.busy.load(Ordering::SeqCst) {
                 return None;
@@ -20010,7 +20011,7 @@ mod link_place {
     use std::sync::Mutex;
 
     use super::PlainRuntime;
-    use crate::link::{BoxedLinkDriver, LinkSendOutcome};
+    use crate::link::{BoxedLinkDriver, Carried, LinkSendOutcome};
     #[cfg(feature = "transport-tx-lend")]
     use crate::link::{LinkRoom, RoomAnswer, RoomWait, TxSlot, TxSlotGrant};
     use crate::qos::Priority;
@@ -20144,6 +20145,7 @@ mod link_place {
             bytes: &[u8],
             reliability: Reliability,
             priority: Priority,
+            _carried: Carried,
         ) -> Option<LinkSendOutcome> {
             if self.busy.load(Ordering::SeqCst) {
                 return None;
