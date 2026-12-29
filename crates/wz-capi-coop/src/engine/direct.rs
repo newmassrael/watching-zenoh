@@ -20540,6 +20540,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// The face of a link of the session's that is up, the first there is and no group's: none where none
+    /// is.
+    #[cfg(all(feature = "push", wz_owes_answers, feature = "replay-cache"))]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn a_link_up(&self) -> super::answered::PutFaces {
+        let mut one = super::answered::PutFaces::none(0);
+        let up = self.direct.slots().position(|face| {
+            face.is_some_and(|face| {
+                #[cfg(feature = "group")]
+                if face.words.read.marks.kind() == RowKind::Group {
+                    return false;
+                }
+                face.generation() != 0 && Self::has_a_link(face)
+            })
+        });
+        if let Some(at) = up {
+            one.insert(at);
+        }
+        one
+    }
+
+    /// Whether the link of `face` stands: not one that ended, though no look let go of it yet, but where
+    /// another link of the face goes on for it.
+    #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+    fn has_a_link(face: &DirectFace<L, C, Abi>) -> bool {
+        #[cfg(wz_face_joins)]
+        let goes_on = face.words.joined_links.load(Ordering::Acquire) != 0;
+        #[cfg(not(wz_face_joins))]
+        let goes_on = false;
+        goes_on || !face.words.owes.word().link_over()
+    }
+
     /// The face whose link the query `row` names came by: `None` once that link is gone, and for a
     /// query of a group.
     #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
@@ -22823,13 +22856,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.router().is_some() {
             return false;
         }
-        self.direct.get(place as usize).is_some_and(|face| {
-            #[cfg(wz_face_joins)]
-            let goes_on = face.words.joined_links.load(Ordering::Acquire) != 0;
-            #[cfg(not(wz_face_joins))]
-            let goes_on = false;
-            face.generation() == generation && (goes_on || !face.words.owes.word().link_over())
-        })
+        self.direct
+            .get(place as usize)
+            .is_some_and(|face| face.generation() == generation && Self::has_a_link(face))
     }
 
     /// Whether the link at `place` takes sends still: no write of it found its writer gone.

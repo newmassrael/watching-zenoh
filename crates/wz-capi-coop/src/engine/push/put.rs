@@ -1729,7 +1729,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     pub(in crate::engine) fn put_on_links(&self, put: &PutOn<'_>) -> FilteredPut {
         #[cfg(feature = "replay-cache")]
-        match self.answered.begin_put(|| put.link_runs_filter()) {
+        match self.answered.begin_put(
+            || put.link_runs_filter(),
+            #[cfg(wz_owes_answers)]
+            &|| self.a_link_up(),
+        ) {
             PutBegins::Ordinary => {}
             PutBegins::OfRun => return self.put_to_come_again(put),
             #[cfg(wz_owes_answers)]
