@@ -65,7 +65,7 @@ pub(super) const fn link_sender(number: u32) -> u64 {
 
 /// The names of the answers' sends stand apart from every other: past the names the count gives, and
 /// before the program's and those of the puts that come back.
-#[cfg(wz_answers_go_on)]
+#[cfg(wz_owes_answers)]
 const _: () = {
     use wz_session_core::tx_deadline::{answer_sender, refused_answer};
     assert!(
@@ -87,9 +87,9 @@ pub(super) const fn names_one_back(sender: u64) -> bool {
 /// an answer's, the program's of a session it drives, and those that come back.
 #[cfg(wz_place_waits)]
 pub(super) fn waits_itself(sender: u64) -> bool {
-    #[cfg(feature = "replay-cache")]
+    #[cfg(any(wz_owes_answers, feature = "replay-cache"))]
     const PAST: u64 = wz_session_core::tx_deadline::refused_answer(0);
-    #[cfg(not(feature = "replay-cache"))]
+    #[cfg(not(any(wz_owes_answers, feature = "replay-cache")))]
     const PAST: u64 = PROGRAM_SENDER;
     sender != 0 && sender < PAST
 }
@@ -1150,7 +1150,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // No other thread makes an answer go on while this one waits, so a chain kept of one would hold
         // the send up for its whole wait: it gives way. Those a reply past the store meets gave way
         // before it (`Self::reply_lacks_room`), its own kept.
-        #[cfg(all(wz_answers_go_on, not(wz_behind_waiters)))]
+        #[cfg(all(wz_owes_answers, not(wz_behind_waiters)))]
         if !wait.is_past_store() {
             self.answers_give_way(&no_room);
         }
@@ -2132,7 +2132,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// reply cut at a fragment its link had no room for goes on from there as it is made again, by the
     /// program that asked for the room (`Self::ask_room`) or off the store. The program's own in a
     /// session it drives, whose every send comes back by that one.
-    #[cfg(any(wz_answers_go_on, wz_replies_wait))]
+    #[cfg(wz_owes_answers)]
     pub(super) fn answer_sender(&self, rid: wz_session_core::wire_id::RequestId) -> u64 {
         self.program_sender()
             .unwrap_or_else(|| wz_session_core::tx_deadline::answer_sender(rid))

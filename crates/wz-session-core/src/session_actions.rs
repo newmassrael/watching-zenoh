@@ -7614,7 +7614,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `to` from here on: zero, the name of no sender, gives it up as [`Self::disown_chain`] does, and
     /// one given up is held again for the sender that says it comes back with its message, one of many
     /// messages ([`crate::tx_deadline::MANY_MESSAGES`]).
-    #[cfg(all(feature = "alloc", feature = "replay-cache"))]
+    #[cfg(all(
+        feature = "alloc",
+        any(feature = "replay-cache", feature = "tx-kept-chain")
+    ))]
     #[inline(never)]
     pub fn give_chain(&self, of: &dyn Fn(u64) -> bool, to: u64) {
         #[cfg(feature = "tx-kept-chain")]

@@ -11713,6 +11713,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
         } else {
             wz_session_core::session_actions::RoomAsk::Tries
         });
+        // As a put's that waits there does (`Session::on_dial`).
+        #[cfg(all(wz_one_link, wz_owes_answers))]
+        if self.waits {
+            actions.give_chain(&wz_session_core::tx_deadline::names_an_answer, 0);
+        }
         let took = face_took(
             self.passes_ended.get(),
             || !actions.sends_open(),
@@ -25640,8 +25645,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(wz_owes_answers, feature = "link-facts"))]
             counted: core::cell::Cell::new(false),
             #[cfg(wz_replies_wait)]
-            waits: core::cell::Cell::new(false),
-            #[cfg(wz_replies_wait)]
             spent: core::cell::Cell::new(false),
         };
         let mut place = |core: &EngineState<L, C, Abi>| match Self::reply_fits(core, parts) {
@@ -25986,7 +25989,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (at, generation): (usize, u64),
         own: &OwnMsg<'_, L, C, Abi>,
     ) -> bool {
-        #[cfg(any(wz_answers_go_on, wz_replies_wait))]
+        #[cfg(wz_owes_answers)]
         {
             let OwnMsg::Reply(reply) = own else {
                 return false;
@@ -25998,7 +26001,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 with_link(&link, tx, |actions| actions.keeps_chain_for(sender)).unwrap_or(false)
             })
         }
-        #[cfg(not(any(wz_answers_go_on, wz_replies_wait)))]
+        #[cfg(not(wz_owes_answers))]
         {
             let _ = (core, tx, at, generation, own);
             false
@@ -26135,13 +26138,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_owes_answers))]
         let waits = |row| self.answers(row) && awaited != Awaited::Room;
         // Before the wait is kept, whose run may come at once.
-        #[cfg(wz_answers_go_on)]
+        #[cfg(wz_owes_answers)]
         if awaited == Awaited::Room {
             self.answer_comes_back(row);
         }
         // SAFETY: the caller's.
         let kept = unsafe { self.answered.keep(node, row, waits) };
-        #[cfg(wz_answers_go_on)]
+        #[cfg(wz_owes_answers)]
         if awaited == Awaited::Room && kept.is_err() {
             self.answer_left(row);
         }
@@ -26326,7 +26329,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             None => !is_of_no_link(row),
         };
         // The query whose room the run to come was asked for.
-        #[cfg(wz_answers_go_on)]
+        #[cfg(wz_owes_answers)]
         let roomed = core::cell::Cell::new(None);
         self.answered.run(
             &|room, row| {
@@ -26336,7 +26339,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     #[cfg(not(wz_owes_answers))]
                     let asked = false;
                     let over = !(asked && self.answers(row));
-                    #[cfg(wz_answers_go_on)]
+                    #[cfg(wz_owes_answers)]
                     if over {
                         roomed.set(Some(row));
                     }
@@ -26350,7 +26353,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // full.
             &|after| {
                 self.deliveries.within(|| Abi::run_after(after));
-                #[cfg(wz_answers_go_on)]
+                #[cfg(wz_owes_answers)]
                 if let Some(row) = roomed.take() {
                     self.answer_left(row);
                 }
