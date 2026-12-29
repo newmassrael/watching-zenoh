@@ -755,7 +755,7 @@ fn walks_every_way(replays: bool) {
 
 /// Of two nodes that say nothing of what they hold as they open again, the session is told what
 /// stands, never one gone that does, and owes nothing at rest. Turned red by a token taken for its
-/// node's last where another address or node holds the key (`registry::undeclared_beside`), by what
+/// node's last where another address or node holds the key (`registry::name_token`), by what
 /// a node declared gone on with no ask for it (`MulticastDispatcher::note_unread`), or by what it
 /// did not say again kept (`MemberRows::unheard_of`).
 #[test]
