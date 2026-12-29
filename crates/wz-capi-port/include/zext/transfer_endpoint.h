@@ -281,9 +281,16 @@ typedef struct zext_transfer_endpoint_options_t {
                             has one say so, and named for that long since
                             it failed too. Its node is the one at the far
                             end of the link a sample came over, where the
-                            program names it. That last one is told ZEXT_TRANSFER_EVENT_FAILED
-                            again, of 0 bytes: what it ended may have been
-                            the next message, sent again under the name */
+                            program names it. That last one is told
+                            ZEXT_TRANSFER_EVENT_FAILED again, of 0 bytes:
+                            what it ended may have been the next message,
+                            sent again under the name. Where more messages
+                            failed, or found every place taken, than the
+                            places keep the names of, no piece under an
+                            unknown name opens a message until those lost
+                            could be named no more: a whole one may be
+                            passed over then, told as failed the same way
+                            where a place can keep its name */
   uint32_t put_bytes;    /* the most bytes of one sample it puts; 0 the
                             default, 1400. Since revision
                             @abi-revision(transfer-endpoint-put-bytes) */
