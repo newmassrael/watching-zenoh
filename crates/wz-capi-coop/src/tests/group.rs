@@ -5927,7 +5927,8 @@ mod alive {
     /// as the last of the two ends, whichever goes first: the first takes its own key alone. The
     /// CONTROLs are both nodes' own keys, alive before and gone with each. Turned red by a
     /// member's loss that asks the group's rows alone, or a link's that asks no group's
-    /// (`still_said`), in a build whose links and groups are numbered apart (`link-sets`) too. Run under each seed of `SEEDS`, the clock standing still.
+    /// (`still_said`), in a build whose links and groups are numbered apart (`link-sets`) too. Run
+    /// under each seed of `SEEDS`, the clock standing still.
     #[cfg(feature = "multicast-beside-unicast")]
     #[test]
     fn a_key_a_member_and_a_link_say_is_told_gone_once_as_the_last_of_them_ends() {
@@ -5993,6 +5994,122 @@ mod alive {
                 assert_eq!(told, gone(&[SHARED, own]), "link first: {link_first}");
                 SessionDrive::close(&*session);
             }
+        });
+    }
+
+    /// A member lost at its lease and heard again while a router at the end of a link says one of
+    /// its keys all along: a subscriber of every link hears the member's own key go and come, and
+    /// nothing of the one the router says; one limited to the group, which hears no router, hears
+    /// both go and both come, each once. The CONTROL is the tokens told alive. Turned red by a
+    /// return that asks the group's rows alone, whatever another link says, or every link, whatever
+    /// the subscriber hears (`still_said`). Run under each seed of `SEEDS`.
+    #[cfg(all(feature = "multicast-beside-unicast", feature = "push"))]
+    #[test]
+    fn a_member_heard_again_beside_a_link_that_says_its_key_tells_it_by_the_links_each_hears() {
+        use crate::tests::sim::{Sim, SESSION_HOST, STAND_IN_AT};
+        use crate::tests::world_group::open_member_under;
+        use crate::tests::{CatchAll, Command};
+        use std::net::{IpAddr, Ipv4Addr};
+        use LivelinessSampleKind::{Delete, Put};
+        const OF_MEMBER: &str = "demo/alive/member";
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let session = open_member_under(
+                &sim,
+                SESSION_HOST,
+                0xa1,
+                |config| config.set_dial([format!("udp/{STAND_IN_AT}")]),
+                |policy| {
+                    #[cfg(feature = "link-sets")]
+                    policy
+                        .select_entity_link_restriction(
+                            wz_session_core::policy::EntityLinkRestriction::On,
+                        )
+                        .expect("the test build's domain holds every value");
+                    #[cfg(not(feature = "link-sets"))]
+                    let _ = policy;
+                },
+            );
+            let _turned = sim.beside(&session);
+            let (_subscriber, every) = subscribe(&session, "demo/alive/**", false);
+            #[cfg(feature = "link-sets")]
+            let of_group = {
+                use wz_session_core::link_restriction::{LinkRestriction, LinkSlot};
+                let heard: Heard = Arc::default();
+                let into = heard.clone();
+                let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                    into.lock()
+                        .unwrap()
+                        .push((sample.kind, sample.keyexpr.to_owned()));
+                });
+                let group = LinkSlot::group(0).expect("the first group's").get();
+                session
+                    .declare_entity_on_link_set(
+                        "demo/alive/**",
+                        WireKey::literal(),
+                        LinkRestriction::only([group]).unwrap(),
+                        None,
+                        wz_capi_port::ListenerAsk::liveliness_subscriber(false, sink),
+                    )
+                    .expect("the session declares the subscriber on its set");
+                heard
+            };
+            let at = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+            let brief = |config: &mut crate::tests::Stated| {
+                let profile = &mut config.groups[0].profile;
+                (profile.lease_ms, profile.join_interval_ms) = (1_500, 400);
+            };
+            let member = open_member_under(&sim, at, 0xc5, brief, |_| {});
+            let member_turned = sim.beside(&member);
+            router.send(Command::DeclareToken(4, SHARED));
+            for key in [SHARED, OF_MEMBER] {
+                member
+                    .declare_entity_on_wire(
+                        key,
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::token(()),
+                    )
+                    .expect("the engine has liveliness");
+            }
+            let own = || {
+                every
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(_, key)| key == OF_MEMBER)
+            };
+            // What the subscriber of the group alone heard since it was read last, in key order.
+            let heard_of_group = |kind| {
+                #[cfg(feature = "link-sets")]
+                {
+                    let mut told = taken(&of_group);
+                    told.sort_by(|(_, one), (_, other)| other.cmp(one));
+                    let both = [SHARED, OF_MEMBER].map(|key| (kind, key.to_owned()));
+                    assert_eq!(told, both, "by the group alone");
+                }
+                #[cfg(not(feature = "link-sets"))]
+                let _: LivelinessSampleKind = kind;
+            };
+            sim.turns_until("CONTROL: the member's tokens", own);
+            sim.turns_to_rest();
+            assert_eq!(every.lock().unwrap().len(), 3, "CONTROL: each node's");
+            taken(&every);
+            heard_of_group(Put);
+            // The member stands still for longer than its lease, then goes on.
+            drop(member_turned);
+            sim.turns_with_time(10, "the member to be let go of at its lease", own);
+            sim.turns_to_rest();
+            assert_eq!(taken(&every), [(Delete, OF_MEMBER.to_owned())]);
+            heard_of_group(Delete);
+            let _member_turned = sim.beside(&member);
+            sim.turns_with_time(10, "the member to be heard again", own);
+            sim.turns_to_rest();
+            assert_eq!(taken(&every), [(Put, OF_MEMBER.to_owned())]);
+            heard_of_group(Put);
+            SessionDrive::close(&*member);
+            SessionDrive::close(&*session);
         });
     }
 
@@ -6200,7 +6317,7 @@ mod alive_now {
 /// (`GroupDeclarations::Mapped`, zenoh-pico's multicast declarations).
 mod mapped {
     use std::sync::Arc;
-    use wz_capi_port::SessionApi;
+    use wz_capi_port::{PeerLists, SessionApi};
 
     use wz_capi_port::group::GroupDeclarations;
     use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
@@ -6574,6 +6691,97 @@ mod mapped {
             SessionDrive::close(&*first);
             SessionDrive::close(&*second);
         });
+    }
+
+    /// Members that open together are heard by each other before any of their beacons is due: a
+    /// member answers the JOIN of one it meets with its own, ahead of all it sends from there on,
+    /// so the values the first puts as it meets the second come whole, though the second joined
+    /// after the first's only beacon, and the first's filter opens by the second's subscriber. The
+    /// CONTROL is the first's one JOIN before it meets the second. Turned red by an arrival answered
+    /// with nothing, or by a JOIN left to the next step, which the puts go ahead of
+    /// (`DirectSink::answer_arrival`). Run under each seed of `SEEDS`.
+    #[test]
+    fn what_a_member_sends_as_it_meets_one_that_joined_after_it_comes_whole() {
+        const VALUES: u8 = 5;
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let open = |member| {
+                turns
+                    .open(&network, member, slow_config(member))
+                    .expect("the member joins")
+            };
+            let (first, second) = (open(1), open(2));
+            let heard = subscribe(&second, "demo/mapped/**");
+            assert_eq!(network.beacons_of(1), 1, "CONTROL: the open's JOIN");
+            turns.until("the first to meet the second", || {
+                first.group_member_zids().len() == 1
+            });
+            let filter = first
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    "demo/mapped/a",
+                    &WireKey::literal(),
+                    None,
+                    Locality::Remote,
+                    None,
+                )
+                .expect("a session with ids left declares a filter")
+                .id;
+            for value in 0..VALUES {
+                world_put(&first, "demo/mapped/a", &[value]);
+            }
+            turns.until("the filter to open", || {
+                !first.write_filter_holds_back(filter)
+            });
+            turns.until("each value to come", || {
+                heard.lock().unwrap().len() == usize::from(VALUES)
+            });
+            let values: Vec<Vec<u8>> = (0..VALUES).map(|value| vec![value]).collect();
+            assert_eq!(*heard.lock().unwrap(), values);
+            first.undeclare_write_filter(filter);
+            SessionDrive::close(&*first);
+            SessionDrive::close(&*second);
+        });
+    }
+
+    /// A member sends a JOIN for each member it meets at the most, and none for one it knows, so
+    /// the answers of members that open together end. The CONTROL is each member's list of the
+    /// others. Turned red by a JOIN of a known member answered
+    /// (`MulticastDispatcher::take_owed_join`). Run under each seed of `SEEDS`.
+    #[test]
+    fn the_joins_of_members_that_open_together_end() {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let members = [1, 2, 3, 4].map(|member| {
+                turns
+                    .open(&network, member, slow_config(member))
+                    .expect("the member joins")
+            });
+            turns.until("CONTROL: each member to list the others", || {
+                members
+                    .iter()
+                    .all(|member| member.group_member_zids().len() == 3)
+            });
+            turns.for_ms(200);
+            let sent = || [1, 2, 3, 4].map(|member| network.beacons_of(member));
+            let at_rest = sent();
+            assert!(at_rest.iter().all(|sent| *sent <= 4), "{at_rest:?}");
+            turns.for_ms(2_000);
+            assert_eq!(sent(), at_rest, "none is due within a minute");
+            for member in &members {
+                SessionDrive::close(&**member);
+            }
+        });
+    }
+
+    /// The config of a member told the session's keyexprs whose beacon is due once a minute.
+    fn slow_config(member: u8) -> crate::tests::Stated {
+        let mut config = mapped_config(member);
+        config.groups[0].profile.lease_ms = 180_000;
+        config.groups[0].profile.join_interval_ms = 60_000;
+        config
     }
 
     /// What a member's loss took back of its subscribers and its queryables is asked for with its

@@ -2726,7 +2726,6 @@ impl<
         } else {
             entities
         };
-        push.join_ahead();
         self.ask_held(push, interest_id, kinds);
         true
     }
@@ -4269,6 +4268,12 @@ impl<
         member_row(sender)
             .zip(self.member_table())
             .is_some_and(|(row, table)| table.returned_at(row))
+    }
+
+    /// Whether the group is owed a JOIN for a member met (`MulticastDispatcher::take_owed_join`),
+    /// which the caller sends. Under the session's lock.
+    pub(super) fn take_owed_join(&self) -> bool {
+        self.member_table().is_some_and(MemberTable::take_owed_join)
     }
 
     /// The group was asked by `id` for what its members declared, as one that was lost returned

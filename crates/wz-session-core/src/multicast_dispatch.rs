@@ -1080,6 +1080,9 @@ pub struct MulticastDispatcher<
     /// The release of the link a member's JOIN ended the session for
     /// ([`Self::take_owed_duties`]): the receive that met the JOIN holds no link.
     owed_release: bool,
+    /// Whether the session owes the group a JOIN for a member met since it was last asked
+    /// ([`Self::take_owed_join`]): a word shared for writes, as a member's return is.
+    owes_join: AtomicU8,
     /// How many members that may still stand no row remembers any more: a new member took the row
     /// of each. The next node admitted that no row remembers is held one of them
     /// ([`Self::takes_back`]).
@@ -1712,6 +1715,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 config: _,
                 running: _,
                 owed_release: _,
+                owes_join: _,
                 forgotten: _,
                 join_refusals: _,
                 incompatible_joins: _,
@@ -1752,6 +1756,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             addr_of_mut!((*at).config).write(config);
             addr_of_mut!((*at).running).write(false);
             addr_of_mut!((*at).owed_release).write(false);
+            addr_of_mut!((*at).owes_join).write(AtomicU8::new(0));
             addr_of_mut!((*at).forgotten).write(0);
             addr_of_mut!((*at).join_refusals).write(0);
             addr_of_mut!((*at).incompatible_joins).write(0);
@@ -2456,6 +2461,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 self.by_src.admitted(src, idx);
                 self.peers.relink(|peer| peer.src.map(source_hash));
                 self.members = self.members.saturating_add(1);
+                self.owes_join.store(1, Ordering::Relaxed);
                 self.hold_lapse(baseline.lease_ms, now_ms);
                 (idx, JoinOutcome::Admitted)
             }
@@ -2529,6 +2535,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             config: held,
             running,
             owed_release,
+            owes_join: _,
             forgotten: _,
             join_refusals,
             incompatible_joins,
@@ -2629,6 +2636,19 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         self.find_by_src(src)
             .and_then(|row| self.standing_at(row))
             .is_some_and(|peer| peer.back.asks())
+    }
+
+    /// Whether the session owes the group a JOIN, which the caller sends: a member was met since
+    /// the last take. A node drops what it is sent by one whose JOIN it has not heard, and one that
+    /// just joined heard none of the JOINs sent before it did: with no answer to its own it would
+    /// drop what this session sends until its next beacon. A member already known is answered
+    /// nothing, so two that answer each other end at one JOIN each.
+    pub fn take_owed_join(&self) -> bool {
+        let owed = self.owes_join.load(Ordering::Relaxed) != 0;
+        if owed {
+            self.owes_join.store(0, Ordering::Relaxed);
+        }
+        owed
     }
 
     /// The host asked the group for what its members declared: what is lost of a member from here

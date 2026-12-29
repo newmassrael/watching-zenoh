@@ -185,7 +185,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// The links a token on `key` is still said over once one was taken out of a face's rows because
 /// the node that declared it was lost, beside the `holders` its caller counts: a face's one peer
 /// lost with its link (`Session::hand_lost_tokens`), a group's member with its lease or its Close
-/// (`DirectSink::retract_member`). A key is alive while one node says it, whichever it is, as
+/// (`DirectSink::retract_member`), or once one was written to them as a member so lost was heard
+/// again (`DirectSink::answers_a_return`). The token `news` tells of, of the face at `at`, is none
+/// of them. A key is alive while one node says it, whichever it is, as
 /// zenoh's tables tell a key's end at a face's close only where no face holds a token on it
 /// (`zenoh/src/net/routing/dispatcher/face.rs` @
 /// `.filter(|hat| hat.remote_tokens_of(ctx.tables, &res))`). A node that starts again is another
@@ -205,11 +207,17 @@ pub(super) fn still_said<
     Abi: EngineCallbacks,
 >(
     core: &EngineState<L, C, Abi>,
-    key: &str,
+    news: &TokenNews,
+    at: usize,
     mut holders: KeyHolders,
 ) -> KeyHolders {
-    for (_, place) in core.faces.held_places() {
-        if place.row.peer.tokens().iter().any(|(_, held)| held == key) {
+    let (key, but) = (news.sample().keyexpr, (at, news.sample().token_id));
+    for (at, place) in core.faces.held_places() {
+        let tokens = place.row.peer.tokens();
+        if tokens
+            .iter()
+            .any(|(id, held)| held == key && but != (at, id))
+        {
             holders.hold(link_sets::face_link(&place.row));
         }
     }
@@ -252,9 +260,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "liveliness-by-key")]
             let holders = core.news_holders(&news, at);
             #[cfg(not(feature = "liveliness-by-key"))]
-            let (holders, _) = (KeyHolders::default(), at);
+            let holders = KeyHolders::default();
             #[cfg(wz_counts_others)]
-            let holders = still_said(core, news.sample().keyexpr, holders);
+            let holders = still_said(core, &news, at, holders);
+            #[cfg(not(wz_counts_others))]
+            let _ = at;
             // Every row hears every link in a build that keeps no set.
             #[cfg(not(feature = "link-sets"))]
             if holders.any() {

@@ -1930,12 +1930,40 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         self.retracts_member(false);
     }
 
+    /// Send the group a JOIN as a member is met, ahead of the hand of its arrival: the member may
+    /// have joined after the last one left, and drops what a node it does not know sends, so what
+    /// the program sends from here on reaches it (`MulticastDispatcher::take_owed_join`). Under the
+    /// group row's send place, taken with the session's lock let go of (`Self::answer_member`).
+    // Out of line: an arrival is never a record's path.
+    #[cfg(feature = "group")]
+    #[inline(never)]
+    fn answer_arrival(&mut self) {
+        if !self
+            .group
+            .as_ref()
+            .is_some_and(|group| group.notes.take_owed_join())
+        {
+            return;
+        }
+        #[cfg(feature = "threads")]
+        self.let_go();
+        let Some(group) = &self.group else {
+            return;
+        };
+        let mut turn = self.engine.place_turn();
+        let (key, _) = turn.split();
+        group
+            .notes
+            .hold_row(key, super::group::LendTx::new(&mut |tx| tx.join_ahead()));
+    }
+
     /// Ask the group for what its members declared, as a member let go of at its lease was met
     /// again: its loss took back what it declared, and it, which lost nothing, says none of it
     /// again of itself (`Groups::ask_returned`). Asked again at a JOIN of the member while its
-    /// answer was not heard to its end (`Self::heard_returned`). Behind a JOIN, which the member
-    /// admits this session by where it had let go of it too; under the row's send place and then
-    /// the session's lock, as a member's Interest is answered (`Self::answer_member`).
+    /// answer was not heard to its end (`Self::heard_returned`). Behind the JOIN its arrival is
+    /// answered with (`Self::answer_arrival`), which the member admits this session by where it
+    /// had let go of it too; under the row's send place and then the session's lock, as a member's
+    /// Interest is answered (`Self::answer_member`).
     // Out of line: a return is never a record's path.
     #[cfg(feature = "group")]
     #[inline(never)]
@@ -2001,10 +2029,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// The holders of the key of the token `room`'s news tells of beside that token, which its rows
     /// are asked of: in a session told of keys every other (`HeldKeys::news_holders`), and every
-    /// link the key is said over by another node for a token that went with a member that left
-    /// (`super::pinned::still_said`) or came again with one that returned (`said_by_two`), whose
-    /// loss told the key gone to none that hears such a link. Read under the hold that bound the
-    /// token or let go of it, so of two faces' news on one key one alone is the first or the last.
+    /// link the key is said over by another node for a token that went with a member that left, or
+    /// came again with one that returned, whose loss told the key gone to none that hears such a
+    /// link (`super::pinned::still_said`). Read under the hold that bound the token or let go of
+    /// it, so of two faces' news on one key one alone is the first or the last.
     #[cfg(feature = "liveliness")]
     fn said_beside(
         &self,
@@ -2016,16 +2044,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(not(feature = "liveliness-by-key"))]
         let holders = wz_session_core::link_restriction::KeyHolders::default();
         #[cfg(feature = "group")]
-        let holders = {
-            let (at, key) = (self.records.face.at(), room.news.sample().keyexpr);
-            if self.group.as_ref().is_some_and(|group| group.left) {
-                super::pinned::still_said(core, key, holders)
-            } else if room.returned && said_by_two(core, at, key) {
-                super::pinned::still_said(core, key, holders)
-            } else {
-                holders
-            }
-        };
+        if room.returned || self.group.as_ref().is_some_and(|group| group.left) {
+            let at = self.records.face.at();
+            return super::pinned::still_said(core, &room.news, at, holders);
+        }
         let _ = (core, room);
         holders
     }
@@ -3021,36 +3043,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 }
 
-/// Whether two rows or more of the faces' peers hold a token on `key`, of those the subscribers
-/// that hear the face at `at` hear, as `super::pinned::still_said` reads one: what a token just
-/// written is told of by, its own row among them.
-// Out of line: the walk of the faces is made at a member's return alone.
-#[cfg(all(feature = "group", feature = "liveliness"))]
-#[inline(never)]
-fn said_by_two<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
-    core: &EngineState<L, C, Abi>,
-    at: usize,
-    key: &str,
-) -> bool {
-    #[cfg(feature = "link-sets")]
-    let own = core
-        .faces
-        .get(at)
-        .and_then(|place| super::link_sets::face_link(&place.row).slot());
-    #[cfg(not(feature = "link-sets"))]
-    let _ = at;
-    let mut said = 0_usize;
-    for (_, place) in core.faces.held_places() {
-        #[cfg(feature = "link-sets")]
-        if super::link_sets::face_link(&place.row).slot() != own {
-            continue;
-        }
-        let tokens = place.row.peer.tokens();
-        said = said.saturating_add(tokens.iter().filter(|(_, held)| *held == key).count());
-    }
-    said > 1
-}
-
 /// How many kinds of record there are (`RecordKind`): what the tests count the hands of each by.
 #[cfg(test)]
 pub(super) const RECORD_KINDS: usize = 7;
@@ -3108,6 +3100,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         if let Some(group) = &self.group {
             group.notes.note(&event);
+        }
+        #[cfg(feature = "group")]
+        if matches!(event, IterationEvent::MulticastPeerArrived(_)) {
+            self.answer_arrival();
+            #[cfg(feature = "threads")]
+            self.hold();
         }
         #[cfg(all(feature = "group", feature = "router"))]
         if let Some(group) = &mut self.group {
