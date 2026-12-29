@@ -26,7 +26,7 @@ use wz_runtime_coop::read_right::ReadRight;
 use wz_runtime_coop::stream_link::DialPeer;
 use wz_runtime_coop::tls_stream::ChannelError;
 use wz_runtime_coop::udp_link::{
-    bind_refused, dial_bind, DatagramLink, DatagramSocket, OnDatagram, ReceiveRoom, Received,
+    dialled_socket, DatagramLink, DatagramSocket, OnDatagram, ReceiveRoom, Received,
     SERVICE_WAIT_MS,
 };
 use wz_runtime_coop::ClockSource;
@@ -1419,7 +1419,7 @@ where
     type Port = NoDtlsPort<S, C>;
 
     fn dial(&self, at: SocketAddr, _peer: DialPeer<'_>) -> Result<Self::Session, LinkOpenError> {
-        let socket = S::bind(&self.net, dial_bind(self.local, at)).map_err(bind_refused::<S>)?;
+        let socket = dialled_socket::<S>(&self.net, self.local, at)?;
         DtlsSocket::begin_dial(socket, at, self.psk, self.clock.clone())
     }
 
@@ -1468,6 +1468,8 @@ mod tests {
         own: Arc<Queue>,
         to: Arc<Queue>,
         time: Ticks,
+        /// The peer a dial connected it to.
+        connected: Arc<Mutex<Option<SocketAddr>>>,
     }
 
     impl DatagramSocket for Mem {
@@ -1481,6 +1483,11 @@ mod tests {
 
         fn bind(net: &Arc<Mutex<Option<Mem>>>, _at: SocketAddr) -> Result<Self, ()> {
             net.lock().unwrap().take().ok_or(())
+        }
+        const CONNECTS: bool = true;
+        fn connect(&self, peer: SocketAddr) -> Result<(), ()> {
+            *self.connected.lock().unwrap() = Some(peer);
+            Ok(())
         }
         fn local(&self) -> SocketAddr {
             self.at
@@ -1574,12 +1581,14 @@ mod tests {
             own: to_client.clone(),
             to: to_server.clone(),
             time: time.clone(),
+            connected: Arc::default(),
         };
         let server = Mem {
             at: SERVER,
             own: to_server.clone(),
             to: to_client.clone(),
             time,
+            connected: Arc::default(),
         };
         (client, server, to_client, to_server)
     }
@@ -2044,10 +2053,11 @@ mod tests {
         assert_eq!(<Port as DatagramSocket>::LINK.kind, LinkKind::Dtls);
     }
 
-    /// A node's one-key dial binds a socket of its own in the network it was given and begins its
-    /// session there, which a port of that key seals; a network with no socket left refuses the
-    /// next dial, and the node listens on no port. Turned red by a dial that proves another key
-    /// or binds outside its network (`PskDial::dial`), or one whose refused bind is not refused.
+    /// A node's one-key dial binds a socket of its own in the network it was given, connects it to
+    /// its peer and begins its session there, which a port of that key seals; a network with no
+    /// socket left refuses the next dial, and the node listens on no port. Turned red by a dial
+    /// that proves another key or binds outside its network (`PskDial::dial`), one that leaves its
+    /// socket unconnected, or one whose refused bind is not refused.
     #[test]
     #[cfg_attr(
         miri,
@@ -2056,7 +2066,7 @@ mod tests {
     fn a_one_key_dial_binds_its_own_socket_and_is_sealed_by_a_port_of_its_key() {
         let _library = library();
         let (client, server, _to_client, _to_server) = pair();
-        let wall = client.time.clone();
+        let (wall, connected) = (client.time.clone(), client.connected.clone());
         let mut port = port(server, wall.clone());
         let psk = Psk::new(&KEY, b"wz-node").unwrap();
         let dials =
@@ -2065,6 +2075,7 @@ mod tests {
             .dial(SERVER, DialPeer::NONE)
             .expect("a dial of the network's socket");
         assert_eq!(dial.local(), CLIENT);
+        assert_eq!(*connected.lock().unwrap(), Some(SERVER), "as a `udp/` dial");
         let dial = stepped(&mut port, dial);
         assert_eq!(dial.sealed(), Ok(true));
         assert_eq!(port.sessions(), 1);
@@ -2246,6 +2257,7 @@ mod tests {
             own: own.clone(),
             to: to.clone(),
             time: time.clone(),
+            connected: Arc::default(),
         };
         let psk = Psk::new(&KEY, b"wz-node").unwrap();
         DtlsSocket::begin_dial(socket, SERVER, &psk, time.clone()).unwrap()

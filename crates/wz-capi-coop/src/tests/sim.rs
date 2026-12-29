@@ -682,6 +682,15 @@ struct NetState {
     /// How many datagrams are carried before the one that is lost ([`Sim::lose_datagram`]).
     #[cfg(any(wz_two_ways, all(feature = "push", feature = "udp-listen")))]
     loses: Option<usize>,
+    /// Whether every datagram arrives twice ([`Sim::double_datagrams`]).
+    #[cfg(all(
+        feature = "push",
+        feature = "udp-listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "connectivity"
+    ))]
+    doubles: bool,
     /// The end the network's datagrams are late to, and those held for it (`Sim::hold_datagrams_at`).
     #[cfg(wz_two_ways)]
     late: Option<(SocketAddr, Vec<Datagram>)>,
@@ -1755,6 +1764,16 @@ impl Net {
             return;
         }
         state.arrive(from, to, bytes, ahead);
+        #[cfg(all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity"
+        ))]
+        if state.doubles {
+            state.arrive(from, to, bytes, 0);
+        }
     }
 
     /// The datagram first in line at `at`, written into the front of `buf` (cut to it, as a
@@ -6064,6 +6083,19 @@ impl Sim {
         self.net.state().loses = Some(before);
     }
 
+    /// From now on every datagram arrives twice, the second right after the first, as a network that
+    /// carries it on two paths delivers it.
+    #[cfg(all(
+        feature = "push",
+        feature = "udp-listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "connectivity"
+    ))]
+    pub(super) fn double_datagrams(&self) {
+        self.net.state().doubles = true;
+    }
+
     /// Quiet every wake of the world's stack, as the waits that find them do: what a test that
     /// asserts a wake made after this reads (`Self::woken_wakes`).
     #[cfg(all(
@@ -7385,7 +7417,18 @@ impl Sim {
     }
 
     /// Move the clock on by `us`: for a bound finer than a millisecond.
-    #[cfg(any(feature = "paced-window", feature = "query", feature = "ticker"))]
+    #[cfg(any(
+        feature = "paced-window",
+        feature = "query",
+        feature = "ticker",
+        all(
+            feature = "listen",
+            feature = "push",
+            feature = "link-facts",
+            wz_drop_marks,
+            wz_owes_answers
+        )
+    ))]
     pub(super) fn advance_us(&self, us: u64) {
         self.clock.advance_us(us);
         WORLD.with(World::moved);
@@ -7544,12 +7587,7 @@ impl Sim {
     /// From now on hold in flight what each end of every stream made so far is sent: neither end
     /// reads its peer again, nor its peer's end of the stream, as two hosts whose path broke. The
     /// streams made after carry both ways.
-    #[cfg(all(
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads"
-    ))]
+    #[cfg(all(feature = "listen", feature = "query", feature = "queryable"))]
     pub(super) fn break_every_stream(&self) {
         let mut net = self.net.state();
         let made: Vec<usize> = net.streams.keys().copied().collect();
@@ -7911,6 +7949,40 @@ impl Drop for Sim {
         });
         drop(handed);
     }
+}
+
+/// The host `10.0.0.{last}` of the world, beside the session's.
+#[cfg(all(feature = "listen", feature = "query", feature = "queryable"))]
+pub(super) fn host(last: u8) -> IpAddr {
+    IpAddr::V4(Ipv4Addr::new(10, 0, 0, last))
+}
+
+/// A session of the world that listens on a `tcp/` port the world's stack picks on the host `at` and
+/// dials nothing, with the endpoint it is bound to, held by the test, under the policies `policy`
+/// makes of its config. `tune` states what a test changes.
+#[cfg(all(feature = "listen", feature = "query", feature = "queryable"))]
+pub(super) fn world_listener_under(
+    sim: &Sim,
+    at: IpAddr,
+    tune: impl FnOnce(&mut crate::tests::Stated),
+    policy: impl FnOnce(&crate::CoopConfig) -> wz_session_core::policy::SessionPolicy,
+) -> (EngineHold<IpEngine>, String) {
+    let mut config = super::client_config()
+        .with(|config| crate::CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: super::config_zid(0xa1),
+            ..config
+        })
+        .listen(vec![format!("tcp/{at}:0")]);
+    tune(&mut config);
+    let policy = policy(&config);
+    let engine = sim
+        .open_ip_keyed(at, config, policy, crate::OpenKeyIds::none())
+        .expect("the session opens");
+    let endpoint = crate::tests::listened(&engine)
+        .pop()
+        .expect("one port is bound");
+    (engine, endpoint)
 }
 
 /// A session over the engine's own links handed to the world for as long as it lasts

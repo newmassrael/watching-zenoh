@@ -37,10 +37,12 @@ use core::alloc::Layout;
 use wz_heap::late_commit::CommitDoor;
 use wz_platform::os::Mutex;
 use wz_platform::secret_bytes::{SecretBytes, WipedBytes};
-use wz_session_core::caps;
 #[cfg(feature = "link-tls-psk")]
-use wz_tls_mbedtls::channel::Psk;
+use wz_platform::tls_material::TlsPsk;
+use wz_session_core::caps;
 use wz_tls_mbedtls::channel::{self, Identity, TlsError, Trust};
+#[cfg(feature = "link-tls-psk")]
+use wz_tls_mbedtls::channel::{Psk, PskVersions};
 use wz_tls_mbedtls::refusal::Unread;
 use wz_tls_mbedtls::stream::{ChainTrust, Keepable, Keeps, MbedPolicy};
 
@@ -612,12 +614,26 @@ impl HostChannel for MbedTls {
         }))
     }
 
-    /// The policy of the pre-shared key `key` named by `identity`.
+    /// The policy of the pre-shared key `stated`. The key made is one whatever versions the links
+    /// of it take, which each link's policy states of its own.
     #[cfg(feature = "link-tls-psk")]
-    fn psk(key: &SecretBytes, identity: &[u8]) -> Result<MbedPolicy<OfMaterial>, Refused> {
+    fn psk(stated: &TlsPsk) -> Result<MbedPolicy<OfMaterial>, Refused> {
         static OPEN: OpenMaterial<Psk> = OpenMaterial::new();
-        let made = OPEN.of(identity, key, || Psk::new(key, identity))?;
-        Ok(MbedPolicy::psk_counted(made))
+        let versions = match stated.takes_tls12 {
+            false => PskVersions::Tls13,
+            #[cfg(feature = "link-tls-psk-legacy-suite")]
+            true => PskVersions::FromTls12,
+            #[cfg(not(feature = "link-tls-psk-legacy-suite"))]
+            true => {
+                return Err(HostTlsError::Config(
+                    "this build has no exchange of a pre-shared key on TLS 1.2",
+                ))
+            }
+        };
+        let made = OPEN.of(&stated.identity, &stated.key, || {
+            Psk::new(&stated.key, &stated.identity)
+        })?;
+        Ok(MbedPolicy::psk_counted(made, versions))
     }
 
     /// The roots are told the time of each dial and accept, so a chain that lapsed while the
@@ -654,8 +670,6 @@ mod tests {
     #[cfg(feature = "link-tls-psk")]
     #[test]
     fn a_pre_shared_key_the_material_holds_fits_the_channels_buffers() {
-        use wz_platform::tls_material::TlsPsk;
-
         assert_eq!(TlsPsk::KEY_MAX, channel::PSK_KEY_MAX);
         assert_eq!(TlsPsk::IDENTITY_MAX, channel::PSK_IDENTITY_MAX);
     }

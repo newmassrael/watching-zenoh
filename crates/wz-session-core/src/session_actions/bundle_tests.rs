@@ -10282,6 +10282,30 @@ mod facts_lock {
         }
     }
 
+    /// A rule for the write filters stated for the link is read back as stated, none read as the
+    /// session's, and a reopen keeps it, as it keeps a stated crossing. Turned red by a reader of
+    /// another slot, or a reopen that clears it.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-open-body",
+        feature = "link-write-filter"
+    ))]
+    #[test]
+    fn a_stated_write_filter_is_read_back_and_kept_by_a_reopen() {
+        use crate::link_settings::LinkWriteFilter;
+        let (actions, _link) = bundle();
+        assert_eq!(actions.stated_write_filter(), None, "the session's");
+        actions.state_write_filter(LinkWriteFilter::On);
+        assert_eq!(actions.stated_write_filter(), Some(LinkWriteFilter::On));
+        actions.state_write_filter(LinkWriteFilter::Off);
+        assert_eq!(actions.stated_write_filter(), Some(LinkWriteFilter::Off));
+        #[cfg(feature = "session-reconnect")]
+        {
+            actions.reset_for_reopen(actions.kernel_peer());
+            assert_eq!(actions.stated_write_filter(), Some(LinkWriteFilter::Off));
+        }
+    }
+
     /// A wait for room stated for the link is the one its senders read, none read as the
     /// session's, and a reopen keeps it; a sender that holds its message waits it whole, and one
     /// that waits inside its call within what the lease leaves the KeepAlive. Turned red by

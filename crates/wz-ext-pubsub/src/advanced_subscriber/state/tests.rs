@@ -3184,7 +3184,7 @@ fn the_first_get_of_first_samples_bounds_the_next_until_they_go_on() {
         .expect("a first sample held asks its source")
         .tag;
     assert_eq!(state.first_by(tag, 11_000), 11_000);
-    state.note_asking(tag, 11_000, 0);
+    state.note_asking(tag, 11_000, 0, (0, 0));
     assert_eq!(state.first_by(tag, 15_000), 11_000);
     assert_eq!(state.first_by(tag, 30_000), 11_000, "it passed");
     assert_eq!(
