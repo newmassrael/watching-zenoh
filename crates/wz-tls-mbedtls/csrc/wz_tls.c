@@ -19,7 +19,7 @@
 #include <mbedtls/net_sockets.h>
 #include <mbedtls/pk.h>
 #include <mbedtls/platform.h>
-#if defined(WZ_TLS_RSA)
+#if defined(WZ_TLS_RSA) || defined(WZ_TLS_ARENA)
 #include <mbedtls/asn1.h>
 #include <mbedtls/pem.h>
 #include <mbedtls/platform_util.h>
@@ -627,6 +627,180 @@ static int covers_address(const mbedtls_x509_crt *crt, const unsigned char *addr
 	return 0;
 }
 
+#if defined(WZ_TLS_ARENA)
+/* What a certificate this library does not read is refused for, told to a log. Mbed TLS answers a
+ * code that names no algorithm, and drops a peer's certificate of an unknown signature without
+ * one (`vendor/mbedtls/library/ssl_tls13_generic.c` @ `case MBEDTLS_ERR_X509_UNKNOWN_OID:`),
+ * after which the chain only fails to verify. The refused certificate is read again here, up to
+ * the algorithm. */
+
+/* Go past the element at `p`, whatever it is. */
+static int pass(unsigned char **p, const unsigned char *end)
+{
+	size_t len = 0;
+	int rc;
+
+	if (*p >= end) {
+		return MBEDTLS_ERR_ASN1_OUT_OF_DATA;
+	}
+	rc = mbedtls_asn1_get_tag(p, end, &len, **p);
+	if (rc == 0) {
+		*p += len;
+	}
+	return rc;
+}
+
+/* Go into the sequence at `p`, its elements' end in `end`. */
+static int enter(unsigned char **p, const unsigned char **end)
+{
+	size_t len = 0;
+	int rc = mbedtls_asn1_get_tag(p, *end, &len,
+				      MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE);
+
+	if (rc == 0) {
+		*end = *p + len;
+	}
+	return rc;
+}
+
+/* The algorithm the certificate `der` was refused for: its signature's, or its key's, or for a
+ * key on a curve the library is built without, the curve (RFC 5280 section 4.1). */
+static int unread_algorithm(const unsigned char *der, size_t len, int refused,
+			    struct wz_tls_unread *out)
+{
+	unsigned char *p = (unsigned char *)der;
+	const unsigned char *end = der + len;
+	mbedtls_asn1_buf alg = { 0 };
+	mbedtls_asn1_buf params = { 0 };
+	int to_signature = 1;
+	int rc = enter(&p, &end);
+
+	if (rc == 0) {
+		rc = enter(&p, &end);
+	}
+	if (rc == 0 && p < end &&
+	    *p == (MBEDTLS_ASN1_CONTEXT_SPECIFIC | MBEDTLS_ASN1_CONSTRUCTED)) {
+		to_signature = 2; /* The version, which a certificate of the first has not. */
+	}
+	/* Past the serial number to the signature's algorithm; then past it, the issuer, the dates and
+	 * the subject to the key. */
+	out->of_key = refused != MBEDTLS_ERR_X509_UNKNOWN_OID;
+	for (int n = to_signature + (out->of_key ? 4 : 0); rc == 0 && n > 0; n--) {
+		rc = pass(&p, end);
+	}
+	if (rc == 0 && out->of_key) {
+		rc = enter(&p, &end);
+	}
+	if (rc == 0) {
+		rc = mbedtls_asn1_get_alg(&p, end, &alg, &params);
+	}
+	if (rc == 0 && refused == MBEDTLS_ERR_PK_UNKNOWN_NAMED_CURVE) {
+		alg = params;
+	}
+	if (rc == 0 && alg.len <= sizeof(out->oid)) {
+		memcpy(out->oid, alg.p, alg.len);
+		out->oid_len = alg.len;
+	}
+	return rc;
+}
+
+/* Whether `der`, the certificate `n` of those presented, is one this library reads no algorithm
+ * of, and the algorithm in `out`. */
+static int certificate_unread(const unsigned char *der, size_t len, unsigned n,
+			      struct wz_tls_unread *out)
+{
+	mbedtls_x509_crt crt;
+	int rc;
+
+	mbedtls_x509_crt_init(&crt);
+	rc = mbedtls_x509_crt_parse_der_nocopy(&crt, der, len);
+	mbedtls_x509_crt_free(&crt);
+	if (rc != MBEDTLS_ERR_X509_UNKNOWN_OID && rc != MBEDTLS_ERR_PK_UNKNOWN_PK_ALG &&
+	    rc != MBEDTLS_ERR_PK_UNKNOWN_NAMED_CURVE) {
+		return 0;
+	}
+	if (unread_algorithm(der, len, rc, out) != 0) {
+		return 0;
+	}
+	out->certificate = n;
+	return 1;
+}
+
+void wz_tls_pem_unread(const unsigned char *text, size_t len, struct wz_tls_unread *out)
+{
+	mbedtls_pem_context pem;
+	const unsigned char *der;
+	size_t der_len = 0;
+	size_t used = 0;
+	int found = 0;
+	int rc = 0;
+
+	memset(out, 0, sizeof(*out));
+	if (!started || len == 0 || text[len - 1] != 0) {
+		return;
+	}
+	for (unsigned n = 1; rc == 0 && !found; n++) {
+		mbedtls_pem_init(&pem);
+		rc = mbedtls_pem_read_buffer(&pem, "-----BEGIN CERTIFICATE-----",
+					     "-----END CERTIFICATE-----", text, NULL, 0, &used);
+		if (rc == 0) {
+			der = mbedtls_pem_get_buffer(&pem, &der_len);
+			found = certificate_unread(der, der_len, n, out);
+			text += used;
+		}
+		mbedtls_pem_free(&pem);
+	}
+}
+
+/* The certificate at `at` in a list of a Certificate message (RFC 8446 section 4.4.2) that ends at
+ * `end`, its length in `len`; NULL past the last. */
+static const unsigned char *listed(const unsigned char *at, const unsigned char *end, size_t *len)
+{
+	if (end - at < 3) {
+		return NULL;
+	}
+	*len = (size_t)at[0] << 16 | (size_t)at[1] << 8 | at[2];
+	return (size_t)(end - at) - 3 < *len ? NULL : at + 3;
+}
+
+/* The list of certificates in the Certificate message `ssl` read last, its end in `end`; NULL where
+ * the last message was another. The buffer holds the message until the next is read. */
+static const unsigned char *peer_list(const mbedtls_ssl_context *ssl, const unsigned char **end)
+{
+	const unsigned char *msg = ssl->MBEDTLS_PRIVATE(in_msg);
+	size_t len = ssl->MBEDTLS_PRIVATE(in_hslen);
+	size_t list;
+
+	/* The header of 4 bytes, the request context with its length, the list's length. */
+	if (ssl->MBEDTLS_PRIVATE(in_msgtype) != MBEDTLS_SSL_MSG_HANDSHAKE || msg == NULL ||
+	    len < 5 || msg[0] != MBEDTLS_SSL_HS_CERTIFICATE) {
+		return NULL;
+	}
+	list = 5 + (size_t)msg[4] + 3;
+	if (len < list) {
+		return NULL;
+	}
+	*end = msg + len;
+	return msg + list;
+}
+
+/* Whether `crt`, the end of the chain being verified, is the certificate the peer presented first.
+ * It is not where the library dropped that one for its unknown signature, and the certificate then
+ * at its place proves nothing of the peer. */
+static int presented_first(const mbedtls_ssl_context *ssl, const mbedtls_x509_crt *crt)
+{
+	const unsigned char *end = NULL;
+	const unsigned char *at = peer_list(ssl, &end);
+	size_t len = 0;
+
+	if (at == NULL) {
+		return 1;
+	}
+	at = listed(at, end, &len);
+	return at != NULL && crt->raw.len == len && memcmp(crt->raw.p, at, len) == 0;
+}
+#endif
+
 #endif
 
 /* ── A session. ── */
@@ -683,6 +857,11 @@ static int verify_peer(void *p, mbedtls_x509_crt *crt, int depth, uint32_t *flag
 	if (depth != 0) {
 		return 0;
 	}
+#if defined(WZ_TLS_ARENA)
+	if (!presented_first(&s->ssl, crt)) {
+		*flags |= MBEDTLS_X509_BADCERT_BAD_PK;
+	}
+#endif
 	if (s->check_name && s->address_len != 0 &&
 	    !covers_address(crt, s->address, s->address_len)) {
 		*flags |= MBEDTLS_X509_BADCERT_CN_MISMATCH;
@@ -1266,6 +1445,38 @@ int wz_tls_session_handshake(struct wz_tls_session *s)
 #endif
 	return rc;
 }
+
+#if defined(WZ_TLS_CERTIFICATES) && defined(WZ_TLS_ARENA)
+void wz_tls_session_refused(const struct wz_tls_session *s, struct wz_tls_refused *out)
+{
+	const mbedtls_ssl_context *ssl = &s->ssl;
+	const unsigned char *end = NULL;
+	const unsigned char *at;
+	size_t len = 0;
+
+	memset(out, 0, sizeof(*out));
+	out->alert = mbedtls_ssl_get_fatal_alert(ssl);
+	out->message = -1;
+	if (ssl->MBEDTLS_PRIVATE(in_msgtype) == MBEDTLS_SSL_MSG_HANDSHAKE &&
+	    ssl->MBEDTLS_PRIVATE(in_hslen) != 0) {
+		out->message = ssl->MBEDTLS_PRIVATE(in_msg)[0];
+	}
+	out->verdict = mbedtls_ssl_get_verify_result(ssl);
+	at = peer_list(ssl, &end);
+	for (unsigned n = 1; at != NULL && out->unread.certificate == 0; n++) {
+		at = listed(at, end, &len);
+		if (at == NULL || certificate_unread(at, len, n, &out->unread)) {
+			break;
+		}
+		/* The certificate's extensions, after their length of 2 bytes. */
+		at += len;
+		if (end - at < 2 || (size_t)(end - at) - 2 < ((size_t)at[0] << 8 | at[1])) {
+			break;
+		}
+		at += 2 + ((size_t)at[0] << 8 | at[1]);
+	}
+}
+#endif
 
 #if defined(WZ_TLS_CERTIFICATES)
 int wz_tls_session_peer_zid(const struct wz_tls_session *s, uint8_t zid[WZ_TLS_ZID_BYTES])

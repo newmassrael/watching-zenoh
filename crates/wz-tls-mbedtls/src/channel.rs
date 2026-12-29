@@ -1056,6 +1056,13 @@ impl<'id, T: Handed> Session<'id, T> {
         })
     }
 
+    /// Why the handshake that just failed with `error` ended, where one end refused the other.
+    #[cfg(feature = "vendored")]
+    pub(crate) fn refusal(&self, error: TlsError) -> Option<crate::refusal::Refusal> {
+        // SAFETY: a live session.
+        unsafe { crate::refusal::Refusal::of(self.raw.as_ptr(), error) }
+    }
+
     /// The zid of the key the peer's certificate carries, once the handshake is done.
     pub fn peer_zid(&self) -> Result<Zid, TlsError> {
         let mut zid = [0u8; ffi::ZID_BYTES];
