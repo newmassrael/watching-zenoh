@@ -105,8 +105,8 @@
  * input and of the whole output, against a caller that writes them while a call runs: two copies
  * for each record, the one of the output as long as the send buffer whatever the record's length.
  * No caller here can: a buffer is a session's own record buffer, a local, or a slice the Rust side
- * lends for the call, and none is shared with another party. The one overlap of an input with an output is a
- * record sealed or opened in place, by the library itself (`vendor/mbedtls/library/ssl_msg.c` @
+ * lends for the call, and none is shared with another party. The one overlap of an input with an
+ * output is a record sealed or opened in place, by the library itself (`vendor/mbedtls/library/ssl_msg.c` @
  * `status = psa_aead_encrypt(transform->psa_key_enc,`) and by the channel's QUIC, where the two
  * start at the same byte, which AES-GCM takes
  * (`vendor/tf-psa-crypto/drivers/builtin/src/gcm.c` @

@@ -952,7 +952,7 @@ engine's until it is rebuilt as `SlotObserverOf<HeapSinks>` over one `PeerTables
     without `MBEDTLS_HAVE_TIME_DATE`, so it checks no date, and the caller states the time
     (`Trust::roots(.., Some(now))`) that a verify hook holds every certificate of the chain to;
     a device with no clock passes `None` and no date is a verdict. The chain client's arena peak
-    is 26,656 bytes (a two-link chain with a name check), held by the test at 32 KiB. The Mbed TLS
+    is 23,398 bytes (a two-link chain with a name check), held by the test at 26 KiB. The Mbed TLS
     configuration gained the PEM and base64 readers only; the key and signature types stay
     P-256 and ECDSA over SHA-256, to be widened by what T4 and T5 read in real pico and zenohd
     certificates, not by a guess. The Zephyr images compile the same `wz_tls.c`; their Kconfig
