@@ -51,15 +51,41 @@ pub fn multicast_tx_declaration<R>(
     declaration: &crate::lent_control::LentDeclaration<'_>,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> R {
+    multicast_tx_declaration_behind(form, None, declaration, f)
+}
+
+/// [`multicast_tx_declaration`] with `ahead` written before it in the one body, where there is one:
+/// two messages of the frame, so the two are sent, or lost, together, and the counters take them as
+/// the one declaration they tell of. Their sender asked whether a frame holds both
+/// (`SessionLinkActions::frame_holds`), as a chain of fragments carries one message.
+#[cfg(all(feature = "alloc", feature = "codec-declare", wz_data_send))]
+#[inline]
+pub fn multicast_tx_declaration_behind<R>(
+    form: crate::policy::DeclareQosExt,
+    ahead: Option<&crate::lent_control::LentDeclaration<'_>>,
+    declaration: &crate::lent_control::LentDeclaration<'_>,
+    f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
+) -> R {
     let written = declaration.written_as(form);
-    let write = |out: &mut crate::tx_buf::Layout<'_>| written.write_wire(out);
+    let write = |out: &mut crate::tx_buf::Layout<'_>| {
+        if let Some(ahead) = ahead {
+            ahead.written_as(form).write_wire(out)?;
+        }
+        written.write_wire(out)
+    };
     let body = crate::tx_buf::WireWriter::new(&write);
-    f(&crate::transport_tx::OutboundMessage::declaration(
+    #[cfg_attr(not(feature = "link-loss-count"), allow(unused_mut))]
+    let mut message = crate::transport_tx::OutboundMessage::declaration(
         written.qos(),
         true,
         crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(body)),
         body,
-    ))
+    );
+    #[cfg(feature = "link-loss-count")]
+    if ahead.is_some() {
+        message.outbound.conduit.rides = crate::send_place::Rides::Pair;
+    }
+    f(&message)
 }
 
 /// `f` handed the final of the replies to `request_id`, written from its two numbers as a link's
@@ -1111,6 +1137,39 @@ mod group_declarations_written_from_parts {
             }
         }
         assert_eq!(compared, kinds().len() * keys().len());
+    }
+
+    /// A declaration sent ahead of another is written before it in the one body, each as it is written
+    /// alone, sized as long as the two, and counted as two of the frame's messages where the link's
+    /// loss is told in messages. Turned red by a pair written the other way round, or sized as one.
+    #[cfg(any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token"
+    ))]
+    #[test]
+    fn a_declaration_goes_ahead_of_another_in_the_one_body() {
+        let form = crate::policy::DeclareQosExt::Stamped;
+        let alone = |declaration: &LentDeclaration<'_>| {
+            multicast_tx_declaration(form, declaration, |m| written(m.body))
+        };
+        let mut compared = 0usize;
+        for (kind, complete) in kinds() {
+            let ahead = kind.declared(5, 0, Some("demo/group/a"), complete);
+            let end = kind.retracted(5, None);
+            let expected = [alone(&ahead), alone(&end)].concat();
+            multicast_tx_declaration_behind(form, Some(&ahead), &end, |m| {
+                assert_eq!(written(m.body), expected, "{kind:?}");
+                assert_eq!(
+                    m.outbound.size,
+                    crate::transport_tx::size_hint(|| expected.len())
+                );
+                #[cfg(feature = "link-loss-count")]
+                assert_eq!(m.outbound.conduit.rides.messages(), 2, "{kind:?}");
+            });
+            compared += 1;
+        }
+        assert_eq!(compared, kinds().len());
     }
 
     /// An announcement written from its parts is a peer's announcement of the entity. Turned red by

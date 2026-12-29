@@ -227,6 +227,22 @@ impl PicoPlaces {
         }
     }
 
+    /// [`Self::claim_object`], and the memory of the session's caches where it borrows the places of
+    /// `kind` ([`Self::borrowing_memory`]), which is told of the place once the session's lock is let
+    /// go of.
+    #[cfg(feature = "advanced")]
+    pub(crate) fn claim_lent(
+        &mut self,
+        kind: EntityKind,
+    ) -> Option<(NonNull<u8>, Option<CacheMemoryAt>)> {
+        let at = self.claim_object(kind)?;
+        let memory = match kind {
+            EntityKind::AdvancedSubscriber => self.borrowing_memory(()),
+            _ => None,
+        };
+        Some((at, memory))
+    }
+
     /// Give back `at`, the place of an object of `kind` its claimant gives up with this call, what
     /// it held let go of first; `false`, changing nothing, for a place these places did not lend,
     /// another session's among them.
@@ -255,6 +271,13 @@ impl PicoPlaces {
         &mut self,
         (kind, at, lender): (EntityKind, NonNull<u8>, NonNull<crate::object_slot::Lender>),
     ) -> bool {
+        self.stand_no_more(lender);
+        self.give_back_object((kind, at))
+    }
+
+    /// Take the lender at `lender` off the places held standing, where it is among them.
+    #[cfg(feature = "advanced")]
+    fn stand_no_more(&mut self, lender: NonNull<crate::object_slot::Lender>) {
         let mut link = &mut self.standing;
         while let Some(mut standing) = *link {
             if standing == lender {
@@ -266,7 +289,19 @@ impl PicoPlaces {
             // SAFETY: as above.
             link = &mut unsafe { standing.as_mut() }.next;
         }
-        self.give_back_object((kind, at))
+    }
+
+    /// The memory of the session's caches that is to have the subscriber's place whose lender lies at
+    /// `lender`, which stands no more: these places read nothing in it from here. `None`, changing
+    /// nothing, where the caches borrow none ([`Self::borrowing_memory`]).
+    #[cfg(feature = "advanced")]
+    pub(crate) fn leave_to_caches(
+        &mut self,
+        lender: NonNull<crate::object_slot::Lender>,
+    ) -> Option<CacheMemoryAt> {
+        let memory = self.borrowing_memory(())?;
+        self.stand_no_more(lender);
+        Some(memory)
     }
 
     /// The session's value, which stands while the places do.

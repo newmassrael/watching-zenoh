@@ -42,6 +42,8 @@ use wz_platform::os::{self, Mutex};
 #[cfg(wz_owes_answers)]
 use wz_session_core::after_answer::{AfterLink, LinkAsk, LinkOf, LinkRun, MOST_PUTS};
 use wz_session_core::after_answer::{AnswerWaits, LeftPut};
+#[cfg(wz_owes_answers)]
+use wz_session_core::wire_id::RequestId;
 
 #[cfg(wz_owes_answers)]
 use super::room_wait::{link_sender, COMES_BACK};
@@ -178,11 +180,11 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         kept
     }
 
-    /// Whether a node waits for the room to go on with the answer to `row` (`AnswerWaits::awaits_room`).
-    #[cfg(wz_answers_go_on)]
-    pub(super) fn awaits_room(&self, row: QueryRow) -> bool {
-        self.waits.load(Ordering::SeqCst)
-            && self.nodes.lock().awaits_room((row.generation, row.rid))
+    /// Whether a node waits for the room to go on with the answer to the query `rid` of the link of
+    /// `generation`, or to any of that link for none (`AnswerWaits::awaits_room`).
+    #[cfg(wz_owes_answers)]
+    pub(super) fn awaits_room(&self, generation: u64, rid: Option<RequestId>) -> bool {
+        self.waits.load(Ordering::SeqCst) && self.nodes.lock().awaits_room(generation, rid)
     }
 
     /// Have `node` stand for the link `of` names, `answers` saying whether its query is answered still

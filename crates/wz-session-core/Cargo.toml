@@ -224,6 +224,9 @@ carries-multicast-loopback = []
 carries-group-tx-coalesce = []
 # A group joined from a connect locator (`connect-joins-group`), read by the pico door's open.
 carries-connect-joins-group = []
+# A put sent both on a link and to a group told once (`group-link-once`), which the cooperative
+# engine numbers and reads.
+carries-group-link-once = []
 carries-access-acl-multicast = []
 carries-link-admission = []
 carries-link-takeover = []
@@ -1050,6 +1053,13 @@ link-settings = ["alloc", "codec-open-body"]
 # for its first link, and the keep-alives a group sends in a lease. Without it a statement has none
 # of them and each is the session's.
 link-times = ["link-settings"]
+# Whether a write is held back from one link by what its peer declared, apart from the session's
+# `write-filter-scope`, in the same statement. Without it a statement has no such member and each
+# link follows the session's.
+link-write-filter = ["link-settings"]
+# How many links taken on one listened endpoint a session holds at once, in the same statement.
+# Without it a statement has no such member and the session's whole count is the only one.
+link-capacity = ["link-settings"]
 # The two buffers of a link's socket (`so_sndbuf`, `so_rcvbuf`) as keys of an endpoint's
 # `#config` the reading of a link takes (`locator_grammar`'s table of keys): an engine that sizes
 # its stream and `udp/` sockets by them turns it on (`wz-runtime-coop`'s `stream-socket-buffers`). Without it
@@ -1171,6 +1181,10 @@ pubsub-source-info = []
 # so a build without it links none of that. The `ts_stack` module's types stay with `alloc`:
 # `PushMetadata`, `Sample` and `PublishOptions` hold a stack as a value that is `None` here.
 pubsub-ts-stack = ["alloc"]
+# The number of a Push sent both on a link and to a group (extension 0x0b of wz's own): the slot of
+# it in `PushMetadata`, its write into the outer chain and its read off a Push received, and the
+# numbers a link keeps (`way_number`). A build without it writes and reads none.
+group-link-once = ["codec-push"]
 
 # R311y307 — the Push QoS extension (network ext id 0x01, ENC_ZINT) is ONE
 # compile unit. `pubsub-qos` gates its encode (`build_push_outer_extensions`)

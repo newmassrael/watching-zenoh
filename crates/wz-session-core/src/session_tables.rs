@@ -4822,6 +4822,7 @@ pub struct EntityDeclaration<'a, Key> {
 #[derive(Debug)]
 pub struct Retracting<Key> {
     origin: Locality,
+    complete: bool,
     wire: RetractionKey,
     names: Option<RetractionKey>,
     key: Key,
@@ -4831,6 +4832,11 @@ impl<Key: KeyBacking> Retracting<Key> {
     /// The origin of the traffic it took, or answered.
     pub fn origin(&self) -> Locality {
         self.origin
+    }
+
+    /// Whether it was a queryable that answered for the whole of its key.
+    pub fn complete(&self) -> bool {
+        self.complete
     }
 
     /// Its key, whole, whatever its retraction names.
@@ -4943,6 +4949,17 @@ pub enum ReplyAdmitted<C> {
     /// Not handed on: no standing get of the handle, a key its gate does not take, a reply
     /// older than what its key holds, or one with no room to wait for the call of the get that runs.
     Dropped,
+}
+
+impl<C> ReplyAdmitted<C> {
+    /// The call begun for the reply, where one was.
+    #[inline(always)]
+    pub fn call(self) -> Option<C> {
+        match self {
+            Self::Passed(call) => call,
+            Self::Held | Self::Dropped => None,
+        }
+    }
 }
 
 /// What the tables have for an answer that is not read yet (`SessionTables::place_answer`).
@@ -5820,6 +5837,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// which reads none.
     fn plan_count(&self) -> u32 {
         <P::PlanPresence as Presence>::get(&self.plan_epoch).map_or(0, |count| *count)
+    }
+
+    /// What the subscribers' rows were last written under: another value once a row was written that a
+    /// message handed before did not reach. The count the plans are read under where the build keeps
+    /// one, else the last entity id handed out.
+    #[cfg(feature = "group-link-once")]
+    pub fn rows_written(&self) -> u32 {
+        match self.plan_count() {
+            0 => self.last_entity_id(),
+            count => count,
+        }
     }
 
     /// Whether the count of moves the delivery plans are read under stands at its last value, where
@@ -7624,6 +7652,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         let found = entry.get().filter(|found| found.callback.kind() == kind)?;
         let (id, links, origin) = (found.id, found.links, found.stated.origin.get());
+        let complete = found.stated.complete.get();
         let listens = listener_of::<F, P>(found).map(|on| (on.filter, on.owns_filter()));
         // Read while the row's hold stands: a declaration it holds last still names the key now. One
         // announced on another's declaration than the one it holds is read off that one besides.
@@ -7707,6 +7736,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         gone.tells = tell && origin.allows_remote();
         gone.facts = key.map(|key| Retracting {
             origin,
+            complete,
             wire,
             // A liveliness subscriber's retraction is its Interest's Final, which names no key.
             names: names.filter(|_| kind != ListenerKind::Tokens),
@@ -9091,6 +9121,45 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
             crate::reply_hold::Consolidated::Held => ReplyAdmitted::Held,
             crate::reply_hold::Consolidated::Stale => ReplyAdmitted::Dropped,
+        }
+    }
+
+    /// Whether the snapshot `handle` names was handed the token `told` names, on `key`, over another
+    /// face than its own ([`Self::keep_told`]).
+    #[cfg(all(feature = "storage-profile", feature = "liveliness-get"))]
+    pub fn was_told(
+        &mut self,
+        handle: PendingGetHandle,
+        key: &str,
+        told: &crate::reply_hold::TokenTold<'_>,
+    ) -> bool {
+        let Some(row) = self.kept_pending_get(handle) else {
+            return false;
+        };
+        let chain = row.held.get();
+        let lend = self.held_lend();
+        self.held.lend(lend, &self.keys).told(&chain, key, told)
+    }
+
+    /// Keep that the snapshot `handle` names was handed `reply`, the token `told` names, for the
+    /// answers of the node's other links: until the get goes, or its row is wanted.
+    #[cfg(all(feature = "storage-profile", feature = "liveliness-get"))]
+    pub fn keep_told(
+        &mut self,
+        handle: PendingGetHandle,
+        reply: &crate::reply_sink::ReplyRef<'_>,
+        told: &crate::reply_hold::TokenTold<'_>,
+    ) {
+        let Some(row) = self.kept_pending_get(handle) else {
+            return;
+        };
+        let mut chain = row.held.get();
+        let lend = self.held_lend();
+        self.held
+            .lend(lend, &self.keys)
+            .keep_told(&mut chain, reply, told);
+        if let Some(row) = self.kept_pending_get(handle) {
+            row.held.set(chain);
         }
     }
 
@@ -11226,7 +11295,12 @@ fn meets<Key: KeyBacking, Cb>(row: &SubscriberRow<Key, Cb>, key: &mut AskedKey<'
 enum FanReach {
     /// A message: `remote` when it is a peer's, not the session's own, which reads which origins
     /// of the rows admit it.
-    Samples { remote: bool },
+    Samples {
+        remote: bool,
+        /// The face its other copy was told through ([`PinnedFanOut::told_through`]).
+        #[cfg(feature = "group-link-once")]
+        told: Option<FaceLink>,
+    },
     /// A peer token, `historical` when it answers a CURRENT interest, which reaches only the rows
     /// that asked for history.
     Tokens {
@@ -11266,13 +11340,22 @@ impl FanReach {
         row: &KindsRow<Key, S, L, T, Q, M, O, Lt>,
     ) -> bool {
         match self {
-            Self::Samples { remote } => {
-                handed(row, KindRecord::Sample)
-                    && row_hears(
+            Self::Samples {
+                remote,
+                #[cfg(feature = "group-link-once")]
+                told,
+            } => {
+                let hears = |face| {
+                    row_hears(
                         row.stated.origin.get(),
                         row.links,
                         HeardFrom::remote_through(remote, face),
                     )
+                };
+                let through = handed(row, KindRecord::Sample) && hears(face);
+                #[cfg(feature = "group-link-once")]
+                let through = through && !told.is_some_and(hears);
+                through
             }
             Self::Tokens {
                 historical,
@@ -11485,6 +11568,17 @@ impl<'k> PinnedFanOut<'k> {
         }
     }
 
+    /// This walk, of the second copy of a peer's message its node sent two ways, the first told
+    /// through `first`: a row that hears that face was handed it. `None` for a message told by no
+    /// other way.
+    #[cfg(feature = "group-link-once")]
+    pub fn told_through(mut self, first: Option<FaceLink>) -> Self {
+        if let FanReach::Samples { told, .. } = &mut self.reach {
+            *told = first;
+        }
+        self
+    }
+
     /// This walk, of a token whose key `holders` hold beside it: a row one of them reaches hears
     /// the key alive before the token comes and after it goes, and is told neither.
     #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))]
@@ -11632,7 +11726,11 @@ impl<'k> PinnedFanOut<'k> {
         Self {
             key: AskedKey::new(key),
             planned: None,
-            reach: FanReach::Samples { remote },
+            reach: FanReach::Samples {
+                remote,
+                #[cfg(feature = "group-link-once")]
+                told: None,
+            },
             class,
             ungated: remote,
             reaches_none: false,

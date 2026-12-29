@@ -680,8 +680,11 @@ struct NetState {
     /// in the order it was sent.
     disorder: Option<u64>,
     /// How many datagrams are carried before the one that is lost ([`Sim::lose_datagram`]).
-    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    #[cfg(any(wz_two_ways, all(feature = "push", feature = "udp-listen")))]
     loses: Option<usize>,
+    /// The end the network's datagrams are late to, and those held for it (`Sim::hold_datagrams_at`).
+    #[cfg(wz_two_ways)]
+    late: Option<(SocketAddr, Vec<Datagram>)>,
     /// The dials planned to answer once the test tells them ([`DialPlan::MadeWhenTold`]) by
     /// their handles, each `true` once told ([`answer_told_dials`]): what a wait on a dial's
     /// answer finds as its room, as a program's link that its report brings up.
@@ -1266,6 +1269,14 @@ impl NetState {
     /// Queue `bytes` from `from` at the end bound at `to`, ahead of at most `ahead` datagrams
     /// queued there. A datagram for an end nobody bound is lost, as one for an end that is full is.
     fn arrive(&mut self, from: SocketAddr, to: SocketAddr, bytes: &[u8], ahead: u64) {
+        #[cfg(wz_two_ways)]
+        if let Some((_, held)) = self.late.as_mut().filter(|(at, _)| *at == to) {
+            held.push(Datagram {
+                from,
+                bytes: bytes.to_vec(),
+            });
+            return;
+        }
         if let Some(queue) = self.queues.get_mut(&to) {
             #[cfg(all(
                 feature = "connectivity",
@@ -1727,7 +1738,7 @@ impl Net {
         if lost {
             return;
         }
-        #[cfg(all(feature = "push", feature = "udp-listen"))]
+        #[cfg(any(wz_two_ways, all(feature = "push", feature = "udp-listen")))]
         {
             let loses = state.loses;
             state.loses = loses.and_then(|before| before.checked_sub(1));
@@ -6129,9 +6140,29 @@ impl Sim {
         self.net.state().disorder = Some(self.seed ^ DISORDER_STREAM);
     }
 
+    /// From now on hold in flight the datagrams sent to the end bound at `at`, as a network whose path
+    /// there is slower than the others: what [`Self::hold_input_at`] does to a stream. They arrive
+    /// in the order they were sent once carried ([`Self::carry_datagrams`]).
+    #[cfg(wz_two_ways)]
+    pub(super) fn hold_datagrams_at(&self, at: SocketAddr) {
+        self.net.state().late = Some((at, Vec::new()));
+    }
+
+    /// Carry the datagrams held in flight, and those sent after as they are sent.
+    #[cfg(wz_two_ways)]
+    pub(super) fn carry_datagrams(&self) {
+        let mut net = self.net.state();
+        if let Some((at, held)) = net.late.take() {
+            net.moves += 1;
+            for datagram in held {
+                net.arrive(datagram.from, at, &datagram.bytes, 0);
+            }
+        }
+    }
+
     /// Lose the datagram sent after `before` others from now on, as a network loses one: taken whole
     /// by its sender's socket, and neither end told.
-    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    #[cfg(any(wz_two_ways, all(feature = "push", feature = "udp-listen")))]
     pub(super) fn lose_datagram(&self, before: usize) {
         self.net.state().loses = Some(before);
     }
@@ -6525,7 +6556,8 @@ impl Sim {
             feature = "queryable",
             feature = "threads",
             feature = "push"
-        )
+        ),
+        wz_two_ways
     ))]
     pub(super) fn hold_input_at(&self, at: SocketAddr) {
         let mut net = self.net.state();
@@ -6541,12 +6573,15 @@ impl Sim {
 
     /// Carry again what the peer sends to the stream end bound at `at`
     /// ([`Self::hold_input_at`]), first what was held in flight, in the order it was sent.
-    #[cfg(all(
-        feature = "link-admission",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads",
-        feature = "push"
+    #[cfg(any(
+        all(
+            feature = "link-admission",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads",
+            feature = "push"
+        ),
+        wz_two_ways
     ))]
     pub(super) fn carry_input_at(&self, at: SocketAddr) {
         let mut net = self.net.state();
