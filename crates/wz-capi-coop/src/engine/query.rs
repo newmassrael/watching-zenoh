@@ -135,6 +135,13 @@ pub(super) struct Answer {
     /// (`RowAnswer::short`).
     #[cfg(any(wz_holds_in_call, wz_owes_answers, feature = "replay-cache"))]
     pub(super) short: bool,
+    /// Whether a reply of the query was refused for want of room and not made again yet
+    /// (`RowAnswer::refused`).
+    pub(super) refused: bool,
+    /// Whether the reply is made inside the program's own transport, where it is refused
+    /// ([`super::Shut::InCall`]).
+    #[cfg(feature = "app-transport")]
+    pub(super) in_call: bool,
     /// Whether the turn holds the link's replies: raised by an earlier reply of the call the reply
     /// joins, or by this one, which the turn's end lets go of.
     pub(super) raised: Cell<bool>,
@@ -346,15 +353,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         answer: &QueryAnswer<'_>,
         from: ReplyFrom<'_>,
     ) -> Result<(), ReplyError> {
-        match self.shut() {
-            None => {}
-            // Refused in a call of its own too, and not held as a reply its link has no room for is: a
-            // reply is written into bytes by the link's own session, which is out on the send this one
-            // is made inside of.
-            Some(_) => return Err(ReplyError::NoRoom),
+        // Refused in a call of its own too, and not held as a reply its link has no room for is: a reply
+        // is written into bytes by the link's own session, which is out on the send this one is made
+        // inside of. The refusal is marked in its query's row, which its digest is read for.
+        let shut = self.shut();
+        let in_call = shut.is_some() && self.is_in_program_call();
+        if shut.is_some() && !in_call {
+            return Err(ReplyError::NoRoom);
         }
         #[cfg(feature = "router")]
         if row.generation == super::router_role::ROUTED_QUERY {
+            if in_call {
+                return Err(ReplyError::NoRoom);
+            }
             return self.reply_routed(row.rid, answer, from);
         }
         let Some(found) = self
@@ -371,6 +382,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             at: found.at,
             #[cfg(any(wz_holds_in_call, wz_owes_answers, feature = "replay-cache"))]
             short: found.short,
+            refused: found.refused,
+            #[cfg(feature = "app-transport")]
+            in_call,
             raised: Cell::new(found.in_call && found.raised),
         };
         let of = AnswerOf {
@@ -389,6 +403,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 answer: &record,
             },
         );
+        // Refused, so no turn of the answer is left to end, and none ends under the locks of the call.
+        if in_call {
+            return staged;
+        }
         let raised = record.raised.get();
         // A hold the reply raised while no call of the query runs, past the end of the call whose
         // row it was made by, has no call's end to let it go: the reply's own turn does.

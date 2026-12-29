@@ -121,6 +121,10 @@ impl Marks {
     }
 }
 
+/// The refused replies a session knows as they are made again, by their digests: more queries than it
+/// have one refused at once with one of them forgotten, whose Final then leaves behind an Err.
+const PRINTS: usize = 4;
+
 /// Whether the replies made to a query went, as far as its program was told. Past [`Self::Whole`] its
 /// Final leaves behind an Err that says the answer was cut, so its requester does not take what came
 /// for the whole, and a build that writes no Err ends it with no Final.
@@ -129,10 +133,9 @@ enum Went {
     /// Each went.
     Whole,
     /// One was refused for want of room, which its maker may make again
-    /// (`FinalHolds::makes_again`).
+    /// ([`FinalHolds::reply_went`]).
     Refused,
-    /// More than one was, and whose the ones made again are is not told apart, or one was that no
-    /// room lets go.
+    /// More than one was, or one was that no room lets go.
     Cut,
     /// One told as sent was in a frame its link let go of ([`FinalHolds::end_held`],
     /// [`FinalHolds::fall_short`]), or its program gave its answer up: the query takes no other.
@@ -161,6 +164,9 @@ pub struct RowAnswer {
     /// Whether a reply of the query told as sent was lost ([`FinalHolds::end_held`],
     /// [`FinalHolds::fall_short`]): the query takes no other.
     pub short: bool,
+    /// Whether one reply of the query was refused for want of room and not made again yet: one that
+    /// goes now may be it ([`FinalHolds::reply_went`]).
+    pub refused: bool,
 }
 
 /// A Final kept in its row for its link to take ([`FinalHolds::owed_at`]): the query it ends, where
@@ -298,6 +304,17 @@ const fn generation_key(generation: u64) -> u32 {
     generation as u32
 }
 
+/// Where the digest of a reply refused to the query of `rid` on link `generation` is kept.
+const fn print_place(generation: u64, rid: RequestId) -> usize {
+    generation_key(generation).wrapping_add(rid) as usize % PRINTS
+}
+
+/// The digest `print` of a reply to the query of `rid` on link `generation` as it is kept: another
+/// query's of the same bytes is another.
+const fn print_of(generation: u64, rid: RequestId, print: u32) -> u32 {
+    print ^ generation_key(generation).rotate_left(16) ^ rid
+}
+
 /// The queries the session answers, one row each, by the link generation and request id they
 /// came with, as many as it was lent: the value of `MAX_PENDING_FINALS` the session's open
 /// resolved under the build's (the deploy `limits` key `pending_finals`). A Request takes its row
@@ -318,6 +335,9 @@ pub struct FinalHolds<P: Storage> {
     /// dispatch, each one owed a Final of its own ([`Self::forget`]), up to the most a count
     /// holds.
     forgotten: u16,
+    /// The digests of replies refused for want of room, each of a query whose row says one was
+    /// ([`Went::Refused`]), at the place its key names (`print_place`).
+    prints: [u32; PRINTS],
     /// The most queries the table answers at once (`MAX_PENDING_FINALS`), as the session's
     /// creator resolved it ([`Self::limit_to`]): what bounds a table whose storage grows, and a
     /// lowered limit on one whose rows are fixed. Held in no byte where the build fixes it.
@@ -338,9 +358,10 @@ impl<P: Storage> Default for FinalHolds<P> {
 }
 
 // SAFETY: the rows are a sequence of a policy whose sequences are empty at all zero bytes
-// (`ZeroSeqs`); no refusal is a zero count; the quota is `Limited` (`ZeroEmpty`), a quota of
-// nothing until the session states it (`FinalHolds::limit_to`); no Final is kept leaving; the
-// dialect is zenoh's, the zero discriminant, until the session states it.
+// (`ZeroSeqs`); no refusal is a zero count, and a digest is read of a row that says it has one
+// alone; the quota is `Limited` (`ZeroEmpty`), a quota of nothing until the session states it
+// (`FinalHolds::limit_to`); no Final is kept leaving; the dialect is zenoh's, the zero discriminant,
+// until the session states it.
 unsafe impl<P: crate::bounded::ZeroSeqs> crate::bounded::ZeroEmpty for FinalHolds<P> {}
 
 /// The rows the queries answered lie in, of the policy `P`.
@@ -355,6 +376,7 @@ impl<P: Storage> FinalHolds<P> {
             holds,
             refused: 0,
             forgotten: 0,
+            prints: [0; PRINTS],
             quota: MaxPendingFinalsHeld::build_default(),
             keeps: false,
             dialect: WireDialect::Zenoh,
@@ -385,6 +407,7 @@ impl FinalHolds<Static> {
             holds: BoundedVec::new_static(),
             refused: 0,
             forgotten: 0,
+            prints: [0; PRINTS],
             quota,
             keeps: false,
             dialect: WireDialect::Zenoh,
@@ -571,28 +594,43 @@ impl<P: Storage> FinalHolds<P> {
             in_call: self.in_call(at),
             raised: row.marks.has(Marks::RAISED),
             short: row.marks.went() >= Went::Short,
+            refused: row.marks.went() == Went::Refused,
         })
     }
 
-    /// A reply to the query of `rid` on link `generation` was refused to its maker, `for_room` where its
-    /// link had no room for it, and for its size elsewhere: the query's Final leaves behind an Err,
-    /// though it takes others, unless one refused for room is made again (`Self::makes_again`). A
-    /// query that holds no row is left as it is.
-    pub fn refuse_reply(&mut self, generation: u64, rid: RequestId, for_room: bool) {
-        if let Some(row) = self.row(generation, rid) {
-            let went = row.marks.went();
-            row.marks.set_went(if for_room && went == Went::Whole {
+    /// A reply to the query of `rid` on link `generation` was refused to its maker: with its digest
+    /// (`print`, [`crate::reply_stage::ReplyParts::digest`]) where its link had no room for it, and
+    /// with none where no room lets it go. The query's Final leaves behind an Err, though it takes
+    /// others, unless the one reply refused goes as it is made again ([`Self::reply_went`]): refused
+    /// again meanwhile, it is one still. A query that holds no row is left as it is.
+    pub fn refuse_reply(&mut self, generation: u64, rid: RequestId, print: Option<u32>) {
+        let Some(at) = self.at(generation, rid) else {
+            return;
+        };
+        let kept = self.prints.get_mut(print_place(generation, rid));
+        let (Some(row), Some(kept)) = (self.holds.get_mut(at), kept) else {
+            return;
+        };
+        let print = print.map(|print| print_of(generation, rid, print));
+        let went = match (row.marks.went(), print) {
+            (Went::Whole, Some(print)) => {
+                *kept = print;
                 Went::Refused
-            } else {
-                went.max(Went::Cut)
-            });
-        }
+            }
+            (Went::Refused, Some(print)) if *kept == print => Went::Refused,
+            (went, _) => went.max(Went::Cut),
+        };
+        row.marks.set_went(went);
     }
 
-    /// The maker of the reply refused last ([`Self::refuse_reply`]) waits for the room to make it
-    /// again: the query is whole again where no other was refused.
-    #[cfg(feature = "replay-cache")]
-    pub fn makes_again(&mut self, generation: u64, rid: RequestId) {
+    /// A reply to the query of `rid` on link `generation`, of digest `print`, went: where it is the one
+    /// refused before ([`Self::refuse_reply`]), the query is whole again. Another leaves the query as
+    /// it is, the refused one still to be made.
+    pub fn reply_went(&mut self, generation: u64, rid: RequestId, print: u32) {
+        let kept = self.prints.get(print_place(generation, rid)).copied();
+        if kept != Some(print_of(generation, rid, print)) {
+            return;
+        }
         if let Some(row) = self.row(generation, rid) {
             if row.marks.went() == Went::Refused {
                 row.marks.set_went(Went::Whole);

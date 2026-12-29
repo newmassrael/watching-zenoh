@@ -412,11 +412,11 @@ fn an_own_answer_is_handed_inside_its_reply_and_a_held_one_at_the_end() {
     });
 }
 
-/// The session's own get is handed an Err in the place of a reply of its own queryable longer than
+/// The session's own get is handed an Err before it ends for a reply of its own queryable longer than
 /// the session's bound on one, whatever the bound, as whoever asks over a link is told before the
 /// Final; the queryable is told of the refusal and answers on. The CONTROL is the reply within the
 /// bound, handed as it is. Turned red by a refusal its queryable alone is told of, which leaves the
-/// get a part of the answer as the whole (`Session::own_get_cut`), or one whose Err the bound holds.
+/// get a part of the answer as the whole (`Session::cut_own_get`), or one whose Err the bound holds.
 #[test]
 fn an_own_get_is_told_of_a_reply_refused_for_its_size() {
     each_seed(|seed| {
@@ -445,12 +445,14 @@ fn an_own_get_is_told_of_a_reply_refused_for_its_size() {
         let leg = leg.lock().unwrap();
         assert!(leg.ended, "CONTROL: the get ended");
         let cut = wz_session_core::reply_stage::ReplyParts::CUT_PAYLOAD.to_vec();
-        let key = || "demo/lq/a".to_owned();
+        let mut replies = leg.replies.clone();
+        // What the get's consolidation holds is handed as it ends, behind the Err.
+        replies.sort_by_key(|(kind, ..)| *kind == ReplyKind::Err);
         assert_eq!(
-            leg.replies,
+            replies,
             [
-                (ReplyKind::Err, key(), cut),
-                (ReplyKind::Put, key(), b"ab".to_vec())
+                (ReplyKind::Put, "demo/lq/a".to_owned(), b"ab".to_vec()),
+                (ReplyKind::Err, String::new(), cut)
             ]
         );
     });

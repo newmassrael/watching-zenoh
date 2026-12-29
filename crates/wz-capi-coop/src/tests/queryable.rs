@@ -3863,7 +3863,8 @@ fn an_unwritable_reply_held_for_a_link_with_no_room_reaches_the_router_as_its_er
 /// held: once the link takes bytes again the router hears the replies made before it and the Final,
 /// and nothing in its place. The CONTROL is as many written replies, the last where the unwritable
 /// one is, which all go, so the refusal is not the room's. Turned red by a held reply whose Err is written in its
-/// place whatever the policy (`SessionLinkActions::write_reply_parts`).
+/// place whatever the policy (`SessionLinkActions::write_reply_parts`), or by an answer short of it
+/// that ends as a whole one (`Session::judge_reply`).
 #[cfg(wz_owes_answers)]
 #[test]
 fn an_unwritable_reply_made_behind_held_replies_is_refused_under_refuse() {
@@ -3950,13 +3951,11 @@ fn an_unwritable_reply_made_behind_held_replies_is_refused_under_refuse() {
             Err(ReplyError::Unwritable),
             "seed {seed:#x}: the unwritable reply is refused to its callback"
         );
-        let mut answers = vec!["reply"; whole - 1];
+        let mut answers = vec!["reply"; whole];
         answers.push("final");
-        assert_eq!(
-            heard,
-            (answers, vec![None; whole - 1]),
-            "nothing reaches the router in its place"
-        );
+        let mut said = vec![None; whole - 1];
+        said.push(Some(ReplyParts::CUT_PAYLOAD.to_vec()));
+        assert_eq!(heard, (answers, said), "the answer is told short of it");
     });
 }
 
@@ -6261,23 +6260,26 @@ fn a_reply_stamped_by_an_id_that_names_no_clock_is_refused_and_writes_nothing() 
         assert_eq!(made.len(), 2, "both replies were made");
         assert_eq!(made[1], Err(ReplyError::Unwritable), "seed {seed:#x}");
         assert_eq!(
-            router.seen(|s| s.answers.clone()),
-            vec!["reply", "final"],
-            "a refused reply writes nothing"
+            router.seen(|s| (s.answers.clone(), s.responses.clone())),
+            (
+                vec!["reply", "reply", "final"],
+                vec![None, Some(ReplyParts::CUT_PAYLOAD.to_vec())]
+            ),
+            "the answer is told short of the reply refused"
         );
     });
 }
 
 /// A reply whose own bytes the codec cannot write (an encoding schema past the protocol's `u8`
 /// length) is answered as the session's `unwritable-reply` says: under `refuse` it is refused to
-/// its callback and nothing of it reaches the router, as zenoh-pico's send fails it
+/// its callback and the answer ends with an Err that says it was cut, as zenoh-pico's send fails it
 /// (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`);
 /// under `answer-err` it is answered `Ok` and the router hears the Err in its place. A session
 /// opened with no policy stated is zenoh-pico's. The CONTROL is a reply the codec writes, made
 /// before it. Turned red by a session that writes the Err in a reply's place whatever its policy
-/// (`SessionLinkActions::send_reply_or_err`), or tells a callback a reply it refused was sent
-/// (`Session::send_reply`).
+/// (`SessionLinkActions::send_reply_or_err`), tells a callback a reply it refused was sent
+/// (`Session::send_reply`), or tells the callback alone (`Session::judge_reply`).
 #[test]
 fn an_unwritable_reply_is_answered_as_the_sessions_policy_says() {
     each_seed(|seed| {
@@ -6348,8 +6350,11 @@ fn an_unwritable_reply_is_answered_as_the_sessions_policy_says() {
                 );
                 assert_eq!(
                     heard,
-                    (vec!["reply", "final"], vec![None]),
-                    "{stated:?}: nothing of it reaches the router"
+                    (
+                        vec!["reply", "reply", "final"],
+                        vec![None, Some(ReplyParts::CUT_PAYLOAD.to_vec())]
+                    ),
+                    "{stated:?}: the answer is told short of it"
                 );
             }
         }
