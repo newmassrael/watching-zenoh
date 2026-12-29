@@ -2736,9 +2736,11 @@
 
 # Why an endpoint of a session is no link, asked of the session with no callback (`call-cause`): a
 # name with no address, a node that refuses, answers nothing or is full, and a port held elsewhere.
-"wz-capi-coop:tests::endpoint_facts:::8b122974" = "wz-capi-coop|hook|tests::endpoint_facts::|"
-"wz-capi-coop:tests::endpoint_facts:::8b122974 call-cause" = ""
-"wz-capi-coop:tests::endpoint_facts:::8b122974 listen-host-names" = ""
+"wz-capi-coop:tests::endpoint_facts:::0bb8c25d" = "wz-capi-coop|hook|tests::endpoint_facts::|"
+"wz-capi-coop:tests::endpoint_facts:::0bb8c25d call-cause" = ""
+"wz-capi-coop:tests::endpoint_facts:::0bb8c25d listen-host-names" = ""
+"wz-capi-coop:tests::endpoint_facts:::0bb8c25d query" = ""
+"wz-capi-coop:tests::endpoint_facts:::0bb8c25d queryable" = ""
 
 # The sends of a build without `reader-never-waits`, each of which ends in the call that makes it
 # (docs/design/reader-stops-for-room.md, section 7): beside a read task, the faces under the
