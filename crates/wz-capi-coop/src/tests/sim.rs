@@ -397,6 +397,9 @@ struct StreamEnd {
     /// Whether its peer ended its sending half alone ([`Sim::end_sends_to`]): a read finds the
     /// stream's end, and a write goes on to the peer, which reads still.
     peer_shut: bool,
+    /// The bytes of its writes that reached its peer's stack, which acknowledges each as it comes.
+    #[cfg(any(wz_owes_answers, wz_peer_progress))]
+    acked: u32,
 }
 
 impl StreamEnd {
@@ -410,6 +413,8 @@ impl StreamEnd {
             end_read: false,
             shut: false,
             peer_shut: false,
+            #[cfg(any(wz_owes_answers, wz_peer_progress))]
+            acked: 0,
         }
     }
 
@@ -566,6 +571,9 @@ struct NetState {
     #[cfg(feature = "session-close-ingress")]
     proven: BTreeMap<IpAddr, [u8; 16]>,
     withheld: BTreeSet<SocketAddr>,
+    /// Whether no stack counts anything of its peer ([`Sim::count_nothing_of_peers`]).
+    #[cfg(all(feature = "push", feature = "listen", wz_peer_progress))]
+    counts_nothing: bool,
     /// The peer whose stack is full and read at a pace of its own (`Sim::fill_stack_of`).
     #[cfg(wz_owes_answers)]
     full_stack: Option<FullStack>,
@@ -655,9 +663,10 @@ struct NetState {
     /// (`Sim::fail_writes_of`), as a socket whose sending half the stack shut.
     failed_writes: BTreeSet<SocketAddr>,
     /// The host whose stream ends' writes are kept (`Sim::record_writes_from`), and what each of
-    /// its streams carried away from it, by the stream end's handle, write by write.
+    /// its streams carried away from it, by the stream end's handle, write by write, each with when
+    /// it was made, in microseconds of the world's clock.
     recorded_from: Option<IpAddr>,
-    recorded: Vec<(usize, Vec<u8>)>,
+    recorded: Vec<(usize, u64, Vec<u8>)>,
     next_id: usize,
     next_port: u16,
     /// The draws of a network that disorders ([`Sim::disorder`]); `None`: every datagram arrives,
@@ -787,9 +796,8 @@ struct FullStack {
     #[cfg(all(
         feature = "push",
         feature = "listen",
-        wz_plans,
         wz_owes_answers,
-        wz_runtime_link_owes
+        wz_peer_progress
     ))]
     untold: Option<u32>,
 }
@@ -815,9 +823,8 @@ impl FullStack {
         #[cfg(all(
             feature = "push",
             feature = "listen",
-            wz_plans,
             wz_owes_answers,
-            wz_runtime_link_owes
+            wz_peer_progress
         ))]
         if self.full && self.untold.is_some() {
             return 0;
@@ -842,9 +849,8 @@ impl FullStack {
         #[cfg(all(
             feature = "push",
             feature = "listen",
-            wz_plans,
             wz_owes_answers,
-            wz_runtime_link_owes
+            wz_peer_progress
         ))]
         let read = match self.untold.as_mut() {
             None => read as u32,
@@ -1334,7 +1340,7 @@ impl NetState {
     #[cfg(all(feature = "listen", feature = "push"))]
     fn recorded_streams(&self) -> Vec<Vec<u8>> {
         let mut streams = BTreeMap::<usize, Vec<u8>>::new();
-        for (id, bytes) in &self.recorded {
+        for (id, _, bytes) in &self.recorded {
             streams.entry(*id).or_default().extend_from_slice(bytes);
         }
         streams.into_values().collect()
@@ -1401,9 +1407,14 @@ impl NetState {
             self.torn_writes.push((take, went));
         }
         let bytes = &bytes[..went];
+        #[cfg(any(wz_owes_answers, wz_peer_progress))]
+        if let Some(end) = self.streams.get_mut(&id) {
+            end.acked = end.acked.wrapping_add(went as u32);
+        }
         if let Some(end) = self.streams.get(&id) {
             if self.recorded_from == Some(end.local.ip()) {
-                self.recorded.push((id, bytes.to_vec()));
+                self.recorded
+                    .push((id, self.clock.now_us(), bytes.to_vec()));
             }
         }
         let other = self.streams.get_mut(&other).ok_or(StreamReset)?;
@@ -3847,14 +3858,24 @@ impl StreamSocket for SimStream {
     }
 
     // What came is what waits unread: a read that stands still leaves it to grow alone.
-    #[cfg(wz_owes_answers)]
+    #[cfg(any(wz_owes_answers, wz_peer_progress))]
     fn peer_counts(&self) -> Option<wz_runtime_coop::session_drive::PeerCounts> {
         let state = self.net.state();
-        let stack = state.full_stack.as_ref();
-        let read = stack.filter(|stack| stack.at == self.peer);
+        #[cfg(all(feature = "push", feature = "listen", wz_peer_progress))]
+        if state.counts_nothing {
+            return None;
+        }
+        #[cfg(wz_owes_answers)]
+        let read = state
+            .full_stack
+            .as_ref()
+            .filter(|stack| stack.at == self.peer)
+            .map(|stack| stack.read);
+        #[cfg(not(wz_owes_answers))]
+        let read = None;
         let end = state.streams.get(&self.id);
         Some(wz_runtime_coop::session_drive::PeerCounts {
-            acked: read.map_or(0, |stack| stack.read),
+            acked: read.unwrap_or_else(|| end.map_or(0, |end| end.acked)),
             came: end.map_or(0, |end| end.inbox.len() as u32),
         })
     }
@@ -4763,6 +4784,19 @@ impl Sim {
         client_config().dial(vec![format!("udp/{STAND_IN_AT}")])
     }
 
+    /// [`Self::config`] over a stream, dialling [`Self::stream_stand_in`]: a link that brings each
+    /// message once, over which a peer that declared nothing and said so holds writes back.
+    #[cfg(feature = "push")]
+    pub(super) fn stream_config(&self) -> crate::tests::Stated {
+        client_config().dial(vec![format!("tcp/{STAND_IN_AT}")])
+    }
+
+    /// The router stand-in [`Self::stream_config`] dials, which holds no subscriber.
+    #[cfg(feature = "push")]
+    pub(super) fn stream_stand_in(&self) -> StandIn {
+        self.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None)
+    }
+
     /// The session `config` opens on the simulated network, on the simulation's clock, its
     /// entropy the seed's. The open's waits turn the world, so a stand-in answers its handshake.
     pub(super) fn open(&self, config: crate::tests::Stated) -> EngineHold<SimEngine> {
@@ -4878,11 +4912,14 @@ impl Sim {
 
     /// [`Self::open_ip_begun`] on `host`, under `policy`: one node of a world of several, whose
     /// open waits for none of the others.
-    #[cfg(all(
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads"
+    #[cfg(any(
+        all(
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads"
+        ),
+        all(feature = "std", feature = "push", feature = "declare")
     ))]
     pub(super) fn open_ip_begun_on(
         &self,
@@ -6052,9 +6089,8 @@ impl Sim {
             #[cfg(all(
                 feature = "push",
                 feature = "listen",
-                wz_plans,
                 wz_owes_answers,
-                wz_runtime_link_owes
+                wz_peer_progress
             ))]
             untold: None,
         });
@@ -6066,9 +6102,8 @@ impl Sim {
     #[cfg(all(
         feature = "push",
         feature = "listen",
-        wz_plans,
         wz_owes_answers,
-        wz_runtime_link_owes
+        wz_peer_progress
     ))]
     pub(super) fn fill_stack_in_lumps_of(&self, peer: SocketAddr, us_a_byte: Option<u64>) {
         self.fill_stack_of(peer, us_a_byte);
@@ -6263,6 +6298,53 @@ impl Sim {
         self.net.state().recorded_streams()
     }
 
+    /// Judge that the stream at place `stream` of [`Self::recorded_writes`] told its peer something
+    /// often enough from `from_us` to now, in a session of the lease `lease_ms`: a KeepAlive one
+    /// interval after the KeepAlive before it, and after anything else as late as the session's pace
+    /// lets it (`KeepAlivePace`: two intervals under `tick`), either late by no more than a look of the
+    /// wait and the unit the next look's time is held in. The longest silence is what the peer counts against the lease,
+    /// so each is judged and no count or mean of them. The CONTROL is that nothing but KeepAlives was
+    /// written on it meanwhile.
+    #[cfg(all(
+        feature = "listen",
+        feature = "push",
+        any(not(feature = "threads"), wz_peer_progress)
+    ))]
+    pub(super) fn keeps_alive(&self, stream: usize, from_us: u64, lease_ms: u64) {
+        use wz_session_core::policy::KeepAlivePace;
+        use wz_session_core::session_init_params::KeepAliveConf;
+        const KEEP_ALIVE: [u8; 3] = [1, 0, wz_codecs::wire_const::T_MID_KEEP_ALIVE];
+        const LATE_US: u64 = 3_000;
+        let interval_us = KeepAliveConf::PICO.interval_ms(lease_ms) * 1_000;
+        let spoke_us = lease_ms * 1_000
+            - KeepAliveConf::PICO.lease_left_us(lease_ms, KeepAlivePace::default());
+        assert!(
+            spoke_us < lease_ms * 1_000,
+            "CONTROL: a pace inside the lease"
+        );
+        let state = self.net.state();
+        let streams: BTreeSet<usize> = state.recorded.iter().map(|(id, ..)| *id).collect();
+        let id = streams.iter().nth(stream).expect("a stream recorded");
+        let (mut last_us, mut most_us) = (from_us, spoke_us);
+        let judge = |last_us: u64, most_us: u64, at_us: u64| {
+            assert!(
+                at_us - last_us <= most_us + LATE_US,
+                "seed {:#x}: silent from {last_us} us to {at_us} us, {most_us} us at most",
+                self.seed
+            );
+        };
+        for (_, at_us, bytes) in state.recorded.iter().filter(|(of, ..)| of == id) {
+            let keeps = bytes[..] == KEEP_ALIVE;
+            if *at_us > from_us {
+                assert!(keeps, "CONTROL: a KeepAlive alone");
+                judge(last_us, most_us, *at_us);
+            }
+            last_us = *at_us;
+            most_us = if keeps { interval_us } else { spoke_us };
+        }
+        judge(last_us, most_us, state.clock.now_us());
+    }
+
     /// Each write the streams of the host [`Self::record_writes_from`] names carried away since, in
     /// the order they were made across all of them: the stream's place in [`Self::recorded_writes`],
     /// and the bytes. What tells which of two peers was sent something first.
@@ -6276,11 +6358,11 @@ impl Sim {
     ))]
     pub(super) fn recorded_in_order(&self) -> Vec<(usize, Vec<u8>)> {
         let state = self.net.state();
-        let streams: BTreeSet<usize> = state.recorded.iter().map(|(id, _)| *id).collect();
+        let streams: BTreeSet<usize> = state.recorded.iter().map(|(id, ..)| *id).collect();
         state
             .recorded
             .iter()
-            .map(|(id, bytes)| (streams.range(..*id).count(), bytes.clone()))
+            .map(|(id, _, bytes)| (streams.range(..*id).count(), bytes.clone()))
             .collect()
     }
 
@@ -6632,6 +6714,13 @@ impl Sim {
         self.net.state().torn_writes.clone()
     }
 
+    /// From now on no stack of the world tells what its peer acknowledged, as one that has no such
+    /// count does.
+    #[cfg(all(feature = "push", feature = "listen", wz_peer_progress))]
+    pub(super) fn count_nothing_of_peers(&self) {
+        self.net.state().counts_nothing = true;
+    }
+
     /// Give back the room [`Self::withhold_room`] withheld from the streams to `peer`.
     pub(super) fn give_room(&self, peer: SocketAddr) {
         self.net.state().withheld.remove(&peer);
@@ -6643,6 +6732,18 @@ impl Sim {
     pub(super) fn rewrite_next(&self, of: &[u8], into: &[u8]) {
         assert_eq!(of.len(), into.len(), "a message's length is kept");
         self.net.state().rewrites.push((of.to_vec(), into.to_vec()));
+    }
+
+    /// The next message on the literal key `key` names it as what follows the key of an id no peer
+    /// declared: what is left of a key whose declaration found no row.
+    #[cfg(feature = "query")]
+    pub(super) fn unname_next(&self, key: &str) {
+        const UNDECLARED: u8 = 77;
+        let named = |id| {
+            let len = u8::try_from(key.len()).expect("a key of a few bytes");
+            [&[id, len], key.as_bytes()].concat()
+        };
+        self.rewrite_next(&named(0), &named(UNDECLARED));
     }
 
     /// Have `fault` befall one `Fragment` the datagram end at `from` sends: the one it sends after
@@ -8242,7 +8343,10 @@ impl StandIn {
 
     /// Whether the stand-in's session is open: the handshake it runs with the session under test is
     /// done at its end, so what it is told to send is sent.
-    #[cfg(all(feature = "push", feature = "listen"))]
+    #[cfg(all(
+        feature = "push",
+        any(feature = "listen", all(feature = "std", feature = "declare"))
+    ))]
     pub(super) fn established(&self) -> bool {
         match &*self.inner.link.borrow() {
             StandInLink::Running(running) => running.session.actions.is_established(),

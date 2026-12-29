@@ -33,7 +33,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// by the call that admission began once the lock is let go of, by the one body of a get's call
     /// (`Session::call_get`), a reply reaching one get's row at most. The face is looked up once for
     /// the read and the admission (`Dispatch::reply_face`). A face the face table no longer holds,
-    /// and a record that is no Response, hand nothing.
+    /// and a record that is no Response, hand nothing; a reply that cannot be read is told to its
+    /// get as one lost ([`reply_unread`]).
     // Out of line, as each kind's own arm: its room stays in its own frame, so the dispatch's frame
     // holds no kind's room.
     #[inline(never)]
@@ -60,24 +61,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut lent = found.lend(record, &mut room);
         // Completed and handed where it was read: this frame stands under the callback, and a second
         // record of the reply would stand in it.
-        let reply = match &mut lent {
-            // SAFETY: what the reply borrows outlives its delivery below: the frame is lent by
-            // the pump the read holds through it, `room` and `lent` stay in this frame,
-            // untouched, and the face's peer is neither written nor let go of while it runs
-            // (`replies`).
-            Ok(Some(reply)) => unsafe { super::past_the_lock(reply, record) }.record_mut(),
-            Ok(None) => return,
-            Err(wz_session_core::driver_loop::OwedToProjection) => {
-                if !wz_session_core::driver_loop::OwedToProjection::BUILT {
-                    return;
+        let reply = 'read: {
+            match &mut lent {
+                // SAFETY: what the reply borrows outlives its delivery below: the frame is lent by
+                // the pump the read holds through it, `room` and `lent` stay in this frame,
+                // untouched, and the face's peer is neither written nor let go of while it runs
+                // (`replies`).
+                Ok(Some(reply)) => {
+                    break 'read unsafe { super::past_the_lock(reply, record) }.record_mut()
                 }
-                projected = found.project(record);
-                let Some(reply) = &projected else {
-                    return;
-                };
-                owned = reply.record();
-                &mut owned
+                Ok(None) => {}
+                Err(wz_session_core::driver_loop::OwedToProjection) => {
+                    if wz_session_core::driver_loop::OwedToProjection::BUILT {
+                        projected = found.project(record);
+                        if let Some(reply) = &projected {
+                            owned = reply.record();
+                            break 'read &mut owned;
+                        }
+                    }
+                }
             }
+            return reply_unread(
+                held,
+                face,
+                #[cfg(wz_group_senders)]
+                sender,
+                #[cfg(feature = "group")]
+                names,
+                record,
+            );
         };
         // Named as the session drew it from here on: every look at its get reads the id.
         #[cfg(feature = "group")]
@@ -153,6 +165,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(test)]
             self.takes.pinned_replies.fetch_add(1, Ordering::Relaxed);
         }
+    }
+}
+
+/// Tell the get the Response `record` of face `face` answers, under `held`, that a reply to it was
+/// lost: one on a key the session holds no key of the id of, or of a body the build does not read.
+/// Nothing else tells its caller, which reads the get's end as the end of a whole answer.
+// Cold and out of line: no reply a session reads comes here.
+#[cold]
+#[inline(never)]
+fn reply_unread<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    mut held: LiveCore<'_, L, C, Abi>,
+    face: HeldFace,
+    #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
+    #[cfg(feature = "group")] names: wz_session_core::wire_id::RequestNames,
+    record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+) {
+    let Some(request) = record.response_id() else {
+        return;
+    };
+    #[cfg(feature = "group")]
+    let request = names.turned(request);
+    #[cfg(wz_group_senders)]
+    let member = sender.as_ref().map(|zid| zid.as_slice());
+    #[cfg(not(wz_group_senders))]
+    let member = None;
+    if let Some(get) = wz_session_core::session_tables::get_of_request(request) {
+        tables_mut(&mut held.0.app).lose_reply(
+            get,
+            wz_session_core::session_tables::GetKind::Query,
+            face.at(),
+            member,
+        );
     }
 }
 
