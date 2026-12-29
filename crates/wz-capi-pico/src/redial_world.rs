@@ -1737,6 +1737,62 @@ fn a_session_started_before_the_node_it_dials_reaches_it_once_it_is_there() {
     }
 }
 
+/// A session that needs its link, a client or a peer that states it fails on its endpoints
+/// (`Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY`), and that nobody answers closes once the connect timeout
+/// it states (`Z_CONFIG_CONNECT_TIMEOUT_KEY`) is over, though its open answered before its dial, and
+/// its puts are refused as a closed session's. A peer that states nothing of failing goes on. The
+/// CONTROL is each session a hundredth before that time, which is open. Turned red by a timeout read
+/// for an open that waits alone (`UnicastLink::dial_behind`).
+#[cfg(all(feature = "config-policy", feature = "unstable-api"))]
+#[test]
+fn a_session_that_needs_a_node_closes_when_its_stated_time_is_over() {
+    use crate::config::{Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, Z_CONFIG_CONNECT_TIMEOUT_KEY};
+    use crate::result::Z_ERR_SESSION_CLOSED;
+    const STATED_MS: u64 = 1_000;
+    for stated in RETURNING {
+        for (peer, fails) in [(false, false), (false, true), (true, true), (true, false)] {
+            let cell = format!("{stated:?}, peer {peer}, fails {fails}");
+            let world = World::new();
+            world.refuse_dials();
+            if peer {
+                world.peer_next_open();
+            }
+            policies_next_open(&world, stated);
+            world.configure_next_open(move |config| {
+                let keys = [
+                    (Z_CONFIG_CONNECT_TIMEOUT_KEY, c"1000"),
+                    (Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, c"true"),
+                ];
+                for (key, value) in &keys[..1 + usize::from(fails)] {
+                    // SAFETY: the config the open is about to consume, loaned, and a C string.
+                    let told = unsafe { crate::zp_config_insert(config, *key, value.as_ptr()) };
+                    assert_eq!(told, Z_OK, "{key:#x}");
+                }
+            });
+            let dialling = world.driven();
+            let from_ms = world.now_ms();
+            let mut closed_ms = None;
+            while world.now_ms() - from_ms <= 3 * STATED_MS {
+                if step_answer(&dialling) == Z_ERR_SESSION_CLOSED {
+                    closed_ms = Some(world.now_ms() - from_ms);
+                    break;
+                }
+                world.advance_ms(1);
+            }
+            if peer && !fails {
+                assert_eq!(closed_ms, None, "CONTROL: {cell}");
+            } else {
+                assert!(
+                    closed_ms.is_some_and(|ms| (STATED_MS..=STATED_MS + 4).contains(&ms)),
+                    "{cell}: closed at {closed_ms:?}"
+                );
+                assert_eq!(put(&dialling), Z_ERR_SESSION_CLOSED, "{cell}");
+            }
+            world.end([dialling]);
+        }
+    }
+}
+
 /// A session whose open returns before its link and whose first handshake loses any one of its four
 /// messages on the way dials again once that try's time is over, though no error told it of the
 /// loss, and holds its link, up at both ends: a client as a peer, over a stream and over datagrams,
