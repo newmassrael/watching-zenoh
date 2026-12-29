@@ -740,8 +740,8 @@ impl<P: Storage> RemoteDeclPeer<P> {
 
     /// Hold what `from` declared as `to` did from here on, two senders the ids of the rows name
     /// ([`crate::wire_id::entity_sender`]): a token under no name its node gave it, as those of `from`
-    /// end with it ([`Self::set_aside`]), but one its node took back, whose row stays; any other row under
-    /// its id of `to`, or, where `to` declared another key by that id, one of the two under an id it
+    /// end with it ([`Self::set_aside`]), but one its node took back, or whose name it gave to another
+    /// ([`Self::spend`]), whose row stays; any other row under its id of `to`, or, where `to` declared another key by that id, one of the two under an id it
     /// declares nothing by, both marked as not said again, but one of a key `to` declared by that id
     /// itself, whose row stays. Whether any went over, which is then to be asked for. No key's reach
     /// changes, so nothing is told.
@@ -770,7 +770,8 @@ impl<P: Storage> RemoteDeclPeer<P> {
                     continue;
                 };
                 if kind == DeclKind::Token {
-                    if !row.said.taken_back() {
+                    let spent = sender_entity_id(0, id) >= SPENT;
+                    if !row.said.taken_back() && !spent {
                         self.set_aside(keys, kind, id, to);
                         handed = true;
                     }
@@ -787,7 +788,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
                 // stay until it answers.
                 let goes_on = match own.map(|(_, said)| said.unheard()) {
                     Some(own_unsaid) if unsaid || !own_unsaid => {
-                        let Some(free) = self.free_id(keys, kind, to) else {
+                        let Some(free) = self.free_id(keys, kind, to, NAMELESS..=SPENT - 1) else {
                             continue;
                         };
                         free
@@ -1036,13 +1037,18 @@ impl<P: Storage> RemoteDeclPeer<P> {
             .min()
     }
 
-    /// The greatest id of `kind` the rows hold nothing of the member `sender` under, from
-    /// [`NAMELESS`] on.
+    /// The greatest id of `kind` in `unnamed` the rows hold nothing of the member `sender` under.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn free_id(&self, keys: &P::Keys, kind: DeclKind, sender: u64) -> Option<u64> {
+    fn free_id(
+        &self,
+        keys: &P::Keys,
+        kind: DeclKind,
+        sender: u64,
+        unnamed: core::ops::RangeInclusive<u64>,
+    ) -> Option<u64> {
         use crate::wire_id::sender_entity_id;
         let rows = Self::declared_ref(&self.declared, keys, kind);
-        (sender_entity_id(sender, NAMELESS)..=sender_entity_id(sender, u64::MAX))
+        (sender_entity_id(sender, *unnamed.start())..=sender_entity_id(sender, *unnamed.end()))
             .rev()
             .find(|id| rows.find(*id).is_none())
     }
@@ -1083,8 +1089,20 @@ impl<P: Storage> RemoteDeclPeer<P> {
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[cold]
     pub(super) fn set_aside(&mut self, keys: &P::Keys, kind: DeclKind, id: u64, to: u64) {
-        let free = self.free_id(keys, kind, to);
-        if let Some(free) = free {
+        if let Some(free) = self.free_id(keys, kind, to, NAMELESS..=SPENT - 1) {
+            self.rename(keys, kind, id, free, true);
+        }
+    }
+
+    /// Hold the token `id` of a group's member under an id from [`SPENT`] on, unheard: its node gave
+    /// the name to another at another address, so it numbers them anew, and what it said before
+    /// ends with the address it said it at.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[cold]
+    pub(super) fn spend(&mut self, keys: &P::Keys, id: u64) {
+        let sender = crate::wire_id::entity_sender(id);
+        let (kind, spent) = (DeclKind::Token, SPENT..=u64::MAX);
+        if let Some(free) = self.free_id(keys, kind, sender, spent) {
             self.rename(keys, kind, id, free, true);
         }
     }
@@ -2768,10 +2786,48 @@ pub fn declared_id(declare: &wz_codecs::declare::DeclareView<'_>) -> Option<u64>
     }
 }
 
+/// The id the token `declare` names is of its peer, and whether `declare` takes it back; `None` for one
+/// that names no token.
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+pub fn named_token(declare: &wz_codecs::declare::DeclareView<'_>) -> Option<(u64, bool)> {
+    match &declare.body {
+        DeclareVariant::CodecZenohDeclToken(decl) => Some((decl.id, false)),
+        DeclareVariant::CodecZenohUndeclToken(undecl) => Some((undecl.id, true)),
+        _ => None,
+    }
+}
+
+/// The key of the token `declare` names, read in `spaces` and composed in `out`; `None` for one that
+/// names no token, or no key `spaces` hold.
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+pub fn named_token_key<'k, 'f: 'k, P: Storage, O: Storage>(
+    declare: &'k wz_codecs::declare::DeclareView<'f>,
+    spaces: crate::wireexpr_resolve::MappingSpaces<'k, P, O>,
+    out: crate::wireexpr_resolve::KeyexprOut<'k>,
+) -> Option<&'k str> {
+    use crate::declare_ext_keyexpr::{resolve_ext_keyexpr_in, ExtKeyexpr};
+    let key = match &declare.body {
+        DeclareVariant::CodecZenohDeclToken(decl) => {
+            crate::wireexpr_resolve::resolve_wireexpr_viewed(&decl.keyexpr.body, spaces, out)
+        }
+        DeclareVariant::CodecZenohUndeclToken(undecl) => {
+            let named = undecl.wire_expr.as_option().map(ExtKeyexpr::kept);
+            resolve_ext_keyexpr_in(named, spaces.without_own(), out)
+        }
+        _ => return None,
+    };
+    key.ok().flatten()
+}
+
 /// The least number of the ids an entity of a group's member is held under where no name its node
 /// gave it stands: a member counts its own from the least, and reaches none of these.
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 pub const NAMELESS: u64 = 1 << 31;
+
+/// The least number of the ids past [`NAMELESS`] a token is held under whose name its node gave to
+/// another at another address.
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+const SPENT: u64 = 3 << 30;
 
 #[cfg(all(test, feature = "alloc", feature = "codec-declare"))]
 mod tests {
@@ -3394,6 +3450,43 @@ mod tests {
             [of(1, 6, "one/back"), of(2, NAMELESS_LAST, "one/token")]
         );
         assert!(!peer.hand_over(&keys, 1, 2), "CONTROL: nothing goes twice");
+    }
+
+    /// A token whose name its node gave to another at another address stays with the address it was
+    /// said at, unheard, where the CONTROL beside it goes on at the other; and the name is free there.
+    /// Turned red by a spent name handed on (`RemoteDeclPeer::hand_over`), or by one no id is left
+    /// for (`RemoteDeclPeer::spend`).
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[test]
+    fn a_token_whose_name_was_given_to_another_ends_with_its_address() {
+        use crate::wire_id::{entity_sender, sender_entity_id};
+        let keys = &<Profile as Storage>::Keys::default();
+        let mut peer = RemoteDeclPeer::<Profile>::default();
+        let (kind, spent) = (DeclKind::Token, sender_entity_id(1, 4));
+        for (id, key) in [(spent, "spent"), (sender_entity_id(1, 5), "control")] {
+            let said = RowSaid::token(7);
+            assert!(peer.bind(&keys, kind, id, key, said).is_some(), "{key}");
+        }
+        peer.spend(&keys, spent);
+        assert!(peer.hand_over(&keys, 1, 2));
+        let mut held: Vec<_> = peer
+            .rows(&keys, kind)
+            .into_entries()
+            .map(|(id, row)| {
+                let key: &str = row.keyexpr.as_ref();
+                let key = String::from(key);
+                (entity_sender(id), key, row.said.unheard(), id == spent)
+            })
+            .collect();
+        held.sort();
+        let of = |sender, key| (sender, String::from(key), true, false);
+        assert_eq!(held, [of(1, "spent"), of(2, "control")]);
     }
 
     /// The mark of a row unheard changes nothing the row states, of either kind at the ends of its

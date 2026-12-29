@@ -4210,8 +4210,9 @@ pub(super) fn leaves_unsaid<Rec: RowParts>(faces: &FaceTable<Rec>, at: usize, se
 /// Hold the token the Declare `record` names under the name it gives it, where a member of the group
 /// whose face is at place `at` sent it, by an id nothing is held under, and its node is held to say a
 /// token on the key it names, by another id or at another address it stands at: a token is its node's
-/// and its key's, and an id is a name of it at one address. Whether `record` takes back a token by such
-/// an id and no key says which.
+/// and its key's, and an id is a name of it at one address. One held by that id at another address on
+/// another key is held there as one whose name is spent (`TableViewMut::spend`). Whether `record`
+/// takes back a token by such an id and no key says which.
 // Out of line: a token comes by a name of its own, and is taken back by it.
 #[cfg(all(feature = "group", feature = "liveliness", wz_counts_others))]
 #[cold]
@@ -4222,12 +4223,14 @@ pub(super) fn name_token<Abi: EngineCallbacks, Rec: RowParts>(
     at: usize,
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
 ) -> bool {
-    use wz_codecs::declare::DeclareViewVariant as Body;
-    use wz_session_core::declare_ext_keyexpr::{resolve_ext_keyexpr_in, ExtKeyexpr};
+    use wz_session_core::declare::remote::{named_token, named_token_key};
     use wz_session_core::wire_id::{entity_sender, sender_entity_id};
-    use wz_session_core::wireexpr_resolve::{resolve_wireexpr_viewed, ComposeRoom};
-    let sender = record.sender();
+    use wz_session_core::wireexpr_resolve::ComposeRoom;
+    let (sender, declare) = (record.sender(), record.view());
     let (Some(place), Some(node)) = (faces.get(at), Rec::node_at(faces, at, sender)) else {
+        return false;
+    };
+    let Some((id, taken_back)) = named_token(declare) else {
         return false;
     };
     let mut frame = Default::default();
@@ -4236,33 +4239,30 @@ pub(super) fn name_token<Abi: EngineCallbacks, Rec: RowParts>(
     let spaces = spaces
         .mapping_spaces_of(record, &app.tables)
         .from_sender(sender);
-    let (id, taken_back, key) = match &record.view().body {
-        Body::CodecZenohDeclToken(decl) => {
-            let key = resolve_wireexpr_viewed(&decl.keyexpr.body, spaces, composed);
-            (decl.id, false, key.ok().flatten())
-        }
-        Body::CodecZenohUndeclToken(undecl) => {
-            let named = undecl.wire_expr.as_option().map(ExtKeyexpr::kept);
-            let key = resolve_ext_keyexpr_in(named, spaces.without_own(), composed);
-            (undecl.id, true, key.ok().flatten())
-        }
-        _ => return false,
-    };
     let now = sender_entity_id(sender, id);
     let tokens = place.row.peer.tokens();
     let says = |held: u64| Rec::node_at(faces, at, entity_sender(held)).as_ref() == Some(&node);
     let mut held = tokens.iter();
-    let Some(key) = key else {
+    let Some(key) = named_token_key(declare, spaces, composed) else {
         return taken_back && held.any(|(held, _)| says(held));
     };
     // By the same id at another address first, as a node that opens its transport anew says it.
+    let alike = |held: u64| sender_entity_id(0, held) == sender_entity_id(0, id);
     let found = held
         .filter(|&(held, on)| on == key && says(held))
         .filter(|&(held, _)| taken_back || entity_sender(held) != sender)
         .map(|(held, _)| held)
-        .min_by_key(|&held| sender_entity_id(0, held) != sender_entity_id(0, id));
-    if let Some((found, place)) = found.zip(faces.get_mut(at)) {
-        place.row.peer.tokens_mut().rename(found, now);
+        .min_by_key(|&held| !alike(held));
+    let other = |&(held, on): &(u64, &str)| !taken_back && alike(held) && on != key && says(held);
+    let spent = tokens.iter().find(other).map(|(held, _)| held);
+    if let Some(place) = faces.get_mut(at) {
+        let mut tokens = place.row.peer.tokens_mut();
+        if let Some(found) = found {
+            tokens.rename(found, now);
+        }
+        if let Some(spent) = spent {
+            tokens.spend(spent);
+        }
     }
     false
 }
