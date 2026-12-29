@@ -8,7 +8,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::ext_admit::{ChainRules, ScoutingExtRule};
+use crate::ext_admit::ScoutingExtRule;
 use crate::scout_initiator::hello_advances_window;
 #[cfg(feature = "scout-rx-verdicts")]
 use crate::scout_initiator::ScoutRxIgnored;
@@ -17,9 +17,6 @@ use super::window::HelloRecord;
 use super::{decode_scouted_hello_by, ScoutOutcome, ScoutedHello};
 
 /// Every Hello a window took, in ARRIVAL order, and what it discovered.
-///
-/// zenoh-pico's list is the other way round (its record prepends), so a reader that must match
-/// upstream's delivery order reverses on the way out ([`super::deliver_in_upstream_order`]).
 #[derive(Debug)]
 pub struct HelloList {
     /// Whether the last of `hellos` is staged for the machine's next `hello.received` and not
@@ -32,11 +29,9 @@ pub struct HelloList {
     hellos: Vec<ScoutedHello>,
     #[cfg(feature = "scout-rx-verdicts")]
     ignored: Vec<ScoutRxIgnored>,
-    /// The rule each Hello's chain is read by and the rules it is judged by
-    /// ([`Self::read_chains_by`]): the build's until the host asks, as a reader with no session
-    /// reads.
+    /// The rule each Hello's chain is read by ([`Self::read_chains_by`]): the build's until the
+    /// host asks, as a reader with no session reads.
     chains: ScoutingExtRule,
-    rules: ChainRules,
 }
 
 impl Default for HelloList {
@@ -48,7 +43,6 @@ impl Default for HelloList {
             #[cfg(feature = "scout-rx-verdicts")]
             ignored: Vec::new(),
             chains: ScoutingExtRule::BUILD,
-            rules: ChainRules::BUILD,
         }
     }
 }
@@ -59,13 +53,12 @@ impl HelloList {
         Self::default()
     }
 
-    /// Read each Hello's chain by `chains`, and judge it by `rules`, from the next Hello staged
-    /// on: a host asks it of the list it hands a session's window, `ScoutingExtRule::under` the
-    /// session's `scouting-ext-read-past` policy and `ChainRules::under` its `ext-body-rules`
-    /// policy, as a lent table is asked ([`super::hello_table::HelloTable::read_chains_by`]).
-    pub fn read_chains_by(&mut self, chains: ScoutingExtRule, rules: ChainRules) {
+    /// Read each Hello's chain by `chains`, from the next Hello staged on: a host asks it of the
+    /// list it hands a session's window, `ScoutingExtRule::under` the session's
+    /// `scouting-ext-read-past` policy, as the marks of lent bytes are
+    /// ([`super::held_hello::HelloMarks::read_chains_by`]).
+    pub fn read_chains_by(&mut self, chains: ScoutingExtRule) {
         self.chains = chains;
-        self.rules = rules;
     }
 
     /// Every Hello recorded, in arrival order, each with its role, zid and every locator. A Hello
@@ -115,7 +108,7 @@ impl HelloRecord for HelloList {
     fn stage(&mut self, bytes: &[u8], exit_on_first: bool) -> bool {
         self.let_go_of_staged();
         // Staged where it is recorded, so the record keeps each Hello in one place.
-        let Some(hello) = decode_scouted_hello_by(bytes, self.chains, self.rules)
+        let Some(hello) = decode_scouted_hello_by(bytes, self.chains)
             .filter(|hello| hello_advances_window(exit_on_first, hello.locators.len()))
         else {
             return false;

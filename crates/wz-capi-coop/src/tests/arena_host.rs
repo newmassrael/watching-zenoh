@@ -1104,6 +1104,97 @@ mod resident {
         words
     }
 
+    /// The gets, publishers and keys a host's session may hold are address alone at its open: over the
+    /// system's fresh pages it makes the same pages of its block resident as one that states the few of
+    /// a microcontroller's image. Turned red by an open that writes a row, or by a table that lies
+    /// among what an open writes.
+    #[cfg(feature = "host-pages")]
+    #[test]
+    fn the_rows_a_session_may_declare_are_address_alone_at_the_open() {
+        use wz_session_core::limit_binding::Quota;
+        static FEW: Recorded = Recorded::new(true);
+        static MANY: Recorded = Recorded::new(true);
+        let mut few = SessionLimits::defaults();
+        few.select_max_pending_queries(Quota::at_most(24))
+            .and_then(|()| few.select_max_publishers(Quota::at_most(100)))
+            .and_then(|()| few.select_max_declared_keyexprs(Quota::at_most(332)))
+            .expect("the build's domain holds it");
+        let opened = |memory: &'static Recorded, limits| {
+            let config = listening_under(limits);
+            let policy = crate::engine::resolve_policy(&config);
+            let engine = Engine::open_made_in(
+                host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+                host::Clock,
+                host::Entropy,
+                config,
+                policy,
+                OpenKeyIds::none(),
+                crate::arena::OpenStorage {
+                    memory: AnyMemory::of(memory),
+                    plan: crate::arena::PlanFrom::config(),
+                },
+            )
+            .expect("the session opens");
+            let pages: Vec<usize> = resident_pages(memory)
+                .into_iter()
+                .enumerate()
+                .filter_map(|(at, resident)| resident.then_some(at))
+                .collect();
+            drop(engine);
+            pages
+        };
+        let keys = |limits| {
+            crate::arena::entity_rows(limits)
+                .expect("under the build's")
+                .keyexprs
+        };
+        assert!(
+            keys(&SessionLimits::defaults()) > keys(&few),
+            "CONTROL: the session holds more"
+        );
+        let few = opened(&FEW, few);
+        let many = opened(&MANY, SessionLimits::defaults());
+        assert_eq!(many, few, "the pages resident");
+    }
+
+    /// The rows the peers of a session may declare, or ask it to remember, are address alone at its
+    /// open: none of their pages is resident, and every other row of the arena is as long as in a
+    /// session that bounds a peer by 256 declarations and 16 Interests. The CONTROL is that the rows of the bound are the larger. Turned red
+    /// by an open that writes the rows, or by a table beside them sized by the same limit.
+    #[cfg(feature = "host-pages")]
+    #[test]
+    fn the_rows_the_peers_may_declare_are_address_alone_at_the_open() {
+        use wz_session_core::limit_binding::Quota;
+        static ZERO: Recorded = Recorded::new(true);
+        const POOLS: [&str; 2] = ["peer declaration pools", "peer interest pool"];
+        let kinds = if wz_session_core::peer_tables::KEEPS_INTEREST_ROWS {
+            &POOLS[..]
+        } else {
+            &POOLS[..1]
+        };
+        for (whole, resident) in pages_once_opened(&ZERO, kinds) {
+            assert!(whole > 0, "CONTROL: the rows span whole pages");
+            assert_eq!(resident, 0, "a page of {whole} bytes of rows is resident");
+        }
+        let mut few = SessionLimits::defaults();
+        few.select_max_remote_decls(Quota::at_most(256))
+            .and_then(|()| few.select_max_inbound_sub_interests(Quota::at_most(16)))
+            .expect("the build's domain holds it");
+        let rows_of = |limits: SessionLimits| -> Vec<(&str, Option<usize>)> {
+            let plan = host_plan(&listening_under(limits)).expect("the limits lay an arena out");
+            plan.rows().map(|row| (row.part(), row.span())).collect()
+        };
+        let of = |rows: &[(&str, Option<usize>)], pools: bool| -> Vec<Option<usize>> {
+            rows.iter()
+                .filter(|(part, _)| POOLS.contains(part) == pools)
+                .map(|(_, span)| *span)
+                .collect()
+        };
+        let (every, few) = (rows_of(SessionLimits::defaults()), rows_of(few));
+        assert_eq!(of(&every, false), of(&few, false), "the other rows");
+        assert!(of(&every, true) >= of(&few, true), "CONTROL: {every:?}");
+    }
+
     /// An open makes no page of the rows of the engine's own tables resident, whole pages of which
     /// lie in the arena: the operations' plans and the lists of the subscribers published among them.
     /// The CONTROL is the same open over pages said not zero, which writes the arena zero. Turned

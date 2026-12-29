@@ -90,6 +90,34 @@ impl<Told, const EVENTS: usize, const ROWS: usize> HeardRoom<Told, EVENTS, ROWS>
         at.checked_sub(EVENTS).unwrap_or(at)
     }
 
+    /// What the room holds is handed to the row at `row` no more: its watch went, and another may take
+    /// it.
+    ///
+    /// # Safety
+    /// The lock the room lies under is held.
+    pub unsafe fn leave_row(&self, row: usize) {
+        for place in &self.places {
+            // SAFETY: the caller's contract, under which alone the rows of a place are reached.
+            if let Some(reached) = unsafe { &mut *place.reached.get() }.get_mut(row) {
+                *reached = false;
+            }
+        }
+    }
+
+    /// The place the next event is held in: none while the room is full, or while a call reads that
+    /// place (`read`, as [`Self::hold`] is handed it).
+    #[inline]
+    fn next_place(owed: &HeardOwed, read: Option<usize>) -> Option<usize> {
+        let at = Self::after(owed.first, owed.len);
+        (owed.len != EVENTS && read != Some(at)).then_some(at)
+    }
+
+    /// Whether [`Self::hold`] has a place for one more event, `owed` and `read` as it is handed them.
+    #[inline]
+    pub fn has_place(&self, owed: &HeardOwed, read: Option<usize>) -> bool {
+        Self::next_place(owed, read).is_some()
+    }
+
     /// Hold an event for the rows `reached`, written by `set`, after what the room holds: whether it
     /// took it, which it does not when full, when a call reads its next place (`read`, the place of
     /// the call that is out), or when `set` answers that the event did not fit.
@@ -104,10 +132,9 @@ impl<Told, const EVENTS: usize, const ROWS: usize> HeardRoom<Told, EVENTS, ROWS>
         reached: [bool; ROWS],
         set: impl FnOnce(&mut Told) -> bool,
     ) -> bool {
-        let at = Self::after(owed.first, owed.len);
-        if owed.len == EVENTS || read == Some(at) {
+        let Some(at) = Self::next_place(owed, read) else {
             return false;
-        }
+        };
         let Some(place) = self.places.get(at) else {
             return false;
         };
@@ -243,12 +270,14 @@ mod tests {
             hold(&room, &mut owed, Some(out.place), ALL, 2),
             "beside the call"
         );
+        assert!(!room.has_place(&owed, Some(out.place)) && room.has_place(&owed, None));
         assert!(
             !hold(&room, &mut owed, Some(out.place), ALL, 3),
             "the call's own place"
         );
         assert_eq!(*out.told, 1, "the call reads what it was handed");
         assert!(hold(&room, &mut owed, None, ALL, 4), "once the call ended");
+        assert!(!room.has_place(&owed, None));
         assert!(!hold(&room, &mut owed, None, ALL, 5), "the room is full");
         assert_eq!(
             next(&room, &mut owed, ALL),

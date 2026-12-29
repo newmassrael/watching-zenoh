@@ -31,13 +31,15 @@ use wz_capi_port::ScoutAsk;
 
 use crate::arena::LinkCellFlag;
 use wz_runtime_coop::faces::NodeZid;
+use wz_runtime_coop::ClockSource;
 use wz_session_core::bounded::ARENA_ALIGN;
 use wz_session_core::byte_cells::{ByteBuf, LentByteCells};
 use wz_session_core::caps;
 use wz_session_core::credential_identity::zid_from_wire;
 use wz_session_core::policy::MulticastLoopback;
-use wz_session_core::scouting_host::hello_table::FirstHello;
+use wz_session_core::scouting_host::held_hello::{admits_locator, FirstHello};
 use wz_session_core::session_zid::SessionZid;
+use wz_session_core::transport_refusal::Refusal;
 
 use crate::scout_port::{AskSockets, PortPlace, Scouting, Windows};
 pub use crate::scout_port::{LookupPort, LookupSockets};
@@ -290,11 +292,24 @@ impl PlaceHolder {
     }
 }
 
+/// Why a look found no node.
+#[derive(Clone, Copy)]
+enum NoneFound {
+    /// No Scout left a socket.
+    NotAsked,
+    /// One left, and no node answered it.
+    NotAnswered,
+    /// One left, and every socket was lost before an answer came in by it.
+    SocketsLost,
+}
+
 /// What a dial walk that looks its node up keeps: who holds the place of its looks, and the node
 /// the last look found.
 pub(crate) struct Lookup {
     place: PlaceHolder,
     found: Option<NodeZid>,
+    /// What the last look came to where it found no node, read as it ends ([`Self::why_none`]).
+    none: NoneFound,
 }
 
 // SAFETY: the room and the place are the session's arena's or the allocator's, reached only
@@ -311,22 +326,28 @@ impl Lookup {
         Some(Self {
             place: PlaceHolder::over(port, room)?,
             found: None,
+            none: NoneFound::NotAsked,
         })
     }
 
-    /// Begin a look as `ask` says at `now_us`, its Scouts naming `asker`: the node a look before
-    /// found forgotten, the sockets opened and the first Scout sent. `false` where no socket
-    /// opens, or no bytes are left to open one in: the look ends at once with no node.
-    pub(crate) fn begin(&mut self, ask: &LookAsk, asker: Option<SessionZid>, now_us: u64) -> bool {
+    /// Begin a look as `ask` says, its Scouts naming `asker`: the node a look before found
+    /// forgotten, the sockets opened and the first Scout sent, from which its budget runs on
+    /// `clock` ([`Scouting::begin`]). `false` where no socket opens, or no bytes are left to open
+    /// one in: the look ends at once with no node.
+    pub(crate) fn begin(
+        &mut self,
+        ask: &LookAsk,
+        asker: Option<SessionZid>,
+        clock: &dyn ClockSource,
+    ) -> bool {
         self.end();
         self.found = None;
+        self.none = NoneFound::NotAsked;
         let Some(held) = self.place.begin() else {
             return false;
         };
         let (at, state) = held.parts();
-        state
-            .record
-            .read_chains_by(ask.scout.chains, ask.scout.chain_rules);
+        state.record.read_chains_by(ask.scout.chains);
         let sockets = AskSockets {
             interface: ask.sockets.interface.as_deref(),
             ttl: ask.sockets.ttl,
@@ -336,7 +357,7 @@ impl Lookup {
             exit_on_first: true,
             again: ask.asks_again,
         };
-        state.looking = Scouting::begin(at, &ask.scout, &sockets, asker, windows, now_us);
+        state.looking = Scouting::begin(at, &ask.scout, &sockets, asker, windows, clock);
         let begun = state.looking.is_some();
         if !begun {
             self.end();
@@ -355,9 +376,10 @@ impl Lookup {
         let Some(looking) = state.looking.as_mut() else {
             return LookStep::Idle;
         };
-        let mut table = state.record.table();
-        let (mut takes, bytes) = table.reading();
-        let goes_on = looking.step(at, &mut takes, bytes, now_us);
+        let (takes, bytes) = state.record.reading();
+        // Nothing is read over the Hello of a look whose answer is not read yet.
+        while !takes.holds() && looking.read_one(at, takes, bytes) {}
+        let goes_on = looking.turn(at, now_us);
         if state.record.hello().is_some() {
             return LookStep::Found;
         }
@@ -368,23 +390,42 @@ impl Lookup {
         LookStep::NoneFound
     }
 
-    /// End the look under way, its sockets and its place let go of: whether one was under way.
-    pub(crate) fn give_up(&mut self) -> bool {
+    /// End the look under way, its sockets and its place let go of: why it found no node
+    /// ([`Self::why_none`]), `None` where none was under way.
+    pub(crate) fn give_up(&mut self) -> Option<Refusal> {
         let was = self.until_us().is_some();
         self.end();
-        was
+        was.then(|| self.why_none())
     }
 
     /// The look ended, its sockets let go of and the place they lay in after them.
     // Out of line: a look begun, one that found none, an answer read and a give-up each end one.
     #[inline(never)]
     fn end(&mut self) {
+        if let Some(held) = self.place.held() {
+            if let Some(looking) = &held.state().looking {
+                self.none = match (looking.asked(), held.at.gone()) {
+                    (false, _) => NoneFound::NotAsked,
+                    (true, false) => NoneFound::NotAnswered,
+                    (true, true) => NoneFound::SocketsLost,
+                };
+            }
+        }
         self.place.let_go();
     }
 
-    /// Hand each locator of the node the last look found to `write`, as far as the driver's one
-    /// reading of it reads (`wz_runtime_coop::locator_text::endpoint_extent`), as a stated
-    /// endpoint's row is written, in the order its Hello names them, as many as a
+    /// Why the last look ended with no node: none answered, none was asked, as no Scout left a
+    /// socket, or none could be heard, as the sockets it left by were lost.
+    pub(crate) fn why_none(&self) -> Refusal {
+        match self.none {
+            NoneFound::NotAsked => Refusal::ScoutNotSent,
+            NoneFound::NotAnswered => Refusal::NoNodeFound,
+            NoneFound::SocketsLost => Refusal::ScoutSocketsLost,
+        }
+    }
+
+    /// Hand each locator of the node the last look found to `write`, as a stated endpoint's
+    /// row is written (`wz_runtime_coop::locator_text::link_text`), in the order its Hello names them, as many as a
     /// Hello's row holds: the number `write` took. The node is kept for each link dialled to it
     /// ([`Self::found`]), and the look is over, its place given back: the link the walk dials next
     /// may take the very bytes the answer lay in.
@@ -404,12 +445,22 @@ impl Lookup {
             return 0;
         };
         let mut written = 0usize;
-        let Some(summary) = hello.read_each(caps::SCOUT_HELLO_LOCATORS, &mut |_, text| {
+        let mut lent = 0usize;
+        let Some(summary) = hello.read_each(0, &mut |text| {
+            if lent == caps::SCOUT_HELLO_LOCATORS {
+                return false;
+            }
+            // One longer than a row holds is passed over, never cut short.
+            if !admits_locator(text.len()) {
+                return true;
+            }
+            lent = lent.saturating_add(1);
             let view = wz_session_core::endpoint::read_endpoint(text);
-            let read = wz_runtime_coop::locator_text::endpoint_extent(text, &view).unwrap_or(text);
+            let read = wz_runtime_coop::locator_text::link_text(text, &view).unwrap_or(text);
             if write(read) {
                 written = written.saturating_add(1);
             }
+            true
         }) else {
             return 0;
         };

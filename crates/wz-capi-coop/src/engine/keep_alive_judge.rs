@@ -16,10 +16,7 @@ use wz_session_core::lease::KeepAliveCheckOutcome;
 use super::replay::SendTo;
 #[cfg(all(
     feature = "time-base",
-    any(
-        feature = "link-tasks",
-        all(feature = "lease-beside-read", feature = "std")
-    )
+    any(wz_path_tasks, all(feature = "paced-window", feature = "std"))
 ))]
 use super::{CoopLinks, EngineCallbacks, Session};
 use super::{DynSink, LinkActions};
@@ -49,9 +46,27 @@ impl OnLease {
     }
 
     /// How many links the turn sent a KeepAlive on: those whose tick ended silent.
-    #[cfg(any(test, feature = "lease-beside-read"))]
+    #[cfg(any(test, feature = "paced-window"))]
     pub(super) fn sent(&self) -> usize {
         self.sent.get()
+    }
+
+    /// The own sends of the session's groups are due next at `due_ms`, as the turn left them.
+    #[cfg(all(
+        wz_group_beside,
+        any(feature = "paced-window", feature = "lease-beside-read")
+    ))]
+    pub(super) fn groups_due(&self, due_ms: u64) {
+        self.due_ms.set(self.due_ms.get().min(due_ms));
+    }
+
+    /// The reading the turn judges at.
+    #[cfg(all(
+        wz_group_beside,
+        any(feature = "paced-window", feature = "lease-beside-read")
+    ))]
+    pub(super) fn now_ms(&self) -> u64 {
+        self.now_ms.get()
     }
 
     /// How long until the next tick of a link the turn reached ends, at most `tick_ms`: when the
@@ -67,10 +82,7 @@ impl OnLease {
 
 #[cfg(all(
     feature = "time-base",
-    any(
-        feature = "link-tasks",
-        all(feature = "lease-beside-read", feature = "std")
-    )
+    any(wz_path_tasks, all(feature = "paced-window", feature = "std"))
 ))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>

@@ -34,7 +34,7 @@ const PROFILE: &str = concat!(
     r#"{"name":"number","bytes":1},"#,
     r#"{"name":"size","bytes":3,"order":"little"},"#,
     r#"{"name":"at","bytes":3,"order":"little"}],"#,
-    r#""stream":["origin"],"transfer":"number","total":"size","offset":"at","total_max":65536}}"#
+    r#""stream":["origin"],"transfer":"number","total":"size","offset":"at","total_max":1048576}}"#
 );
 
 /// A sender under [`PROFILE`] whose first transfer is number 1.
@@ -94,6 +94,35 @@ unsafe extern "C" fn hear_piece(sample: *const z_loaned_sample_t, context: *mut 
     }
 }
 
+/// A subscriber of `session` on `key` whose samples go to `heard`.
+fn hearing(session: &z_owned_session_t, key: &str, heard: &'static Pieces) -> z_owned_subscriber_t {
+    on_key(key, |ke| {
+        // SAFETY: the closure and the subscriber are locals handed on; the context is 'static.
+        unsafe {
+            let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+            crate::sub::z_closure_sample(
+                &mut closure,
+                Some(hear_piece),
+                None,
+                (heard as *const Pieces).cast_mut().cast(),
+            );
+            let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                crate::sub::z_declare_subscriber(
+                    z_session_loan(session),
+                    &mut subscriber,
+                    ke,
+                    (&mut closure as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            subscriber
+        }
+    })
+}
+
 /// The put door puts, in order, the pieces the split door hands on for the same message, each with
 /// the timestamp the options gave. Turned red by a piece dropped, put twice or out of its order, or
 /// one put with a timestamp of its own or none.
@@ -122,31 +151,7 @@ fn the_put_door_puts_the_pieces_of_the_split_door_with_one_timestamp() {
 
     let (world, session) = alone();
     let heard: &'static Pieces = Box::leak(Box::default());
-    let subscriber = on_key(KEY, |ke| {
-        // SAFETY: the closure and the subscriber are locals handed on; the context is 'static.
-        unsafe {
-            let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
-            crate::sub::z_closure_sample(
-                &mut closure,
-                Some(hear_piece),
-                None,
-                (heard as *const Pieces).cast_mut().cast(),
-            );
-            let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
-            assert_eq!(
-                crate::sub::z_declare_subscriber(
-                    z_session_loan(&*session),
-                    &mut subscriber,
-                    ke,
-                    (&mut closure as *mut z_owned_closure_sample_t)
-                        .cast::<z_moved_closure_sample_t>(),
-                    std::ptr::null_mut(),
-                ),
-                Z_OK
-            );
-            subscriber
-        }
-    });
+    let subscriber = hearing(&session, KEY, heard);
     let publisher = publisher_of(&session, KEY);
     let putting = sender();
     // SAFETY: every handle is a local of the test's, live for the calls, as are the message, the
@@ -190,4 +195,91 @@ fn the_put_door_puts_the_pieces_of_the_split_door_with_one_timestamp() {
     undeclare_publisher(publisher);
     undeclare_subscriber(subscriber);
     world.end([session]);
+}
+
+/// A message put in pieces to two peers, one of whose programs reads nothing: the other has every
+/// piece, and the door answers, once every piece was put, that a peer missed one.
+#[cfg(feature = "time-base")]
+#[test]
+fn a_piece_one_peer_missed_does_not_stop_the_message() {
+    const KEY: &str = "wz/segment-sender/part";
+    // More than a link holds of what its stream did not take, in every two pieces.
+    const CHUNK: usize = 60_000;
+    const PIECES: usize = 12;
+    let message = vec![7_u8; PIECES * CHUNK];
+    let world = crate::sim_world::World::timed_by_looks(1);
+    let endpoint = format!("[\"{}\"]", crate::sim_world::World::locator(0));
+    let node = world.opened(
+        &[
+            ("mode", "\"peer\"".to_owned()),
+            ("listen/endpoints", endpoint.clone()),
+            (
+                "transport/link/tx/queue/congestion_control/block/wait_before_close",
+                "20000".to_owned(),
+            ),
+            (
+                "zext",
+                r#"{ policies: { "tx-expiry-keeps-session": "on" } }"#.to_owned(),
+            ),
+        ],
+        "the node opens",
+    );
+    let peers = [0, 1].map(|_| {
+        world.opened(
+            &[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", "[]".to_owned()),
+                ("connect/endpoints", endpoint.clone()),
+            ],
+            "a peer opens",
+        )
+    });
+    world.turns_to_rest();
+    let heard: [&'static Pieces; 2] = [Box::leak(Box::default()), Box::leak(Box::default())];
+    let subscribers = [0, 1].map(|at| hearing(&peers[at], KEY, heard[at]));
+    // SAFETY: a local the default assigns whole.
+    let mut options = unsafe {
+        let mut options = std::mem::MaybeUninit::uninit();
+        crate::publisher::z_publisher_options_default(options.as_mut_ptr());
+        options.assume_init()
+    };
+    options.congestion_control = crate::publisher::Z_CONGESTION_CONTROL_BLOCK;
+    let publisher = super::pair::publisher_under(&node, KEY, &mut options);
+    world.turns_to_rest();
+
+    // The pieces are put with no turn between them, so the stream of the peer that reads holds them.
+    world.carries_all();
+    world.stop_reading(&peers[0]);
+    let putting = sender();
+    let mut result = wz_capi_c_segment_result_t {
+        transfer: 0,
+        pieces: 0,
+        sent: 0,
+    };
+    // SAFETY: every handle is a local of the test's, live for the call, as are the message and the
+    // result.
+    let code = unsafe {
+        wz_capi_c_segment_sender_put(
+            wz_capi_c_segment_sender_loan(&putting),
+            z_publisher_loan(&publisher),
+            message.as_ptr(),
+            message.len(),
+            CHUNK,
+            std::ptr::null(),
+            &mut result,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(code, crate::result::Z_EGENERIC);
+    assert_eq!((result.pieces, result.sent), (PIECES, PIECES));
+    world.turns(PIECES);
+    let [unread, read] = heard.map(|heard| heard.lock().unwrap().len());
+    assert_eq!((unread, read), (0, PIECES), "one peer reads, one does not");
+    let_go(putting);
+    undeclare_publisher(publisher);
+    for subscriber in subscribers {
+        undeclare_subscriber(subscriber);
+    }
+    let [one, other] = peers;
+    world.end([one, other, node]);
 }

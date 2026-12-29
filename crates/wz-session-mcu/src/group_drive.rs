@@ -1415,7 +1415,7 @@ where
         if sends.join.is_some() {
             self.tx.beacon(&mut *link.0);
         }
-        if sends.end_tick {
+        if sends.end_tick.is_some() {
             self.tx.end_keep_alive_tick(&mut *link.0);
         }
         true

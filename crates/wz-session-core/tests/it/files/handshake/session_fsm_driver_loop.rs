@@ -32,7 +32,7 @@ use wz_session_core::policy::EstablishmentFailure;
 use wz_session_core::session_fsm_unicast::{
     SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
 };
-use wz_session_core::session_init_params::{SessionInitParams, WiderInitAckBatch};
+use wz_session_core::session_init_params::SessionInitParams;
 use wz_session_core::transport_refusal::HandshakeLoss;
 // R311it — craft_initack_wire + the transport constants come from the
 // shared no_std SSOT (was copy-pasted across the session_fsm_* test files).
@@ -878,41 +878,7 @@ fn r311kc_rx_init_ack_enlarged_caps_rejects_session() {
     );
 }
 
-// ── R311kc NEG: an InitAck whose batch_size enlarges the advertisement
-//               rejects even though seq/req conform — pico validates the
-//               three parameters independently. R311kj — the own side is
-//               a CONFIGURED 512 (the fixture's unset 0 advertises the
-//               65535 ceiling on the wire since R311kj, so an unset own
-//               side can no longer be "enlarged" by any u16 peer value).
-//               The refusal is zenoh-pico's rule, which its ABI states.
-#[test]
-fn r311kc_rx_init_ack_enlarged_batch_size_rejects_session() {
-    use wz_session_wire_fixtures::craft_initack_wire_with_caps;
-
-    let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
-        Arc::new(LifecycleRecordingDriver::default());
-    let mut params = fixture_session_init_params();
-    params.batch_size = 512;
-    params.link_rx.wider_init_ack_batch = WiderInitAckBatch::Refuse;
-    let actions =
-        new_session_actions(outbound, params, SetClock::new()).expect("the heap has room");
-    let mut engine = new_session_engine(&actions);
-    engine.initialize().unwrap_or_else(|never| match never {});
-    drive_to_sent_init_syn(&mut engine);
-
-    // seq/req = 0/0 conform; batch_size 1024 > advertised 512.
-    let wire = craft_initack_wire_with_caps(&[0xC0, 0x01], 0x00, 1024);
-    let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
-
-    let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
-    assert!(
-        matches!(outcome, DriverLoopOutcome::InitAckCapsRejected),
-        "enlarged batch_size must reject independently; got {outcome:?}"
-    );
-    assert_eq!(engine.get_current_state(), S::Closing);
-}
-
-// The same InitAck under zenoh's rule, the default: the session keeps it and
+// An InitAck that names a larger batch than the InitSyn: the session keeps it and
 // uses the smaller batch (`io/zenoh-transport/src/unicast/establishment/open.rs` @
 // `state.transport.batch_size = state.transport.batch_size.min(init_ack.batch_size);`).
 #[test]
@@ -923,11 +889,6 @@ fn an_init_ack_naming_a_larger_batch_is_adopted_under_zenohs_rule() {
         Arc::new(LifecycleRecordingDriver::default());
     let mut params = fixture_session_init_params();
     params.batch_size = 512;
-    assert_eq!(
-        params.link_rx.wider_init_ack_batch,
-        WiderInitAckBatch::Adopt,
-        "zenoh's rule is the default"
-    );
     let actions =
         new_session_actions(outbound, params, SetClock::new()).expect("the heap has room");
     let mut engine = new_session_engine(&actions);
@@ -941,7 +902,7 @@ fn an_init_ack_naming_a_larger_batch_is_adopted_under_zenohs_rule() {
     let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
     assert!(
         !matches!(outcome, DriverLoopOutcome::InitAckCapsRejected),
-        "a larger batch is adopted under zenoh's rule; got {outcome:?}"
+        "a larger batch is no refusal; got {outcome:?}"
     );
     assert_ne!(engine.get_current_state(), S::Closing);
     assert_eq!(
@@ -2531,8 +2492,8 @@ fn a_link_the_node_holds_the_peer_by_another_for_is_refused_max_links() {
         );
         assert_eq!(
             state,
-            S::SentInitSyn,
-            "the refusal leaves the FSM where it was"
+            S::Closed,
+            "this side ends a link whose peer reads no end of it: the recorder names no kind"
         );
         assert_eq!(
             reason,

@@ -17,9 +17,10 @@
 //! The binding keeps the endpoint's time on one clock, the program's time base or the host's
 //! monotonic clock from the bind: the doors that hand the endpoint samples, puts or the time to
 //! act on are refused on it, and the doors left to the program (a give-back, a cancel) act at the
-//! binding's time, whatever time they are handed. The callbacks only receive; the puts are made
-//! by the drive, on the program's thread, with no lock of the endpoint held, so a put the session
-//! answers at once (a closed transport reported, a sample of its own) finds the endpoint free.
+//! binding's time, whatever time they are handed. The callbacks receive, and put an answer only
+//! where the endpoint has no room to keep one more until the drive; every other put is made by the
+//! drive, on the program's thread. Each is made with no lock of the endpoint held, so a put the
+//! session answers at once (a closed transport reported, a sample of its own) finds it free.
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -28,7 +29,7 @@ use alloc::vec::Vec;
 use core::ffi::{c_char, c_void};
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use wz_app_frame::transfer_endpoint::Outcome;
+use wz_app_frame::transfer_endpoint::{Outcome, ANSWER_SAMPLE_BYTES};
 use wz_app_frame::transfer_message::{Class, To};
 use wz_host_sync::ThreadsMutex;
 use wz_session_core::sentence;
@@ -38,7 +39,7 @@ use super::port::{
     catch, declare_subscriber, facts, link_peer, payload, put, undeclare_subscriber, watch_closed,
     z_closure_sample, z_loaned_sample_t, z_loaned_session_t, z_owned_closure_sample_t,
     z_owned_subscriber_t, z_view_keyexpr_from_substr, z_view_keyexpr_t, Clock, ClosedWatch,
-    TimeBaseLoan, POLICY_OFF,
+    PutLinks, TimeBaseLoan, ALONE_ASKS_NO_POLICY, POLICY_OFF,
 };
 use super::{
     behind, clear_refusal, guarded, locked, node_of, read_in, tell_refusal, utf8_arg,
@@ -111,14 +112,27 @@ impl Times {
     }
 }
 
+/// How many links the report of a put names apart: as many as a session has slots for.
+pub(super) const LINKS_NAMED: usize = 64;
+
+/// What one drive puts with.
+struct Out {
+    /// The area a sample is copied into before it is put.
+    bytes: Vec<u8>,
+    /// The links the last put went on.
+    links: PutLinks,
+}
+
 /// What the callbacks and the drive of a binding share.
 struct Shared {
     /// The endpoint's state, null once the binding is undone: a callback that comes after finds
     /// nothing to hand on. Locked before the state, never after it.
     endpoint: ThreadsMutex<*const ThreadsMutex<State>>,
-    /// The area the drive copies a sample into before it puts it, and the lock that makes one
-    /// drive at a time.
-    out: ThreadsMutex<Vec<u8>>,
+    /// What the drive puts with, and the lock that makes one drive at a time.
+    out: ThreadsMutex<Out>,
+    /// Whether a piece put to the key that some of its links had no room for can be put to their
+    /// nodes alone.
+    addresses: bool,
     times: Times,
     /// The session's loan, as a C program copies the struct its header declares.
     session: z_loaned_session_t,
@@ -150,13 +164,43 @@ impl Shared {
     /// Put `bytes` on the key of `channel`, to `node` where it names one, and say what came of
     /// it: unreachable for a put no link took to its node, later for one dropped for congestion,
     /// which is put again, and sent for any other the session took, or lost as the network loses
-    /// one, which the protocol's answers and times recover.
-    fn put(&self, channel: usize, bytes: &[u8], node: Option<super::z_id_t>) -> Outcome {
+    /// one, which the protocol's answers and times recover. `links` says what came of it on each
+    /// link. `alone` where the endpoint chose the node itself (`Put::alone`).
+    fn put(
+        &self,
+        channel: usize,
+        bytes: &[u8],
+        node: Option<super::z_id_t>,
+        alone: bool,
+        links: Option<&mut PutLinks>,
+    ) -> Outcome {
         let Some(key) = self.keys.get(channel) else {
             return Outcome::Unreachable;
         };
         // SAFETY: the session's loan and a key view of this binding's, both live for the call.
-        unsafe { put(&self.session, key, bytes, node) }
+        unsafe { put(&self.session, key, bytes, node, alone, links) }
+    }
+
+    /// Put one answer from the callback that left no room for the next: more transfers no place
+    /// names were heard of since the last drive than the endpoint keeps answers for. One its link
+    /// has no room for either is lost, as the network loses one, and counted.
+    // Out of line: its frame is no other callback's.
+    #[inline(never)]
+    fn answer_now(&self) {
+        let mut out = [0u8; ANSWER_SAMPLE_BYTES];
+        let mut answer = None;
+        self.with_state(|state, _| {
+            answer = state.endpoint.answer_now(&mut out).map(|put| {
+                let node = put.node.filter(|_| put.to == To::Node);
+                (put.channel, put.bytes.len(), node)
+            });
+        });
+        if let Some((channel, len, node)) = answer {
+            let bytes = out.get(..len).unwrap_or_default();
+            if self.put(channel, bytes, node.map(zid_of), false, None) == Outcome::Later {
+                self.with_state(|state, _| state.endpoint.answer_lost());
+            }
+        }
     }
 }
 
@@ -236,11 +280,16 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, context: *mut c
         let Some(payload) = payload(sample) else {
             return;
         };
+        let mut full = false;
         channel.shared.with_state(|state, now_ms| {
             // A sample that is no message of the channel is not the endpoint's to answer.
             let from = Some(node_of(&peer));
             let _ = state.endpoint.receive(channel.at, payload, from, now_ms);
+            full = state.endpoint.answers_full();
         });
+        if full {
+            channel.shared.answer_now();
+        }
     });
 }
 
@@ -383,7 +432,11 @@ pub(super) unsafe fn bind(
         let sample_bytes = locked(state).endpoint.sample_bytes();
         let shared = Arc::new(Shared {
             endpoint: ThreadsMutex::for_threads(core::ptr::from_ref(state)),
-            out: ThreadsMutex::for_threads(vec![0; sample_bytes]),
+            out: ThreadsMutex::for_threads(Out {
+                bytes: vec![0; sample_bytes],
+                links: PutLinks::default(),
+            }),
+            addresses: ALONE_ASKS_NO_POLICY || facts.targeted_publication,
             times: Times::of(clock),
             session: core::ptr::read(session),
             keys: views,
@@ -452,24 +505,32 @@ pub(super) unsafe fn drive(this_: *const *mut c_void, next_ms: *mut u64) -> ZRes
             return INVALID;
         };
         let mut out = locked(&shared.out);
+        let Out { bytes, links } = &mut *out;
         let now_ms = shared.times.now_ms();
         locked(state).endpoint.poll(now_ms);
         loop {
             let owed = {
                 let mut state = locked(state);
-                state.endpoint.pending(&mut out).map(|put| {
+                state.endpoint.pending(bytes).map(|put| {
                     let node = match put.to {
                         To::Node => put.node.map(zid_of),
                         To::Key => None,
                     };
-                    (put.channel, put.bytes.len(), node)
+                    (put.channel, put.bytes.len(), node, put.alone)
                 })
             };
-            let Some((channel, len, node)) = owed else {
+            let Some((channel, len, node, alone)) = owed else {
                 break;
             };
-            let outcome = shared.put(channel, out.get(..len).unwrap_or_default(), node);
-            locked(state).endpoint.settle(outcome, now_ms);
+            let sample = bytes.get(..len).unwrap_or_default();
+            let outcome = shared.put(channel, sample, node, alone, Some(&mut *links));
+            let mut each = links
+                .each()
+                .map(|(node, outcome)| (node.as_ref().map(node_of), outcome));
+            let addresses = shared.addresses;
+            locked(state)
+                .endpoint
+                .settle_links(outcome, addresses, &mut each, now_ms);
         }
         if !next_ms.is_null() {
             *next_ms = locked(state)

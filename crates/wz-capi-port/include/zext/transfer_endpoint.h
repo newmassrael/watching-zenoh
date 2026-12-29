@@ -271,7 +271,11 @@ typedef struct zext_transfer_endpoint_options_t {
                             a failed one still named is not given away
                             again before then, the next told busy. So
                             since revision
-                            @abi-revision(transfer-endpoint-linger-names) */
+                            @abi-revision(transfer-endpoint-linger-names).
+                            A piece of a failed one still named is of no
+                            message: in "arrival" order, where none says
+                            its place, each up to the one that says it is
+                            the last, or every one where none does */
   uint32_t put_bytes;    /* the most bytes of one sample it puts; 0 the
                             default, 1400. Since revision
                             @abi-revision(transfer-endpoint-put-bytes) */
@@ -472,7 +476,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_find_channel(
 /* Take payload, a sample received at now_ms on the key of channel, which the
  * node from put (NULL: a node the program does not know). An offer the
  * endpoint has room for is taken; one it has none for is answered busy, and
- * an endpoint of no places answers every one unsupported.
+ * an endpoint of no places answers every one unsupported. While the endpoint
+ * keeps as many such answers for its next puts as it has room for, one more is
+ * not answered, as if the network had lost it.
  *
  * Z_OK, a message for another node among them; ZEXT_ERR_NULL for a NULL or
  * dropped endpoint, or a NULL payload with a length; Z_EINVAL for a channel
@@ -708,7 +714,12 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_bind(
  * every sample it owes is put; one that finds no room on a link that is up is
  * put again at the next drive, until the receiver has taken none for stall_ms
  * (ZEXT_TRANSFER_END_STALLED), and a receiver no link reaches ends at once
- * (ZEXT_TRANSFER_END_GONE). next_ms (may be NULL) receives how many
+ * (ZEXT_TRANSFER_END_GONE). A piece the protocol puts to the key that one
+ * link had no room for is put again to the node there alone, and the pieces
+ * after it wait for that; a node that takes none for stall_ms is put no more
+ * of the message, the others are, and the receiver whose node it is ends
+ * ZEXT_TRANSFER_END_STALLED, as does each receiver no node was named for in a
+ * protocol that says nothing back. next_ms (may be NULL) receives how many
  * milliseconds may pass before it is driven again, UINT64_MAX while nothing
  * waits. Drive it after the session's step, after a send or a cancel, and
  * when next_ms has passed. Z_OK; ZEXT_ERR_NULL for a NULL or dropped

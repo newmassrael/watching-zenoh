@@ -502,10 +502,9 @@ fn transport_of_row(row: &FaceLinkRow) -> z_loaned_transport_t {
 /// zenoh-pico writes the same with no `#` between the two, a text no open takes (cell
 /// `z_link_src 0 scene-group-member`).
 ///
-/// pico reads the config up to the first key it does not know and keeps the last value of
-/// a key given twice (`vendor/zenoh-pico/src/protocol/config.c` @
-/// `z_result_t _z_str_intmap_from_strn(`), and declares no locator metadata key, so the
-/// text keeps what pico kept.
+/// The text keeps the last value of a key given twice, as pico does
+/// (`vendor/zenoh-pico/src/protocol/config.c` @ `z_result_t _z_str_intmap_from_strn(`), and none of
+/// a key its link does not know or of the metadata, which pico declares no key of.
 ///
 /// A group is a UDP or a raweth one, so a scheme pico reads no config of is read with no key, and
 /// a config pico would have refused (a pair with no `=`) is written as none.
@@ -2343,8 +2342,7 @@ unsafe fn release_listener(block: *mut u8) -> ZResult {
     let handle = unsafe { block.cast::<ListenerHandle>().read() };
     if let Some(engine) = handle.engine.hold() {
         crate::session::EngineHold::as_ref(&engine)
-            .face_listeners()
-            .undeclare(handle.id);
+            .stop_face_listener(|listeners| listeners.undeclare(handle.id));
     }
     Z_OK
 }

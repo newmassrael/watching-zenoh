@@ -801,6 +801,15 @@ mod held_sends;
 #[cfg(feature = "link-tcp")]
 mod long_answer;
 
+// An answer of an advanced publisher's cache longer than its link takes at once, which goes on by the
+// same runs.
+#[cfg(all(feature = "link-tcp", feature = "advanced"))]
+mod advanced_answer;
+
+// What a subscriber tells of an answer that ends with an error.
+#[cfg(feature = "link-tcp")]
+mod failed_answer;
+
 /// A publisher whose link was lost and stood up again is asked again: what it sent while the link
 /// was down is in its ring and reached no one. The CONTROL is the first answer, and that nothing
 /// is handed on twice. Turned red by a round that holds the publisher for answered until its
@@ -1031,6 +1040,56 @@ fn the_core_reports_a_session_s_facts_through_the_extension_interface() {
         );
         assert!(facts.closed, "a closed session is answered too");
         World::release(session);
+    }
+}
+
+/// Under `segmented` a cache whose serving the session refused puts nothing, as one that was never told
+/// to serve: `Z_EINVAL`, with nothing recorded. Turned red by a refusal that leaves the cache the pieces
+/// it was to serve in.
+#[cfg(all(feature = "link-tcp", feature = "config-policy"))]
+#[test]
+fn a_cache_refused_to_serve_puts_nothing() {
+    use wz_session_core::policy::ReplayReplyShape;
+    use wz_session_core::policy_binding::PolicyValue;
+
+    let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
+    // SAFETY: one session of this library, closed under its cache and released at the end.
+    unsafe {
+        let stated = config_under(&[(c"replay-reply-shape", c"segmented")]);
+        if !ReplayReplyShape::DOMAIN.contains(ReplayReplyShape::Segmented) {
+            assert!(
+                stated.is_none(),
+                "a value the build's domain leaves out is refused"
+            );
+            return;
+        }
+        let mut cfg = stated.expect("the build's domain holds the value");
+        let mut peer = Peer::on(streams.open_listening(&world, &mut cfg));
+        world.close_keeping(&mut peer.session);
+        assert_ne!(peer.serve_on(SUFFIX), Z_OK, "the session is closed");
+        let one = frame(1);
+        let cache = zext_replay_publisher_loan(&peer.cache);
+        assert_eq!(
+            zext_replay_publisher_put(
+                cache,
+                0,
+                1,
+                one.as_ptr(),
+                one.len(),
+                ZEXT_REPLAY_SEND_EVENT,
+                std::ptr::null_mut(),
+            ),
+            Z_EINVAL
+        );
+        let mut counts: zext_replay_publisher_counts_t = std::mem::zeroed();
+        counts.struct_size = std::mem::size_of::<zext_replay_publisher_counts_t>();
+        assert_eq!(zext_replay_publisher_get_counts(cache, &mut counts), Z_OK);
+        assert_eq!(counts.recorded, 0);
+        zext_replay_publisher_drop(zext_replay_publisher_move(&mut peer.cache));
+        z_undeclare_publisher(z_publisher_move(&mut peer.publisher));
+        World::release(peer.session);
     }
 }
 

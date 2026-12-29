@@ -12,7 +12,7 @@
 //! (`wz_session_core::keyexpr_match::keyexpr_intersects`), so the answer after the refine is the
 //! answer the full scan gave.
 //!
-//! The index holds a tree of its own beside its members ([`KeyMembers`]), and takes no block a
+//! The index holds a tree of its own beside its members (`KeyMembers`), and takes no block a
 //! member or a node: a version of the tables that shares it copies the leaves of what it writes.
 
 use alloc::vec::Vec;

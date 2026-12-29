@@ -212,6 +212,11 @@ pub const ADJUDICATED: &[(&str, &str, &str)] = &[
         "REFUSE",
         "the same field as `read_into` above, in the one body every read of the view runs: `read_with` hands its hook's read to it (SCE ADR 0195).",
     ),
+    (
+        "crates/wz-session-core/src/network_message.rs::answered_by::",
+        "REFUSE",
+        "a Response's request id read ahead of its record to say which get it answers, `Zenoh080Bounded::<RequestId>` upstream (`commons/zenoh-codec/src/network/response.rs` @ `let rid: RequestId = bodec.read(&mut *reader)?;`): a varint past u32 answers no get here, and the record's own read then refuses it as `walk_response`'s does.",
+    ),
     // The extension admission's readers (`ext_admit.rs`): each reads a field of a
     // declared extension's body to judge that the body holds it, as upstream's codec reads it.
     (
@@ -842,7 +847,7 @@ mod tests {
     fn narrow_vle_read_census_adjudicates_each_site_once() {
         let keys: BTreeSet<&str> = ADJUDICATED.iter().map(|(k, _, _)| *k).collect();
         assert_eq!(keys.len(), ADJUDICATED.len());
-        assert_eq!(ADJUDICATED.len(), 28);
+        assert_eq!(ADJUDICATED.len(), 29);
         let unreasoned: Vec<&str> = ADJUDICATED
             .iter()
             .filter(|(_, _, why)| why.trim().is_empty())

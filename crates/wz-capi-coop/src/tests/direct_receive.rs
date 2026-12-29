@@ -42,6 +42,8 @@ use super::{CatchAll, Command};
 use crate::CoopConfig;
 #[cfg(any(feature = "push", feature = "query", feature = "queryable"))]
 use crate::EngineHold;
+#[cfg(feature = "push")]
+use crate::LeaseBesideRead;
 
 /// The samples of a batch of `COUNT` the router sends on `demo/in`.
 #[cfg(feature = "push")]
@@ -357,7 +359,8 @@ fn a_query_shows_its_whole_key_however_the_peer_named_it() {
 
 /// A query whose composed key is past the buffer a build of a fixed one composes keys in is handed
 /// by its owned projection, once, under its whole key, and ended; composed and handed as any other
-/// where the buffer grows; and ended with no queryable asked in a build that keeps no projection.
+/// where the buffer grows, and in the longer row of a build that keeps no projection; and ended with
+/// no queryable asked in a build that has neither.
 /// Turned red by `DirectSink::request` leaving a Request `request_in` owes to its projection, by
 /// `request_projected` handing it with no hold of the session, or by a projection made of a Request
 /// the lent form represents.
@@ -365,7 +368,7 @@ fn a_query_shows_its_whole_key_however_the_peer_named_it() {
 #[test]
 fn a_query_past_the_key_buffer_is_handed_by_its_projection() {
     use wz_session_core::driver_loop::OwedToProjection;
-    use wz_session_core::wireexpr_resolve::KEYEXPR_BUF_IS_FIXED;
+    use wz_session_core::wireexpr_resolve::{COMPOSES_LONG_KEYS, KEYEXPR_BUF_IS_FIXED};
 
     const PREFIX: &str = "demo/h/";
     const SUFFIX: &str = "/past/the/buffer";
@@ -400,7 +403,7 @@ fn a_query_past_the_key_buffer_is_handed_by_its_projection() {
         sim.reads_until(&engine, "the query's Final", || {
             router.seen(|s| s.answers.len()) >= 1
         });
-        let asked = !KEYEXPR_BUF_IS_FIXED || OwedToProjection::BUILT;
+        let asked = !KEYEXPR_BUF_IS_FIXED || OwedToProjection::BUILT || COMPOSES_LONG_KEYS;
         let whole = format!("{base}{SUFFIX}");
         assert_eq!(
             *seen.lock().unwrap(),
@@ -505,6 +508,58 @@ fn a_query_is_called_for_while_its_datagram_is_held() {
             1,
             "a callback ran inside another"
         );
+    });
+}
+
+/// A frame of many queries is one unit of the read's run, as a frame of one is, however often its walk
+/// stops to have a query's callback called: a run ends at a count of units, so a frame counted once a
+/// query would leave what its link holds behind it to a later step. CONTROL: a frame of one query.
+/// Turned red by a walk that counts the unit it reads on in again (`StoppedAt::within_its_unit`).
+#[cfg(all(feature = "push", feature = "queryable"))]
+#[test]
+fn a_frame_of_many_queries_is_one_unit_of_its_run() {
+    const QUERIES: u8 = 8;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_entity_on_wire(
+                "demo/a",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    crate::tests::answering(&engine, |query, out| {
+                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                            query.keyexpr,
+                            b"q",
+                        ))
+                        .expect("a reply on the query's own key");
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        sim.reads_until(&engine, "the router to see the queryable", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        sim.rest(&engine);
+        let units = |asked: Command, queries: usize| {
+            let answers = router.seen(|s| s.answers.len()) + 2 * queries;
+            let before = engine.takes.pump_reads.load(Ordering::SeqCst);
+            router.send(asked);
+            sim.reads_until(&engine, "the answers", || {
+                router.seen(|s| s.answers.len()) == answers
+            });
+            sim.rest(&engine);
+            engine.takes.pump_reads.load(Ordering::SeqCst) - before
+        };
+        assert_eq!(units(Command::Query(1, "demo/a"), 1), 1, "CONTROL");
+        let batch = Command::QueryBatch(2, QUERIES, "demo/a");
+        assert_eq!(units(batch, usize::from(QUERIES)), 1, "one frame");
     });
 }
 
@@ -1095,7 +1150,7 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
 fn each_lent_record_looks_its_face_up_once() {
     use wz_capi_port::{LivelinessSink, QueryableSink, ReplyCallback};
     use wz_session_core::declare::liveliness_sample::LivelinessSample;
-    use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+    use wz_session_core::reply_sink::ReplyRef;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -1201,7 +1256,7 @@ fn each_lent_record_looks_its_face_up_once() {
             &wz_capi_port::GetOrder::plain(
                 "demo/snap/**",
                 &WireKey::literal(),
-                wz_capi_port::GetOf::tokens(0, DeadlineTold::Reply),
+                wz_capi_port::GetOf::tokens(0),
             ),
             None,
             ReplyCallback::shared(move |_: &ReplyRef<'_>| {
@@ -2239,6 +2294,82 @@ fn a_keep_alive_runs_no_bookkeeping() {
             engine.services() - before,
             0,
             "the bookkeeping ran at a keep-alive"
+        );
+    });
+}
+
+/// A KeepAlive that falls due while another send holds its link's send place waits for that send:
+/// the read sleeps as it does with nothing due, and sends the KeepAlive as the holder lets go, with
+/// no wait spent between. CONTROL: the tick ended inside the hold and nothing was sent beside it.
+/// Turned red by a KeepAlive kept out that is due again at once (`DirectSink::sends` answering that
+/// it is to be asked again), where the reads spend no time past the tick, or by one the let go does
+/// not make due (`Session::serve_debts`), which leaves a tick later.
+#[cfg(all(
+    wz_close_waits_place,
+    wz_face_places,
+    debug_assertions,
+    feature = "std",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable"
+))]
+#[test]
+fn a_keep_alive_kept_out_by_a_send_waits_for_the_send_and_leaves_as_it_lets_go() {
+    use wz_runtime_coop::time::ClockSource;
+
+    const LEASE_MS: u64 = 600;
+    /// The tick of that lease (`KeepAliveConf::PICO`).
+    const TICK_US: u64 = LEASE_MS / 3 * 1000;
+    /// How long the send holds the place from the last KeepAlive on: past a tick, and well inside the
+    /// lease the router hears nothing in.
+    const HELD_US: u64 = TICK_US + TICK_US / 2;
+    /// More reads than waits of a session with nothing to read take to pass the hold.
+    const READS: usize = 64;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in_leasing(LEASE_MS, CatchAll::None);
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
+            lease_ms: LEASE_MS,
+            ..config
+        }));
+        sim.rest(&engine);
+        sim.spend_idle_waits();
+        let clock = sim.clock();
+        let sent = || engine.takes.keep_alives.load(Ordering::SeqCst);
+        let read = || {
+            let _ = SessionDrive::read(&*engine, false);
+        };
+        let first = sent();
+        sim.reads_until(&engine, "a KeepAlive with the place free", || {
+            sent() > first
+        });
+        let (before, held_us) = (sent(), clock.now_us());
+        let passed = engine.holding_the_send_place_of(0, || {
+            for _ in 0..READS {
+                if clock.now_us() - held_us >= HELD_US {
+                    break;
+                }
+                read();
+            }
+            (clock.now_us() - held_us, sent())
+        });
+        let (passed_us, sent_beside) = passed.expect("the dial role's face holds its link");
+        assert!(
+            passed_us >= HELD_US,
+            "seed {seed:#x}: the reads slept {passed_us} us of the hold and turned without sleeping \
+             from there"
+        );
+        assert_eq!(
+            sent_beside, before,
+            "CONTROL: seed {seed:#x}: beside the send"
+        );
+        let let_go_us = clock.now_us();
+        read();
+        assert_eq!(
+            (sent(), clock.now_us()),
+            (before + 1, let_go_us),
+            "seed {seed:#x}: the KeepAlive owed, by the read the let go wakes"
         );
     });
 }
@@ -3820,57 +3951,78 @@ fn a_read_waits_for_the_due_its_faces_hold() {
 /// A burst of records read on a steady face reads the session's clock only as the reads that hand
 /// it out do, at most once for each read's wait, its quiet pass and its look at the one face's
 /// life: no reading belongs to a record, whose step arms its face's pump through the timers' bound
-/// and reads no clock. Turned red by a step that reads the clock (`Session::walk`), or a pass that reads it again for each due it serves. The CONTROLs:
-/// every record of the burst is handed out, and the burst holds more records than its reads may
-/// read the clock.
+/// and reads no clock. A session whose read sends its KeepAlives reads it once more between two
+/// records it called the program with, as only the clock tells how long a callback ran; one whose
+/// KeepAlives a thread sends beside its read reads none there. Turned red by a step that reads the
+/// clock (`Session::walk`), a pass that reads it again for each due it serves, or a look at the
+/// KeepAlives made where a thread sends them (`Session::keep_links`). The CONTROLs: every record of
+/// the burst is handed out, and the burst holds more records than its reads may read the clock.
 #[test]
 #[cfg(feature = "push")]
 fn a_message_reads_no_clock() {
     const BURST: u8 = 32;
     // A read's wait, its quiet pass and its look at the face's life.
     const READINGS_A_READ: usize = 3;
+    // The read sends the KeepAlives, then a thread beside it where the build has one.
+    const KEEPERS: &[Option<LeaseBesideRead>] = &[
+        None,
+        #[cfg(feature = "paced-window")]
+        Some(LeaseBesideRead),
+    ];
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
-        let got = Arc::new(AtomicUsize::new(0));
-        let declares_before = router.seen(|s| s.declares);
-        engine
-            .declare_entity_on_wire(
-                "demo/in",
-                WireKey::literal(),
-                None,
-                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
-                    let got = got.clone();
-                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                        got.fetch_add(1, Ordering::SeqCst);
-                    })
-                }),
-            )
-            .expect("the session declares the subscriber");
-        sim.reads_until(&engine, "the router to see the subscriber", || {
-            router.seen(|s| s.declares) > declares_before
-        });
-        sim.rest(&engine);
-        let clock_before = engine.clock_reads();
-        router.send(Command::PushBatch("demo/in", BURST));
-        let reads = sim.reads_until(&engine, "the burst", || {
-            got.load(Ordering::SeqCst) >= usize::from(BURST)
-        });
-        assert_eq!(
-            got.load(Ordering::SeqCst),
-            usize::from(BURST),
-            "CONTROL: every record of the burst was handed out once"
-        );
-        assert!(
-            reads * READINGS_A_READ < usize::from(BURST),
-            "CONTROL: {reads} reads for a burst of {BURST} records"
-        );
-        let clocks = engine.clock_reads() - clock_before;
-        assert!(
-            clocks <= reads * READINGS_A_READ,
-            "{clocks} readings of the session's clock for {reads} reads of {BURST} records"
-        );
+        for beside in KEEPERS {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open(sim.config().with(|config| CoopConfig {
+                lease_beside_read: *beside,
+                ..config
+            }));
+            let got = Arc::new(AtomicUsize::new(0));
+            let declares_before = router.seen(|s| s.declares);
+            engine
+                .declare_entity_on_wire(
+                    "demo/in",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
+                        let got = got.clone();
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                            got.fetch_add(1, Ordering::SeqCst);
+                        })
+                    }),
+                )
+                .expect("the session declares the subscriber");
+            sim.reads_until(&engine, "the router to see the subscriber", || {
+                router.seen(|s| s.declares) > declares_before
+            });
+            sim.rest(&engine);
+            let clock_before = engine.clock_reads();
+            router.send(Command::PushBatch("demo/in", BURST));
+            let reads = sim.reads_until(&engine, "the burst", || {
+                got.load(Ordering::SeqCst) >= usize::from(BURST)
+            });
+            assert_eq!(
+                got.load(Ordering::SeqCst),
+                usize::from(BURST),
+                "CONTROL: every record of the burst was handed out once"
+            );
+            assert!(
+                reads * READINGS_A_READ < usize::from(BURST),
+                "CONTROL: {reads} reads for a burst of {BURST} records"
+            );
+            let clocks = engine.clock_reads() - clock_before;
+            let between = if cfg!(wz_keeps_between) && beside.is_none() {
+                usize::from(BURST) - 1
+            } else {
+                0
+            };
+            assert!(
+                clocks <= reads * READINGS_A_READ + between,
+                "{clocks} readings of the session's clock for {reads} reads of {BURST} records, \
+                 KeepAlives beside the read: {}",
+                beside.is_some()
+            );
+        }
     });
 }
 

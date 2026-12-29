@@ -9,7 +9,7 @@
 "C1bd locator :: wz-session-core|src/lib.rs|group_locator::tests::a_scout_locator_is_read_by_the_one_udp_reader" = ""
 "C1bd locator :: wz-session-core|src/lib.rs|group_locator::tests::a_source_is_the_members_own_only_by_address_port_and_scope" = ""
 "C1bd locator :: wz-session-core|src/lib.rs|group_locator::tests::a_udp_endpoint_opens_the_link_its_side_and_its_text_select" = ""
-"C1bd locator :: wz-session-core|src/lib.rs|group_locator::tests::an_empty_pair_is_passed_over_by_zenoh_and_ends_picos_reading" = ""
+"C1bd locator :: wz-session-core|src/lib.rs|group_locator::tests::an_empty_pair_is_passed_over" = ""
 "C1bd locator :: wz-session-core|src/lib.rs|group_locator::tests::an_endpoint_past_the_bound_is_refused_by_it" = ""
 "C1bd locator :: wz-session-core|src/lib.rs|group_locator::tests::an_endpoint_that_names_no_udp_group_is_refused" = ""
 "C1bd locator :: wz-session-core|src/lib.rs|group_locator::tests::every_key_is_read_into_its_field" = ""

@@ -830,7 +830,10 @@ void wz_capi_c_segment_put_options_default(
  * was refused before any piece (`refusal` says why, no number used); the
  * failing put's code, after `result->sent` pieces, when one failed (the
  * number is used); Z_ENULL for a null sender, publisher, or message with
- * a length. */
+ * a length. A piece one peer took and another missed does not stop the
+ * message, which the peers that took it join from every piece: the code
+ * of the first such piece is answered once every piece was put, with
+ * `result->sent` equal to `result->pieces`. */
 z_result_t wz_capi_c_segment_sender_put(
     const wz_capi_c_loaned_segment_sender_t *this_,
     const z_loaned_publisher_t *publisher, const uint8_t *message,
@@ -1587,9 +1590,9 @@ typedef struct wz_capi_c_entity_ext_t {
  * publish begins once every link it may use, a multicast group among them, has
  * room for it, or for as much of it as the link's queue holds, and is dropped on all of them while one has
  * not. Once begun it goes on to its end on every link, however long that takes.
- * A link lost on the way is a lost link as any other, as one lost with a short
- * publish still in its stack is: the code does not count it, and the node at
- * its end may have received none of the publish. */
+ * Where a link it waits for is lost on the way, the others have the publish
+ * whole and the node at that link's end may have received none of it: the code
+ * is Z_EGENERIC. One lost with a short publish still in its stack is not told. */
 typedef struct wz_capi_c_publish_ext_t {
   uint64_t link_mask;
   uint32_t attempts;
@@ -2580,6 +2583,8 @@ z_result_t wz_capi_c_transfer_endpoint_find_channel(
 /* Take payload, a sample received at now_ms on the key of channel, which the
  * node from put (NULL: a node the program does not know). An offer the
  * endpoint has room for is taken; one it has none for is answered busy.
+ * While the endpoint keeps as many such answers for its next puts as it has
+ * room for, one more is not answered, as if the network had lost it.
  *
  * Z_OK, a message for another node among them; Z_ENULL for a NULL or
  * dropped endpoint, or a NULL payload with a length; Z_EINVAL for a channel
@@ -2815,7 +2820,12 @@ z_result_t wz_capi_c_transfer_endpoint_bind(
  * and every sample it owes is put; one that finds no room on a link that is
  * up is put again at the next drive, until the receiver has taken none for
  * stall_ms, and one to a node no link of the session reaches is
- * unreachable. next_ms (may be NULL) receives how many milliseconds may
+ * unreachable. A piece the protocol puts to the key that one link had no
+ * room for is put again to the node there alone, and the pieces after it wait
+ * for that; a node that takes none for stall_ms is put no more of the
+ * message, the others are, and the receiver whose node it is ends stalled, as
+ * does each receiver no node was named for in a protocol that says nothing
+ * back. next_ms (may be NULL) receives how many milliseconds may
  * pass before it is driven again, UINT64_MAX while nothing waits. Drive it
  * after the session's step, after a send or a cancel, and when next_ms has
  * passed. Z_OK; Z_ENULL for a NULL or dropped endpoint; Z_EINVAL for an

@@ -53,8 +53,12 @@ use super::{
 /// Size `socket`'s two buffers as `buffers` states, the send buffer first, before it binds or
 /// connects, as upstream's tcp link sizes its socket
 /// (`io/zenoh-link-commons/src/tcp.rs` @ `socket.set_send_buffer_size(size)?;`). A size past an
-/// `int` is asked as the widest one.
-fn size_buffers(socket: ws::SOCKET, buffers: StreamBuffers) -> Result<(), WindowsNetError> {
+/// `int` is asked as the widest one. A datagram socket is sized by it too
+/// (`super::net::WindowsUdpSocket`).
+pub(crate) fn size_buffers(
+    socket: ws::SOCKET,
+    buffers: StreamBuffers,
+) -> Result<(), WindowsNetError> {
     for (name, size) in [
         (ws::SO_SNDBUF, buffers.send),
         (ws::SO_RCVBUF, buffers.receive),
@@ -144,6 +148,13 @@ fn open_refused(error: WindowsNetError) -> LinkOpenError {
         WindowsNetError::MulticastOption(_) => LinkOpenError::Unsupported,
         _ => LinkOpenError::Refused,
     }
+}
+
+wz_runtime_coop::with_heap_link_seams! {
+/// [`open_refused`] of a port listened on, with the code the system left for the log to tell.
+fn listen_refused(error: WindowsNetError) -> LinkOpenError {
+    open_refused(error).with_code(crate::group::CallFailure::code(&error))
+}
 }
 
 impl WindowsTcpSocket {
@@ -412,7 +423,7 @@ impl StreamDial for WindowsTcpDial {
         type Listener = WindowsTcpListener;
 
         fn listen(&self, at: SocketAddr) -> Result<WindowsTcpListener, LinkOpenError> {
-            WindowsTcpListener::bind_with(at, self.layer(), self.keepalive).map_err(open_refused)
+            WindowsTcpListener::bind_with(at, self.layer(), self.keepalive).map_err(listen_refused)
         }
 
         // The port's socket is sized and marked as the endpoint states, and a connection it accepts
@@ -421,7 +432,7 @@ impl StreamDial for WindowsTcpDial {
         fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<WindowsTcpListener, LinkOpenError> {
             let buffers = self.buffers_for(endpoint)?;
             let place = SocketPlace::listened(endpoint, super::resolve)?;
-            WindowsTcpListener::bind_placed(at, buffers, self.keepalive, place).map_err(open_refused)
+            WindowsTcpListener::bind_placed(at, buffers, self.keepalive, place).map_err(listen_refused)
         }
     }
 }
@@ -544,6 +555,13 @@ impl StreamListen for WindowsTcpListener {
             unsafe { ws::accept(self.socket, core::ptr::null_mut(), core::ptr::null_mut()) };
         if socket == ws::INVALID_SOCKET {
             return accept_refused(last_error());
+        }
+        // The start of Winsock its close lets go of (`super::open_socket` takes one for each
+        // socket it makes), which this listener's own keeps from being the first.
+        if super::startup().is_err() {
+            // SAFETY: the socket made above, which nothing else holds, closed once.
+            unsafe { ws::closesocket(socket) };
+            return Taken::Nothing;
         }
         self.taken(socket, into)
     }
@@ -853,6 +871,41 @@ impl StreamSocket for WindowsTcpSocket {
     // the stream and every byte before it. A system before Windows 10 1703 answers no such request
     // and is read as holding some.
     fn holds_sent(&self) -> bool {
+        self.tcp_info().is_none_or(|info| {
+            !matches!(
+                info.State,
+                ws::TCPSTATE_FIN_WAIT_2 | ws::TCPSTATE_TIME_WAIT | ws::TCPSTATE_CLOSED
+            )
+        })
+    }
+
+    // What the stack sent less what of it is on its way: a peer whose window is shut is sent
+    // nothing more, and what probes that window is never acknowledged.
+    fn peer_counts(&self) -> Option<wz_runtime_coop::session_drive::PeerCounts> {
+        self.tcp_info()
+            .map(|info| wz_runtime_coop::session_drive::PeerCounts {
+                acked: (info.BytesOut as u32).wrapping_sub(info.BytesInFlight),
+                came: info.BytesIn as u32,
+            })
+    }
+
+    wz_runtime_coop::with_heap_link_seams! {
+        // The socket itself, whose receive completes on the session's port.
+        fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
+            Some(wz_runtime_coop::session_drive::WaitOn::Socket(self.socket))
+        }
+
+        // The socket itself: a wait for room asks the stack, as a send that waits does.
+        fn room_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
+            Some(wz_runtime_coop::session_drive::WaitOn::Socket(self.socket))
+        }
+    }
+}
+
+impl WindowsTcpSocket {
+    /// What the system reports of the connection; `None` from one before Windows 10 1703, which
+    /// answers no such request.
+    fn tcp_info(&self) -> Option<ws::TCP_INFO_v0> {
         let version: u32 = 0;
         let mut info = ws::TCP_INFO_v0::default();
         let mut returned: u32 = 0;
@@ -871,27 +924,9 @@ impl StreamSocket for WindowsTcpSocket {
                 None,
             )
         };
-        rc != 0
-            || !matches!(
-                info.State,
-                ws::TCPSTATE_FIN_WAIT_2 | ws::TCPSTATE_TIME_WAIT | ws::TCPSTATE_CLOSED
-            )
+        (rc == 0).then_some(info)
     }
 
-    wz_runtime_coop::with_heap_link_seams! {
-        // The socket itself, whose receive completes on the session's port.
-        fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
-            Some(wz_runtime_coop::session_drive::WaitOn::Socket(self.socket))
-        }
-
-        // The socket itself: a wait for room asks the stack, as a send that waits does.
-        fn room_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
-            Some(wz_runtime_coop::session_drive::WaitOn::Socket(self.socket))
-        }
-    }
-}
-
-impl WindowsTcpSocket {
     // The socket does not block (it is made so at its connect and its accept), so the read is
     // asked at once and a stream with nothing queued answers `WSAEWOULDBLOCK`: one call, as the
     // POSIX half's `MSG_DONTWAIT` read is, where a poll first made a read of what is queued two.

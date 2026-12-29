@@ -558,9 +558,10 @@ const STANDING_WRITES: [Write; 8] = [
 /// (`vendor/zenoh-pico/src/api/api.c` @ `} else if (closure.drop != NULL) {`), and a batch door the
 /// transport that is not there (`vendor/zenoh-pico/src/transport/transport.c` @
 /// `_Z_ERROR_RETURN(_Z_ERR_TRANSPORT_NOT_AVAILABLE);`). A publisher's put is the failed send
-/// where its router opened its write filter before the loss, which leaves the filter as it
-/// stood, and held back as `Z_OK` where nothing opened it
-/// (`vendor/zenoh-pico/src/api/api.c` @ `// Check if write filter is active before writing`).
+/// whether or not its router opened its write filter before the loss: pico keeps the filter as it
+/// stood and answers `Z_OK` to a put it drops where nothing opened it
+/// (`vendor/zenoh-pico/src/api/api.c` @ `// Check if write filter is active before writing`),
+/// and wz answers no write as sent for what a peer that is gone had said.
 /// Under accept a put, a delete and a publisher's put are answered sent, as zenoh answers one it handed on. Closed, every call the
 /// closed session's code: upstream's put, delete and batch doors read no session check and still
 /// send on the transport its close leaves standing, answering `Z_OK`; wz's `z_close` ends the
@@ -676,15 +677,14 @@ fn a_write_on_a_session_with_no_link_or_closed_answers_as_pico_rules() {
     );
 }
 
-/// A publisher's put on a client whose link was lost, its dial again refused, is the failed send
-/// whether or not anything opened its write filter before the loss: no peer is left to judge it by,
-/// and a put answered as sent would be dropped with nobody told. The CONTROL is the same put where
-/// the listening session's subscriber opened the filter and a put of the session, which no filter
-/// holds back, and, where the build may state it, the put of a client that accepts one with no
-/// link, answered sent. Turned red by a filter that holds a put back by what the peer of a lost
-/// link did not declare (`Declarations::publish_verdicts`).
+/// A publisher's put on a client whose link was lost, its dial again refused, answers the failed
+/// send where nothing opened its write filter before the loss too: no peer is left to judge the
+/// write by, and it reached nobody. The CONTROL is the same put where the listening session's
+/// subscriber opened the filter, and a put of the session, which no filter holds back. Turned red
+/// by a session with no transport that judges a write by what its last link left
+/// (`Declarations::write_verdicts_at`), which answers it `Z_OK` with nobody told.
 #[test]
-fn a_publisher_put_is_a_failed_send_once_the_link_is_lost_whatever_its_filter() {
+fn a_publisher_put_nothing_opened_is_refused_once_the_link_is_lost() {
     let (opened, _) = answered_standing(Standing::Unlinked, Write::PublisherPut, true, false);
     assert_eq!(
         opened, Z_ERR_TRANSPORT_TX_FAILED,
@@ -703,10 +703,10 @@ fn a_publisher_put_is_a_failed_send_once_the_link_is_lost_whatever_its_filter() 
             "CONTROL: a client that accepts one with no link"
         );
     }
-    let (closed, _) = answered_standing(Standing::Unlinked, Write::PublisherPut, false, false);
+    let (unopened, _) = answered_standing(Standing::Unlinked, Write::PublisherPut, false, false);
     assert_eq!(
-        closed, Z_ERR_TRANSPORT_TX_FAILED,
-        "a put nothing opened the filter for"
+        unopened, Z_ERR_TRANSPORT_TX_FAILED,
+        "a put of a publisher nothing opened the filter for"
     );
 }
 

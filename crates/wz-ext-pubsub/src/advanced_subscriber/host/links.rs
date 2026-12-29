@@ -43,12 +43,9 @@ use wz_capi_port::column::Entry;
 use wz_capi_port::{EntityRow, Refusal, SessionApi};
 use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
 use wz_session_core::link_gate::{Admission, GateKey, GateTicket, LinkGates};
-use wz_session_core::locality::Locality;
-use wz_session_core::peer_target::NodeFallback;
-use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::session_zid::SessionZid;
 
-use super::{ask_history, in_turn, Finish, GetOn, Shared, SubscriberHost};
+use super::{ask_history, decide, in_turn, Finish, GetOn, Shared, SubscriberHost};
 
 /// The gates of one subscriber: a row for each node a link of its session reaches.
 pub(super) type Gates = LinkGates<{ wz_session_core::caps::MAX_FACES }>;
@@ -65,6 +62,16 @@ unsafe fn with_gates<E: SubscriberHost, R>(
 ) -> Option<R> {
     // SAFETY: the caller's.
     unsafe { (*shared.links.get()).as_mut() }.map(with)
+}
+
+/// Whether the subscriber of `shared` gates its links, so each that comes up is asked its node's
+/// history.
+///
+/// # Safety
+/// As [`with_gates`]'s.
+pub(super) unsafe fn gates<E: SubscriberHost>(shared: &Shared<E>) -> bool {
+    // SAFETY: the caller's.
+    unsafe { with_gates(shared, |_| ()) }.is_some()
 }
 
 /// Whether `entry` stops at the gates of `shared` at the engine's time `now`: a live sample of
@@ -95,7 +102,7 @@ pub(super) unsafe fn stops<E: SubscriberHost>(
                 Admission::Unknown => unsafe { close(shared, peer, now) },
             }
         }
-        Entry::GetEnd { tag } => match Finish::of_tag(*tag) {
+        Entry::GetEnd { tag, .. } => match Finish::of_tag(*tag) {
             Finish::Link(ticket) => {
                 // SAFETY: the caller's.
                 unsafe { with_gates(shared, |gates| gates.open(ticket)) };
@@ -108,7 +115,7 @@ pub(super) unsafe fn stops<E: SubscriberHost>(
 }
 
 /// Close the gate of `peer`, a link newly met at `now`, until the get's timeout at the latest,
-/// and ask that link's history: whether the gate closed. A table with no row free gates nothing,
+/// and ask that link's history, its sources met anew: whether the gate closed. A table with no row free gates nothing,
 /// and the link's samples pass.
 ///
 /// # Safety
@@ -119,6 +126,8 @@ unsafe fn close<E: SubscriberHost>(shared: &Shared<E>, peer: GateKey, now: u64) 
     let Some(Ok(ticket)) = (unsafe { with_gates(shared, |gates| gates.close(peer, until)) }) else {
         return false;
     };
+    // SAFETY: the caller's.
+    unsafe { decide(shared, |state| state.node_came_anew(&peer)) };
     // SAFETY: the caller's.
     unsafe { ask_now(shared, ticket) };
     true
@@ -165,18 +174,14 @@ unsafe fn ask_now<E: SubscriberHost>(shared: &Shared<E>, ticket: GateTicket) {
         return;
     };
     // SAFETY: the caller's.
-    unsafe { ask_history(shared, GetOn::Peer(peer), Finish::Link(ticket), false) };
-}
-
-/// `query` addressed to `peer` alone, over the link that reaches it: a node no link reaches is
-/// asked nothing, and the get ends at once.
-pub(super) fn addressed(query: QueryAsk<'_>, peer: GateKey) -> QueryAsk<'_> {
-    QueryAsk {
-        allowed_destination: Locality::Remote,
-        target_peer: Some(SessionZid::from_array(peer)),
-        node_fallback: NodeFallback::Nothing,
-        ..query
-    }
+    unsafe {
+        ask_history(
+            shared,
+            GetOn::Peer(SessionZid::from_array(peer)),
+            Finish::Link(ticket),
+            false,
+        )
+    };
 }
 
 /// Open the gate of each node a link of `engine`'s session reaches now: the startup get asks

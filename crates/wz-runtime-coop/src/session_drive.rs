@@ -61,6 +61,7 @@ use wz_session_core::locator_grammar::{
 #[cfg(feature = "unixpipe")]
 use wz_session_core::locator_grammar::{write_unixpipe_path_with_config, UNIXPIPE_SCHEME};
 use wz_session_core::peer_row::PeerCommon;
+use wz_session_core::session_actions::{ReadClock, Receipt};
 use wz_session_core::session_fsm_unicast::SessionFsmUnicastEvent;
 #[cfg(feature = "dtls")]
 use wz_session_core::session_fsm_unicast::SessionFsmUnicastState;
@@ -99,13 +100,14 @@ pub enum CloseTurn {
     },
     /// The link wrote all it held and its stream's sending half has ended; its reader reads and
     /// lets go of what its peer still sends until the peer's end of the stream, or until the link's
-    /// stack holds nothing more for the peer
-    /// ([`SessionDatagramLink::read_out_turn`]), and gives up at `due_us`. A
+    /// stack holds nothing more for the peer and the peer was silent for longer than a live one is
+    /// ([`SessionDatagramLink::read_out_turn`]), and lets go of it at `due_us`. A
     /// connection let go of with its peer's bytes unread is reset by its stack, which discards
     /// what it had not yet delivered of the link's own (RFC 1122, 4.2.2.13), as the peer's next send
-    /// to one let go of does.
+    /// to one let go of does; the peer's own stack may discard what its program had not read too, as
+    /// Windows's does.
     Reads {
-        /// When the link's close gives up on its peer.
+        /// When the link lets go of its peer, unless it hears of it first.
         due_us: u64,
     },
     /// The link's place is held by another thread now, so this turn reached nothing of it: a
@@ -162,6 +164,18 @@ pub trait LinkReadiness {
     #[cfg(wz_link_owes)]
     fn fact_write_owed_now(&self) -> Result<(), LostCause>;
 
+    /// [`SessionDatagramLink::read_ahead`].
+    #[cfg(wz_link_owes)]
+    fn fact_read_ahead(&self) -> Option<bool>;
+
+    /// [`SessionDatagramLink::holds_input`].
+    #[cfg(any(wz_link_owes, wz_waits_in_call))]
+    fn fact_holds_input(&self) -> bool;
+
+    /// [`SessionDatagramLink::peer_counts`].
+    #[cfg(wz_link_owes)]
+    fn fact_peer_counts(&self) -> Option<PeerCounts>;
+
     /// [`SessionDatagramLink::wake_on_input`]. The provided form is a link's that is told of
     /// nothing.
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
@@ -189,6 +203,21 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
     #[cfg(wz_link_owes)]
     fn fact_write_owed_now(&self) -> Result<(), LostCause> {
         self.write_owed_now()
+    }
+
+    #[cfg(wz_link_owes)]
+    fn fact_read_ahead(&self) -> Option<bool> {
+        self.read_ahead()
+    }
+
+    #[cfg(any(wz_link_owes, wz_waits_in_call))]
+    fn fact_holds_input(&self) -> bool {
+        self.holds_input()
+    }
+
+    #[cfg(wz_link_owes)]
+    fn fact_peer_counts(&self) -> Option<PeerCounts> {
+        self.peer_counts()
     }
 
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
@@ -294,6 +323,16 @@ impl AfterUnit {
             Self::Passed
         }
     }
+}
+
+/// What a stream's stack counts of its peer, each a count that wraps
+/// ([`SessionDatagramLink::peer_counts`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeerCounts {
+    /// The bytes sent that the peer's stack acknowledged.
+    pub acked: u32,
+    /// The bytes that came from the peer, read here or not.
+    pub came: u32,
 }
 
 /// What the drive loop needs from a network stack: advance its input path,
@@ -405,6 +444,13 @@ pub trait SessionDatagramLink: LinkReadiness {
         None
     }
 
+    /// Whether the last [`Self::next_unit`], which handed none, read more of a unit that is not whole
+    /// yet: the peer speaks, and its lease counts from it, though the session has nothing to read.
+    /// Told once. The provided form answers `false`: a datagram comes whole.
+    fn part_came(&self) -> bool {
+        false
+    }
+
     /// Whether the link holds input the next step reads without a wait: a whole batch read
     /// together with the one before it, a datagram read while the loop waited, which a wait on
     /// the stack would not see (`input_wait`, the heap profile's), or what the program queued on
@@ -426,6 +472,16 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// build that accepts links has pools.
     #[cfg(feature = "session-unicast-accept")]
     fn waits_for_buffer(&self) -> bool {
+        false
+    }
+
+    /// Whether input of the link's peer may wait where the link's last read could not look, so a
+    /// read that found nothing does not tell the peer silent: its pool had no buffer to read into
+    /// and has none still, or the socket it shares with its port is not read to its end. A new
+    /// source that waits for the port ([`Self::waits_for_buffer`]) is none of it, as the link reads
+    /// past one. The provided form answers `false`, as that one does.
+    #[cfg(feature = "session-unicast-accept")]
+    fn may_hold_unread(&self) -> bool {
         false
     }
 
@@ -452,6 +508,24 @@ pub trait SessionDatagramLink: LinkReadiness {
         Some(self.owes_write())
     }
 
+    /// Whether the stack took bytes of what the link owes it since this was last asked: what says
+    /// of a link that owes that its peer reads, however slowly. A session's wait for the link's room
+    /// counts from there. The provided form never owes, so it is never asked.
+    #[cfg(wz_link_owes)]
+    fn took_owed(&self) -> bool {
+        false
+    }
+
+    /// What the link's stack counts of its peer (`StreamSocket::peer_counts`): what says of a link
+    /// whose stack is full, and so takes nothing of what it is owed, that its peer reads, and of one
+    /// no one reads that its peer sends. A call of the system on most stacks, so a session asks it as
+    /// a wait for room begins and as it ends and where a lease ends, and in no send. The provided form
+    /// cannot tell.
+    #[cfg(wz_link_owes)]
+    fn peer_counts(&self) -> Option<PeerCounts> {
+        None
+    }
+
     /// Write what the link owes its stack, as far as the stack takes it now, without waiting: what
     /// [`Self::service`] writes before it waits. A publish that finds every slot of its session's
     /// pool held asks it of every link, so a link whose stack has room by now gives its slot back
@@ -466,12 +540,23 @@ pub trait SessionDatagramLink: LinkReadiness {
         Ok(())
     }
 
+    /// Read what the link's stack holds, handing none of it over, before a wait for the link's room
+    /// that nothing reads the link beside: a send of the session's one thread. The link's next step
+    /// is handed all of it, in its order. Whether the wait is to end on the link's input too, or
+    /// `None` where the peer left, by a Close among what the link holds or by the stream's end: the
+    /// link writes nothing more then, as one whose stack failed a write. The provided form reads
+    /// nothing: a link another thread reads, or one that does not tell its peer's leaving so.
+    #[cfg(wz_link_owes)]
+    fn read_ahead(&self) -> Option<bool> {
+        Some(false)
+    }
+
     /// One turn of the link's close, at `now_us` on the clock of whoever closes it, once its
     /// session staged its Close: the link writes what it owes as far as its stack takes it now,
     /// and ends its stream's sending half once nothing is left or its stack has taken none of it
     /// for its close's wait ([`wz_session_core::link::TxPipeline::close_wait_us`]). What its peer
     /// still sends is left to the link's reader ([`CloseTurn::Reads`], [`Self::read_out_turn`]),
-    /// within the build's linger once all was written
+    /// within the build's linger from the first turn
     /// ([`wz_session_core::caps::LINK_CLOSE_LINGER_US`]). The turns of
     /// several links are taken side by side, so a close of many waits for the slowest alone. The
     /// provided form has nothing to write and ends nothing: a link that writes each frame whole,
@@ -1321,6 +1406,10 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).lost()
     }
 
+    fn part_came(&self) -> bool {
+        (**self).part_came()
+    }
+
     fn holds_input(&self) -> bool {
         (**self).holds_input()
     }
@@ -1328,6 +1417,11 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
     #[cfg(feature = "session-unicast-accept")]
     fn waits_for_buffer(&self) -> bool {
         (**self).waits_for_buffer()
+    }
+
+    #[cfg(feature = "session-unicast-accept")]
+    fn may_hold_unread(&self) -> bool {
+        (**self).may_hold_unread()
     }
 
     #[cfg(wz_link_owes)]
@@ -1341,8 +1435,23 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
     }
 
     #[cfg(wz_link_owes)]
+    fn took_owed(&self) -> bool {
+        (**self).took_owed()
+    }
+
+    #[cfg(wz_link_owes)]
+    fn peer_counts(&self) -> Option<PeerCounts> {
+        (**self).peer_counts()
+    }
+
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
+    }
+
+    #[cfg(wz_link_owes)]
+    fn read_ahead(&self) -> Option<bool> {
+        (**self).read_ahead()
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {
@@ -1428,6 +1537,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).lost()
     }
 
+    fn part_came(&self) -> bool {
+        (**self).part_came()
+    }
+
     fn holds_input(&self) -> bool {
         (**self).holds_input()
     }
@@ -1435,6 +1548,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(feature = "session-unicast-accept")]
     fn waits_for_buffer(&self) -> bool {
         (**self).waits_for_buffer()
+    }
+
+    #[cfg(feature = "session-unicast-accept")]
+    fn may_hold_unread(&self) -> bool {
+        (**self).may_hold_unread()
     }
 
     #[cfg(wz_link_owes)]
@@ -1448,8 +1566,23 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     }
 
     #[cfg(wz_link_owes)]
+    fn took_owed(&self) -> bool {
+        (**self).took_owed()
+    }
+
+    #[cfg(wz_link_owes)]
+    fn peer_counts(&self) -> Option<PeerCounts> {
+        (**self).peer_counts()
+    }
+
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
+    }
+
+    #[cfg(wz_link_owes)]
+    fn read_ahead(&self) -> Option<bool> {
+        (**self).read_ahead()
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {
@@ -1535,6 +1668,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).lost()
     }
 
+    fn part_came(&self) -> bool {
+        (**self).part_came()
+    }
+
     fn holds_input(&self) -> bool {
         (**self).holds_input()
     }
@@ -1542,6 +1679,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(feature = "session-unicast-accept")]
     fn waits_for_buffer(&self) -> bool {
         (**self).waits_for_buffer()
+    }
+
+    #[cfg(feature = "session-unicast-accept")]
+    fn may_hold_unread(&self) -> bool {
+        (**self).may_hold_unread()
     }
 
     #[cfg(wz_link_owes)]
@@ -1555,8 +1697,23 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     }
 
     #[cfg(wz_link_owes)]
+    fn took_owed(&self) -> bool {
+        (**self).took_owed()
+    }
+
+    #[cfg(wz_link_owes)]
+    fn peer_counts(&self) -> Option<PeerCounts> {
+        (**self).peer_counts()
+    }
+
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
+    }
+
+    #[cfg(wz_link_owes)]
+    fn read_ahead(&self) -> Option<bool> {
+        (**self).read_ahead()
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {
@@ -3179,7 +3336,7 @@ pub(crate) fn listener_of<L>(
     kept.ok_or(LinkOpenError::Exhausted)
 }
 
-/// A holder's place for a dial, in which one begins ([`begin_in_place`]).
+/// A holder's place for a dial, in which one begins (`begin_in_place`).
 // One type for every caller that begins a dial, so a build holds each stack's begin once.
 #[cfg(not(feature = "session-slot"))]
 pub struct DialRoom<'a, D> {
@@ -4054,6 +4211,15 @@ pub trait LinkListener<B: LinkBody<N>, N: crate::link_cells::CountKind = crate::
         None
     }
 
+    /// The node takes nothing off the port while `held`, and does again once it is not
+    /// (`LinkSupervisor::hold_ports`): what a port whose socket its links read tells them of a
+    /// source that waits for it hangs on. The provided form passes over it, for a port that tells
+    /// its links nothing.
+    #[cfg(feature = "udp-listen")]
+    fn hold(&self, held: bool) {
+        let _ = held;
+    }
+
     /// Whether a connection lies on the port only while its wait ([`Self::input_wait`]) finds it
     /// ready, so the node asks for one only after a wait did: a stream port's queue of
     /// connections. `false` for a port whose accept does work of its own, which the node asks at
@@ -4207,6 +4373,14 @@ where
         }
     }
 
+    #[cfg(feature = "udp-listen")]
+    fn hold(&self, held: bool) {
+        match self {
+            Self::Stack(port) => port.hold(held),
+            Self::Own(port) => port.hold(held),
+        }
+    }
+
     fn asked_when_ready(&self) -> bool {
         match self {
             Self::Stack(port) => port.asked_when_ready(),
@@ -4280,6 +4454,11 @@ impl<B: LinkBody<N>, N: crate::link_cells::CountKind, T: LinkListener<B, N> + ?S
 
     fn links_wait(&self) -> Option<WaitOn> {
         (**self).links_wait()
+    }
+
+    #[cfg(feature = "udp-listen")]
+    fn hold(&self, held: bool) {
+        (**self).hold(held);
     }
 
     fn asked_when_ready(&self) -> bool {
@@ -4969,6 +5148,12 @@ impl<
         self.record.firsts_wait()
     }
 
+    /// Have the session's next step find due what a send kept out of its last
+    /// ([`LinkSession::due_as_let_in`]).
+    pub fn due_as_let_in(&self) {
+        self.record.due_as_let_in();
+    }
+
     /// Whether the session is established ([`LinkSession::is_established`]).
     pub fn is_established(&self) -> bool {
         self.record.is_established()
@@ -5099,11 +5284,12 @@ impl<
         &mut self,
         peer: &PeerCommon<K::Word>,
         now_ms: u64,
+        on: bool,
         rest: &mut TakeRest,
         on_event: &mut F,
     ) -> TakeEnd {
         self.session
-            .take_input_now(&mut self.transport, peer, now_ms, rest, on_event)
+            .take_input_now(&mut self.transport, peer, now_ms, on, rest, on_event)
     }
 
     /// Whether the walk whose takes left `rest` leaves the link holding input its next one reads
@@ -5138,10 +5324,28 @@ impl<
         self.session.owes_out_of_band()
     }
 
+    /// Keep the lease from ending a link whose input waits unread ([`LinkSession::hear_unread`]).
+    pub fn hear_unread(&self, now_ms: u64) {
+        self.session.hear_unread(now_ms);
+    }
+
+    /// Keep the lease from ending a link no input is taken of while its peer's bytes move
+    /// ([`LinkSession::hear_counted`]).
+    #[cfg(wz_link_owes)]
+    pub fn hear_counted(&self, now_ms: u64, moved: impl FnOnce(u32) -> bool) {
+        self.session.hear_counted(now_ms, moved);
+    }
+
     /// Whether a block-first message waits at the link for its room
     /// ([`LinkSession::firsts_wait`]).
     pub fn firsts_wait(&self) -> bool {
         self.session.firsts_wait()
+    }
+
+    /// Have the session's next step find due what a send kept out of its last
+    /// ([`LinkSession::due_as_let_in`]).
+    pub fn due_as_let_in(&self) {
+        self.session.due_as_let_in();
     }
 
     /// Whether the session is established ([`LinkSession::is_established`]).
@@ -5347,13 +5551,15 @@ impl<
     /// none of the bookkeeping of [`Self::service_due`] ([`UnicastTransport::input_at`]): read where
     /// the link holds it and its records dispatched one at a time, each outcome reported as it
     /// happens. `rest` holds it past the take, until the walk's next one or its end
-    /// ([`Self::over`]) lets go of it, so the link is told of a unit and asked for the next at once
+    /// (`Self::over`) lets go of it, so the link is told of a unit and asked for the next at once
     /// ([`SessionDatagramLink::unit_after`]); one found behind another is taken only where the sink
     /// reads on to it ([`EventSink::reads_on`]). A record the sink is left to hand
     /// ([`EventSink::ask_place`]) ends the take in its unit ([`TakeEnd::Record`]), and the next take reads
-    /// on from there. None is taken while the Router is not lent to the receive, when the link holds
-    /// nothing, or when the link is gone, which the session is then told, after everything queued
-    /// before the end was read.
+    /// on from there. `on` where the walk handed a unit before, whichever let go of it: what is read
+    /// behind one is read at an instant of its own, and the sink told so
+    /// ([`EventSink::goes_on`]). None is taken while the Router is not lent to the receive, when the
+    /// link holds nothing, or when the link is gone, which the session is then told, after everything
+    /// queued before the end was read.
     // What the observer does runs on this frame and the dispatch's: a Push record arrives as
     // `IterationEvent::InPlace`, lent where the unit lies, and a Fragment is staged into its slot
     // from there.
@@ -5362,24 +5568,26 @@ impl<
         transport: &mut UnicastTransport<R>,
         peer: &PeerCommon<K::Word>,
         now_ms: u64,
+        on: bool,
         rest: &mut TakeRest,
         on_event: &mut F,
     ) -> TakeEnd {
         let actions = &self.actions().clone();
         let mut turn = transport.input_at(now_ms);
-        let unit = match rest.unit.take() {
+        // The unit to read, and whether it lies behind something handed.
+        let (unit, behind) = match rest.unit.take() {
             // Given behind the last one as a record in that was handed (`Self::ends_with`), and the
             // sink asked whether it reads on, by the walk.
             Some(unit) if rest.unread && turn.ready() => {
                 rest.unread = false;
-                unit
+                (unit, true)
             }
             Some(unit) => {
                 // Handed since and the sink asked whether it reads on, by the walk.
                 let left = core::mem::take(&mut rest.record);
                 let (short, ready) = (Self::is_short(&mut turn, unit), turn.ready());
                 if short && left && ready {
-                    unit
+                    (unit, true)
                 } else if short || !ready {
                     // Let go of at the walk's end, as short as it is.
                     core::hint::cold_path();
@@ -5389,7 +5597,7 @@ impl<
                     match self.link.unit_after(unit) {
                         // Asked of a unit the link found and not after the one before it: most walks
                         // find one unit, and those ask nothing.
-                        Ok(next) if left || on_event.reads_on() => next,
+                        Ok(next) if left || on_event.reads_on() => (next, true),
                         Ok(next) => {
                             core::hint::cold_path();
                             (rest.unit, rest.unread) = (Some(next), true);
@@ -5408,12 +5616,24 @@ impl<
                     core::hint::cold_path();
                     if let Some(cause) = self.link.lost() {
                         turn.lose(&mut self.engine, cause, on_event);
+                    } else if self.link.part_came() {
+                        // At an instant of its own: a callback may have run since the walk's.
+                        ReadClock.stamp(actions);
                     }
                     return TakeEnd::Nothing;
                 };
-                unit
+                // A walk that served the session's time let go of the unit it took before.
+                (unit, on)
             }
         };
+        // What is read behind a record or a unit handed already is read at an instant of its own,
+        // as the callbacks of what was handed may have run for long: a receipt stamped at the walk's
+        // would be older than the peer's silence, and the next walk would end its link by it.
+        if behind {
+            let now_ms = actions.clock.now_monotonic_ms();
+            turn.read_at(now_ms);
+            on_event.goes_on(Some(now_ms));
+        }
         // SAFETY: the link is this session's, and is told the unit is over once its records are
         // handed, by the next take or `Self::over`.
         let bytes = unsafe { unit.bytes() };
@@ -5591,11 +5811,59 @@ impl<
         self.actions().out_of_band_owed()
     }
 
+    /// Count the peer heard at `now_ms` where its lease ends by then with input of the link unread
+    /// at this node: a unit the link hands and keeps. A link that could not read what may wait
+    /// ([`SessionDatagramLink::may_hold_unread`]) says neither that its peer spoke nor that it was
+    /// silent, so its lease is put off to a next look ([`wz_session_core::drive::put_off_lease`]) and
+    /// judged once it could read. What a driver calls before it hands the session its
+    /// time with none of its input, so the lease judged in it is the peer's silence and not the
+    /// driver's. No unit of the link is out when it is called.
+    // Out of line and cold: a link is asked only where its lease ends.
+    #[cold]
+    #[inline(never)]
+    pub fn hear_unread(&self, now_ms: u64) {
+        wz_session_core::drive::hear_unread(self.actions(), now_ms, || {
+            if let Some(unit) = self.link.next_unit() {
+                self.link.unit_over(unit, AfterUnit::Keep);
+                return true;
+            }
+            self.link.part_came()
+        });
+        // Past the stamp of a peer heard above the lease has time left, and the link is not asked.
+        #[cfg(feature = "session-unicast-accept")]
+        wz_session_core::drive::put_off_lease(self.actions(), now_ms, || {
+            self.link.may_hold_unread()
+        });
+    }
+
+    /// Count the peer heard at `now_ms` where its lease ends by then and `moved` finds that the count
+    /// it is handed, of the bytes that came from the peer and those it acknowledged
+    /// ([`SessionDatagramLink::peer_counts`]), is not the one it was handed last: what a driver whose
+    /// read of the link stands still calls before it hands the session its time. That input waits
+    /// unread ([`Self::hear_unread`]) says nothing there, as a peer that stopped leaves some for good.
+    /// A stack that cannot tell leaves the link to its lease.
+    // Out of line and cold, as `Self::hear_unread` is.
+    #[cfg(wz_link_owes)]
+    #[cold]
+    #[inline(never)]
+    pub fn hear_counted(&self, now_ms: u64, moved: impl FnOnce(u32) -> bool) {
+        wz_session_core::drive::hear_unread(self.actions(), now_ms, || {
+            let counts = SessionDatagramLink::peer_counts(&self.link);
+            counts.is_some_and(|counts| moved(counts.acked.wrapping_add(counts.came)))
+        });
+    }
+
     /// Whether a block-first message waits at the link for its room, which a due step of the
     /// session offers it ([`wz_session_core::session_actions::SessionLinkActions::firsts_wait`]).
     #[inline]
     pub fn firsts_wait(&self) -> bool {
         self.actions().firsts_wait()
+    }
+
+    /// Have the session's next step find due what a send kept out of its last, that send having let
+    /// the link go ([`wz_session_core::session_actions::SessionLinkActions::due_as_let_in`]).
+    pub fn due_as_let_in(&self) {
+        self.actions().due_as_let_in();
     }
 
     /// Whether the session is established, its handshake over and not yet closed: read off its
@@ -5695,9 +5963,9 @@ impl<
         R: RxReassembly,
     > FaceRx for PumpRx<'_, C, L, D, K, R>
 {
-    fn take<F: EventSink>(&mut self, now_ms: u64, _on: bool, sink: &mut F) -> TakeEnd {
+    fn take<F: EventSink>(&mut self, now_ms: u64, on: bool, sink: &mut F) -> TakeEnd {
         self.session
-            .take_input_now(self.transport, self.peer, now_ms, &mut self.rest, sink)
+            .take_input_now(self.transport, self.peer, now_ms, on, &mut self.rest, sink)
     }
 
     fn runs<F: EventSink>(&mut self, begun: bool, sink: &mut F) {
@@ -6296,6 +6564,10 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
         self.0.sealed()
     }
 
+    fn part_came(&self) -> bool {
+        self.0.part_came()
+    }
+
     fn holds_input(&self) -> bool {
         self.0.holds_input()
     }
@@ -6303,6 +6575,11 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
     #[cfg(feature = "session-unicast-accept")]
     fn waits_for_buffer(&self) -> bool {
         self.0.waits_for_buffer()
+    }
+
+    #[cfg(feature = "session-unicast-accept")]
+    fn may_hold_unread(&self) -> bool {
+        self.0.may_hold_unread()
     }
 
     #[cfg(wz_link_owes)]
@@ -6316,8 +6593,23 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
     }
 
     #[cfg(wz_link_owes)]
+    fn took_owed(&self) -> bool {
+        self.0.took_owed()
+    }
+
+    #[cfg(wz_link_owes)]
+    fn peer_counts(&self) -> Option<PeerCounts> {
+        self.0.peer_counts()
+    }
+
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         self.0.write_owed_now()
+    }
+
+    #[cfg(wz_link_owes)]
+    fn read_ahead(&self) -> Option<bool> {
+        self.0.read_ahead()
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {
@@ -7004,6 +7296,7 @@ mod wake_budget_tests {
         let taken = record.take_input_now(
             peer,
             now_ms,
+            false,
             &mut TakeRest::default(),
             &mut |event: IterationEvent<'_, '_>| {
                 if matches!(event, IterationEvent::AppWake) {
@@ -7244,6 +7537,7 @@ mod wake_budget_tests {
             pump.take_input_now(
                 &peer,
                 now_ms,
+                false,
                 &mut TakeRest::default(),
                 &mut |_event: IterationEvent<'_, '_>| {}
             ),
@@ -8388,8 +8682,16 @@ mod wake_budget_tests {
             unit: Vec<u8>,
             /// The units held are handed to no receive now.
             shut: Cell<bool>,
+            /// More of a unit that is not whole came at the last receive.
+            part: Cell<bool>,
             /// How often the link was asked whether it holds input.
             asked: Cell<usize>,
+            /// The pool the link reads into has no buffer for it.
+            #[cfg(feature = "session-unicast-accept")]
+            starved: Cell<bool>,
+            /// A new source waits for the port the link shares a socket with.
+            #[cfg(feature = "session-unicast-accept")]
+            sourced: Cell<bool>,
         }
 
         impl Whole {
@@ -8403,7 +8705,12 @@ mod wake_budget_tests {
                     left: Cell::new(units),
                     unit,
                     shut: Cell::new(false),
+                    part: Cell::new(false),
                     asked: Cell::new(0),
+                    #[cfg(feature = "session-unicast-accept")]
+                    starved: Cell::new(false),
+                    #[cfg(feature = "session-unicast-accept")]
+                    sourced: Cell::new(false),
                 })
             }
         }
@@ -8417,9 +8724,23 @@ mod wake_budget_tests {
                     .then(|| unsafe { HeldUnit::at(&self.unit, 0) })
             }
 
+            fn part_came(&self) -> bool {
+                self.part.take()
+            }
+
             fn holds_input(&self) -> bool {
                 self.asked.set(self.asked.get() + 1);
                 self.left.get() != 0
+            }
+
+            #[cfg(feature = "session-unicast-accept")]
+            fn waits_for_buffer(&self) -> bool {
+                self.starved.get() || self.sourced.get()
+            }
+
+            #[cfg(feature = "session-unicast-accept")]
+            fn may_hold_unread(&self) -> bool {
+                self.starved.get()
             }
 
             fn unit_over(&self, _unit: HeldUnit, after: AfterUnit) -> bool {
@@ -8578,7 +8899,7 @@ mod wake_budget_tests {
                 };
                 let mut rest = TakeRest::default();
                 let now = START_US / 1_000;
-                let took = record.take_input_now(peer, now, &mut rest, &mut sink);
+                let took = record.take_input_now(peer, now, false, &mut rest, &mut sink);
                 assert_eq!(took, TakeEnd::Unit);
                 let (Some(first), false) = rest.unit() else {
                     panic!("CONTROL: the first unit is the walk's still");
@@ -8588,7 +8909,7 @@ mod wake_budget_tests {
                 };
                 assert!(matches!(rest.unit(), (Some(_), true)), "given, not read");
                 assert_eq!(link.left.get(), 1, "the first alone was let go of");
-                let took = record.take_input_now(peer, now, &mut rest, &mut sink);
+                let took = record.take_input_now(peer, now, true, &mut rest, &mut sink);
                 assert_eq!(took, TakeEnd::Unit);
                 assert_eq!(link.left.get(), 1, "the unit given was read");
                 let (Some(second), false) = rest.unit() else {
@@ -8613,7 +8934,8 @@ mod wake_budget_tests {
                     asks: Cell::new(0),
                 };
                 let mut rest = TakeRest::default();
-                let took = record.take_input_now(peer, START_US / 1_000, &mut rest, &mut sink);
+                let took =
+                    record.take_input_now(peer, START_US / 1_000, false, &mut rest, &mut sink);
                 assert_eq!(took, TakeEnd::Unit);
                 let (Some(unit), false) = rest.unit() else {
                     panic!("CONTROL: the unit is the walk's still");
@@ -8621,6 +8943,49 @@ mod wake_budget_tests {
                 link.shut.set(true);
                 assert!(matches!(record.ends_with(unit), Ok(true)));
             });
+        }
+
+        /// Each unit behind the first of a walk is read at an instant of its own, which the sink is
+        /// told before the unit's records: behind the one after which the walk served the session's
+        /// time (`ReadInput::Due`) as behind any other. Turned red by a take that reads the walk's
+        /// next unit as its first, which reads no clock and tells nothing
+        /// (`LinkSession::take_input_now`).
+        #[test]
+        fn a_unit_behind_the_service_of_a_walk_is_read_at_an_instant_of_its_own() {
+            /// A sink that notes the instants it is told a walk goes on at.
+            #[derive(Default)]
+            struct Told(Vec<Option<u64>>);
+
+            impl EventSink for Told {
+                fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+                fn reads_on(&self) -> bool {
+                    true
+                }
+
+                fn takes_units(&mut self, _begun: bool) {}
+
+                fn goes_on(&mut self, now_ms: Option<u64>) {
+                    self.0.push(now_ms);
+                }
+            }
+
+            for input in [ReadInput::Resume, ReadInput::Due] {
+                let link = Whole::of(3);
+                over(&link, |SessionPump { record, peer, .. }| {
+                    let now_ms = record.session.now_ms();
+                    let mut read = FaceRead::over(PumpRx {
+                        session: &mut record.session,
+                        transport: &mut record.transport,
+                        peer,
+                        rest: TakeRest::default(),
+                    });
+                    let mut sink = Told::default();
+                    read.walk(input, now_ms, &mut sink);
+                    assert_eq!(read.taken(), 3, "CONTROL: one walk took them");
+                    assert_eq!(sink.0, [Some(now_ms); 2], "before the second and the third");
+                });
+            }
         }
 
         /// A walk that serves the session's time and takes nothing tells what the link holds, which
@@ -8645,6 +9010,111 @@ mod wake_budget_tests {
                     assert_eq!(told, walked, "{units}");
                 });
                 assert_eq!(link.left.get(), units, "none was taken");
+            }
+        }
+
+        /// Whether the session of `link` stands once its lease ended and its time was served with
+        /// none of its input taken, `hears` what the link holds unread or not.
+        fn stands_past_its_lease(link: &Rc<Whole>, hears: bool) -> bool {
+            over(link, |SessionPump { record, peer, .. }| {
+                let past_ms = START_US / 1_000 + record.session.actions().adopted_lease_ms() + 1;
+                if hears {
+                    record.hear_unread(past_ms);
+                }
+                let rx = PumpRx {
+                    session: &mut record.session,
+                    transport: &mut record.transport,
+                    peer,
+                    rest: TakeRest::default(),
+                };
+                let mut sink = Asked {
+                    on: true,
+                    asks: Cell::new(0),
+                };
+                FaceRead::over(rx).serve(past_ms, &mut sink);
+                record.is_established()
+            })
+        }
+
+        /// A link whose input waits unread as its lease ends stands, the unit its link's still; a
+        /// silent one ends, one whose port has a new source to take as well, and one that a part of
+        /// a unit came to stands. CONTROL: the same unread unit with nothing heard ends with its
+        /// lease. Turned red by a `LinkSession::hear_unread` that passes over the unit or the part,
+        /// or that hears a link holding nothing or another's source.
+        #[test]
+        fn a_lease_ends_no_link_whose_input_waits_unread() {
+            let holding = Whole::of(1);
+            assert!(stands_past_its_lease(&holding, true));
+            assert_eq!(holding.left.get(), 1, "the unit is read later");
+            let parted = Whole::of(0);
+            parted.part.set(true);
+            assert!(stands_past_its_lease(&parted, true), "a part came");
+            #[cfg(feature = "session-unicast-accept")]
+            {
+                let sourced = Whole::of(0);
+                sourced.sourced.set(true);
+                assert!(!stands_past_its_lease(&sourced, true), "another's source");
+            }
+            assert!(!stands_past_its_lease(&Whole::of(0), true), "silent");
+            assert!(!stands_past_its_lease(&Whole::of(1), false), "CONTROL");
+        }
+
+        /// A link whose pool has no buffer to read with as its lease ends is not judged: it stands
+        /// for as long as the pool is dry, looked at again after a while each time, and the look
+        /// that finds a buffer ends it where nothing of its peer's waits and keeps it where a unit
+        /// does. A lease with time left is not put off. Turned red by a dry pool counted as the
+        /// peer heard, whose link stands for another lease, by one counted as its silence, and by
+        /// a lease put off to no later instant.
+        #[cfg(feature = "session-unicast-accept")]
+        #[test]
+        fn a_lease_is_judged_once_a_dry_pool_has_a_buffer() {
+            for (units, stands) in [(0, false), (1, true)] {
+                let link = Whole::of(0);
+                over(&link, |SessionPump { record, peer, .. }| {
+                    let lease_ms = record.session.actions().adopted_lease_ms();
+                    let due =
+                        |session: &wz_session_core::session_actions::SessionLinkActions<_, _>| {
+                            wz_session_core::drive::lease_wake_deadline(session)
+                                .expect("an established session has a lease")
+                        };
+                    let mut at_ms = due(record.session.actions());
+                    wz_session_core::drive::put_off_lease(
+                        record.session.actions(),
+                        at_ms - 1,
+                        || unreachable!("a lease with time left asks nothing"),
+                    );
+                    assert_eq!(
+                        due(record.session.actions()),
+                        at_ms,
+                        "a lease with time left"
+                    );
+                    let mut judge = |at_ms: u64| {
+                        record.hear_unread(at_ms);
+                        let rx = PumpRx {
+                            session: &mut record.session,
+                            transport: &mut record.transport,
+                            peer: &*peer,
+                            rest: TakeRest::default(),
+                        };
+                        let mut sink = Asked {
+                            on: true,
+                            asks: Cell::new(0),
+                        };
+                        FaceRead::over(rx).serve(at_ms, &mut sink);
+                        record
+                            .is_established()
+                            .then(|| due(record.session.actions()))
+                    };
+                    link.starved.set(true);
+                    for _ in 0..3 {
+                        let next_ms = judge(at_ms).expect("no buffer tells of no silence");
+                        assert!(at_ms < next_ms && next_ms < at_ms + lease_ms / 2);
+                        at_ms = next_ms;
+                    }
+                    link.starved.set(false);
+                    link.left.set(units);
+                    assert_eq!(judge(at_ms).is_some(), stands, "{units} unit(s)");
+                });
             }
         }
 

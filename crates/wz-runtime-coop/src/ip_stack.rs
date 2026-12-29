@@ -1634,6 +1634,10 @@ where
         self.port.input_wait()
     }
 
+    fn hold(&self, held: bool) {
+        self.port.hold(held);
+    }
+
     // A source a wait on the socket finds is taken once the wait found it; one in the book is
     // asked for at every step until a take finds none. An accept that took a source is followed
     // by another while the wait's find stands, so a source past it is taken as well, and no
@@ -1840,6 +1844,10 @@ where
 
     fn links_wait(&self) -> Option<WaitOn> {
         on_port!(self, port => port.links_wait())
+    }
+
+    fn hold(&self, held: bool) {
+        on_port!(self, port => port.hold(held));
     }
 
     fn asked_when_ready(&self) -> bool {

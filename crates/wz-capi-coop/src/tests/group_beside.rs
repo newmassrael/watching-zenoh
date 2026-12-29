@@ -1,0 +1,435 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The callbacks a read makes keep no group silent: a group's JOIN and KeepAlive leave between two
+//! of them (`Session::keep_groups`), and while one of them blocks where the session's own lease task
+//! runs beside the read. The step of the group that sends them otherwise waits behind the callbacks,
+//! those of the group's own members and those of a link the same read reads alike. The sessions run
+//! in the simulated world (`tests::sim`), read on the test's own thread; the other member of the
+//! group is a session the world turns inside the callbacks, and judges the lease itself.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use wz_capi_port::{ListenerAsk, PeerLists, SessionDrive, SubscriberSink, WireKey};
+use wz_session_core::locality::Locality;
+use wz_session_core::policy::SessionPolicy;
+use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::sink::SampleRef;
+use wz_session_core::WhatAmI;
+
+#[cfg(wz_keeps_between)]
+use super::sim::each_seed;
+use super::sim::{turn_beside, Sim, StandIn, SESSION_HOST};
+use super::world_group::{open_member_under, MemberEngine};
+use crate::EngineHold;
+
+/// The key the callbacks hear.
+const KEY: &str = "demo/beside/in";
+
+/// The key the session under test puts on once its callbacks are over.
+const OUT: &str = "demo/beside/out";
+
+/// The number of the session under test, and of the member that hears it.
+const OWN: u8 = 0xb2;
+const OTHER: u8 = 0xa1;
+
+/// What the callbacks of the session under test are called by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Caller {
+    /// The other member of its group.
+    Group,
+    /// A peer on a link of its own, which the same read reads.
+    Link,
+}
+
+/// The host `10.0.0.{last}` of the world, beside the session's.
+fn host(last: u8) -> IpAddr {
+    IpAddr::V4(Ipv4Addr::new(10, 0, 0, last))
+}
+
+/// A member of the world's group whose terms are a lease of `lease_ms` and a JOIN no test reaches
+/// the next of, so what keeps it a member is its KeepAlives, or a JOIN each `join_ms`.
+fn member(
+    sim: &Sim,
+    last: u8,
+    id: u8,
+    (lease_ms, join_ms): (u64, u64),
+    select: impl FnOnce(&mut SessionPolicy),
+) -> EngineHold<MemberEngine> {
+    let at = if id == OWN { SESSION_HOST } else { host(last) };
+    open_member_under(
+        sim,
+        at,
+        id,
+        |config| {
+            config.groups[0].profile.lease_ms = lease_ms;
+            config.groups[0].profile.join_interval_ms = join_ms;
+            if id == OWN {
+                config.lease_ms = lease_ms;
+                config.max_faces = 1;
+                config.set_listen(vec![format!("tcp/{SESSION_HOST}:7447")]);
+            }
+        },
+        select,
+    )
+}
+
+/// Whether `heard_by` holds the session under test as a member of its group.
+fn holds_it(heard_by: &MemberEngine) -> bool {
+    heard_by.group_member_zids() == [vec![OWN; 4]]
+}
+
+/// The session under test, the other member of its group, handed to the world, and a peer on a link
+/// of its own: each knows the session and it knows them.
+struct Scene {
+    own: EngineHold<MemberEngine>,
+    other: EngineHold<MemberEngine>,
+    peer: StandIn,
+    _handed: super::sim::Beside,
+}
+
+impl Scene {
+    fn made(sim: &Sim, terms: (u64, u64), select: impl FnOnce(&mut SessionPolicy)) -> Self {
+        let own = member(sim, 2, OWN, terms, select);
+        let other = member(sim, 4, OTHER, terms, |_| {});
+        let handed = sim.beside(&other);
+        let peer = sim.tcp_stand_in_dialling(
+            host(3),
+            SocketAddr::new(SESSION_HOST, 7447),
+            0xc1,
+            WhatAmI::Client,
+        );
+        sim.reads_until(&own, "the members and the peer to know each other", || {
+            holds_it(&other)
+                && own.group_member_zids() == [vec![OTHER; 4]]
+                && own.faces_up() == 1
+                && peer.established()
+        });
+        Self {
+            own,
+            other,
+            peer,
+            _handed: handed,
+        }
+    }
+
+    /// Have the session called `count` times by `from`, each of a value sent at once.
+    fn calls(&self, from: Caller, count: usize) {
+        for _ in 0..count {
+            match from {
+                Caller::Group => put(&self.other, KEY),
+                Caller::Link => self.peer.push(KEY, b"1"),
+            }
+        }
+    }
+}
+
+/// Put a value on `key` from `engine`, for its peers alone.
+fn put(engine: &MemberEngine, key: &str) {
+    engine
+        .publish_on_wire_all(
+            key,
+            &WireKey::literal(),
+            b"1",
+            &PublishOptions::put().with_locality(Locality::Remote),
+        )
+        .expect("a put the group carries");
+}
+
+/// Declare a subscriber of `key` on `engine` whose callback is `call`, given which call it is.
+fn subscribe(engine: &MemberEngine, key: &str, call: impl Fn(usize) + Send + Sync + 'static) {
+    let calls = AtomicUsize::new(0);
+    engine
+        .declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            ListenerAsk::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    call(calls.fetch_add(1, Ordering::SeqCst));
+                }),
+            ),
+        )
+        .expect("the session declares the subscriber");
+}
+
+/// The policy of a session no task sends the keep-alives of beside its read.
+#[cfg(wz_keeps_between)]
+fn read_alone(policy: &mut SessionPolicy) {
+    #[cfg(feature = "lease-beside-read")]
+    policy
+        .select_lease_beside_read(wz_session_core::policy::LeaseBesideRead::Off)
+        .expect("the build's domain holds it");
+    #[cfg(not(feature = "lease-beside-read"))]
+    let _ = policy;
+}
+
+/// However long a run of callbacks shorter than what the lease leaves past a KeepAlive lasts, the
+/// group's other member holds the session through it, and hears what it puts after: by the
+/// KeepAlives of a group whose next JOIN is far, and by the JOINs of one whose JOINs are its
+/// speech. The callbacks are of the group's own member, or of a peer on a link the same read reads.
+/// CONTROL: one callback longer than the lease, which no read can speak in, loses it. Turned red by
+/// a read that speaks for its links alone between two callbacks (`Session::send_keep_alives_due`).
+#[cfg(wz_keeps_between)]
+#[test]
+fn a_run_of_callbacks_leaves_the_session_a_member_of_its_group() {
+    const LEASE_MS: u64 = 1_000;
+    each_seed(|seed| {
+        for (count, callback_ms, join_ms) in [
+            (5, 400, 600_000),
+            (40, 100, 600_000),
+            (40, 100, 300),
+            (1, 1_500, 600_000),
+        ] {
+            for from in [Caller::Group, Caller::Link] {
+                let sim = Sim::new(seed);
+                let scene = Scene::made(&sim, (LEASE_MS, join_ms), read_alone);
+                let (called, held) = (Arc::<AtomicUsize>::default(), Arc::<AtomicUsize>::default());
+                {
+                    let (clock, other) = (sim.clock(), scene.other.clone());
+                    let (called, held) = (called.clone(), held.clone());
+                    subscribe(&scene.own, KEY, move |_| {
+                        // What left before the call is heard before its time passes.
+                        turn_beside();
+                        clock.advance_ms(callback_ms);
+                        turn_beside();
+                        held.fetch_add(usize::from(holds_it(&other)), Ordering::SeqCst);
+                        called.fetch_add(1, Ordering::SeqCst);
+                    });
+                }
+                scene.calls(from, count);
+                sim.reads_until(&scene.own, "every call", || {
+                    called.load(Ordering::SeqCst) == count
+                });
+                let shape = format!(
+                    "{count} of {callback_ms} ms by {from:?}, a JOIN each {join_ms} ms (seed \
+                     {seed:#x})"
+                );
+                let kept = if callback_ms > LEASE_MS { 0 } else { count };
+                assert_eq!(held.load(Ordering::SeqCst), kept, "{shape}");
+                if kept == count {
+                    let heard = Arc::<AtomicUsize>::default();
+                    let into = heard.clone();
+                    subscribe(&scene.other, OUT, move |_| {
+                        into.fetch_add(1, Ordering::SeqCst);
+                    });
+                    put(&scene.own, OUT);
+                    sim.reads_until(&scene.own, "the put after the calls", || {
+                        heard.load(Ordering::SeqCst) == 1
+                    });
+                }
+                SessionDrive::close(&*scene.own);
+            }
+        }
+    });
+}
+
+/// The group's own sends made between two callbacks are those its step would have made: a group
+/// whose callbacks take no time sends as many JOINs and KeepAlives in the same stretch as one read
+/// with nothing to hear, neither fewer nor one twice. Turned red by a step that sends again what
+/// left beside it (`RowSends::dues_beside`), or a sender beside that counts its next due from the
+/// time it sent at (`GroupTx::keep_beside`).
+#[cfg(wz_keeps_between)]
+#[test]
+fn what_leaves_between_two_callbacks_is_not_sent_again_by_the_step() {
+    use super::sim::SimUdpSocket;
+    use super::world_group::GROUP_AT;
+
+    const LEASE_MS: u64 = 900;
+    const TURN_MS: u64 = 50;
+    const TURNS: usize = 60;
+    each_seed(|seed| {
+        for join_ms in [600_000, 200] {
+            let sent = [false, true].map(|heard| {
+                let sim = Sim::new(seed);
+                let own = member(&sim, 2, OWN, (LEASE_MS, join_ms), read_alone);
+                let peer = sim.tcp_stand_in_dialling(
+                    host(3),
+                    SocketAddr::new(SESSION_HOST, 7447),
+                    0xc1,
+                    WhatAmI::Client,
+                );
+                sim.reads_until(&own, "the peer's link", || {
+                    own.faces_up() == 1 && peer.established()
+                });
+                let called = Arc::<AtomicUsize>::default();
+                let into = called.clone();
+                let clock = sim.clock();
+                subscribe(&own, KEY, move |_| {
+                    clock.advance_ms(TURN_MS);
+                    into.fetch_add(1, Ordering::SeqCst);
+                });
+                // A host of the group that hears it and says nothing.
+                let hears = SocketAddr::new(host(5), GROUP_AT.port());
+                let hearer = SimUdpSocket::bind(hears).expect("a port nothing holds");
+                hearer.receive_group(GROUP_AT);
+                if heard {
+                    for _ in 0..TURNS {
+                        peer.push(KEY, b"1");
+                    }
+                    sim.reads_until(&own, "every call", || {
+                        called.load(Ordering::SeqCst) == TURNS
+                    });
+                } else {
+                    for _ in 0..TURNS {
+                        sim.advance_ms(TURN_MS);
+                        sim.rest(&own);
+                    }
+                }
+                sim.rest(&own);
+                let sent = sim.addressed_to(hears);
+                SessionDrive::close(&*own);
+                sent
+            });
+            assert!(
+                sent[0] >= 9,
+                "CONTROL: the quiet group spoke {} times",
+                sent[0]
+            );
+            assert_eq!(
+                sent[1], sent[0],
+                "a JOIN each {join_ms} ms (seed {seed:#x})"
+            );
+        }
+    });
+}
+
+/// The session's own lease task beside the read.
+#[cfg(all(feature = "lease-beside-read", feature = "model"))]
+mod by_the_lease_task {
+    use wz_host_sync::Parker;
+    use wz_session_core::policy::LeaseBesideRead;
+
+    use super::super::own_lease::{a_tick_passes, read_until, HELD_TICKS, LEASE_MS};
+    use super::super::sim::drawn_schedules;
+    use super::*;
+
+    /// A group whose place another thread holds costs the lease task no turn while it is held, and
+    /// what the group owes leaves as the place is let go of: the task is rung then, and sleeps
+    /// until then. The holder stands for a send that waits for its socket. CONTROL: the group owed
+    /// a KeepAlive in the hold, none of which left. Turned red by a task that looks at a held place
+    /// again and again (`Session::keep_groups_beside`), and by a place whose holder rings nobody
+    /// (`Session::lease_ringer`), whose group is kept at the task's next tick.
+    #[cfg(all(wz_group_rings, feature = "app-transport"))]
+    #[test]
+    fn a_group_whose_place_is_held_is_kept_as_it_is_let_go_of() {
+        use super::super::sim::addressed_beside;
+        use super::super::world_group::GROUP_AT;
+
+        /// The ticks of the hold, short of the lease.
+        const TICKS: usize = 2;
+        drawn_schedules(|sim| {
+            let scene = Scene::made(sim, (LEASE_MS, 600_000), |policy| {
+                policy
+                    .select_lease_beside_read(LeaseBesideRead::On)
+                    .expect("the build's domain holds it");
+            });
+            let other_at = SocketAddr::new(host(4), GROUP_AT.port());
+            scene.calls(Caller::Link, 1);
+            sim.turns_to_rest();
+            sim.waits_block();
+            let over = Arc::<Parker>::default();
+            {
+                let (session, clock) = (EngineHold::downgrade(&scene.own), sim.clock());
+                let over = over.clone();
+                subscribe(&scene.own, KEY, move |_| {
+                    let own = session.upgrade().expect("the session that calls back");
+                    let turns = || own.takes.lease_turns.load(Ordering::SeqCst);
+                    // The hold begins with the task asleep.
+                    a_tick_passes(&clock);
+                    let (sent, turned) = own
+                        .holding_the_group_place(|| {
+                            let (sent, turned) = (addressed_beside(other_at), turns());
+                            for _ in 0..TICKS {
+                                a_tick_passes(&clock);
+                            }
+                            assert_eq!(addressed_beside(other_at), sent, "CONTROL: held");
+                            (sent, turns() - turned)
+                        })
+                        .expect("the group's row holds its send part");
+                    // `a_tick_passes` sleeps two ticks of the task's, each of which it turns in.
+                    assert!(
+                        (TICKS..=2 * TICKS + 1).contains(&turned),
+                        "{turned} turns in {TICKS} ticks of a hold"
+                    );
+                    wz_host_sync::sleep_ms(1);
+                    assert!(
+                        addressed_beside(other_at) > sent,
+                        "kept as it was let go of"
+                    );
+                    over.unpark();
+                });
+            }
+            read_until(&scene.own, &over);
+            SessionDrive::close(&*scene.own);
+        });
+    }
+
+    /// A callback that blocks past the lease leaves the session a member of its group: the other
+    /// member holds it at the end of every tick of the callback, and hears what the callback puts
+    /// last. The callback is of the group's own member, or of a peer on a link the same read reads.
+    /// CONTROL: with the policy off the other member has let go of it before the callback ends.
+    /// Turned red by a lease task that reaches the session's links alone
+    /// (`Session::path_lease_turn`), or that is not rung as the group is joined
+    /// (`Session::group_input`).
+    #[test]
+    fn a_callback_that_blocks_past_the_lease_leaves_the_session_a_member() {
+        for (value, from) in [
+            (LeaseBesideRead::On, Caller::Group),
+            (LeaseBesideRead::On, Caller::Link),
+            (LeaseBesideRead::Off, Caller::Group),
+        ] {
+            drawn_schedules(move |sim| {
+                let scene = Scene::made(sim, (LEASE_MS, 600_000), |policy| {
+                    policy
+                        .select_lease_beside_read(value)
+                        .expect("the build's domain holds it");
+                });
+                let heard = Arc::<AtomicUsize>::default();
+                let into = heard.clone();
+                subscribe(&scene.other, OUT, move |_| {
+                    into.fetch_add(1, Ordering::SeqCst);
+                });
+                scene.calls(from, 1);
+                sim.turns_to_rest();
+                sim.waits_block();
+                let over = Arc::<Parker>::default();
+                let held = Arc::<AtomicUsize>::default();
+                {
+                    let (session, clock) = (EngineHold::downgrade(&scene.own), sim.clock());
+                    let (over, held) = (over.clone(), held.clone());
+                    let other = scene.other.clone();
+                    subscribe(&scene.own, KEY, move |_| {
+                        for _ in 0..HELD_TICKS {
+                            a_tick_passes(&clock);
+                            turn_beside();
+                            held.fetch_add(usize::from(holds_it(&other)), Ordering::SeqCst);
+                        }
+                        if value == LeaseBesideRead::Off {
+                            assert!(!holds_it(&other), "CONTROL: the lease ran out");
+                        }
+                        put(
+                            &session.upgrade().expect("the session that calls back"),
+                            OUT,
+                        );
+                        over.unpark();
+                    });
+                }
+                read_until(&scene.own, &over);
+                if value == LeaseBesideRead::On {
+                    assert_eq!(
+                        held.load(Ordering::SeqCst),
+                        HELD_TICKS,
+                        "held through every tick of a callback by {from:?}"
+                    );
+                    sim.turns_to_rest();
+                    assert_eq!(heard.load(Ordering::SeqCst), 1, "the callback's put");
+                }
+                SessionDrive::close(&*scene.own);
+            });
+        }
+    }
+}

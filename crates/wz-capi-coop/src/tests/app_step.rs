@@ -2041,6 +2041,8 @@ fn a_short_step_ends_at_a_links_end_asked_with_no_read_told() {
 fn a_short_step_ends_at_a_read_task_begun_and_at_the_sessions_close() {
     use wz_capi_port::{SessionDrive, StepRefused};
     let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+    // What the peer sent as the session last stepped is read before the steps are counted.
+    world.settles("what the peer sent to be read", |world| !world.queued());
     let engine = &world.subject.engine;
     let _ = world.subject.step();
     assert_eq!(short(&world.subject, 2), [2, 0], "CONTROL: nothing moved");

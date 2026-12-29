@@ -21,12 +21,14 @@
 //! that would break it:
 //!
 //! - [`c_get_completes_at_its_timeout_when_the_peer_never_finals`] — the get
-//!   ends on its own deadline, in the turn the program's time passes it.
+//!   ends on its own deadline, in the turn the program's time passes it, and one
+//!   error reply says so before its drop.
 //! - [`c_dialed_get_completes_at_its_timeout_when_the_peer_never_finals`] — the
 //!   same gate for the `connect` role.
 //! - [`c_get_completes_once_when_the_face_dies_mid_flight`] — a face lost
 //!   mid-flight: the get ends promptly where its legs are kept by face, and at
-//!   its deadline where its Finals are counted, never twice and never not at all.
+//!   its deadline where its Finals are counted, never twice and never not at all,
+//!   told by one error reply that its link ended.
 //! - [`c_close_completes_an_in_flight_get`] — the fifth way a get ends: the
 //!   close, which no face of the session reaches by itself.
 //! - [`c_get_with_no_peer_completes_immediately_without_a_reply`] — the
@@ -74,9 +76,10 @@ use wz_capi_pico::{
     z_get_options_default, z_get_options_t, z_loaned_bytes_t, z_loaned_query_t, z_loaned_reply_t,
     z_owned_closure_query_t, z_owned_closure_reply_t, z_owned_config_t, z_owned_query_t,
     z_owned_queryable_t, z_owned_slice_t, z_query_clone, z_query_consolidation_none, z_query_drop,
-    z_query_keyexpr, z_query_move, z_query_reply, z_queryable_move, z_reply_is_ok, z_reply_ok,
-    z_sample_kind, z_sample_payload, z_session_loan, z_slice_data, z_slice_drop, z_slice_len,
-    z_slice_loan, z_slice_move, z_undeclare_queryable, Z_OK, Z_SAMPLE_KIND_PUT,
+    z_query_keyexpr, z_query_move, z_query_reply, z_queryable_move, z_reply_err,
+    z_reply_err_payload, z_reply_is_ok, z_reply_ok, z_sample_kind, z_sample_payload,
+    z_session_loan, z_slice_data, z_slice_drop, z_slice_len, z_slice_loan, z_slice_move,
+    z_undeclare_queryable, Z_OK, Z_SAMPLE_KIND_PUT,
 };
 
 use crate::streams::Streams;
@@ -98,6 +101,8 @@ const GET_TIMEOUT_MS: u64 = 30_000;
 struct RCtx {
     replies: Arc<Mutex<Vec<String>>>,
     completions: Arc<AtomicUsize>,
+    /// What the error replies said.
+    told: Arc<Mutex<Vec<String>>>,
     /// Failures seen INSIDE the callback. Recorded, not asserted — see
     /// [`on_reply`].
     errors: Arc<Mutex<Vec<String>>>,
@@ -105,7 +110,8 @@ struct RCtx {
 
 /// The C reply callback: read the reply exactly the pico way —
 /// `z_reply_is_ok` → `z_reply_ok` → `z_sample_payload` → `z_bytes_to_slice` →
-/// `z_slice_data`/`z_slice_len`, the chain a subscriber reads a sample with.
+/// `z_slice_data`/`z_slice_len`, the chain a subscriber reads a sample with, or an error reply's
+/// text by the same chain from `z_reply_err_payload`.
 ///
 /// Failures are RECORDED rather than asserted. A panic here would unwind into
 /// the library's `catch_unwind` around the callback (which exists because
@@ -117,22 +123,23 @@ unsafe extern "C" fn on_reply(reply: *mut z_loaned_reply_t, ctx: *mut c_void) {
     let ctx = &*(ctx as *const RCtx);
     let fail = |msg: &str| ctx.errors.lock().unwrap().push(msg.to_owned());
 
-    if !z_reply_is_ok(reply) {
-        fail("z_reply_is_ok was false: the far end's queryable answers with a data reply");
-        return;
-    }
-    let sample = z_reply_ok(reply);
-    if sample.is_null() {
-        fail("z_reply_ok returned null for an ok reply");
-        return;
-    }
-    if z_sample_kind(sample) != Z_SAMPLE_KIND_PUT {
-        fail("z_sample_kind must report PUT for a keyed answer");
-        return;
-    }
-    let payload: *const z_loaned_bytes_t = z_sample_payload(sample);
+    let answers = z_reply_is_ok(reply);
+    let payload: *const z_loaned_bytes_t = if answers {
+        let sample = z_reply_ok(reply);
+        if sample.is_null() {
+            fail("z_reply_ok returned null for an ok reply");
+            return;
+        }
+        if z_sample_kind(sample) != Z_SAMPLE_KIND_PUT {
+            fail("z_sample_kind must report PUT for a keyed answer");
+            return;
+        }
+        z_sample_payload(sample)
+    } else {
+        z_reply_err_payload(z_reply_err(reply))
+    };
     if payload.is_null() {
-        fail("z_sample_payload returned null for a Put reply");
+        fail("the reply's payload is null");
         return;
     }
     // Copy the bytes out DURING the call — the borrow is callback-scoped.
@@ -150,8 +157,8 @@ unsafe extern "C" fn on_reply(reply: *mut z_loaned_reply_t, ctx: *mut c_void) {
     }
     let bytes = std::slice::from_raw_parts(data, z_slice_len(loaned)).to_vec();
     z_slice_drop(z_slice_move(&mut slice));
-    ctx.replies
-        .lock()
+    let into = if answers { &ctx.replies } else { &ctx.told };
+    into.lock()
         .unwrap()
         .push(String::from_utf8_lossy(&bytes).into_owned());
 }
@@ -171,6 +178,7 @@ unsafe extern "C" fn on_reply_drop(ctx: *mut c_void) {
 struct GetProbe {
     replies: Arc<Mutex<Vec<String>>>,
     completions: Arc<AtomicUsize>,
+    told: Arc<Mutex<Vec<String>>>,
     errors: Arc<Mutex<Vec<String>>>,
 }
 
@@ -179,6 +187,7 @@ impl GetProbe {
         Self {
             replies: Arc::new(Mutex::new(Vec::new())),
             completions: Arc::new(AtomicUsize::new(0)),
+            told: Arc::new(Mutex::new(Vec::new())),
             errors: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -191,12 +200,17 @@ impl GetProbe {
         self.replies.lock().unwrap().clone()
     }
 
-    /// Panic if the reply callback recorded a failure. Called by every test
-    /// before its own assertions, so a marshalling bug reports ITSELF instead
-    /// of masquerading as "no reply arrived".
-    fn assert_no_callback_errors(&self) {
+    /// Panic if the reply callback recorded a failure, or was told anything but `told` by error
+    /// replies. Called by every test before its own assertions, so a marshalling bug reports ITSELF
+    /// instead of masquerading as "no reply arrived".
+    fn assert_told(&self, told: &[&str]) {
         let errors = self.errors.lock().unwrap();
         assert!(errors.is_empty(), "the C reply callback failed: {errors:?}");
+        assert_eq!(*self.told.lock().unwrap(), told, "what error replies said");
+    }
+
+    fn assert_no_callback_errors(&self) {
+        self.assert_told(&[]);
     }
 
     /// Turn `world` until the get completes, and give the program's time it took from
@@ -231,6 +245,7 @@ unsafe fn issue_get_returning(
     let ctx = Box::into_raw(Box::new(RCtx {
         replies: probe.replies.clone(),
         completions: probe.completions.clone(),
+        told: probe.told.clone(),
         errors: probe.errors.clone(),
     })) as *mut c_void;
 
@@ -473,7 +488,8 @@ fn c_get_receives_a_far_queryables_reply() {
 }
 
 /// The C get of `zs` to a far end that has gone silent, asked with `timeout_ms`: it ends at its
-/// own deadline, in the turn the program's time passes it, exactly once and with no reply.
+/// own deadline, in the turn the program's time passes it, exactly once, with no reply but the error
+/// that says its deadline.
 ///
 /// # Safety
 /// `zs` must be a live loaned session whose one face is the silent far end's.
@@ -483,10 +499,10 @@ unsafe fn completes_at_its_timeout(world: &World, zs: *const wz_capi_pico::z_loa
     let probe = issue_get(zs, TIMEOUT_MS);
     let elapsed = probe.await_completion(world, issued_at);
 
-    probe.assert_no_callback_errors();
+    probe.assert_told(&["Timeout"]);
     assert!(
         probe.replies().is_empty(),
-        "a silent peer sends no reply, so the reply callback must never fire"
+        "a silent peer sends no reply, so none is handed"
     );
     assert_eq!(
         probe.completions.load(Ordering::SeqCst),
@@ -639,6 +655,7 @@ fn c_get_completes_once_when_the_face_dies_mid_flight() {
             1,
             "exactly one completion, whatever ended the get"
         );
+        probe.assert_told(&["Link lost"]);
         assert!(
             probe.replies().is_empty(),
             "the peer went silent before the get, so no reply can have arrived"
@@ -683,6 +700,7 @@ fn c_close_completes_an_in_flight_get() {
             "z_close MUST end every in-flight get, as pico's \
              _z_flush_pending_queries does, not leave it until z_session_drop"
         );
+        probe.assert_no_callback_errors();
         assert_eq!(probe.completions.load(Ordering::SeqCst), 1);
 
         // A get issued AFTER close sees an empty peer set: its closure is dropped at once and the

@@ -360,7 +360,8 @@ impl<R: SessionRuntime> TransportTx<R> {
     /// What the sender's place makes of what the link made of the frame ([`Self::told`]), or
     /// `None` where a frame in `lent` could not begin yet ([`crate::tx_lease::TxLease::offer`]),
     /// the slot still the lease's, or one handed over as bytes to begin only now
-    /// ([`Handover::Offered`]) could not: nothing of it read or counted.
+    /// ([`Handover::Offered`]) or ahead of the queue ([`Handover::Urgent`]) could not: nothing of it
+    /// read or counted.
     ///
     /// R311y516 — the establishment codecs are ROLE-CONJOINED: both funnels into this seam are
     /// themselves role-gated, so an establishment codec with neither unicast role reaches it from
@@ -464,7 +465,8 @@ impl<R: SessionRuntime> TransportTx<R> {
     /// What the link made of a frame of `wire_len` bytes handed to it: charged on the side the
     /// outcome puts it, the line's speech marked for the keepalive's tick, and a link whose writer
     /// went closed to the sends behind. What the sender's place makes of it: sent, lost to the
-    /// link, or, let go for want of room on a group's route ([`RouteGroup::gives_up_room`]), given
+    /// link, or, let go for want of room on a group's route ([`RouteGroup::gives_up_room`]), or
+    /// refused there by the host as one datagram, given
     /// up as one the place found no room for, which is charged message by message, by the sender
     /// its push answers congested and by the place for the rest, so one message is one drop.
     #[cfg(any(wz_emits_bytes, wz_ring_place))]
@@ -485,7 +487,12 @@ impl<R: SessionRuntime> TransportTx<R> {
         #[cfg(not(feature = "transport-keepalive"))]
         let _ = (reliability, priority);
         let given_up = group.gives_up_room()
-            && outcome == crate::link::LinkSendOutcome::Dropped(crate::link::LinkDropCause::NoRoom);
+            && matches!(
+                outcome,
+                crate::link::LinkSendOutcome::Dropped(
+                    crate::link::LinkDropCause::NoRoom | crate::link::LinkDropCause::Refused
+                )
+            );
         #[cfg(not(any(feature = "transport-stats", feature = "session-multicast")))]
         let _ = given_up;
         #[cfg(feature = "transport-stats")]
@@ -578,6 +585,9 @@ impl<R: SessionRuntime> TransportTx<R> {
                 // lost, as a datagram is, and the link takes the next one once it has room;
                 // closing the gate would turn one full buffer into a dead session.
                 crate::link::LinkDropCause::NoRoom => {}
+                // NOT terminal either: the host refused one datagram for a reason of its own (a
+                // filter, a route), which the next one may not meet.
+                crate::link::LinkDropCause::Refused => {}
             }
         }
         #[cfg(feature = "session-multicast")]
@@ -621,7 +631,9 @@ impl<R: SessionRuntime> TransportTx<R> {
             crate::link::LinkDropCause::NoTxSlot => Some(&self.refused_no_slot),
             crate::link::LinkDropCause::Oversize => Some(&self.refused_oversize),
             // A driver's answers, never a refusal of the session's own.
-            crate::link::LinkDropCause::WriterGone | crate::link::LinkDropCause::NoRoom => None,
+            crate::link::LinkDropCause::WriterGone
+            | crate::link::LinkDropCause::NoRoom
+            | crate::link::LinkDropCause::Refused => None,
         };
         if let Some(word) = word {
             crate::runtime_cell::WordCell::fetch_add(
@@ -773,6 +785,12 @@ pub struct LinkTx<R: SessionRuntime> {
     /// (`SessionLinkActions::send_owed_keep_alive`).
     #[cfg(feature = "transport-keepalive")]
     pub keep_alive_owed: R::Flag,
+    /// Whether the KeepAlive owed was kept out by another send's hold of the link when it was last
+    /// tried, and not for want of room: it is asked for at once, as that hold ends with no word of
+    /// the link's, where one that waits for room is not
+    /// (`SessionLinkActions::keep_alive_kept_out`).
+    #[cfg(feature = "transport-keepalive")]
+    pub(crate) keep_alive_kept_out: R::Flag,
     /// Whether the session asked its link to leave every data frame to the link's own writer
     /// ([`crate::link::BoxedLinkDriver::tx_writer_only`]): the ask outlives the link it was made
     /// of, and is made again of each link placed after it.
@@ -1068,6 +1086,8 @@ impl<R: SessionRuntime> LinkTx<R> {
             transmitted: crate::transmitted::Transmitted::default(),
             #[cfg(feature = "transport-keepalive")]
             keep_alive_owed: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
+            #[cfg(feature = "transport-keepalive")]
+            keep_alive_kept_out: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "carries-keep-alive-after-send")]
             sent_at: <R::Word as crate::runtime_cell::WordCell>::new(
                 crate::session_actions::stamp_word(None),
@@ -1175,10 +1195,10 @@ impl<R: SessionRuntime> LinkTx<R> {
         crate::runtime_cell::WordCell::load(&self.lost, core::sync::atomic::Ordering::Relaxed)
     }
 
-    /// The network messages the session accepted for this link that did not reach the wire in
-    /// the link's current life: every message of a batch its send place gave up (a frame the
-    /// link did not write among them), the one message of a chain of fragments once any of them
-    /// was lost, and a message dropped for want of room before it entered a frame. Unlike
+    /// The network messages sent for this link that did not reach the wire in the link's current
+    /// life, whatever their senders were told: every message of a batch its send place gave up (a
+    /// frame the link did not write among them), the one message of a chain of fragments once any
+    /// of them was lost, and a message dropped for want of room before it entered a frame. Unlike
     /// [`Self::lost_frames`] it starts again at zero where a reconnect places the next link in
     /// this half's place (`Self::begin_life`).
     #[cfg(feature = "link-loss-count")]
@@ -3054,7 +3074,7 @@ impl GroupTxLimits {
 
 /// The conduit a network message rides: its priority, whether its reliable channel, and how it rides
 /// the frame. Three bytes, passed in a register. The channel and the ride come first, in the order
-/// they are handed on in ([`PushOn`]), so a sender takes the two on as one word.
+/// they are handed on in (`PushOn`), so a sender takes the two on as one word.
 #[cfg(wz_data_send)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
@@ -4637,21 +4657,44 @@ impl<R: SessionRuntime> TxConduits<R> {
         }
     }
 
-    /// Have the chain any conduit's place keeps for `sender` be no one's (`SendPlace::disown_chain`),
-    /// a conduit another holds now waited for.
+    /// Have the chain any conduit's place keeps under a name `of` answers for be kept under `to`
+    /// (`SendPlace::give_chain`), a conduit another holds now waited for.
     #[cfg(all(
         feature = "replay-cache",
         feature = "tx-kept-chain",
         feature = "storage-profile",
         feature = "session-unicast"
     ))]
-    pub(crate) fn disown_chain(&self, sender: u64) {
+    pub(crate) fn give_chain(&self, of: &dyn Fn(u64) -> bool, to: u64) {
         #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
         for conduit in self.conduits.iter() {
-            hold_conduit::<R, _>(conduit, |batch| batch.place.disown_chain(sender));
+            hold_conduit::<R, _>(conduit, |batch| batch.place.give_chain(of, to));
         }
         #[cfg(not(all(feature = "transport-fragmentation", wz_data_send)))]
-        let _ = sender;
+        let _ = (of, to);
+    }
+
+    /// Whether a conduit's place keeps a chain under a name `of` answers for
+    /// (`SendPlace::keeps_chain_of`). A conduit another holds now answers for none, as for
+    /// [`Self::keeps_chain_for`].
+    #[cfg(all(
+        feature = "tx-kept-chain",
+        feature = "storage-profile",
+        feature = "session-unicast"
+    ))]
+    pub(crate) fn keeps_chain_of(&self, of: &dyn Fn(u64) -> bool) -> bool {
+        #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
+        {
+            self.conduits.iter().any(|conduit| {
+                try_conduit::<R, _>(conduit, |batch| batch.place.keeps_chain_of(of))
+                    .unwrap_or(false)
+            })
+        }
+        #[cfg(not(all(feature = "transport-fragmentation", wz_data_send)))]
+        {
+            let _ = of;
+            false
+        }
     }
 
     /// Whether the conduit `priority` rides owes its link's next room to what its place keeps
@@ -4661,6 +4704,16 @@ impl<R: SessionRuntime> TxConduits<R> {
     pub(crate) fn room_is_owed(&self, priority: Priority) -> bool {
         try_conduit::<R, _>(conduit_row(&self.conduits, priority), |batch| {
             batch.place.room_is_owed()
+        })
+        .unwrap_or(false)
+    }
+
+    /// Whether the conduit `priority` rides keeps a chain that goes to its end
+    /// (`SendPlace::keeps_chain_to_end`), a conduit another holds now answering no.
+    #[cfg(all(wz_chain_to_end, wz_group_promises))]
+    pub(crate) fn keeps_chain_to_end(&self, priority: Priority) -> bool {
+        try_conduit::<R, _>(conduit_row(&self.conduits, priority), |batch| {
+            batch.place.keeps_chain_to_end()
         })
         .unwrap_or(false)
     }
@@ -5291,7 +5344,9 @@ pub(crate) enum Handover {
 #[cfg(wz_emits_bytes)]
 impl Handover {
     /// Hand `bytes` to `driver` as this says: what the link made of them, or `None` where an
-    /// offered frame was not begun.
+    /// offered frame was not begun, or the link had no room for one that goes ahead of its queue: a
+    /// KeepAlive, which its session owes still (`SessionLinkActions::send_owed_keep_alive`) and so
+    /// has lost nothing.
     fn to<D: crate::link::BoxedLinkDriver + ?Sized>(
         self,
         driver: &D,
@@ -5312,7 +5367,15 @@ impl Handover {
                 priority,
             )),
             #[cfg(all(feature = "session-unicast", feature = "transport-keepalive"))]
-            Self::Urgent => Some(BoxedLinkDriver::send_urgent(driver, bytes, reliability)),
+            Self::Urgent => {
+                use crate::link::{LinkDropCause, LinkSendOutcome};
+                Some(BoxedLinkDriver::send_urgent(driver, bytes, reliability)).filter(|outcome| {
+                    !matches!(
+                        outcome,
+                        LinkSendOutcome::Dropped(LinkDropCause::NoRoom | LinkDropCause::NoTxSlot)
+                    )
+                })
+            }
             #[cfg(wz_link_keeps)]
             Self::Offered => BoxedLinkDriver::tx_offer_copied(driver, bytes, reliability, priority),
             #[cfg(all(feature = "session-unicast", feature = "codec-close"))]

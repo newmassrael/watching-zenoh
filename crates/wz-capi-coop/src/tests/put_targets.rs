@@ -29,8 +29,8 @@ use super::config_zid;
 use super::delivering_locally as listener_policy;
 use super::listen::{host, world_client, world_listener_under};
 use super::sim::{
-    each_seed, end_stream_beside, room_again, turn_beside, HandedSession, IpEngine, Sim,
-    SESSION_HOST,
+    each_seed, end_stream_beside, leave_stream_beside, room_again, turn_beside, HandedSession,
+    IpEngine, Leaves, Sim, SESSION_HOST,
 };
 #[cfg(not(feature = "local-subscriber"))]
 use crate::engine::resolve_policy as listener_policy;
@@ -353,13 +353,14 @@ struct TwoClients {
 
 impl TwoClients {
     fn up(sim: &Sim) -> Self {
-        Self::up_under(sim, listener_policy)
+        Self::up_under(sim, listener_policy, |_| {})
     }
 
-    /// [`Self::up`] whose listener opens under `policy`.
+    /// [`Self::up`] whose listener opens under `policy` with what `tune` states.
     fn up_under(
         sim: &Sim,
         policy: impl FnOnce(&crate::CoopConfig) -> wz_session_core::policy::SessionPolicy,
+        tune: impl FnOnce(&mut super::Stated),
     ) -> Self {
         let (engine, endpoint) = world_listener_under(
             sim,
@@ -381,6 +382,7 @@ impl TwoClients {
                 config.tx_queue.expiry_keeps_session = true;
                 config.tx_queue.no_progress_us = None;
                 config.tx_queue.batching = false;
+                tune(config);
             },
             policy,
         );
@@ -587,9 +589,9 @@ fn a_put_to_a_set_longer_than_a_links_ring_is_heard_by_each() {
 
 /// A put to both clients longer than a link's ring, the second client's connection lost while its
 /// link holds the chain in the middle: the put goes on to the first client, which hears it whole
-/// and a plain put after it, and is answered as sent, the second link being a lost one and not a
-/// failure of the put. CONTROL: the connection was lost inside the put. Turned red by a lost link
-/// that ends the put or fails it (`LinkLeg::send_under_promise_at`).
+/// and a plain put after it, and is told it was taken in part, the second client having it never.
+/// CONTROL: the connection was lost inside the put. Turned red by a lost link that ends the put
+/// (`LinkLeg::send_under_promise_at`) or that the put hides (`Session::legs_left`).
 #[test]
 fn a_long_put_to_a_set_goes_on_to_the_others_when_a_link_is_lost_in_its_chain() {
     each_seed(|seed| {
@@ -617,7 +619,7 @@ fn a_long_put_to_a_set_goes_on_to_the_others_when_a_link_is_lost_in_its_chain() 
                 CongestionControl::Block,
                 &super::longer_than_a_ring()
             ),
-            Ok(0)
+            Err(FanoutError::TookInPart)
         );
         assert_eq!(
             in_the_put.load(Ordering::Relaxed),
@@ -643,8 +645,8 @@ fn a_long_put_to_a_set_goes_on_to_the_others_when_a_link_is_lost_in_its_chain() 
     });
 }
 
-/// A droppable put to both clients made while another sender holds one client's face's send
-/// place is dropped on every face and its caller told, under the pico profile the tests' sessions
+/// A droppable put to both clients whose wait for its turn on one client's face's send place is
+/// spent while another sender holds it is dropped on every face and its caller told, under the pico profile the tests' sessions
 /// open with: the other client, whose place was free and whose link had room, hears nothing
 /// either, while the CONTROL, the same put once the place is let go of, is heard by both. Turned
 /// red by a set sent to the faces whose places were free (`NodesPass::Held` sent past), or by a
@@ -662,7 +664,9 @@ fn a_droppable_put_to_a_set_one_place_of_which_is_held_is_dropped_on_every_face(
     );
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let world = TwoClients::up(&sim);
+        let world = TwoClients::up_under(&sim, listener_policy, |config| {
+            config.tx_queue.wait_before_drop_us = 0;
+        });
         let dropped = world
             .listener
             .holding_the_send_place_of(0, || {
@@ -1159,13 +1163,14 @@ fn a_retried_put_to_a_list_offers_again_only_the_link_with_no_room() {
     };
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let world = TwoClients::up_under(&sim, |config| {
+        let retrying = |config: &crate::CoopConfig| {
             let mut policy = listener_policy(config);
             policy
                 .select_publisher_admission_retry(PublisherAdmissionRetry::On)
                 .expect("the test build's domain holds every value");
             policy
-        });
+        };
+        let world = TwoClients::up_under(&sim, retrying, |_| {});
         let pauses = || world.listener.takes.retry_pauses.load(Ordering::Relaxed);
         sim.withhold_room(world.reads_at[0]);
         let mut made = 0;
@@ -1222,11 +1227,74 @@ fn a_put_begun_on_the_last_pass_of_its_wait_goes_on_past_it() {
     });
 }
 
+/// A blocking put to both clients longer than a link's ring, whose clients' connections are reset
+/// while it waits for their links to take the rest of their chains: with one reset the put goes on
+/// to the other client, which hears it whole, and is told it was taken in part; with both reset no
+/// link took it, and it is answered the loss, where a put made once a node of the set is gone is
+/// answered unreached.
+/// CONTROL: the connections were reset inside the put. Turned red by a set's answer that is one
+/// link's loss whatever the others took (`Session::nodes_answer` past `SendWait::answer`), or by one
+/// that hides the reset link.
+#[test]
+fn a_long_put_to_a_set_is_sent_once_a_link_took_it_whichever_others_were_reset() {
+    for resets in [&[1][..], &[0, 1][..]] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let world = TwoClients::up(&sim);
+            let reset: Vec<SocketAddr> = resets.iter().map(|&at| world.reads_at[at]).collect();
+            let left = world.reads_at.len() - reset.len();
+            let watch = EngineHold::clone(world.listener.holder());
+            let in_the_put = Arc::new(AtomicUsize::new(0));
+            let inside = Arc::clone(&in_the_put);
+            for &peer in &reset {
+                sim.cut_the_next_write(peer, 2 * super::SHORT_BATCH);
+            }
+            sim.beside_withheld_room(move || {
+                inside.fetch_add(1, Ordering::Relaxed);
+                for &peer in &reset {
+                    leave_stream_beside(peer, Leaves::Reset);
+                }
+                for _ in 0..10_000 {
+                    if watch.faces_up() == left {
+                        break;
+                    }
+                    turn_beside();
+                }
+                assert_eq!(watch.faces_up(), left, "CONTROL: the listener lost each");
+            });
+            let long = super::longer_than_a_ring();
+            let put = |key| world.put_bytes_to_both(key, CongestionControl::Block, &long);
+            let sent = put("demo/set/long");
+            assert_eq!(
+                in_the_put.load(Ordering::Relaxed),
+                1,
+                "CONTROL: the links were lost inside the put"
+            );
+            if left == 0 {
+                assert_eq!(sent, Err(FanoutError::LinkLost), "no link took it");
+            } else {
+                assert_eq!(sent, Err(FanoutError::TookInPart), "one link took it");
+                sim.turns_until("the client left to hear the put", || {
+                    world.heard() == [1, 0]
+                });
+            }
+            assert_eq!(
+                put("demo/set/gone"),
+                unreached(),
+                "a node of the set is gone"
+            );
+            sim.turns_to_rest();
+            assert_eq!(world.heard(), [left, 0], "nothing more was heard");
+        });
+    }
+}
+
 /// A blocking put to both clients waits for the first client's link's room, and while it waits
-/// the second client's connection is lost and the first client reads again: the put is answered
-/// unreached and heard by neither, the first client, whose link has room now, among them. Turned
+/// the second client's connection is lost and the first client reads again: the put is answered the
+/// loss and heard by neither, the first client, whose link has room now, among them. Turned
 /// red by a pass that sends to the faces left of the set once one was lost
-/// (`SetVerdict::Missing` read as a commit, or `decide_set` reading only the faces asked).
+/// (`SetVerdict::Missing` read as a commit, or `decide_set` reading only the faces asked), or by a
+/// loss in the wait answered as a set no link reached.
 #[test]
 fn a_blocking_put_to_a_set_one_link_of_which_is_lost_in_its_wait_is_heard_by_none() {
     each_seed(|seed| {
@@ -1256,7 +1324,12 @@ fn a_blocking_put_to_a_set_one_link_of_which_is_lost_in_its_wait_is_heard_by_non
             1,
             "CONTROL: the link was lost inside a wait for room"
         );
-        assert_eq!(Err(refusal), unreached());
+        assert_eq!(refusal, FanoutError::LinkLost);
+        assert_eq!(
+            world.put_to_both("demo/set/after", CongestionControl::Block),
+            unreached(),
+            "CONTROL: the set of a put made after the loss is not reached"
+        );
         assert!(
             !answered.is_empty(),
             "CONTROL: a put was sent before the link filled"

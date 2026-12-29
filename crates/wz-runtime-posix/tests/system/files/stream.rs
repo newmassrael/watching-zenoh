@@ -586,6 +586,54 @@ fn a_dial_and_a_port_size_their_sockets_as_the_endpoint_states() {
         .is_err());
 }
 
+/// A `udp/` dial and port size their sockets as the endpoint's `#config` states, the kernel
+/// reporting what it reports of a socket set to the same sizes directly; an endpoint that states
+/// none (the CONTROL) leaves the system's own, and a value that is no size opens nothing. Turned red
+/// by a dial or a port that opens and leaves the buffers it was asked for unset (`size_socket`).
+#[cfg(feature = "stream-socket-buffers")]
+#[test]
+fn a_udp_dial_and_port_size_their_sockets_as_the_endpoint_states() {
+    use wz_runtime_coop::udp_link::{dial_socket, listen_socket, DatagramSocket as _};
+    use wz_session_core::policy::UdpInterfaceBind;
+
+    let (send, receive) = (
+        reported_of(sys::SO_SNDBUF, 8192),
+        reported_of(sys::SO_RCVBUF, 16384),
+    );
+    let by = UdpInterfaceBind::Address;
+    let listened = |config: &str| {
+        listen_socket::<host::UdpSocket>(&(), at(0), &format!("udp/127.0.0.1:0{config}"), by)
+    };
+    let port = listened("#so_sndbuf=8192;so_rcvbuf=16384").expect("a sized port");
+    assert_eq!(buffer(raw(port.input_wait()), sys::SO_SNDBUF), send);
+    assert_eq!(buffer(raw(port.input_wait()), sys::SO_RCVBUF), receive);
+    let peer = port.local();
+    let dial = |config: &str| {
+        dial_socket::<host::UdpSocket>(
+            &(),
+            LOOPBACK.into(),
+            peer,
+            &format!("udp/{peer}{config}"),
+            by,
+        )
+    };
+    let near = dial("#so_rcvbuf=16384;so_sndbuf=8192").expect("a sized dial");
+    assert_eq!(buffer(raw(near.input_wait()), sys::SO_SNDBUF), send);
+    assert_eq!(buffer(raw(near.input_wait()), sys::SO_RCVBUF), receive);
+
+    let plain = dial("").expect("CONTROL: a dial of an endpoint that states no buffer");
+    assert_ne!(
+        buffer(raw(plain.input_wait()), sys::SO_RCVBUF),
+        receive,
+        "CONTROL: the system's own buffer differs"
+    );
+    assert_eq!(
+        dial("#so_rcvbuf=big").err(),
+        Some(LinkOpenError::Unsupported)
+    );
+    assert!(listened("#so_sndbuf=-1").is_err());
+}
+
 /// A dial of a kind's layer gives each socket it opens the layer where the endpoint states no
 /// buffer, the endpoint's own laid over it key by key, a dial no endpoint names and a port
 /// alike, each read back from the kernel against a socket set directly; the dial of no layer
@@ -815,15 +863,18 @@ fn session_link(near: host::TcpSocket) -> LinkBody<OneStream<host::TcpSocket>> {
     link
 }
 
-/// A peer that never ends its stream holds a close no longer than its stack takes the link's bytes,
-/// and what it had sent, unread at the close, resets nothing: it reads every byte and then the end of
-/// the stream. The peer stands to the test's end and is read out at one reading of the clock, so no
-/// linger ends the close. Turned red, as a run that says it waits and never ends, by a close that
-/// waits for its peer's end (`wz_runtime_coop::stream_link::StreamFlow::read_to_peer_end`), and as a
-/// reset by one that lets go of the socket with the peer's bytes unread.
+/// A peer that never ends its stream holds a close, once its stack has the link's bytes, for the
+/// lease it said and no longer, and what it had sent, unread at the close, resets nothing: it reads
+/// every byte and then the end of the stream. The peer stands to the test's end, and the clock the
+/// link's reader reads stands at the lease's end, short of the linger. The CONTROL is the clock a
+/// microsecond short of it. Turned red, as a run that says it waits and never ends, by a close that
+/// waits for its peer's end past its silence
+/// (`wz_runtime_coop::stream_link::StreamFlow::read_out_turn`) or a stack read as holding some while
+/// it holds none (`PosixTcpSocket::holds_sent`), and as a reset by one that lets go of the socket
+/// with the peer's bytes unread.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_close_lets_go_of_a_peer_that_has_every_byte_and_never_ends() {
+fn a_close_lets_go_of_a_peer_that_has_every_byte_and_was_silent_for_its_lease() {
     use wz_runtime_coop::session_drive::CloseTurn;
     use wz_session_core::link::{CloseWait, LostCause};
 
@@ -834,13 +885,22 @@ fn a_close_lets_go_of_a_peer_that_has_every_byte_and_never_ends() {
         link.send_blocking(&frame, Reliability::Reliable),
         LinkSendOutcome::Sent
     );
+    const LEASE_MS: u64 = 5_000;
+    const QUIET_US: u64 = LEASE_MS * 1_000;
+    link.set_lease(LEASE_MS);
     far.write_all(b"unread").expect("the peer's send");
     link.close(CloseWait::PeerEnd);
     assert_eq!(link.lost(), None, "CONTROL: the peer is left to the reader");
-    // It comes: the peer's stack has room for the frame.
-    until("the peer let go of by the link's reader", || {
-        !matches!(link.read_out_turn(0), CloseTurn::Reads { .. })
+    // It comes: the peer's stack has room for the frame. The due is the silence's from then on.
+    until("the peer's stack to have every byte", || {
+        link.read_out_turn(0) == CloseTurn::Reads { due_us: QUIET_US }
     });
+    assert_eq!(
+        link.read_out_turn(QUIET_US - 1),
+        CloseTurn::Reads { due_us: QUIET_US },
+        "CONTROL: a live peer may speak still"
+    );
+    assert_eq!(link.read_out_turn(QUIET_US), CloseTurn::Ended);
     assert_eq!(link.lost(), Some(LostCause::ClosedHere));
     drop(link);
     let mut got = Vec::new();
@@ -849,14 +909,14 @@ fn a_close_lets_go_of_a_peer_that_has_every_byte_and_never_ends() {
     assert_eq!(got.len(), 2 + frame.len(), "every byte reached the peer");
 }
 
-/// What a peer's stack has acknowledged is the peer's to read, though the connection is reset before
-/// it reads any: a stack that holds nothing more for its peer (`StreamSocket::holds_sent`) is one a
-/// close may let go of. The peer reads only once a send of its own failed, which the reset of the
-/// connection let go of made of it. Turned red by a host whose stack throws away what it holds for a
-/// program once the connection is reset, where a close would have to wait for its peer's end.
+/// What a stack does with what it holds for its program once the connection is reset, the peer's send
+/// to an end let go of answered so: Linux's gives it, Windows's throws it away. A link's close
+/// listens to its peer past the last acknowledgement for the second
+/// (`StreamSocket::holds_sent`). The peer reads only once a send of its own failed, which the reset
+/// made of it. Turned red by a host whose stack does otherwise, where the close may wait for less.
 #[cfg(any(target_os = "linux", windows))]
 #[test]
-fn a_reset_takes_nothing_from_a_peer_whose_stack_had_it_all() {
+fn a_reset_takes_what_a_program_had_not_read_on_windows_alone() {
     let (near, mut far) = pair();
     let sent = [0x5au8; 1000];
     assert_eq!(near.write(&sent), Ok(sent.len()));
@@ -869,9 +929,76 @@ fn a_reset_takes_nothing_from_a_peer_whose_stack_had_it_all() {
         far.write(b"k").is_err()
     });
     let mut got = [0u8; 1000];
-    far.read_exact(&mut got)
-        .expect("what the peer's stack had before the reset");
-    assert_eq!(got, sent);
+    let read = far.read_exact(&mut got);
+    if cfg!(windows) {
+        // Windows names a reset by the send it answered or by the peer.
+        let refused = read.expect_err("the reset took what the stack had").kind();
+        assert!(
+            matches!(
+                refused,
+                std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::ConnectionReset
+            ),
+            "{refused:?}"
+        );
+    } else {
+        read.expect("what the peer's stack had before the reset");
+        assert_eq!(got, sent);
+    }
+}
+
+/// What a stream says its peer acknowledged is what reached the peer's stack, not what this end's
+/// took: it falls short of the bytes written while the peer reads none and both stacks are full, and
+/// comes to every one of them once the peer read them. Turned red by a count of what was written or
+/// is held (`StreamSocket::peer_counts`), or by a place of the kernel's structure read wrong.
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn what_a_peer_acknowledged_is_what_its_stack_took() {
+    let (near, mut far) = pair();
+    let start = near.peer_counts().expect("the system counts it").acked;
+    let acked = || {
+        let now = near.peer_counts().expect("the system counts it").acked;
+        now.wrapping_sub(start) as usize
+    };
+    let written = filled(&near, || true);
+    let read_none = acked();
+    assert!(
+        read_none < written,
+        "{read_none} of {written} bytes acknowledged, and this end's stack is full"
+    );
+    // It ends: every byte was written.
+    far.read_exact(&mut vec![0u8; written])
+        .expect("what was written");
+    // It comes: the peer's stack has room for the rest.
+    until("every byte acknowledged", || acked() == written);
+}
+
+/// What a stream says came from its peer is what its stack took of it, though no one reads it here,
+/// and stays as it is while the peer sends nothing. Turned red by a count of what was read or of what
+/// was sent (`StreamSocket::peer_counts`), or by a place of the kernel's structure read wrong.
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn what_came_from_a_peer_is_counted_with_none_of_it_read() {
+    let (mut near, mut far) = pair();
+    let came = |near: &host::TcpSocket| near.peer_counts().expect("the system counts it").came;
+    let start = came(&near);
+    assert_eq!(near.write(&[0x5a; 700]), Ok(700));
+    assert_eq!(came(&near), start, "what was sent is not counted");
+    for (at, sent) in [(1, 1_000), (2, 24)] {
+        let before = came(&near);
+        far.write_all(&vec![at; sent]).expect("the peer's send");
+        // It comes: this end's stack has room.
+        until("the bytes to come", || {
+            came(&near).wrapping_sub(before) as usize == sent
+        });
+    }
+    let mut got = [0u8; 2_000];
+    let read = near.try_read(&mut got).expect("a read of a sound stream");
+    assert_eq!(read, Some(1_024));
+    assert_eq!(
+        came(&near).wrapping_sub(start),
+        1_024,
+        "a read takes none off"
+    );
 }
 
 /// A link closed while its stack still holds bytes its peer has not read, the peer sending
@@ -907,6 +1034,8 @@ fn a_close_leaves_its_peer_every_byte_the_stack_held_for_it() {
     let own = raw(near.input_wait());
     set_buffer(own, sys::SO_SNDBUF, 1 << 20);
     let link = session_link(near);
+    // As a session's link is told: one told none hears a peer's silence as over at once.
+    link.set_lease(10_000);
     let frame = [0x5au8; 1000];
     for _ in 0..FRAMES {
         assert_eq!(

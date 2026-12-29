@@ -17,6 +17,7 @@ use sce_forge_runtime::codec::SceReader;
 /// and not past it, and whether `each` ended it with a record still unread. A transport message
 /// begins where the last record ends and is the batch's to read. `each` is asked whether it takes a
 /// record that follows one it was handed, and a Request, before it is read ([`EachRecord::takes`]),
+/// whether it leaves one that answers a get, or a Declare ([`EachRecord::leaves_answer`]),
 /// what it knows of a Push by its bytes ([`EachRecord::take_known`]), which it hands itself, and,
 /// once the read of a Request or of a reply has returned, whether it reads on
 /// ([`EachRecord::asked_read`]).
@@ -40,7 +41,17 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
     while let Some(mid) = record_at(&cursor) {
         let at = read(&cursor);
         let (follows, request) = (at != 0, is_request(mid));
-        if (follows || request) && !each.takes(follows, request) {
+        // What is left of the frame is the most the Request's bytes can be.
+        if (follows || request) && !each.takes(follows, request.then_some(cursor.remaining())) {
+            core::hint::cold_path();
+            return Ok((at, true));
+        }
+        let ahead = payload.get(at..).unwrap_or_default();
+        if ahead
+            .first()
+            .is_some_and(|header| super::may_be_left(*header))
+            && each.leaves_answer(ahead)
+        {
             core::hint::cold_path();
             return Ok((at, true));
         }
@@ -363,7 +374,7 @@ fn lend_where_read<'f>(
     cursor: &mut SceCursor<'f>,
     lend: impl FnOnce(
         &mut SceReader<'f>,
-        &mut crate::ext_admit::ReadHook<'_, 'f>,
+        &mut crate::ext_admit::ChainAdmission<'f>,
     ) -> Result<(), crate::parse_error::InboundParseError>,
 ) -> Result<(), crate::parse_error::InboundParseError> {
     use crate::ext_admit::{ChainAdmission, ExtCarrier};
@@ -489,9 +500,16 @@ impl<'f> LentView<'f> for super::ResponseRead<'f> {
         WalkedRecord::Lent(crate::driver_loop::RecordView::Response(self))
     }
 
+    // An error that names no key is about the query its request id names, so no key is asked of:
+    // the rule of an owned one (`crate::namespace`).
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
     fn admit(&mut self, ingress: &mut dyn crate::lent_ingress::LentIngress) -> bool {
-        ingress.keyed(&mut self.view.keyexpr)
+        let named = crate::wireexpr_resolve::ViewedParts::of(&self.view.keyexpr.body);
+        let no_key = matches!(
+            self.view.body,
+            wz_codecs::response::ResponseViewVariant::CodecZenohErr(_)
+        ) && matches!((named.id, named.suffix), (0, None | Some("")));
+        no_key || ingress.keyed(&mut self.view.keyexpr)
     }
 }
 

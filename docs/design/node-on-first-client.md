@@ -235,7 +235,7 @@ bytes under 1 MiB; one that passes it is asked about first. How two of the parts
   default peer: 1,001 rows of 128 bytes. What a gated source can no
   longer send past a slow destination is a cost to measure. A declaration owed to a face is not
   kept as a message either: its row says whether that face was told.
-- **Pending queries** are counted by two limits the open reads now. `MAX_PENDING_FINALS` (8) is the
+- **Pending queries** are counted by two limits the open reads now. `MAX_PENDING_FINALS` (1,024 on a host) is the
   queries a session may owe the end of an answer, one more being refused and counted before
   anything runs: a query forwarded for a face is one the node owes that face the end of, so it is
   taken once a face. `MAX_PENDING_QUERIES` (16) is what the session's own gets may have waiting, and
@@ -565,6 +565,11 @@ is built: between the two a session takes heap at its first client, less of it b
      already is not written, and the readings with `gossip` are the same. What is left is the peer
      mesh's: its lists, built and copied for each face, and the route memos a write of the tables
      makes again.
+
+     The readings are the same whether the node answers its faces' Interests or tells them all it
+     holds unasked (`interest-answer` off). That a face is told so is a fact of its row, which has its
+     room from the open: the tables of what faces ask for hold no entry for a face that asked
+     nothing, nor does the broker of what gateways are asked.
 
      **Finished** is the heap test of section 7 at 0 for each count of peers, and the rows on the
      reservation: a peer no client comes to holds their addresses and touches none of their pages,
