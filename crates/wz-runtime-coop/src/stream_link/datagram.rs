@@ -619,7 +619,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     pub(super) fn datagram_held(&self) -> bool {
         let socket = self.datagram_socket();
         matches!(self.rx.behind.get(), Behind::Whole)
-            || (socket.holds_datagram() && !self.starved())
+            || (socket.holds_datagram() && !self.reads_none())
             || (socket.completes_into_buffer() && socket.posted_read() == PostedRead::Done)
             || self.lost().is_some()
     }

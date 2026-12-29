@@ -24,6 +24,14 @@
 //! lent to a dispatch, so the bytes a dispatch reads, with the store's lock let go of, are written
 //! by no one.
 //!
+//! Beside the Requests lies input of the links read on by a reply that waits in a callback, for which
+//! a link's own buffer had no room (`KeptRequests::keep_input`): bytes as the link's peer sent them,
+//! handed to nobody and taken back into the link, in the order they came, before its next step reads it
+//! (`KeptRequests::give_input`). It takes no more than the batch the Requests kept may, so the room for
+//! one Request past that is there whatever the links brought meanwhile; past it only the link that finds
+//! none is left to its stack. A Request kept of a link came before any input of it kept, as the
+//! link had handed it over, and goes first.
+//!
 //! The bytes are a place the session's plan lays out where the session may open a stream
 //! (`arena::PlanShape::streams`). A session of datagram links alone has none and keeps no Request:
 //! its link's room is made by its own socket and not by its peer's read, so its read stops at the
@@ -69,6 +77,9 @@ const RELIABLE: u8 = 1;
 const LENT: u8 = 2;
 /// The flag of a Request let go of, whose bytes a move down takes back.
 const FREE: u8 = 4;
+/// The flag of input of a link kept as its peer sent it: its head's `key` counts the bytes the link
+/// took back already, and its `wire` those that follow them.
+const INPUT: u8 = 8;
 
 /// The priority whose wire byte is `byte`, as a kept Request's head holds it
 /// (`Priority::wire_byte`).
@@ -344,8 +355,131 @@ impl KeptRequests {
         }
         let kept = self.kept.lock();
         self.heads(&kept).any(|(_, head)| {
-            head.flags & FREE == 0 && usize::from(head.place) == at && head.link == link
+            head.flags & (FREE | INPUT) == 0 && usize::from(head.place) == at && head.link == link
         })
+    }
+
+    /// Lend `read` the room for input of the link `link` of place `at` behind all that is kept,
+    /// `least` bytes or more, and keep what it answers it wrote: behind the bytes kept of the link last
+    /// where nothing was kept since, and as an entry of its own where `apart`. Whether there was so
+    /// much room, those let go of and those of a link `live` names no more taken back first where
+    /// there was not. The store is held while `read` runs, which waits for nothing.
+    #[cfg(wz_reads_on)]
+    pub(super) fn keep_input(
+        &self,
+        (at, link): (usize, u16),
+        least: usize,
+        apart: bool,
+        live: impl Fn(usize, u16) -> bool,
+        read: &mut dyn FnMut(&mut [u8]) -> usize,
+    ) -> bool {
+        let Ok(place) = u16::try_from(at) else {
+            return false;
+        };
+        let mut kept = self.kept.lock();
+        // The bytes an entry begun now has for its input.
+        let free = |kept: &Kept| {
+            self.room()
+                .min(BATCH)
+                .saturating_sub(kept.used.saturating_add(kept.taken).saturating_add(HEAD))
+        };
+        if free(&kept) < least && kept.lent == 0 {
+            self.move_down(&mut kept, &live);
+        }
+        let room = free(&kept);
+        if room < least {
+            return false;
+        }
+        let last = self.heads(&kept).last().filter(|(_, head)| {
+            !apart
+                && head.flags == INPUT
+                && usize::from(head.place) == at
+                && head.link == link
+                && usize::from(head.wire).saturating_add(room) <= usize::from(u16::MAX)
+        });
+        let start = kept.used;
+        // What is read joins the last entry where it lies against it, with no head of its own.
+        let body = match last {
+            Some(_) => start,
+            None => start.saturating_add(HEAD),
+        };
+        let room = room.min(usize::from(u16::MAX));
+        // SAFETY: the bytes from `used` on hold nothing, `room` of them past a head lie inside the
+        // store (`free`), written since the session's memory was made, and the lock held keeps every
+        // other reader and writer of them off until `read` returned.
+        let lent = unsafe { core::slice::from_raw_parts_mut(self.base().add(body), room) };
+        let got = read(lent).min(room);
+        let Ok(more) = u16::try_from(got) else {
+            return true;
+        };
+        if more == 0 {
+            return true;
+        }
+        if let Some((from, head)) = last {
+            let wire = head.wire.saturating_add(more);
+            self.set_head(from, &Head { wire, ..head });
+        } else {
+            let head = Head {
+                place,
+                link,
+                key: 0,
+                wire: more,
+                flags: INPUT,
+                priority: 0,
+            };
+            self.set_head(start, &head);
+            self.count.fetch_add(1, Ordering::AcqRel);
+        }
+        kept.used = body.saturating_add(got);
+        true
+    }
+
+    /// Move the first input kept of the link `link` of place `at` into `room`, as much of its entry as
+    /// `room` takes: how many bytes, and whether more of the link's is kept.
+    #[cfg(wz_reads_on)]
+    pub(super) fn give_input(&self, (at, link): (usize, u16), room: &mut [u8]) -> (usize, bool) {
+        if !self.any() {
+            return (0, false);
+        }
+        let mut kept = self.kept.lock();
+        let (first, more) = {
+            let mut mine = self.heads(&kept).filter(|(_, head)| {
+                head.flags == INPUT && usize::from(head.place) == at && head.link == link
+            });
+            (mine.next(), mine.next().is_some())
+        };
+        let Some((start, head)) = first else {
+            return (0, false);
+        };
+        let gave = usize::from(head.wire).min(room.len());
+        let (Ok(taken), Some(room)) = (u16::try_from(gave), room.get_mut(..gave)) else {
+            return (0, true);
+        };
+        // SAFETY: the entry lies inside the store, written under the lock held, its bytes not taken
+        // back yet past its head and those that were; `room` is the caller's own.
+        unsafe {
+            let from = self.base().add(
+                start
+                    .saturating_add(HEAD)
+                    .saturating_add(usize::from(head.key)),
+            );
+            core::ptr::copy_nonoverlapping(from, room.as_mut_ptr(), gave);
+        }
+        let left = head.wire.saturating_sub(taken);
+        if left == 0 {
+            self.let_go(&mut kept, start);
+        } else {
+            let key = head.key.saturating_add(taken);
+            self.set_head(
+                start,
+                &Head {
+                    key,
+                    wire: left,
+                    ..head
+                },
+            );
+        }
+        (gave, more || left > 0)
     }
 
     /// Whether a read goes on to its next record while its link owes: the Requests kept,
@@ -406,7 +540,7 @@ impl KeptRequests {
         let mut first = None;
         let mut stale = 0usize;
         for (start, head) in self.heads(&kept) {
-            if head.flags & FREE != 0 || usize::from(head.place) != at {
+            if head.flags & (FREE | INPUT) != 0 || usize::from(head.place) != at {
                 continue;
             }
             if head.link != link {
@@ -518,6 +652,81 @@ impl KeptRequests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Have `kept` keep `bytes` as input of the link `from` names, as a read into it does.
+    #[cfg(wz_reads_on)]
+    fn keep_input(kept: &KeptRequests, from: (usize, u16), apart: bool, bytes: &[u8]) -> bool {
+        kept.keep_input(from, bytes.len(), apart, live, &mut |room| {
+            room[..bytes.len()].copy_from_slice(bytes);
+            bytes.len()
+        })
+    }
+
+    /// Input of a link lies beside the Requests: each link's comes back in the order it was read, a
+    /// part at a time, each unit kept apart by itself, and no lend of a Request finds any, nor does a
+    /// look for one. Input of one read against that of the last takes no head of its own. Turned red by
+    /// input lent as a Request, by one link's given to another, or by a part given twice.
+    #[cfg(wz_reads_on)]
+    #[test]
+    fn input_kept_of_a_link_comes_back_in_order_beside_the_requests() {
+        let kept = store();
+        let mut room = [0u8; 4];
+        assert_eq!(kept.give_input((1, 7), &mut room), (0, false), "none kept");
+        assert!(keep_input(&kept, (1, 7), false, b"abcd"));
+        assert!(keep_input(&kept, (1, 7), false, b"ef"));
+        assert_eq!(kept.kept.lock().used, HEAD + 6, "one entry");
+        assert!(kept.keep(from(1, 7, true, Priority::Data), "k", b"asked", live));
+        assert!(keep_input(&kept, (2, 7), true, b"one"));
+        assert!(keep_input(&kept, (2, 7), true, b"two"));
+        assert!(keep_input(&kept, (1, 7), false, b"gh"));
+        assert!(!kept.holds_at(2, 7), "input is no Request");
+        let asked = kept.lend_first(1, 7).expect("the Request");
+        assert_eq!((asked.key, asked.wire), ("k", &b"asked"[..]));
+        for (gave, more) in [(&b"abcd"[..], true), (b"ef", true), (b"gh", false)] {
+            assert_eq!(kept.give_input((1, 7), &mut room), (gave.len(), more));
+            assert_eq!(&room[..gave.len()], gave);
+        }
+        drop(asked);
+        assert_eq!(kept.give_input((2, 8), &mut room), (0, false), "another's");
+        for (gave, more) in [(b"one", true), (b"two", false)] {
+            assert_eq!(kept.give_input((2, 7), &mut room), (3, more));
+            assert_eq!(&room[..3], gave);
+        }
+        assert!(!kept.any(), "every one let go of");
+    }
+
+    /// Input takes no more of the store than a batch, so a Request of the most bytes fits past it, and
+    /// takes back the bytes of a link that is gone. A read that finds nothing keeps nothing. Turned red
+    /// by input that fills the room kept for a Request, or by a gone link's that holds its bytes.
+    #[cfg(wz_reads_on)]
+    #[test]
+    fn input_leaves_the_room_of_a_request_and_a_gone_link_s_is_taken_back() {
+        let kept = store();
+        assert!(kept.keep_input((1, 1), 1, false, live, &mut |_| 0));
+        assert!(!kept.any(), "nothing was read");
+        let mut took = 0;
+        while kept.keep_input((1, 1), 1, false, live, &mut |room| {
+            room.fill(0x5a);
+            room.len()
+        }) {
+            took += 1;
+        }
+        assert!(took >= 1, "CONTROL: some was kept");
+        assert_eq!(kept.kept.lock().used, BATCH);
+        assert!(kept.room_for(MESSAGE_MOST, live).is_some(), "a Request's");
+        assert!(!keep_input(&kept, (2, 1), true, b"other"), "no room");
+        assert!(
+            kept.keep_input((2, 1), 5, true, |place, _| place != 1, &mut |room| {
+                room[..5].copy_from_slice(b"other");
+                5
+            }),
+            "the gone link's bytes are taken back"
+        );
+        let mut room = [0u8; 8];
+        assert_eq!(kept.give_input((1, 1), &mut room), (0, false));
+        assert_eq!(kept.give_input((2, 1), &mut room), (5, false));
+        assert_eq!(&room[..5], b"other");
+    }
 
     /// A store made in place, as the engine makes it, of a session that may open a stream.
     fn store() -> alloc::boxed::Box<KeptRequests> {

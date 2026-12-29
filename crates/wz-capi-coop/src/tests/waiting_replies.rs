@@ -37,13 +37,19 @@ fn answering(sim: &Sim, dial: &[std::net::SocketAddr]) -> (EngineHold<IpEngine>,
     answering_with(REPLIES, sim, dial)
 }
 
-/// A session linked to the router, whose queryable answers each query with `replies` replies of
-/// [`LONG`] bytes, each of its own number, inside its callback.
+/// [`answering_to`] of the routers at `dial`, over TCP.
 fn answering_with(
     replies: u8,
     sim: &Sim,
     dial: &[std::net::SocketAddr],
 ) -> (EngineHold<IpEngine>, Told) {
+    let endpoints: Vec<_> = dial.iter().map(|at| format!("tcp/{at}")).collect();
+    answering_to(replies, sim, &endpoints)
+}
+
+/// A session linked to the routers at `dial`, whose queryable answers each query with `replies`
+/// replies of [`LONG`] bytes, each of its own number, inside its callback.
+fn answering_to(replies: u8, sim: &Sim, dial: &[String]) -> (EngineHold<IpEngine>, Told) {
     let several = dial.len() > 1;
     let engine = sim.open_ip(
         sim.config()
@@ -67,7 +73,7 @@ fn answering_with(
                 },
                 ..config
             })
-            .dial(dial.iter().map(|at| format!("tcp/{at}"))),
+            .dial(dial.iter().cloned()),
     );
     sim.steps_until(&engine, 0, "each link to be up", || {
         engine.faces_up() == dial.len()
@@ -223,6 +229,222 @@ fn a_reply_waits_beside_another_link_and_reads_it() {
             assert_eq!(heard_of(peer, RID), (usize::from(REPLIES), 0, 1));
         }
         assert_eq!(engine.faces_up(), 2, "both links stay");
+    });
+}
+
+/// The values the other peer puts while a reply waits, each of its own number.
+#[cfg(all(feature = "listen", wz_reads_on))]
+const VALUE: usize = 1_024;
+
+/// The `number`th of the values [`VALUE`] bytes long.
+#[cfg(all(feature = "listen", wz_reads_on))]
+fn value(number: usize) -> &'static [u8] {
+    static VALUES: std::sync::OnceLock<Vec<[u8; VALUE]>> = std::sync::OnceLock::new();
+    let values = VALUES.get_or_init(|| {
+        let made = |number: u16| {
+            let mut value = [0; VALUE];
+            value[..2].copy_from_slice(&number.to_le_bytes());
+            value
+        };
+        (0..1_024).map(made).collect()
+    });
+    &values[number]
+}
+
+/// The numbers of the values the session's subscriber on `demo/beside/**` heard, in order.
+#[cfg(all(feature = "listen", wz_reads_on))]
+fn values_heard(engine: &EngineHold<IpEngine>) -> Arc<Mutex<Vec<usize>>> {
+    use wz_capi_port::{ListenerAsk, SubscriberSink, WireKey};
+    use wz_session_core::locality::Locality;
+    let heard = Arc::<Mutex<Vec<usize>>>::default();
+    let into = heard.clone();
+    let hears = SubscriberSink::shared(move |sample: &wz_session_core::sink::SampleRef<'_>| {
+        let value = sample.payload.to_vec();
+        assert_eq!(value.len(), VALUE);
+        let number = u16::from_le_bytes([value[0], value[1]]);
+        into.lock().unwrap().push(usize::from(number));
+    });
+    engine
+        .declare_entity_on_wire(
+            "demo/beside/**",
+            WireKey::literal(),
+            None,
+            ListenerAsk::subscriber(Locality::Any, hears),
+        )
+        .expect("the session declares the subscriber");
+    heard
+}
+
+/// What the other peer puts while a reply waits, more than its link's buffer holds, is read off its
+/// link all the same, over a stream and as datagrams, until the session has no room for more: none of it
+/// is handed over inside the callback, and all of it once the callback returned, in the order it was put.
+/// Where the peer closes its session behind what it put, the link ends once all of that was heard. The
+/// CONTROLS are the wait, and that the peer put as much as the session had room for. Turned red by a link
+/// that is left to its stack once its own buffer is full (`parked::KeptRequests::keep_input`), by one
+/// whose stack is read before what was kept of it, or by one that ends with values yet to hand over.
+#[cfg(all(feature = "listen", wz_reads_on))]
+#[test]
+fn what_another_link_brings_beside_a_waiting_reply_is_kept_in_order() {
+    /// The values put before each look of the wait.
+    const EACH: usize = 16;
+    /// The values the peer puts before its Close: past a link's buffer, within what is kept beside it.
+    const CLOSES_AT: usize = 40;
+    let beside = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
+    /// The other peer of a run, and how it goes on.
+    #[derive(Clone)]
+    struct Puts {
+        by: std::rc::Rc<StandIn>,
+        at: std::net::SocketAddr,
+        closes: bool,
+        made: std::rc::Rc<std::cell::Cell<usize>>,
+        heard: Arc<Mutex<Vec<usize>>>,
+    }
+    fn put_more(puts: Puts) {
+        assert!(puts.heard.lock().unwrap().is_empty(), "inside the callback");
+        let made = puts.made.get();
+        let closes = puts.closes && made >= CLOSES_AT;
+        if closes {
+            puts.by.send(Command::Close);
+        }
+        if closes || super::sim::unread_from(puts.at) > 0 {
+            puts.by.turn_alone();
+            beside_the_next_withheld_room(|| room_again(STAND_IN_AT));
+            return;
+        }
+        for number in made..made + EACH {
+            puts.by.push("demo/beside/a", value(number));
+            puts.by.turn_alone();
+        }
+        puts.made.set(made + EACH);
+        beside_the_next_withheld_room(move || put_more(puts));
+    }
+    for (stream, closes) in [(true, false), (true, true), (false, false)] {
+        each_seed(|seed| {
+            let of = format!("a stream {stream}, closes {closes}, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+            let other = match stream {
+                true => sim.tcp_stand_in(beside, 0xc9, CatchAll::None),
+                false => sim.stand_in_as(beside, 0xc9, CatchAll::None),
+            };
+            let scheme = if stream { "tcp" } else { "udp" };
+            let dial = [format!("tcp/{STAND_IN_AT}"), format!("{scheme}/{beside}")];
+            let (engine, told) = answering_to(REPLIES, &sim, &dial);
+            let puts = Puts {
+                by: std::rc::Rc::new(other),
+                at: beside,
+                closes,
+                made: std::rc::Rc::default(),
+                heard: values_heard(&engine),
+            };
+            let of_puts = puts.clone();
+            sim.beside_withheld_room(move || put_more(of_puts));
+            asked(&sim, &engine, &router, &told);
+            let made = puts.made.get();
+            assert!(made > EACH, "CONTROL: {made} values, {of}");
+            let came: Vec<_> = told.lock().unwrap().iter().map(|(came, _)| *came).collect();
+            assert_eq!(came, [Ok(()); REPLIES as usize], "{of}");
+            sim.give_room(STAND_IN_AT);
+            sim.steps_until(&engine, 0, "every value to be heard", || {
+                puts.heard.lock().unwrap().len() >= made && heard_of(&router, RID).2 == 1
+            });
+            let heard = puts.heard.lock().unwrap().clone();
+            assert!(heard.into_iter().eq(0..made), "{of}");
+            sim.rest(&engine);
+            let up = if closes { 1 } else { 2 };
+            assert_eq!(engine.faces_up(), up, "{of}");
+        });
+    }
+}
+
+/// Two sessions that each answer the other's get inside a callback, more than the streams between them
+/// hold, each wait for the other to read: the wait of each reads its own link on, which is the room the
+/// other waits for, so every reply of both is told sent and comes whole, with no wait spent. The CONTROL
+/// is that both callbacks were under way at once. Turned red by a wait that reads nothing of its link
+/// (`Session::read_on`), after which each waits for a peer that waits for it.
+#[cfg(all(feature = "listen", feature = "query", wz_reads_on))]
+#[test]
+fn two_sessions_that_answer_each_other_in_their_callbacks_make_each_others_room() {
+    use super::get::{ask, remote_get};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    /// Of the two answers, a part no larger than a link's batch lies between the sessions at once.
+    const WINDOW: usize = 4_096;
+    fn read_on_beside(engine: EngineHold<IpEngine>, waits: Rc<Cell<usize>>) {
+        waits.set(waits.get() + 1);
+        engine.reads_on_beside();
+        beside_the_next_withheld_room(move || read_on_beside(engine, waits));
+    }
+    let far = std::net::IpAddr::from([10, 0, 0, 3]);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let at = std::net::SocketAddr::new(super::sim::SESSION_HOST, 7447);
+        let of = |zid, whatami| {
+            super::client_config().with(|config| CoopConfig {
+                zid: config_zid(zid),
+                whatami,
+                tx_queue: TxQueueConf {
+                    wait_before_close_us: WAIT_US,
+                    expiry_keeps_session: true,
+                    ..config.tx_queue
+                },
+                ..config
+            })
+        };
+        let near_config = of(0xa1, wz_session_core::WhatAmI::Peer);
+        let near = sim.open_ip_on(
+            super::sim::SESSION_HOST,
+            near_config.listen(vec![format!("tcp/{at}")]),
+        );
+        let far = {
+            let _near_turned = sim.beside(&near);
+            let config = of(0xc1, wz_session_core::WhatAmI::Client);
+            sim.open_ip_on(far, config.dial(vec![format!("tcp/{at}")]))
+        };
+        let (inside, most) = (Arc::<AtomicUsize>::default(), Arc::<AtomicUsize>::default());
+        let refused = Arc::<AtomicUsize>::default();
+        for (engine, key) in [(&near, "demo/near"), (&far, "demo/far")] {
+            let (inside, most) = (inside.clone(), most.clone());
+            let refused = refused.clone();
+            declare(engine, key, move |engine, query, row| {
+                let now = inside.fetch_add(1, Ordering::SeqCst) + 1;
+                most.fetch_max(now, Ordering::SeqCst);
+                for number in 0..REPLIES {
+                    if reply_own(engine, query, row, &[number; LONG]).is_err() {
+                        refused.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+                inside.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+        let _far_turned = sim.beside(&far);
+        sim.steps_until(&near, 0, "the sessions' link", || near.faces_up() == 1);
+        sim.rest(&near);
+        sim.bound_streams(WINDOW);
+        let waits = Rc::<Cell<usize>>::default();
+        let (reads, counts) = (near.clone(), waits.clone());
+        sim.beside_withheld_room(move || read_on_beside(reads, counts));
+        let began = sim.clock().now_us();
+        let opts =
+            remote_get().with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
+        let legs = [(&far, "demo/near"), (&near, "demo/far")].map(|(engine, key)| {
+            let (asked, leg) = ask(&**engine, key, &opts, None);
+            asked.expect("the get is sent");
+            leg
+        });
+        sim.steps_until(&near, 0, "both gets to end", || {
+            legs.iter().all(|leg| leg.lock().unwrap().ended)
+        });
+        beside_the_next_withheld_room(|| ());
+        assert!(waits.get() > 0, "CONTROL: a wait was made");
+        assert_eq!(most.load(Ordering::SeqCst), 2, "CONTROL, seed {seed:#x}");
+        assert_eq!(refused.load(Ordering::SeqCst), 0, "seed {seed:#x}");
+        let waited_us = sim.clock().now_us() - began;
+        assert!(waited_us < WAIT_US, "{waited_us} us, seed {seed:#x}");
+        for leg in &legs {
+            assert_eq!(leg.lock().unwrap().replies.len(), usize::from(REPLIES));
+        }
     });
 }
 

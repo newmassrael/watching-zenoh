@@ -166,7 +166,11 @@ pub trait LinkReadiness {
 
     /// [`SessionDatagramLink::read_ahead`].
     #[cfg(wz_link_owes)]
-    fn fact_read_ahead(&self, reader: bool) -> Option<bool>;
+    fn fact_read_ahead(&self, by: ReadBy<'_>) -> Option<bool>;
+
+    /// [`SessionDatagramLink::take_back`].
+    #[cfg(wz_link_owes)]
+    fn fact_take_back(&self, store: &dyn InputStore) -> bool;
 
     /// [`SessionDatagramLink::holds_input`].
     #[cfg(any(wz_link_owes, wz_waits_in_call))]
@@ -206,8 +210,13 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
     }
 
     #[cfg(wz_link_owes)]
-    fn fact_read_ahead(&self, reader: bool) -> Option<bool> {
-        self.read_ahead(reader)
+    fn fact_read_ahead(&self, by: ReadBy<'_>) -> Option<bool> {
+        self.read_ahead(by)
+    }
+
+    #[cfg(wz_link_owes)]
+    fn fact_take_back(&self, store: &dyn InputStore) -> bool {
+        self.take_back(store)
     }
 
     #[cfg(any(wz_link_owes, wz_waits_in_call))]
@@ -333,6 +342,83 @@ pub struct PeerCounts {
     pub acked: u32,
     /// The bytes that came from the peer, read here or not.
     pub came: u32,
+}
+
+/// Where the input of a link waits that its own buffer has no room for, while the thread that reads
+/// the link waits for something else and reads it on meanwhile ([`ReadBy::Reader`]): one link's part of
+/// a store its session keeps. What is kept comes back in the order it was read
+/// ([`SessionDatagramLink::take_back`]).
+#[cfg(wz_link_owes)]
+pub trait InputStore {
+    /// Lend `read` the room behind what is kept of the link, `least` bytes of it or more, and keep as
+    /// many as it answers it wrote: a unit of its own where `apart`, one with the bytes before them
+    /// where not. A store that knows the longest unit the peer sends lends no less than that where it
+    /// is under `least`. Whether there was so much room, `read` left uncalled where there was none.
+    fn keep(&self, least: usize, apart: bool, read: &mut dyn FnMut(&mut [u8]) -> usize) -> bool;
+
+    /// Move the first bytes kept of the link into `room`, of one unit kept apart or of one read
+    /// alone: how many, and whether more of the link's are kept.
+    fn give(&self, room: &mut [u8]) -> (usize, bool);
+}
+
+/// A test's store of one link's input, of `most` bytes, each unit kept apart one of its own.
+#[cfg(all(test, wz_link_owes))]
+pub(crate) struct KeptInput {
+    pub(crate) units: core::cell::RefCell<alloc::collections::VecDeque<alloc::vec::Vec<u8>>>,
+    most: usize,
+}
+
+#[cfg(all(test, wz_link_owes))]
+impl KeptInput {
+    pub(crate) fn of(most: usize) -> Self {
+        Self {
+            units: core::cell::RefCell::default(),
+            most,
+        }
+    }
+}
+
+#[cfg(all(test, wz_link_owes))]
+impl InputStore for KeptInput {
+    fn keep(&self, least: usize, _apart: bool, read: &mut dyn FnMut(&mut [u8]) -> usize) -> bool {
+        let mut units = self.units.borrow_mut();
+        let kept: usize = units.iter().map(alloc::vec::Vec::len).sum();
+        let left = self.most.saturating_sub(kept);
+        if left < least {
+            return false;
+        }
+        let mut room = alloc::vec![0; left];
+        room.truncate(read(&mut room));
+        if !room.is_empty() {
+            units.push_back(room);
+        }
+        true
+    }
+
+    fn give(&self, room: &mut [u8]) -> (usize, bool) {
+        let mut units = self.units.borrow_mut();
+        let Some(first) = units.front_mut() else {
+            return (0, false);
+        };
+        let gave = first.len().min(room.len());
+        room[..gave].copy_from_slice(&first[..gave]);
+        first.drain(..gave);
+        if first.is_empty() {
+            units.pop_front();
+        }
+        (gave, !units.is_empty())
+    }
+}
+
+/// Who reads a link ahead of its next step ([`SessionDatagramLink::read_ahead`]).
+#[cfg(wz_link_owes)]
+#[derive(Clone, Copy)]
+pub enum ReadBy<'s> {
+    /// A send that waits for its link's room, which reads only a link no other thread may.
+    Sender,
+    /// The thread that holds the link's read, a unit of the link handed to it or none: what the link's
+    /// own buffer has no room for goes to the store, where one is lent.
+    Reader(Option<&'s dyn InputStore>),
 }
 
 /// What the drive loop needs from a network stack: advance its input path,
@@ -542,16 +628,26 @@ pub trait SessionDatagramLink: LinkReadiness {
 
     /// Read what the link's stack holds, handing none of it over, before a wait for the link's room
     /// that nothing reads the link beside: a send of the session's one thread, or one made in a
-    /// callback of the thread that holds the link's read (`reader`), a unit of the link handed to it
-    /// or none. The link's next step is handed all of it, in its order. Whether the wait is to end on
+    /// callback of the thread that holds the link's read (`by`), a unit of the link handed to it
+    /// or none. The link's next step is handed all of it, in its order, what went to a store once it
+    /// is taken back from there ([`Self::take_back`]). Whether the wait is to end on
     /// the link's input too, or `None` where the peer left, by a Close among what the link holds or by
     /// the stream's end: the link writes nothing more then, as one whose stack failed a write.
     /// Nothing is read of a link another thread may read. The provided form reads nothing: a link
     /// that does not tell its peer's leaving so.
     #[cfg(wz_link_owes)]
-    fn read_ahead(&self, reader: bool) -> Option<bool> {
-        let _ = reader;
+    fn read_ahead(&self, by: ReadBy<'_>) -> Option<bool> {
+        let _ = by;
         Some(false)
+    }
+
+    /// Take what the link was read of into `store` back into its buffer, as much as lies there, before
+    /// a step that takes its input: whether that step may read the link as ever, which it may not where
+    /// the buffer had no room now. The provided form reads nothing ahead, so nothing is to be taken.
+    #[cfg(wz_link_owes)]
+    fn take_back(&self, store: &dyn InputStore) -> bool {
+        let _ = store;
+        true
     }
 
     /// One turn of the link's close, at `now_us` on the clock of whoever closes it, once its
@@ -1453,8 +1549,13 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
     }
 
     #[cfg(wz_link_owes)]
-    fn read_ahead(&self, reader: bool) -> Option<bool> {
-        (**self).read_ahead(reader)
+    fn read_ahead(&self, by: ReadBy<'_>) -> Option<bool> {
+        (**self).read_ahead(by)
+    }
+
+    #[cfg(wz_link_owes)]
+    fn take_back(&self, store: &dyn InputStore) -> bool {
+        (**self).take_back(store)
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {
@@ -1584,8 +1685,13 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     }
 
     #[cfg(wz_link_owes)]
-    fn read_ahead(&self, reader: bool) -> Option<bool> {
-        (**self).read_ahead(reader)
+    fn read_ahead(&self, by: ReadBy<'_>) -> Option<bool> {
+        (**self).read_ahead(by)
+    }
+
+    #[cfg(wz_link_owes)]
+    fn take_back(&self, store: &dyn InputStore) -> bool {
+        (**self).take_back(store)
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {
@@ -1715,8 +1821,13 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     }
 
     #[cfg(wz_link_owes)]
-    fn read_ahead(&self, reader: bool) -> Option<bool> {
-        (**self).read_ahead(reader)
+    fn read_ahead(&self, by: ReadBy<'_>) -> Option<bool> {
+        (**self).read_ahead(by)
+    }
+
+    #[cfg(wz_link_owes)]
+    fn take_back(&self, store: &dyn InputStore) -> bool {
+        (**self).take_back(store)
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {
@@ -5337,6 +5448,13 @@ impl<
         self.session.hear_unread(now_ms);
     }
 
+    /// Keep the lease from ending a link whose input lies read ahead and not taken yet
+    /// ([`LinkSession::hear_kept`]).
+    #[cfg(wz_link_owes)]
+    pub fn hear_kept(&self, now_ms: u64) {
+        self.session.hear_kept(now_ms);
+    }
+
     /// Keep the lease from ending a link no input is taken of while its peer's bytes move
     /// ([`LinkSession::hear_counted`]).
     #[cfg(wz_link_owes)]
@@ -5852,6 +5970,16 @@ impl<
         wz_session_core::drive::put_off_lease(self.actions(), now_ms, || {
             self.link.may_hold_unread()
         });
+    }
+
+    /// Count the peer heard at `now_ms` where its lease ends by then, input of the link read ahead lying
+    /// in a store of its session's ([`InputStore`]), which [`Self::hear_unread`] does not look in.
+    // Out of line and cold, as `Self::hear_unread` is.
+    #[cfg(wz_link_owes)]
+    #[cold]
+    #[inline(never)]
+    pub fn hear_kept(&self, now_ms: u64) {
+        wz_session_core::drive::hear_unread(self.actions(), now_ms, || true);
     }
 
     /// Count the peer heard at `now_ms` where its lease ends by then and `moved` finds that the count
@@ -6626,8 +6754,13 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
     }
 
     #[cfg(wz_link_owes)]
-    fn read_ahead(&self, reader: bool) -> Option<bool> {
-        self.0.read_ahead(reader)
+    fn read_ahead(&self, by: ReadBy<'_>) -> Option<bool> {
+        self.0.read_ahead(by)
+    }
+
+    #[cfg(wz_link_owes)]
+    fn take_back(&self, store: &dyn InputStore) -> bool {
+        self.0.take_back(store)
     }
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {

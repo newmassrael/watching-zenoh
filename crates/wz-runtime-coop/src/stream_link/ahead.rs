@@ -8,6 +8,11 @@
 //! run are the program's, which is inside its own send. So is what it reads while the session holds a
 //! unit of the buffer, the one the callback was handed: it lies behind that unit, and moves nothing.
 //!
+//! A reader's wait may last as long as its peer takes to read, and more may come meanwhile than the
+//! buffer holds, or a datagram, of which it holds one. That goes to the store the wait lends
+//! ([`InputStore`]), and the link reads its socket no more until it took all of it back
+//! ([`StreamFlow::take_back`]), so nothing the peer sent later is handed over first.
+//!
 //! The wait may be the link's own ([`super::in_call`], or [`super::rest`] for a session of one link)
 //! or the session's over its links (`SessionDatagramLink::read_ahead`). Input is waited for beside
 //! room while the buffer has room for it. A peer that sent more than that is waited on for room
@@ -15,6 +20,9 @@
 //! end resets it.
 
 use wz_session_core::wire_const::T_MID_CLOSE;
+
+#[cfg(feature = "keeps-rest")]
+use crate::session_drive::{InputStore, ReadBy};
 
 use super::*;
 
@@ -49,6 +57,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // such a stream is read before the wait too.
         let posts = socket.completes_into_buffer();
         let reads = reads || posts;
+        // What the store keeps of the link goes before what its socket holds.
+        #[cfg(feature = "keeps-rest")]
+        if self.rx.aside.get() {
+            return Ok(Ahead::Shut);
+        }
         if self.reads_in_place() || (!reads && self.rx.spent.get() == self.rx.held.get()) {
             return Ok(Ahead::Shut);
         }
@@ -223,24 +236,174 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// [`Self::look_ahead`] of all the stream holds that the buffer has room for, for a wait made
     /// with nothing of the link held (`SessionDatagramLink::read_ahead`): whether the wait is to end
     /// on input too, or `None` for a link whose peer left, which writes nothing more, as one whose
-    /// stream failed a write.
+    /// stream failed a write. A reader's store takes what the buffer has no room for, and every
+    /// datagram: a link holds one, which its next step reads.
     #[cfg(feature = "keeps-rest")]
-    pub(crate) fn read_ahead(&self, reader: bool) -> Option<bool> {
-        if !(Self::READS_AHEAD || reader) || self.datagram().is_some() {
+    pub(crate) fn read_ahead(&self, by: ReadBy<'_>) -> Option<bool> {
+        let store = match by {
+            ReadBy::Reader(store) => Some(store),
+            ReadBy::Sender => None,
+        };
+        let datagram = self.datagram().is_some();
+        if store.is_none() && (!Self::READS_AHEAD || datagram) {
             return Some(false);
         }
         if self.unwritable() {
             return None;
         }
-        loop {
+        while !datagram {
             match self.look_ahead(true) {
                 Ok(Ahead::Added) => {}
-                Ok(found) => return Some(found == Ahead::Quiet),
+                Ok(Ahead::Quiet) => return Some(true),
+                Ok(Ahead::Shut) => break,
                 Err(fault) => {
                     self.fail(&self.tx.hold(), fault);
                     return None;
                 }
             }
         }
+        match store {
+            None => Some(false),
+            // As the look with a store before this one left it.
+            Some(None) => Some(self.rx.quiet.get()),
+            Some(Some(store)) => match self.read_aside(store) {
+                Ok(quiet) => {
+                    self.rx.quiet.set(quiet);
+                    Some(quiet)
+                }
+                Err(fault) => {
+                    self.fail(&self.tx.hold(), fault);
+                    None
+                }
+            },
+        }
+    }
+
+    /// Read what the link's socket holds into `store`, behind what it keeps of the link, until the
+    /// socket holds no more, which it answers, or the store has no room for more. Nothing is read of a
+    /// link whose input lies in places of its stack's, or whose framing has units of its own beside
+    /// the batches: those are answered as they are read, by the link's receive.
+    #[cfg(feature = "keeps-rest")]
+    fn read_aside(&self, store: &dyn InputStore) -> Result<bool, SocketFault> {
+        let datagram = self.datagram();
+        let (lends, posts) = match datagram {
+            Some(_) => {
+                let socket = self.datagram_socket();
+                (socket.lends_in_place(), socket.completes_into_buffer())
+            }
+            None => {
+                let socket = self.stream_socket();
+                (self.reads_in_place(), socket.completes_into_buffer())
+            }
+        };
+        if lends || !(datagram.is_some() || self.framing().length_prefixed()) {
+            return Ok(false);
+        }
+        #[cfg(feature = "handshake-sieve")]
+        if self.reading_through() {
+            return Ok(false);
+        }
+        let Ok(mut reading) = self.rx.reading.try_borrow_mut() else {
+            return Ok(false);
+        };
+        let Reading { buf, right } = &mut *reading;
+        // Into a buffer of the link's own a read may be posted, which takes what comes next.
+        if posts && !buf.is_pooled() {
+            return Ok(false);
+        }
+        let most = self.rx.len();
+        let least = if datagram.is_some() { most } else { 1 };
+        loop {
+            let mut read = Ok(None);
+            let kept = store.keep(least, datagram.is_some(), &mut |room| {
+                read = match datagram {
+                    Some(peer) => {
+                        let len = room.len().min(most);
+                        let room = room.get_mut(..len).unwrap_or_default();
+                        self.next_admitted(peer, right.lend(), room, true)
+                    }
+                    None => self.stream_socket().try_read_by(right.lend(), room),
+                };
+                match read {
+                    Ok(Some(got)) => got,
+                    _ => 0,
+                }
+            });
+            match read {
+                _ if !kept => return Ok(false),
+                Ok(Some(0)) => return Err(SocketFault::PEER_LEFT),
+                Ok(Some(_)) => {
+                    self.rx.aside.set(true);
+                    // What the socket holds is not the next receive's to read.
+                    self.rx.behind.set(match self.rx.behind.get() {
+                        Behind::PartMore => Behind::Part,
+                        Behind::WholeMore => Behind::Whole,
+                        behind => behind,
+                    });
+                }
+                Ok(None) => return Ok(true),
+                // The next receive meets one that ends the link again, behind what came before it.
+                Err(_) if datagram.is_some() => return Ok(false),
+                Err(fault) => return Err(fault),
+            }
+        }
+    }
+
+    /// Take what `store` keeps of the link back into its buffer, behind what that holds, for the step
+    /// that reads the link next: whether the step may read it, which it may not where the buffer had
+    /// no room now. While the store keeps more a whole unit lies at the front, so a step that takes one
+    /// reads none of its socket.
+    #[cfg(feature = "keeps-rest")]
+    pub(crate) fn take_back(&self, store: &dyn InputStore) -> bool {
+        if self.rx.out.get() {
+            return false;
+        }
+        let Ok(mut reading) = self.rx.reading.try_borrow_mut() else {
+            return false;
+        };
+        let buf = &mut reading.buf;
+        let datagram = self.datagram().is_some();
+        let (start, mut held) = (self.rx.spent.get(), self.rx.held.get());
+        if datagram && start < held {
+            return true;
+        }
+        let Some((mut bytes, holders)) = buf.bytes_watched() else {
+            return false;
+        };
+        let pooled = holders.is_some();
+        if start > 0 {
+            // As the receive moves the part of a batch before it reads for the rest.
+            if holders.is_some_and(|count| count.get(Ordering::Acquire) > 1) {
+                bytes = match buf.leave(start, held) {
+                    Some((view, _)) => view,
+                    None => return false,
+                };
+            } else if let Some(whole) = bytes.get_mut(..held) {
+                whole.copy_within(start.., 0);
+            }
+            held = held.saturating_sub(start);
+        }
+        let mut more = true;
+        while more && !(datagram && held > 0) {
+            let room = bytes.get_mut(held..).unwrap_or_default();
+            if room.is_empty() {
+                break;
+            }
+            let (gave, left) = store.give(room);
+            held = held.saturating_add(gave);
+            more = left;
+        }
+        self.rx.aside.set(more);
+        self.rx.spent.set(0);
+        self.rx.held.set(held);
+        // Once all is back the stream may hold what came behind it; a datagram's socket says so itself.
+        let first = self.front_of(bytes, 0, held, false);
+        self.rx
+            .behind
+            .set(Behind::after(Some(first), !(datagram || more)));
+        if pooled && held == 0 {
+            buf.idle();
+        }
+        true
     }
 }

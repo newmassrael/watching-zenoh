@@ -172,7 +172,7 @@ where
     #[cfg(wz_replies_wait)]
     fn leaves_reads(&self) -> Option<LeavesReads> {
         /// Whether a link is read into its buffer with nothing of it handed over.
-        const READS_ON: bool = cfg!(wz_runtime_link_owes);
+        const READS_ON: bool = cfg!(wz_reads_on);
         #[cfg(wz_owners)]
         let (mark, alone) = {
             use super::owners::Marking;

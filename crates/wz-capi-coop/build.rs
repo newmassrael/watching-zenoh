@@ -291,6 +291,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
     println!("cargo:rustc-check-cfg=cfg(wz_answers_go_on)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_wait)");
+    println!("cargo:rustc-check-cfg=cfg(wz_reads_on)");
     println!("cargo:rustc-check-cfg=cfg(wz_holds_in_call)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaves_answers)");
@@ -769,6 +770,11 @@ fn main() {
     // own thread (`Session::reply_lacks_room`), and each of that thread where the write comes after it.
     if owes_answers && send_waits && !one_link {
         println!("cargo:rustc-cfg=wz_replies_wait");
+        // One made in its query's callback reads on the links nothing else reads meanwhile
+        // (`Session::read_on`), where a link of the runtime is read ahead of its step.
+        if stated(LINK_OWES) == Some(true) {
+            println!("cargo:rustc-cfg=wz_reads_on");
+        }
     }
     // The replies of an answer wait in an open frame whose link, where each send ends in its call,
     // keeps none it has no room for: a query whose held reply was lost so is ended with no Final.

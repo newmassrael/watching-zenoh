@@ -5104,6 +5104,41 @@ mod tests {
         got
     }
 
+    /// A datagram link read on while a datagram of it is handed out has each one that comes put in the
+    /// store, one its binding does not admit passed over, and hands them over one a step in the order they
+    /// came, one that came later last. One longer than the link reads whole is dropped as its own
+    /// receive drops it. Turned red by datagrams kept as one, by a stranger's kept, or by a later one
+    /// read before those kept.
+    #[cfg(feature = "keeps-rest")]
+    #[test]
+    fn a_datagram_link_read_on_into_a_store_hands_over_each_datagram_in_order() {
+        use crate::session_drive::{KeptInput, ReadBy};
+        let link: DatagramLink =
+            DatagramLink::initiator_with_buffers(Loop::default(), PEER, 64, TxRegion::heap(2, 32))
+                .expect("the place holds the socket's type");
+        let queue = |bytes: &[u8], from| {
+            let mut inbound = link.looped().inbound.borrow_mut();
+            inbound.push_back((bytes.to_vec(), from));
+        };
+        let store = KeptInput::of(1 << 12);
+        queue(b"lent", PEER);
+        let unit = link.next_unit().expect("CONTROL: a datagram is handed out");
+        queue(b"first", PEER);
+        queue(b"stranger's", SocketAddr::from(([192, 0, 2, 77], 7)));
+        queue(&[0x5a; 65], PEER);
+        queue(b"second", PEER);
+        assert_eq!(link.read_ahead(ReadBy::Reader(Some(&store))), Some(true));
+        assert!(link.looped().inbound.borrow().is_empty(), "all of it read");
+        assert_eq!(store.units.borrow().len(), 2);
+        queue(b"later", PEER);
+        link.unit_over(unit, AfterUnit::Passed);
+        for sent in [&b"first"[..], b"second", b"later"] {
+            assert!(link.take_back(&store));
+            assert_eq!(received(&link).as_deref(), Some(sent));
+        }
+        assert_eq!(received(&link), None);
+    }
+
     /// The longest datagram a [`Lending`] socket queues.
     const LENT: usize = 48;
 

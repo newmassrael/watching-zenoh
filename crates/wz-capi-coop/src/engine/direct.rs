@@ -3710,7 +3710,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Nor is a Request there asked whether the read stops for room: a link whose read stops
         // takes no next unit (`Session::reads_stop_for_room`).
         #[cfg(wz_owes_answers)]
-        if self.stops_for_room() || self.row.words.owes.word().leaves_one() {
+        if self.stops_for_room() || self.row.words.owes.word().reads_one() {
             cold_path();
             return false;
         }
@@ -5831,7 +5831,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cla
     }
 
     /// Whether the calling thread claims the row `at`, whose read slot its claim then holds.
-    #[cfg(all(wz_replies_wait, wz_runtime_link_owes, feature = "threads"))]
+    #[cfg(all(wz_reads_on, feature = "threads"))]
     fn claimed_here(&self, at: usize) -> bool {
         // Only this thread writes its own word here, and takes it out before it lets the slot go.
         self.claimed_by(at)
@@ -8673,6 +8673,64 @@ enum LookupTurn {
     Begin,
     /// A look at the session's clock reading, in microseconds: the lookup under way is stepped.
     Step(u64),
+}
+
+/// The part of the session's store (`parked::KeptRequests::keep_input`) that keeps the input of one
+/// row's link, for a read of the link ahead of its steps and for those steps.
+#[cfg(wz_reads_on)]
+struct RowInput<'e, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+{
+    engine: &'e Session<L, C, Abi>,
+    /// The row's place and the generation of its link.
+    of: (usize, u16),
+    /// Whether the store took some.
+    kept: core::cell::Cell<bool>,
+    /// Whether it keeps more past what it gave last.
+    keeps: core::cell::Cell<bool>,
+}
+
+#[cfg(wz_reads_on)]
+impl<'e, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    RowInput<'e, L, C, Abi>
+{
+    fn of(engine: &'e Session<L, C, Abi>, face: &DirectFace<L, C, Abi>) -> Self {
+        Self {
+            engine,
+            of: (face.at(), face.words.gate.link()),
+            kept: core::cell::Cell::new(false),
+            keeps: core::cell::Cell::new(true),
+        }
+    }
+}
+
+#[cfg(wz_reads_on)]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    wz_runtime_coop::session_drive::InputStore for RowInput<'_, L, C, Abi>
+{
+    fn keep(&self, least: usize, apart: bool, read: &mut dyn FnMut(&mut [u8]) -> usize) -> bool {
+        let engine = self.engine;
+        let live = |at, link| engine.holds_link(at, link);
+        let stores = &engine.requests_kept;
+        // A datagram is no longer than the batch the session said it takes, which its links' buffers
+        // may be laid out past.
+        let least = if apart {
+            let batch = usize::from(engine.config.batch_size);
+            least.min(batch.min(usize::from(wz_session_core::link::UDP_MAX_MTU)))
+        } else {
+            least
+        };
+        stores.keep_input(self.of, least, apart, live, &mut |room| {
+            let got = read(room);
+            self.kept.set(self.kept.get() || got > 0);
+            got
+        })
+    }
+
+    fn give(&self, room: &mut [u8]) -> (usize, bool) {
+        let (gave, more) = self.engine.requests_kept.give_input(self.of, room);
+        self.keeps.set(more);
+        (gave, more)
+    }
 }
 
 /// What the service of a face's debts before its input (`Session::serve_debts`) leaves the step
@@ -17634,6 +17692,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         all(wz_owes_answers, feature = "replay-cache"),
         feature = "session-close-ingress",
         feature = "listen",
+        wz_reads_on,
         wz_leaves_answers
     ))]
     #[inline(always)]
@@ -18388,6 +18447,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             None => None,
             Some(stop) => {
                 cold_path();
+                // The links were read on while the Requests' callbacks ran, this one's among them.
+                #[cfg(wz_reads_on)]
+                if matches!(stop.left, StepLeft::Kept) && !self.takes_input_back(face) {
+                    stop.front.input = ThroughInput::Serve;
+                }
                 Some(stop.front)
             }
         };
@@ -18605,7 +18669,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Dry where the step read its link, whose stack had no more, or found it over.
         #[cfg(feature = "listen")]
         if front.ahead
-            && (ended || (walked == Walked::Done && matches!(front.input, ThroughInput::Walk(_))))
+            && (ended
+                || (walked == Walked::Done
+                    && matches!(front.input, ThroughInput::Walk(_))
+                    && !debts.keeps_input()))
         {
             self.older_ran_dry(face);
         }
@@ -18811,6 +18878,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let after = face.words.owes.word();
         #[cfg(wz_owes_answers)]
         let stopped = stopped || self.reads_stop_for_room(after);
+        // What a reply that waited read of the link goes before all its socket holds: with no buffer to
+        // take it back into now, the link is read at a later step.
+        #[cfg(wz_reads_on)]
+        let stopped = if debts.keeps_input() {
+            if let Some(pump) = pump_of(slot) {
+                pump.hear_kept(pass.now_ms());
+            }
+            !self.takes_input_back(face) || stopped
+        } else {
+            stopped
+        };
         DebtsServed {
             stopped,
             #[cfg(feature = "listen")]
@@ -18922,6 +19000,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     pass.now_us()
                         .saturating_add(wz_runtime_coop::session_drive::LOOK_US),
                 ),
+                ..left
+            }
+        } else {
+            left
+        };
+        // Input kept of the link is taken back a step at a time, no wait telling of it: at once, or once
+        // another link may have given a buffer back.
+        #[cfg(wz_reads_on)]
+        let left = if debts.keeps_input() && !left.stopped {
+            let in_us = match self.takes_input_back(face) {
+                true => 0,
+                false => wz_runtime_coop::session_drive::LOOK_US,
+            };
+            DebtsLeft {
+                due_us: left.due_us.min(pass.now_us().saturating_add(in_us)),
                 ..left
             }
         } else {
@@ -22355,9 +22448,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// links, what no other thread reads meanwhile: that link always, whose peer may wait for the
     /// reader of its own; where the thread is an owner, the others once every owner waits so
     /// (`OwnerPool::none_left_to_read`); and where it is none, those no owner holds. What comes lies in
-    /// each link's buffer for the turn of its face, which hands it over once the callback returned, and
-    /// a link whose buffer is full is left to its stack. The KeepAlives due go out beside it.
-    #[cfg(all(wz_replies_wait, wz_runtime_link_owes, feature = "threads"))]
+    /// each link's buffer, and past that in the session's store (`RowInput`), for the turns of its face,
+    /// which hand it over once the callback returned; a link neither has room for is left to its stack.
+    /// The KeepAlives due go out beside it.
+    #[cfg(wz_reads_on)]
     pub(super) fn read_on(&self, at: usize) {
         #[cfg(wz_owners)]
         let (alone, owner) = (self.pool().none_left_to_read(), self.owner_turns_here());
@@ -22380,6 +22474,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if face.words.read.marks.kind() != RowKind::Face {
                 continue;
             }
+            #[cfg(any(wz_owners, feature = "threads"))]
             let own = face.at() == at;
             #[cfg(wz_owners)]
             if !(own || left(face.at())) {
@@ -22388,11 +22483,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if self.read_face_on(face) {
                 moved = true;
                 // Another thread may wait on the link's stack, which holds the input no more.
+                #[cfg(feature = "threads")]
                 if let Some(reader) = self.link_reader(face.at()).filter(|_| !own) {
                     reader.wake_by_ref();
                 }
             }
         }
+        #[cfg(not(feature = "threads"))]
+        let _ = at;
         #[cfg(any(feature = "listen", feature = "group"))]
         if moved {
             self.look_moved();
@@ -22402,9 +22500,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.keep_links();
     }
 
+    /// [`Self::read_on`] of a reply that waits on none of the session's own links: what a test runs in
+    /// place of the thread whose own wait it stands in.
+    #[cfg(all(
+        test,
+        wz_reads_on,
+        feature = "listen",
+        feature = "push",
+        feature = "query"
+    ))]
+    pub(crate) fn reads_on_beside(&self) {
+        self.read_on(usize::MAX);
+    }
+
     /// Read the link of `face` ahead where the calling thread holds the face's read, or takes it for
-    /// the look (`wz_runtime_coop::faces::read_row_ahead`): whether it holds input nobody was told of.
-    #[cfg(all(wz_replies_wait, wz_runtime_link_owes, feature = "threads"))]
+    /// the look (`wz_runtime_coop::faces::read_row_ahead`): whether it holds input nobody was told of,
+    /// or the store some.
+    #[cfg(wz_reads_on)]
     fn read_face_on(&self, face: &DirectFace<L, C, Abi>) -> bool {
         #[cfg(wz_leaders)]
         let _slot = if self.sole_reader || self.claim_room.claimed_here(face.at()) {
@@ -22415,12 +22527,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             Some(slot)
         };
-        // Every slot is the sitter's where one reader keeps the seat through its turns.
+        // Every slot is the sitter's where one reader keeps the seat through its turns, and the one
+        // thread's in a build of one.
         #[cfg(wz_leaders)]
         let sits = !self.sole_reader || self.seat.sits_here();
-        #[cfg(not(wz_leaders))]
+        #[cfg(all(feature = "threads", not(wz_leaders)))]
         let sits = self.seat.sits_here();
-        sits && wz_runtime_coop::faces::read_row_ahead(face)
+        #[cfg(not(feature = "threads"))]
+        let sits = true;
+        if !sits {
+            return false;
+        }
+        let store = RowInput::of(self, face);
+        let told = wz_runtime_coop::faces::read_row_ahead(face, &store);
+        let kept = store.kept.get() && face.words.owes.keep_input();
+        if kept {
+            self.wake_face(face);
+        }
+        told || kept
+    }
+
+    /// Take the input the store keeps of the link of `face`, whose read the caller holds, back into the
+    /// link (`wz_runtime_coop::faces::take_row_back`): whether the link may be read now. While the
+    /// store keeps more a step takes one unit, which lies whole in the link's buffer then
+    /// (`owed::Debts::reads_one`).
+    #[cfg(wz_reads_on)]
+    #[cold]
+    #[inline(never)]
+    fn takes_input_back(&self, face: &DirectFace<L, C, Abi>) -> bool {
+        if !face.words.owes.word().keeps_input() {
+            return true;
+        }
+        let store = RowInput::of(self, face);
+        if !wz_runtime_coop::faces::take_row_back(face, &store) {
+            return false;
+        }
+        if !store.keeps.get() {
+            face.words.owes.took_input();
+        }
+        true
     }
 
     /// Where the link at place `at` stopped for the replies that wait for its room
@@ -22533,6 +22678,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         all(wz_owes_answers, any(feature = "replay-cache", wz_holds_chains)),
         feature = "session-close-ingress",
         feature = "listen",
+        wz_reads_on,
         wz_leaves_answers
     ))]
     fn wake_face(&self, face: &DirectFace<L, C, Abi>) {
