@@ -427,12 +427,16 @@ fn four_histories_of_one_session_longer_than_the_lent_bytes_are_delivered_whole(
                 &mut words,
                 ZEXT_HISTORY_EVICT_OLDEST,
                 &released,
-                KEYS.len() * HISTORY.len(),
+                1,
             );
-            // Whatever comes twice has arrived by now.
-            world.for_ms(300);
+            // All there is, and whatever comes twice, has arrived by now.
+            world.for_ms(1000);
             let delivered = delivered.lock().unwrap().clone();
-            assert_eq!(delivered.len(), KEYS.len() * HISTORY.len(), "{named}");
+            assert_eq!(
+                (delivered.len(), unattributed_losses(&subscriber)),
+                (KEYS.len() * HISTORY.len(), 0),
+                "{named}: {delivered:?}"
+            );
             for nth in 0..KEYS.len() {
                 let of = format!("{nth} ");
                 let heard: Vec<_> = (delivered.iter())
@@ -440,7 +444,6 @@ fn four_histories_of_one_session_longer_than_the_lent_bytes_are_delivered_whole(
                     .collect();
                 assert_eq!(heard, HISTORY, "{named}: publisher {nth}");
             }
-            assert_eq!(unattributed_losses(&subscriber), 0, "{named}");
             assert_eq!(
                 ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber)),
                 Z_OK
