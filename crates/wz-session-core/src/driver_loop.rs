@@ -1928,20 +1928,12 @@ pub trait EventSink {
     }
 
     /// Whether the host leaves a Request unread now, to be handed it on a later step. Asked only of
-    /// a datagram the link keeps ([`crate::drive::LentDatagram::kept`]): of each Request the walk
-    /// comes to, before it is read, counted or admitted; and before the last fragment
-    /// of a message is taken, whatever the message is, its kind being known only once it is
-    /// rejoined. The walk of one left stops before it, so a host that leaves one says so of
-    /// [`Self::reads_on`] too, or the same Request is read again at once. Defaults to `false`.
-    fn leaves_request(&mut self) -> bool {
-        false
-    }
-
-    /// Whether the host leaves the last fragment of a Request of `wire` bytes unread now, having no
-    /// place to keep one so long: asked as [`Self::leaves_request`] is, of a chain that rejoins a
-    /// Request alone and only in a build that may rejoin one past a store
-    /// ([`crate::caps::REJOINS_PAST_A_STORE`]). Defaults to `false`.
-    fn leaves_long_request(&mut self, wire: usize) -> bool {
+    /// a datagram the link keeps ([`crate::drive::LentDatagram::kept`]), with the most bytes the
+    /// Request takes: of each Request the walk comes to, before it is read, counted or admitted;
+    /// and of one in fragments, known by the first byte of its chain, before the last is taken. The
+    /// walk of one left stops before it, so a host that leaves one says so of [`Self::reads_on`]
+    /// too, or the same Request is read again at once. Defaults to `false`.
+    fn leaves_request(&mut self, wire: usize) -> bool {
         let _ = wire;
         false
     }
@@ -3159,10 +3151,11 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
     // Asked with nothing of the record read, so one left is neither counted nor handed, and is read
     // whole by a later walk. A host with no room for another ends the walk before it, as one that
     // leaves a Request does before that, and a frame's last record asks it nothing.
-    fn takes(&mut self, follows: bool, request: bool) -> bool {
+    fn takes(&mut self, follows: bool, request: Option<usize>) -> bool {
         if self.lends
             && self.may_stop
-            && (!self.on_event.takes_another() || (request && self.on_event.leaves_request()))
+            && (!self.on_event.takes_another()
+                || request.is_some_and(|most| self.on_event.leaves_request(most)))
         {
             self.dispatched = true;
             return false;
@@ -5611,7 +5604,7 @@ mod lending_walk_tests {
             takes
         }
 
-        fn leaves_request(&mut self) -> bool {
+        fn leaves_request(&mut self, _wire: usize) -> bool {
             self.leaves
         }
 

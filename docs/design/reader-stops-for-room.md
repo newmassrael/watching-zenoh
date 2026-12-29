@@ -259,7 +259,8 @@ and either:
 
 - the Requests kept take more than one batch of the build (`caps::PICO_UNICAST_BATCH_BYTES`); or
 - the Final of a Request refused for want of a row waits in its face's send place; or
-- the Request it came to is longer than the store below keeps, its last fragment left unread.
+- the Request it came to has no room in the store below (`KeptRequests::room_for`): other links'
+  Requests take it, or it is longer than the store.
 
 The record it would read next stays where the link holds it, in its stream or in the datagram its
 receive keeps (`UnicastRx::resumes_datagram`). The face is told so (`ReadFacts::reads_stopped`)
@@ -271,15 +272,20 @@ and its wait for room are judged.
 The store is one per session, fixed when it opens: the batch, and room past it for one Request of
 the most bytes the session reads (a head, the longest key, `caps::MAX_KEYEXPR_BYTES`, and the
 longer of a batch and a message rejoined from its fragments, `caps::PICO_FRAG_MAX_BYTES`). The read
-is asked whether it takes another after every record it hands, so the one Request it hands past
-the batch always fits: no Request is refused for want of room among those kept. The Pushes a read
+is asked whether it takes another after every record it hands, so the one Request one read is let on
+to past the batch always fits. Several threads may read several links at once
+(`concurrent-reads`), each let on by the same bytes, so the room of a Request is taken for it
+before it is read, in the one hold of the store's lock that says there is some
+(`EventSink::leaves_request`, asked with the most bytes the Request takes): it is kept in that
+room, or the room is given back. One with no room beside what another read took stays where its
+link holds it: no Request is refused for want of room among those kept. The Pushes a read
 hands as a run (`docs/design/one-message-paths.md`, R2) count as one such record: a Push takes
 none of that room and leaves no Final, so the read is asked before the first of them and before the
 record after the last, and a run is never longer than the frame it lies in. The store is
 shared by every face; a Request longer than that, which a build whose chains grow to the session's
 `transport/link/rx/max_message_size` may rejoin (`growing-chains`), is kept nowhere: while its link
 owes answers, or Requests read before it are kept, its last fragment stays in the stream
-(`EventSink::leaves_long_request`) and the fragments before it in their chain, and it is handed whole
+and the fragments before it in their chain, and it is handed whole
 in its turn. Only a Request is left for the link's room, known by the first byte of its chain, so the read of the
 peer's answers goes on past one of any length. zenoh waits in the same place, its receive task in
 the send of the answer before the Request (section 2), and its requester is answered late and not
@@ -341,8 +347,8 @@ record for seconds. A store of one Request would cover it; what covers it here h
   Request again at once. An answer owed between that look and the dispatch it lets through is
   one owed during the dispatch, which every session has: an answer is not owed under the
   session's lock.
-- A Request rejoined from fragments is looked at before its last fragment is taken. The kind of
-  the message is not known until then, so the question is asked of every message's last fragment.
+- A Request rejoined from fragments is looked at before its last fragment is taken, known by the
+  first byte of its chain, and of no other message.
   It is asked before the fragment's sequence number is admitted, so a fragment left has moved
   nothing: the fragments before it stay in the reassembly place, which is let go of only when the
   message is dispatched, and the last one stays in its datagram. Both originals rejoin one network
