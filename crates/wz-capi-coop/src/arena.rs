@@ -6341,8 +6341,8 @@ impl ArenaMemory for AllocatorMemory {
 /// open lays its rows over the block as it lies (`Arena::over_zeroed`), so it writes no row it does
 /// not use and a page no row uses is never resident; the close gives the pages back to the system
 /// at once. The whole arena is still reserved at the open, its address space and, on Windows, its
-/// commit charge, so a session takes no memory after it: only the pages it writes become
-/// resident, as it writes them.
+/// commit charge but for the parts an open leaves waiting (`LaidPlan::waits`), which are committed
+/// as they are first used; the pages it writes become resident as it writes them.
 #[cfg(any(unix, windows))]
 pub struct HostPages;
 
