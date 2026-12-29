@@ -88,9 +88,11 @@ struct Net {
     /// Whether the program leaves a dial it is asked unanswered, and the last it left so: the
     /// session that asked and its link.
     late: Mutex<(bool, Option<(usize, LinkHandle)>)>,
-    /// What was written to each link of the session reported on whose far end is the test's own
-    /// bytes ([`Self::dials_by_hand`]).
-    by_hand: Mutex<HashMap<LinkHandle, Vec<u8>>>,
+    /// What was written to each link whose far end is the test's own bytes, with its session: one the
+    /// test dialled ([`Self::dials_by_hand`]) or answered ([`Self::answers_by_hand`]).
+    by_hand: Mutex<HashMap<(usize, LinkHandle), Vec<u8>>>,
+    /// Whether the test's own bytes answer each dial from here on.
+    answers_by_hand: Mutex<bool>,
     /// The writes the program still takes of a session that is not here without bound.
     writes_left: Mutex<HashMap<usize, usize>>,
     /// The links the program's stack takes no write of, each with its session.
@@ -133,13 +135,31 @@ impl Net {
             .transport(SUBJECT)
             .accepted(port, from)
             .expect("the port takes the link");
-        self.by_hand.lock().unwrap().insert(link, Vec::new());
+        self.by_hand
+            .lock()
+            .unwrap()
+            .insert((SUBJECT, link), Vec::new());
         link
     }
 
-    /// What the session reported on wrote to `link` so far.
-    fn by_hand(&self, link: LinkHandle) -> Vec<u8> {
-        self.by_hand.lock().unwrap()[&link].clone()
+    /// The far end of each dial from here on is the test, as that of one it dialled itself is.
+    fn answers_by_hand(&self) {
+        *self.answers_by_hand.lock().unwrap() = true;
+    }
+
+    /// The link of `session` whose far end is the test.
+    fn link_by_hand(&self, session: usize) -> LinkHandle {
+        let links = self.by_hand.lock().unwrap();
+        let mut of_session = links.keys().filter(|(of, _)| *of == session);
+        of_session
+            .next()
+            .expect("the session's link is the test's")
+            .1
+    }
+
+    /// What `session` wrote to `link` so far.
+    fn by_hand(&self, session: usize, link: LinkHandle) -> Vec<u8> {
+        self.by_hand.lock().unwrap()[&(session, link)].clone()
     }
 
     /// The transport of the next session, bound to the test's thread.
@@ -275,6 +295,13 @@ impl AppPort for End {
                 ProgramOpen::Up
             }
             AppLinkKind::StreamDial | AppLinkKind::Datagram => {
+                if *net.answers_by_hand.lock().unwrap() {
+                    net.by_hand
+                        .lock()
+                        .unwrap()
+                        .insert((*session, link), Vec::new());
+                    return ProgramOpen::Up;
+                }
                 let mut late = net.late.lock().unwrap();
                 if late.0 {
                     late.1 = Some((*session, link));
@@ -304,11 +331,9 @@ impl AppPort for End {
         if net.full.lock().unwrap().contains(&(*session, link)) {
             return ProgramSend::WouldBlock;
         }
-        if *session == SUBJECT {
-            if let Some(written) = net.by_hand.lock().unwrap().get_mut(&link) {
-                written.extend_from_slice(bytes);
-                return ProgramSend::Wrote(bytes.len());
-            }
+        if let Some(written) = net.by_hand.lock().unwrap().get_mut(&(*session, link)) {
+            written.extend_from_slice(bytes);
+            return ProgramSend::Wrote(bytes.len());
         }
         let far = net.far.lock().unwrap().get(&(*session, link)).copied();
         let Some((to, at)) = far else {
