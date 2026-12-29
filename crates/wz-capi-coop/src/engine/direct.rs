@@ -12448,11 +12448,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg_attr(feature = "call-cause", cold, inline(never))]
     #[cfg_attr(not(feature = "call-cause"), inline(always))]
     fn fell_short(&self) -> OpenError {
-        #[cfg(feature = "call-cause")]
-        let unreached = self.live().map(|live| live.0.unreached());
-        #[cfg(not(feature = "call-cause"))]
-        let unreached = None::<Unreached>;
-        OpenError::PartialConnectivity(unreached.unwrap_or_default())
+        OpenError::PartialConnectivity(Unreached {
+            #[cfg(feature = "call-cause")]
+            last: self.live().and_then(|live| live.0.unreached().last),
+        })
     }
 
     /// Why the session ended while its open read (`Self::read_until_open`), as its open answers it.
