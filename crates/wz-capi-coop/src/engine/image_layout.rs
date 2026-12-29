@@ -381,6 +381,8 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     #[cfg(feature = "open-plan")]
     half.push(("aggregation", offset_of!(Half, aggregation)));
     half.push(("released", offset_of!(Half, released)));
+    #[cfg(all(wz_leaders, wz_close_waits_place))]
+    half.push(("walk_led", offset_of!(Half, walk_led)));
     half.push(("links_so_far", offset_of!(Half, links_so_far)));
     #[cfg(feature = "link-history-gate")]
     half.push(("history_gates", offset_of!(Half, history_gates)));

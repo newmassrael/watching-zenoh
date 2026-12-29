@@ -726,6 +726,10 @@ fn every_function_and_value_the_transfer_binding_imports_is_the_core_s() {
         crate::publication::ZEXT_SEND_HELD_BACK
     );
     assert_eq!(
+        view::publication::ZEXT_DESTINATION_BY_LIBRARY,
+        crate::publication::ZEXT_DESTINATION_BY_LIBRARY
+    );
+    assert_eq!(
         view::publication::ZEXT_SEND_PARTIAL,
         crate::publication::ZEXT_SEND_PARTIAL
     );
@@ -766,6 +770,8 @@ fn every_function_and_value_the_transfer_binding_imports_is_the_core_s() {
         attachment,
         report,
         reserved_tail,
+        destination_by,
+        reserved_fallback,
         link_report,
         reserved_link_report
     );
