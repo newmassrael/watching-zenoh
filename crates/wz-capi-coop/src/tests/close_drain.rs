@@ -139,6 +139,7 @@ fn a_close_beside_a_peer_that_speaks_without_pause_lasts_its_linger() {
     const SPOKEN_US: u64 = 100;
     let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
     let (router, engine) = opened(&sim, true, WhatAmI::Client);
+    sim.reset_takes_unread();
     router.freeze();
     let clock = sim.clock();
     let from_us = clock.now_us();
