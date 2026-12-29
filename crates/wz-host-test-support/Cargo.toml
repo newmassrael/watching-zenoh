@@ -35,6 +35,9 @@ rustls = { workspace = true, features = [
     "tls12",
     "logging",
 ], optional = true }
+# What the peer of a pre-shared key on TLS 1.2 is made of (`src/tls12_peer.rs`): rustls has no such
+# key exchange.
+ring = { version = "0.17", optional = true }
 
 # `free_port` claims each number it hands out with an `flock`, so two processes
 # drawing from the same range never hand one number to both; unix only, as
@@ -43,8 +46,8 @@ rustls = { workspace = true, features = [
 libc = "0.2"
 
 [features]
-# The certificate and rustls config fixtures of the TLS tests.
-tls-fixtures = ["dep:rcgen", "dep:rustls"]
+# The certificate and rustls config fixtures of the TLS tests, and their peer of TLS 1.2 alone.
+tls-fixtures = ["dep:rcgen", "dep:rustls", "dep:ring"]
 
 # The tests whose subject is the host itself, the kernel's account of its sockets, as one
 # executable named after the crate: a run of several packages prints a test by its executable's name

@@ -900,6 +900,8 @@ mod process_pool;
 ))]
 #[cfg(not(wz_additional_apart))]
 pub mod proto_file;
+// What a config asks its session to be protected by and no session does, which its open refuses.
+mod protections;
 // A write's bounded retry for links with no room, the `retry` of a write door's options, refused
 // while the session's `publisher-admission-retry` policy is off.
 #[cfg(feature = "publish-retry")]
@@ -1297,6 +1299,9 @@ pub mod time_base;
 // unstable surface, a family of its own apart from the doors that state a set.
 #[cfg(feature = "token-state")]
 pub mod token_state;
+// The names of a setting no reader reads, told to the library's log.
+#[cfg(all(feature = "config-document", feature = "log-sink"))]
+mod told_names;
 // The memory the TLS library's arena lies in, which the program may place before the library
 // starts: wz doors (`zext.h`) of the unstable surface, over `wz-capi-coop`'s `tls`.
 #[cfg(feature = "tls-mbedtls")]

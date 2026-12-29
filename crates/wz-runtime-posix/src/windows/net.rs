@@ -28,6 +28,8 @@ use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use windows_sys::Win32::Networking::WinSock as ws;
 use wz_runtime_coop::datagram_loss::DatagramLoss;
 use wz_runtime_coop::group_transport::GroupInterface;
+#[cfg(feature = "host-multicast")]
+use wz_runtime_coop::udp_link::Destination;
 use wz_runtime_coop::udp_link::{DatagramSocket, ReceiveRoom, Received, SERVICE_WAIT_MS};
 
 #[cfg(feature = "host-multicast")]
@@ -52,6 +54,9 @@ pub struct WindowsUdpSocket {
     /// datagram was asked for (`receive_destination`); 0 before, when a receive tells none.
     #[cfg(feature = "host-multicast")]
     recv_msg: core::sync::atomic::AtomicUsize,
+    /// The end a dial's socket on every address of the host sends to its peer from, learned as it
+    /// was dialled (`learn_source`).
+    source: Option<SocketAddr>,
 }
 
 /// Turn off the report of an unreachable port on a datagram socket (`SIO_UDP_CONNRESET`): the
@@ -119,6 +124,7 @@ impl WindowsUdpSocket {
             posted: super::Standing::datagram(socket),
             #[cfg(feature = "host-multicast")]
             recv_msg: core::sync::atomic::AtomicUsize::new(0),
+            source: None,
         };
         ignore_unreachable_reports(socket).map_err(WindowsNetError::ResetReport)?;
         if shared {
@@ -326,8 +332,23 @@ impl WindowsUdpSocket {
     /// does not block: what it took, `Ok(None)` when the read answered "nothing yet", any other
     /// failure as an error. A datagram longer than `buf` fills the buffer and the read says
     /// `WSAEMSGSIZE`: the buffer's length, told cut. A datagram whose source is named in a family
-    /// other than the two is an error: there is no end to judge it by.
+    /// other than the two is an error: there is no end to judge it by. A socket asked to tell where
+    /// each datagram was sent ([`DatagramSocket::tell_destinations`]) reads it with that.
     fn receive(&self, buf: &mut [u8]) -> Result<Option<Received>, WindowsNetError> {
+        #[cfg(feature = "host-multicast")]
+        if Destination::KEPT {
+            if let Some(receiver) = self.destination_receiver() {
+                let got = receiver
+                    .recv(self.socket, buf, false)
+                    .map_err(WindowsNetError::Recv)?;
+                return Ok(got.map(|got| Received {
+                    len: got.len,
+                    from: got.from,
+                    cut: got.cut,
+                    to: Destination::told(got.to),
+                }));
+            }
+        }
         let mut src = RawAddr::empty();
         let room = i32::try_from(buf.len()).unwrap_or(i32::MAX);
         // SAFETY: `buf` and `src` are live and writable for the lengths given.
@@ -372,6 +393,12 @@ impl WindowsUdpSocket {
         Ok(())
     }
 
+    /// What reads the socket's datagrams with their destinations, once they were asked for.
+    fn destination_receiver(&self) -> Option<wz_dgram_dest::Receiver> {
+        // SAFETY: the word is 0 or the one `receive_destination` stored from a receiver.
+        unsafe { wz_dgram_dest::Receiver::from_word(self.recv_msg.load(Ordering::Acquire)) }
+    }
+
     /// Take one datagram into `buf` with its source and what Winsock's control messages say of
     /// where it was sent; `wait` as [`DatagramSocket::recv_waiting`] waits, else as
     /// [`DatagramSocket::try_recv`] does not. A socket that was not asked for destinations reads
@@ -403,10 +430,7 @@ impl WindowsUdpSocket {
         buf: &mut [u8],
         wait: bool,
     ) -> Result<Option<Arrival>, WindowsNetError> {
-        // SAFETY: the word is 0 or the one `receive_destination` stored from a receiver.
-        let receiver =
-            unsafe { wz_dgram_dest::Receiver::from_word(self.recv_msg.load(Ordering::Acquire)) };
-        let Some(receiver) = receiver else {
+        let Some(receiver) = self.destination_receiver() else {
             return Ok(self
                 .receive(buf)?
                 .map(|got| Arrival::untold(got.len, got.from, got.cut)));
@@ -681,8 +705,47 @@ impl DatagramSocket for WindowsUdpSocket {
         }
     }
 
-    fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
-        DatagramSocket::local(self)
+    fn local_toward(&self, _: SocketAddr) -> SocketAddr {
+        let bound = DatagramSocket::local(self);
+        self.source.map_or(bound, |mut source| {
+            source.set_port(bound.port());
+            source
+        })
+    }
+
+    // A dial's socket stays unconnected, its sends naming the peer each time: a second socket, let
+    // go of here, is connected in its place and its name read, which sends nothing. A host with no
+    // way to the peer names none, and the end is the one the socket is bound to.
+    fn learn_source(&mut self, peer: SocketAddr) {
+        let bound = DatagramSocket::local(self);
+        if bound.ip().is_unspecified() {
+            self.source = Self::bind(SocketAddr::new(bound.ip(), 0))
+                .and_then(|asked| asked.source_toward(peer))
+                .ok();
+        }
+    }
+
+    // A system that refuses tells no destination, which the caller reads as untold.
+    #[cfg(feature = "host-multicast")]
+    fn tell_destinations(&self) {
+        if Destination::KEPT {
+            let _ = self.receive_destination();
+        }
+    }
+
+    #[cfg(feature = "host-multicast")]
+    fn send_from(&self, own: IpAddr, to: SocketAddr, bytes: &[u8]) -> Result<(), WindowsNetError> {
+        let dest = RawAddr::of(to);
+        // SAFETY: `dest` is live for the call and of the length it gives, and a link's two ends are
+        // of its socket's family.
+        let sent = unsafe {
+            wz_dgram_dest::send_from(self.socket, own, dest.as_ptr(), dest.size(), bytes)
+        };
+        match sent {
+            Ok(sent) if sent == bytes.len() => Ok(()),
+            Ok(_) => Err(WindowsNetError::Send(ws::SOCKET_ERROR, last_error())),
+            Err(code) => Err(WindowsNetError::Send(ws::SOCKET_ERROR, code)),
+        }
     }
 }
 

@@ -9077,6 +9077,11 @@ mod host_quic;
 // A host's `dtls/` sessions and the endpoint each key is found for, over the simulated world.
 #[cfg(feature = "link-dtls")]
 mod dtls_keys;
+// Sessions over `dtls/` and `tls/` links of a pre-shared key on the simulated world's network: what
+// the network carries, whom a session meets, and what a network that loses, repeats and disorders
+// datagrams leaves of its puts.
+#[cfg(all(feature = "push", feature = "link-dtls"))]
+mod psk_sessions;
 // Two sessions over a `dtls/` link of the host's loopback, each stepped by its read task.
 #[cfg(all(feature = "push", feature = "link-dtls", feature = "threads"))]
 mod host_dtls;

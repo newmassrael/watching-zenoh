@@ -608,23 +608,26 @@ impl Table {
 /// build's size, they lie in the session's state in the image (`StatePlaces::decl_watches`),
 /// made there once ([`Self::init_at`]) and never moved: the state owns them (a `Placed` owner),
 /// so a link's dispatch is handed them, and the engine and the observers installed for them reach
-/// them by handles that count nothing ([`PlacedRef`]), which neither outlives the owner's use.
+/// them by handles that count nothing ([`PlacedRef`]), which neither outlives the owner's use. Laid
+/// out as declared (`repr(C)`): what the open writes, then the rows a watch writes, and last the room
+/// of the events, as long as the longest key of each, which it leaves unwritten.
+#[repr(C)]
 pub(super) struct DeclWatches<W> {
-    marks: Marks,
+    table: StateLock<Table>,
     /// The link being dispatched, while one is and a watch is declared; none while a group's frame
     /// is.
     hearing: HearingPlace,
-    table: StateLock<Table>,
-    /// The events the dispatch of a record holds, which the table names ([`HeardOwed`]). Outside its
-    /// lock, as a call reads its own past the lock.
-    room: HeardRoom<Told, HEARD_EVENTS, { caps::MAX_DECL_WATCHES }>,
+    /// The longest key a watch is taken on, the session's `MAX_KEYEXPR_BYTES` as its limits hold
+    /// it: a key no row of the session holds is refused before the table is locked.
+    longest_key: Quota,
+    marks: Marks,
     /// A row for each watch the build holds at most, made as the first watch takes it
     /// ([`Held::made`]): its watch reached with the table's lock held, its sink outside the lock
     /// ([`Row`]).
     rows: WatchRows<W>,
-    /// The longest key a watch is taken on, the session's `MAX_KEYEXPR_BYTES` as its limits hold
-    /// it: a key no row of the session holds is refused before the table is locked.
-    longest_key: Quota,
+    /// The events the dispatch of a record holds, which the table names ([`HeardOwed`]). Outside its
+    /// lock, as a call reads its own past the lock.
+    room: HeardRoom<Told, HEARD_EVENTS, { caps::MAX_DECL_WATCHES }>,
 }
 
 /// Where the link being dispatched is kept, read and written under the session's lock alone.

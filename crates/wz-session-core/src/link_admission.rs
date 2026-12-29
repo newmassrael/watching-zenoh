@@ -298,6 +298,12 @@ pub trait LinkAdmission: Send + Sync {
     fn waits(&self, _token: u64) -> bool {
         false
     }
+    /// The link `token` was taken on the listened endpoint in row `port`, which holds at most
+    /// `most` of the links taken on it at once: [`Self::reserve`] refuses one that finds as many of
+    /// them established. Told once the link is opened, before its handshake runs. An admission that
+    /// counts no endpoint's links by themselves holds none to it, the default.
+    #[cfg(feature = "link-capacity")]
+    fn taken_on(&self, _token: u64, _port: u8, _most: u16) {}
 }
 
 /// A link's place in a node's [`LinkAdmission`], released when the link's session is dropped.
@@ -338,9 +344,11 @@ enum LeaseAsk<'z> {
     Release(u64),
     HasRow(u64),
     Waits(u64),
+    #[cfg(feature = "link-capacity")]
+    TakenOn(u64, u8, u16),
 }
 
-/// `ask` put to `admission`: a token as it is, a verdict as 0 or 1, and 0 for a release.
+/// `ask` put to `admission`: a token as it is, a verdict as 0 or 1, and 0 for what is told.
 // Not written into its callers: the one body every lease of an admission asks through.
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 #[inline(never)]
@@ -358,6 +366,11 @@ fn answer_lease<A: LinkAdmission + ?Sized>(admission: &A, ask: LeaseAsk<'_>) -> 
         }
         LeaseAsk::HasRow(token) => u64::from(admission.has_row(token)),
         LeaseAsk::Waits(token) => u64::from(admission.waits(token)),
+        #[cfg(feature = "link-capacity")]
+        LeaseAsk::TakenOn(token, port, most) => {
+            admission.taken_on(token, port, most);
+            0
+        }
     }
 }
 
@@ -494,6 +507,13 @@ impl LinkLease {
         self.authority.asked(LeaseAsk::Waits(self.token)) != 0
     }
 
+    /// See [`LinkAdmission::taken_on`].
+    #[cfg(feature = "link-capacity")]
+    pub fn taken_on(&self, port: u8, most: u16) {
+        self.authority
+            .asked(LeaseAsk::TakenOn(self.token, port, most));
+    }
+
     /// See [`LinkAdmission::release`]. Called by the node when the link's face leaves, and by the
     /// drop of the lease when the session goes.
     pub fn release(&self) {
@@ -506,6 +526,16 @@ impl Drop for LinkLease {
     fn drop(&mut self) {
         self.release();
     }
+}
+
+/// The listened endpoint a link was taken on, where that states how many links it holds at once.
+#[cfg(all(feature = "alloc", feature = "link-capacity"))]
+#[derive(Clone, Copy, Debug)]
+struct PortCapacity {
+    /// The endpoint's row of the list the session listens on.
+    port: u8,
+    /// The most links taken on it that stand at once.
+    most: u16,
 }
 
 /// One link's row in a [`LinkBook`].
@@ -528,6 +558,10 @@ struct LinkRow {
     /// ([`LinkBook::reserve_joining`]).
     #[cfg(feature = "transport-multilink")]
     joins: bool,
+    /// What the endpoint the link was taken on holds, where it states that
+    /// ([`LinkBook::taken_on`]).
+    #[cfg(feature = "link-capacity")]
+    taken_on: Option<PortCapacity>,
 }
 
 /// Whether the link of `row` ran the multilink extension with its remote: never, in a build
@@ -687,6 +721,10 @@ fn rival_says(
 /// InitAck where a link to the same node is established. The dial role dials for a session with
 /// the node; one that stands is not dialled a second link, which a node that keeps one link to
 /// each node would cut and the dial role dial again for as long as the session stood.
+///
+/// Whether or not it judges the links of one node, a link taken on an endpoint that states how many
+/// it holds at once (`LinkBook::taken_on`, `link-capacity`) is refused where as many taken on it
+/// are established, as one past the links the session holds is.
 ///
 /// # Its rows
 ///
@@ -881,6 +919,8 @@ impl<P: SeqsGrow> LinkBook<P> {
             state: LinkState::Handshaking,
             #[cfg(feature = "transport-multilink")]
             joins: false,
+            #[cfg(feature = "link-capacity")]
+            taken_on: None,
         });
         if !written {
             return NO_ROW;
@@ -892,6 +932,36 @@ impl<P: SeqsGrow> LinkBook<P> {
     /// The row of the link `token`.
     fn row_mut(&mut self, token: u64) -> Option<&mut LinkRow> {
         self.links.iter_mut().find(|link| link.token == token)
+    }
+
+    /// See [`LinkAdmission::taken_on`].
+    #[cfg(feature = "link-capacity")]
+    pub fn taken_on(&mut self, token: u64, port: u8, most: u16) {
+        if let Some(link) = self.row_mut(token) {
+            link.taken_on = Some(PortCapacity { port, most });
+        }
+    }
+
+    /// Whether the endpoint the link `token` was taken on holds as many links beside it as it
+    /// states, those that `leave` for it not counted. One still in its handshake is not either: a
+    /// peer that never ends its own keeps no other out.
+    #[cfg(feature = "link-capacity")]
+    fn port_is_full(&self, token: u64, leaves: impl Fn(&LinkRow) -> bool) -> bool {
+        let Some(on) = self
+            .links
+            .iter()
+            .find(|link| link.token == token)
+            .and_then(|link| link.taken_on)
+        else {
+            return false;
+        };
+        let standing = self.links.iter().filter(|held| {
+            held.token != token
+                && held.state == LinkState::Established
+                && held.taken_on.is_some_and(|held| held.port == on.port)
+                && !leaves(held)
+        });
+        standing.count() >= usize::from(on.most)
     }
 
     /// See [`LinkAdmission::waits`]: a link taken off a port that has named its node and is
@@ -951,11 +1021,13 @@ impl<P: SeqsGrow> LinkBook<P> {
             };
             // Every rival is read before any is superseded: a link that is refused changes
             // nothing.
-            if self
+            let refused = self
                 .links
                 .iter()
-                .any(|rival| !taken_over(rival) && says(rival) == Some(SecondLink::Refuse))
-            {
+                .any(|rival| !taken_over(rival) && says(rival) == Some(SecondLink::Refuse));
+            #[cfg(feature = "link-capacity")]
+            let refused = refused || self.port_is_full(token, taken_over);
+            if refused {
                 // A link that waited is refused by the dial it waited for, and waits no more.
                 if let Some(link) = self.row_mut(token) {
                     link.zid = None;
@@ -987,6 +1059,10 @@ impl<P: SeqsGrow> LinkBook<P> {
                     && !(way.1 && joins(held))
             })
         {
+            return false;
+        }
+        #[cfg(feature = "link-capacity")]
+        if !self.judges && self.port_is_full(token, |_| false) {
             return false;
         }
         if let Some(link) = self.row_mut(token) {
@@ -1180,6 +1256,11 @@ where
 
     fn waits(&self, token: u64) -> bool {
         R::with_mutex_mut(&self.book, |book| book.waits(token))
+    }
+
+    #[cfg(feature = "link-capacity")]
+    fn taken_on(&self, token: u64, port: u8, most: u16) {
+        R::with_mutex_mut(&self.book, |book| book.taken_on(token, port, most));
     }
 }
 
@@ -1429,6 +1510,77 @@ mod book_tests {
                 );
             }
         }
+    }
+
+    /// A link taken on `port`, which holds `most` at once.
+    #[cfg(feature = "link-capacity")]
+    fn taken(node: &mut LinkBook, port: u8, most: u16) -> u64 {
+        let link = node.open(false);
+        node.taken_on(link, port, most);
+        link
+    }
+
+    /// A port holds as many links as its endpoint states, whether or not the table judges two links
+    /// of one node: the link past them is refused for good, waiting for nothing, until one of them
+    /// goes. A link counts once it is admitted and not while its handshake runs, and neither
+    /// another port's links, one of a port that states no count, nor a dialled one counts. Turned
+    /// red by a count that takes in a handshake or another port, one kept for a link that went, or
+    /// one read in one of the two tables alone (`LinkBook::port_is_full`).
+    #[cfg(feature = "link-capacity")]
+    #[test]
+    fn a_port_holds_as_many_links_as_its_endpoint_states() {
+        for judges in [true, false] {
+            let mut node = book(&[0x10]);
+            node.judge_links(judges);
+            let others = [node.open(false), node.open(true), taken(&mut node, 1, 1)];
+            for (link, zid) in others.into_iter().zip([0x21u8, 0x22, 0x23]) {
+                assert!(node.reserve(link, &[zid]) && node.confirm(link), "{judges}");
+            }
+            let [first, second, past] = [(); 3].map(|()| taken(&mut node, 0, 2));
+            assert!(node.reserve(first, &[0x01]), "{judges}");
+            assert!(node.reserve(second, &[0x02]), "{judges}: one stands");
+            assert!(!node.reserve(past, &[0x03]), "{judges}: two stand");
+            assert!(!node.waits(past), "{judges}: refused for good");
+            node.release(past);
+            let next = taken(&mut node, 0, 2);
+            node.release(first);
+            assert!(node.reserve(next, &[0x03]), "{judges}: one went");
+        }
+    }
+
+    /// A link the table would have wait for this node's own dial is refused at once by a full port,
+    /// which its wait would not empty; with room it waits, the CONTROL. Turned red by a table that
+    /// asks the port only of a link it admits.
+    #[cfg(feature = "link-capacity")]
+    #[test]
+    fn a_full_port_refuses_a_link_that_would_wait_for_a_dial() {
+        for (most, waits) in [(1, false), (2, true)] {
+            let mut node = book(&HIGH);
+            node.wait_for_own_dials(true);
+            let held = taken(&mut node, 0, most);
+            assert!(node.reserve(held, &[0x07]));
+            let dial = node.open(true);
+            assert!(node.reserve(dial, &LOW));
+            let crossing = taken(&mut node, 0, most);
+            assert!(!node.reserve(crossing, &LOW), "at most {most}");
+            assert_eq!(node.waits(crossing), waits, "at most {most}");
+        }
+    }
+
+    /// A link that takes the place of the one held to its node takes its place on the port too, and
+    /// the superseded one counts there no more. Turned red by a port that counts the link the new
+    /// one replaces.
+    #[cfg(all(feature = "link-capacity", feature = "carries-link-takeover"))]
+    #[test]
+    fn a_link_that_takes_over_takes_the_held_ones_place_on_a_full_port() {
+        let mut node = book(&LOW);
+        node.take_over_links(Some(every_held));
+        let held = taken(&mut node, 0, 1);
+        assert!(node.reserve(held, &HIGH));
+        let new = taken(&mut node, 0, 1);
+        assert!(node.reserve(new, &HIGH));
+        let past = taken(&mut node, 0, 1);
+        assert!(!node.reserve(past, &[0x03]), "CONTROL: another node's");
     }
 
     /// What retire-held was: the held link taken off a port and established is taken over.

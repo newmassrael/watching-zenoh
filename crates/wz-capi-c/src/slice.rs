@@ -209,7 +209,7 @@ pub(crate) unsafe fn loaned_slice_bytes<'a>(this_: *const z_loaned_slice_t) -> O
 /// CONSUME a moved slice: take its bytes, gravestone the caller's slot, and free
 /// the buffer when it was owned.
 ///
-/// The slice-side twin of [`crate::encoding::take_moved_encoding`], and the same
+/// The slice-side twin of [`crate::encoding::take_stated_encoding`], and the same
 /// argument applies: a `z_moved_*` parameter is consumed on every path, so a READ
 /// would leave the caller's owned value non-null and leak its buffer.
 ///

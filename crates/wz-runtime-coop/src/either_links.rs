@@ -1417,15 +1417,13 @@ where
         }
     }
 
-    fn tells_groups_apart(&self) -> bool {
+    fn groups_apart(&self) -> crate::group_transport::GroupsApart {
         match self {
-            Self::Left(links) => links.tells_groups_apart(),
-            Self::Right(links) => links.tells_groups_apart(),
-            // Either stack may carry a group, so both must tell groups apart.
+            Self::Left(links) => links.groups_apart(),
+            Self::Right(links) => links.groups_apart(),
+            // Either stack may carry a group, so what both give is what the session's groups have.
             #[cfg(feature = "link-settings")]
-            Self::Both(both) => {
-                both.system.tells_groups_apart() && both.program.tells_groups_apart()
-            }
+            Self::Both(both) => both.system.groups_apart().min(both.program.groups_apart()),
         }
     }
 }

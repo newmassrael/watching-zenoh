@@ -474,10 +474,6 @@ pub struct WindowsTcpListener {
 }
 
 impl WindowsTcpListener {
-    /// The connections that may queue on the port before the system refuses new ones: a node
-    /// takes them off in its next loop pass, so a handful covers clients arriving together.
-    const BACKLOG: i32 = 8;
-
     /// Listen on `at`, over a socket of its family (port 0: the system picks one, read back with
     /// [`StreamListen::local`]).
     pub fn bind(at: SocketAddr) -> Result<Self, WindowsNetError> {
@@ -522,7 +518,7 @@ impl WindowsTcpListener {
         set_flag(socket, ws::SOL_SOCKET, ws::SO_REUSEADDR).map_err(WindowsNetError::ReuseAddr)?;
         bind_at(socket, at)?;
         // SAFETY: value arguments on this listener's own socket.
-        if unsafe { ws::listen(socket, Self::BACKLOG) } != 0 {
+        if unsafe { ws::listen(socket, crate::LISTEN_BACKLOG) } != 0 {
             return Err(WindowsNetError::Listen(last_error()));
         }
         Ok(this)

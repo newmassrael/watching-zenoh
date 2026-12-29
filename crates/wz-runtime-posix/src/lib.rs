@@ -98,6 +98,13 @@ pub mod multicast;
 #[cfg(feature = "host-multicast")]
 pub mod scouting;
 
+/// The connections that may queue on a stream listener before the system leaves new ones
+/// unanswered, whichever family it listens in and whatever is carried on the stream: as many as
+/// zenoh-pico's listener holds
+/// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_LISTEN_MAX_CONNECTION_NB 10`),
+/// so nodes that start together are not kept for the retransmission of a dropped connect.
+const LISTEN_BACKLOG: core::ffi::c_int = 10;
+
 // The waits over several links of the heap profile (`net::PosixWaits`, `windows::WindowsWaits`).
 wz_runtime_coop::with_heap_link_seams! {
     /// How many sockets one wait over several links names to the system. The set lies on the

@@ -66,7 +66,8 @@ extern "C" {
  *
  * A peer of another key, or of another identity, is refused at once by a tls/
  * link. A dtls/ port tells such a peer nothing, so its dial waits as for a
- * peer that is not there, until the open's own timeout.
+ * peer that is not there, until the open's own timeout. No answer of either
+ * link tells whether it was the key or the identity.
  *
  * zp_config_get hands back an endpoint as the program wrote it, its psk
  * included. No log line, report or locator told to a peer holds the key.
@@ -492,11 +493,19 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * waits for room on the link or the group, in place of the session's wait for
  * room, and on a link at most the lease it advertises; 0 for the session's. A
  * message that may be dropped waits no longer than that, and never longer than
- * it would without it. A reply made in its queryable's callback does not wait,
- * but in a library whose every send waits for room in its call: the library
- * keeps some for a link with no room and refuses the next at once, so a program
- * with more to answer keeps the query with z_query_clone and answers from a
- * thread of its own. A reply such a thread makes to a query a link brought waits
+ * it would without it. A reply waits as a blocking message does, whatever
+ * congestion control its get stated, as zenoh-pico's does.
+ * The library keeps some replies for a link with no room. Since revision
+ * @abi-revision(callback-reply-waits), one past them made in its queryable's
+ * callback waits there where the callback-reply-waits policy is on, until the
+ * link has room or its peer acknowledged nothing for that wait, once for a peer
+ * that stopped: the next such replies to it are refused at once until it takes
+ * more. The session's other links are read meanwhile, and what they brought is
+ * handed to the callbacks after. With the policy off it is refused at once, and
+ * so it is, whatever the policy, in a step the program makes with
+ * zext_session_step, which waits for no room, and where the library has no
+ * thread to read the other links meanwhile. A program with more to answer keeps the query with z_query_clone
+ * and answers from a thread of its own. A reply such a thread makes to a query a link brought waits
  * for as long as the peer's host tells of more it took within each wait. It is
  * refused between one and two of its waits after the last byte
  * the peer acknowledged: its wait is send_ms as above, or, where the link states
@@ -564,7 +573,15 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * and a group's; a group is sent every write under each, as no member of it
  * speaks for the others. z_open refuses one stated in a session that routes for
  * other nodes (ZEXT_ERR_CONFIG_INVALID_VALUE), whose routing tables decide
- * where its writes go. */
+ * where its writes go.
+ *
+ * Since the same revision, max_links says how many links taken on this endpoint
+ * the session holds at once, 1 to 65535; a peer past them is refused at the end
+ * of its handshake, as a second link to a node the session holds is, and never
+ * was a peer of the session. 0 for the session's limit alone, which holds beside
+ * every max_links. A link counts from the end of its handshake until it is
+ * gone, so a peer that ends none keeps no other out. An endpoint of several
+ * addresses counts each address by itself. */
 typedef struct zext_link_settings_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -617,9 +634,9 @@ zext_link_settings_default(zext_link_settings_t *settings);
  * byte set past this library's, for ZEXT_LINK_CARRIER_PROGRAM in a build
  * without the app-transport capability, and for a member from send_ms on in one
  * without link-times, for a write_filter in one without link-write-filter and
- * for a max_links; Z_EINVAL for a locator that is
+ * for a max_links in one without link-capacity; Z_EINVAL for a locator that is
  * empty or not UTF-8, a width, carrier, crossing or write_filter code no
- * constant names, an
+ * constant names, a max_links past 65535, an
  * initial_sn_stated or first_open_stated byte other than false or true, a
  * first_open_ms without it, a reserved byte set, a retry_most_ms with no
  * retry_ms, and an origin past the ring of the width the
@@ -638,7 +655,9 @@ zext_link_settings_default(zext_link_settings_t *settings);
  * crossing stated for a group or a join_interval_ms, max_members or
  * group_keep_alive for a link, a keep_alive or a group_keep_alive of 1 or 2 where
  * the session's keep-alive-pace is tick, which leaves a line that lives silent
- * for its whole lease, and the program's transport stated for a link of
+ * for its whole lease, a max_links past what the session holds or stated for
+ * an endpoint the config does not listen on (a path's holds for each endpoint
+ * the path bundles), and the program's transport stated for a link of
  * a config handed none; a link a statement moves to the system's sockets or to
  * the program's transport is judged as the same locator over that stack is.
  * A session whose links ride both stacks is opened over both, each link on
@@ -659,12 +678,13 @@ zext_config_set_link_settings(z_loaned_config_t *config, const char *locator,
  * place of the listener's; the taken link's handshake keeps its listener's
  * handshake_ms, init_phase_ms and open_phase_ms, the node being named after it
  * began. A node's statement names no carrier and no first_open_ms, both read
- * before the node is known, and no join_interval_ms, max_members or
- * group_keep_alive.
+ * before the node is known, no max_links, which is a listener's, and no
+ * join_interval_ms, max_members or group_keep_alive.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL config, zid or settings; Z_EINVAL for a zid
- * of zeros, a carrier, first_open_ms, join_interval_ms, max_members or
- * group_keep_alive stated, and every refusal zext_config_set_link_settings
+ * of zeros, a carrier, first_open_ms, max_links, join_interval_ms,
+ * max_members or group_keep_alive stated, and every refusal
+ * zext_config_set_link_settings
  * answers for the statement itself; ZEXT_ERR_POLICY_OFF as it answers;
  * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no room for a new node. A refused call leaves the config as it
  * was, the earlier statement of the node included. z_open then refuses with
@@ -835,11 +855,9 @@ ZEXT_API void ZEXT_CALL zext_group_options_default(zext_group_options_t *options
  * ZEXT_ERR_CONFIG_INVALID_VALUE more groups, the listen key's among them, than
  * the session's MAX_SESSION_GROUPS admits (zext/limits states it, up to the
  * build's), a group joined twice and a batch past the session's multicast
- * batch; with ZEXT_ERR_GROUP_DESTINATION_UNKNOWN two groups on one port, or
- * one group on two interfaces, whose links cannot tell their datagrams apart
- * (in a library without the group-shared-port capability, or over a
- * program's transport whose table does not state the datagram fact,
- * transport.h SEVERAL GROUPS); with ZEXT_ERR_UNSUPPORTED a loopback stated
+ * batch; with ZEXT_ERR_GROUP_DESTINATION_UNKNOWN two groups on one port whose
+ * datagrams the links cannot tell apart (errors.h states which are told
+ * apart); with ZEXT_ERR_UNSUPPORTED a loopback stated
  * for a group that rides the program's transport, whose sockets are the
  * program's.
  * Requires: session-groups. Stable. */

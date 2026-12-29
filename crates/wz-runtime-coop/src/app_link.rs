@@ -72,7 +72,7 @@ use crate::erased_socket::{
 };
 use crate::group_transport::{
     GroupBuffer, GroupHalves, GroupLent, GroupOpen, GroupReceive, GroupRx, GroupSend, GroupSource,
-    GroupTransport, RxBytes, SplitGroup,
+    GroupTransport, GroupsApart, RxBytes, SplitGroup,
 };
 use crate::ip_link::BodyOf;
 use crate::ip_stack::{IpPump, LinkPlace};
@@ -2851,12 +2851,17 @@ where
     }
 
     // The table hands each group link the datagrams sent to its group alone where the program
-    // hands each group datagram's destination (`HeldTable::received_meta`).
-    fn tells_groups_apart(&self) -> bool {
-        self.transport
-            .transport
-            .datagram_facts()
-            .contains(DatagramFacts::DESTINATION)
+    // hands each group datagram's destination (`HeldTable::received_meta`), and those of its
+    // interface alone where it hands that as well.
+    fn groups_apart(&self) -> GroupsApart {
+        let facts = self.transport.transport.datagram_facts();
+        if !facts.contains(DatagramFacts::DESTINATION) {
+            GroupsApart::ByNothing
+        } else if facts.contains(DatagramFacts::INTERFACE) {
+            GroupsApart::ByInterface
+        } else {
+            GroupsApart::ByAddress
+        }
     }
 
     // A group the program joins names the interface it is joined on, as a listen on a group's
@@ -2876,16 +2881,7 @@ where
         if options.loopback.is_some() {
             return Err(LinkOpenError::Unsupported);
         }
-        // A destination tells apart groups that share a port, but not one group joined on two
-        // interfaces: that takes the interface each datagram arrived on as well.
-        let facts = self.transport.transport.datagram_facts();
-        if facts.contains(DatagramFacts::DESTINATION)
-            && !facts.contains(DatagramFacts::INTERFACE)
-            && joined.on_another_interface()
-        {
-            return Err(LinkOpenError::GroupPortShared);
-        }
-        let first = joined.port_of(self.tells_groups_apart())?.is_none();
+        let first = joined.port_of(self.groups_apart())?.is_none();
         // A session that lent a table of group buffers gives the group one of them, and a group
         // that finds every one held is not joined; one that sized them has the group make its own
         // of that length; given none, the group makes its own of the widest datagram.
@@ -4669,7 +4665,7 @@ mod tests {
             let facts = DatagramFacts::from_bits(facts).expect("facts this build reads");
             transport.with(|table| table.state_datagram_facts(facts));
             let links = AppLinks::new(session(&transport, 64)).woken();
-            let apart = links.tells_groups_apart();
+            let apart = links.groups_apart();
             let (first, other) = (group_of(FIRST), group_of(second));
             let first_port = core::cell::Cell::new(None);
             let _first = links
@@ -4701,17 +4697,17 @@ mod tests {
         let other_iface = "udp/239.7.7.1:7447#iface=lan8";
         let own_port = "udp/239.7.7.3:7448#iface=lan7";
         let shared = Err(LinkOpenError::GroupPortShared);
-        assert_eq!(join(0, beside), (false, shared));
-        assert_eq!(join(1, beside), (true, Ok(())));
+        assert_eq!(join(0, beside), (GroupsApart::ByNothing, shared));
+        assert_eq!(join(1, beside), (GroupsApart::ByAddress, Ok(())));
         assert_eq!(
             join(1, other_iface),
-            (true, shared),
+            (GroupsApart::ByAddress, shared),
             "the interface is not told"
         );
-        assert_eq!(join(3, other_iface), (true, Ok(())));
+        assert_eq!(join(3, other_iface), (GroupsApart::ByInterface, Ok(())));
         assert_eq!(
             join(0, own_port),
-            (false, Ok(())),
+            (GroupsApart::ByNothing, Ok(())),
             "CONTROL: a port of its own"
         );
     }
