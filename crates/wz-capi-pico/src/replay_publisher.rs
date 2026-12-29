@@ -3123,6 +3123,135 @@ mod tests {
             }
         }
 
+        /// Another cache of the session, of one frame, whose answers the test makes by hand.
+        struct AnotherCache {
+            publisher: z_owned_publisher_t,
+            cache: zext_owned_replay_publisher_t,
+            _storage: Vec<u8>,
+        }
+
+        impl AnotherCache {
+            unsafe fn of(served: &Served) -> Self {
+                let session = z_session_loan(served.session.place());
+                let mut publisher: z_owned_publisher_t = core::mem::zeroed();
+                let key = view(c"demo/replay/another");
+                let key = z_view_keyexpr_loan(&key);
+                let declared = z_declare_publisher(session, &mut publisher, key, core::ptr::null());
+                assert_eq!(declared, Z_OK);
+                let shape = zext_replay_shape_t {
+                    struct_size: size_of::<zext_replay_shape_t>(),
+                    frame_max: 8,
+                    depth: 1,
+                    instances: 1,
+                };
+                let mut size = 0;
+                let sized = zext_replay_publisher_storage_size(&shape, &mut size);
+                assert_eq!(sized, Z_OK);
+                let mut storage = alloc::vec![0u8; size];
+                let mut cache = zext_owned_replay_publisher_t::null_value();
+                let made = zext_replay_publisher_new(
+                    &mut cache,
+                    session,
+                    z_publisher_loan(&publisher),
+                    storage.as_mut_ptr(),
+                    storage.len(),
+                    &shape,
+                    core::ptr::null_mut(),
+                );
+                assert_eq!(made, Z_OK);
+                let (now_ms, frame) = (served.world.now_ms(), b"frame");
+                let loan = zext_replay_publisher_loan(&cache);
+                let recorded =
+                    zext_replay_publisher_record(loan, 0, now_ms, frame.as_ptr(), frame.len());
+                assert_eq!(recorded, Z_OK);
+                Self {
+                    publisher,
+                    cache,
+                    _storage: storage,
+                }
+            }
+
+            unsafe fn shared(&self) -> Arc<Shared> {
+                let loan = zext_replay_publisher_loan(&self.cache);
+                Arc::clone(&handle_of(loan).expect("a cache").shared)
+            }
+
+            unsafe fn end(mut self) {
+                zext_replay_publisher_drop(zext_replay_publisher_move(&mut self.cache));
+                z_publisher_drop(z_publisher_move(&mut self.publisher));
+            }
+        }
+
+        /// Two caches of a session that waits for 31 queries of the program's, one place left, which an
+        /// answer of the one has, and questions that wait for a place of the other: whoever frees those
+        /// places, in a put of the program's as likely as any, begins the answers and sends none, and
+        /// all are whole once their links were looked at. The CONTROLS are that the one has the last
+        /// place and that the questions wait. Turned red by an answer sent on by whoever freed its place,
+        /// the session having none to wait for its link's room: one of each question, for as long as
+        /// peers ask.
+        #[test]
+        fn whoever_frees_a_place_beside_another_cache_answers_no_question() {
+            const QUESTIONS: usize = 8;
+            // SAFETY: handles of this frame, over sessions of the world's, let go of below; the node
+            // stands until each query it waits for was let go of and the world rested.
+            unsafe {
+                let served = Served::new();
+                let another = AnotherCache::of(&served);
+                let (one, other) = (another.shared(), served.shared());
+                let (gets, mut queries, mut queryable) = served.kept(MOST_QUERIES + 1);
+                let node = Box::new(UnsafeCell::new(awaiting(nothing, ZEXT_AFTER_ANSWER_OVER)));
+                let [query, unplaced] = [0; 2].map(|at| queries.remove(at));
+                for of in &queries {
+                    let code = zext_interface_after_answer(of.loan(), node.get());
+                    assert_eq!(code, Z_OK);
+                }
+                let taken = || locked(&other.cache).as_mut().and_then(|of| of.take_place());
+                let places = Vec::from_iter(core::iter::from_fn(taken));
+                assert_eq!(places.len(), MOST_ANSWERS);
+                let asked = [(); QUESTIONS].map(|()| served.asks(ASKED));
+                served.world.turns_to_rest();
+                let told = || asked.each_ref().map(|get| get.told());
+                assert_eq!(told(), [[0; 3]; QUESTIONS], "CONTROL: they wait");
+
+                // The world is not turned from here on, so no look brings the room the one waits for.
+                let place = locked(&one.cache).as_mut().and_then(|of| of.take_place());
+                let answer = place.expect("a place");
+                one.begin(answer, query.loan());
+                let _ = locked(&one.line).line_up(answer, || None::<(Kept, ())>);
+                one.wait_for_room(answer, query, None);
+                one.with_turn(|room| one.go_on(room));
+                assert!(is_full(&unplaced), "CONTROL: the one has the last place");
+                if let Some(cache) = locked(&other.cache).as_mut() {
+                    for answer in places {
+                        cache.leave_answer(answer, true);
+                    }
+                }
+                let sent = served.world.sends_of(&served.session);
+                other.place_came();
+                let sends = served.world.sends_of(&served.session) - sent;
+                assert_eq!(sends, 0, "answered by whoever freed the places");
+                let free = core::iter::from_fn(taken).count();
+                assert_eq!(free, MOST_ANSWERS - QUESTIONS, "each begun");
+                served.world.turns_until("the answers to end", || {
+                    served.ended.load(Ordering::Relaxed) == QUESTIONS + 1
+                });
+                for get in asked.iter().chain([&gets[0]]) {
+                    assert_eq!(get.told()[..2], [1, 0], "the frame, and no error");
+                }
+
+                queries.push(unplaced);
+                for of in queries {
+                    of.let_go(Settled::ended(Told::short()));
+                }
+                served.world.turns_to_rest();
+                drop(node);
+                drop((one, other));
+                z_queryable_drop(z_queryable_move(&mut queryable));
+                another.end();
+                served.end();
+            }
+        }
+
         /// The wait for room of an answer a full session has no place for ends with its link, and with
         /// its session: its run comes once, which gives the answer's place back or finds the cache's own
         /// drop did, and lets go of the one share of the state it holds. The CONTROL is that the session

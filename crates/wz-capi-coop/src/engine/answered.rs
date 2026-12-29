@@ -323,10 +323,8 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     /// the rest; the end of an answer whose link went is told here, as none comes behind it.
     ///
     /// Each node kept past the table (`AnswerWaits::keep_past`) is run once by a `quiet` call that finds
-    /// a place for it, or a link it may wait for looked at, and one more for each run of the table's the
-    /// call makes, which may free the place a node kept meanwhile waits for. Where a call that is not
-    /// `quiet` frees one, a look at that query's link is asked for, or the node run here where the link
-    /// went. Called with nothing of the session held.
+    /// a link it may wait for looked at: a place that is free is not the room it waits for. Called with
+    /// nothing of the session held.
     pub(super) fn run(
         &self,
         over: &dyn Fn(bool, QueryRow) -> bool,
@@ -341,10 +339,9 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         let (mut left, mut rests) = (MOST_PUTS, false);
         #[cfg(wz_owes_answers)]
         let (mut ends, leaves) = (MOST_QUERIES, Cell::new(PutFaces::none(0)));
-        // The runs left of nodes kept past the table, whether they were counted, and the link of the
-        // query taken last.
+        // The runs left of the nodes kept past the table, and whether they were counted.
         #[cfg(wz_owes_answers)]
-        let (mut past, mut counted, of) = (0_u32, !quiet, Cell::new(0));
+        let (mut past, mut counted) = (0_u32, !quiet);
         let mut runs = (!quiet).then_some(0);
         while self.waits.load(Ordering::SeqCst) {
             let mut nodes = self.nodes.lock();
@@ -356,10 +353,6 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
                     let over = over(room, QueryRow { generation, rid });
                     #[cfg(wz_owes_answers)]
                     let over = over && (room || ends != 0 || !reads(link, &leaves, generation));
-                    #[cfg(wz_owes_answers)]
-                    if over {
-                        of.set(generation);
-                    }
                     over
                 },
                 &|| {
@@ -375,22 +368,16 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
                 *runs > 0,
             );
             #[cfg(wz_owes_answers)]
-            let taken = if taken.is_some() {
-                past = past.saturating_add(1);
-                taken
-            } else {
-                if !core::mem::replace(&mut counted, true) {
-                    // Before their runs ask anew, which a look that comes then is for.
-                    past = past.max(nodes.past_due(self.looked.swap(false, Ordering::SeqCst)));
+            let taken = taken.or_else(|| {
+                // Before their runs ask anew, which a look that comes then is for.
+                if !core::mem::replace(&mut counted, true)
+                    && self.looked.swap(false, Ordering::SeqCst)
+                {
+                    past = nodes.count_past();
                 }
-                let runs = past != 0 && nodes.past_due(true) != 0;
-                if runs && (quiet || !reads(link, &leaves, of.get())) {
-                    past = past.saturating_sub(1);
-                    nodes.take_past()
-                } else {
-                    None
-                }
-            };
+                past = past.checked_sub(1)?;
+                nodes.take_past()
+            });
             self.tell(&nodes);
             #[cfg(wz_owes_answers)]
             let links = taken.is_none() && nodes.stands_for_links();
@@ -1274,14 +1261,13 @@ mod tests {
     }
 
     /// What waits for the room of a query a full table has no place for is kept past it and run once: by
-    /// the call of a read that looked at a link whose room was asked for, or that finds a place, by the
-    /// call that frees one where that query's link went, and as the table goes. The call of a put that
-    /// frees one asks for a look at that link and runs nothing of it. Turned red by a wait refused for
-    /// want of a place, by a run no look and no place is behind, by one that goes on in the put, or by a
-    /// node nobody runs.
+    /// the call of a read that looked at a link whose room was asked for, and as the table goes. A place
+    /// that is freed runs none of it, whether by the call of a put or of a read, and whether that query's
+    /// link stands: it is no room. Turned red by a wait refused for want of a place, by a run no look is
+    /// behind, or by a node nobody runs.
     #[cfg(wz_owes_answers)]
     #[test]
-    fn what_waits_past_the_table_runs_once_there_may_be_a_place() {
+    fn what_waits_past_the_table_runs_once_a_link_was_looked_at() {
         unsafe extern "C" fn count(context: *mut core::ffi::c_void) {
             // SAFETY: the counter below, which outlives the table.
             let ran = unsafe { &*context.cast::<Cell<u32>>() };
@@ -1313,28 +1299,24 @@ mod tests {
             generation,
             rid: rid as RequestId,
         };
-        let asked = Cell::new(0);
         let run = |over: Option<QueryRow>, quiet: bool| {
             table.run(
                 &|_, row| Some(row) == over,
                 &PortCallbacks::run_after,
                 FacesAsked {
                     looked: &|_| true,
-                    ask: &|faces, at_once| {
-                        assert!(at_once && faces.contains(4) && faces.len() == 1);
-                        asked.set(asked.get() + 1);
-                    },
+                    ask: &|_, _| unreachable!("no look is asked for"),
                     leave: &|_, _| unreachable!("no link keeps a put"),
                 },
                 &LinkAsk {
                     over: &|_, _| unreachable!("no node stands for a link"),
-                    stands: &|place, generation| generation != GONE && place == 4,
+                    stands: &|_, generation| generation != GONE,
                     asks: &|_| unreachable!("no node stands for a link"),
                     lost: &|_, _, _| unreachable!("no node stands for a link"),
                 },
                 quiet,
             );
-            (ended.get(), ran.get(), asked.get())
+            (ended.get(), ran.get())
         };
         assert_eq!(keep(&ends, of(GONE, 0)), Ok(true));
         for rid in 1..MOST_QUERIES {
@@ -1342,24 +1324,22 @@ mod tests {
         }
         assert_eq!(keep(&room, ANOTHERS), Ok(false), "past the table");
         assert_eq!(keep(&room, ANOTHERS), Err(AfterRefused::Waits), "once");
-        assert_eq!(run(None, true), (0, 0, 0), "CONTROL: no look, no place");
+        assert_eq!(run(None, true), (0, 0), "CONTROL: no look");
+        assert_eq!(run(Some(of(1, 1)), false), (1, 0), "a put's call");
+        assert_eq!(run(Some(of(GONE, 0)), false), (2, 0), "of a link that went");
+        assert_eq!(run(Some(of(1, 2)), true), (3, 0), "a read's");
         table.room_looked();
-        assert_eq!(run(None, true), (0, 1, 0), "looked at");
-        assert_eq!(run(None, true), (0, 1, 0), "once");
+        assert_eq!(run(None, false), (3, 0), "left to the read");
+        assert_eq!(run(None, true), (3, 1), "looked at");
+        assert_eq!(run(None, true), (3, 1), "once");
 
-        assert_eq!(keep(&room, ANOTHERS), Ok(false));
-        assert_eq!(run(Some(of(1, 1)), false), (1, 1, 1), "left to a look");
-        assert_eq!(run(None, true), (1, 2, 1), "which finds a place");
-
-        assert_eq!(keep(&ends, of(1, 1)), Ok(true));
-        assert_eq!(keep(&room, ANOTHERS), Ok(false));
-        assert_eq!(run(Some(of(GONE, 0)), false), (2, 3, 1), "its link went");
-
-        assert_eq!(keep(&ends, of(1, 0)), Ok(true));
+        for rid in 0..3 {
+            assert_eq!(keep(&ends, of(1, rid)), Ok(true));
+        }
         assert_eq!(keep(&room, ANOTHERS), Ok(false));
         drop(table);
-        let all = 2 + MOST_QUERIES as u32;
-        assert_eq!((ended.get(), ran.get()), (all, 4), "each as the table goes");
+        let all = 3 + MOST_QUERIES as u32;
+        assert_eq!((ended.get(), ran.get()), (all, 2), "each as the table goes");
     }
 
     /// An answer that ends inside the run of a link's node is told by the call that has that run under

@@ -1435,6 +1435,8 @@ pub struct AnswerLine<Q> {
     sending: bool,
     /// How many more of them that thread goes on with in its turn.
     left: u32,
+    /// How many more of the queries that wait for a place it begins in its turn.
+    begins: u32,
     /// The place behind that of the answer gone on with last, from which the next is looked for: the
     /// place of one that is over is taken at once by the next question of whoever asks fastest, so one
     /// looked for from the first place on would be that peer's each time.
@@ -1489,16 +1491,19 @@ impl<Q: Waits> AnswerLine<Q> {
             waiting: None,
             sending: false,
             left: 0,
+            begins: 0,
             next: 0,
         }
     }
 
     /// The turn to send the answers is the caller's, to go on with `most` of those that are under way.
     /// While it does it reads nothing, and the peers whose links others read ask on: past its own, each it
-    /// goes on with is one that whoever it reads for waits behind.
+    /// goes on with is one that whoever it reads for waits behind. Of those that wait for a place it begins
+    /// as many as there are places ([`Self::next_ready`]).
     fn take_turn(&mut self, most: u32) {
         self.sending = true;
         self.left = most;
+        self.begins = MOST_ANSWERS as u32;
     }
 
     fn stop(&mut self, answer: Answer, waits: bool, query: Q, at: Within) {
@@ -1600,10 +1605,12 @@ impl<Q: Waits> AnswerLine<Q> {
     /// long as they ask. So its turn ends: each answer that is ready then is left until its link has
     /// room, which `asks` has the session tell of, whose run goes on with it. One `asks` says no for is
     /// gone on with here. The turn is given back with the last of them, so no room and no place that comes
-    /// between the two is lost.
+    /// between the two is lost. Other threads free places meanwhile, for as many queries as come: once it
+    /// began as many as there are places, those that wait yet are left to the run of an answer that waits
+    /// for room, whose turn begins them, and are begun here only where no answer does.
     pub fn next_ready(
         &mut self,
-        place: impl FnOnce() -> AnswerPlace,
+        mut place: impl FnMut() -> AnswerPlace,
         asks: impl FnMut(&Q) -> bool,
     ) -> Option<NextAnswer<Q>> {
         let mut next = None;
@@ -1611,15 +1618,26 @@ impl<Q: Waits> AnswerLine<Q> {
             self.left = self.left.saturating_sub(1);
             next = self.goes_on();
         }
-        if next.is_none() {
-            next = self.leaves_the_queue(place);
+        if next.is_none() && self.begins != 0 {
+            self.begins = self.begins.saturating_sub(1);
+            next = self.leaves_the_queue(&mut place);
         }
         if next.is_none() {
             self.hand_on(asks);
             next = self.goes_on();
         }
+        if next.is_none() && !self.awaits_room() {
+            next = self.leaves_the_queue(&mut place);
+        }
         self.sending = next.is_some();
         next
+    }
+
+    /// Whether an answer waits for its link's room, whose run comes.
+    fn awaits_room(&self) -> bool {
+        self.rows
+            .iter()
+            .any(|row| matches!(row, Row::Stopped { waits: true, .. }))
     }
 
     /// Leave each answer that is ready until its link has room, where `asks` says that is told.
@@ -2188,6 +2206,53 @@ mod tests {
         assert_eq!(line.next_ready(taken, told), goes_on, "not told of");
         assert_eq!(line.next_ready(taken, UNASKED), None, "the others wait");
         assert!(line.room_came(), "the turn is given anew");
+    }
+
+    /// A turn ends though others free places for as long as it lasts, with queries that wait for one: it
+    /// begins as many as there are places, and the run of an answer that waits for room then begins as
+    /// many again. Where none waits, the queries being of links that went, the turn ends each of them, as
+    /// no run would come for the rest. Turned red by a turn that begins every query that waits, or by one
+    /// given back with queries that nothing begins.
+    #[test]
+    fn a_turn_begins_as_many_queries_as_there_are_places() {
+        const QUERIES: usize = 2 * MOST_ANSWERS + 1;
+        for told in [true, false] {
+            let mut line = AnswerLine::<Vec<usize>>::new();
+            for query in 0..QUERIES {
+                let kept = line.arrives(|| AnswerPlace::Taken, || Some((vec![query], ())));
+                assert_eq!(kept, Arrives::Waits(()));
+            }
+            let mut begun = Vec::<usize>::new();
+            let mut ended = 0;
+            let mut turns = Vec::new();
+            while (turns.is_empty() && line.place_came()) || line.room_came() {
+                let from = begun.len();
+                loop {
+                    let at = begun.len() % MOST_ANSWERS;
+                    let place = || AnswerPlace::Free(Answer::at(at).unwrap());
+                    match line.next_ready(place, |_| told) {
+                        Some(NextAnswer::Begins(answer, query)) => {
+                            begun.extend(&query);
+                            line.is_ready(answer, query);
+                        }
+                        Some(NextAnswer::GoesOn(..)) => ended += 1,
+                        Some(NextAnswer::Never(_)) => unreachable!("the cache stands"),
+                        None => break,
+                    }
+                }
+                turns.push(begun.len() - from);
+                assert!(turns.len() <= QUERIES, "CONTROL: the turns end");
+            }
+            assert!(
+                begun.iter().copied().eq(0..QUERIES),
+                "{told}: in their order"
+            );
+            if told {
+                assert_eq!(turns, [MOST_ANSWERS, MOST_ANSWERS, 1, 0]);
+            } else {
+                assert_eq!((turns.len(), ended), (1, QUERIES), "each by the one turn");
+            }
+        }
     }
 
     /// Questions of a test, by who asks each: a line of them, the one that came first at its head.
