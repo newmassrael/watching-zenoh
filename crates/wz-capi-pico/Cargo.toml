@@ -1256,8 +1256,8 @@ unknown-retraction-count = [
 # its session's limits and, with process pools, the values a program holds apart from any
 # session, judged at the insert and read by the open (`src/config_limits.rs`). A parity contract
 # of the zenoh preset: on in a build that names nothing and off in the zenoh-pico preset, whose
-# config holds the key unread as zenoh-pico's holds a key it does not know, and whose every session
-# opens each table at the preset's bound (`session::opening_limits`). This crate reads the key. A
+# every session opens each table at the preset's bound (`session::opening_limits`) and whose open
+# refuses a config that states the key. This crate reads the key. A
 # stated limit sizes the session's arena, so the cooperative engine lays that session's rows out
 # from its config at the open (`wz-capi-coop`'s `runtime-plan`). A session whose config states
 # none opens by the region the build laid out for its kind where the library is paged in, and an
