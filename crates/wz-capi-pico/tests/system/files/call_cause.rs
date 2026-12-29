@@ -388,12 +388,11 @@ pub(super) mod stand_ins {
                 })
                 .map(|dial| CString::new(dial).expect("a locator holds no NUL"))
                 .collect();
-            // Not joined: a dial that never comes would leave it waiting for one.
-            let (over, ended) = std::sync::mpsc::channel::<()>();
+            // Not joined: a dial that never comes would leave it waiting for one. It ends its side as
+            // the session does, which a close may wait for.
             if up.is_some() {
                 std::thread::spawn(move || {
-                    let _held = answered(&at);
-                    let _ = ended.recv();
+                    let _ = std::io::copy(&mut answered(&at), &mut std::io::sink());
                 });
             }
             let before = record().serial;
@@ -407,7 +406,9 @@ pub(super) mod stand_ins {
                     (Z_CONFIG_LISTEN_KEY, listens.as_c_str()),
                     (Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, c"true"),
                 ];
-                let dials = dials.iter().map(|at| (Z_CONFIG_CONNECT_KEY, at.as_c_str()));
+                // The locator stated last is the session's first row, as zenoh-pico walks them.
+                let dials = dials.iter().rev();
+                let dials = dials.map(|at| (Z_CONFIG_CONNECT_KEY, at.as_c_str()));
                 for (key, value) in stated.into_iter().chain(dials) {
                     let config = z_config_loan_mut(&mut config);
                     assert_eq!(zp_config_insert(config, key, value.as_ptr()), Z_OK);
@@ -416,7 +417,6 @@ pub(super) mod stand_ins {
                 z_open(&mut session, z_config_move(&mut config), null())
             };
             let told = record();
-            drop(over);
             let number = std::io::Error::from_raw_os_error(told.native).kind();
             (
                 (code, told.result, told.serial.wrapping_sub(before)),
