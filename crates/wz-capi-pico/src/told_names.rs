@@ -4,84 +4,138 @@
 //! The names of a setting the library was handed and does not read, told to its log: as many lines
 //! as they take, each whole in a message of it.
 
-use core::fmt::{self, Write};
-use core::ops::Range;
-
 use wz_session_core::caps::LOG_MESSAGE_BYTES;
 
-/// Writes the name of the `nth` of them.
-pub(crate) type NameOf<'n> = &'n dyn Fn(usize, &mut dyn Write) -> fmt::Result;
+/// The bytes a line is made in: those of a message, and those of the name that did not fit in it.
+const ROOM: usize = LOG_MESSAGE_BYTES * 2;
 
-/// One line: what the names are, and some of them.
-struct Line<'n> {
-    before: &'n str,
-    names: Range<usize>,
-    name: NameOf<'n>,
+/// What stands between two names of a line.
+const APART: &str = ", ";
+
+/// Writes the name at a place of a table of names, a piece at a time ([`Told::push`]).
+pub(crate) type NameAt = fn(usize, &mut Told<'_>);
+
+/// The line being told: what its names are, and the names.
+pub(crate) struct Told<'b> {
+    before: &'b str,
+    /// Where a line goes once no other name fits in it.
+    log: fn(&str),
+    line: [u8; ROOM],
+    len: usize,
+    /// Where the last whole name ends.
+    whole: usize,
 }
 
-impl fmt::Display for Line<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.before)?;
-        for nth in self.names.clone() {
-            if nth != self.names.start {
-                f.write_str(", ")?;
-            }
-            (self.name)(nth, f)?;
+impl<'b> Told<'b> {
+    /// The line of no name yet, whose names are what `before` says.
+    pub(crate) fn new(before: &'b str) -> Self {
+        Self::told_to(before, |line| wz_session_core::diag_warn!("{line}"))
+    }
+
+    fn told_to(before: &'b str, log: fn(&str)) -> Self {
+        let mut told = Self {
+            before,
+            log,
+            line: [0; ROOM],
+            len: 0,
+            whole: 0,
+        };
+        told.push(before);
+        told.whole = told.len;
+        told
+    }
+
+    /// Add `text` to the name being written. A name longer than the line's room loses the piece
+    /// that passes it, as the log cuts a message too long for it.
+    pub(crate) fn push(&mut self, text: &str) {
+        let end = self.len.saturating_add(text.len());
+        if let Some(room) = self.line.get_mut(self.len..end) {
+            room.copy_from_slice(text.as_bytes());
+            self.len = end;
         }
-        Ok(())
+    }
+
+    /// The name written since the last is whole: it stays in the line where the message holds it,
+    /// or the line is told without it and it begins the next.
+    #[inline(never)]
+    pub(crate) fn end_name(&mut self) {
+        let first = self.before.len();
+        if self.len > LOG_MESSAGE_BYTES && self.whole > first {
+            self.tell_whole();
+            let from = self.whole.saturating_add(APART.len());
+            let moved = self.len.saturating_sub(from);
+            self.line
+                .copy_within(from..from.saturating_add(moved), first);
+            self.len = first.saturating_add(moved);
+        }
+        self.whole = self.len;
+        self.push(APART);
+    }
+
+    /// Tell the names that are whole, where the line has one.
+    pub(crate) fn finish(&self) {
+        if self.whole > self.before.len() {
+            self.tell_whole();
+        }
+    }
+
+    fn tell_whole(&self) {
+        (self.log)(self.text());
+    }
+
+    /// The line up to its last whole name.
+    fn text(&self) -> &str {
+        // Whole texts alone are written into it.
+        let whole = self.line.get(..self.whole).unwrap_or_default();
+        core::str::from_utf8(whole).unwrap_or_default()
     }
 }
 
-/// How many bytes are written into it.
-struct Width(usize);
-
-impl Write for Width {
-    fn write_str(&mut self, text: &str) -> fmt::Result {
-        self.0 = self.0.saturating_add(text.len());
-        Ok(())
+/// Tell the log, as a warning, that the names `name` writes of `places`, a bit a place, are what
+/// `before` says, in as many lines as they take: nothing where there are none.
+pub(crate) fn tell(before: &str, places: u128, name: NameAt) {
+    if places != 0 {
+        tell_in(Told::new(before), places, name);
     }
 }
 
-/// Tell the log, as a warning, that the `count` names `name` writes are what `before` says, in as
-/// many lines as they take: nothing where there are none. A name too long for a line of its own is
-/// cut where the log cuts a message.
 // Only an open that has something to tell comes here.
 #[cold]
 #[inline(never)]
-pub(crate) fn tell(before: &str, count: usize, name: NameOf<'_>) {
-    let mut from = 0;
-    while from < count {
-        let line = line_from(before, from..count, name);
-        from = line.names.end;
-        wz_session_core::diag_warn!("{line}");
+fn tell_in(mut told: Told<'_>, places: u128, name: NameAt) {
+    let mut left = places;
+    while left != 0 {
+        name(left.trailing_zeros() as usize, &mut told);
+        told.end_name();
+        left &= left.wrapping_sub(1);
     }
+    told.finish();
 }
 
-/// The line of the first of `names`, with as many after it as a message of the log holds.
-fn line_from<'n>(before: &'n str, names: Range<usize>, name: NameOf<'n>) -> Line<'n> {
-    let line = |to| Line {
-        before,
-        names: names.start..to,
-        name,
-    };
-    let mut to = names.start.saturating_add(1);
-    while to < names.end && width(&line(to.saturating_add(1))) <= LOG_MESSAGE_BYTES {
-        to = to.saturating_add(1);
-    }
-    line(to)
-}
-
-/// The bytes `line` takes.
-fn width(line: &Line<'_>) -> usize {
-    let mut width = Width(0);
-    // Counting refuses nothing.
-    let _ = write!(width, "{line}");
-    width.0
+/// The name `name` writes of `place`.
+#[cfg(all(test, feature = "config-document"))]
+pub(crate) fn name_of(place: usize, name: NameAt) -> String {
+    let mut told = Told::new("");
+    name(place, &mut told);
+    told.end_name();
+    told.text().to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::cell::RefCell;
+
+    std::thread_local! {
+        static LINES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// The lines `places` are told in.
+    fn lines(before: &str, places: u128, name: NameAt) -> Vec<String> {
+        let log = |line: &str| LINES.with_borrow_mut(|lines| lines.push(line.to_string()));
+        tell_in(Told::told_to(before, log), places, name);
+        LINES.take()
+    }
 
     /// Every name is in one line, whole, in order, no line is past a message of the log, and each
     /// line is as full as it can be. Turned red by a line that does not count what stands before
@@ -90,14 +144,10 @@ mod tests {
     fn names_past_one_message_are_told_in_the_next() {
         const BEFORE: &str = "a document states what is not read: ";
         const NAMES: usize = 60;
-        let name = |nth: usize, out: &mut dyn Write| write!(out, "transport/member-{nth:02}");
-        let mut lines = Vec::new();
-        let mut from = 0;
-        while from < NAMES {
-            let line = line_from(BEFORE, from..NAMES, &name);
-            from = line.names.end;
-            lines.push(line.to_string());
-        }
+        let lines = lines(BEFORE, (1 << NAMES) - 1, |nth, told| {
+            told.push("transport/");
+            told.push(&format!("member-{nth:02}"));
+        });
         assert!(lines.len() > 1, "{lines:?}");
         let told: Vec<&str> = lines
             .iter()
@@ -124,14 +174,13 @@ mod tests {
     #[test]
     fn a_name_no_message_holds_ends_its_line() {
         let long = "n".repeat(LOG_MESSAGE_BYTES);
-        let name = |nth: usize, out: &mut dyn Write| match nth {
-            0 => out.write_str(&long),
-            _ => out.write_str("after"),
-        };
-        assert_eq!(line_from("not read: ", 0..2, &name).names, 0..1);
+        let lines = lines("not read: ", 0b11, |nth, told| match nth {
+            0 => told.push(&"n".repeat(LOG_MESSAGE_BYTES)),
+            _ => told.push("after"),
+        });
         assert_eq!(
-            line_from("not read: ", 1..2, &name).to_string(),
-            "not read: after"
+            lines,
+            [format!("not read: {long}"), "not read: after".to_string()]
         );
     }
 }

@@ -4351,7 +4351,8 @@ pub type SessionEngine<R, T> = SessionFsmUnicastMachine<SessionActionsBinding<R,
 /// made under `sink`'s hold of the link's sends ([`crate::driver_loop::EventSink::sends`]), taken
 /// here alone, as zenoh-pico's one send of a transport message takes its transmit lock
 /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
-/// `z_result_t _z_transport_tx_send_t_msg(_z_transport_common_t *ztc, const _z_transport_message_t *t_msg,`).
+/// `z_result_t _z_transport_tx_send_t_msg(_z_transport_common_t *ztc, const _z_transport_message_t *t_msg,`);
+/// the step that answers the peer's OpenSyn is handed to [`crate::driver_loop::EventSink::opens`].
 /// A caller that holds what its sends are made under, or has no other writer, hands
 /// [`crate::driver_loop::Unread`].
 // Out of line: each of the messages and ends that step a session inlined it whole.
@@ -4362,40 +4363,41 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
     sink: &mut dyn crate::driver_loop::EventSink,
 ) {
     #[cfg(feature = "session-unicast-accept")]
-    if matches!(
+    let opens = matches!(
         event,
         crate::session_fsm_unicast::SessionFsmUnicastEvent::OpenSynReceived
     ) && engine.get_current_state()
-        == crate::session_fsm_unicast::SessionFsmUnicastState::SentInitAck
-    {
-        sink.opens();
+        == crate::session_fsm_unicast::SessionFsmUnicastState::SentInitAck;
+    let mut step = || {
+        if let Some((cause, how)) = end_cause_of(event) {
+            #[cfg(feature = "call-cause")]
+            let cause = told_in(engine.get_current_state(), cause);
+            engine.policy().actions().note_end(cause, how);
+        }
+        let before = engine.get_current_state();
+        engine.process_event(event);
+        let actions = engine.policy().actions();
+        let after = engine.get_current_state();
+        if after != before {
+            actions.rearm_due();
+            // The Close a session sends names a reason only; which event closed it is told here.
+            if after == crate::session_fsm_unicast::SessionFsmUnicastState::Closing {
+                crate::diag_debug!(
+                    target: crate::diag::LINK_TARGET,
+                    "closing on {event:?} from {before:?}: {}",
+                    actions.actions_handle().end_cause()
+                );
+            }
+        }
+        actions.carry_link_intents();
+    };
+    let step = crate::thin_call::Step::new(&mut step);
+    #[cfg(feature = "session-unicast-accept")]
+    if opens {
+        sink.opens(step);
+        return;
     }
-    sink.sends(
-        true,
-        crate::thin_call::Step::new(&mut || {
-            if let Some((cause, how)) = end_cause_of(event) {
-                #[cfg(feature = "call-cause")]
-                let cause = told_in(engine.get_current_state(), cause);
-                engine.policy().actions().note_end(cause, how);
-            }
-            let before = engine.get_current_state();
-            engine.process_event(event);
-            let actions = engine.policy().actions();
-            let after = engine.get_current_state();
-            if after != before {
-                actions.rearm_due();
-                // The Close a session sends names a reason only; which event closed it is told here.
-                if after == crate::session_fsm_unicast::SessionFsmUnicastState::Closing {
-                    crate::diag_debug!(
-                        target: crate::diag::LINK_TARGET,
-                        "closing on {event:?} from {before:?}: {}",
-                        actions.actions_handle().end_cause()
-                    );
-                }
-            }
-            actions.carry_link_intents();
-        }),
-    );
+    sink.sends(true, step);
 }
 
 /// Why a session's link ends when its machine is handed `event`, for the events that end it with

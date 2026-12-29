@@ -814,7 +814,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_close(z_loaned_session_t *session,
  * the dials alone to that step: what follows is then said of the dials.
  * A client or a peer that states neither Z_CONFIG_CONNECT_TIMEOUT_KEY nor
  * Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY dials without end under both, so it may
- * be started before the node it dials; a stated one is read as stated.
+ * be started before the node it dials, and so does one that states a
+ * Z_CONFIG_CONNECT_TIMEOUT_KEY above 0, which is an open's to wait and ends no
+ * dial made behind it; one of 0 dials each endpoint once.
  * @arm(multi-threaded)
  * The library's read task makes them on its thread, zext_session_task_run on
  * the program's, or, for a session no task reads, zext_session_step.

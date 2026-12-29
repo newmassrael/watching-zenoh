@@ -5775,11 +5775,14 @@ impl Sim {
     /// [`Self::open_ip`] taken only as far as its first dial (`OpenUntil::DialBegun`): a session
     /// its program drives over the world's streams, whose handshake the test's steps bring up and
     /// whose links are given room by those steps alone.
-    #[cfg(all(
-        feature = "push",
-        any(
-            feature = "app-transport",
-            all(feature = "listen", feature = "threads", feature = "model")
+    #[cfg(any(
+        all(feature = "link-times", feature = "listen"),
+        all(
+            feature = "push",
+            any(
+                feature = "app-transport",
+                all(feature = "listen", feature = "threads", feature = "model")
+            )
         )
     ))]
     pub(super) fn open_ip_begun(&self, config: crate::tests::Stated) -> EngineHold<IpEngine> {
@@ -6407,6 +6410,15 @@ impl Sim {
             StandInLink::Listening(listening),
             Arc::new(Mutex::new(Seen::default())),
         )
+    }
+
+    /// A node listening on TCP at `at` while it is held, which says nothing over the streams dialled
+    /// there.
+    #[cfg(all(feature = "link-times", feature = "listen"))]
+    pub(super) fn tcp_silent_node(&self, at: SocketAddr) -> impl Sized {
+        IpLinks::<SimUdpSocket, SimTcpDial>::new(at.ip(), SimTcpDial::on(at.ip()))
+            .open_listener(Locator::tcp(at))
+            .expect("the node's port is free")
     }
 
     /// A stand-in that is the node `zid`, announcing itself as `whatami`, which dials the session
