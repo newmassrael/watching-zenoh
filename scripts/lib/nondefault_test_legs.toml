@@ -4941,7 +4941,7 @@
 "wz-capi-coop:tests::queryable:::f29c92aa wz-session-core/limits-zenoh" = ""
 
 # The wait of an answer reads what its link took under the send place a put of another thread numbers
-# its frames under, in every order of the two (`model`).
+# its frames under, the put a run of the model of its own (`model`).
 "wz-capi-coop:tests::queryable::stopped_peer::an_answers_wait_reads_what_the_link_took_under_its_send_place:029c0ae0" = "wz-capi-coop|hook|tests::queryable::stopped_peer::an_answers_wait_reads_what_the_link_took_under_its_send_place|"
 "wz-capi-coop:tests::queryable::stopped_peer::an_answers_wait_reads_what_the_link_took_under_its_send_place:029c0ae0 listen" = ""
 "wz-capi-coop:tests::queryable::stopped_peer::an_answers_wait_reads_what_the_link_took_under_its_send_place:029c0ae0 model" = ""
