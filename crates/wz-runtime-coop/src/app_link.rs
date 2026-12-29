@@ -2898,8 +2898,8 @@ where
         Ok(halves)
     }
 
-    // The group's send half as a dial's datagram link is held. It claims no receive buffer: the
-    // group's datagrams are read by its receive half.
+    // The group's send half as a dial's datagram link is held, waiting for the program's room as one
+    // does. It claims no receive buffer: the group's datagrams are read by its receive half.
     fn group_link_in(
         &self,
         sender: Self::Group,
@@ -2909,8 +2909,9 @@ where
         let held = sender.held.ok_or(LinkOpenError::Unsupported)?;
         let tx = self.lent.group_ring(&self.group_rx)?;
         let over = Opening::shared_datagram(AppGroupSocket::new(held, holds), Some(UNNAMED))?;
-        self.place
-            .link(over.of_group(holds), RxRegion::absent(), tx, place)
+        let over = over.of_group(holds);
+        let over = if holds { over.holding() } else { over };
+        self.place.link(over, RxRegion::absent(), tx, place)
     }
 }
 
@@ -3723,7 +3724,11 @@ mod tests {
             link.send_blocking(b"kept", Reliability::BestEffort),
             LinkSendOutcome::Sent
         );
-        assert_eq!(link.paced_due_us(), None, "its room is what it waits for");
+        assert_eq!(
+            link.paced_due_us(),
+            Some(wz_session_core::due_word::NO_DUE),
+            "its room is what it waits for"
+        );
         assert_eq!(owes(), (true, Some(true)));
         assert_eq!(room(), LinkRoom::Congested);
         link.pace_to(5_000);

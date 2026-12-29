@@ -1411,7 +1411,9 @@ pub trait BoxedLinkDriver {
 
     /// When the first frame the link keeps is due, on the session's clock in microseconds: `None`
     /// where it keeps none, or where what it keeps waits behind a frame
-    /// its session has not handed it yet, whose hand-over tells the link the time.
+    /// its session has not handed it yet, whose hand-over tells the link the time. One that waits
+    /// for its socket's room alone is due at no time (`due_word::NO_DUE`): a step made once the
+    /// socket has room writes it.
     #[cfg(feature = "fragment-pacing")]
     fn paced_due_us(&self) -> Option<u64> {
         None
