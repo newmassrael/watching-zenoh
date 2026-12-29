@@ -26,10 +26,12 @@ extern "C" {
 /* The config key (zp_config_insert) whose value states the limits of the
  * session the pico ABI's z_open opens from the config, in a build with the
  * config-limits capability. The zenoh-pico preset leaves it out: such a
- * library holds the key as zenoh-pico holds a key it does not know, the
- * insert recording it and the open reading none of it, and opens each table
- * of every session at the bound below, what a statement could have raised it
- * to. With the capability, a session opens its tables at a few, the
+ * library opens each table of every session at the bound below, what a
+ * statement could have raised it to, and refuses the open of a config that
+ * states the key with ZEXT_ERR_UNSUPPORTED, naming the key in its log, where
+ * the insert records the value; a program that runs with either asks
+ * ZEXT_FEATURE_CONFIG_LIMITS or that code. With the capability, a session
+ * opens its tables at a few, the
  * counts zenoh-pico's parity examples declare, and takes no memory after its
  * open; a program that holds more names them here before it opens, e.g.
  * "MAX_SUBSCRIPTIONS=4,MAX_PUBLISHERS=2": NAME=count items separated by

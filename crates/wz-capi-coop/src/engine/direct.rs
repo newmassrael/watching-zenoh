@@ -2471,7 +2471,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         } else {
             self.read_us
         };
-        session.time_out_gets(now_us);
+        time_out_gets(session, now_us);
     }
 
     /// A group member's Interest, answered on the group from the session's tables and handed to
@@ -15152,7 +15152,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.served_at_us.store(now_us, Ordering::Relaxed);
             // A get the sweep timed out is handed out once the lock is let go of.
             #[cfg(feature = "query")]
-            core.time_out_gets(now_us);
+            time_out_gets(core, now_us);
             #[cfg(feature = "listen")]
             self.wake_standing_by(core, now_us);
             core.settle_ledger();
@@ -22188,6 +22188,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(0);
         pass(false, None, &mut no_room);
+        #[cfg(wz_request_planned)]
+        if let Some(own) = own.filter(|_| !no_room.is_empty()) {
+            super::replay::SendTo::on_wait(own);
+        }
         let wait = SendWait::of(false).says_no_leg();
         #[cfg(all(wz_behind_waiters, wz_replies_wait))]
         let wait = wait.of_an_answer(matches!(legs, PlanWrite::Answer { .. }));
@@ -22473,9 +22477,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // A stream whose sends ended under the write is not ended here: its receive ends it
             // once it has read what its peer sent before its end, which an end asked of it now
-            // would lose. Nor is a datagram link that lost the message alone.
-            if refused && !super::replay::leaves_link(&wire.actions) {
-                self.leg_refused(face, at);
+            // would lose. Nor is a datagram link that lost the message alone. A stream that ended under
+            // a change of the declarations, whose operation has no message of its own, is told no
+            // other.
+            if refused {
+                let ended = super::replay::ended_stream(&wire.actions);
+                if (ended && own.is_none()) || !super::replay::leaves_link(&wire.actions) {
+                    self.leg_refused(face, at, ended);
+                }
             }
         } else {
             self.wrote_off_link();
@@ -22752,18 +22761,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`declaration-refusal-excludes`) the face leaves the view and its link ends, as one that
     /// refused under the lock does (`Replays::exclude_refused_now`), under the session's lock, taken
     /// after the place as the locks' order has it; the face is then marked due and the reader
-    /// woken. Without the feature a refusal is the refusing face's miss alone.
+    /// woken. Without the feature a refusal is the refusing face's miss alone. Of a stream that
+    /// `ended` under a change the face leaves the view in every build, its link left to its receive
+    /// to end (`Replay::sends_ended`).
     #[cfg(any(wz_plans, wz_request_places))]
     #[cold]
     #[inline(never)]
-    pub(super) fn leg_refused(&self, face: &DirectFace<L, C, Abi>, at: usize) {
-        if !cfg!(feature = "declaration-refusal-excludes") {
+    pub(super) fn leg_refused(&self, face: &DirectFace<L, C, Abi>, at: usize, ended: bool) {
+        if !ended && !cfg!(feature = "declaration-refusal-excludes") {
             return;
         }
         let Some(mut live) = self.live() else {
             return;
         };
         let core = &mut live.0;
+        if ended {
+            if let Some(place) = core.faces.face(at) {
+                place.replay.sends_ended();
+            }
+            return;
+        }
         core.exclude_refused_now(at);
         core.engine.ledger.owe();
         drop(live);

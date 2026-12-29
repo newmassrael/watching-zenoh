@@ -446,15 +446,18 @@ unsafe fn open(endpoint_key: u8, endpoint: &str, mode: &CStr) -> z_owned_session
         publishers = 2 * PUTTERS
     ))
     .unwrap();
-    assert_eq!(
-        zp_config_insert(
-            z_config_loan_mut(&mut cfg),
-            ZEXT_CONFIG_LIMITS_KEY,
-            limits.as_ptr()
-        ),
-        Z_OK,
-        "the build holds the limits {limits:?}"
-    );
+    // A build that does not read the key gives every session the build's bound.
+    if cfg!(feature = "config-limits") {
+        assert_eq!(
+            zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                ZEXT_CONFIG_LIMITS_KEY,
+                limits.as_ptr()
+            ),
+            Z_OK,
+            "the build holds the limits {limits:?}"
+        );
+    }
     let endpoint = CString::new(endpoint).unwrap();
     assert_eq!(
         zp_config_insert(z_config_loan_mut(&mut cfg), endpoint_key, endpoint.as_ptr()),
