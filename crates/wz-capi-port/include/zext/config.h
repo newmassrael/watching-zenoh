@@ -118,14 +118,18 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * member, and leaves every other value the first stated and the second does
  * not. Since revision
  * @abi-revision(cfgfile-1207-document-members) its other members are read
- * too, where before every one was stepped over: its mode, the endpoints and
- * timeouts of connect and listen, its scouting and its timestamping are
- * written to the zenoh-pico keys that spell them, as zp_config_insert writes
- * them, so a key holds the last value either function wrote to it. Each
+ * too, where before every one was stepped over: its mode; the endpoints,
+ * timeout_ms and exit_on_failure of connect and of listen; the timeout,
+ * multicast/enabled and multicast/address of scouting; and the enabled of
+ * timestamping are written to the zenoh-pico keys that spell them, as
+ * zp_config_insert writes them, so a key holds the last value either function
+ * wrote to it. A peer of a build with the gossip capability reads
+ * scouting/gossip as well. Each
  * locator of connect/endpoints is a value of Z_CONFIG_CONNECT_KEY in place of
  * those the key held, dialled in the order the list names them;
  * listen/endpoints names one (several with listen-set, below). A member zenoh
  * has and a zenoh-pico session has no counterpart of (transport/unicast,
+ * connect/retry, scouting/delay, timestamping/drop_future_timestamp,
  * adminspace, routing, ...) is stepped over, and one that states something,
  * other than null, false or empty, is named in the log as the session opens, as
  * a warning, since it changes nothing here. Five of them ask for a protection
@@ -193,7 +197,10 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * limits of the session by their ids, each a whole number or "unbounded";
  * a limit the build does not have, a limit only the build decides, a limit
  * of a runtime and a value the build's domain leaves out refuse the
- * document, and the session opens under the limits it states. The
+ * document, and the session opens under the limits it states. A limit or a
+ * policy the build declares and no session of this library reads, as one of a
+ * node that routes, is taken, changes nothing and is named in the log as the
+ * session opens. The
  * member's zext/version states the version of the document's format, 1,
  * and any other refuses the document. Its zext/transport states what the
  * links of the session open on: "system", the system's sockets, as when it
@@ -236,10 +243,13 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * order that the session listens on, and zext/listen-entries, a list of
  * { endpoint, binds, accept-pending }, gathers addresses into an entry:
  * endpoint names a locator of the list, binds are further addresses of its
- * scheme, bound after it, and accept-pending (1 to MAX_ACCEPT_PENDING) is
- * how many links taken on the entry's addresses may be in their handshake
- * at once; every entry that states none shares
- * transport/unicast/accept_pending. More addresses than MAX_ADMIN_LOCATORS, an
+ * scheme, bound after it, and accept-pending (1 to the build's
+ * MAX_ACCEPT_PENDING) is how many links taken on the entry's addresses may be
+ * in their handshake at once, counted apart from every other entry's. The
+ * entries that state none share one count, the session's limit
+ * MAX_ACCEPT_PENDING: the config's, else the profile's, else the build's.
+ * zenoh's transport/unicast/accept_pending is stepped over and moves neither.
+ * More addresses than MAX_ADMIN_LOCATORS, an
  * address twice, a bind of another scheme or that is a group, and an
  * endpoint the list does not hold or two entries name answer
  * ZEXT_ERR_CONFIG_INVALID_VALUE; a build without it refuses
@@ -300,7 +310,9 @@ zext_config_apply_file(z_loaned_config_t *config, const char *path);
  * (CLOCK_MAX_FORWARD_STEP_MS, in milliseconds, any value of the build's
  * domain): the environment variable UHLC_MAX_DELTA_MS does not move it. A
  * limit the document does not state keeps the build's value, and a second
- * call replaces the first. Requires: the config-document capability. Since
+ * call replaces the first. One the library reads nowhere, as that of a machine
+ * the build leaves out, is taken, changes nothing and is named in the log.
+ * Requires: the config-document capability. Since
  * revision @abi-revision(zext-final-form).
  *
  * ORDER. The process's first such machine takes the limits: the first call
