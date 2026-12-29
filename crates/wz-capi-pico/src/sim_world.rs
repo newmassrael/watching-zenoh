@@ -973,6 +973,26 @@ impl World {
         state.blocked.extend(unread.into_iter().map(|(end, _)| end));
     }
 
+    /// [`Self::read_again`] of the one stream `node` dialled, the others read by none still.
+    #[cfg(all(
+        test,
+        not(wz_additional_apart),
+        feature = "advanced",
+        feature = "query",
+        feature = "replay-cache",
+        feature = "config-policy"
+    ))]
+    pub(crate) fn reads_again(&self, node: &Node) {
+        let mut state = self.state();
+        let far = state
+            .streams
+            .iter()
+            .find_map(|[dial, accepted]| (dial.transport == node.transport()).then_some(*accepted));
+        let far = far.expect("the session dialled a stream");
+        state.unread.retain(|(end, _)| *end != far);
+        state.blocked.push(far);
+    }
+
     /// Make `call` once, from inside the next send of `node`'s session, as a program that calls the
     /// library from inside its own transport's send does.
     pub(crate) fn call_inside_next_send(&self, node: &Node, call: impl FnOnce() + Send + 'static) {

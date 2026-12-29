@@ -357,15 +357,24 @@ fn a_caches_answer_waits_for_the_room_of_its_own_link() {
                 let mut nodes = vec![world.dialling(), world.dialling()];
                 let cache = Cache::full(of, &world, &serving);
                 world.turns_to_rest();
-                world.stop_reading(&nodes[0], 0);
+                for node in &nodes {
+                    world.stop_reading(node, 0);
+                }
                 let stopped = ask(&nodes[0]);
                 let told = |of: &Mutex<Handed>| of.lock().expect("no test failed in it").clone();
-                let from_ms = world.now_ms();
-                while world.now_ms() - from_ms < TURN_AT_MOST_MS {
-                    world.turn();
-                    world.advance_ms(20);
-                }
+                let stands = || {
+                    let from_ms = world.now_ms();
+                    while world.now_ms() - from_ms < TURN_AT_MOST_MS {
+                        world.turn();
+                        world.advance_ms(20);
+                    }
+                };
+                stands();
                 let reads = ask(&nodes[1]);
+                stands();
+                let waits = told(&reads);
+                assert!(!waits.done, "CONTROL: {case}: {waits:?}");
+                world.reads_again(&nodes[1]);
                 let _ended = world.turn_until(|| told(&reads).done);
                 let (part, whole) = (told(&stopped), told(&reads));
                 assert!(
