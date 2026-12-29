@@ -56,7 +56,7 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::BoxedLinkDriver;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::session_init_params::{
-    cookie_bytes, LinkRxConf, SessionInitParams, SessionZid, TxQueueConf,
+    cookie_bytes, KeepAliveConf, LinkRxConf, SessionInitParams, SessionZid, TxQueueConf,
 };
 use wz_session_core::session_slot::SessionSlots;
 use wz_session_core::session_timeouts::SessionTimeouts;
@@ -78,6 +78,19 @@ use crate::slot_dial::SessionFactory;
 use crate::slot_host::SessionHost;
 pub use crate::slot_plane::NoPlane;
 use crate::slot_plane::{Plane, PlaneContext, PlaneRunning};
+
+/// The KeepAlives a session of the node sends in a lease.
+const KEEP_ALIVE: KeepAliveConf = KeepAliveConf::PICO;
+
+// A constant of the image, not a value an open is handed, so the count every open refuses is refused
+// when the image is compiled, under the pace that needs the most of them, whichever the node states.
+const _: () = assert!(
+    wz_session_core::lease::pace_keeps_lease(
+        KEEP_ALIVE.per_lease,
+        wz_session_core::policy::KeepAlivePace::Tick
+    ),
+    "the node's KeepAlives paced by the tick leave its links silent for their lease"
+);
 
 /// The longest zenoh id: 16 bytes.
 pub const ZID_MAX: usize = 16;
@@ -747,7 +760,7 @@ impl NodeIdentity {
             req_id_res: 2,
             batch_size,
             lease_ms: 10_000,
-            keep_alive: wz_session_core::session_init_params::KeepAliveConf::PICO,
+            keep_alive: KEEP_ALIVE,
             initial_sn: 0,
             cookie: cookie_bytes([]),
             tx_queue: TxQueueConf::of_snapshot(
