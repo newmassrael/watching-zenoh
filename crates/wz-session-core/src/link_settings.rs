@@ -2112,11 +2112,12 @@ mod tests {
         #[cfg(feature = "link-times")]
         let of_a_group: Counted =
             |count| LinkSettings::default().with_group_keep_alive(Some(count));
-        for (group, counted) in [
+        let kinds: &[(bool, Counted)] = &[
             (false, of_a_link),
             #[cfg(feature = "link-times")]
             (true, of_a_group),
-        ] {
+        ];
+        for &(group, counted) in kinds {
             for pace in [KeepAlivePace::Tick, KeepAlivePace::AfterLastSend] {
                 let outer = OuterLayer {
                     group,
