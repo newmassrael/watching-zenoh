@@ -3441,6 +3441,45 @@ config WZ_POLICY_CONNECT_JOINS_GROUP_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+config WZ_POLICY_GROUP_LINK_ONCE
+	bool "group-link-once"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_GROUP_LINK_ONCE
+	help
+	  Whether a put or a delete that reaches a node both on a link and through a group
+	  is handed to its program once. Off, as zenoh and zenoh-pico, both copies are.
+	  On, what the session sends both ways carries one number on both copies, and of a
+	  node the session hears both ways it hands on the copy that comes first and
+	  passes over the other, known by its number. Nothing is passed over on a guess: a
+	  copy whose other never came, whatever kept it, is handed on, and so is one more
+	  than 64 numbers behind the other way, which is then handed on twice. The number
+	  is left out where it would cost a message another fragment. Both sessions have it
+	  on, and a session of links alone or of groups alone sends and hears as with it
+	  off. A get that reaches a node both ways is still answered by it twice, and its
+	  program hears both answers unless the get keeps the latest reply of each key. A
+	  build without the group-link-once capability has only off.
+	  Upstream: Hands its program each message each transport brings, a node reached
+	  by a link and by a group both copies: a sequence number is a transport's and
+	  none is a session's (`io/zenoh-transport/src/multicast/rx.rs` @
+	  `fn trigger_callback(`).
+
+config WZ_POLICY_GROUP_LINK_ONCE_ALLOWS_OFF
+	bool "group-link-once allows off" if WZ_POLICY_GROUP_LINK_ONCE
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_GROUP_LINK_ONCE_ALLOWS_ON
+	bool "group-link-once allows on" if !WZ_POLICY_GROUP_LINK_ONCE
+	default y
+	depends on WZ_CAP_GROUP_LINK_ONCE
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_GOVERN_MULTICAST
 	bool "govern-multicast"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
