@@ -1091,7 +1091,6 @@ mod world_time;
     feature = "connectivity",
     feature = "time-base",
     feature = "config-policy",
-    feature = "config-limits",
     feature = "advanced",
     feature = "query",
     feature = "replay-cache"
