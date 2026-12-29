@@ -128,6 +128,12 @@ impl Held {
         core::num::NonZeroUsize::new(address).is_some_and(|at| table.holds(self.area.with_addr(at)))
     }
 
+    /// Whether a sample of `payload` bytes finds no room here however few the others hold.
+    pub(crate) fn is_outgrown_by(&self, payload: usize) -> bool {
+        // SAFETY: `Self::over`'s; the arena's length, which no operation writes.
+        payload >= unsafe { self.table.as_ref() }.area_bytes()
+    }
+
     /// The arena, for one take or give.
     fn table(&mut self) -> &mut CacheTable {
         // SAFETY: the arena stays where it was laid (`Self::over`), and no reference formed by

@@ -2239,6 +2239,25 @@ fn a_hole_met_while_another_publisher_fills_the_hold_back_is_asked_for() {
     });
 }
 
+/// A sample longer than the whole hold-back goes on past its hole, told, and no other publisher
+/// gives up a wait for it. Turned red by the others' waits given up, whose room never holds it.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_sample_longer_than_the_hold_back_gives_up_no_other_publishers_wait() {
+    let of = |eid, sn| from_publisher(eid, sn, vec![0]);
+    let long = bytes_of_records(3, &of(7, 0).record());
+    full_of(3, &of(7, 0), |state, delivered, misses| {
+        for (eid, sn) in [(8, 10), (7, 0), (7, 2)] {
+            let _ = state.ingest(of(eid, sn), true, NOW);
+        }
+        let _ = state.ingest(from_publisher(8, 12, vec![0; long]), true, NOW);
+        assert_eq!(*delivered.lock().unwrap(), [10, 0, 12]);
+        assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 8, 1)]);
+        let _ = state.ingest(of(7, 1), false, NOW);
+        assert_eq!(*delivered.lock().unwrap(), [10, 0, 12, 1, 2]);
+    });
+}
+
 /// A history longer than the hold-back is handed on whole, beside a live sample that came before
 /// it: an answer the full hold-back has no room for goes on after what comes before it, and the
 /// live one waits on. Turned red by the live one handed on for the room, which drops the rest of the

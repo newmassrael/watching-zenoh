@@ -1133,8 +1133,9 @@ pub(crate) struct HoldIn {
 /// keeps for its session, reserved at its declaration (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), or,
 /// for a host that lends neither, a span of that size its part keeps.
 ///
-/// Under [`Overflow::EvictOldest`] a sample it has no room for gives up the wait: what its
-/// source holds goes on first, in order, with a [`Miss`] for each hole given up, and then it.
+/// Under [`Overflow::EvictOldest`] a sample it has no room for gives up the oldest wait: the hole
+/// the source that holds the most waits on is told as a [`Miss`], what follows it goes on, and so
+/// until there is room.
 /// Under [`Overflow::RefuseNew`] it is not held and not handed on, and what is held stays:
 /// a sequenced source's sample is then a hole its recovery asks for again, a timestamped one's is
 /// gone.
@@ -1299,11 +1300,10 @@ enum Hold {
     Held,
     /// The hold-back had no room and refuses a new sample: it goes no further.
     Refused,
-    /// The hold-back had no room and lets the oldest go: what the source holds goes on first, then
-    /// the sample, if it still goes.
+    /// The hold-back had no room and lets the oldest wait go for the sample.
     Overflowed,
-    /// The hold-back had no room, nothing of the source went on yet, and the sample comes before all
-    /// it holds: the sample goes on as its first, and what is held waits on.
+    /// The hold-back had no room and the sample comes before all its source holds, or is the first
+    /// met of one nothing of which went on: it goes on, and what is held waits on.
     First,
 }
 
@@ -1407,14 +1407,14 @@ impl Outlet<'_> {
     /// A sample numbered as one held takes its place, as an insert into upstream's map does; at an
     /// instant held the first stays, upstream's `entry(..).or_insert(sample)`.
     ///
-    /// A sample the share has no room for is not held. Under [`Overflow::EvictOldest`] what the
-    /// source holds goes on first, in order, with a [`Miss`] for each hole it gives up, and then
-    /// the sample when [`goes`] lets it ([`Hold::Overflowed`]): the span's bound gives up the
+    /// A sample the share has no room for is not held. Under [`Overflow::EvictOldest`] the oldest
+    /// wait is given up for it ([`Hold::Overflowed`], [`gives_up`]): the span's bound gives up a
     /// wait, never a sample or its order. Under [`Overflow::RefuseNew`] it goes no further and what
     /// is held stays: a numbered sample is a hole its source's recovery asks for again or reports
-    /// once it is given up, one of no number is counted lost on the subscriber. A sample that would be
-    /// its source's first goes on under either ([`Hold::First`]): once a later one went before it, no
-    /// miss tells of it.
+    /// once it is given up, one of no number is counted lost on the subscriber. A numbered sample that
+    /// comes before all its source holds goes on under either ([`Hold::First`]), the hole before it
+    /// told: once a later one went before it, it goes no more. So does the first met of a source
+    /// nothing of which went on.
     // Out of line: both kinds and every site of each hold through it.
     #[inline(never)]
     fn hold_back(
@@ -1439,13 +1439,11 @@ impl Outlet<'_> {
         if self.hold(&mut state.held, order, &sample) {
             return Hold::Held;
         }
+        let first = (self.held.as_ref()).and_then(|held| held.chain_first(&state.held, order));
         if matches!(order, Order::Sn)
-            && !state.delivers
-            && self
-                .held
-                .as_ref()
-                .and_then(|held| held.chain_first(&state.held, order))
-                .is_none_or(|(first, _)| sn_follows(sn_of(key), sn_of(first)))
+            && first.map_or(!state.delivers, |(first, _)| {
+                sn_follows(sn_of(key), sn_of(first))
+            })
         {
             return Hold::First;
         }
@@ -1487,15 +1485,16 @@ enum Handed {
     No,
     /// It does, after the hole before it, if any, is told.
     Now(Option<Miss>),
-    /// It does if [`goes`] admits it in the row `tag` names at `key` once the records before it
-    /// went on: a sample the hold-back had no room for ([`Hold::Overflowed`]).
+    /// It does if [`goes`] admits it in the row `tag` names at `key`: a sample the hold-back has no
+    /// room for that waits no more ([`Hold::First`]).
     IfGoes(SourceTag, u64),
     /// Nothing is decided of it: it is the first of a source whose history may be asked for before
     /// it is admitted again ([`State::stops_at_first`]).
     #[cfg(feature = "engine-host")]
     First,
-    /// Nothing is decided of it: it begins a new life of its publisher, and is admitted again once
-    /// what its source held back of the one before went on ([`Run::begins_again`]).
+    /// Nothing is decided of it: it is admitted again once the records before it went on
+    /// ([`Run::begins_again`]). It begins a new life of its publisher, and those are what its source
+    /// held back of the one before, or the hold-back has no room for it until they left theirs.
     Again,
 }
 
@@ -1589,8 +1588,9 @@ enum How {
     /// From the number after the last delivered on, for as long as the run has no hole
     /// (zenoh-pico's `deliver_and_flush`).
     Contiguous,
-    /// The least one whatever its number, then on as [`How::Contiguous`]: a sequenced source past
-    /// its hold-back's bound (R2503: the oldest is delivered, never dropped).
+    /// The least one whatever its number, the hole before it told, then on as [`How::Contiguous`]:
+    /// a sequenced source past its hold-back's bound (R2503: the oldest is delivered, never dropped).
+    /// Of a source ordered by time, that one alone.
     First,
 }
 
@@ -1627,16 +1627,10 @@ fn next_of(
 ) -> Option<Out> {
     let order = source.order();
     match how {
-        How::First => {
-            let (first, at) = held.chain_first(&state.held, order)?;
-            state.deliver(first);
-            *how = How::Contiguous;
-            Some(Out {
-                miss: None,
-                kept: held.chain_unlink(&mut state.held, at),
-            })
-        }
         How::Contiguous => {
+            if !matches!(order, Order::Sn) {
+                return None;
+            }
             let next = u64::from(state.last_sn()?.wrapping_add(1));
             let at = held.chain_find(&state.held, Order::Sn, next)?;
             state.deliver(held.key_at(at, Order::Sn));
@@ -1645,7 +1639,7 @@ fn next_of(
                 kept: held.chain_unlink(&mut state.held, at),
             })
         }
-        How::All | How::Asked => loop {
+        How::First | How::All | How::Asked => loop {
             let first = held.chain_first(&state.held, order);
             if *how == How::Asked && matches!(order, Order::Sn) {
                 let stops = first.is_none_or(|(key, _)| state.unasked(sn_of(key)));
@@ -1659,15 +1653,34 @@ fn next_of(
             let (key, at) = first?;
             match goes(source, state, key) {
                 Some(miss) => {
+                    if *how == How::First {
+                        *how = How::Contiguous;
+                    }
                     return Some(Out {
                         miss,
                         kept: held.chain_unlink(&mut state.held, at),
-                    })
+                    });
                 }
                 None => held.chain_let_go(&mut state.held, at),
             }
         },
     }
+}
+
+/// The source whose oldest wait a full hold-back gives up for a sample it has no room for, its least
+/// sample handed on with what follows it: the one that holds the most, so a source that waits for
+/// little keeps its wait while another's samples fill the room, and of the sources something of
+/// which went on while there is one, as those alone are told the hole given up. `None` where none
+/// holds a sample.
+#[cfg(feature = "advanced-recovery")]
+#[cold]
+#[inline(never)]
+fn gives_up(sources: &mut Sources<SourceKey, SourceState>) -> Option<SourceTag> {
+    sources
+        .iter_mut()
+        .filter(|(_, _, state)| state.held.len() != 0)
+        .max_by_key(|(_, _, state)| (state.delivers, state.held.len()))
+        .map(|(tag, ..)| tag)
 }
 
 /// What a recovery trigger asks the caller to do AFTER releasing the state
@@ -2569,7 +2582,9 @@ impl State {
         // get ends, the history's depth bounding only the history arm and the timestamped one
         // (`zenoh-ext/src/advanced_subscriber.rs` @ `if states.retransmission {`, and
         // `vendor/zenoh-pico/src/api/advanced_subscriber.c` @ `if (states->_retransmission) {`);
-        // the recovery GET (below) back-fills the hole.
+        // the recovery GET (below) back-fills the hole. One with no retransmission that holds
+        // samples still, its first spilled while its history is out, holds what follows them
+        // too: a later one handed on before them leaves them behind it.
         //
         // A timestamped source: STRICTLY newer, so a retransmission at an equal instant and a
         // late arrival at an older one are both dropped before anything else; held while a
@@ -2584,8 +2599,12 @@ impl State {
                 }
                 Some(last) => {
                     let sn = sn_of(key);
-                    (retransmission && sn != last.wrapping_add(1) && sn_follows(last, sn))
-                        .then_some(usize::MAX)
+                    let past = sn != last.wrapping_add(1) && sn_follows(last, sn);
+                    if retransmission {
+                        past.then_some(usize::MAX)
+                    } else {
+                        (past && state.held.len() != 0).then_some(max_history_depth)
+                    }
                 }
             },
             SourceKey::Timestamped(_) => {
@@ -2621,9 +2640,28 @@ impl State {
                     };
                 }
                 Hold::Held | Hold::Refused => {}
+                // Admitted again once a wait left its room, and so until the sample is held or goes on:
+                // past its hole where nothing is left to give up. One longer than the whole share
+                // gives up its own source's waits alone, as no room of another's holds it.
                 Hold::Overflowed => {
-                    run.first = Some(Drain::one(tag, How::All));
-                    run.lent = Handed::IfGoes(tag, key);
+                    let outgrown =
+                        (out.held).is_some_and(|held| held.is_outgrown_by(sample.0.payload.len()));
+                    let oldest = if outgrown {
+                        (state.held.len() != 0).then_some(tag)
+                    } else {
+                        gives_up(sources)
+                    };
+                    return match oldest {
+                        Some(oldest) => Run {
+                            first: Some(Drain::one(oldest, How::First)),
+                            lent: Handed::Again,
+                            ..Run::NONE
+                        },
+                        None => Run {
+                            lent: Handed::IfGoes(tag, key),
+                            ..Run::NONE
+                        },
+                    };
                 }
                 Hold::First => {
                     run.lent = Handed::IfGoes(tag, key);

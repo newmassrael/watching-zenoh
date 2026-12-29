@@ -6986,9 +6986,10 @@ before them is on its way (a recovery or history get): one block of the memory
 its session keeps its caches in, taken at its declaration, an arena in which
 each held sample is a block as long as its header, key, encoding schema,
 payload and attachment. The rows of the publishers past the sixteenth
-(MAX_ADVANCED_SOURCES) lie there too. A sample that finds no room is not held:
-what its publisher holds goes on first, in order, with a miss reported for each
-hole given up, and then it. The declaration reserves the block's addresses and
+(MAX_ADVANCED_SOURCES) lie there too. A sample that finds no room has the
+oldest wait given up for it: the hole that the publisher holding the most waits on
+is reported as a miss and what follows it goes on, in order, until there is room.
+The declaration reserves the block's addresses and
 writes none of it but its ends: a page is taken as samples first reach it. On
 Windows, which charges memory as it is committed, the declaration commits it
 whole. A subscriber the program lends bytes of its own
