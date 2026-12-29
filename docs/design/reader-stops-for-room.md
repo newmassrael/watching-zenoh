@@ -138,18 +138,26 @@ inside a unit counts such a Final with the replies the store had no place for
 
 ### The expiry
 
-A face records when its read stopped (`DirectFace::owed_since_us`), and its walk is due again
-when the wait ends. Past `wait_before_close` the session's
+A face keeps since when its link's peer takes nothing of what it was sent (`DirectWords::progress`),
+and a walk whose read stopped is due again when the wait ends. Past `wait_before_close` the session's
 `tx-expiry-keeps-session` policy settles it as a blocking message's expiry: off, the link is
 closed, as zenoh closes the transport; on, what the face holds is dropped, counted, and the read
 goes on. The lease does not bound this wait, as it bounds a send that waits in its call: nothing is
 held while it runs, so the link's KeepAlive and every other link's work go on.
 
-The wait begins again with each byte the link takes of what it owes. A stack that filled takes none
-until a part of what it holds went, however evenly its peer reads (Linux tells of room once a third
-of the send buffer is free), so a wait that ends asks the stack once more what the peer acknowledged
-(`StreamSocket::acked_by_peer`): where that moved since the wait began, the peer reads, and the wait
-begins again. It is asked as a wait begins and as it ends, never by a send.
+The rest of the peer is one fact of the link, which the read and every send that waits for the link
+(`Session::progress_left_us`) read against a bound of their own: a peer that stopped is waited for
+once, and an answer or a put that comes to it later waits for what is left of that wait, or for
+nothing. The rest counts from when the peer was last found to have taken more. A stack that filled
+takes no byte until a part of what it holds went, however evenly its peer reads (Linux tells of room
+once a third of the send buffer is free), so the read asks the stack what the peer acknowledged
+(`StreamSocket::acked_by_peer`) as its wait begins and as it ends: where that moved, the peer reads,
+and the rest counts anew.
+
+A blocking put that finds the wait over, in a session no other thread reads, has what the link owes
+settled there by the same policy (`Session::settle_owed`), and does not wait for the next read to do
+it. A reader that waited in a callback read nothing of the link meanwhile, and its peer may have
+stopped for that alone: the rest counts anew once the read goes on (`Session::owed_waits_anew`).
 
 | Link | What says that the peer reads |
 |---|---|

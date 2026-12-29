@@ -1407,6 +1407,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let left_us = self
                     .progress_left_us(at, limit_us, now_us, (asks, begins))
                     .unwrap_or(limit_us);
+                #[cfg(all(wz_behind_waiters, wz_owes_answers))]
+                if left_us == 0 && !wait.is_past_store() {
+                    self.settle_unread(at, now_us);
+                }
                 if left_us == 0 && waited_out {
                     ended.insert(at);
                     waited.set(at, false);
@@ -1714,6 +1718,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         self.send_answers_owed();
         left_us.min(wz_runtime_coop::session_drive::LOOK_US)
+    }
+
+    /// The peer of the link at place `at` rested for the whole bound of a send that waits, by `now_us`:
+    /// what the reader owes the link is settled here where no read comes to do it (`Self::unread_debts`),
+    /// as that read would (`Self::settle_owed`). Not by a reply that waits, which is refused alone, those
+    /// held for its link told as sent.
+    #[cfg(all(wz_behind_waiters, wz_peer_progress, wz_owes_answers))]
+    fn settle_unread(&self, at: usize, now_us: u64) {
+        if self.owed_first(at) && !self.is_read_elsewhere() && !self.reads_here_rarely() {
+            let wait_us = self.rest_bound_us(at, (self.owed_wait_us, None));
+            self.settle_owed(at, wait_us, now_us);
+        }
     }
 
     /// Whether a thread that is not the caller's reads the session: its read task's, asked by a send
