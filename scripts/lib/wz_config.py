@@ -2488,7 +2488,8 @@ def per_derivation_problems(lim: dict, source: dict, each: int, plus: int) -> li
 def validate_limit_presets(data: dict) -> list[str]:
     """A limit's pico preset lowers it to a bound zenoh-pico itself has, a constant or a structure of
     its build: a positive integer the limit admits, under its default, with a reason that cites that
-    bound in zenoh-pico's source in the anchored form. A limit zenoh-pico bounds by no count has
+    bound in zenoh-pico's source in the anchored form. A build constant (`LIMIT_BUILD_CONSTANT`) sizes
+    nothing, so its preset may be over its default too, and its reason cites what zenoh-pico does there. A limit zenoh-pico bounds by no count has
     none, and neither has a limit a zenoh-pico value switch anchors to: its default is pico's own
     constant."""
     import upstream_citation_anchor_gate as anchors
@@ -2519,7 +2520,9 @@ def validate_limit_presets(data: dict) -> list[str]:
                 out.append(f"{where}: its pico preset is derived, and it has no `[limit.derived]`")
         elif not isinstance(value, int) or isinstance(value, bool) or value < 1:
             out.append(f"{where}: `pico_preset.value` is not a positive integer")
-        elif isinstance(default, int) and value >= default:
+        elif isinstance(default, int) and value == default:
+            out.append(f"{where}: its pico preset {value} is its default, so it states nothing")
+        elif isinstance(default, int) and value > default and lim.get("storage") != LIMIT_BUILD_CONSTANT:
             out.append(f"{where}: its pico preset {value} is not under its default {default}; a "
                        f"preset only lowers what the default sizes")
         elif lim.get("kind") == "parameter" and isinstance(lim.get("range"), list) \
@@ -13295,7 +13298,13 @@ def cmd_selftest() -> int:
            any("cites no bound of zenoh-pico's own" in p
                for p in preset_problems({"value": 2, "reason": "what its examples hold at once"})))
     expect("a pico preset not under the default is refused",
-           any("not under its default" in p for p in preset_problems({"value": 4, "reason": "r"})))
+           any("not under its default" in p for p in preset_problems({"value": 5, "reason": "r"})))
+    expect("a pico preset that is the default is refused",
+           any("states nothing" in p for p in preset_problems({"value": 4, "reason": "r"})))
+    expect("a pico preset of a constant of the build, which sizes nothing, may be over the default",
+           validate_limit_presets({"limit": [{**sample["limit"][0], "storage": LIMIT_BUILD_CONSTANT,
+                                              "pico_preset": {"value": 5, "reason": pico_bound}}],
+                                   "upstream_switch": []}) == [])
     expect("a pico preset without a reason is refused",
            any("no reason" in p for p in preset_problems({"value": 2})))
     def count_problems(**lim: object) -> list[str]:

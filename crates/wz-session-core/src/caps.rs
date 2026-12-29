@@ -908,6 +908,18 @@ pub const TX_EXPIRY_CLOSE_AFTER: usize = generated::TX_EXPIRY_CLOSE_AFTER;
 /// (`io/zenoh-links/zenoh-link-tcp/src/lib.rs` @ `static ref TCP_LINGER_TIMEOUT: i32 = 10;`).
 pub const LINK_CLOSE_LINGER_US: usize = generated::LINK_CLOSE_LINGER_US;
 
+/// How long, in microseconds, a message that may be dropped waits in all for room on the links of its
+/// peers where its session's document states no wait
+/// (`crate::session_init_params::WAIT_BEFORE_DROP_US`); `0` waits for nothing. A time and not a
+/// table size: it sizes no memory, and only the build decides it.
+pub const WAIT_BEFORE_DROP_US: usize = generated::WAIT_BEFORE_DROP_US;
+
+/// How long, in microseconds, a message that may not be dropped waits for a peer that takes nothing
+/// where its session's document states no wait
+/// (`crate::session_init_params::WAIT_BEFORE_CLOSE_US`); `0` waits for nothing. A time and not a
+/// table size: it sizes no memory, and only the build decides it.
+pub const WAIT_BEFORE_CLOSE_US: usize = generated::WAIT_BEFORE_CLOSE_US;
+
 /// How many bytes of a peer's cookie a session keeps on the `session-slot` profile
 /// (`crate::session_init_params::COOKIE_MAX`): each buffer that holds one is this long. The default
 /// is 128. At most the generated INIT cookie field's 65535 and, for a node that accepts and mints
