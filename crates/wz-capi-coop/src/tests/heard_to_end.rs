@@ -437,6 +437,77 @@ fn peers_that_dial_a_udp_port_at_once_are_each_answered_beside_other_reads() {
     }
 }
 
+/// A new source whose `InitSyn` the read of another peer's link took off the port's one socket is
+/// answered with the clock standing still, though no wait finds the port for it: the entries the
+/// reader's wait keeps name the socket, whose datagram is gone, and are put anew. The session's wait
+/// tells of the port to no pass until the link's read took the source
+/// (`Takes::ports_kept_out`). CONTROL: the source is off the socket, its peer not answered. Turned
+/// red by a pass that does not ask whether what its wait names moved (`Session::take_waits_moved`
+/// left out of `Session::pump` or of `Session::lead`).
+#[cfg(all(feature = "udp-listen", feature = "std"))]
+#[test]
+fn a_source_a_links_read_took_is_answered_though_no_wait_finds_the_port() {
+    a_source_no_wait_finds_is_answered(crate::engine::resolve_policy);
+}
+
+/// [`a_source_a_links_read_took_is_answered_though_no_wait_finds_the_port`] where reads run beside
+/// each other.
+#[cfg(all(feature = "udp-listen", feature = "std", wz_leaders, not(wz_owners)))]
+#[test]
+fn a_source_a_links_read_took_is_answered_beside_other_reads() {
+    a_source_no_wait_finds_is_answered(reading_beside);
+}
+
+/// The run of [`a_source_a_links_read_took_is_answered_though_no_wait_finds_the_port`], the listener
+/// opened under `policy`.
+#[cfg(all(feature = "udp-listen", feature = "std"))]
+fn a_source_no_wait_finds_is_answered(
+    policy: fn(&crate::CoopConfig) -> wz_session_core::policy::SessionPolicy,
+) {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::sync::atomic::Ordering;
+
+    use super::sim::SESSION_HOST;
+    use crate::CoopConfig;
+    use wz_session_core::WhatAmI;
+
+    let listener = SocketAddr::new(SESSION_HOST, 7447);
+    let host = |last: u8| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let config = super::client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                ..config
+            })
+            .listen(vec![format!("udp/{listener}")]);
+        let policy = policy(&config);
+        let engine = sim
+            .open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+            .expect("the session opens");
+        let first = sim.udp_stand_in_dialling(host(3), listener, 0xc1, WhatAmI::Client);
+        sim.reads_until(&engine, "the first peer's link", || first.established());
+        sim.rest(&engine);
+        engine.takes.ports_kept_out.store(true, Ordering::SeqCst);
+        let second = sim.udp_stand_in_dialling(host(4), listener, 0xc2, WhatAmI::Client);
+        second.turn_alone();
+        assert!(sim.waiting_for_the_session() > 0, "CONTROL: it asked");
+        for _ in 0..8 {
+            if sim.waiting_for_the_session() == 0 {
+                break;
+            }
+            let _ = SessionDrive::read(&*engine, false);
+        }
+        engine.takes.ports_kept_out.store(false, Ordering::SeqCst);
+        assert!(
+            sim.waiting_for_the_session() == 0 && !second.established(),
+            "CONTROL: a link's read took it, and nobody answered (seed {seed:#x})"
+        );
+        sim.reads_until(&engine, "the second peer's link", || second.established());
+        assert_eq!(engine.faces_up(), 2, "seed {seed:#x}");
+    });
+}
+
 /// A peer whose `InitSyn` waits while the one before it shakes hands is answered with the clock
 /// standing still, though a link the session holds already has more to read than the ports have room
 /// for: the source stays beside that link's datagrams, which give the room back as they are read.

@@ -12317,12 +12317,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.turn_sorted(&own.lent, None, ready).is_err() {
             return ControlFlow::Break(Err(SessionClosed));
         }
-        if self.waits_moved.load(Ordering::Relaxed)
-            && self.waits_moved.swap(false, Ordering::Acquire)
-        {
-            own.links_moved();
-            own.waits.set(SessionWaits::DIALS_NAMED, false);
-        }
+        self.take_waits_moved(own);
         let lent = own.lent;
         let waited = match self.pump_wait(own, lead.task, lead.most_us, ready, lent.rows(), at) {
             ControlFlow::Break(read) => return ControlFlow::Break(read),
@@ -13676,6 +13671,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Until when what the pass's look read stands past its turns, 0 for no more.
         let mut stands = 0;
         let read = loop {
+            #[cfg(any(feature = "udp-listen", wz_leaders))]
+            self.take_waits_moved(own);
             let named = self.rows_named(own, most_us, at);
             let Waited {
                 pass,
@@ -14061,6 +14058,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")]
         {
             let _ = past;
+        }
+    }
+
+    /// Have the pass's wait put the session's entries anew where what they name moved since the last
+    /// pass asked, told by no turn of the seat's own (`Session::waits_moved`'s field). Asked at the
+    /// head of each pass, whichever body makes it (`Self::pump`, `Self::lead`).
+    #[cfg(any(
+        feature = "udp-listen",
+        all(wz_leaders, any(feature = "listen", feature = "group"))
+    ))]
+    #[inline(always)]
+    fn take_waits_moved(&self, own: &mut ReaderOwn) {
+        if self.waits_moved.load(Ordering::Relaxed)
+            && self.waits_moved.swap(false, Ordering::Acquire)
+        {
+            cold_path();
+            own.links_moved();
+            own.waits.set(SessionWaits::DIALS_NAMED, false);
         }
     }
 
@@ -15005,7 +15020,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "listen")]
             if let Some(row) = entry.port_row() {
                 brings = true;
-                #[cfg(all(test, feature = "std", feature = "threads", feature = "udp-listen"))]
+                #[cfg(all(test, feature = "std", feature = "udp-listen"))]
                 if self.takes.ports_kept_out.load(Ordering::SeqCst) {
                     continue;
                 }
@@ -18787,7 +18802,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // naming no wait (`LinkListener::input_wait`), while the entries the reader's wait keeps
         // still name its socket, whose datagram is gone: the next wait puts them anew, so the port
         // is asked at each step until it takes the source.
-        #[cfg(all(wz_leaders, feature = "udp-listen"))]
+        #[cfg(feature = "udp-listen")]
         if told.is_change() && told.begins_buffer_wait() {
             self.waits_moved.store(true, Ordering::Release);
         }
