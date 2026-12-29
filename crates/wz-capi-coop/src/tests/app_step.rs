@@ -11,6 +11,7 @@
 //! dial it, each over a transport of its own, with a program of the test's that hands in on one
 //! side what the other sent. The clock is the simulated world's and stands still.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 #[cfg(feature = "app-transport-lend")]
 use std::sync::atomic::AtomicBool;
@@ -45,6 +46,9 @@ mod datagrams;
 // What a put answers and what each link counts where the program's stack of a link is full.
 #[cfg(feature = "link-facts")]
 mod drops;
+// What a thread that does not drive the session sends, held for the drive thread's next step.
+#[cfg(feature = "link-facts")]
+mod elsewhere;
 // A long put amid the declarations a link of the program's transport is told.
 #[cfg(wz_keeps_puts)]
 mod kept_puts;
@@ -369,11 +373,27 @@ impl AppPort for End {
 
 std::thread_local! {
     static MARK: u8 = const { 0 };
+    /// Whether the thread poses to the program's transport as one that drives no session.
+    static ELSEWHERE: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The calling thread's word: the address of its own mark, which no other running thread shares.
+/// The calling thread's word: the address of its own mark, which no other running thread shares,
+/// or, while it poses as another ([`elsewhere()`]), a word no thread's mark is.
 fn this_thread() -> usize {
+    if ELSEWHERE.with(Cell::get) {
+        return usize::MAX;
+    }
     MARK.with(|mark| core::ptr::from_ref(mark) as usize)
+}
+
+/// `run` as a thread that drives no session runs it: the program's transport is called by none of
+/// it. The two threads of the program are one here, so a test says which goes first.
+#[cfg(feature = "link-facts")]
+fn elsewhere<T>(run: impl FnOnce() -> T) -> T {
+    ELSEWHERE.with(|poses| poses.set(true));
+    let ran = run();
+    ELSEWHERE.with(|poses| poses.set(false));
+    ran
 }
 
 /// A session the program drives, and the transport it is open over, which it keeps bound to the
