@@ -522,8 +522,9 @@ fn take_block(
         ) {
             return Ok((block.hold.clone().into_raw().cast(), ask.at));
         }
+        #[cfg(not(test))]
         debug_assert!(
-            cfg!(test),
+            false,
             "a session asks another block than its config was counted to"
         );
     }
