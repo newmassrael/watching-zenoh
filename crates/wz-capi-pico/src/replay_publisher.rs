@@ -1492,6 +1492,15 @@ impl Shared {
         Settled::ended(told)
     }
 
+    /// Whether the session tells this once the link `query` came on has room ([`after_room`]).
+    ///
+    /// # Safety
+    /// `query` is a live loaned query.
+    unsafe fn tells_of_room(self: &Arc<Self>, query: *const z_loaned_query_t) -> bool {
+        // Refused as waited for already: another link's room came first, and this one's comes yet.
+        matches!(self.runs_after(query, self.room.get()), Z_OK | Z_EINVAL)
+    }
+
     /// Leave `answer`, a reply of which the session refused at `cut`, until its link has room, or
     /// give it up where the session tells of no room: its link is gone.
     ///
@@ -1500,11 +1509,7 @@ impl Shared {
     unsafe fn wait_for_room(self: &Arc<Self>, answer: Answer, query: Kept, cut: Option<Cut>) {
         // Held as the session is asked, so a room told at once finds the row.
         let mut line = locked(&self.line);
-        // Refused as waited for already: another link's room came first, and this one's comes yet.
-        if matches!(
-            self.runs_after(query.loan(), self.room.get()),
-            Z_OK | Z_EINVAL
-        ) {
+        if self.tells_of_room(query.loan()) {
             line.waits(answer, query, within(cut));
             return;
         }
@@ -1551,19 +1556,26 @@ impl Shared {
     }
 
     /// Go on with every answer that is ready, each until it is over or its link has no room, and with
-    /// every query that waited for a place there is one for.
+    /// every query that waited for a place there is one for, until the turn ends
+    /// ([`AnswerLine::next_ready`]).
     ///
     /// # Safety
     /// The caller sends the answers.
     unsafe fn go_on(self: &Arc<Self>, room: &mut [u8]) {
         loop {
             // The line is let go of before a reply.
-            let next = locked(&self.line).next_ready(|| self.place());
+            let next = locked(&self.line)
+                .next_ready(|| self.place(), |query| self.tells_of_room(query.loan()));
             let (answer, query, at) = match next {
                 Some(NextAnswer::GoesOn(answer, query, at)) => (answer, query, at),
                 Some(NextAnswer::Begins(answer, query)) => {
                     self.begin(answer, query.loan());
                     (answer, query, Within::default())
+                }
+                Some(NextAnswer::LinesUp(answer, query)) => {
+                    self.begin(answer, query.loan());
+                    locked(&self.line).is_ready(answer, query);
+                    continue;
                 }
                 Some(NextAnswer::Never(query)) => {
                     let settled = self.end(query.loan(), Told::short());

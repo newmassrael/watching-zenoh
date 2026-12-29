@@ -1362,3 +1362,93 @@ fn a_snapshot_ends_with_the_final_that_comes_last_from_the_peer_that_answered_fi
         );
     });
 }
+
+/// A snapshot asks every link, and is handed a token its node tells over two of them once, whichever
+/// answers first, and whether that link then ends its answer or ends itself. The node's other tokens
+/// on the key, another node's token under the same id, and a token the second link alone tells are each
+/// handed; an answer that names its token by no id, as zenoh answers a current Interest, is matched by
+/// its node and its key. Turned red by a snapshot that keeps nothing of what it was handed
+/// (`Dispatch::admit_token`), by one that compares no id or no node (`HeldReply::tells`), and by one
+/// that forgets with the link (`Dispatch::said_beside`).
+#[cfg(all(feature = "listen", feature = "std", feature = "push"))]
+#[test]
+fn a_snapshot_is_handed_a_token_its_node_tells_over_two_links_once() {
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+    const KEY: &str = "demo/snap/twice";
+    const UNNAMED: &str = "demo/snap/unnamed";
+    const LAST: &str = "demo/snap/last";
+    const LEFT: &str = "demo/snap/left";
+    each_seed(|seed| {
+        for (first, closes) in [(0, false), (0, true), (1, false), (1, true)] {
+            let case = format!("seed {seed:#x}: link {first} first, closes {closes}");
+            let sim = Sim::new(seed);
+            let listener = sim.open_ip_on(
+                super::sim::SESSION_HOST,
+                super::client_config()
+                    .with(|config| CoopConfig {
+                        whatami: wz_session_core::WhatAmI::Peer,
+                        zid: super::config_zid(0xa1),
+                        max_faces: 3,
+                        lease_ms: 60_000,
+                        ..config
+                    })
+                    .listen(vec![format!("tcp/{}:0", super::sim::SESSION_HOST)]),
+            );
+            let endpoint = super::listened(&listener).pop().expect("one port is bound");
+            let _turned = sim.beside(&listener);
+            let at: SocketAddr = endpoint
+                .strip_prefix("tcp/")
+                .and_then(|at| at.parse().ok())
+                .expect("the endpoint names its port");
+            let links = [(3, 0xc1), (4, 0xc1), (5, 0xc2)].map(|(n, zid)| {
+                let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, n));
+                let link = sim.tcp_stand_in_dialling(host, at, zid, wz_session_core::WhatAmI::Peer);
+                link.send(Command::MuteInterests);
+                link
+            });
+            sim.turns_until("a face for each link", || listener.faces_up() == 3);
+            sim.turns_to_rest();
+            let (issued, leg) = ask(&listener, "demo/snap/**", 60_000, None);
+            assert_eq!(issued, Ok(3), "{case}: every link is asked");
+            sim.turns_to_rest();
+            let asked = links
+                .each_ref()
+                .map(|link| link.seen(|s| *s.interest_ids.last().expect("the link was asked")));
+            let told = |by: usize, id: u64, key: &'static str| -> Vec<String> {
+                links[by].send(Command::AnswerTokenOf(asked[by], id, key));
+                sim.turns_to_rest();
+                let mut leg = leg.lock().unwrap();
+                leg.replies.drain(..).map(|(_, key, _)| key).collect()
+            };
+            let (one, other, beside) = (first, 1 - first, 2);
+            for (by, id, key, handed, what) in [
+                (one, 8, KEY, true, "the first word of it"),
+                (other, 8, KEY, false, "the word over the other link"),
+                (other, 9, KEY, true, "the node's other token on the key"),
+                (one, 9, KEY, false, "that one over the first link"),
+                (beside, 8, KEY, true, "another node's of the same id"),
+                (other, 0, UNNAMED, true, "one named by no id"),
+                (one, 10, UNNAMED, false, "that one named by its id"),
+                (one, 11, LAST, true, "the first link's last"),
+            ] {
+                let expected: &[&str] = if handed { &[key] } else { &[] };
+                assert_eq!(told(by, id, key), expected, "{case}: {what}");
+            }
+            if closes {
+                links[one].send(Command::Close);
+                sim.turns_until("the first link's end", || listener.faces_up() == 2);
+            } else {
+                links[one].send(Command::EndAnswer(asked[one]));
+            }
+            sim.turns_to_rest();
+            assert_eq!(told(other, 11, LAST), [""; 0], "{case}: its last again");
+            assert_eq!(told(other, 12, LEFT), [LEFT], "{case}: the other's own");
+            assert!(!leg.lock().unwrap().ended, "{case}: CONTROL: two owe");
+            for by in [other, beside] {
+                links[by].send(Command::EndAnswer(asked[by]));
+            }
+            sim.turns_to_rest();
+            assert!(leg.lock().unwrap().ended, "{case}: every Final arrived");
+        }
+    });
+}
