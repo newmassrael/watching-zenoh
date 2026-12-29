@@ -13869,7 +13869,8 @@ zenoh-pico = "tick"
 id = "lease-beside-read"
 kind = "bool"
 kconfig = "WZ_POLICY_LEASE_BESIDE_READ"
-default = "off"
+default = "on"
+owner_default = "2026-12-29: The owner approved this default on 2026-12-29. A callback that stands longer than its peers' lease of the session otherwise has them end links that are alive."
 capability = "lease-beside-read"
 upstream = "zenoh-pico's read, lease and keep-alive are futures of one executor, whose one thread runs the callbacks too (`vendor/zenoh-pico/src/api/api.c` @ `z_result_t zp_start_lease_task(z_loaned_session_t *zs, const zp_task_lease_options_t *options) {`, a no-op)."
 scope = "session"
@@ -13892,11 +13893,17 @@ arrived while a callback ran before it judges them. A session with no read task
 of the library's or the program's making, one the application drives
 (zext_config_set_drive) and one of a single-threaded build among them, has no
 such thread whatever this says. A build without the lease-beside-read capability
-has only off.
+has only off. On is the default, so a session that states nothing keeps its
+links through a callback of any length; off gives back the thread.
 '''
 
 [policy.original_default]
+# zenoh-pico's lease and keep-alive are futures of the executor whose one thread runs the callbacks
+# (`vendor/zenoh-pico/src/api/api.c` @
+# `z_result_t zp_start_lease_task(z_loaned_session_t *zs, const zp_task_lease_options_t *options) {`, a no-op).
 zenoh-pico = "off"
+zenoh-c = "off"
+zenoh = "off"
 
 [policy.basis]
 on = "upstream: zenoh sends a link's keep-alives from a task apart from the one that receives, which a slow callback does not hold (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message: TransportMessage = KeepAlive.into();`)"
@@ -14003,7 +14010,7 @@ client-connect-holds-endpoint = "off"
 peer-close-is-final = "off"
 loss-close = "client-sessions"
 keep-alive-pace = "after-last-send"
-lease-beside-read = "off"
+lease-beside-read = "on"
 accept-pending-close = "off"
 concurrent-reads = "off"
 query-replies-with-final = "off"
@@ -14129,7 +14136,7 @@ client-connect-holds-endpoint = "off"
 peer-close-is-final = "off"
 loss-close = "client-sessions"
 keep-alive-pace = "after-last-send"
-lease-beside-read = "off"
+lease-beside-read = "on"
 accept-pending-close = "on"
 concurrent-reads = "on"
 query-replies-with-final = "on"
