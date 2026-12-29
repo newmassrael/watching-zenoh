@@ -673,7 +673,10 @@ typedef struct zext_publisher_options_t {
  * link, however long that takes. Where a link it waits for is lost on the way,
  * the others have the write whole and the node at that link's end may have
  * received none of it: ZEXT_SEND_PARTIAL. One lost with a short write still in
- * its stack is not told.
+ * its stack is not told. Where a link of the set, or the session, is lost as the
+ * write waits to begin, or every link that began it is lost, no node has the
+ * write whole: ZEXT_SEND_REFUSED and ZEXT_ERR_TRANSPORT_TX_FAILED, or
+ * ZEXT_SEND_NO_ROUTE and Z_OK in a session whose send-without-link accepts.
  * The payload, the attachment and the options' moved values are
  * consumed on every path that read the struct, as the upstream call consumes
  * them; each refusal sends nothing. In this order:

@@ -4003,11 +4003,13 @@
 "wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb publish-targets" = ""
 
 # The calls that wait for room as their link's peer leaves, in a build whose one thread waits in
-# the write: the wait itself learns that the peer left.
+# the write: the wait itself learns that the peer left. A put to a set of nodes (`publish-targets`)
+# waits by passes of its own.
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 -default" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 connectivity" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 listen" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::d6b26028 publish-targets" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 push" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 query" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 queryable" = ""

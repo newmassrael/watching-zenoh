@@ -4855,8 +4855,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if unsent != NodesPass::Short {
                         *no_room = DroppedOn::none(no_room.as_of());
                     }
-                    // A face that promised is asked again with those that had no room.
-                    wait.offered(no_room.len());
+                    // A face that promised is asked again with those that had no room, and a face
+                    // lost is a leg that says nothing of itself (`Self::legs_left`).
+                    wait.offered(no_room.len().saturating_add(unsent.lost_a_face()));
                     return unsent;
                 }
                 wait.go_to_the_end();
@@ -4913,9 +4914,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// profile tells one, a blocking one as an expiry
     /// its caller is told of whatever the session's expiry policy, since no face was sent any of
     /// it; one some faces took and others lost as every send to several is (`SendWait::answer`);
-    /// one dropped behind another sender's hold of a face's place as that drop; and one a face
-    /// of the set was lost for, or that was begun and taken by none as their links were lost, as
-    /// unreached, which is what the next put to the set is answered.
+    /// one dropped behind another sender's hold of a face's place as that drop; and one that
+    /// waited, or was begun, and that no face took as a link of the set was lost, as that loss
+    /// where the session tells an unsent write (`Self::answers_unsent`). One that found a face
+    /// of the set lost before it waited is unreached, which is what the next put to the set is
+    /// answered: its caller cannot tell which came first (`Self::lost_first`).
     #[cfg(all(feature = "publish-targets", wz_promises))]
     pub(in crate::engine) fn nodes_answer<'p>(
         &self,
@@ -4925,13 +4928,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &SendWait,
     ) -> (Answer<'p>, Result<usize, FanoutError>) {
         use atomic::NodesPass;
+        let unreached = (Answer::NodesUnreached, Ok(0));
+        // Handed to none of the session's own subscribers, as no node of the set was sent it.
+        let lost = if self.answers_unsent() {
+            (Answer::Dropped, Err(FanoutError::LinkLost))
+        } else {
+            unreached
+        };
         match pass {
             NodesPass::Ended(sent) => match wait.answer(sent) {
-                Err(FanoutError::LinkLost) => (Answer::NodesUnreached, Ok(0)),
+                Err(FanoutError::LinkLost) => lost,
                 sent => (Answer::Through(keyexpr), sent),
             },
-            // The session closed in the wait, with no face sent the put.
-            NodesPass::Short if wait.lost() => (Answer::NodesUnreached, Ok(0)),
+            // A link of the set, or the session, went in the wait, with no face sent the put.
+            NodesPass::Short | NodesPass::Lost if wait.gone() => lost,
             NodesPass::Short => {
                 // A droppable put of a sender that waits for no room was counted where its wait
                 // ended (`Self::until_room`).
@@ -4954,7 +4964,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 (Answer::Dropped, sent)
             }
-            NodesPass::Lost => (Answer::NodesUnreached, Ok(0)),
+            NodesPass::Lost => unreached,
         }
     }
 
@@ -5402,8 +5412,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if ended != NodesPass::Short {
                     *no_room = DroppedOn::none(no_room.as_of());
                 }
-                // A face that promised is asked again with those that had no room.
-                wait.offered(no_room.len());
+                // A face that promised is asked again with those that had no room, and a face
+                // lost is a leg that says nothing of itself (`Self::legs_left`).
+                wait.offered(no_room.len().saturating_add(ended.lost_a_face()));
             }
             ended
         };
