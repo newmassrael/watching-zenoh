@@ -1298,15 +1298,18 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// position, a peer that goes during the walk may hide the one after it from that walk.
     fn next_peer(&self, from: u64) -> Option<(u64, PeerIdentity)>;
 
-    /// The member with the least key at or past `from` of the multicast groups the session
-    /// joined, and its key: its zid, as its group's member table holds it, whatever role it
-    /// announced. zenoh-pico lists each of them as a peer of its multicast transport
+    /// The member with the least zid past `after`, or with the least of all for none, of the
+    /// multicast groups the session joined, as its group's member table holds it, whatever role it
+    /// announced: a node that several of the groups hold is one member, and stands while any of
+    /// them holds it. zenoh-pico lists each of them as a peer of its multicast transport
     /// (`vendor/zenoh-pico/src/transport/multicast.c` @ `void _zp_multicast_fetch_zid(`). A
     /// group's members are not [`Self::next_peer`]'s, whose split by role is a link's. Read one at
-    /// a time as [`Self::next_peer`] is ([`crate::each_group_member`]). An engine that joins no
+    /// a time as [`Self::next_peer`] is ([`crate::each_group_member`]), past each zid answered, so
+    /// a walk reads each node that stands throughout it once, whatever group it comes into or goes
+    /// of meanwhile. An engine that joins no
     /// group has none, the provided answer.
-    fn next_group_member(&self, from: u64) -> Option<(u64, SessionZid)> {
-        let _ = from;
+    fn next_group_member(&self, after: Option<SessionZid>) -> Option<SessionZid> {
+        let _ = after;
         None
     }
 

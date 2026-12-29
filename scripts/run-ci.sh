@@ -22031,6 +22031,8 @@ layer_p_throughput_differential() {
 #      (measured on one build host, at main and at the fourth PoC landing alike: +4 allocations
 #      a pair for seven pairs, then flat, then fewer as idle threads end; six pairs read
 #      [140, 144, 148, 152, 152, 156] and failed the bound of 8 with nothing leaked).
+#      `WZ_TEST_ALONE` says to the test that this process is its own (wz_host_test_support,
+#      `ran_alone`): it would otherwise run in a child, which valgrind does not follow.
 #
 # The seed is printed; `WZ_STABILITY_SEED` set to it runs the same mix again. With none set the lane
 # takes one from the clock, so successive runs explore different mixes.
@@ -22079,7 +22081,8 @@ print(found[0])')" || [[ -z "$bin" ]]; then
             return 1
         fi
         if ! _runci_guarded_test "Layer S (the sequential sessions under valgrind)" \
-            env WZ_STABILITY_CYCLES="${WZ_STABILITY_VALGRIND_CYCLES:-16}" WZ_STABILITY_TIME_SCALE=20 \
+            env WZ_TEST_ALONE=1 \
+            WZ_STABILITY_CYCLES="${WZ_STABILITY_VALGRIND_CYCLES:-16}" WZ_STABILITY_TIME_SCALE=20 \
             valgrind --error-exitcode=97 --leak-check=full --errors-for-leak-kinds=definite \
             --show-leak-kinds=definite "$bin" --ignored --nocapture --test-threads=1 --exact \
             sessions_opened_and_closed_in_sequence_leave_no_allocation_behind; then

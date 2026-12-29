@@ -351,13 +351,22 @@ impl SparePlaces {
     /// The place `index` of the table.
     fn place_at(&self, index: u32) -> NonNull<u8> {
         // SAFETY: an index under the count, or the table's end.
-        unsafe { self.first.add(index as usize * self.place.layout.size()) }
+        unsafe {
+            self.first
+                .add((index as usize).wrapping_mul(self.place.layout.size()))
+        }
     }
 
     /// Which place of the table lies at `at`.
     fn index_of(&self, at: NonNull<u8>) -> u32 {
         let before = (at.as_ptr() as usize).wrapping_sub(self.first.as_ptr() as usize);
         before.checked_div(self.place.layout.size()).unwrap_or(0) as u32
+    }
+
+    /// The bytes of the blocks an arena has in a place it joined: its granules but the last, the head
+    /// past them.
+    const fn block_bytes(&self) -> usize {
+        (self.span as usize).wrapping_sub(1).wrapping_mul(GRANULE)
     }
 
     /// The first granule of the bytes the place `index` holds samples back in.
@@ -392,7 +401,7 @@ impl SparePlaces {
     fn leave_idle(&mut self, index: u32) {
         // SAFETY: the word lies in what an opened place has committed, which nobody else reaches.
         unsafe { self.next_of(index).write(self.idle) };
-        self.idle = index + 1;
+        self.idle = index.wrapping_add(1);
     }
 
     /// The table lent the place at `at`: its subscriber's from here on, committed as far as one that
@@ -421,7 +430,7 @@ impl SparePlaces {
             if !self.open(opened) {
                 return false;
             }
-            self.lent += 1;
+            self.lent = opened.wrapping_add(1);
             if opened != index {
                 self.leave_idle(opened);
             }
@@ -514,7 +523,7 @@ impl CacheTable {
     /// The bytes of the blocks it has in them.
     pub(crate) fn borrowed_bytes(&self) -> usize {
         self.spare().map_or(0, |spare| {
-            spare.joined as usize * (spare.span as usize).saturating_sub(1) * GRANULE
+            (spare.joined as usize).wrapping_mul(spare.block_bytes())
         })
     }
 
@@ -536,7 +545,7 @@ impl CacheTable {
         };
         // SAFETY: `Self::borrow_from`'s.
         let places = unsafe { &mut *spare.0.as_ptr() };
-        if bytes > (places.span as usize - 1) * GRANULE {
+        if bytes > places.block_bytes() {
             return false;
         }
         let Some(index) = places.borrow() else {
@@ -548,7 +557,7 @@ impl CacheTable {
             self.blocks
                 .join(places.low, places.start(index), places.span)
         };
-        places.joined += 1;
+        places.joined = places.joined.wrapping_add(1);
         true
     }
 
@@ -562,7 +571,7 @@ impl CacheTable {
         unsafe {
             self.blocks
                 .is_joined(spare.low, start, spare.span)
-                .then(|| (start, start.add((spare.span as usize - 1) * GRANULE)))
+                .then(|| (start, start.add(spare.block_bytes())))
         }
     }
 
@@ -579,7 +588,7 @@ impl CacheTable {
             let places = &mut *spare.0.as_ptr();
             let start = places.start(places.index_of(at));
             places.low = self.blocks.leave(places.low, start, places.span);
-            places.joined -= 1;
+            places.joined = places.joined.wrapping_sub(1);
         }
     }
 
@@ -726,7 +735,11 @@ mod tests {
         let mut taken = 0;
         while !arena.is_borrowing() {
             let free = arena.free_bytes();
-            recorded::refuse_after((free < SAMPLE).then_some(0));
+            if free < SAMPLE {
+                // The last of its own bytes is committed, so the page refused is the place's.
+                assert!(arena.take_unborrowed(SAMPLE).is_none());
+                recorded::refuse_after(Some(0));
+            }
             match arena.take(SAMPLE) {
                 Some(_) => taken += 1,
                 None => {

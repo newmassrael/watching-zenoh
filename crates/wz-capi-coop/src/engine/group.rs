@@ -3012,6 +3012,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// a link the send found lost (`Self::arm_if_lost`).
     #[inline(always)]
     fn send_on_link(&self, message: &OutboundMessage<'_>, at_once: bool) -> PushOutcome {
+        #[cfg(wz_group_beside)]
+        self.join_if_let_go();
         let sent = self.actions.send_message(message, at_once);
         self.arm_if_lost();
         #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
@@ -3029,6 +3031,20 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     fn arm_if_lost(&self) {
         if lost::<C, K>(&self.actions) {
             self.arm_row();
+        }
+    }
+
+    /// Make the group's own sends that are due, a JOIN first, where its members may have let go of
+    /// this node (`OwnDues::may_be_let_go`): what a thread kept from running past the lease sends
+    /// next would reach no member, and its sender would be answered that it went. Read off the clock
+    /// at each message, as no step of the group ran meanwhile to tell the time.
+    #[cfg(wz_group_beside)]
+    #[inline(always)]
+    fn join_if_let_go(&self) {
+        let kept = self.steps.dues.get();
+        let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
+        if (kept.next).may_be_let_go(self.row.params(), kept.interval_ms, now_ms) {
+            self.keep_beside(now_ms);
         }
     }
 
@@ -3316,6 +3332,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         if !self.is_live() {
             return Ok(LegRoom::Absent);
         }
+        #[cfg(wz_group_beside)]
+        self.join_if_let_go();
         let put = leg.put;
         let (meta, send) = (put.meta.clone(), put.send);
         #[cfg(feature = "access-acl-multicast")]
@@ -3512,10 +3530,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
         if now_ms >= kept.next.join_ms.min(kept.next.alive_ms) {
             self.drive_held();
-            let join = now_ms >= kept.next.join_ms;
-            if join {
-                let interval_ms = self.row.params().join_interval_ms;
-                kept.next.join_ms = next_due(kept.next.join_ms, now_ms, interval_ms);
+            let params = self.row.params();
+            let let_go = (kept.next).may_be_let_go(params, kept.interval_ms, now_ms);
+            let beacon_due = now_ms >= kept.next.join_ms;
+            if beacon_due {
+                kept.next.join_ms = next_due(kept.next.join_ms, now_ms, params.join_interval_ms);
             }
             let mut alive_ms = kept.next.alive_ms;
             let end_tick = (now_ms >= alive_ms).then(|| {
@@ -3526,7 +3545,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
                     next_ms: &mut alive_ms,
                 }
             });
-            self.own_sends(join, end_tick);
+            self.own_sends(beacon_due || let_go, end_tick);
             kept.next.alive_ms = alive_ms;
             self.steps.dues.set(kept);
         }

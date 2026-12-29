@@ -1898,7 +1898,7 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
 /// A put kept for the groups stands where the session declares another write filter: each filter
 /// judges the puts of its own publisher alone, so what the kept put was judged by did not move. The
 /// publisher's next bare put is sent as kept and heard, and the new filter, judged for its own
-/// publisher's first put, lets it go: the filters do not ask a group told of entities alone.
+/// publisher's first put, lets it go, as every put on a group.
 /// zenoh-pico sends the kept put too, since each publisher reads a filter of its own
 /// (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`). Run under each
 /// seed of `SEEDS`, every member stepped by the test's turns. Turned red by a filter's declaration that moves a count the kept
@@ -5234,13 +5234,14 @@ mod watched {
         told
     }
 
-    /// Every reader of the members reads them in one order, that of their rows of the group's
-    /// member table, the one record of them: the walk of the members by key, the faces that stand,
-    /// a history of the faces and what a watcher is told. Here the rows are the order the members
+    /// Every reader of the transports the members are reads them in one order, that of their rows
+    /// of the group's member table, the one record of them: the faces that stand, a history of the
+    /// faces and what a watcher is told. The walk of the nodes reads them by their zids. Here the rows are the order the members
     /// came in, and the member that came first is read first, though its zid sorts after the
     /// other's. Turned red by a reader that walks the members by any order but their rows'
-    /// (`Telling::read_row` as they stand or as they were announced, `Telling::standing_faces`,
-    /// `wz_capi_port::SessionApi::next_group_member`). Run under each seed of `SEEDS`, every
+    /// (`Telling::read_row` as they stand or as they were announced, `Telling::standing_faces`), or
+    /// by a walk of the nodes that reads them by their rows
+    /// (`wz_capi_port::SessionApi::next_group_member`). Run under each seed of `SEEDS`, every
     /// member stepped by the test's turns.
     #[test]
     fn every_reader_reads_the_members_in_the_order_of_their_rows() {
@@ -5267,8 +5268,8 @@ mod watched {
             assert_eq!(told.arrivals(), [3, 2], "told in the order they came");
             assert_eq!(
                 first.group_member_zids(),
-                [vec![3u8; 4], vec![2u8; 4]],
-                "the walk of the members by key"
+                [vec![2u8; 4], vec![3u8; 4]],
+                "the walk of the nodes by their zids"
             );
             let standing: Vec<u8> = (0..)
                 .map_while(|at| wz_capi_port::SessionApi::face_link_at(&*first, at))
@@ -7347,7 +7348,7 @@ mod mapped {
 
     /// A write filter asks the group for its members' subscribers, and the answer of a member
     /// whose subscriber was declared before this session joined, which it never heard announced,
-    /// opens the filter: it holds a put back until then, and not after. Run under each seed of
+    /// opens the filter: its matching status counts none until then. Run under each seed of
     /// `SEEDS`, every member stepped by the test's turns.
     #[test]
     fn a_write_filter_asks_the_group_and_a_members_answer_opens_it() {
@@ -7371,7 +7372,7 @@ mod mapped {
                 .expect("a session with ids left declares a filter")
                 .id;
             turns.until("the member's answer to open the filter", || {
-                !first.write_filter_holds_back(filter)
+                !first.write_filter_active(filter)
             });
             first.undeclare_write_filter(filter);
             SessionDrive::close(&*first);
@@ -7417,9 +7418,7 @@ mod mapped {
             for value in 0..VALUES {
                 world_put(&first, "demo/mapped/a", &[value]);
             }
-            turns.until("the filter to open", || {
-                !first.write_filter_holds_back(filter)
-            });
+            turns.until("the filter to open", || !first.write_filter_active(filter));
             turns.until("each value to come", || {
                 heard.lock().unwrap().len() == usize::from(VALUES)
             });
@@ -7553,17 +7552,17 @@ mod mapped {
                     .expect("a session with ids left declares a filter")
                     .id
             });
-            let held_back = || filters.map(|filter| first.write_filter_holds_back(filter));
+            let unmatched = || filters.map(|filter| first.write_filter_active(filter));
             turns.until("CONTROL: the filters to open", || {
-                held_back() == [false, false]
+                unmatched() == [false, false]
             });
             network.unheard.lock().unwrap().push((2, 1));
             turns.until("CONTROL: the loss to close them", || {
-                held_back() == [true, true]
+                unmatched() == [true, true]
             });
             network.unheard.lock().unwrap().clear();
             turns.until("the return to open them again", || {
-                held_back() == [false, false]
+                unmatched() == [false, false]
             });
             for filter in filters {
                 first.undeclare_write_filter(filter);
