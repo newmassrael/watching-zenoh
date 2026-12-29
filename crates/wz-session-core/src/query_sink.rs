@@ -1039,7 +1039,7 @@ pub trait QuerySink {
 
     /// Whether `query` may be handed to this sink again when its link had no room for the rest of
     /// its answers, which the sink then makes again, all of them and in the same order: those that
-    /// left are passed over. Asked on a session with no allocator, which keeps no answer. No by
+    /// left are passed over. Asked on a session of the slot profile, which keeps no answer. No by
     /// default, since a query handed twice runs what its handler does twice, and the program's
     /// queryables are each called once for a query; such a sink is told of the answer its link did
     /// not take ([`ReplyError::NoRoom`]).

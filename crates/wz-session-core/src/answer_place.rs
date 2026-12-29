@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! Where the answering of a peer's query stands on a session with no allocator, whose link had no
+//! Where the answering of a peer's query stands on a session of the slot profile, whose link had no
 //! room for the rest of its answers.
 //!
 //! Such a session keeps no reply and waits for no room: its one thread reads the very peer whose

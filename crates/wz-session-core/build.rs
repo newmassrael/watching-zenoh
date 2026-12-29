@@ -262,13 +262,12 @@ fn main() {
     }
 
     // Whether a link holds a Request its session has no room to answer (`answer_place`): a session
-    // with no allocator, which neither waits for room nor keeps a reply, and answers queries. Said
+    // of the slot profile, which neither waits for room nor keeps a reply, and answers queries. Said
     // to the engine that reads the link too, which holds the unit the Request lies in.
     println!("cargo:rustc-check-cfg=cfg(wz_requests_stay)");
     let requests_stay = asked_requests
         && session_unicast
         && on("CARGO_FEATURE_SESSION_SLOT")
-        && !on("CARGO_FEATURE_ALLOC")
         && on("CARGO_FEATURE_RX_IN_PLACE")
         && on("CARGO_FEATURE_QUERY_QUERYABLE")
         && on("CARGO_FEATURE_CODEC_RESPONSE")

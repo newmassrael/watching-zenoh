@@ -21721,7 +21721,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// Whether the link takes an answer to its peer's query now: what a session with no allocator,
+    /// Whether the link takes an answer to its peer's query now: what a session of the slot profile,
     /// which neither waits for that room nor keeps the answer, asks before it reads the query
     /// ([`QueryPeer::leaves_request`](crate::query::QueryPeer::leaves_request)). A link that is gone
     /// holds nothing back, and a session that keeps what it owes asks nothing.

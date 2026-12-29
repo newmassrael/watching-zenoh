@@ -2243,8 +2243,8 @@ impl QueryPeer {
     /// Whether the walk of the link's input leaves a Request of this peer unread, as
     /// [`EventSink::leaves_request`](crate::driver_loop::EventSink::leaves_request) is asked: before
     /// it is read, `wire` its most bytes, where the link `takes` no answer now; and behind its hand,
-    /// `wire` zero, where the rest of its answers wait for room. A session with an allocator keeps
-    /// what it owes, and leaves none.
+    /// `wire` zero, where the rest of its answers wait for room. A session off the slot profile
+    /// keeps what it owes, and leaves none.
     pub fn leaves_request(&mut self, wire: usize, takes: impl FnOnce() -> bool) -> bool {
         #[cfg(wz_requests_stay)]
         {

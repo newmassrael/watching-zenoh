@@ -2184,7 +2184,7 @@ pub trait EventSink {
     /// walk of one left stops before it, so a host that leaves one says so of [`Self::reads_on`]
     /// too, or the same Request is read again at once. Defaults to `false`.
     ///
-    /// A session with no allocator whose link holds its Requests (`wz_requests_stay`) is asked behind
+    /// A session of the slot profile whose link holds its Requests (`wz_requests_stay`) is asked behind
     /// each Request handed too, with `wire` 0: whether that Request is to be handed again, its
     /// answers having left in part ([`crate::query::QueryPeer::leaves_request`]).
     fn leaves_request(&mut self, wire: usize) -> bool {
@@ -6065,7 +6065,7 @@ mod rejoined_frame_tests {
     }
 }
 
-/// The walk of a link that holds its Requests for a session with no allocator.
+/// The walk of a link that holds its Requests for a session of the slot profile.
 #[cfg(all(test, wz_requests_stay))]
 mod staying_walk_tests {
     use super::{EventSink, InPlaceRecord, IterationEvent, LentWalk};

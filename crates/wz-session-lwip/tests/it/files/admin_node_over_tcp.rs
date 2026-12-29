@@ -24,7 +24,7 @@
     feature = "pubsub-put",
     feature = "codec-close",
     feature = "session-slot",
-    feature = "adminspace-core",
+    feature = "adminspace-fixed",
     feature = "adminspace-write",
     feature = "tcp"
 ))]
@@ -32,6 +32,7 @@
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+#[cfg(feature = "adminspace-core")]
 use wz_admin::adminspace::SessionAdminRow;
 use wz_link_lwip::tcp::LwipTcpListener;
 #[cfg(feature = "static-link-storage")]
@@ -533,8 +534,16 @@ fn a_written_tcp_endpoint_is_dialled_and_the_listening_node_accepts_it() {
 
     // THE ROW. The session A accepted names its link as `tcp/`, both ends.
     let session = a.node.accepted().next().expect("A holds B's session");
+    #[cfg(not(feature = "adminspace-core"))]
+    let _ = session;
+    #[cfg(feature = "adminspace-core")]
+    names_its_link(session.actions());
+}
+
+/// The row of `session`, which A accepted from B, names both ends of its link.
+#[cfg(feature = "adminspace-core")]
+fn names_its_link(session: &impl SessionAdminRow) {
     let (src, dst) = session
-        .actions()
         .with_admin_session(|view| {
             let (src, dst) = view.links.link(0).expect("a link");
             (src.to_string(), dst.to_string())
