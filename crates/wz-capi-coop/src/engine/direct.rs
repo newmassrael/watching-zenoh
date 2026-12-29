@@ -876,10 +876,11 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
                 hand.stamp_shm(face, stamp);
             }
         }
-        // What the link's receive told its readers of the build's key table is the face's tables'
-        // to read the peer's ids by from the next record on (`FaceRow::follow_link`). A group's
-        // receive tells none: it negotiates nothing with its members.
-        #[cfg(feature = "static-key-ids")]
+        // What the link's receive told its readers of an undeclared id is the face's tables' to
+        // read the peer's ids by from the next record on (`FaceRow::follow_link`). A group's
+        // receive tells none, as it negotiates nothing with its members: its face is told as it
+        // is made (`FaceLinks::link_tables`).
+        #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
         if matches!(event, IterationEvent::KeyTable(_)) {
             hand.follow_link(face, event);
         }
@@ -1009,6 +1010,8 @@ fn passed_over(event: &IterationEvent<'_, '_>) -> bool {
             | IterationEvent::Poll(DriverLoopOutcome::SideEffectOnly)
             | IterationEvent::MulticastSource(_)
             | IterationEvent::MulticastPeerReturned
+            | IterationEvent::MulticastPeerMoved(_)
+            | IterationEvent::MulticastPeerUnsaid(_)
             | IterationEvent::AnswerOverlong(_)
     )
 }
@@ -1121,7 +1124,12 @@ struct GroupHold<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     left: bool,
     /// The tag of the member that ended, in the frame being read, an answer that said again all it
     /// declares (`DirectSink::let_go_unsaid`): 0 for none.
-    answered: u64,
+    // Of its 32 bits, the high half of the ids of the member's rows: a link's sink, which lies in the
+    // frame every record is handed under, has room for this too.
+    answered: u32,
+    /// Whether the declaration being read is to be read again (`DirectSink::rebind_token`).
+    #[cfg(feature = "liveliness")]
+    rebinds: core::cell::Cell<bool>,
     /// Whether the engine's router holds the group (`Session::routes_groups`): its members'
     /// Pushes are the router's to route, not the session's to hand.
     #[cfg(feature = "router")]
@@ -1273,6 +1281,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 #[cfg(feature = "liveliness")]
                 left: false,
                 answered: 0,
+                #[cfg(feature = "liveliness")]
+                rebinds: core::cell::Cell::new(false),
                 #[cfg(feature = "router")]
                 routes: engine.routes_groups(),
                 #[cfg(feature = "router")]
@@ -2127,7 +2137,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             key,
             super::group::LendTx::new(&mut |tx| {
                 if let Some(mut held) = session.live() {
-                    held.0.ask_returned(at, tx);
+                    let in_doubt = |sender| group.notes.in_doubt(sender);
+                    held.0.ask_returned(at, tx, &in_doubt);
                 }
             }),
         );
@@ -2138,15 +2149,65 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// the end of the frame (`Self::let_go_unsaid`). Under the session's lock.
     #[cfg(feature = "group")]
     #[inline(always)]
-    fn heard_returned(&mut self, declare: LentDeclare<'_, '_, '_>) {
+    fn heard_returned(
+        &mut self,
+        core: &mut EngineState<L, C, Abi>,
+        declare: LentDeclare<'_, '_, '_>,
+    ) {
+        let at = self.records.face.at();
         let Some(group) = &mut self.group else {
             return;
         };
         if let Some(id) = wz_session_core::declare::remote::ended_interest(declare.view()) {
-            if group.notes.note_answered(declare.sender(), id) {
-                group.answered = declare.sender();
+            use wz_session_core::multicast_member_scope::MemberRows;
+            let sender = declare.sender();
+            let unsaid = || {
+                core.faces.get_mut(at).is_some_and(|place| {
+                    let mut tokens = MemberRows::unheard_tokens(sender);
+                    tokens.next_in(&place.row.peer).is_some()
+                })
+            };
+            if group.notes.note_answered(sender, id, unsaid) {
+                group.answered = u32::try_from(sender).unwrap_or_default();
             }
         }
+    }
+
+    /// The member tagged `sender` opened its transport anew (`MulticastDispatcher::meet_join_seated`):
+    /// what it declared is in doubt until it says it again.
+    #[cfg(feature = "group")]
+    #[cold]
+    #[inline(never)]
+    fn doubt_member(&mut self, sender: u64) {
+        #[cfg(feature = "threads")]
+        self.let_go();
+        let at = self.records.face.at();
+        if let Some(mut held) = self.engine.live() {
+            if let Some(place) = held.0.faces.get_mut(at) {
+                place.row.peer.remote_mut().mark_unheard(&mut |_, row| {
+                    let of = row.map(|(id, _)| wz_session_core::wire_id::entity_sender(id));
+                    (of == Some(sender)).then_some(true)
+                });
+            }
+        }
+    }
+
+    /// Hand `record`, the declaration of a token a member in doubt gave the id of another, again once
+    /// that other is told gone (`DeclareCame::REBINDS`).
+    #[cfg(all(feature = "group", feature = "liveliness"))]
+    #[cold]
+    #[inline(never)]
+    fn rebind_token(&mut self, record: InPlaceRecord<'_, '_>) {
+        use wz_session_core::multicast_member_scope::MemberRows;
+        let Some(declare) = record.lent_declare() else {
+            return;
+        };
+        let Some(id) = wz_session_core::declare::remote::declared_id(declare.view()) else {
+            return;
+        };
+        let held = wz_session_core::wire_id::sender_entity_id(declare.sender(), id);
+        self.retract_rows(MemberRows::unheard_token(held));
+        self.hand_record(RecordKind::Declare, record);
     }
 
     /// Hand out the retraction of what a member that said again all it declares, in the frame just
@@ -2160,7 +2221,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         if answered != 0 {
             use wz_session_core::multicast_member_scope::MemberRows;
-            self.retract_rows(MemberRows::unheard_of(answered));
+            self.retract_rows(MemberRows::unheard_of(answered.into()));
         }
     }
 
@@ -2347,7 +2408,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             return false;
         };
         #[cfg(feature = "group")]
-        self.heard_returned(declare);
+        self.heard_returned(&mut held.0, declare);
         let moved = if declare.of_key() {
             self.declare_key(&mut held.0, declare)
         } else {
@@ -2362,6 +2423,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         if let Some(held) = taken {
             self.end_declare(held, quiet && !moved);
+        }
+        #[cfg(all(feature = "group", feature = "liveliness"))]
+        if token
+            && self
+                .group
+                .as_ref()
+                .is_some_and(|group| group.rebinds.take())
+        {
+            self.rebind_token(*record);
         }
         #[cfg(wz_leaves_answers)]
         self.answer_handed();
@@ -2457,7 +2527,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     .pushes_handed
                     .fetch_add(1, Ordering::Relaxed);
                 self.engine
-                    .hand_lent_push_held(held, self.records.face, record, None);
+                    .hand_lent_push_held(held, &self.records.face, record, None);
                 false
             }
             #[cfg(feature = "queryable")]
@@ -2920,7 +2990,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
         if let Some(held) = self.for_own_link(Some(super::LiveCore::of(held))) {
             self.engine
-                .hand_lent_push_held(held, self.records.face, record, None);
+                .hand_lent_push_held(held, &self.records.face, record, None);
         }
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         {
@@ -2939,7 +3009,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let face = self.records.face;
         record.lend_publication(|push| {
             if let Some(held) = self.take_session() {
-                engine.hand_lent_push_held(held, face, push, None);
+                engine.hand_lent_push_held(held, &face, push, None);
             }
         });
     }
@@ -3193,6 +3263,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 group.notes.note_unread(declare.sender());
             }
         }
+        #[cfg(all(feature = "group", feature = "liveliness"))]
+        if came.rebinds() {
+            cold_path();
+            if let Some(group) = &self.group {
+                group.rebinds.set(true);
+            }
+        }
         self.tell_refused(core, declare, came.refused());
         came.moved()
     }
@@ -3400,7 +3477,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             group.notes.note(&event);
         }
         #[cfg(feature = "group")]
-        if matches!(event, IterationEvent::MulticastPeerArrived(_)) {
+        if matches!(
+            event,
+            IterationEvent::MulticastPeerArrived(_) | IterationEvent::MulticastPeerMoved(_)
+        ) {
             let answered = self.answer_arrival();
             #[cfg(feature = "threads")]
             self.hold();
@@ -3444,6 +3524,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         if let Some(sender) = left {
             self.retract_member(sender);
+        }
+        #[cfg(feature = "group")]
+        match event {
+            IterationEvent::MulticastPeerMoved(sender) => self.doubt_member(sender),
+            IterationEvent::MulticastPeerUnsaid(sender) => self.retract_rows(
+                wz_session_core::multicast_member_scope::MemberRows::unheard_of(sender),
+            ),
+            _ => {}
         }
         #[cfg(feature = "group")]
         if returned {
@@ -16377,7 +16465,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// that holder's to step, and reads as not due here.
     #[cfg(all(wz_owners, feature = "quic"))]
     fn stack_due_now(&self, face: &DirectFace<L, C, Abi>) -> bool {
-        self.stack_due_ms(face) == Some(0)
+        face.site.facts().keeps_timer() && self.stack_due_ms(face) == Some(0)
     }
 
     /// How long until the stack under `face`'s link is due (`Self::stack_due_now`), `None` for a
@@ -21962,7 +22050,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     return true;
                 }
                 Turn::Unmark => {
-                    row.peer.remote_mut().mark_unheard(&mut |_, _| false);
+                    row.peer.remote_mut().mark_unheard(&mut |_, _| Some(false));
                     false
                 }
                 Turn::Ask => {
@@ -21971,7 +22059,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         break;
                     };
                     if ask(id, false) == Wrote::Took {
-                        row.peer.remote_mut().mark_unheard(&mut |_, _| true);
+                        row.peer.remote_mut().mark_unheard(&mut |_, _| Some(true));
                         reask.asked(id, now_us, &pace);
                         false
                     } else {
@@ -22967,6 +23055,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         link_cell
             .facts()
             .fact_wake_on_input(&face.words.reader.input_waker(self));
+        // Asked once, for the link's life: the row of a link whose stack keeps no timer rests, and
+        // no wait asks its stack.
+        #[cfg(wz_runtime_link_steps)]
+        let timed = link_cell.facts().fact_keeps_timer();
+        #[cfg(not(wz_runtime_link_steps))]
+        let timed = false;
+        #[cfg(wz_runtime_link_steps)]
+        debug_assert!(
+            timed || link_cell.facts().fact_step_due_ms().is_none(),
+            "a stack that names a time says that it keeps a timer"
+        );
         // The place held no parts from the drop of the last link; the link's go in whole, as the
         // parts' making takes it, the parts made where the place keeps them, and what was left to
         // the last link is let go of (`SitePlacing::fill`).
@@ -23011,6 +23110,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The handle tells the row's facts the wait on the link's input, before the due below wakes
         // the read that waits on the row (`SiteFacts::tell_wait`).
         let placed = unsafe { DirectPlaced::new(face, input, room) };
+        if !timed {
+            face.site.facts().tell_untimed();
+        }
         // A pump not stepped yet is due at once: the read that placed it sends its first frame,
         // and the next wait, the open's too, is none.
         self.arm_pump(face, 0);
@@ -24481,7 +24583,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn faces_reached(
         &self,
         core: &EngineState<L, C, Abi>,
-        reach: Reach<'_>,
+        // Where its caller keeps it: by value it is a copy on the caller's frame, under every send.
+        reach: &Reach<'_>,
     ) -> DroppedOn {
         let take = self.next_put();
         let generation = core.engine.transport.links.generation();
@@ -24513,7 +24616,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if core
                 .faces
                 .face(at)
-                .is_some_and(|face| core.reaches_face(&reach, at, face))
+                .is_some_and(|face| core.reaches_face(reach, at, face))
             {
                 reached.insert(at);
             }
@@ -25593,7 +25696,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.routes_groups() {
             return;
         }
-        let reached = core.groups_reached(reach);
+        let reached = core.groups_reached(&reach);
         #[cfg(feature = "multicast-beside-unicast")]
         let rows = self.direct.group_rows();
         #[cfg(not(feature = "multicast-beside-unicast"))]
@@ -25686,7 +25789,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return GroupsSent::NONE;
         }
         let mut sent = GroupsSent::NONE;
-        let reached = core.groups_reached(reach);
+        let reached = core.groups_reached(&reach);
         for (at, row) in self.direct.group_rows() {
             sent.and_row(self.group_row_held(core, row, at, put, reached, skip));
         }
@@ -25719,7 +25822,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(row) = self.direct.get(at) else {
             return GroupsSent::NONE;
         };
-        self.group_row_held(core, row, at, put, core.groups_reached(reach), skip)
+        self.group_row_held(core, row, at, put, core.groups_reached(&reach), skip)
     }
 
     /// `put` on the group whose row `row` lies at place `at`, with the session's lock held
@@ -27179,7 +27282,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> DroppedOn {
         let links = wz_session_core::link_restriction::RowLinks::keeping(links);
         self.live().map_or(DroppedOn::none(0), |core| {
-            self.faces_reached(&core.0, Reach::new(links, None))
+            self.faces_reached(&core.0, &Reach::new(links, None))
         })
     }
 
@@ -27897,17 +28000,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "threads")]
     #[inline]
     pub(super) fn hand_over_close(&self) {
+        #[cfg(all(wz_leaders, wz_close_waits_place))]
+        let ends = self.standing.stage() != Standing::OPEN;
+        #[cfg(not(all(wz_leaders, wz_close_waits_place)))]
+        let ends = self.standing.released();
+        if ends {
+            self.close_left_over();
+        }
+    }
+
+    /// [`Self::hand_over_close`] of a session that is not open.
+    // Out of line: the wait its rows are closed by would lie in the read task's frame, under every
+    // pass it reads.
+    #[cfg(feature = "threads")]
+    #[cold]
+    #[inline(never)]
+    fn close_left_over(&self) {
         // A session that is not open may have a walk asleep on the wake this reader sat on.
         #[cfg(all(wz_leaders, wz_close_waits_place))]
-        {
-            if self.standing.stage() == Standing::OPEN {
-                return;
-            }
-            cold_path();
-            self.pass_wake_on();
-        }
+        self.pass_wake_on();
         if self.standing.released() {
-            cold_path();
             #[cfg(feature = "driven-reader")]
             if self.driven_read_armed() {
                 return;

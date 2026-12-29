@@ -822,6 +822,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/transfer_sender/piece_put_world.rs` | excluded: test | A message put in pieces to two peers of the simulated world, one of which reads nothing; compiled only under `#[cfg(test)]` (`transfer_sender.rs`). |
 | `crates/wz-capi-pico/src/transmit_hold.rs` | S7 | |
 | `crates/wz-capi-pico/src/unload.rs` | S12 | |
+| `crates/wz-capi-pico/src/unread_settings.rs` | S7 | |
 | `crates/wz-capi-pico/src/vacated_entities.rs` | excluded: test | test-only by its declaration in `lib.rs`: what the doors that take a loaned entity answer once it is let go of |
 | `crates/wz-capi-pico/src/version_info.rs` | S7 | |
 | `crates/wz-capi-pico/src/whatami.rs` | S7 | |
@@ -1839,6 +1840,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/sink.rs` | S3 | |
 | `crates/wz-session-core/src/frame_verdict.rs` | S3 | |
 | `crates/wz-session-core/src/rising_count.rs` | S2 | |
+| `crates/wz-session-core/src/sip_hash.rs` | S2 | |
 | `crates/wz-session-core/src/slot_map.rs` | S2 | |
 | `crates/wz-session-core/src/slot_map/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/slot_observer.rs` | S3 | |

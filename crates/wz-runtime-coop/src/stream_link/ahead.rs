@@ -102,6 +102,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             }
             held = held.saturating_sub(start);
             start = 0;
+            // Told at once: a read that ends the link leaves what was moved for the next receive.
+            self.rx.spent.set(start);
+            self.rx.held.set(held);
         }
         let room = bytes.get_mut(held..).unwrap_or_default();
         let asked = room.len();
@@ -251,14 +254,16 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if self.unwritable() {
             return None;
         }
-        while !datagram {
-            match self.look_ahead(true) {
-                Ok(Ahead::Added) => {}
-                Ok(Ahead::Quiet) => return Some(true),
-                Ok(Ahead::Shut) => break,
-                Err(fault) => {
-                    self.fail(&self.tx.hold(), fault);
-                    return None;
+        if !datagram {
+            loop {
+                match self.look_ahead(true) {
+                    Ok(Ahead::Added) => {}
+                    Ok(Ahead::Quiet) => return Some(true),
+                    Ok(Ahead::Shut) => break,
+                    Err(fault) => {
+                        self.fail(&self.tx.hold(), fault);
+                        return None;
+                    }
                 }
             }
         }

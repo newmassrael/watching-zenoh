@@ -164,6 +164,9 @@ where
         DtlsSocket::begin_dial(socket, at, &psk, self.clock.clone())
     }
 
+    // Out of line: the port's memory is made in this frame, which no other listener of the session
+    // opens its port under.
+    #[inline(never)]
     fn listen(
         &self,
         at: SocketAddr,

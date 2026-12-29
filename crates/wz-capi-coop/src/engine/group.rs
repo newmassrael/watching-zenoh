@@ -168,6 +168,7 @@ type MemberColumns = wz_runtime_coop::reassembly_rx::SessionMemberRow<
         crate::arena::LinkCellFlag,
     >>::OwnChains,
     MemberToldColumn,
+    { cfg!(feature = "declare") },
 >;
 
 /// What each row of a group's member table keeps of its member for the session's watchers of its
@@ -570,21 +571,14 @@ impl<'a> JoinsToRead<'a> {
         #[cfg(not(feature = "link-settings"))]
         let _ = row;
         join.with_endpoint(|endpoint| {
-            let read = GroupPlan::read(
+            GroupPlan::read(
                 endpoint,
                 wz_runtime_coop::group_transport::GroupOptions {
                     loopback: join.loopback,
                 },
                 #[cfg(feature = "link-settings")]
                 self.statements.of(Some(super::EndpointAt::Group(row))),
-            );
-            // Told here, as no row keeps the text of an endpoint that names no group.
-            if wz_session_core::diag::Doublings::TELLS {
-                if let Err(why) = &read {
-                    tell_not_joined(endpoint, *why);
-                }
-            }
-            read
+            )
         })
     }
 
@@ -596,8 +590,19 @@ impl<'a> JoinsToRead<'a> {
     /// `place` is valid for a write of one join, which nothing reads before it.
     #[inline(never)]
     unsafe fn read_into(self, join: (usize, &GroupJoin<&str>), place: *mut ReadJoin) {
-        // SAFETY: the caller's contract.
-        unsafe { place.write(self.read(join)) }
+        let (_, stated) = join;
+        // SAFETY: the caller's contract, which has the place hold the join written into it here.
+        let read = unsafe {
+            place.write(self.read(join));
+            &(*place).endpoint
+        };
+        // Told here, as no row keeps the text of an endpoint that names no group, and of the row's
+        // own plan: one kept to be asked is a second of them on this frame.
+        if wz_session_core::diag::Doublings::TELLS {
+            if let Err(why) = read {
+                tell_not_joined(stated.endpoint, *why);
+            }
+        }
     }
 }
 
@@ -1532,6 +1537,11 @@ struct JoinFacts {
         all(feature = "admin-space", feature = "listen")
     ))]
     listed_at: Option<SocketAddr>,
+    /// The address the group is sent to from, as the stack said at the join: this node's end of
+    /// the link a member is reported on. `None` from a stack that names none, or that chooses the
+    /// address at each send.
+    #[cfg(feature = "connectivity")]
+    sent_from: Option<SocketAddr>,
     /// How many keepalives the group sends in a lease where its endpoint states it
     /// (`link-times`), told the session's step as it is opened.
     #[cfg(feature = "link-times")]
@@ -1844,15 +1854,19 @@ pub(super) trait GroupFaces<
     Abi: EngineCallbacks,
 >
 {
-    /// `peer`, a member of the group in row `row` of the config's groups as the group's face holds
-    /// it among its peers, as its row: the member's transport and its one link, labelled by the
-    /// config's group read by its row. The group's endpoint is named by that row, its locator this
-    /// node's end of the member's link (the address the program's stack sends from is the stack's to
-    /// know, as on the tokio engine's group over a program's stack); the kind of link its members
-    /// are reached on is read off the endpoint the group's joins are opened from, and whether its
-    /// transports are shared-memory ones off the config's group.
+    /// `peer`, a member of `group` as the group's face holds it among its peers, as its row: the
+    /// member's transport and its one link, labelled by the config's group read by its row. The
+    /// group's endpoint is named by that row; this node's end of the member's link is the address
+    /// the group is sent to from, or the group's locator where its stack names none, as a
+    /// program's own does; the kind of link its members are reached on is read off the endpoint the
+    /// group's joins are opened from, and whether its transports are shared-memory ones off the
+    /// config's group.
     #[cfg(feature = "connectivity")]
-    fn member_row(&self, row: usize, peer: &wz_session_core::face_table::PeerFacts) -> FaceLinkRow;
+    fn member_row(
+        &self,
+        group: &GroupFace<super::SinkOf<L>, C, super::GroupOf<L>, Abi>,
+        peer: &wz_session_core::face_table::PeerFacts,
+    ) -> FaceLinkRow;
 
     /// Join the group the config states in row `row` as the face `face` names, whose tables the
     /// registry holds at its place, where the read steps the group's session itself, each part
@@ -1911,7 +1925,13 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
     GroupFaces<L, C, Abi> for super::EngineState<L, C, Abi>
 {
     #[cfg(feature = "connectivity")]
-    fn member_row(&self, row: usize, peer: &wz_session_core::face_table::PeerFacts) -> FaceLinkRow {
+    fn member_row(
+        &self,
+        group: &GroupFace<super::SinkOf<L>, C, super::GroupOf<L>, Abi>,
+        peer: &wz_session_core::face_table::PeerFacts,
+    ) -> FaceLinkRow {
+        let row = group.nth().row();
+        let from = group.sent_from();
         let endpoint = super::groups_of(&self.faces)
             .plan(row)
             .map_or("", |plan| plan.locator().endpoint());
@@ -1921,7 +1941,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         // The list's rows are fewer than the build's task cells; a row past a handle names no
         // endpoint, and reads as none.
         let group = EndpointId::new(u16::try_from(row).unwrap_or(u16::MAX));
-        FaceLinkRow::of_group_peer(peer, group, member_link_kind(endpoint), is_shm)
+        FaceLinkRow::of_group_peer(peer, group, member_link_kind(endpoint), is_shm, from)
     }
 
     fn join_group(
@@ -2023,6 +2043,10 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             all(feature = "admin-space", feature = "listen")
         ))]
         let listed_at = transport.group_addr();
+        #[cfg(feature = "connectivity")]
+        let sent_from = transport
+            .source_addr()
+            .filter(|from| !from.ip().is_unspecified());
         let room = transport.room_wait();
         let input = receive.input_wait();
         let awaited = awaited_input(&receive);
@@ -2071,6 +2095,8 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 all(feature = "admin-space", feature = "listen")
             ))]
             listed_at,
+            #[cfg(feature = "connectivity")]
+            sent_from,
             #[cfg(feature = "link-times")]
             keep_alives,
             #[cfg(feature = "transport-shm")]
@@ -2664,6 +2690,12 @@ impl<
     ))]
     pub(super) fn listed_at(&self) -> Option<SocketAddr> {
         self.facts().listed_at
+    }
+
+    /// The address the group is sent to from, where its stack named one.
+    #[cfg(feature = "connectivity")]
+    fn sent_from(&self) -> Option<SocketAddr> {
+        self.facts().sent_from
     }
 
     /// Whether the group's socket may hold a datagram not yet read, since this was last asked:
@@ -3266,15 +3298,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
         let mut droppable = false;
         #[cfg(wz_two_ways)]
-        let mut bare = None;
-        #[cfg(wz_two_ways)]
         let meta = self.actions.numbered_meta(
             (key.mapping_id, suffix),
             put.kind,
             &wz_session_core::byte_run::RunRef::of(put.payload),
             put.meta,
             put.reliable,
-            &mut bare,
         );
         #[cfg(not(wz_two_ways))]
         let meta = put.meta;
@@ -4843,15 +4872,20 @@ impl<
 
     /// The member whose records are handed under the tag `sender` ended its answer to the Interest
     /// `id`: the last ask of `GroupFace::ask_returned`, or another's, which ends nothing. Whether
-    /// it so said again all it declares (`MulticastDispatcher::note_answered`). Under the session's
-    /// lock.
-    pub(super) fn note_answered(&self, sender: u64, id: u64) -> bool {
+    /// it so said again all it declares (`MulticastDispatcher::note_answered`, which `unsaid` is
+    /// for). Under the session's lock.
+    pub(super) fn note_answered(
+        &self,
+        sender: u64,
+        id: u64,
+        unsaid: impl FnOnce() -> bool,
+    ) -> bool {
         let Some((row, table)) = member_row(sender).zip(self.member_table()) else {
             return false;
         };
         let last = u64::from(self.cells().asked_returned.get());
         match last.checked_sub(id) {
-            Some(0) => table.note_answered(row),
+            Some(0) => table.note_answered(row, unsaid),
             Some(ahead) if ahead <= u64::from(table.tokens_asked()) => {
                 table.note_tokens_answered(row);
                 false
@@ -4867,6 +4901,14 @@ impl<
         if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
             table.note_unread(row);
         }
+    }
+
+    /// Whether the declarations of the member whose records are handed under the tag `sender` are in
+    /// doubt since it moved (`MulticastDispatcher::in_doubt_at`). Under the session's lock.
+    pub(super) fn in_doubt(&self, sender: u64) -> bool {
+        member_row(sender)
+            .zip(self.member_table())
+            .is_some_and(|(row, table)| table.in_doubt_at(row))
     }
 
     /// Whether what the member whose records are handed under the tag `sender` says in answer to an
@@ -8093,6 +8135,8 @@ mod place_tests {
                 all(feature = "admin-space", feature = "listen")
             ))]
             listed_at: None,
+            #[cfg(feature = "connectivity")]
+            sent_from: None,
             #[cfg(feature = "link-times")]
             keep_alives: None,
             #[cfg(feature = "transport-shm")]

@@ -68,8 +68,8 @@ on: a program's call of the door answers `ZEXT_ERR_UNSUPPORTED` (`links.h:561-56
 each task and runs it on its own thread (`zext_session_task_arm`, `session.h:269`;
 `zext_session_task_run`, `session.h:279`; `crates/wz-capi-pico/src/session_task.rs:7-13`), the
 read task and every path task alike. A thread the library makes takes the system's defaults:
-`zp_start_read_task` ignores pico's `zp_task_read_options_t::task_attributes`
-(`crates/wz-capi-pico/src/session.rs:6355-6357`, `_options` unread), and on Windows pico's own
+`zp_start_read_task` does not apply pico's `zp_task_read_options_t::task_attributes`
+(`tell_start_options` in `crates/wz-capi-pico/src/session.rs` names it in the log), and on Windows pico's own
 `z_task_attr_t` is unused (`crates/wz-capi-pico/src/os/windows.rs:330`). Missing: attributes the
 library applies to the threads it makes. Minimal word: a task's **attributes** (priority, stack
 bytes, affinity mask), appended to `zext_path_tasks_t` for a path's tasks and stated once for the

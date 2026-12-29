@@ -1604,6 +1604,8 @@ fn run_router(
             role: SessionRole::Acceptor,
             catch_all,
             lease_ms,
+            #[cfg(feature = "shared-key-ids")]
+            dictionary: None,
         },
         seen,
         host::Entropy,
@@ -1657,14 +1659,16 @@ fn first_datagram(
 }
 
 /// Who a router stand-in is: its node (four bytes of `zid`), what it announces itself as, which
-/// end of its link its session holds, whether it holds the router's catch-all subscriber, and the
-/// lease its session advertises.
+/// end of its link its session holds, whether it holds the router's catch-all subscriber, the
+/// lease its session advertises, and the dictionary of key ids its handshake announces, if any.
 struct StandInNode {
     zid: u8,
     whatami: WhatAmI,
     role: SessionRole,
     catch_all: CatchAll,
     lease_ms: u64,
+    #[cfg(feature = "shared-key-ids")]
+    dictionary: Option<wz_session_core::shared_key_ids::KeyIds>,
 }
 
 /// The router stand-in's session wherever it runs: on a thread of its own over the host's links
@@ -1874,6 +1878,14 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         // The session's own handle on its actions, which the stand-in reads while its task, which
         // keeps them, runs: the stand-in's local set holds the task as long as it does.
         let actions = link.actions().clone();
+        #[cfg(feature = "shared-key-ids")]
+        if let Some(ids) = &node.dictionary {
+            actions.install_link_keys(wz_session_core::shared_key_ids::LinkKeys::new(
+                Some(ids.clone()),
+                wz_session_core::policy::KeyWireForm::Declared,
+                1,
+            ));
+        }
         let observer = std::rc::Rc::new(std::cell::RefCell::new(ApplicationLayerObserver::new()));
         if node.catch_all == CatchAll::Held {
             let samples = seen.clone();

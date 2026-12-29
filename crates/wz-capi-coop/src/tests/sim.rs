@@ -2157,6 +2157,11 @@ impl SessionDatagramLink for SimEnd {
         self.kept.get()
     }
 
+    #[cfg(wz_runtime_link_steps)]
+    fn keeps_timer(&self) -> bool {
+        WORLD.with(|world| world.timed.get())
+    }
+
     wz_runtime_coop::with_heap_link_seams! {
         fn input_wait(&self) -> Option<WaitOn> {
             self.owner_waits.then_some(WaitOn::Socket(self.id))
@@ -4569,6 +4574,10 @@ pub(super) type IpEngine = Session<SimIpLinks, SetClock>;
 #[derive(Default)]
 struct World {
     live: Cell<bool>,
+    /// Whether the datagram links placed from here on keep a timer of their stack's
+    /// (`Sim::links_keep_a_timer`).
+    #[cfg(wz_runtime_link_steps)]
+    timed: Cell<bool>,
     /// Whether each step of a session is a read of its own (`Sim::reads_for_itself`).
     own_reads: Cell<bool>,
     /// The network of the simulation on this thread, which a socket bound here reaches.
@@ -4663,6 +4672,9 @@ struct World {
         feature = "model"
     ))]
     sleeps: Cell<bool>,
+    /// The dictionary of key ids each stand-in made from here on announces ([`Sim::stand_ins_hold`]).
+    #[cfg(feature = "shared-key-ids")]
+    dictionary: RefCell<Option<wz_session_core::shared_key_ids::KeyIds>>,
     /// Whether the thread reads beside a test's own (`WorldOnThread::reading`).
     #[cfg(all(
         feature = "push",
@@ -5147,6 +5159,8 @@ impl Sim {
                 feature = "model"
             ))]
             world.sleeps.set(false);
+            #[cfg(feature = "shared-key-ids")]
+            world.dictionary.borrow_mut().take();
             world.lends.set(0);
             world.lending.set(false);
             world.read_ons.set(0);
@@ -5162,6 +5176,13 @@ impl Sim {
         WORLD.with(|world| *world.net.borrow_mut() = Some(net.clone()));
         let clock = net.state().clock.clone();
         Self { net, clock, seed }
+    }
+
+    /// Have each stand-in made from here on hold `ids`, as its handshake announces: a node of the
+    /// deployment that names keys by them, and not a stock one.
+    #[cfg(feature = "shared-key-ids")]
+    pub(super) fn stand_ins_hold(&self, ids: wz_session_core::shared_key_ids::KeyIds) {
+        WORLD.with(|world| *world.dictionary.borrow_mut() = Some(ids));
     }
 
     /// A client's config that dials the stand-in's address and redials none.
@@ -8153,6 +8174,13 @@ impl Sim {
         WORLD.with(|world| world.own_reads.set(itself));
     }
 
+    /// Whether the stack under each datagram link placed from here on keeps a timer of its own, as
+    /// the link says once where it is placed.
+    #[cfg(all(wz_runtime_link_steps, feature = "listen", feature = "push"))]
+    pub(super) fn links_keep_a_timer(&self, timed: bool) {
+        WORLD.with(|world| world.timed.set(timed));
+    }
+
     /// Step `engine` with the bound `most_ms` and turn the world after each step, until
     /// `done`, the clock standing still.
     pub(super) fn steps_until<L: CoopLinks + 'static>(
@@ -8347,6 +8375,8 @@ impl Dialler {
                 role: SessionRole::Initiator,
                 catch_all,
                 lease_ms: self.lease_ms,
+                #[cfg(feature = "shared-key-ids")]
+                dictionary: stand_in_dictionary(),
             },
             Arc::new(Mutex::new(Seen::default())),
             SeededEntropy(self.seed ^ STAND_IN_STREAM),
@@ -8387,6 +8417,8 @@ impl Dialler {
                 role: SessionRole::Initiator,
                 catch_all: CatchAll::None,
                 lease_ms: self.lease_ms,
+                #[cfg(feature = "shared-key-ids")]
+                dictionary: stand_in_dictionary(),
             },
             Arc::new(Mutex::new(Seen::default())),
             SeededEntropy(self.seed ^ STAND_IN_STREAM),
@@ -8412,6 +8444,8 @@ impl Drop for Sim {
         // a session, whose close writes to it, which the thread's end could no longer reach.
         let handed = WORLD.with(|world| {
             world.live.set(false);
+            #[cfg(wz_runtime_link_steps)]
+            world.timed.set(false);
             world.net.borrow_mut().take();
             (
                 world.engines.take(),
@@ -9034,7 +9068,15 @@ fn stand_in_node(zid: u8, whatami: WhatAmI, catch_all: CatchAll) -> StandInNode 
         role: SessionRole::Acceptor,
         catch_all,
         lease_ms: ROUTER_LEASE_MS,
+        #[cfg(feature = "shared-key-ids")]
+        dictionary: stand_in_dictionary(),
     }
+}
+
+/// The dictionary a stand-in made now announces ([`Sim::stand_ins_hold`]).
+#[cfg(feature = "shared-key-ids")]
+fn stand_in_dictionary() -> Option<wz_session_core::shared_key_ids::KeyIds> {
+    WORLD.with(|world| world.dictionary.borrow().clone())
 }
 
 /// The links a stand-in of the world listens on TCP with ([`Sim::tcp_stand_in`]): the engine's
