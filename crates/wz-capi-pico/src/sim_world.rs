@@ -573,11 +573,7 @@ impl World {
                 feature = "link-facts",
                 feature = "config-limits"
             ),
-            all(
-                feature = "replay-cache",
-                feature = "advanced",
-                feature = "config-limits"
-            ),
+            all(feature = "replay-cache", feature = "advanced"),
             all(
                 feature = "multi-thread",
                 feature = "transfer-endpoint",
@@ -700,8 +696,7 @@ impl World {
         all(
             feature = "replay-cache",
             feature = "advanced",
-            feature = "config-policy",
-            feature = "config-limits"
+            feature = "config-policy"
         ),
         all(
             feature = "multi-thread",
@@ -927,11 +922,7 @@ impl World {
                 feature = "link-facts",
                 feature = "config-limits"
             ),
-            all(
-                feature = "replay-cache",
-                feature = "advanced",
-                feature = "config-limits"
-            ),
+            all(feature = "replay-cache", feature = "advanced"),
             all(
                 feature = "multi-thread",
                 feature = "transfer-endpoint",
@@ -964,11 +955,7 @@ impl World {
                 feature = "link-facts",
                 feature = "config-limits"
             ),
-            all(
-                feature = "replay-cache",
-                feature = "advanced",
-                feature = "config-limits"
-            ),
+            all(feature = "replay-cache", feature = "advanced"),
             all(
                 feature = "multi-thread",
                 feature = "transfer-endpoint",
