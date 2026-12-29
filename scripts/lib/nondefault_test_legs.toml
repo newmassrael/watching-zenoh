@@ -5716,6 +5716,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 scout-group-socket" = ""
 "wz-capi-pico:--test-target=it:80ccec16 scout-rx-verdicts" = ""
 "wz-capi-pico:--test-target=it:80ccec16 scouting-ext-read-past" = ""
+"wz-capi-pico:--test-target=it:80ccec16 session-memory" = ""
 "wz-capi-pico:--test-target=it:80ccec16 session-step" = ""
 "wz-capi-pico:--test-target=it:80ccec16 sourced-tokens" = ""
 "wz-capi-pico:--test-target=it:80ccec16 thread-names" = ""

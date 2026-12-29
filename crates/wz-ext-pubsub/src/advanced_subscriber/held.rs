@@ -243,8 +243,8 @@ impl Held {
         Kept(id)
     }
 
-    /// Let every record of `chain` go: the source that held them goes, or the subscriber.
-    #[cfg(any(feature = "advanced-retention", feature = "engine-host"))]
+    /// Let every record of `chain` go: the source that held them goes.
+    #[cfg(feature = "advanced-retention")]
     pub(crate) fn chain_let_go_all(&mut self, chain: &mut Chain) {
         while let Some(id) = chain.pop(self.area) {
             self.let_go(Kept(id));
