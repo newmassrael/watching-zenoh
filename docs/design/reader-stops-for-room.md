@@ -539,13 +539,15 @@ one link and one thread, or one whose sends end in their call, has none of this 
   what is held for the same link was told as sent and keeps a wait of its own, which begins anew once
   the callback's ends.
 - It leaves no link of the session unread (next subsection). A reply made in a callback is refused at once
-  in a session whose `callback-reply-waits` policy is off, and in three places whatever it says: on a
+  in a session whose `callback-reply-waits` policy is off, and in four places whatever it says: where its
+  maker goes on from it by itself once the link has room (`ReplyFrom::goes_on`), as an advanced
+  publisher's cache does with its memory's lock held, which its publisher's puts take; on a
   link a node of the program stands for, whose runs come back for the room; in a session its program
   drives, whose own steps make the room; and where the wait would hold the last of the receive buffers
   the owners of a pool share, which only a build that states fewer of them than owners has: no link
   could be read into any then.
-- A reply made outside every callback waits whatever other links the session has, as each blocking put
-  of that thread does. On the one thread of a build the wait sends every link its KeepAlives as they
+- A reply made outside every callback, but for one its maker goes on from, waits whatever other links the
+  session has, as each blocking put of that thread does. On the one thread of a build the wait sends every link its KeepAlives as they
   fall due (`Session::keep_in_wait`): a peer that reads slowly may hold the reply for longer than the
   other links' leases. What those links' peers send stays in their streams until the program reads.
 
