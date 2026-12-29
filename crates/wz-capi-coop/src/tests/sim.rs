@@ -6250,15 +6250,6 @@ impl Sim {
         self.net.state().streams.len()
     }
 
-    /// How late a KeepAlive may come of a wait that looks for the time of the next: a look, and the unit
-    /// that time is held in.
-    #[cfg(all(
-        feature = "listen",
-        feature = "push",
-        any(not(feature = "threads"), wz_peer_progress)
-    ))]
-    pub(super) const KEEP_LATE_US: u64 = 3_000;
-
     /// From now on keep what each stream end of `host` writes, stream by stream
     /// ([`Self::recorded_writes`]).
     #[cfg(all(feature = "listen", feature = "push"))]
@@ -6273,29 +6264,51 @@ impl Sim {
         self.net.state().recorded_streams()
     }
 
-    /// The longest time from `from_us` to now, in microseconds, in which the stream at place `stream`
-    /// of [`Self::recorded_writes`] told its peer nothing between one KeepAlive and the next, or before
-    /// the first or after the last: what the peer counts against the session's lease. The CONTROL is
-    /// that nothing else was written on it meanwhile, which the KeepAlives would be counted from.
+    /// Judge that the stream at place `stream` of [`Self::recorded_writes`] told its peer something
+    /// often enough from `from_us` to now, in a session of the lease `lease_ms`: a KeepAlive one
+    /// interval after the KeepAlive before it, and after anything else as late as the session's pace
+    /// lets it (`KeepAlivePace`: two intervals under `tick`), either late by no more than a look of the
+    /// wait and the unit the next look's time is held in. The longest silence is what the peer counts against the lease,
+    /// so each is judged and no count or mean of them. The CONTROL is that nothing but KeepAlives was
+    /// written on it meanwhile.
     #[cfg(all(
         feature = "listen",
         feature = "push",
         any(not(feature = "threads"), wz_peer_progress)
     ))]
-    pub(super) fn longest_silence_us(&self, stream: usize, from_us: u64) -> u64 {
+    pub(super) fn keeps_alive(&self, stream: usize, from_us: u64, lease_ms: u64) {
+        use wz_session_core::policy::KeepAlivePace;
+        use wz_session_core::session_init_params::KeepAliveConf;
         const KEEP_ALIVE: [u8; 3] = [1, 0, wz_codecs::wire_const::T_MID_KEEP_ALIVE];
+        const LATE_US: u64 = 3_000;
+        let interval_us = KeepAliveConf::PICO.interval_ms(lease_ms) * 1_000;
+        let spoke_us =
+            lease_ms * 1_000 - KeepAliveConf::PICO.lease_left_us(lease_ms, KeepAlivePace::DEFAULT);
+        assert!(
+            spoke_us < lease_ms * 1_000,
+            "CONTROL: a pace inside the lease"
+        );
         let state = self.net.state();
         let streams: BTreeSet<usize> = state.recorded.iter().map(|(id, ..)| *id).collect();
         let id = streams.iter().nth(stream).expect("a stream recorded");
-        let (mut last_us, mut longest_us) = (from_us, 0);
-        for (of, at_us, bytes) in &state.recorded {
-            if of == id && *at_us > from_us {
-                assert_eq!(bytes[..], KEEP_ALIVE, "CONTROL: a KeepAlive alone");
-                longest_us = longest_us.max(at_us - last_us);
-                last_us = *at_us;
+        let (mut last_us, mut most_us) = (from_us, spoke_us);
+        let judge = |last_us: u64, most_us: u64, at_us: u64| {
+            assert!(
+                at_us - last_us <= most_us + LATE_US,
+                "seed {:#x}: silent from {last_us} us to {at_us} us, {most_us} us at most",
+                self.seed
+            );
+        };
+        for (_, at_us, bytes) in state.recorded.iter().filter(|(of, ..)| of == id) {
+            let keeps = bytes[..] == KEEP_ALIVE;
+            if *at_us > from_us {
+                assert!(keeps, "CONTROL: a KeepAlive alone");
+                judge(last_us, most_us, *at_us);
             }
+            last_us = *at_us;
+            most_us = if keeps { interval_us } else { spoke_us };
         }
-        longest_us.max(state.clock.now_us() - last_us)
+        judge(last_us, most_us, state.clock.now_us());
     }
 
     /// Each write the streams of the host [`Self::record_writes_from`] names carried away since, in
