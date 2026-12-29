@@ -417,7 +417,7 @@ pub(super) fn declared_to(
 /// and then what it asked for. The CONTROL is a router, which answers under either. Turned red by a
 /// node that answers whatever the policy says (`OnTables::reads_interest`), one that tells a client
 /// nothing it did not ask for (`OnTables::tell_unasked`), or one that forgets the client on the way
-/// (`FutureInterestStore::ask_for_everything`).
+/// (`FaceTable::told_unasked`).
 #[test]
 fn a_node_that_answers_no_interest_tells_its_client_everything() {
     use wz_session_core::interest_build::{build_interest_propagated_as, InterestKinds};
@@ -561,5 +561,96 @@ fn a_nodes_own_session_is_answered_whatever_its_faces_are() {
             ],
             "{answer:?}"
         );
+    }
+}
+
+/// A node that answers no Interest tells its faces every token unasked, and its own session those
+/// the session asked for alone: a token outside what it asked is told to the client and not to it,
+/// and none once it ends its interest. The CONTROL is a node that answers. Turned red by a store
+/// that takes every face it holds for one that is told all (`FutureInterestStore::replies_for`).
+#[cfg(feature = "routing-token-tables")]
+#[test]
+fn a_nodes_own_session_hears_no_token_it_did_not_ask_for() {
+    use wz_session_core::policy::InterestAnswer;
+    const HOLDER: FaceId = FaceId(1);
+    const CLIENT: FaceId = FaceId(2);
+    for answer in [InterestAnswer::Off, InterestAnswer::On] {
+        let fwd = node_answering(WhatAmI::Peer, answer);
+        client_of(&fwd, HOLDER, 0xA1);
+        let sink = client_of(&fwd, CLIENT, 0xC2);
+        sink.reset();
+        let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = told.clone();
+        fwd.attach_local_face(Arc::new(move |event| {
+            if let LocalFaceEvent::TokenUp { keyexpr, .. } = event {
+                kept.lock().unwrap().push(keyexpr);
+            }
+        }));
+        let token = |id: u64, key: &'static str| LentDeclaration::Token {
+            id,
+            mapping_id: 0,
+            suffix: Some(key),
+        };
+        fwd.ask_local_tokens(1, "live/*", true, true);
+        bring(&fwd, HOLDER, token(1, "live/one"));
+        bring(&fwd, HOLDER, token(2, "other/one"));
+        assert!(fwd.forget_local_tokens(1), "{answer:?}: the interest ended");
+        bring(&fwd, HOLDER, token(3, "live/two"));
+        assert_eq!(*told.lock().unwrap(), ["live/one"], "{answer:?}");
+        let unasked = if answer == InterestAnswer::Off { 3 } else { 0 };
+        assert_eq!(declared_to(&sink).0.len(), unasked, "{answer:?}");
+    }
+}
+
+/// A gateway that comes up after a client of a node that answers no Interest is asked for all the
+/// client is told unasked, in one interest, and told the end of it once the client goes. The
+/// CONTROL is a node that answers, whose client asked nothing. Turned red by a client told unasked
+/// that is held by no one as asking (`OnTables::brokered_future_interests`).
+#[cfg(feature = "routing-interest-pending-gc")]
+#[test]
+fn a_gateway_is_asked_for_what_a_client_is_told_unasked() {
+    use wz_session_core::policy::InterestAnswer;
+    const CLIENT: FaceId = FaceId(1);
+    const GATEWAY: FaceId = FaceId(2);
+    let asked_of = |sink: &super::test_session::RecordingLinkDriver| {
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        let mut asked = Vec::new();
+        for at in 0..sink.frame_count() {
+            let Ok(InboundFrame::Frame { payload, .. }) = parse_inbound(&sink.frame_bytes(at))
+            else {
+                continue;
+            };
+            let read = wz_session_core::network_message::parse_frame_payload(&payload);
+            for message in read.expect("the node's own frame") {
+                if let NetworkMessage::Interest(interest) = message {
+                    let body =
+                        wz_session_core::interest_build::interest_body(&interest.header_c_or_f);
+                    let kinds = body.map(|body| (body.su(), body.qu(), body.to(), body.r()));
+                    asked.push((interest.c(), interest.f(), kinds));
+                }
+            }
+        }
+        sink.reset();
+        asked
+    };
+    for answer in [InterestAnswer::Off, InterestAnswer::On] {
+        let fwd = node_answering(WhatAmI::Peer, answer);
+        client_of(&fwd, CLIENT, 0xC2);
+        let (actions, sink) = super::test_session::recording_actions();
+        let zid = wz_session_core::session_zid::SessionZid::new(&[0xAA]).expect("a zid");
+        actions.fact_remote_peer_zid(|held| *held = Some(zid));
+        actions.fact_peer_whatami(|held| *held = Some(0b00));
+        fwd.register(GATEWAY, &actions);
+        let off = answer == InterestAnswer::Off;
+        let everything = (true, true, Some((true, true, true, false)));
+        let asks = if off { vec![everything] } else { Vec::new() };
+        assert_eq!(asked_of(&sink), asks, "{answer:?}: as the gateway came");
+        fwd.deregister(CLIENT);
+        let end = if off {
+            vec![(false, false, None)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(asked_of(&sink), end, "{answer:?}: as the client went");
     }
 }

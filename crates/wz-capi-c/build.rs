@@ -9,7 +9,7 @@
 //! platform rule live in `wz_cdylib_build`.
 
 fn main() {
-    wz_cdylib_build::emit_soname("wz_capi_c");
+    wz_cdylib_build::emit_c_library("wz_capi_c");
     // The conformance digest of this build, read from the configuration it was built with, which
     // `wz_capi_c_conformance_digest` hands out (`src/conformance.rs`).
     wz_conformance_build::emit("c");

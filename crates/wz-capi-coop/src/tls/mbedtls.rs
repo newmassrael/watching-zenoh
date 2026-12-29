@@ -18,8 +18,8 @@
 //!   ([`Trust::set_now`]), so a certificate that lapsed while the program ran is refused at the
 //!   next handshake and not accepted for as long as the program lives.
 
-use core::convert::Infallible;
 use core::ffi::CStr;
+use core::fmt;
 use core::num::NonZeroUsize;
 use core::ptr::NonNull;
 
@@ -36,6 +36,7 @@ use wz_platform::secret_bytes::{SecretBytes, WipedBytes};
 #[cfg(feature = "link-tls-psk")]
 use wz_tls_mbedtls::channel::Psk;
 use wz_tls_mbedtls::channel::{self, Identity, TlsError, Trust};
+use wz_tls_mbedtls::refusal::Unread;
 use wz_tls_mbedtls::stream::{ChainTrust, Keepable, Keeps, MbedPolicy};
 
 use super::shared::{Made, OpenMaterial};
@@ -233,13 +234,13 @@ impl Arena {
     }
 
     /// Start the library through `start` on the placed memory, or on the heap's block with none
-    /// placed, once; later calls answer the first start's result. A placed memory with no block to
+    /// placed, once, told whether every byte of it is zero; later calls answer the first start's result. A placed memory with no block to
     /// give is a start not made ([`TlsError::OutOfMemory`]), and the next call asks it again. A library the program started
     /// itself (`State`) is used as it is, and leaves placed memory unused, for a release to give
     /// back.
     fn started(
         &self,
-        start: impl FnOnce(&'static mut [u8]) -> Result<(), TlsError>,
+        start: impl FnOnce(&'static mut [u8], bool) -> Result<(), TlsError>,
     ) -> Result<(), TlsError> {
         let mut state = self.state.lock();
         if let ArenaState::Started { result, .. } = *state {
@@ -252,6 +253,12 @@ impl Arena {
         // A block asked of a memory, handed back when the library does not take it.
         let mut asked = None;
         let placed = source.is_some();
+        // A region is the program's, which says nothing of its bytes.
+        let zeroed = match source {
+            Some(ArenaSource::Region { .. }) => false,
+            Some(ArenaSource::Asked(memory)) => memory.reserves_zeroed(),
+            None => true,
+        };
         let arena: &'static mut [u8] = match source {
             // SAFETY: `place_arena`'s caller handed the `len` writable bytes at `base` over until
             // a release, which can no longer come once the state below is `Started` on them.
@@ -273,7 +280,7 @@ impl Arena {
                 block
             }
         };
-        let started = start(arena);
+        let started = start(arena, zeroed);
         if let (Err(TlsError::State), Some((memory, block))) = (started, asked) {
             // SAFETY: the block the memory gave for the layout, which the library did not take,
             // given back once.
@@ -352,28 +359,62 @@ pub fn release_arena() -> Result<(), ArenaRefused> {
     ARENA.release()
 }
 
-fn c_string(pem: &[u8]) -> Result<CString, HostTlsError<TlsError>> {
+/// A certificate of a session's own material the library is built without an algorithm of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnreadMaterial {
+    /// Whether it is of the roots, or of the chain this end presents.
+    pub of_roots: bool,
+    /// Which one, and its algorithm.
+    pub unread: Unread,
+}
+
+impl fmt::Display for UnreadMaterial {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let whose = if self.of_roots {
+            "the roots a peer is held to"
+        } else {
+            "the chain this end presents"
+        };
+        write!(f, "{whose}: {}", self.unread)
+    }
+}
+
+/// Why material of a session makes no channel of the library's.
+type Refused = HostTlsError<TlsError, UnreadMaterial>;
+
+/// The refusal of the certificates `pem`, which the library refused with `error`: the algorithm it
+/// is built without where one of them is why, or the library's own.
+#[cold]
+fn unread_or(error: TlsError, pem: &CStr, of_roots: bool) -> Refused {
+    match Unread::of_pem(pem) {
+        Some(unread) => HostTlsError::Material(UnreadMaterial { of_roots, unread }),
+        None => HostTlsError::Tls(error),
+    }
+}
+
+fn c_string(pem: &[u8]) -> Result<CString, Refused> {
     CString::new(pem).map_err(|_| NUL_IN_PEM)
 }
 
 /// Why a PEM the library is to read as a C string is refused.
-const NUL_IN_PEM: HostTlsError<TlsError> = HostTlsError::Config("a PEM holds a NUL byte");
+const NUL_IN_PEM: Refused = HostTlsError::Config("a PEM holds a NUL byte");
 
 /// Why an identity whose chain no handshake could present is refused.
-const LONG_CHAIN: HostTlsError<TlsError> = HostTlsError::Config(
+const LONG_CHAIN: Refused = HostTlsError::Config(
     "the certificate chain this end presents is longer than one message of the handshake",
 );
 
 /// The identity of the PEM `chain` and `key`. The library reads the key with its NUL, so it is
 /// handed a copy, wiped once it is read.
-fn identity_of(chain: &[u8], key: &SecretBytes) -> Result<Identity, HostTlsError<TlsError>> {
+fn identity_of(chain: &[u8], key: &SecretBytes) -> Result<Identity, Refused> {
     let mut text = WipedBytes::from(Vec::with_capacity(key.len().saturating_add(1)));
     text.extend_from_slice(key);
     text.push(0);
     let key = CStr::from_bytes_with_nul(&text).map_err(|_| NUL_IN_PEM)?;
-    Identity::from_pem(&c_string(chain)?, key).map_err(|refused| match refused {
+    let chain = c_string(chain)?;
+    Identity::from_pem(&chain, key).map_err(|refused| match refused {
         TlsError::ChainTooLong => LONG_CHAIN,
-        other => HostTlsError::Tls(other),
+        other => unread_or(other, &chain, false),
     })
 }
 
@@ -404,26 +445,31 @@ pub struct MbedTls;
 
 impl HostChannel for MbedTls {
     type Error = TlsError;
-    type Material = Infallible;
+    type Material = UnreadMaterial;
     type Identity = Arc<Made<Identity>>;
     type Roots = Trust;
     type Policy = MbedPolicy<OfMaterial>;
 
     fn start() -> Result<(), TlsError> {
-        ARENA.started(channel::start)
+        ARENA.started(|arena, zeroed| {
+            if zeroed {
+                // SAFETY: `started` says so of the heap's block, asked for zeroed, and of a block
+                // of a memory whose blocks are (`ArenaMemory::reserves_zeroed`), neither written since.
+                unsafe { channel::start_zeroed(arena) }
+            } else {
+                channel::start(arena)
+            }
+        })
     }
 
-    fn identity(
-        chain: &[u8],
-        key: &SecretBytes,
-    ) -> Result<Arc<Made<Identity>>, HostTlsError<TlsError>> {
+    fn identity(chain: &[u8], key: &SecretBytes) -> Result<Arc<Made<Identity>>, Refused> {
         static OPEN: OpenMaterial<Identity> = OpenMaterial::new();
         let made = OPEN.of(chain, key, || identity_of(chain, key))?;
         Ok(made)
     }
 
     /// The roots made from `roots` (PEM), made once for each distinct bundle.
-    fn roots(roots: &[u8]) -> Result<&'static Trust, HostTlsError<TlsError>> {
+    fn roots(roots: &[u8]) -> Result<&'static Trust, Refused> {
         let mut made = ROOTS.lock();
         let made = made.get_or_insert_default();
         let held = made
@@ -433,7 +479,9 @@ impl HostChannel for MbedTls {
         let kept = match held {
             Some(kept) => kept,
             None => {
-                let made_now = Trust::roots(&c_string(roots)?, unix_now())?;
+                let text = c_string(roots)?;
+                let made_now = Trust::roots(&text, unix_now())
+                    .map_err(|refused| unread_or(refused, &text, true))?;
                 let kept = NonNull::from(Box::leak(Box::new(made_now)));
                 made.push((roots.to_vec(), Kept(kept)));
                 kept
@@ -445,7 +493,7 @@ impl HostChannel for MbedTls {
     }
 
     /// None: a host's Mbed TLS dial trusts only the roots its config names.
-    fn public_roots() -> Result<Option<&'static Trust>, HostTlsError<TlsError>> {
+    fn public_roots() -> Result<Option<&'static Trust>, Refused> {
         Ok(None)
     }
 
@@ -454,7 +502,7 @@ impl HostChannel for MbedTls {
         roots: Option<&'static Trust>,
         mutual: bool,
         verify_name: bool,
-    ) -> Result<MbedPolicy<OfMaterial>, HostTlsError<TlsError>> {
+    ) -> Result<MbedPolicy<OfMaterial>, Refused> {
         Ok(MbedPolicy::chain_counted(ChainTrust {
             identity,
             roots,
@@ -465,10 +513,7 @@ impl HostChannel for MbedTls {
 
     /// The policy of the pre-shared key `key` named by `identity`.
     #[cfg(feature = "link-tls-psk")]
-    fn psk(
-        key: &SecretBytes,
-        identity: &[u8],
-    ) -> Result<MbedPolicy<OfMaterial>, HostTlsError<TlsError>> {
+    fn psk(key: &SecretBytes, identity: &[u8]) -> Result<MbedPolicy<OfMaterial>, Refused> {
         static OPEN: OpenMaterial<Psk> = OpenMaterial::new();
         let made = OPEN.of(identity, key, || Psk::new(key, identity))?;
         Ok(MbedPolicy::psk_counted(made))
@@ -632,12 +677,40 @@ mod tests {
         assert_eq!(arena.provide(None), Err(ArenaRefused::Started));
     }
 
+    /// The library is told its memory is zero where it is the heap's block, or a block of a memory
+    /// that says its blocks are, and is told nothing of a program's region or of another memory's.
+    /// Turned red by a start that says so of memory a program may have written.
+    #[test]
+    fn the_library_is_told_which_memory_is_zero() {
+        let told = |source: Option<ArenaSource>| {
+            let arena = Arena::new();
+            assert_eq!(arena.provide(source), Ok(()));
+            let said = Cell::new(None);
+            let started = arena.started(|bytes, zeroed| {
+                assert!(!zeroed || bytes.iter().all(|&byte| byte == 0));
+                said.set(Some(zeroed));
+                Ok(())
+            });
+            assert_eq!(started, Ok(()));
+            said.get()
+        };
+        assert_eq!(told(None), Some(true), "the heap's block");
+        assert_eq!(told(Some(placed(64))), Some(false), "a region");
+        let memory = |memory| Some(ArenaSource::Asked(memory));
+        assert_eq!(told(memory(AnyMemory::of(asked(false)))), Some(false));
+        #[cfg(any(unix, windows))]
+        assert_eq!(
+            told(memory(AnyMemory::of(&crate::arena::HostPages))),
+            Some(true)
+        );
+    }
+
     /// A start that records the arena it was handed and answers `answer`.
     fn recording(
         seen: &Cell<Option<(usize, usize)>>,
         answer: Result<(), TlsError>,
-    ) -> impl FnOnce(&'static mut [u8]) -> Result<(), TlsError> + '_ {
-        move |arena| {
+    ) -> impl FnOnce(&'static mut [u8], bool) -> Result<(), TlsError> + '_ {
+        move |arena, _| {
             seen.set(Some((arena.as_ptr() as usize, arena.len())));
             answer
         }

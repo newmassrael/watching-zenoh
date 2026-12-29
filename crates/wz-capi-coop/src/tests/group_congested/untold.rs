@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! What a session declares or asks while its group's socket has no room for the whole wait of it:
+//! the group is told it once the socket takes datagrams again (`GroupNotes::tell_untold`), so no
+//! member lives on without a declaration that stands, nor a subscriber without what it asked.
+
+/// The group on the world's sockets, its send hold on: it keeps the first datagram the full socket
+/// refuses, so each test tells one more than those it means to be dropped.
+#[cfg(feature = "multicast-send-hold")]
+mod held {
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::{Arc, Mutex};
+
+    use wz_capi_port::{ListenerAsk, LivelinessSink, PeerLists, SessionDrive, WireKey};
+    use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+
+    use super::super::{each_seed, hold_member_of, open_member_under, Sim, GROUP_AT};
+    use crate::tests::world_group::MemberEngine;
+    use crate::EngineHold;
+
+    /// The keys a liveliness subscriber heard alive, in the order it heard them.
+    type Alive = Arc<Mutex<Vec<String>>>;
+
+    /// The other member of the group, on a host of its own.
+    fn open_other(sim: &Sim) -> EngineHold<MemberEngine> {
+        let at = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+        open_member_under(sim, at, 0xb2, |_| {}, |_| {})
+    }
+
+    /// Declare a token on `key` of `member`.
+    fn token(member: &MemberEngine, key: &str) {
+        member
+            .declare_entity_on_wire(key, WireKey::literal(), None, ListenerAsk::token(()))
+            .expect("the token is declared");
+    }
+
+    /// Subscribe to the tokens under `demo/untold` of `member`, those that stand among them.
+    fn alive_on(member: &MemberEngine) -> Alive {
+        let alive: Alive = Arc::default();
+        let into = Arc::clone(&alive);
+        let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+            assert_eq!(sample.kind, LivelinessSampleKind::Put, "no token goes");
+            into.lock().unwrap().push(sample.keyexpr.to_owned());
+        });
+        member
+            .declare_entity_on_wire(
+                "demo/untold/**",
+                WireKey::literal(),
+                None,
+                ListenerAsk::liveliness_subscriber(true, sink),
+            )
+            .expect("the subscriber is declared");
+        alive
+    }
+
+    /// The tokens a session declares while its group has no room for them, by a call of the program's
+    /// or inside a callback of the session's read, reach the other member once the group has room,
+    /// each heard once. The CONTROLs are a token told while the group has room, the drops counted and
+    /// nothing sent while it has none. Turned red by a group told nothing again
+    /// (`GroupNotes::tell_untold`), or by a drop that leaves nothing owed (`GroupTx::owe_telling`).
+    #[cfg(feature = "push")]
+    #[test]
+    fn a_token_a_full_group_had_no_room_for_is_told_once_it_has() {
+        use wz_capi_port::SubscriberSink;
+        use wz_session_core::locality::Locality;
+        use wz_session_core::publish_options::PublishOptions;
+        use wz_session_core::sink::SampleRef;
+
+        use super::super::counted;
+
+        /// The keys of the tokens told the full group: the first is held, the others dropped.
+        const TOLD: [&str; 3] = ["demo/untold/a", "demo/untold/b", "demo/untold/c"];
+        const CALL: &str = "demo/untold-call";
+        for in_callback in [false, true] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let member = hold_member_of(&sim);
+                let other = open_other(&sim);
+                let other_turned = sim.beside(&other);
+                let member_turned = sim.beside(&member);
+                let alive = alive_on(&other);
+                let heard = |keys: &[&str]| {
+                    let alive = alive.lock().unwrap();
+                    keys.iter().all(|key| alive.iter().any(|told| told == key))
+                };
+                token(&member, "demo/untold/before");
+                sim.turns_with_time(10, "CONTROL: a token told with room", || {
+                    heard(&["demo/untold/before"])
+                });
+                let drops = member.group_congestion_drops();
+                let called = Arc::new(Mutex::new(false));
+                if in_callback {
+                    let (declares, called) = (member.clone(), Arc::clone(&called));
+                    member
+                        .declare_entity_on_wire(
+                            CALL,
+                            WireKey::literal(),
+                            None,
+                            ListenerAsk::subscriber(
+                                Locality::Any,
+                                SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                                    TOLD.iter().for_each(|key| token(&declares, key));
+                                    *called.lock().unwrap() = true;
+                                }),
+                            ),
+                        )
+                        .expect("the subscriber is declared");
+                }
+                sim.turns_to_rest();
+                // The member's read stands still while the other's put comes, and the group then fills.
+                drop(member_turned);
+                if in_callback {
+                    other
+                        .publish_on_wire_all(
+                            CALL,
+                            &WireKey::literal(),
+                            b"call",
+                            &PublishOptions::put().with_locality(Locality::Remote),
+                        )
+                        .expect("the put is sent");
+                }
+                sim.fill_group(GROUP_AT);
+                let sent = sim.sent_to_group(GROUP_AT);
+                let member_turned = sim.beside(&member);
+                if in_callback {
+                    sim.turns_until("the callback", || *called.lock().unwrap());
+                } else {
+                    TOLD.iter().for_each(|key| token(&member, key));
+                }
+                assert_eq!(
+                    sim.sent_to_group(GROUP_AT),
+                    sent,
+                    "CONTROL: nothing was sent, in a callback: {in_callback}"
+                );
+                assert_eq!(
+                    member.group_congestion_drops(),
+                    drops.and_then(|drops| counted(drops + 2)),
+                    "CONTROL: all but the held one were dropped, in a callback: {in_callback}"
+                );
+                sim.drain_group(GROUP_AT);
+                sim.turns_with_time(10, "each token of the full group", || heard(&TOLD));
+                sim.turns_to_rest();
+                let mut told = alive.lock().unwrap().split_off(1);
+                told.sort();
+                assert_eq!(told, TOLD, "each once, in a callback: {in_callback}");
+                drop((member_turned, other_turned));
+                SessionDrive::close(&*other);
+                SessionDrive::close(&*member);
+            });
+        }
+    }
+
+    /// A liveliness subscriber whose Interest its full group had no room for hears, once the group has
+    /// room, the token the other member declared while it was alone in the group. The CONTROL is that
+    /// the subscriber heard nothing while the group was full. Turned red by a walk that tells the
+    /// group what stands and leaves out what the session asks (`replay::tell_group_again`).
+    #[test]
+    fn a_liveliness_ask_a_full_group_had_no_room_for_is_asked_once_it_has() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let other = open_other(&sim);
+            token(&other, "demo/untold/alone");
+            let member = hold_member_of(&sim);
+            let turned = [&other, &member].map(|session| sim.beside(session));
+            let listed = || [&other, &member].map(|member| member.group_member_zids().len());
+            sim.turns_with_time(10, "the members to list each other", || listed() == [1, 1]);
+            sim.turns_to_rest();
+            sim.fill_group(GROUP_AT);
+            token(&member, "demo/held");
+            let alive = alive_on(&member);
+            assert!(alive.lock().unwrap().is_empty(), "CONTROL: nothing heard");
+            sim.drain_group(GROUP_AT);
+            sim.turns_with_time(10, "the token to be heard", || {
+                !alive.lock().unwrap().is_empty()
+            });
+            assert_eq!(*alive.lock().unwrap(), ["demo/untold/alone"]);
+            drop(turned);
+            SessionDrive::close(&*other);
+            SessionDrive::close(&*member);
+        });
+    }
+}
+
+/// A group owed what stands, whose socket refuses the telling too and keeps none of it, leaves its
+/// row due on the row's tick, and is told it within that tick of the socket's room. The CONTROLs
+/// are the row due later than the tick while its members are owed nothing, the token told as it was
+/// declared, and nothing taken while the socket is full. Turned red by a row whose due leaves out
+/// what its members are owed (`GroupPump::due_us`).
+#[cfg(feature = "app-transport")]
+#[test]
+fn a_telling_the_full_socket_refuses_again_is_told_within_the_rows_tick() {
+    use std::sync::atomic::Ordering::SeqCst;
+    use wz_capi_port::{ListenerAsk, SessionDrive, WireKey};
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::app_link_table::ProgramEvent;
+
+    use super::{each_seed, Sim};
+
+    const KEY: &str = "demo/untold/standing";
+    /// How far a turn moves the clock, in milliseconds.
+    const STEP_MS: u64 = 10;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (socket, transport, member) = super::open_on_program_socket(&sim, false);
+        // The session's read, as many times as leaves it nothing due at this reading of the clock.
+        let step = || {
+            for _ in 0..8 {
+                SessionDrive::step_once(&*member, 0).expect("the session steps");
+            }
+        };
+        let told = || {
+            let took = socket.took.lock().unwrap();
+            let names = |datagram: &&Vec<u8>| {
+                datagram
+                    .windows(KEY.len())
+                    .any(|bytes| bytes == KEY.as_bytes())
+            };
+            took.iter().filter(names).count()
+        };
+        member
+            .declare_entity_on_wire(KEY, WireKey::literal(), None, ListenerAsk::token(()))
+            .expect("the token is declared");
+        step();
+        assert_eq!(told(), 1, "CONTROL: told as it was declared");
+        let tick = u64::from(crate::engine::GROUP_TICK_MS) * 1_000;
+        let due_on_tick = || {
+            let due = member.group_row_due_us().expect("the group's row");
+            due <= sim.clock().now_us() + tick
+        };
+        assert!(!due_on_tick(), "CONTROL: a row owed nothing");
+        socket.full.store(true, SeqCst);
+        member.owe_groups_telling();
+        step();
+        assert_eq!(told(), 1, "CONTROL: the full socket takes nothing");
+        assert!(due_on_tick(), "the row is due while its members are owed");
+        socket.full.store(false, SeqCst);
+        let link = socket.link.lock().unwrap().expect("the group was joined");
+        let _ = transport.event(link, ProgramEvent::Writable);
+        let room = sim.clock().now_us();
+        while told() == 1 && sim.clock().now_us() - room <= tick {
+            sim.advance_ms(STEP_MS);
+            step();
+        }
+        assert_eq!(told(), 2, "told again within the row's tick");
+        SessionDrive::close(&*member);
+    });
+}
