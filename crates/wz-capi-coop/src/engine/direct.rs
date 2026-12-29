@@ -21957,6 +21957,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut no_room = DroppedOn::none(0);
         pass(false, None, &mut no_room);
         let wait = SendWait::of(false).says_no_leg();
+        #[cfg(all(wz_behind_waiters, wz_replies_wait))]
+        let wait = wait.of_an_answer(matches!(legs, PlanWrite::Answer { .. }));
         self.until_room(
             0,
             &wait,
@@ -22453,7 +22455,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// A send that waits for the link at place `at` found its peer at rest by `now_us`, in a session no
     /// other thread reads: what the reader owes the link had its wait too, where the peer rested for
     /// `wait_us`, that wait, and is settled as the read would settle it (`Self::send_owed_at`).
-    #[cfg(all(wz_behind_waiters, wz_peer_progress, wz_owes_answers))]
+    #[cfg(all(wz_behind_waiters, wz_replies_wait))]
     pub(super) fn settle_owed(&self, at: usize, wait_us: u64, now_us: u64) {
         let Some(face) = self.direct.get(at) else {
             return;
