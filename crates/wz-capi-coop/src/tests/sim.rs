@@ -2480,8 +2480,18 @@ fn run_beside_stream_wait() {
 /// where that end is gone.
 #[cfg(all(feature = "listen", feature = "push"))]
 pub(super) fn speak_beside(at: SocketAddr) {
-    // A stream's unit is led by its length, two bytes little-endian.
-    const KEEP_ALIVE: [u8; 3] = [1, 0, wz_codecs::wire_const::T_MID_KEEP_ALIVE];
+    let _ = write_beside(at, &SPOKEN_KEEP_ALIVE);
+}
+
+/// A KeepAlive as a stream carries it, its length ahead of it in two bytes little-endian.
+#[cfg(all(feature = "listen", feature = "push"))]
+pub(super) const SPOKEN_KEEP_ALIVE: [u8; 3] = [1, 0, wz_codecs::wire_const::T_MID_KEEP_ALIVE];
+
+/// Have the peer whose stream end is bound at `at` write `bytes` as [`speak_beside`] has it write a
+/// KeepAlive: how many of them the stream took, none where the other end holds as many unread as it
+/// may (`Sim::bound_streams`) or that end is gone.
+#[cfg(all(feature = "listen", feature = "push"))]
+pub(super) fn write_beside(at: SocketAddr, bytes: &[u8]) -> usize {
     let net = WORLD.with(World::net);
     let mut net = net.state();
     let id = net
@@ -2489,9 +2499,8 @@ pub(super) fn speak_beside(at: SocketAddr) {
         .iter()
         .find(|(_, end)| end.local == at)
         .map(|(&id, _)| id);
-    if let Some(id) = id {
-        let _ = uncounted(|| net.write(id, &KEEP_ALIVE));
-    }
+    id.and_then(|id| uncounted(|| net.write(id, bytes)).ok())
+        .unwrap_or(0)
 }
 
 /// Run what was set beside the receive of the last datagram waiting (`Sim::beside_the_last_receive`),
