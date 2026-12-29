@@ -746,7 +746,8 @@ pub struct LinkSockets<S> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Told {
     /// Nothing beside the bytes and the source: a scouting socket's bound to its group, which the
-    /// bind keeps to that group.
+    /// bind keeps to that group. Only a build that holds scouting sockets lays one.
+    #[cfg(feature = "host-multicast")]
     Nothing,
     /// Nothing either, the host asked to hand the socket its own memberships' datagrams alone
     /// ([`MulticastSocket::receive_own_groups`]): a link's, which stands on the interface its
@@ -763,6 +764,7 @@ impl Told {
     /// datagrams is read without it.
     fn ask<S: MulticastSocket>(self, socket: &S) -> Result<(), S::Error> {
         match self {
+            #[cfg(feature = "host-multicast")]
             Told::Nothing => {
                 let _ = socket;
                 Ok(())
