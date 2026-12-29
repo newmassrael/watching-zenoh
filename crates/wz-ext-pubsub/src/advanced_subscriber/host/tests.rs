@@ -114,6 +114,8 @@ struct GetRecord {
     addressed: (Option<SessionZid>, Locality),
     legs: Vec<Arc<Mutex<Option<Arc<GetCallback>>>>>,
     owner: Option<wz_capi_port::GetsOwner>,
+    /// The instant of the script's clock the get is over at.
+    over_by: u64,
     callback: Weak<GetCallback>,
     /// Hangs up once the callback was let go of.
     over: Arc<Mutex<mpsc::Receiver<Infallible>>>,
@@ -366,6 +368,16 @@ impl Script {
     fn time_out_leg(&self, get: usize, leg: usize) {
         self.calling(get, leg).note_end(GetOutcome::TimedOut);
         self.end_leg(get, leg);
+    }
+
+    /// The clock comes to `now`, and the engine ends each get whose time that is.
+    fn time_comes(&self, now: u64) {
+        self.now.store(now, Ordering::SeqCst);
+        for get in self.gets_out().collect::<Vec<_>>() {
+            if self.gets.lock().unwrap()[get].over_by <= now {
+                self.time_out_leg(get, 0);
+            }
+        }
     }
 
     /// The node of the one byte `zid` comes by a new link once the session's opening is over.
@@ -808,6 +820,7 @@ impl wz_capi_port::SessionApi for Script {
             addressed: (query.target_peer, query.allowed_destination),
             legs,
             owner,
+            over_by: self.now.load(Ordering::SeqCst) + u64::from(query.timeout_ms),
             callback: kept,
             over: Arc::new(Mutex::new(over)),
         });
@@ -4357,6 +4370,47 @@ fn a_source_asked_for_all_it_has_is_asked_once_more_if_it_began() {
         }
         let whole: &[u8] = if began { &[13, 14, 15] } else { &[15] };
         assert_eq!(*delivered.lock().unwrap(), whole);
+    }
+}
+
+/// While a history nobody ends holds a source's first samples back, each live one asks the source
+/// again as its get before is answered, and the end of any of those gets may be lost: the samples go
+/// on once the time of the first has passed, whichever was lost and however late it was asked. A
+/// hole after them is asked for with a whole get's time. Turned red by a get asked again with a time
+/// of its own (`State::first_by`), which holds them for up to a second history's, or by one of a
+/// hole cut to the first samples' time.
+#[test]
+fn first_samples_wait_no_longer_than_their_first_get_would_be_out() {
+    const CAME: u64 = 1_000;
+    let over = CAME + get_timeout();
+    for lost_at in [CAME, CAME + 1, get_timeout() / 2, get_timeout() - 1] {
+        let script = Script::new(1);
+        let (_subscriber, delivered, misses) = told_of_room(&script);
+        let mut whole = vec![0];
+        script.time_comes(CAME);
+        script.callback(0)(&sample(0, 0).record());
+        if lost_at != CAME {
+            script.end_leg(1, 0);
+            script.time_comes(lost_at);
+            script.callback(0)(&sample(1, 1).record());
+            whole.push(1);
+        }
+        let last = script.get_count() - 1;
+        assert!(!script.get_over(last), "CONTROL: the get whose end is lost");
+        script.time_comes(get_timeout());
+        assert!(script.get_over(0), "CONTROL: the history ran out of time");
+        assert!(
+            delivered.lock().unwrap().is_empty(),
+            "held for the source's"
+        );
+        script.time_comes(over);
+        assert_eq!(*delivered.lock().unwrap(), whole, "lost at {lost_at}");
+        assert_eq!(script.gets_out().count(), 0, "no more is asked for them");
+
+        script.callback(0)(&sample(9, 9).record());
+        let hole = script.gets.lock().unwrap().last().map(|get| get.over_by);
+        assert_eq!(hole, Some(over + get_timeout()));
+        assert!(misses.lock().unwrap().is_empty());
     }
 }
 

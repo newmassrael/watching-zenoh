@@ -865,6 +865,10 @@ impl SourceState {
     /// A get that asks the source's node again is out ([`State::count_node_again`]).
     #[cfg(feature = "engine-host")]
     const ASKS_NODE: Marks = Marks(1 << 5);
+    /// A recovery get was asked for the source's first samples while they were held back
+    /// ([`State::first_by`]).
+    #[cfg(feature = "engine-host")]
+    const ASKED_FIRST: Marks = Marks(1 << 6);
     /// The marks of the source's second get, none of which outlives what it held back.
     #[cfg(feature = "engine-host")]
     const SECOND_GET: Marks = Marks(Self::ANSWERS.0 | Self::AGAIN.0 | Self::GOES_ON.0);
@@ -1042,6 +1046,10 @@ impl SourceState {
         #[cfg(feature = "advanced-recovery")]
         {
             self.marks.set(Self::ASKED_WHOLE, false);
+        }
+        #[cfg(feature = "engine-host")]
+        {
+            self.marks.set(Self::ASKED_FIRST, false);
         }
     }
 
@@ -3662,6 +3670,26 @@ impl State {
         if let Some((_, state)) = self.sources.tagged_mut(tag) {
             state.pending_queries += 1;
         }
+    }
+
+    /// The instant a recovery get of the source `tag` names is over at, about to be asked for one that
+    /// would be at `by_ms`. While the source's first samples are held back it is no later than the
+    /// first such get's: every live sample asks one more for as long as a get of every publisher's
+    /// history is out, and the samples would wait for the end of the last of them.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn first_by(&mut self, tag: SourceTag, by_ms: u64) -> u64 {
+        let Some((_, state)) = self.sources.tagged_mut(tag) else {
+            return by_ms;
+        };
+        if state.delivers || state.held.len() == 0 {
+            return by_ms;
+        }
+        if !state.marks.has(SourceState::ASKED_FIRST) {
+            state.marks.set(SourceState::ASKED_FIRST, true);
+            return by_ms;
+        }
+        let past = (by_ms as u32).wrapping_sub(state.owed_by) as i32;
+        by_ms.saturating_sub(u64::from(past.max(0) as u32))
     }
 
     /// A get of the source `tag` names is about to be asked, over at `by_ms`, of an engine that came
