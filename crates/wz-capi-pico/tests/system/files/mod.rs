@@ -19,6 +19,15 @@ mod dtls_coop_roundtrip;
     target_os = "linux",
     feature = "object-pool",
     feature = "time-base",
+    feature = "peer",
+    feature = "link-tcp",
+    feature = "call-cause"
+))]
+mod endpoint_door;
+#[cfg(all(
+    target_os = "linux",
+    feature = "object-pool",
+    feature = "time-base",
     feature = "link-tcp",
     feature = "link-settings",
     feature = "app-transport",

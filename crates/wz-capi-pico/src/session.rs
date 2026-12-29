@@ -9766,6 +9766,33 @@ mod coop_open_refusal_tests {
         }
     }
 
+    /// A dial the network refused, and one the host had no socket for, answer pico's failed transport
+    /// whether the build tells why (`call-cause`) or not: the code a program branches on is the same,
+    /// and the cause is read beside it. Turned red by a told refusal given a code of its own.
+    #[test]
+    fn a_refused_dial_answers_one_code_whether_or_not_it_is_told_why() {
+        use wz_capi_coop::{EndpointAt, EndpointRefusal, Refusal};
+        use wz_session_core::link::{LinkCause, LinkCauseKind};
+        use wz_session_core::transport_refusal::LinkOpenError;
+        for (refused, kind) in [
+            (LinkOpenError::Refused, LinkCauseKind::Refused),
+            (LinkOpenError::Refused, LinkCauseKind::Unreachable),
+            (LinkOpenError::Exhausted, LinkCauseKind::NoSocket),
+        ] {
+            for why in [refused, refused.told_by(|| LinkCause::new(kind, 7))] {
+                let open = OpenError::Unreachable(EndpointRefusal::new(
+                    EndpointAt::Dial(0),
+                    Refusal::Link(why),
+                ));
+                assert_eq!(
+                    coop_open_refusal(&open),
+                    Z_ERR_TRANSPORT_OPEN_FAILED,
+                    "{open:?}"
+                );
+            }
+        }
+    }
+
     /// Two groups on one port that the links cannot tell apart, refused at the later group's join,
     /// answer the code of their own; any other refusal of a group, a group's link the stack
     /// refused among them, is a transport that did not open. Red when the shared port is answered
