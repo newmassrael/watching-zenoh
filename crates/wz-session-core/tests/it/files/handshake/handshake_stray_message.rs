@@ -22,7 +22,7 @@ use super::world::{
 };
 use wz_session_core::driver_loop::DriverLoopOutcome;
 use wz_session_core::link::{BoxedLinkDriver, CloseWait, LinkEvent, LinkSendOutcome, RxFrame};
-use wz_session_core::policy::HandshakeStrayMessage;
+use wz_session_core::policy::{HandshakeCookie, HandshakeStrayMessage, SessionPolicy};
 use wz_session_core::reliability::Reliability;
 use wz_session_core::session_fsm_unicast::{
     SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
@@ -260,13 +260,15 @@ fn link_of(stream: bool) -> Arc<dyn BoxedLinkDriver + Send + Sync> {
 
 /// An acceptor that answered an InitSyn and is given one again where its OpenSyn is due answers the one
 /// it answered, byte for byte, by the InitAck it sent, byte for byte, under `fail` too over a link that
-/// may bring a message twice, and goes on; it ends the attempt on another, as on any over a stream.
+/// may bring a message twice, and goes on; it ends the attempt on another, as on any over a stream. One
+/// that holds nothing of the accept, its cookie carrying it, drops the repeat and goes on.
 #[test]
 fn an_init_syn_that_came_again_is_answered_by_the_same_init_ack() {
     use wz_session_wire_fixtures::{craft_initsyn_wire, craft_initsyn_wire_with_patch};
     if !stray_message_is_selectable(HandshakeStrayMessage::Fail) {
         return;
     }
+    let holds = SessionPolicy::from_build().handshake_cookie() != HandshakeCookie::Stateless;
     let (first, other) = (craft_initsyn_wire(), craft_initsyn_wire_with_patch(1));
     assert_ne!(first, other, "CONTROL");
     for (again, over_a_stream, answered) in [
@@ -292,8 +294,8 @@ fn an_init_syn_that_came_again_is_answered_by_the_same_init_ack() {
                 break;
             }
             let sends = recorder.snapshot().sends;
-            assert_eq!(sends.len(), sent, "{case}");
-            assert_eq!(sends[sent - 1], sends[0], "{case}");
+            assert_eq!(sends.len(), if holds { sent } else { 1 }, "{case}");
+            assert_eq!(sends.last(), sends.first(), "{case}");
         }
         assert_eq!(
             engine.get_current_state(),

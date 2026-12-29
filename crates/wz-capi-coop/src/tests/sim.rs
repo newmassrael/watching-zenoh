@@ -6602,7 +6602,16 @@ impl Sim {
 
     /// Lose the datagram sent after `before` others from now on, as a network loses one: taken whole
     /// by its sender's socket, and neither end told.
-    #[cfg(any(wz_two_ways, all(feature = "push", feature = "udp-listen")))]
+    #[cfg(any(
+        wz_two_ways,
+        all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity"
+        )
+    ))]
     pub(super) fn lose_datagram(&self, before: usize) {
         self.net.state().loses = Some(before);
     }
