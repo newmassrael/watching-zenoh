@@ -5907,6 +5907,46 @@ mod link_gates {
         assert_eq!(*misses.lock().unwrap(), [1], "the sample dropped is a hole");
     }
 
+    /// A live sample held until the one before it is in names the node of its link as it is
+    /// handed on, whether that node sent it first or passed it on; the one a cache answered with
+    /// names none. Turned red by a record that keeps no peer (`Record::lay`), or reads one as its
+    /// source (`Record::view`).
+    #[test]
+    fn a_sample_held_for_its_turn_names_the_node_of_its_link() {
+        let script = Script::new(1);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&seen);
+        let _subscriber = EngineSubscriber::declare_with_miss_listener(
+            &engine(&script),
+            "demo/data",
+            AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
+            move |s: Delivery<'_>| {
+                let peer = s.with_view(|view| view.link_peer);
+                into.lock().unwrap().push((first_byte(&s), peer));
+            },
+            |_| (),
+        )
+        .expect("the subscriber declares on the scripted engine");
+        let (source, passing) = (node(0x02), SessionZid::from([0x0B; 16]));
+
+        let mut live = script.callback(0);
+        over(&mut live, &sample(0, 10), source);
+        over(&mut live, &sample(2, 12), source);
+        over(&mut live, &sample(3, 13), passing);
+        assert_eq!(*seen.lock().unwrap(), [(10, Some(source))], "2 and 3 wait");
+        script.reply(0, 0, &reply(1, 11));
+        script.end_leg(0, 0);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                (10, Some(source)),
+                (11, None),
+                (12, Some(source)),
+                (13, Some(passing))
+            ]
+        );
+    }
+
     /// Turned red by a sample of an unknown link that passes (`Admission::Unknown` answered
     /// `false` in `links::stops`).
     #[test]
