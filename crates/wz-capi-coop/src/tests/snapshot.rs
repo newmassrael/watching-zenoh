@@ -1512,6 +1512,50 @@ fn a_snapshot_ends_with_the_final_that_comes_last_from_the_peer_that_answered_fi
     });
 }
 
+/// A snapshot the answer of which a datagram link lost a message of is told so before its end, after
+/// the token that came; one asked after the loss was seen, all of whose answer came, is told nothing.
+/// Turned red by a loss the queries' gets alone are told of (`SessionTables::miss_replies`).
+#[cfg(all(
+    feature = "listen",
+    feature = "std",
+    feature = "push",
+    feature = "query",
+    feature = "declare"
+))]
+#[test]
+fn a_token_a_datagram_link_lost_is_told_to_its_snapshot() {
+    const KEY: &str = "demo/snap/lossy";
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        settle(&sim, &router, &engine, Command::MuteInterests);
+        for (loses, token) in [(false, 1), (true, 2), (false, 3)] {
+            let (issued, leg) = ask(&engine, "demo/snap/**", 60_000, None);
+            assert_eq!(issued, Ok(1), "one leg: the link's peer");
+            sim.rest(&engine);
+            let asked = router.seen(|s| *s.interest_ids.last().expect("the router was asked"));
+            let answer = Command::AnswerTokenOf(asked, token, KEY);
+            settle(&sim, &router, &engine, answer);
+            if loses {
+                settle(&sim, &router, &engine, Command::SkipReliable);
+            }
+            assert!(!leg.lock().unwrap().ended, "CONTROL: its end is to come");
+            settle(&sim, &router, &engine, Command::EndAnswer(asked));
+            let heard = leg.lock().unwrap();
+            assert!(heard.ended, "the end came");
+            let heard: Vec<_> = (heard.replies.iter())
+                .map(|(kind, key, payload)| (*kind, key.as_str(), payload.as_slice()))
+                .collect();
+            let mut expected = vec![(ReplyKind::Put, KEY, &b""[..])];
+            if loses {
+                expected.push((ReplyKind::Err, "", &b"the answer was cut short"[..]));
+            }
+            assert_eq!(heard, expected, "token {token}");
+        }
+    });
+}
+
 /// A snapshot asks every link, and is handed a token its node tells over two of them once, whichever
 /// answers first, and whether that link then ends its answer or ends itself. The node's other tokens
 /// on the key, another node's token under the same id, and a token the second link alone tells are each

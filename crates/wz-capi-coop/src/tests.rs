@@ -623,15 +623,13 @@ enum Command {
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event",
-        all(
-            feature = "push",
-            feature = "udp-listen",
-            feature = "query",
-            feature = "queryable",
-            feature = "connectivity"
-        )
+        feature = "query"
     ))]
     SkipReliable,
+    /// [`Command::SkipReliable`] of the best-effort channel. Sent only by the tests of what a get
+    /// hears of a loss (`tests::dropped`), and compiled where they are.
+    #[cfg(all(feature = "listen", feature = "push", feature = "query"))]
+    SkipBestEffort,
     /// Declare each subscriber and each token named, id and key, as an answer to Interest `ask`, and
     /// end that answer where `whole`.
     #[cfg(all(
@@ -3203,18 +3201,20 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             #[cfg(any(
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event",
-                all(
-                    feature = "push",
-                    feature = "udp-listen",
-                    feature = "query",
-                    feature = "queryable",
-                    feature = "connectivity"
-                )
+                feature = "query"
             ))]
             Command::SkipReliable => {
                 let _ = self.actions.next_outbound_frame_sn(
                     wz_session_core::qos::Priority::DEFAULT,
                     true,
+                    self.actions.negotiated_sn_mask(),
+                );
+            }
+            #[cfg(all(feature = "listen", feature = "push", feature = "query"))]
+            Command::SkipBestEffort => {
+                let _ = self.actions.next_outbound_frame_sn(
+                    wz_session_core::qos::Priority::DEFAULT,
+                    false,
                     self.actions.negotiated_sn_mask(),
                 );
             }
