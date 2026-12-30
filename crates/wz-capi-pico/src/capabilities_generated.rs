@@ -189,6 +189,11 @@ capabilities! {
     190 "listen-set"
     191 "app-transport-lend"
     192 "lease-beside-read"
+    193 "call-cause"
+    194 "group-key-form"
+    195 "group-link-once"
+    196 "link-capacity"
+    197 "link-write-filter"
 }
 
 retired_capabilities! {

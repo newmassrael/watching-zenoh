@@ -674,6 +674,52 @@ A change of meaning, approved by the owner's delegate, 2026-12-28: A peer that t
 another peer missed cut the message for the peer that reads.
 '''
 
+[[revision]]
+revision = 47
+major = 1
+records = ["call-cause-capi-c", "drive-is-the-links-capi-c", "group-interface-auto-capi-c", "key-inclusion-capi-c", "member-link-source", "step-waits-by-drive-capi-c"]
+summary = '''
+wz_capi_c_transport_failed takes three kinds more of a program's own stack:
+WZ_CAPI_C_LINK_CAUSE_NAME_NOT_FOUND (11), _SECURE (12) and _NO_SOCKET (17). It refused them before as
+kinds no constant names.
+
+A transport of the program's carries sessions of either drive at once, those the application drives of
+one thread or of several and those the library drives, opened in any order. No open is refused for the thread of another session of the transport.
+Before, the first application-driven session bound the whole transport to its drive thread: a session
+the library drives opened after it was refused with WZ_CAPI_C_E_NOT_DRIVE_THREAD, as was an application-driven one of
+another thread, and one the library drove already over it was cut off with nothing said, its puts
+answering Z_OK and reaching nobody. Which thread calls the program is each link's own now, its session's;
+`wz_capi_c.h` says so, and that the calls for two links of a transport shared so may be made at once, on two
+threads. One link's are still one at a time.
+A change of meaning, approved by the owner's delegate, 2026-12-30: The owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that the drive is a link's and not its transport's is the choice of the owner's delegate. A put that answers Z_OK and is never sent is a value lost with nothing said, and no program could tell the open that did it.
+
+A udp/ group whose endpoint states #iface=auto is joined on the first interface, in the order the host
+lists them, that is up with a carrier, carries multicast, is not a loopback and holds an address of the group's family,
+and the session keeps to that interface by its name. Where there is none, the open answers as for a name
+no interface has now; the loopback and the host's default are not taken. An interface called auto is the
+one meant, as before. The word was the name of an interface before and nothing else. A group on a
+program's transport is left to the program.
+A change of meaning, approved by the owner's delegate, 2026-12-30: The owner decided on 2026-12-30 that the library takes the word as the first interface a group can be carried on; both libraries join their groups through one body.
+
+A key with a run of "*" that ends in "**" includes a key whose "**" stands elsewhere among as many
+other chunks: "*/**" over "**/door", "a/*/**/x" over "a/**/b/x". z_keyexpr_includes answers true and
+z_keyexpr_relation_to INCLUDES, where they answered false and INTERSECTS. Every other pair of keys in
+canon form answers as it did.
+A change of meaning, approved by the owner's delegate, 2026-12-28: The interface says a key includes another where its set contains every key of the other's, and each of
+these does; the walk took a "**" of the second key for no chunk but a "**".
+
+z_link_src of the link to a member of a multicast group answers the address this node sends to the
+group from, as zenoh-c does, where it answered the group's locator. The group is z_link_group's to
+tell, as before. A program's own transport that names no address is still told by the group's locator.
+A change of meaning, approved by the owner's delegate, 2026-12-29: The interface names the link's source, and zenoh-c 1.10.2 answers the sending socket's address; the
+answer of this library differed from it.
+
+`wz_capi_c.h` says that wz_capi_c_session_step waits at most its timeout_ms in a session the library drives
+and not at all in one the application drives, whose program sleeps between two steps; its text said the
+first of both. Nothing the library does is changed.
+A change of meaning, approved by the owner's delegate, 2026-12-30: The owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; these words are the choice of the owner's delegate. A program that followed the old text would keep one core busy in a loop it took to be waiting.
+'''
+
 [[correction]]
 revision = 22
 records = ["capi-c-22-approver-by-role"]
