@@ -785,7 +785,7 @@ fn a_datagram_the_peer_never_takes_ends_the_connection_behind_what_it_sent() {
     let sent = frame(b"sent before");
     let (mut dial, _accepted, _listening) = holding(&dialler, listening, carriage, &sent);
     let woken = wakes.0.load(Ordering::SeqCst);
-    assert_eq!(dial.send_apart(b"never taken"), Err(QuicError::Failed));
+    assert_eq!(dial.send_apart(b"never taken"), Err(QuicError::Protocol));
     assert!(wakes.0.load(Ordering::SeqCst) > woken, "the owner is woken");
     assert_eq!(
         dial.peek(|conn| conn.conn.is_closed()),
@@ -795,7 +795,7 @@ fn a_datagram_the_peer_never_takes_ends_the_connection_behind_what_it_sent() {
     let mut got = Vec::new();
     read_out(&mut dial, &mut got);
     assert_eq!(got, sent);
-    assert_eq!(dial.try_read(&mut [0u8; 8]), Err(QuicError::Failed));
+    assert_eq!(dial.try_read(&mut [0u8; 8]), Err(QuicError::Protocol));
 }
 
 /// A stream its peer stopped reading ends the connection at the next write on it: its reads give
@@ -1231,7 +1231,41 @@ fn a_server_the_dials_roots_do_not_reach_is_refused() {
             Err(error) => Some(error),
         }
     });
-    assert_eq!(refused, QuicError::Failed);
+    assert!(
+        matches!(refused, QuicError::Secure(alert) if alert != 0),
+        "{refused:?}"
+    );
+}
+
+/// A connection that failed is lost for what failed: its secure channel, with the TLS alert its
+/// transport error carries, an answer this end does not take while it opens, and a broken protocol
+/// once it stood. Turned red by an alert read outside QUIC's `CRYPTO_ERROR` range, or two of the
+/// three told alike.
+#[test]
+fn a_failed_connection_is_lost_for_what_failed() {
+    assert_eq!(QuicError::alert_of(0x0100 + 48), Some(48));
+    assert_eq!(QuicError::alert_of(0x01ff), Some(0xff));
+    for other in [0x00, 0x0a, 0x00ff, 0x0200, 0x1_0130] {
+        assert_eq!(QuicError::alert_of(other), None, "{other:#x}");
+    }
+    assert_eq!(
+        QuicError::of(&ConnectionError::VersionMismatch, true),
+        QuicError::AnswerRefused
+    );
+    assert_eq!(
+        QuicError::of(&ConnectionError::TimedOut, true),
+        QuicError::TimedOut
+    );
+
+    let lost = |error| QuicConnection::<Udp>::lost_cause_of(&error);
+    let found = |kind| LostCause::found(kind, LostCause::OsError(0));
+    assert_eq!(lost(QuicError::Secure(48)), LostCause::of_channel(48));
+    assert_eq!(
+        lost(QuicError::AnswerRefused),
+        found(LinkCauseKind::AnswerRefused)
+    );
+    assert_eq!(lost(QuicError::Protocol), found(LinkCauseKind::Protocol));
+    assert_eq!(lost(QuicError::Closed), LostCause::PeerClosed);
 }
 
 /// A host whose trust holds no roots dials nothing, and one that holds no identity listens on
