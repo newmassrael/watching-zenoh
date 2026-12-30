@@ -631,7 +631,9 @@ impl Libraries {
                     long_version: None,
                     path: String::from(NOT_LOADED_PATH),
                     state: AdminPluginState::Declared,
+                    report: None,
                     status_leaves: Vec::new(),
+                    subplugins: Vec::new(),
                 },
                 Slot::Live { library, started } => AdminPlugin {
                     id: id.clone(),
@@ -644,8 +646,11 @@ impl Libraries {
                     } else {
                         AdminPluginState::Loaded
                     },
-                    // The ABI carries no getter of a plugin's own part of the space.
+                    // The ABI carries no getter of a plugin's own part of the space, and no
+                    // report or sub-plugin of it.
+                    report: None,
                     status_leaves: Vec::new(),
+                    subplugins: Vec::new(),
                 },
             })
             .collect()
