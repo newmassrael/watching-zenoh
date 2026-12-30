@@ -52,6 +52,22 @@ extern "C" {
  *                declaring thread, one at a time with no lock held, before
  *                its peers are asked for the rest, as zenoh-pico's is.
  *
+ * A QUERY MAY COME LATE. A queryable may be called with a query after the
+ * program was handed what the query's link brought behind it. The queries a
+ * link brings wait at two times, and are handed in the order they came once
+ * that wait ends:
+ *   - just after the link came up, until the session has told the node there
+ *     of all it has declared;
+ *   - while the link has no room yet for a reply, or for the end of a query's
+ *     replies, that the session has to send on it.
+ * What else the link brings meanwhile is handed as it comes: a put or a delete
+ * to its subscribers, a token to a liveliness subscriber, a reply to its get.
+ * So a program that answers from what its subscriber was handed may answer
+ * with a value the asking node wrote after it asked. While the session is
+ * open the query is late and not lost. A node whose next write must not reach
+ * the answer writes once every reply of its get has come. The queries of a
+ * group do not wait so.
+ *
  * The library lets go of a callback once, after its last call has returned:
  * then its drop runs, and z_undeclare_subscriber returns after it, as
  * zenoh-pico's undeclare does.

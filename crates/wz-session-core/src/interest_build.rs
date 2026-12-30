@@ -895,6 +895,22 @@ pub fn key_asked(
     (parts.id != 0).then_some(parts.id)
 }
 
+/// The kinds whose declarations that stand `interest` asks its receiver for, the bits of
+/// [`InterestKinds`], and whether on every key: `None` for one of declarations to come alone, and for
+/// a Final.
+#[cfg(feature = "interest-answer")]
+pub fn asked_that_stand(interest: &wz_codecs::interest::InterestView<'_>) -> Option<(u8, bool)> {
+    let body = interest_body(&interest.header_c_or_f).filter(|_| interest.c())?;
+    Some((body.header & EVERY_KIND, body.keyexpr.as_option().is_none()))
+}
+
+/// The bits of every kind an Interest's body names.
+#[cfg(feature = "interest-answer")]
+const EVERY_KIND: u8 = InterestKinds::KEYEXPRS.0
+    | InterestKinds::SUBSCRIBERS.0
+    | InterestKinds::QUERYABLES.0
+    | InterestKinds::TOKENS.0;
+
 /// [`build_interest_kinds`] with the AGGREGATE bit under the caller's control.
 ///
 /// R2962 — the write filter zenoh-pico creates for a client asks for aggregated

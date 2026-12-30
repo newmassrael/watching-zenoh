@@ -3603,7 +3603,7 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
             // The table holds what the links claim at once.
             assert_eq!(ours.count, chains_of(1));
             chains_of(faces + handshakes)
-        } else if ["room places", "face rows"].contains(&theirs.part()) {
+        } else if ["room places", "link rows"].contains(&theirs.part()) {
             // Its dial role's face holds a place all the same, first, beside the faces'.
             ours.count * (1 + faces)
         } else if theirs.part() == "read waits" {
@@ -5282,7 +5282,7 @@ fn the_face_table_is_lent_the_engines_place_for_each_place() {
     });
     let plan = sim_plan(&config).expect("lays an arena out");
     let sets = plan.face_sets();
-    let places = row(&plan, "face rows");
+    let places = row(&plan, "link rows");
     assert_eq!(places.count, sets, "a row for each place");
     let span = |bytes| wz_session_core::bounded::Arena::span(bytes).expect("within the space");
     assert_eq!(places.entry_bytes, span(SimEngine::FACE_ROW_BYTES));

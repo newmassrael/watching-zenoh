@@ -706,7 +706,7 @@ impl ArenaPart {
             Self::ReassemblyBuffers => (c"reassembly buffers", REASSEMBLY_BASIS),
             Self::HandedLegPlaces => (c"handed leg places", c"HANDED_LEG_BYTES"),
             Self::HandedLegs => (c"handed legs", c"HANDED_LEG_BYTES"),
-            Self::FaceRows => (c"face rows", c"MAX_FACES + 1"),
+            Self::FaceRows => (c"link rows", c"MAX_FACES + 1"),
             Self::PeerAliasPool => (c"peer alias pool", ALIAS_LIMITS.session.c_name()),
             Self::PeerDeclarationPools => (c"peer declaration pools", DECL_LIMITS.session.c_name()),
             Self::PeerInterestPool => (c"peer interest pool", INTEREST_LIMITS.session.c_name()),
@@ -717,7 +717,7 @@ impl ArenaPart {
             #[cfg(wz_links_lent)]
             Self::LinkBufferRoom => (c"places beside link buffers", c""),
             Self::GossipNodes => (c"gossip nodes", c"MAX_GOSSIP_NODES + 1"),
-            Self::GossipFaces => (c"gossip faces", c"MAX_FACES + 1"),
+            Self::GossipFaces => (c"gossip links", c"MAX_FACES + 1"),
             Self::GossipHeard => (c"gossip heard", c"HEARD"),
             Self::GossipOwed => (c"gossip owed", c"MAX_GOSSIP_NODES + 1, MAX_GOSSIP_LOCATORS"),
             Self::LinkCells => (c"link cells", LINK_BASIS),
@@ -728,9 +728,9 @@ impl ArenaPart {
             Self::RuntimeState => (c"runtime state", c"MAX_TASKS + MAX_TIMERS"),
             Self::LinkAdmissionState => (c"link admission", c""),
             Self::LinkAdmissionRows => (c"link admission rows", LINK_BASIS),
-            Self::FaceClaims => (c"face claims", c"MAX_FACES + 1"),
+            Self::FaceClaims => (c"link claims", c"MAX_FACES + 1"),
             #[cfg(wz_rows_apart)]
-            Self::EngineRows => (c"engine rows", c""),
+            Self::EngineRows => (c"session rows", c""),
             Self::EntropyCell => (c"entropy cell", c""),
             #[cfg(feature = "app-transport")]
             Self::ProgramLinkRows => (

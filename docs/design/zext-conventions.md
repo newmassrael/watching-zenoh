@@ -811,7 +811,9 @@ implementation answer a value that is not its own.
 
 **As built.** `capi_manual.py --check` refuses each word of
 `shipped_names.IMPLEMENTATION_WORDS` in the comments, the string and
-character literals and the words of the identifiers of those texts.
+character literals and the words of the identifiers of those texts, a
+phrase that a comment's lines break read whole. The texts the library says
+in its log and as a refusal are held to the same words.
 
 ### H9. A sentence of one threading arm stands in that arm's block
 

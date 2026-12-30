@@ -104,9 +104,9 @@ once: where it is lost the peer waits its time out as over `udp/`. zenoh-pico di
 endpoint.
 
 The log of a build that has one says both ends of it. The listener tells a link it has no face for
-by its peer's locator and by `max_faces`, at the first and at each doubling
-(`link from tcp/10.0.0.4:40001: the session does not take it: none of its max_faces 10 is free; 1 so
-far`). A link past the count its address states is told in the same words and as rarely, by the
+by its peer's locator and by the count of links the session takes, at the first and at each doubling
+(`link from tcp/10.0.0.4:40001: the session does not take it: none of the 10 links it takes is free;
+1 so far`). A link past the count its address states is told in the same words and as rarely, by the
 address and its `max_links` (`... the session does not take it: none of the max_links 2 of
 tcp/0.0.0.0:7447 is free; 4 so far`), each address counting its own. The end of any other handshake
 of a link taken off a port is told by its peer too (`link from tcp/10.0.0.4:40001: its handshake

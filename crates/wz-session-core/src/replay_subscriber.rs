@@ -202,8 +202,24 @@ pub struct Counts {
     pub held: u64,
     /// Publishers not taken because every row was in use.
     pub table_full: u64,
-    /// Rounds abandoned: a deadline passed, the hold was full, or a query ended with an error.
-    pub abandoned: u64,
+    /// Rounds abandoned as no reply came within the progress deadline.
+    pub abandoned_no_progress: u64,
+    /// Rounds abandoned as they lasted the round deadline, replies coming all the while.
+    pub abandoned_round_time: u64,
+    /// Rounds abandoned as the hold had no room for a live sample.
+    pub abandoned_hold_full: u64,
+    /// Rounds abandoned, once every query of them ended, as one was answered with an error.
+    pub abandoned_query_failed: u64,
+}
+
+impl Counts {
+    /// Rounds abandoned, whatever for.
+    pub fn abandoned(&self) -> u64 {
+        self.abandoned_no_progress
+            .saturating_add(self.abandoned_round_time)
+            .saturating_add(self.abandoned_hold_full)
+            .saturating_add(self.abandoned_query_failed)
+    }
 }
 
 struct RoundBinding {
@@ -381,7 +397,15 @@ impl<'a> ReplaySubscriber<'a> {
             self.progress.arm(now);
         }
         if duties.has(RoundBinding::ABANDON) {
-            self.counts.abandoned = self.counts.abandoned.saturating_add(1);
+            // Of two deadlines passed at once, the progress is said: no reply came for all of it.
+            let still = now.is_some_and(|at| self.progress.passed(at, self.deadlines.progress));
+            let cause = match event {
+                ReplayRoundEvent::HoldFull => &mut self.counts.abandoned_hold_full,
+                ReplayRoundEvent::QueriesShort => &mut self.counts.abandoned_query_failed,
+                _ if still => &mut self.counts.abandoned_no_progress,
+                _ => &mut self.counts.abandoned_round_time,
+            };
+            *cause = cause.saturating_add(1);
             for slot in self.slots.iter_mut().filter(|slot| slot.state == ASKED) {
                 slot.flags |= ABANDONED;
             }
@@ -1148,7 +1172,7 @@ mod tests {
         assert_eq!(sub.phase(), Phase::Abandoned);
         assert_eq!(sub.reply(0, Some(191)), ReplyFate::Late);
         assert_eq!(sub.counts().late_replies, 1);
-        assert_eq!(sub.counts().abandoned, 1);
+        assert_eq!(sub.counts().abandoned(), 1);
         assert_eq!(sub.query_ended(0, Some(192)), None);
         assert_eq!(sub.in_flight(), 0);
         assert_eq!(sub.phase(), Phase::Abandoned);
@@ -1177,13 +1201,13 @@ mod tests {
         assert_eq!(sub.reply(1, Some(3)), ReplyFate::Judge);
         assert_eq!(sub.query_ended(1, Some(4)), None);
         assert_eq!(sub.phase(), Phase::Abandoned);
-        assert_eq!(sub.counts().abandoned, 1);
+        assert_eq!(sub.counts().abandoned(), 1);
         assert_eq!(released(&mut sub), [b"live"]);
         assert_eq!(sub.appeared(A, 1, Some(5)), Ok(Some(0)), "A came back");
         assert_eq!(sub.reply(0, Some(6)), ReplyFate::Judge);
         assert_eq!(sub.query_ended(0, Some(7)), None);
         assert_eq!(sub.phase(), Phase::Live, "CONTROL: whole");
-        assert_eq!(sub.counts().abandoned, 1);
+        assert_eq!(sub.counts().abandoned(), 1);
     }
 
     /// An error of a query whose round was abandoned already, or of no query in flight, is counted by
@@ -1200,7 +1224,75 @@ mod tests {
         assert_eq!(sub.query_ended(0, Some(61)), None);
         assert_eq!(sub.query_ended(1, Some(62)), None);
         assert_eq!(sub.phase(), Phase::Live);
-        assert_eq!(sub.counts().abandoned, 1, "the deadline's alone");
+        assert_eq!(sub.counts().abandoned(), 1, "the deadline's alone");
+    }
+
+    /// Each abandoned round is counted under what ended it, and under nothing else; a round that ended
+    /// whole, and a subscriber that went live before anyone was asked, are counted under none. Of two
+    /// deadlines passed by one poll the progress is said. Turned red by a cause counted as another, or
+    /// by a round counted twice.
+    #[test]
+    fn an_abandoned_round_is_counted_under_what_ended_it() {
+        let by = |sub: &ReplaySubscriber<'_>| {
+            let counts = sub.counts();
+            assert_eq!(
+                counts.abandoned(),
+                counts.abandoned_no_progress
+                    + counts.abandoned_round_time
+                    + counts.abandoned_hold_full
+                    + counts.abandoned_query_failed
+            );
+            [
+                counts.abandoned_no_progress,
+                counts.abandoned_round_time,
+                counts.abandoned_hold_full,
+                counts.abandoned_query_failed,
+            ]
+        };
+        let mut store = Store::new(1, 1, 4);
+        let mut sub = store.subscriber(4, Quota::at_most(1), LiveBeforeAnswer::HoldBack);
+        sub.appeared(A, 1, Some(0)).unwrap();
+        assert_eq!(sub.live(b"a"), LiveFate::Held);
+        assert_eq!(sub.live(b"b"), LiveFate::Deliver, "no room");
+        assert_eq!(by(&sub), [0, 0, 1, 0]);
+        assert!(!sub.poll(Some(900)), "it ended already");
+        sub.query_ended(0, Some(900));
+        assert_eq!(by(&sub), [0, 0, 1, 0]);
+
+        sub.appeared(A, 1, Some(1000)).unwrap();
+        assert!(sub.poll(Some(1050)));
+        sub.query_ended(0, Some(1051));
+        assert_eq!(by(&sub), [1, 0, 1, 0]);
+
+        sub.appeared(A, 1, Some(2000)).unwrap();
+        for at in (2040..2400).step_by(40) {
+            assert_eq!(sub.reply(0, Some(at)), ReplyFate::Judge);
+        }
+        assert!(sub.poll(Some(2400)), "40 since the last reply, 400 in all");
+        sub.query_ended(0, Some(2401));
+        assert_eq!(by(&sub), [1, 1, 1, 0]);
+
+        sub.appeared(A, 1, Some(3000)).unwrap();
+        assert!(sub.poll(Some(3400)), "both deadlines");
+        sub.query_ended(0, Some(3401));
+        assert_eq!(by(&sub), [2, 1, 1, 0]);
+
+        sub.appeared(A, 1, Some(4000)).unwrap();
+        sub.reply_failed(0);
+        sub.query_ended(0, Some(4001));
+        assert_eq!(by(&sub), [2, 1, 1, 1]);
+
+        sub.appeared(A, 1, Some(5000)).unwrap();
+        sub.query_ended(0, Some(5001));
+        assert_eq!(sub.phase(), Phase::Live);
+        assert_eq!(by(&sub), [2, 1, 1, 1], "CONTROL: whole");
+
+        let mut store = Store::new(1, 0, 0);
+        let mut sub = store.subscriber(0, Quota::at_most(1), LiveBeforeAnswer::Deliver);
+        assert!(!sub.poll(Some(0)));
+        assert!(sub.poll(Some(400)), "nobody appeared");
+        assert_eq!(sub.phase(), Phase::Live);
+        assert_eq!(by(&sub), [0; 4], "CONTROL: nobody was asked");
     }
 
     #[test]
