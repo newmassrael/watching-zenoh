@@ -3359,6 +3359,13 @@
 "wz-capi-coop:tests::group::a_bare_put_on_a_group_session:9ba04b48 group" = ""
 "wz-capi-coop:tests::group::a_bare_put_on_a_group_session:9ba04b48 std" = ""
 "wz-capi-coop:tests::group::a_bare_put_on_a_group_session:9ba04b48 threads" = ""
+
+# A group whose members each offer a conduit a priority (`transport-qos`): a put's frame is of its
+# band.
+"wz-capi-coop:tests::group::a_put_crosses_a_group_of_conduits:82cbebc9" = "wz-capi-coop|hook|tests::group::a_put_crosses_a_group_of_conduits|"
+"wz-capi-coop:tests::group::a_put_crosses_a_group_of_conduits:82cbebc9 app-transport" = ""
+"wz-capi-coop:tests::group::a_put_crosses_a_group_of_conduits:82cbebc9 group" = ""
+"wz-capi-coop:tests::group::a_put_crosses_a_group_of_conduits:82cbebc9 transport-qos" = ""
 "wz-capi-coop:tests::group::a_put_kept_for_the_groups:7932563d" = "wz-capi-coop|hook|tests::group::a_put_kept_for_the_groups|"
 "wz-capi-coop:tests::group::a_put_kept_for_the_groups:7932563d -default" = ""
 "wz-capi-coop:tests::group::a_put_kept_for_the_groups:7932563d app-transport" = ""
@@ -11141,11 +11148,13 @@
 "wz-runtime-coop:stream_link::tests::session_room:::7b6de42f wz-session-core/transport-tx-lend" = ""
 
 # The close of a session over a link whose session looks at how long the stream took nothing
-# (`reader-never-waits`): the look and the close keep their number in one word of the link.
+# (`reader-never-waits`): the look and the close keep their number in one word of the link, and so
+# does what a close that ended tells of its peer (`link-loss-count`).
 "wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608" = "wz-runtime-coop|hook|stream_link::tests::session_room::a_close_|"
 "wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608 alloc" = ""
 "wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608 codec-close" = ""
 "wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608 held-sessions" = ""
+"wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608 link-loss-count" = ""
 "wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608 reader-never-waits" = ""
 "wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608 switchboard" = ""
 

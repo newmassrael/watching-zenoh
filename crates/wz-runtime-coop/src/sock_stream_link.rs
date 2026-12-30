@@ -42,10 +42,7 @@ pub trait FamilySocket: Sized {
     const WRITES_NOW: bool = false;
 
     /// What a link ended by `error` lost its link for ([`StreamSocket::lost_cause_of`]).
-    fn lost_cause_of(error: &Self::Error) -> LostCause {
-        let _ = error;
-        LostCause::OsError(0)
-    }
+    fn lost_cause_of(error: &Self::Error) -> LostCause;
 
     /// Whether the connection [`SockFamilyOpen::connect`] began is made, asked without waiting:
     /// `Ok(false)` while it is under way, and the refusal once the other end or the platform
@@ -785,6 +782,10 @@ mod tests {
 
     impl FamilySocket for NoSocket {
         type Error = ();
+
+        fn lost_cause_of(_: &()) -> wz_session_core::link::LostCause {
+            wz_session_core::link::LostCause::OsError(0)
+        }
 
         fn write(&self, _bytes: &[u8]) -> Result<usize, ()> {
             Err(())

@@ -347,9 +347,9 @@ impl State {
     /// The state a walk looks for: a retired row's, or a live one's.
     fn walked(retired: bool) -> Self {
         if retired {
-            Self::Retired
+            Self::RETIRED
         } else {
-            Self::Live
+            Self::LIVE
         }
     }
 }
