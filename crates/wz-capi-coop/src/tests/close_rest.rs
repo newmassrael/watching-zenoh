@@ -420,6 +420,8 @@ fn tokens_behind_a_full_link(
     }
     sim.reset_takes_unread();
     sim.bound_streams(WINDOW);
+    // The rests of the close between two looks at the link pass the time.
+    sim.spend_idle_waits();
     router.freeze();
     let took = (0..MOST)
         .take_while(|&n| put(&engine, n, 700, &blocking()))

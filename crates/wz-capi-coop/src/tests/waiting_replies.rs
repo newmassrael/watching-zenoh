@@ -1978,6 +1978,9 @@ fn a_close_waits_for_a_hosts_full_link_and_writes_every_reply_it_took() {
             let from_us = sim.clock().now_us();
             if reads_again {
                 sim.room_again_at(STAND_IN_AT, from_us + READS_US);
+            } else {
+                // It hangs, and so does not end the link once the session's own lease is over.
+                router.freeze();
             }
             let counted = Arc::new(std::sync::OnceLock::new());
             let into = Arc::clone(&counted);
