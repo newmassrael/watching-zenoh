@@ -345,6 +345,42 @@ fn a_put_in_shared_memory_is_its_last_subscribers_to_write_in_the_callback() {
     }
 }
 
+/// A buffer of shared memory put to the session's own subscribers is the last one's alone while its
+/// callback runs, so the callback may write it, as upstream moves the put's own payload into the last
+/// callback (`zenoh/src/api/session.rs` @ `if let Some((cb, key_expr)) = last {`), and the first of two
+/// finds it still held for the second. CONTROL: a buffer its program kept a copy of is no
+/// subscriber's alone. Turned red by a put that keeps the buffer it was given while its own
+/// subscribers are called.
+#[test]
+fn a_put_in_shared_memory_is_the_sessions_own_last_subscribers_to_write_in_the_callback() {
+    const BODY: &[u8] = b"a put of the session to itself";
+    const KEY: &str = "lab/shm/own/here";
+    let linked = Linked::over(true, "");
+    let session = &linked.dialler;
+    let put = |payload: ZBytes| {
+        session
+            .put(KEY, payload)
+            .allowed_destination(crate::sample::Locality::SessionLocal)
+            .wait()
+            .expect("puts");
+        linked.world.turns_to_rest();
+    };
+    let (_subscriber, heard) = finding(session, KEY);
+    linked.world.turns_to_rest();
+    put(linked.in_shm(BODY));
+    assert_eq!(told(&heard), [Found::Writable]);
+    let kept = linked.in_shm(BODY);
+    put(kept.clone());
+    assert_eq!(told(&heard), [Found::HeldBeside], "CONTROL: kept beside");
+    assert_eq!(seen(&kept), (BODY.to_vec(), true), "the program's own");
+    let (_second, heard_too) = finding(session, KEY);
+    linked.world.turns_to_rest();
+    put(linked.in_shm(BODY));
+    let mut both = [told(&heard), told(&heard_too)].concat();
+    both.sort();
+    assert_eq!(both, [Found::Writable, Found::HeldBeside], "two");
+}
+
 /// A reply in a buffer of shared memory is the getter's alone while its callback runs, as upstream
 /// moves it out of the message (`zenoh/src/api/sample.rs` @
 /// `payload: mem::take(&mut put.payload).into(),`): one handed as it came, to a get that consolidates

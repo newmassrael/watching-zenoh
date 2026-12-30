@@ -5870,6 +5870,16 @@
 "wz-capi-coop:tests::shared_memory:::f30da8fd transport-shm" = ""
 "wz-capi-coop:tests::shared_memory:::f30da8fd tx-held-wait" = ""
 
+# A buffer put while a send on one face holds the session, in the one-lock form
+# (`WZ_COOP_VALUE_LOCKS=off`), the only one that keeps a put for its other faces.
+"wz-capi-coop:tests::shared_memory::a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer:5f742ef7" = "wz-capi-coop|hook|tests::shared_memory::a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer|"
+"wz-capi-coop:tests::shared_memory::a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer:5f742ef7 @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::shared_memory::a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer:5f742ef7 connectivity" = ""
+"wz-capi-coop:tests::shared_memory::a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer:5f742ef7 listen" = ""
+"wz-capi-coop:tests::shared_memory::a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer:5f742ef7 query" = ""
+"wz-capi-coop:tests::shared_memory::a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer:5f742ef7 queryable" = ""
+"wz-capi-coop:tests::shared_memory::a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer:5f742ef7 transport-shm" = ""
+
 # The same buffer put by passes of an admission retry, put to all of its faces or none
 # (`atomic-tx`), and a get whose value is one, to a peer, to the session's own queryable and on a
 # group of shared memory.
@@ -12277,6 +12287,11 @@
 "wz-session-core:group_locator:::4bf4d7a9 tx-expiry-run" = ""
 "wz-session-core:group_locator:::4bf4d7a9 tx-fragment-credit" = ""
 "wz-session-core:group_locator:::4bf4d7a9 tx-held-wait" = ""
+
+# A kept publish whose payload is a buffer of shared memory (`transport-shm`): the handed table keeps
+# the buffer and none of its bytes.
+"wz-session-core:handed:::2bccd729" = "wz-session-core|hook|handed::|"
+"wz-session-core:handed:::2bccd729 transport-shm" = ""
 
 # A publish addressed to a set of nodes (`publish-targets`): the handed table keeps none of it.
 "wz-session-core:handed:::a443a241" = "wz-session-core|hook|handed::|"
