@@ -414,15 +414,20 @@ fn tokens_told(peer: &StandIn) -> usize {
 
 /// Scene B: the session's link, whose peer said the lease `lease_ms`, takes no more, and [`TOKENS`]
 /// tokens declared behind it wait in the session, which its program's steps drive where `driven`. A
-/// send's wait for room is short beside every wait of the close. The peer, the session, and the puts the
+/// send waits `wait_ms` for room, short beside every wait of the close. The peer, the session, and the puts the
 /// link took.
 #[cfg(feature = "liveliness")]
 fn tokens_behind_a_full_link(
     sim: &Sim,
     lease_ms: u64,
+    wait_ms: u64,
     driven: bool,
 ) -> (Rc<StandIn>, EngineHold<IpEngine>, Vec<u32>) {
-    let (router, engine) = dialled_with(sim, lease_ms, queued_for_slow_peers);
+    let (router, engine) = dialled_with(sim, lease_ms, |config| {
+        let mut config = queued_for_slow_peers(config);
+        config.tx_queue.wait_before_close_us = wait_ms * 1_000;
+        config
+    });
     if driven {
         engine.driven_by_program();
     }
@@ -446,21 +451,29 @@ fn tokens_behind_a_full_link(
 }
 
 /// Scene B of a close behind a full link: the tokens declared behind it reach the peer once it reads
-/// again, and the Close behind them, though that is long past the wait of a send for room: whoever
-/// drives the session, and with nothing said in the log, since nothing was lost.
+/// again, and the Close behind them, though that is long past the wait of a send for room and, of a peer
+/// that says that it lives, past the lease it said: whoever drives the session, and with nothing said in
+/// the log, since nothing was lost.
 /// Turned red by a close that waits for what the session holds as long as a send does
 /// (`Session::close_wait_us`), by one that ends a link the last writes waited for
 /// (`Session::drain_links`), or by one that says it lost what it did not (`Session::leave_unwritten`).
 #[cfg(feature = "liveliness")]
 #[test]
 fn scene_b_a_close_tells_every_token_behind_a_full_link() {
-    const STOPS_MS: u64 = 40 * PUT_WAIT_MS;
-    for driven in [false, true] {
-        let case = format!("driven {driven}");
+    // The lease the peer said, the wait of a send, when the peer reads again, and whether it says
+    // meanwhile that it lives.
+    let peers = [
+        (4_000, PUT_WAIT_MS, 2_000, false),
+        (1_000, 500, 3_000, true),
+    ];
+    for (peer, driven) in peers.iter().flat_map(|peer| [(peer, false), (peer, true)]) {
+        let &(lease_ms, wait_ms, stops_ms, speaks) = peer;
+        let case = format!("driven {driven}, lease {lease_ms}");
         warnings::keep();
         let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
-        let (router, engine, puts) = tokens_behind_a_full_link(&sim, 4_000, driven);
-        let _reads = read_again(&sim, vec![Rc::clone(&router)], STOPS_MS);
+        let (router, engine, puts) = tokens_behind_a_full_link(&sim, lease_ms, wait_ms, driven);
+        let _speaks = speaks.then(|| speaks_on(&sim, STAND_IN_AT, 200));
+        let _reads = read_again(&sim, vec![Rc::clone(&router)], stops_ms);
         let _ = warnings::take_of_links();
         let took_ms = closed_in_ms(&sim.clock(), &engine);
         let told = warnings::take_of_links();
@@ -469,7 +482,7 @@ fn scene_b_a_close_tells_every_token_behind_a_full_link() {
         assert_eq!(heard(&router), puts, "{of}");
         assert_eq!(tokens_told(&router), TOKENS, "{of}");
         assert!(router.seen(|seen| seen.read_a_close), "{of}");
-        assert!((STOPS_MS..LINGER_MS).contains(&took_ms), "{of}");
+        assert!((stops_ms..LINGER_MS).contains(&took_ms), "{of}");
         assert_eq!(told, Vec::<String>::new(), "{of}");
     }
 }
@@ -490,7 +503,7 @@ fn a_close_waits_once_for_what_the_session_and_its_link_hold() {
         let case = format!("driven {driven}, speaks {speaks}");
         warnings::keep();
         let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
-        let (router, engine, _) = tokens_behind_a_full_link(&sim, LEASE_MS, driven);
+        let (router, engine, _) = tokens_behind_a_full_link(&sim, LEASE_MS, PUT_WAIT_MS, driven);
         let _speaks = speaks.then(|| speaks_on(&sim, STAND_IN_AT, 200));
         let _runs = read_again(&sim, vec![], 0);
         let _ = warnings::take_of_links();

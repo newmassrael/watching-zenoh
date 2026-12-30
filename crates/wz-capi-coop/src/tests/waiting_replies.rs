@@ -1945,14 +1945,21 @@ fn a_close_waits_for_a_hosts_full_link_and_writes_every_reply_it_took() {
     use super::queryable::reply_kept;
     /// The bytes of a reply a batch holds several of, so a full link takes some.
     const SHORT: usize = 300;
-    const READS_US: u64 = 40 * WAIT_US;
     const LINGER_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
-    for (driven, reads_again) in [(false, true), (true, true), (false, false), (true, false)] {
+    // How long a send waits, and when the peer reads again, where it does.
+    let peers = [
+        (WAIT_US, Some(40 * WAIT_US)),
+        (500_000, Some(3_000_000)),
+        (WAIT_US, None),
+    ];
+    for (peer, driven) in peers.iter().flat_map(|peer| [(peer, false), (peer, true)]) {
+        let &(wait_us, reads_us) = peer;
+        let reads_again = reads_us.is_some();
         each_seed(|seed| {
-            let case = format!("driven {driven}, reads again {reads_again}, seed {seed:#x}");
+            let case = format!("driven {driven}, reads again {reads_us:?}, seed {seed:#x}");
             let sim = Sim::new(seed);
             let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
-            let (engine, _) = answering(&sim, &[STAND_IN_AT]);
+            let (engine, _) = answering_within(wait_us, REPLIES, &sim, &[STAND_IN_AT]);
             sim.reads_for_itself(false);
             let row = keeps_a_query(&sim, &engine, &router);
             if driven {
@@ -1976,8 +1983,8 @@ fn a_close_waits_for_a_hosts_full_link_and_writes_every_reply_it_took() {
             // The close's looks for room pass the time, at whose end the peer reads.
             sim.spend_idle_waits();
             let from_us = sim.clock().now_us();
-            if reads_again {
-                sim.room_again_at(STAND_IN_AT, from_us + READS_US);
+            if let Some(reads_us) = reads_us {
+                sim.room_again_at(STAND_IN_AT, from_us + reads_us);
             } else {
                 // It hangs, and so does not end the link once the session's own lease is over.
                 router.freeze();
@@ -2000,7 +2007,7 @@ fn a_close_waits_for_a_hosts_full_link_and_writes_every_reply_it_took() {
             let (came, _, ended) = heard_of(&router, RID);
             let of = (took, refused, spent_us, counted.get());
             assert_eq!((came, ended), (heard, ends), "{case}: {of:?}");
-            let least_us = if reads_again { READS_US } else { WAIT_US };
+            let least_us = reads_us.unwrap_or(WAIT_US);
             let waited = least_us..=LINGER_US + WAIT_US;
             assert!(waited.contains(&spent_us), "{case}: {spent_us}");
             // One refused with no wait of the call's own is lost with its row, which goes past this
