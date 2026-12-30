@@ -21,10 +21,12 @@
 //! The plugin answers its part of the node's admin space, `status/plugins/storage_manager`, as
 //! upstream's does (`plugins/zenoh-plugin-storage-manager/src/lib.rs` @
 //! `fn adminspace_getter<'a>(`): its version, each registered volume's path and body, and each
-//! hosted storage's config. A query of the space is answered on the thread that reads it, so the
+//! hosted storage's config. The volumes are the plugins the manager runs, so the space lists each
+//! one's record beside the manager's (the same file @ `fn plugins_status(`). A query of the space is answered on the thread that reads it, so the
 //! manager's thread leaves what the space reports after every step it applies, and the answer
 //! reads that rather than waiting on the manager.
 
+use std::collections::BTreeMap;
 use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
@@ -35,7 +37,9 @@ use wz_storage::storage_plugin_config::{
     diffs, ConfigDiff, StoragePluginConfig, VolumeDecl, MEMORY_VOLUME, STORAGE_MANAGER_PLUGIN,
 };
 use wz_storage::storage_volume::{MemoryVolume, Volume};
-use zenoh::internal::plugins::{Response, RunningPluginTrait};
+use zenoh::internal::plugins::{
+    PluginControl, PluginReport, PluginState, PluginStatusRec, Response, RunningPluginTrait,
+};
 use zenoh::key_expr::{keyexpr, KeyExpr};
 use zenoh::session::WeakSession;
 use zenoh::Session;
@@ -97,10 +101,22 @@ const LONG_VERSION: &str = env!("WZ_PLUGIN_LONG_VERSION");
 /// What the admin space reports of the manager, as its thread left it after the last step.
 #[derive(Default)]
 struct Status {
-    /// Each registered volume's id, where its implementation came from and its own body.
-    volumes: Vec<(String, String, serde_json::Value)>,
+    /// Each registered volume.
+    volumes: Vec<VolumeStatus>,
     /// Each hosted storage's name and the body of its config.
     storages: Vec<(String, serde_json::Value)>,
+}
+
+/// What the admin space reports of a registered volume.
+struct VolumeStatus {
+    id: String,
+    /// The backend the document names for it, the name upstream's record of a volume carries, and
+    /// the id of a volume the program registered itself.
+    name: String,
+    /// Where its implementation came from.
+    path: String,
+    /// Its own body.
+    body: serde_json::Value,
 }
 
 /// A change of the document, and where its outcome goes.
@@ -155,6 +171,7 @@ impl StorageManagerPlugin {
                 manager: manager(),
                 session: weak,
                 build_volume,
+                backends: BTreeMap::new(),
                 status: reported,
             };
             if !host.manager.volumes().any(|(id, _)| id == MEMORY_VOLUME) {
@@ -197,6 +214,32 @@ impl StorageManagerPlugin {
         };
         session.start_plugin(STORAGE_MANAGER_PLUGIN, Box::new(plugin));
         Ok(failures)
+    }
+}
+
+impl PluginControl for StorageManagerPlugin {
+    /// The record of each registered volume `names` reaches, which runs while it is registered. A
+    /// volume built into the program carries the manager's versions, as upstream's memory backend
+    /// does; one of a library states none.
+    fn plugins_status(&self, names: &keyexpr) -> Vec<PluginStatusRec<'_>> {
+        let status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
+        status
+            .volumes
+            .iter()
+            .filter(|volume| keyexpr::new(&volume.id).is_ok_and(|id| names.includes(id)))
+            .map(|volume| {
+                let built_in = volume.path == WZ_STATIC_PLUGIN_PATH;
+                PluginStatusRec {
+                    name: volume.name.clone().into(),
+                    id: volume.id.clone().into(),
+                    version: built_in.then(|| VERSION.into()),
+                    long_version: built_in.then(|| LONG_VERSION.into()),
+                    path: volume.path.clone().into(),
+                    state: PluginState::Started,
+                    report: PluginReport::new(),
+                }
+            })
+            .collect()
     }
 }
 
@@ -251,7 +294,7 @@ impl RunningPluginTrait for StorageManagerPlugin {
             format!("{plugin_status_key}/version"),
             serde_json::Value::from(VERSION),
         )];
-        for (id, path, body) in &status.volumes {
+        for VolumeStatus { id, path, body, .. } in &status.volumes {
             leaves.push((
                 format!("{plugin_status_key}/volumes/{id}/__path__"),
                 serde_json::Value::from(path.as_str()),
@@ -286,6 +329,8 @@ struct Host<B> {
     // Weak, so that the manager, which the node holds through its plugin, does not hold the node.
     session: WeakSession,
     build_volume: B,
+    /// The backend of each volume the document declares, by the volume's id.
+    backends: BTreeMap<String, String>,
     status: Arc<Mutex<Status>>,
 }
 
@@ -297,17 +342,21 @@ where
     fn apply(&mut self, step: &ConfigDiff) -> Result<(), StepError> {
         match step {
             // Upstream's `kill_volume`: the storages the volume made go with it.
-            ConfigDiff::DeleteVolume(volume) => self
-                .manager
-                .remove_volume(&volume.name)
-                .map(|_| ())
-                .ok_or_else(|| StepError::UnknownVolume(volume.name.clone())),
+            ConfigDiff::DeleteVolume(volume) => {
+                self.backends.remove(&volume.name);
+                self.manager
+                    .remove_volume(&volume.name)
+                    .map(|_| ())
+                    .ok_or_else(|| StepError::UnknownVolume(volume.name.clone()))
+            }
             ConfigDiff::AddVolume(volume) => {
                 let built = (self.build_volume)(volume).map_err(|reason| StepError::Volume {
                     volume: volume.name.clone(),
                     reason,
                 })?;
                 self.manager.register_volume(volume.name.clone(), built);
+                self.backends
+                    .insert(volume.name.clone(), volume.backend().to_owned());
                 Ok(())
             }
             // Upstream's `kill_storage` stops a storage it finds and says nothing of one it does
@@ -337,7 +386,12 @@ where
                     .admin_path()
                     .unwrap_or_else(|| WZ_STATIC_PLUGIN_PATH.to_owned());
                 let body = serde_json::from_str(&volume.admin_status(VERSION)).ok()?;
-                Some((id.to_owned(), path, body))
+                Some(VolumeStatus {
+                    id: id.to_owned(),
+                    name: self.backends.get(id).map_or(id, String::as_str).to_owned(),
+                    path,
+                    body,
+                })
             })
             .collect();
         let storages = self
