@@ -7444,6 +7444,48 @@ fn a_restarted_publisher_is_heard_on_an_engine() {
     assert_eq!(*misses.lock().unwrap(), [1]);
 }
 
+/// What is live of a publisher that started again, and passed the numbers of its life before unheard, is
+/// held for its history, which begins that life: all of it goes on in order, once, with no hole told. Of
+/// the same publisher, the CONTROL, what its history repeats goes on no more. Turned red by what is held
+/// taken for the life before's by a sample put before it (`Life::Over` in `State::admit`), or by the next
+/// number handed on while that history is out (`asked` there).
+#[test]
+fn a_restarted_publishers_history_goes_before_what_is_held_for_it() {
+    let lives = [(200, &[1, 2, 3, 4, 5, 6][..]), (100, &[1, 2, 5, 6])];
+    // What is live first: past the next number of the life before, or that number itself.
+    let cells = lives
+        .into_iter()
+        .flat_map(|life| [(life, 3, 6), (life, 2, 5)]);
+    for ((secs, expected), live_sn, live_v) in cells {
+        let script = Script::new(1);
+        let (_subscriber, delivered, misses) = told_of_room(&script);
+        script.end_leg(0, 0);
+        let mut live = script.callback(0);
+        live(&put_at(0, 100, 1).record());
+        live(&put_at(1, 101, 2).record());
+        script.token_callback(0)(LivelinessSample {
+            kind: LivelinessSampleKind::Put,
+            keyexpr: &format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+            token_id: 2,
+        });
+        live(&put_at(live_sn, secs + u64::from(live_sn), live_v).record());
+        assert_eq!(*delivered.lock().unwrap(), [1, 2], "held for the history");
+        let whole = [(0, 3), (1, 4), (2, 5), (3, 6)];
+        for (sn, v) in whole {
+            script.reply(1, 0, &reply_at(sn, secs + u64::from(sn), v));
+        }
+        for get in 1..script.get_count() {
+            script.answer_leg(get, 0);
+        }
+        assert_eq!(
+            *delivered.lock().unwrap(),
+            expected,
+            "from {secs}, {live_sn} live"
+        );
+        assert!(misses.lock().unwrap().is_empty());
+    }
+}
+
 /// The history of each new link a subscriber's live samples come over: a link that comes up has that of
 /// its node asked of it alone, and its live samples are held until that is in.
 #[cfg(feature = "link-history-gate")]
