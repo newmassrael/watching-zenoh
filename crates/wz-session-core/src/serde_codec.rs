@@ -500,7 +500,7 @@ fn refused(quota: usize) {
     let so_far = SERIALIZE_REFUSALS.get();
     if so_far.is_power_of_two() {
         crate::diag_warn!(
-            "serde_codec: refused a value past the serialization quota of {quota} bytes; \
+            "serializer: refused a value past the serialization quota of {quota} bytes; \
              {so_far} refused so far"
         );
     }

@@ -6828,7 +6828,7 @@ impl core::fmt::Display for AclCompileError {
             ),
             AclCompileError::VocabularyDrift { literal } => write!(
                 f,
-                "access_control holds {literal:?}, read by the reader and unknown to the engine"
+                "access_control holds {literal:?}, read and unknown to the rules this build applies"
             ),
         }
     }

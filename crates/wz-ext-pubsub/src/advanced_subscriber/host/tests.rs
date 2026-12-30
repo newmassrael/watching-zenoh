@@ -6734,14 +6734,14 @@ fn the_side_subscriptions_are_routed_through_the_subscriptions_column() {
 #[test]
 fn an_entity_role_names_the_plane_its_refusal_lacks() {
     for role in [EntityRole::Subscriber, EntityRole::Heartbeat] {
-        assert_eq!(role.plane(), "the engine has no subscribers");
+        assert_eq!(role.plane(), "this build has no subscribers");
     }
     for role in [EntityRole::LatePublishers, EntityRole::Token] {
-        assert_eq!(role.plane(), "the engine has no liveliness plane");
+        assert_eq!(role.plane(), "this build has no liveliness");
     }
     assert_eq!(
         HostError::of(EntityRole::Token.plane())(Refusal::NotBuilt),
-        HostError::Refused("the engine has no liveliness plane")
+        HostError::Refused("this build has no liveliness")
     );
 }
 

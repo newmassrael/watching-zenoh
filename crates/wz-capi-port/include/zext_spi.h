@@ -345,8 +345,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * more to put holds up nothing the session reads: run comes once more when the
  * session looked at one of its links, and that put then goes as any other. One
  * such after of a session has its turn at a time, until it is through; as the
- * session closes each runs once, its puts refused. A library whose every put waits for room in its call
- * waits there instead, and answers none so.
+ * session closes each runs once, its puts refused. Where every put waits for room in its call, one made
+ * in run waits there instead, and none is answered so.
  *
  * Since minor version 14 the run of an end is told how the answer went: awaits
  * has ZEXT_AFTER_ANSWER_CUT set as run is called where no final left behind the

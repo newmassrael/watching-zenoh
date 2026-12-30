@@ -126,7 +126,12 @@ walk reads on, and the face is waited on for its input or its room.
 - A Request that finds every row held by the program's kept queries is not handed to a callback
   but is answered by its Final, so its requester ends with no reply instead of a timeout (ruling
   D1). Refusals are counted. A link's is owed by the rows where they have a place for it
-  (`FinalHolds::keep_end`): beside one it follows or goes before in number, or in a row that came free.
+  (`FinalHolds::keep_end`): beside one near it in number, or in a row that came free. A row that holds no
+  query says how its own ends and, in the two bytes only a held one needs, either how many of those
+  numbered next end alike, up to 65,535, or how each of the next eight ends: whole, cut, asked of no
+  queryable, or not a query of the link (`FinalHold::past`). While a Final is owed the last free row is
+  no query's: it is left to those refused, whose Finals share it as they follow one another
+  (`FinalHolds::admits_query`), so a table of 1,024 answers 1,023 queries at once then.
   Where they have none it waits in one place of the face it came by, named by the
   link's generation, so one sent after the place came to hold another session is let go of and
   counted stale. A face's read once stopped at the first answer it owed, so one place a face was
@@ -191,8 +196,8 @@ and the rest counts anew.
 
 A blocking put that finds the wait over, in a session no other thread reads, has what the link owes
 settled there by the same policy (`Session::settle_owed`), and does not wait for the next read to do
-it. A reader that waited in a callback read nothing of the link meanwhile, and its peer may have
-stopped for that alone: the rest counts anew once the read goes on (`Session::owed_waits_anew`).
+it. What a callback that waited left owed takes up the wait that callback spent: a session such a wait does
+not close loses none of it, as a held reply and a Final go on waiting past theirs, holding nothing back.
 
 | Link | What says that the peer reads |
 |---|---|
@@ -362,13 +367,16 @@ and the fragments before it in their chain, and it is handed whole
 in its turn. Only a Request is left for the link's room, known by the first byte of its chain, so the read of the
 peer's answers goes on past one of any length. zenoh waits in the same place, its receive task in
 the send of the answer before the Request (section 2), and its requester is answered late and not
-with nothing. The store holds each kept Request with its face's link (`FaceGate::link`), and one
-of a link that went is let go of undispatched and counted stale.
+with nothing. The store holds each kept Request with its face's link (`FaceGate::link`). Those kept as the link's own
+read finds its session over are handed first, in the order they came, and then the program is told that
+the link went: their answers have nowhere to go, so none waits and none is owed an end
+(`DirectSink::hand_kept`). One of a link let go of in another way, a session closed by its program
+or a link another one of its peer took the place of, is let go of undispatched and counted stale.
 
 A link's Request is refused only for want of a row, as it is dispatched, and only a Request its
 link owes nothing before is dispatched. The refused one's Final is owed by the rows, and the read goes
-on. Where they have no place for it, the program keeping every row, or the Finals in them standing
-apart from each other in number, it waits in the send place, makes the link owe and
+on. Where they have no place for it, the program keeping every row, or the Finals in every row more than
+eight apart from each other in number, it waits in the send place, makes the link owe and
 stops its read until it is sent or a row takes it, so a link's send place keeps one refused Final at most
 (`LINK_REFUSED_FINALS`, tied to `REFUSED_FINALS` by a constant assertion); the place's overflow
 is unreachable for a link (a debug assertion, and a count where it is not built). Nothing on the link
@@ -376,7 +384,8 @@ tells of a row that comes free, so past the wait for room the link is looked at 
 `session_drive::LOOK_US` (`Session::owed_until`). The lease of a link so stopped is judged as any
 stopped read's is (section 4, "The expiry"): a peer that lives keeps it. The tests are
 `tests::queryable::stopped_peer::queries_behind_more_ends_than_the_rows_hold_are_handed_and_each_ends`,
-`a_query_behind_ends_that_do_not_follow_one_another_still_ends` and
+`a_query_behind_ends_that_do_not_follow_one_another_still_ends`,
+`a_read_goes_on_over_ends_of_every_kind` and
 `queries_wait_unread_only_while_the_program_keeps_every_row`. A group's read
 never stops for room: it keeps `OWED_FINALS` of them and its congestion drops past them, as it
 drops a reply.
@@ -388,6 +397,29 @@ answers fill the link and are held; the read goes on through the frame, and each
 is kept, in order, since a frame is never past a batch. Once the link takes bytes again the held
 answers leave, then each kept query is handed and answered, its replies and its Final in the order
 the frame asked them.
+
+### What passes a Request kept, and what is to change
+
+A Request kept is handed after the records the same link brought behind it: a Push, a Declare, a
+Response and its Final each go as they are read. Nothing is lost, and the asker may be answered from a
+value its node put after it asked. A group and a session of datagram links alone keep no Request, so
+nothing passes one there. The header of the callbacks tells the program so
+(`crates/wz-capi-port/include/zext/handles.h`, "A QUERY MAY COME LATE").
+
+Decided: the order is to be kept, together with the new structure of the sends and not before it. The
+read then leaves the first Request that has to wait where it lies, and takes everything behind it
+off the link as bytes into the store it has now (`KeptRequests::keep_input`), as it does while a reply
+waits in a callback (section 6), so every record is handed in the order it came. To keep a Push
+alone behind the Request is not enough: a Declare, a Response or a Final would then pass that Push.
+
+- The bodies that keep a Request apart go with it: `DirectSink::keep_request`,
+  `DirectSink::keep_long` and `DirectSink::hand_kept`. No room is added.
+- A link's data and its answers wait with the Request until the link has room or that wait is spent.
+- Past one batch the read of a stream stops, as it does now for Requests alone. A datagram link of
+  a session that has streams loses what is past its socket's queue.
+- Whether two sessions that fill each other's stream still both finish where an answer owed is longer
+  than a batch is to be shown before it is built.
+  `tests::queryable::two_sessions_that_fill_each_others_stream_with_answers_both_finish` is to hold.
 
 ### The cycle that remains, and how it ends
 
@@ -602,8 +634,7 @@ one link and one thread, or one whose sends end in their call, has none of this 
   then known to stand still, and the replies after it are refused at once until its peer takes
   something again.
 - A session its spent wait does not close (`tx-expiry-keeps-session`) refuses that reply alone:
-  what is held for the same link was told as sent and keeps a wait of its own, which begins anew once
-  the callback's ends, and which it outlives as long as the link does.
+  what is held for the same link was told as sent, and outlives that wait as long as the link does.
 - It is judged as its link's queue judges an answer (`TxQueueConf::drops_answer`): zenoh-pico sends
   every answer as a blocking message, whatever congestion control its query stated, so there it waits so;
   under zenoh's queue the reply to a droppable query waits as a droppable put does, and is refused alone.

@@ -28,10 +28,14 @@ keyed by, so a manual kept elsewhere reads them at the commit it pins.
   'deploy/offline-build.json' (BUNDLES), says one either, its rule ids read after 'rule' alone;
 - no comment, string or character literal, or word of an identifier of a text of a library's
   contract says a word of the core's own implementation (shipped_names.IMPLEMENTATION_WORDS): an
-  engine's name, the core's word for what runs a session, the language the library is written in,
-  a component of the library. Those texts are the package headers, the examples a package holds
+  engine's name, the core's words for what runs a session and for the end of a link in it, the
+  language the library is written in, a component of the library, and what every other build of it
+  does. Those texts are the package headers, the examples a package holds
   (EXAMPLES) and the headers of the zenoh-c ABI's library: another implementation implements the
   same headers, so a behaviour is stated by the capability, the policy or the value that states it;
+- no text a package's library says in its log or as a refusal says a word of the core's own
+  implementation: the string literals of the crates it is built from, but an assertion's
+  (`log_vocabulary_findings`);
 - no comment, literal or word of an identifier of those texts says a word of the core's own
   verification (shipped_names.VERIFICATION_WORDS): its continuous integration and its runs, a check
   it runs on itself, a tool of its own, the landing that took a change in, its own record of the ABI,
@@ -97,6 +101,7 @@ import html
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -111,6 +116,7 @@ from wz_config import ZEXT_INCLUDE  # noqa: E402
 import abi_register  # noqa: E402  (the register's reader, and what a revision says to a reader)
 import capi_abi_baseline_gate  # noqa: E402  (the header rules of a guard and an error name, one each)
 import capi_headers  # noqa: E402  (a header as a package holds it, each note's revision written in)
+import lane_graph  # noqa: E402  (the reader of a Rust text's test items)
 import shipped_names  # noqa: E402  (the words of the core's design no package text says)
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -678,6 +684,17 @@ CONFIG_ROWS = (("limits", "limit"), ("policies", "policy"))
 # package's headers do, so their comments are held to the same words (`bundle_vocabulary_findings`).
 BUNDLES = Path("deploy/offline-build.json")
 CRATES = Path("crates")
+# The library a package holds, whose log and refusals its program's author reads
+# (`log_vocabulary_findings`).
+LIBRARY = "wz-capi-pico"
+# What a Rust text is read by for its literals: its comments and character literals are passed over.
+RUST_TOKEN = re.compile(r"""//[^\n]*|/\*.*?\*/|\b[bc]?r(?P<fence>#*)(?P<raw>".*?")(?P=fence)|(?P<said>"(?:[^"\\]|\\.)*")"""
+                        r"""|'(?:[^'\\\n]|\\[^\n]{1,9}?)'|(?P<open>[(\[{])|(?P<close>[)\]}])""", re.S)
+RUST_WRAP = re.compile(r"\s*\\\n\s*")
+CALLED = re.compile(r"(#!?|\w+!?)\s*\Z")
+UNTOLD = re.compile(r"(?:debug_)?assert(?:_eq|_ne)?!|panic!|unreachable!|todo!|unimplemented!|compile_error!"
+                    r"|expect|expect_err|#!?")
+UNSAID = re.compile(r"\{[^{}]*\}|\bcrate::")
 # A manifest's `[package]` name: the first `name` of the table, before the next table starts.
 PACKAGE_NAME = re.compile(r'^\[package\][ \t]*$(?:(?!^\[).)*?^name\s*=\s*"([^"]+)"', re.M | re.S)
 
@@ -767,6 +784,114 @@ def implementation_vocabulary_findings(root: Path, headers: list[Header], rel: s
 def verification_vocabulary_findings(root: Path, headers: list[Header], rel: str) -> list[str]:
     """`verification_findings` of every text of a library's contract (`contract_texts`)."""
     return [found for text, shown in contract_texts(root, headers, rel) for found in verification_findings(text, shown)]
+
+
+def library_build(root: Path) -> dict[str, tuple[Path, frozenset[str]]]:
+    """{crate: (its directory, the features of it the library may be built with)} of the crates of
+    `CRATES` a package's library (`LIBRARY`) is built from, whatever features it is asked for: a
+    crate that a feature of the library brings is among them with the features that one asks of it,
+    and not with those only another product of the workspace asks."""
+    manifests = {}
+    for path in sorted((root / CRATES).glob("*/Cargo.toml")):
+        text = path.read_text(encoding="utf-8")
+        found = PACKAGE_NAME.search(text)
+        if found:
+            manifests[found.group(1)] = (path.parent, text)
+    shared = root / WORKSPACE_MANIFEST
+    workspace = shared.read_text(encoding="utf-8") if shared.is_file() else ""
+    asked: dict[str, tuple[set[str], bool]] = {LIBRARY: (set(), True)} if LIBRARY in manifests else {}
+    out = {}
+    work = list(asked)
+    while work:
+        name = work.pop()
+        model = lane_graph.feature_model(manifests[name][1], workspace)
+        features, default = asked[name]
+        brings = model and lane_graph._enabled(model, features, default, name == LIBRARY)
+        if brings is None:
+            raise ValueError(f"{(manifests[name][0] / 'Cargo.toml').relative_to(root).as_posix()}: "
+                             "a manifest whose features are not read")
+        every = {*features, *model.features} if name == LIBRARY else features
+        out[name] = (manifests[name][0], lane_graph._features_on(model, every, default))
+        for dep in model.deps:
+            if dep.kind != "normal" or dep.name not in brings or dep.package not in manifests:
+                continue
+            held, by_default = asked.get(dep.package, (None, False))
+            wants = (held or set()) | set(dep.features) | brings[dep.name]
+            if held is None or wants != held or (dep.default and not by_default):
+                asked[dep.package] = (wants, by_default or dep.default)
+                work.append(dep.package)
+    return out
+
+
+def compiled(path: Path, features: frozenset[str], scans: dict[Path, lane_graph.RustScan]) -> bool:
+    """Whether a build with `features` that is no test's may compile the source `path` of a crate:
+    not where the `mod` that loads it, or one above it, is a test's or asks a feature that is not
+    among them. A module whose `mod` is not found where its name says is read as compiled. `scans`
+    keeps what a source that loads others says, for the next that asks."""
+    while path.name not in ("lib.rs", "main.rs"):
+        name, above = (path.parent.name, path.parent.parent) if path.name == "mod.rs" else (path.stem, path.parent)
+        loads = [at for at in (above.with_suffix(".rs"), above / "mod.rs", above / "lib.rs") if at.is_file() and at != path]
+        if not loads:
+            return True
+        path = loads[0]
+        if path not in scans:
+            scans[path] = lane_graph.rust_scan(path.read_text(encoding="utf-8"))
+        scan = scans[path]
+        asks = [needs for module, needs in scan.mod_cfgs if module == name]
+        if name in {module for module, _ in scan.test_mods} \
+                or (asks and not any(features.issuperset(way) for needs in asks for way in needs)):
+            return False
+    return True
+
+
+def told_texts(text: str) -> list[tuple[int, str]]:
+    """(line, text) of each string literal of more than one word the Rust text `text` may tell a
+    program's author, in its log or as a refusal: not one an assertion or an attribute holds
+    (`UNTOLD`), a literal's own wraps (a `\\` at a line's end) left out of it."""
+    out = []
+    held = [False]
+    for token in RUST_TOKEN.finditer(text):
+        if token["open"]:
+            named = CALLED.search(text, max(0, token.start() - 40), token.start())
+            held.append(held[-1] or bool(named and UNTOLD.fullmatch(named[1])))
+        elif token["close"]:
+            if len(held) > 1:
+                held.pop()
+        elif (token["said"] or token["raw"]) and not held[-1]:
+            said = RUST_WRAP.sub(" ", token["said"]) if token["said"] else token["raw"]
+            if " " in said:
+                out.append((text.count("\n", 0, token.start()) + 1, said))
+    return out
+
+
+def _log_words(text: str) -> list[tuple[int, str, str, str]]:
+    """(line, text, word, why) of each word of `log_vocabulary_findings` in a text of `text`."""
+    return [(line, said, word, why) for line, said in told_texts(text)
+            for _, word, why in shipped_names.implementation_words(UNSAID.sub(" ", said))]
+
+
+def log_vocabulary_findings(root: Path) -> list[str]:
+    """Each word of the core's implementation a text of a package's library (`library_build`,
+    `told_texts`) says to a program's author. What a brace of a format holds is its argument's name
+    and `crate::` a path a generator writes: neither is said."""
+    out = []
+    try:
+        build = library_build(root)
+    except ValueError as refused:
+        return [str(refused)]
+    scans: dict[Path, lane_graph.RustScan] = {}
+    for where, features in build.values():
+        for path in sorted((where / "src").rglob("*.rs")):
+            text = path.read_text(encoding="utf-8")
+            found = _log_words(text)
+            if not found or not compiled(path, features, scans):
+                continue
+            kept = lane_graph.without_test_items(text)
+            told = {said for _, said, _, _ in (found if kept is None else _log_words(kept))}
+            out += [f"{path.relative_to(root).as_posix()}:{line}: says {word!r}, "
+                    f"{shipped_names.IMPLEMENTATION_WORD_KIND}: {why}"
+                    for line, said, word, why in found if said in told]
+    return sorted(out)
 
 
 def bundle_headers(root: Path) -> tuple[list[Path], list[str]]:
@@ -2221,6 +2346,7 @@ def reference_check(root: Path) -> tuple[dict, list[str]]:
     schema, and the schema's version."""
     doc, findings = export_document(root)
     findings += bundle_vocabulary_findings(root)
+    findings += log_vocabulary_findings(root)
     findings += schema_version_findings(root)
     try:
         schema = json.loads((root / REFERENCE_SCHEMA).read_text(encoding="utf-8"))
@@ -3001,6 +3127,61 @@ def selftest() -> int:
                 "/* How a thing is driven. */", "/* How a thing is driven, with switch-engines, trusted. */"))
             expect("a capability whose name spells an implementation word, and a longer word, are no finding",
                    found == [], found)
+            found = reference_with(a_path, FIXTURE_A.replace(
+                "/* How a thing is driven. */", "/* How a thing is driven, as in every other\n * library: at its max\n * faces. */"))
+            expect("words of an implementation a comment breaks over two lines are findings",
+                   has(found, f"zext/a.h:{driven}: says 'every other library'")
+                   and has(found, f"zext/a.h:{driven + 1}: says 'max faces'") and len(found) == 2, found)
+
+            said = 'fn say() {\n    warn!("the engine\\\n        said so");\n}\n'
+            library, log = root / CRATES / "pico", "src/log.rs"
+            put(library / "Cargo.toml", f'[package]\nname = "{LIBRARY}"\n\n[features]\nmore = ["dep:wz-more", "wz-more/some"]\n\n'
+                                        '[dependencies]\nwz-more = { workspace = true, optional = true }\n\n'
+                                        '[dev-dependencies]\nwz-tried = { path = "../tried" }\n')
+            put(library / "src" / "lib.rs", 'mod log;\n#[cfg(test)]\nmod tests;\n#[cfg(feature = "more")]\nmod more;\n')
+            for module in ("tests", "more"):
+                put(library / "src" / f"{module}.rs", "")
+            put(root / CRATES / "more" / "Cargo.toml", '[package]\nname = "wz-more"\n\n[features]\nsome = []\nother = []\n')
+            put(root / CRATES / "more" / "src" / "lib.rs",
+                '#[cfg(feature = "some")]\npub mod some;\n#[cfg(feature = "other")]\npub mod other;\n')
+            put(root / CRATES / "tried" / "Cargo.toml", '[package]\nname = "wz-tried"\n')
+            put(root / WORKSPACE_MANIFEST, '[workspace.package]\nversion = "9.8.7"\n\n'
+                                           '[workspace.dependencies]\nwz-more = { path = "more" }\n')
+
+            def logged(path: str, text: str) -> list[str]:
+                held = (root / CRATES / path).read_text(encoding="utf-8") if (root / CRATES / path).is_file() else ""
+                put(root / CRATES / path, held + text)
+                got = log_vocabulary_findings(root)
+                put(root / CRATES / path, held)
+                return got
+
+            why = next(why for _, word, why in shipped_names.implementation_words("engine") if word == "engine")
+            expect("a word of the implementation in a text the library's log says is a finding at the text's line",
+                   logged(f"pico/{log}", said) == [f"crates/pico/{log}:2: says 'engine', "
+                                                   f"{shipped_names.IMPLEMENTATION_WORD_KIND}: {why}"],
+                   logged(f"pico/{log}", said))
+            expect("a phrase a text's wrap breaks is read whole",
+                   has(logged(f"pico/{log}", 'const A: &str = "in every other \\\n    library";\n'),
+                       f"{log}:1: says 'every other library'"))
+            for path in ("pico/src/more.rs", "more/src/some.rs"):
+                expect(f"what a feature of the library brings is read: {path}", len(logged(path, said)) == 1, logged(path, said))
+            for path in ("pico/src/tests.rs", "more/src/other.rs", "tried/src/lib.rs"):
+                expect(f"what no build of the library says is not read: {path}", logged(path, said) == [], logged(path, said))
+            for text in ('fn a() {\n    assert!(b, "the engine {}", c(1));\n}\n', "// the engine's own\n", 'const A: &str = "engine";\n',
+                         '#[doc = "the engine is"]\nfn a() {}\n', 'fn a() {\n    warn!("of {engine} here");\n}\n',
+                         f"#[cfg(test)]\nmod tests {{\n{said}}}\n"):
+                expect(f"what the library tells no one is not read: {text!r}", logged(f"pico/{log}", text) == [],
+                       logged(f"pico/{log}", text))
+            put(library / log, said)
+            expect("--check exits 1 on such a text", run(["--check"], root, sink, sink) == 1)
+            put(library / log, "")
+            put(library / "Cargo.toml", f'[package]\nname = "{LIBRARY}"\n\n[features]\nmore = ["dep:wz-gone"]\n')
+            expect("a manifest whose features are not read is a finding",
+                   has(log_vocabulary_findings(root), "crates/pico/Cargo.toml", "features are not read"))
+            for held in (library, root / CRATES / "more", root / CRATES / "tried"):
+                shutil.rmtree(held)
+            put(root / WORKSPACE_MANIFEST, '[workspace.package]\nversion = "9.8.7"\n')
+
             demo = root / EXAMPLES / "demo.c"
             demo_text = demo.read_text(encoding="utf-8")
             found = reference_with(demo, demo_text + "/* Written in Rust. */\n")
