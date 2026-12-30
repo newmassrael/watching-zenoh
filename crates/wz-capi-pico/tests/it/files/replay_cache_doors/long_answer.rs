@@ -285,6 +285,23 @@ impl Pair {
         asked
     }
 
+    /// [`Self::ask_with_room_for`], the link taking one write more a turn until the asker was handed
+    /// a frame, and none from there on: how many writes a frame takes is the build's limits' to say.
+    unsafe fn ask_until_a_frame_came(&self) -> Arc<Mutex<Asked>> {
+        let asked = self.ask_with_room_for(1);
+        self.world.until("a frame of the answer", || {
+            let came = !asked.lock().unwrap().bytes.is_empty();
+            self.streams
+                .give_room(self.answers, Some(usize::from(!came)));
+            came
+        });
+        assert!(
+            self.phase() == ZEXT_REPLAY_SERVING_ANSWERING && !asked.lock().unwrap().done,
+            "CONTROL: the answer goes on"
+        );
+        asked
+    }
+
     /// Give the answers' link room for one write a turn until `done` holds.
     fn trickle(&self, what: &str, done: impl Fn() -> bool) {
         self.world.until(what, || {
@@ -464,7 +481,7 @@ fn an_answer_whose_cache_is_dropped_ends_with_an_error_before_its_final() {
     // SAFETY: as the test above; the storage is the program's once the cache is dropped.
     unsafe {
         let mut pair = Pair::new();
-        let first = pair.ask_with_room_for(2);
+        let first = pair.ask_until_a_frame_came();
         let second = ask(&pair.other);
         pair.world.for_ms(50);
         zext_replay_publisher_drop(zext_replay_publisher_move(&mut pair.peer.cache));
