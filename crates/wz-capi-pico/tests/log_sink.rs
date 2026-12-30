@@ -992,7 +992,7 @@ fn a_document_refused_tells_the_sink_where_and_over_what() {
         ),
         (
             b"{\n  mode: \"client\",\n  a4711: 1\n}",
-            "the document is refused at line 3, column 8: what stands there or just before is \
+            "the document is refused at line 3, column 10: what stands there or just before is \
              none this build takes",
         ),
         (
@@ -1258,7 +1258,7 @@ fn a_client_whose_dial_is_refused_after_its_open_says_that_it_closes() {
         [(
             ZEXT_LOG_LEVEL_WARN,
             "the session closes, as no link came of its endpoints; the last was endpoint 0 to \
-             dial: refused"
+             dial: link_refused"
                 .to_owned()
         )]
     );
