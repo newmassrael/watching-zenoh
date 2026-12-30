@@ -1952,9 +1952,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn tell_made(&mut self, at: usize, made: &Made, about: &str, over: MadeOver<'_, C, L>) -> bool {
         #[cfg(wz_plans)]
-        let (reach, lent) = (&Reach::Lent(over), Some(&**over));
+        let reach = &Reach::Lent(over);
         #[cfg(not(wz_plans))]
-        let (reach, lent) = (over, None);
+        let reach = over;
         #[cfg(feature = "interest-answer")]
         let asks = self.engine.asks_faces();
         let tables = super::tables_mut(&mut self.app);
@@ -2007,7 +2007,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let next = walk.next(read, &offer, &mut key, &mut said);
             let wrote = match (next, &mut said) {
                 (MadeNext::Send, Some(change)) => {
-                    offer.change(read, walk.row(), change, key.as_ref(), true, lent)
+                    offer.change_made(read, change, key.as_ref(), over)
                 }
                 (MadeNext::Is(wrote), _) => wrote,
                 _ => return walk.unsent,
@@ -2776,7 +2776,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             None => Wrote::Untold,
                         },
                         Some(change) if offer.passes_over(read, row, change, false) => Wrote::Held,
-                        Some(change) => offer.change(read, row, change, key.as_ref(), false, None),
+                        Some(change) => offer.change(read, row, change, key.as_ref()),
                     };
                     let wrote = match wrote {
                         // A refusal of the row told ahead is the turn's to answer, and its telling
@@ -5228,11 +5228,9 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
 
     /// Send `change`, of the row `row` names, read off `read`, with the key expression's message
     /// `key` in its frame: what the link did with it, [`Wrote::Apart`] where one frame does not
-    /// hold the two. `change` is left as the link was sent it. An Interest is named as the tables say the
-    /// face holds its key where the caller does not say it is `named` ([`Self::name_on_face`]). `lent` is the link's actions where the
-    /// caller knows them lent, and the send then holds no other way to the link.
-    // In the frame of each of its two callers, which holds the change: a frame of its own would
-    // stand under every write of a declaration.
+    /// hold the two. `change` is left as the link was sent it: its key named as the face holds it
+    /// ([`Self::name_on_face`]).
+    // In its caller's frame, which holds the change.
     #[inline(always)]
     fn change(
         &mut self,
@@ -5240,31 +5238,61 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         row: DeclaredRow,
         change: &mut Delta<'_>,
         key: Option<&KeyBeside<'_>>,
-        named: bool,
-        lent: Option<&LinkActions<C, SinkOf<L>>>,
     ) -> Wrote {
-        if key.is_none() && !named {
+        if key.is_none() {
             self.name_on_face(read, row, change);
         }
-        let change: &Delta<'_> = change;
         #[cfg(feature = "interest-answer")]
         if self.asks {
-            // A peer told of its own Interests' keys is told each by the change's own walk.
-            if key.is_some() {
-                return Wrote::Apart;
-            }
-            return self.as_asked(|tell, peer| tell_asked(tell, change, peer, read));
+            return self.change_as_asked(read, change, key);
         }
-        let _ = read;
         let (push_id, owed) = (self.push_id, self.owed);
         let ended = &mut self.sends_ended;
-        match lent {
-            Some(actions) => {
-                let ask = (self.reach.ask(), owed);
-                send_over(actions, Some(change), key, push_id, ask, ended)
-            }
-            None => (self.reach).send_here(self.wire, Some(change), key, push_id, owed, ended),
+        (self.reach).send(self.wire, Some(change), key, push_id, owed, ended)
+    }
+
+    /// [`Self::change`] of one an operation made, over what its rows are told over: named by
+    /// [`MadeWalk::next`], and owed to nobody.
+    // Its send is made in the frame of its one caller: a frame of its own would stand under every
+    // write of a declaration.
+    #[inline(always)]
+    fn change_made(
+        &mut self,
+        read: &super::CoopTables<Abi>,
+        change: &Delta<'_>,
+        key: Option<&KeyBeside<'_>>,
+        over: MadeOver<'_, C, L>,
+    ) -> Wrote {
+        #[cfg(feature = "interest-answer")]
+        if self.asks {
+            return self.change_as_asked(read, change, key);
         }
+        let _ = read;
+        let (push_id, change) = (self.push_id, Some(change));
+        let ended = &mut self.sends_ended;
+        #[cfg(wz_plans)]
+        {
+            let ask = (Some(RoomAsk::Tries), false);
+            send_over(over, change, key, push_id, ask, ended)
+        }
+        #[cfg(not(wz_plans))]
+        over.send_here(self.wire, change, key, push_id, false, ended)
+    }
+
+    /// [`Self::change`] where the face is told what its peer asks for: a peer told of its own
+    /// Interests' keys is told each by the change's own walk, so a change with a `key` goes apart.
+    #[cfg(feature = "interest-answer")]
+    #[inline(always)]
+    fn change_as_asked(
+        &mut self,
+        read: &super::CoopTables<Abi>,
+        change: &Delta<'_>,
+        key: Option<&KeyBeside<'_>>,
+    ) -> Wrote {
+        if key.is_some() {
+            return Wrote::Apart;
+        }
+        self.as_asked(|tell, peer| tell_asked(tell, change, peer, read))
     }
 }
 
