@@ -182,8 +182,7 @@ mod threads {
     use core::ffi::{c_int, c_uint, c_void};
 
     use super::Clock;
-    use crate::result::{ZResult, Z_OK};
-    use crate::result::{Z_ERR_SYSTEM_GENERIC, Z_ETIMEDOUT};
+    use crate::os::answers::{Done, Refused, Waited};
 
     /// pico `_z_mutex_t`: Zephyr's `pthread_mutex_t`, a 32-bit handle.
     pub type RawMutex = u32;
@@ -231,13 +230,13 @@ mod threads {
         fn wz_pico_condvar_init(cv: *mut RawCondvar) -> c_int;
     }
 
-    /// pico's `_Z_CHECK_SYS_ERR`: 0 is `Z_OK`, anything else is the system-error code.
+    /// pico's `_Z_CHECK_SYS_ERR`: 0 is done, anything else a refusal.
     #[inline]
-    fn sys(rc: c_int) -> ZResult {
+    fn sys(rc: c_int) -> Done {
         if rc == 0 {
-            Z_OK
+            Ok(())
         } else {
-            Z_ERR_SYSTEM_GENERIC
+            Err(Refused)
         }
     }
 
@@ -245,7 +244,7 @@ mod threads {
     ///
     /// # Safety
     /// `m` must point at storage for a `RawMutex`.
-    pub unsafe fn mutex_init(m: *mut RawMutex) -> ZResult {
+    pub unsafe fn mutex_init(m: *mut RawMutex) -> Done {
         sys(pthread_mutex_init(m, core::ptr::null()))
     }
 
@@ -253,7 +252,7 @@ mod threads {
     ///
     /// # Safety
     /// `m` must point at an initialised, unlocked `RawMutex`.
-    pub unsafe fn mutex_destroy(m: *mut RawMutex) -> ZResult {
+    pub unsafe fn mutex_destroy(m: *mut RawMutex) -> Done {
         sys(pthread_mutex_destroy(m))
     }
 
@@ -261,7 +260,7 @@ mod threads {
     ///
     /// # Safety
     /// `m` must point at an initialised `RawMutex`.
-    pub unsafe fn mutex_lock(m: *mut RawMutex) -> ZResult {
+    pub unsafe fn mutex_lock(m: *mut RawMutex) -> Done {
         sys(pthread_mutex_lock(m))
     }
 
@@ -269,7 +268,7 @@ mod threads {
     ///
     /// # Safety
     /// As `mutex_lock`.
-    pub unsafe fn mutex_try_lock(m: *mut RawMutex) -> ZResult {
+    pub unsafe fn mutex_try_lock(m: *mut RawMutex) -> Done {
         sys(pthread_mutex_trylock(m))
     }
 
@@ -277,7 +276,7 @@ mod threads {
     ///
     /// # Safety
     /// As `mutex_lock`, and the caller holds the lock.
-    pub unsafe fn mutex_unlock(m: *mut RawMutex) -> ZResult {
+    pub unsafe fn mutex_unlock(m: *mut RawMutex) -> Done {
         sys(pthread_mutex_unlock(m))
     }
 
@@ -286,7 +285,7 @@ mod threads {
     ///
     /// # Safety
     /// `cv` must point at storage for a `RawCondvar`.
-    pub unsafe fn condvar_init(cv: *mut RawCondvar) -> ZResult {
+    pub unsafe fn condvar_init(cv: *mut RawCondvar) -> Done {
         sys(wz_pico_condvar_init(cv))
     }
 
@@ -294,7 +293,7 @@ mod threads {
     ///
     /// # Safety
     /// `cv` must point at an initialised `RawCondvar` nobody waits on.
-    pub unsafe fn condvar_destroy(cv: *mut RawCondvar) -> ZResult {
+    pub unsafe fn condvar_destroy(cv: *mut RawCondvar) -> Done {
         sys(pthread_cond_destroy(cv))
     }
 
@@ -302,7 +301,7 @@ mod threads {
     ///
     /// # Safety
     /// `cv` must point at an initialised `RawCondvar`.
-    pub unsafe fn condvar_signal(cv: *mut RawCondvar) -> ZResult {
+    pub unsafe fn condvar_signal(cv: *mut RawCondvar) -> Done {
         sys(pthread_cond_signal(cv))
     }
 
@@ -310,11 +309,11 @@ mod threads {
     ///
     /// # Safety
     /// `cv` and `m` must be initialised, and the caller holds `m`.
-    pub unsafe fn condvar_wait(cv: *mut RawCondvar, m: *mut RawMutex) -> ZResult {
+    pub unsafe fn condvar_wait(cv: *mut RawCondvar, m: *mut RawMutex) -> Done {
         sys(pthread_cond_wait(cv, m))
     }
 
-    /// Wait until an ABSOLUTE monotonic deadline; a timeout is `Z_ETIMEDOUT`, as pico's is.
+    /// Wait until an ABSOLUTE monotonic deadline; a timeout is told apart, as pico's is.
     ///
     /// # Safety
     /// As `condvar_wait`.
@@ -322,12 +321,15 @@ mod threads {
         cv: *mut RawCondvar,
         m: *mut RawMutex,
         abstime: &Clock,
-    ) -> ZResult {
+    ) -> Waited {
         let rc = pthread_cond_timedwait(cv, m, abstime);
         if rc == ETIMEDOUT {
-            return Z_ETIMEDOUT;
+            return Waited::Deadline;
         }
-        sys(rc)
+        match sys(rc) {
+            Ok(()) => Waited::Woken,
+            Err(Refused) => Waited::Refused,
+        }
     }
 
     /// Start a thread running `fun(arg)` with `pthread_create`. pico's Zephyr backend keeps a
@@ -341,7 +343,7 @@ mod threads {
         attr: *mut TaskAttr,
         fun: extern "C" fn(*mut c_void) -> *mut c_void,
         arg: *mut c_void,
-    ) -> ZResult {
+    ) -> Done {
         sys(pthread_create(task, attr, fun, arg))
     }
 
@@ -349,7 +351,7 @@ mod threads {
     ///
     /// # Safety
     /// `handle` must be a task `task_spawn` started and nothing has joined or detached.
-    pub unsafe fn task_join(handle: RawTask) -> ZResult {
+    pub unsafe fn task_join(handle: RawTask) -> Done {
         sys(pthread_join(handle, core::ptr::null_mut()))
     }
 
@@ -357,7 +359,7 @@ mod threads {
     ///
     /// # Safety
     /// As `task_join`.
-    pub unsafe fn task_detach(handle: RawTask) -> ZResult {
+    pub unsafe fn task_detach(handle: RawTask) -> Done {
         sys(pthread_detach(handle))
     }
 

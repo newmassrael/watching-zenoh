@@ -110,7 +110,8 @@ static void check_mutex(void) {
     CHECK(z_mutex_init(&g.v) == Z_OK, "z_mutex_init");
     CHECK(guard_intact(g.before, g.after), "z_mutex_init wrote outside a z_owned_mutex_t (%zu bytes)", sizeof(z_owned_mutex_t));
     CHECK(z_mutex_lock(z_mutex_loan_mut(&g.v)) == Z_OK, "z_mutex_lock");
-    CHECK(z_mutex_try_lock(z_mutex_loan_mut(&g.v)) != Z_OK, "try_lock must refuse a mutex held by this thread");
+    CHECK(z_mutex_try_lock(z_mutex_loan_mut(&g.v)) == _Z_ERR_SYSTEM_GENERIC,
+          "try_lock must refuse a mutex held by this thread, by one code on every host");
     CHECK(z_mutex_unlock(z_mutex_loan_mut(&g.v)) == Z_OK, "z_mutex_unlock");
     CHECK(z_mutex_try_lock(z_mutex_loan_mut(&g.v)) == Z_OK, "try_lock of a free mutex");
     CHECK(z_mutex_unlock(z_mutex_loan_mut(&g.v)) == Z_OK, "z_mutex_unlock after try_lock");

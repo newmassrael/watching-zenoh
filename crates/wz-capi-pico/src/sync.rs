@@ -26,7 +26,7 @@
 //! host: call the host's own primitives on those bytes (`src/system/unix/
 //! system.c:132-204`, `src/system/windows/system.c:118-233`). Those calls are the
 //! host layer in `crate::os`; the exports below are the null checks and the panic
-//! guards around it.
+//! guards around it, and the code each refusal is answered with (`crate::os::answers`).
 //!
 //! A handle-in-slot-0 design would *compile* and then corrupt: the C side is
 //! entitled to copy the struct by value (`z_mutex_take` copies `src->_this`),
@@ -48,7 +48,7 @@ use core::ffi::c_void;
 
 use crate::abi::TypeFacts;
 use crate::ffi::guarded;
-use crate::os;
+use crate::os::{self, answers};
 use crate::platform::z_clock_t;
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
 
@@ -83,7 +83,7 @@ const MUTEX: TypeFacts =
 /// # Safety
 /// `block` is an initialised, unlocked mutex.
 unsafe fn destroy_mutex(block: *mut u8) -> ZResult {
-    os::mutex_destroy(block.cast())
+    answers::of_call(os::mutex_destroy(block.cast()))
 }
 
 /// Initialise a mutex in the caller's storage (pico `z_mutex_init`).
@@ -93,7 +93,7 @@ pub unsafe extern "C" fn z_mutex_init(m: *mut z_owned_mutex_t) -> ZResult {
         if m.is_null() {
             return Z_ERR_NULL;
         }
-        os::mutex_init(m)
+        answers::of_call(os::mutex_init(m))
     })
 }
 
@@ -150,11 +150,12 @@ pub unsafe extern "C" fn z_mutex_lock(m: *mut z_loaned_mutex_t) -> ZResult {
         if m.is_null() {
             return Z_ERR_NULL;
         }
-        os::mutex_lock(m)
+        answers::of_call(os::mutex_lock(m))
     })
 }
 
-/// Try to lock without blocking (pico `z_mutex_try_lock`).
+/// Try to lock without blocking (pico `z_mutex_try_lock`): `_Z_ERR_SYSTEM_GENERIC` for a mutex
+/// already held, on every host.
 ///
 /// Exported even though no upstream example calls it. The asymmetry this crate
 /// was bitten by — `z_put_options_default` absent while the get/queryable
@@ -166,7 +167,7 @@ pub unsafe extern "C" fn z_mutex_try_lock(m: *mut z_loaned_mutex_t) -> ZResult {
         if m.is_null() {
             return Z_ERR_NULL;
         }
-        os::mutex_try_lock(m)
+        answers::of_call(os::mutex_try_lock(m))
     })
 }
 
@@ -177,7 +178,7 @@ pub unsafe extern "C" fn z_mutex_unlock(m: *mut z_loaned_mutex_t) -> ZResult {
         if m.is_null() {
             return Z_ERR_NULL;
         }
-        os::mutex_unlock(m)
+        answers::of_call(os::mutex_unlock(m))
     })
 }
 
@@ -205,7 +206,7 @@ const CONDVAR: TypeFacts = TypeFacts::of_bytes(
 /// # Safety
 /// `block` is an initialised condvar nobody waits on.
 unsafe fn destroy_condvar(block: *mut u8) -> ZResult {
-    os::condvar_destroy(block.cast())
+    answers::of_call(os::condvar_destroy(block.cast()))
 }
 
 /// Initialise a condvar (pico `z_condvar_init`).
@@ -219,7 +220,7 @@ pub unsafe extern "C" fn z_condvar_init(cv: *mut z_owned_condvar_t) -> ZResult {
         if cv.is_null() {
             return Z_ERR_NULL;
         }
-        os::condvar_init(cv)
+        answers::of_call(os::condvar_init(cv))
     })
 }
 
@@ -268,7 +269,7 @@ pub unsafe extern "C" fn z_condvar_signal(cv: *mut z_loaned_condvar_t) -> ZResul
         if cv.is_null() {
             return Z_ERR_NULL;
         }
-        os::condvar_signal(cv)
+        answers::of_call(os::condvar_signal(cv))
     })
 }
 
@@ -282,7 +283,7 @@ pub unsafe extern "C" fn z_condvar_wait(
         if cv.is_null() || m.is_null() {
             return Z_ERR_NULL;
         }
-        os::condvar_wait(cv, m)
+        answers::of_call(os::condvar_wait(cv, m))
     })
 }
 
@@ -303,7 +304,7 @@ pub unsafe extern "C" fn z_condvar_wait_until(
         if cv.is_null() || m.is_null() || abstime.is_null() {
             return Z_ERR_NULL;
         }
-        os::condvar_wait_until(cv, m, &*abstime)
+        answers::of_wait(os::condvar_wait_until(cv, m, &*abstime))
     })
 }
 
@@ -336,7 +337,8 @@ pub type z_moved_task_t = os::RawTask;
 /// caller's storage.
 pub type z_task_attr_t = os::TaskAttr;
 
-/// Start a thread running `fun(arg)` (pico `z_task_init`).
+/// Start a thread running `fun(arg)` (pico `z_task_init`): `_Z_ERR_SYSTEM_TASK_FAILED` when the
+/// host gives none, on every host.
 ///
 /// A real host thread, because upstream's is: the handle a caller gets back is a
 /// real `pthread_t` (or thread `HANDLE`) it may hand to `z_task_join`, and a Rust
@@ -362,7 +364,7 @@ pub unsafe extern "C" fn z_task_init(
         let Some(entry) = fun else {
             return Z_ERR_NULL;
         };
-        os::task_spawn(task, attr, entry, arg)
+        answers::of_start(os::task_spawn(task, attr, entry, arg))
     })
 }
 
@@ -383,7 +385,7 @@ pub unsafe extern "C" fn z_task_join(task: *mut z_moved_task_t) -> ZResult {
         }
         let handle = *task;
         *task = os::TASK_NULL;
-        os::task_join(handle)
+        answers::of_call(os::task_join(handle))
     })
 }
 
@@ -397,7 +399,7 @@ const TASK: TypeFacts =
 /// # Safety
 /// `block` is a started task's handle, not joined or detached yet.
 unsafe fn detach_task(block: *mut u8) -> ZResult {
-    os::task_detach(block.cast::<os::RawTask>().read())
+    answers::of_call(os::task_detach(block.cast::<os::RawTask>().read()))
 }
 
 /// Release a task WITHOUT waiting (pico `z_task_detach`) and leave it null; a null task, the one
@@ -512,7 +514,7 @@ pub unsafe extern "C" fn z_internal_condvar_null(cv: *mut z_owned_condvar_t) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::result::Z_ETIMEDOUT;
+    use crate::result::{Z_ERR_SYSTEM_GENERIC, Z_ETIMEDOUT};
 
     // The ABI claim this module rests on, that the owned structs a C program
     // stack-allocates through pico's header are the sizes of the host's own objects,
@@ -667,9 +669,9 @@ mod tests {
         unsafe {
             assert_eq!(z_mutex_init(p), Z_OK);
             assert_eq!(z_mutex_lock(z_mutex_loan_mut(p)), Z_OK);
-            assert_ne!(
+            assert_eq!(
                 z_mutex_try_lock(z_mutex_loan_mut(p)),
-                Z_OK,
+                Z_ERR_SYSTEM_GENERIC,
                 "try_lock must refuse a mutex this thread already holds"
             );
             assert_eq!(z_mutex_unlock(z_mutex_loan_mut(p)), Z_OK);
@@ -807,6 +809,67 @@ mod tests {
             assert_eq!(z_mutex_unlock(z_mutex_loan_mut(&mut m)), Z_OK);
             assert_eq!(z_condvar_drop(z_condvar_move(&mut cv)), Z_OK);
             assert_eq!(z_mutex_drop(z_mutex_move(&mut m)), Z_OK);
+        }
+    }
+
+    /// What a real host refuses is answered by the table's codes: a wait until a time that is none,
+    /// a join of the task by itself, and a task whose stack is past the address space. Linux alone
+    /// can be made to refuse each. Turned red by a backend that says a refusal is a deadline, or by
+    /// an export that answers one row by another's.
+    #[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64"))]
+    #[test]
+    fn a_hosts_own_refusals_are_answered_by_the_table() {
+        use crate::result::Z_ERR_SYSTEM_TASK_FAILED;
+        use std::sync::mpsc;
+
+        extern "C" fn joins_itself(arg: *mut c_void) -> *mut c_void {
+            // SAFETY: the channel ends the test leaked for this thread.
+            let ends = unsafe { Box::from_raw(arg.cast::<Ends>()) };
+            let mut own = ends.0.recv().expect("the test sends the task");
+            // SAFETY: a copy of this thread's own handle, which the host refuses to join here.
+            let answer = unsafe { z_task_join(&mut own) };
+            ends.1.send(answer).expect("the test waits for the answer");
+            core::ptr::null_mut()
+        }
+        extern "C" fn never(_: *mut c_void) -> *mut c_void {
+            core::ptr::null_mut()
+        }
+        type Ends = (mpsc::Receiver<z_owned_task_t>, mpsc::Sender<ZResult>);
+
+        let mut m: z_owned_mutex_t = unsafe { std::mem::zeroed() };
+        let mut cv: z_owned_condvar_t = unsafe { std::mem::zeroed() };
+        unsafe {
+            assert_eq!(z_mutex_init(&mut m), Z_OK);
+            assert_eq!(z_condvar_init(&mut cv), Z_OK);
+            assert_eq!(z_mutex_lock(z_mutex_loan_mut(&mut m)), Z_OK);
+            let mut none = crate::platform::z_clock_now();
+            none.tv_nsec = 1_000_000_000;
+            assert_eq!(wait_out(&mut cv, &mut m, &none), Z_ERR_SYSTEM_GENERIC);
+            assert_eq!(z_mutex_unlock(z_mutex_loan_mut(&mut m)), Z_OK);
+            assert_eq!(z_condvar_drop(z_condvar_move(&mut cv)), Z_OK);
+            assert_eq!(z_mutex_drop(z_mutex_move(&mut m)), Z_OK);
+        }
+
+        let (own, takes) = mpsc::channel();
+        let (says, answer) = mpsc::channel();
+        let ends: Box<Ends> = Box::new((takes, says));
+        let mut task: z_owned_task_t = os::TASK_NULL;
+        unsafe {
+            let arg = Box::into_raw(ends).cast::<c_void>();
+            let started = z_task_init(&mut task, core::ptr::null_mut(), Some(joins_itself), arg);
+            assert_eq!(started, Z_OK);
+            own.send(task).expect("the task waits for its handle");
+            assert_eq!(answer.recv(), Ok(Z_ERR_SYSTEM_GENERIC));
+            assert_eq!(z_task_join(z_task_move(&mut task)), Z_OK);
+        }
+
+        unsafe {
+            let mut attr: z_task_attr_t = std::mem::zeroed();
+            assert_eq!(libc::pthread_attr_init(&mut attr), 0);
+            assert_eq!(libc::pthread_attr_setstacksize(&mut attr, 1 << 60), 0);
+            let started = z_task_init(&mut task, &mut attr, Some(never), core::ptr::null_mut());
+            assert_eq!(started, Z_ERR_SYSTEM_TASK_FAILED);
+            libc::pthread_attr_destroy(&mut attr);
         }
     }
 
