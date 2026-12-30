@@ -23,12 +23,9 @@ bits) and `dispatch_lost` moved to `zext_session_counts_t`, the last as `dispatc
 not unread, for a link whose path runs no dispatch task. A `zext_link_facts_t` sized short of its 48 bytes
 is refused, where one that ended before its counts was written to its size.
 
-Libraries of major 1 were released, so the major is 2: a program built against major 1 is compiled again.
-
 `ZEXT_COUNT_UNREAD` alone says that a count is not kept, in place of `ZEXT_LINK_LOST_FRAMES_UNREAD`,
 `ZEXT_LINK_LOST_MESSAGES_UNREAD`, `ZEXT_LINKS_LOST_UNREAD` and `ZEXT_DISPATCH_LOST_UNREAD`.
 '''
 change = "break"
-release = true
 reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking, and of 2026-12-29 that the interface is made in its final form at once. That `messages_dropped` counts each message let go of whatever let go of it, that what the program's own settings leave out is none of them, and that a session with no dispatch task reads `dispatch_dropped` as 0, are the judgment of the owner's delegate, not of the owner.'''
 approved_by = "the owner's delegate, 2026-12-30"
