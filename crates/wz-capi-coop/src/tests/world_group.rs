@@ -306,6 +306,7 @@ impl<L: RxBytes> GroupJoiner<L> for WorldGroups {
         joined: &JoinedGroup<'_>,
     ) -> Result<GroupHalves<Sender>, LinkOpenError> {
         let group = group.udp().ok_or(LinkOpenError::Unsupported)?;
+        super::redial_heap::link_memory()?;
         if self.lan.is_some_and(|lan| !lan.takes(group.iface())) {
             return Err(LinkOpenError::Refused);
         }
