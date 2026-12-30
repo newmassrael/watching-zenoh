@@ -195,6 +195,7 @@ default = [
     "declaration-refusal-excludes",
     "unheld-token-retraction",
     "declaration-repeats-once",
+    "lost-declarations-asked",
     "sourced-tokens",
     "unknown-retraction-count",
     "multicast-locator-keys",
@@ -1015,6 +1016,9 @@ unheld-token-retraction = ["wz-session-core/unheld-token-retraction"]
 declaration-repeats-once = ["wz-session-core/declaration-repeats-once"]
 sourced-tokens = ["wz-session-core/sourced-tokens"]
 unknown-retraction-count = ["wz-session-core/unknown-retraction-count"]
+# `lost-declarations-asked`: a declaration a link lost is asked for again, the session core's feature
+# of the same name. Without it what named the lost key is dropped, as zenoh-pico's session drops it.
+lost-declarations-asked = ["wz-session-core/lost-declarations-asked"]
 # `multicast-locator-keys`: a host group's `#ttl=`, `#bind=` and `#dscp=`, read by the session
 # core's feature of the same name and given to the group's sockets (`host_group`), and an interface
 # named by an address it holds (`wz-runtime-posix`'s `interface-by-address`): a host group's

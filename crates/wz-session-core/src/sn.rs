@@ -698,6 +698,15 @@ pub const GAPS_ARE_REACTED_TO: bool = {
     !(domain.is_singleton() && domain.contains_index(Mode::Off as usize))
 };
 
+/// Whether the build mends what a link lost of its peer's declarations (`lost-declarations-asked`):
+/// a node of it is asked for a key by its number and says it, and a key that a late frame brings is
+/// read. Without it a loss is known of ([`GAPS_ARE_REACTED_TO`]) and stays, as in zenoh-pico.
+pub const LOST_DECLARATIONS_ARE_MENDED: bool = cfg!(feature = "lost-declarations-asked");
+
+/// Whether the build asks a peer again for what the link may have lost of its declarations
+/// (`crate::reask`): it mends them, and a session of it may react to a gap.
+pub const LOST_DECLARATIONS_ARE_ASKED: bool = LOST_DECLARATIONS_ARE_MENDED && GAPS_ARE_REACTED_TO;
+
 /// Whether the build reads what a link's peer says of its initial declarations: a
 /// `reliable-gap-reconnect` that reacts to a gap waits for their end, and so does the `lose-link`
 /// value of `declaration-sync-timeout` (`declaration-sync-lose-link`), whose time each of the

@@ -2074,7 +2074,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             ..READ_TAKES
         };
         self.with_face(face, false, |app, delivery, set, asks, others| {
-            if wz_session_core::sn::GAPS_ARE_REACTED_TO && declare.sender() == 0 {
+            if wz_session_core::sn::LOST_DECLARATIONS_ARE_ASKED && declare.sender() == 0 {
                 hear_answer(set, declare);
             }
             // The token is read under the lookup the planes are handed, so the Declare looks
@@ -2178,7 +2178,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             return wz_session_core::declare::remote::DeclareCame::NOTHING;
         };
         let came = self.app.dispatch_key_declare(&mut set.peer, declare);
-        if wz_session_core::sn::GAPS_ARE_REACTED_TO && declare.sender() == 0 {
+        if wz_session_core::sn::LOST_DECLARATIONS_ARE_ASKED && declare.sender() == 0 {
             hear_number(set, declare, came.refused());
         }
         if came.moved() {

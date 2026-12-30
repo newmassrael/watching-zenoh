@@ -123,6 +123,7 @@ default = [
     "scouting-ext-read-past",
     "unheld-token-retraction",
     "declaration-repeats-once",
+    "lost-declarations-asked",
     "sourced-tokens",
     "unknown-retraction-count",
     "key-matching-listener",
@@ -319,6 +320,15 @@ unheld-token-retraction = []
 # (`vendor/zenoh-pico/src/session/interest.c` @ `prev_decl->_complete = msg.is_complete;`). On
 # by default; the pico ABI's capability of the same name turns it on there.
 declaration-repeats-once = ["alloc"]
+
+# `lost-declarations-asked`: a session whose link lost a declaration mends the loss. A key a peer's
+# record names by a number this session was never told the key of is asked by that number, and, where
+# the `reliable-gap-reconnect` policy reads gaps, a peer's declarations are asked anew after one.
+# Without it a lost declaration stays lost while the link stands: the records that name its key are
+# dropped, as zenoh-pico's session drops them (`vendor/zenoh-pico/src/session/subscription.c` @
+# `_Z_RETURN_IF_ERR(_z_get_keyexpr_from_wireexpr(zn, &out->ke, wireexpr, peer, true));`). On by
+# default; the pico ABI's capability of the same name turns it on there. Gate-only.
+lost-declarations-asked = []
 
 # `sourced-tokens`: a token a peer declares by its keyexpr (id `0`, as a node that brokers tokens
 # sends them) is held under an id of the table's own for each keyexpr, and a retraction by keyexpr
