@@ -429,16 +429,18 @@ pub struct Unanswered;
 #[cfg(feature = "storage-profile")]
 impl crate::response_sink::ResponseSink for Unanswered {
     #[cfg(feature = "codec-response")]
-    fn send_reply_parts(&self, parts: &crate::reply_stage::ReplyParts<'_>) {
+    fn send_reply_parts(&self, parts: &crate::reply_stage::ReplyParts<'_>) -> ReplySent {
         let _ = parts;
+        Ok(())
     }
     #[cfg(feature = "codec-response-final")]
     fn send_response_final(
         &self,
         request_id: crate::wire_id::RequestId,
         qos: crate::sample::QosLevel,
-    ) {
+    ) -> ReplySent {
         let _ = (request_id, qos);
+        Ok(())
     }
 }
 
@@ -447,20 +449,22 @@ impl crate::response_sink::ResponseSink for Unanswered {
 #[cfg(all(test, feature = "storage-profile"))]
 impl crate::response_sink::ResponseSink for Recorder {
     #[cfg(feature = "codec-response")]
-    fn send_reply_parts(&self, parts: &crate::reply_stage::ReplyParts<'_>) {
+    fn send_reply_parts(&self, parts: &crate::reply_stage::ReplyParts<'_>) -> ReplySent {
         self.lines
             .borrow_mut()
             .push(alloc::format!("reply {}", parts.rid));
+        Ok(())
     }
     #[cfg(feature = "codec-response-final")]
     fn send_response_final(
         &self,
         request_id: crate::wire_id::RequestId,
         _qos: crate::sample::QosLevel,
-    ) {
+    ) -> ReplySent {
         self.lines
             .borrow_mut()
             .push(alloc::format!("response-final {request_id}"));
+        Ok(())
     }
 }
 

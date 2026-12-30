@@ -192,6 +192,10 @@ impl<
             self.inner.wake_now();
         }
     }
+
+    fn leaves_request(&mut self, wire: usize) -> bool {
+        self.inner.leaves_request(wire)
+    }
 }
 
 /// The layer of a node that publishes `publications`, plays `replays` and asks `queries`.

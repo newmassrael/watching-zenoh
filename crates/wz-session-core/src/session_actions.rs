@@ -4121,16 +4121,23 @@ impl<R: SessionRuntime, T: TimeSource> OwnMappingSpace for SessionLinkActions<R,
 
 impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T> {
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
-    fn send_reply_parts(&self, parts: &crate::reply_stage::ReplyParts<'_>) {
-        let _ = self.send_reply_or_err(parts);
+    fn send_reply_parts(
+        &self,
+        parts: &crate::reply_stage::ReplyParts<'_>,
+    ) -> crate::response_sink::ReplySent {
+        match self.send_reply_or_err(parts) {
+            Err(ReplyError::NoRoom) => Err(SendWireError::NoRoom),
+            // One nothing could be written of is counted, and no room sends it.
+            _ => Ok(()),
+        }
     }
     #[cfg(feature = "codec-response-final")]
     fn send_response_final(
         &self,
         request_id: crate::wire_id::RequestId,
         qos: crate::sample::QosLevel,
-    ) {
-        self.send_response_final(request_id, qos);
+    ) -> crate::response_sink::ReplySent {
+        self.send_final(request_id, qos)
     }
 
     // The replies of a drain and the `Final` that ends them leave as one frame. The window is
@@ -4430,14 +4437,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Whether the send just refused is its owner's to make again: refused for want of room, which
     /// the owner has yet to read ([`Self::take_room_refused`]). Never where every send ends in its
-    /// call.
+    /// call, nor where the link holds the query until its answers left (`wz_requests_stay`): the
+    /// dispatch that made the reply makes it again, and is told so by the reply's own answer.
     fn owner_comes_back(&self) -> bool {
-        #[cfg(feature = "alloc")]
+        #[cfg(all(feature = "alloc", not(wz_requests_stay)))]
         {
             !R::SENDS_END_IN_CALL
                 && crate::runtime_cell::FlagCell::load(&self.room_refused, Ordering::Relaxed)
         }
-        #[cfg(not(feature = "alloc"))]
+        #[cfg(any(not(feature = "alloc"), wz_requests_stay))]
         {
             false
         }
@@ -13665,6 +13673,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         return Ok(Dispatched::NoRoom);
                     }
                 }
+                // An answer its query's link holds the query for is made again once the link has
+                // room: nothing is lost, so nothing is counted, and no wait of a blocking one is
+                // spent, whose expiry would close the session.
+                #[cfg(all(wz_requests_stay, not(feature = "alloc")))]
+                if told == crate::transport_tx::LossAnswer::Always {
+                    return Err(SendWireError::NoRoom);
+                }
                 answer_no_room!(
                     self,
                     *route,
@@ -20982,19 +20997,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let len = crate::transport_tx::size_hint(|| {
                 crate::lent_control::response_final_len(request_id, qos)
             });
-            self.dispatch_answer(
-                DispatchStage::FRESH,
-                crate::transport_tx::OutboundMessage::response_final(
-                    qos,
-                    true,
-                    len,
-                    crate::tx_buf::WireWriter::of(
-                        &response_final,
-                        crate::lent_control::ResponseFinalOf::write_wire,
-                    ),
+            let message = crate::transport_tx::OutboundMessage::response_final(
+                qos,
+                true,
+                len,
+                crate::tx_buf::WireWriter::of(
+                    &response_final,
+                    crate::lent_control::ResponseFinalOf::write_wire,
                 ),
-            )
-            .map(|_| ())
+            );
+            // Told as the replies before it are, where its link hands the query again for it.
+            #[cfg(wz_requests_stay)]
+            let message = crate::transport_tx::OutboundMessage {
+                told: crate::transport_tx::LossAnswer::Always,
+                ..message
+            };
+            self.dispatch_answer(DispatchStage::FRESH, message)
+                .map(|_| ())
         };
         #[cfg(not(feature = "codec-response-final"))]
         let sent = {
@@ -21748,6 +21767,30 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             let _ = (sink, waits);
             Ok(())
+        }
+    }
+
+    /// Whether the link takes an answer to its peer's query now: what a session of the slot profile,
+    /// which neither waits for that room nor keeps the answer, asks before it reads the query
+    /// ([`QueryPeer::leaves_request`](crate::query::QueryPeer::leaves_request)). A link that is gone
+    /// holds nothing back, and a session that keeps what it owes asks nothing.
+    #[inline]
+    pub fn takes_answer_now(&self) -> bool {
+        #[cfg(wz_requests_stay)]
+        {
+            use crate::link::{LinkRoom, RoomWait};
+            self.link.tx.hold().is_none_or(|link| {
+                let now = RoomWait::Drop { wait_us: 0 };
+                let (class, priority) = (
+                    crate::reliability::Reliability::Reliable,
+                    crate::qos::Priority::Data,
+                );
+                link.wait_for_room_for(class, priority, now).room != LinkRoom::Congested
+            })
+        }
+        #[cfg(not(wz_requests_stay))]
+        {
+            true
         }
     }
 
