@@ -1444,6 +1444,141 @@ fn a_querier_get_before_the_link_first_comes_up_asks_nobody() {
     }
 }
 
+/// What the program of a get told its end heard: the ends it was told, the last of them, and the
+/// drops of its closure.
+#[cfg(all(
+    feature = "get-options",
+    feature = "get-to-peer",
+    feature = "config-policy"
+))]
+type Ends = [AtomicUsize; 3];
+
+/// A told get's end: counted, and kept as the last.
+#[cfg(all(
+    feature = "get-options",
+    feature = "get-to-peer",
+    feature = "config-policy"
+))]
+unsafe extern "C" fn hear_end(end: crate::get_end::zext_get_end_t, context: *mut c_void) {
+    let heard = &*context.cast::<Ends>();
+    heard[0].fetch_add(1, Ordering::SeqCst);
+    heard[1].store(usize::from(end), Ordering::SeqCst);
+}
+
+/// A told get's closure's drop: counted.
+#[cfg(all(
+    feature = "get-options",
+    feature = "get-to-peer",
+    feature = "config-policy"
+))]
+unsafe extern "C" fn hear_drop(context: *mut c_void) {
+    (*context.cast::<Ends>())[2].fetch_add(1, Ordering::SeqCst);
+}
+
+/// `zext_get` and `zext_liveliness_get` on a session the application drives whose one link is gone
+/// ask nobody: `Z_OK`, the end told `ZEXT_GET_ANSWERED` once and the closure dropped once, both
+/// before the call returns, for each target and with no destination, the node that was linked and one
+/// that never was. The CONTROL is a destination of no bytes, refused and told `ZEXT_GET_REFUSED`.
+/// Turned red by a get the call takes told that it was refused (`Session::issue_order`).
+#[cfg(all(
+    feature = "get-options",
+    feature = "get-to-peer",
+    feature = "config-policy"
+))]
+#[test]
+fn a_told_get_after_the_link_is_lost_is_told_what_the_call_answers() {
+    use crate::get_end::{zext_get, zext_get_options_t, ZEXT_GET_ANSWERED, ZEXT_GET_REFUSED};
+    use crate::zid::{z_id_t, z_info_zid};
+
+    let world = World::new();
+    // SAFETY: every pointer is to a live value of this frame or a session of the world's; each
+    // closure is moved into its call, which drops it before it returns.
+    unsafe {
+        let listening = world.listening();
+        world.configure_next_open(|config| {
+            let stated = crate::config_policy::zext_config_set_policy(
+                config,
+                c"targeted-query".as_ptr(),
+                c"on".as_ptr(),
+            );
+            assert_eq!(stated, Z_OK, "a test build's domain holds on");
+        });
+        let driven = world.driven();
+        world.turns_until("the link", || faces_up(&driven) == 1);
+        let linked = z_info_zid(z_session_loan(listening.place()));
+        world.refuse_dials();
+        world.fault(&driven, Fault::Closed);
+        world.turns_until("the loss", || faces_up(&driven) == 0);
+
+        let zs = z_session_loan(driven.place());
+        let told = |ask: &dyn Fn(*mut crate::get::z_moved_closure_reply_t) -> ZResult| {
+            let heard = Ends::default();
+            let mut closure: z_owned_closure_reply_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_reply(
+                    &mut closure,
+                    Some(no_reply),
+                    Some(hear_drop),
+                    core::ptr::from_ref(&heard).cast_mut().cast(),
+                ),
+                Z_OK
+            );
+            let code = ask(z_closure_reply_move(&mut closure));
+            let [ends, last, drops] = heard.map(AtomicUsize::into_inner);
+            (code, ends, last, drops)
+        };
+        let answered = (Z_OK, 1, usize::from(ZEXT_GET_ANSWERED), 1);
+        let nodes = [
+            None,
+            Some(linked),
+            Some(z_id_t { id: [0x5a; 16] }),
+            Some(z_id_t { id: [0; 16] }),
+        ];
+        for node in &nodes {
+            let refused = node.as_ref().is_some_and(|node| node.id == [0; 16]);
+            let destination = node.as_ref().map_or(core::ptr::null(), core::ptr::from_ref);
+            let as_answered = |what: &str, heard: (ZResult, usize, usize, usize)| {
+                if refused {
+                    assert_ne!(heard.0, Z_OK, "CONTROL: {what} to a node of no bytes");
+                    let end = usize::from(ZEXT_GET_REFUSED);
+                    assert_eq!((heard.1, heard.2, heard.3), (1, end, 1), "CONTROL: {what}");
+                } else {
+                    let node = node.as_ref().map(|node| node.id);
+                    assert_eq!(heard, answered, "{what} to {node:?}");
+                }
+            };
+            for target in 0..3 {
+                let heard = told(&|closure| {
+                    let mut options: z_get_options_t = core::mem::zeroed();
+                    z_get_options_default(&mut options);
+                    options.target = target.into();
+                    let ext = zext_get_options_t {
+                        ended: Some(hear_end),
+                        destination,
+                        ..zext_get_options_t::default()
+                    };
+                    zext_get(zs, &key(), c"".as_ptr(), closure, &mut options, &ext)
+                });
+                as_answered(&format!("a get of target {target}"), heard);
+            }
+            #[cfg(feature = "liveliness-get")]
+            {
+                use crate::get_end::{zext_liveliness_get, zext_liveliness_get_options_t};
+                let heard = told(&|closure| {
+                    let ext = zext_liveliness_get_options_t {
+                        ended: Some(hear_end),
+                        destination,
+                        ..zext_liveliness_get_options_t::default()
+                    };
+                    zext_liveliness_get(zs, &key(), closure, core::ptr::null_mut(), &ext)
+                });
+                as_answered("a liveliness get", heard);
+            }
+        }
+        world.end([driven, listening]);
+    }
+}
+
 /// The error replies a get's closure was called with, and how often it was dropped.
 #[cfg(feature = "config-policy")]
 type Told = [AtomicUsize; 2];
