@@ -6018,7 +6018,9 @@ mod tests {
         let (script, transport) = bindable();
         *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
         let session = driven(&transport, 64);
-        let stream = dialled_by(&session);
+        let mut stream = dialled_by(&session);
+        // The answer that the link is up marks it as one to read, and a marked one ends a wait.
+        assert!(matches!(stream.try_read(&mut [0u8; 8]), Ok(None)));
         assert_eq!(stream.write(b"abc"), Ok(0));
         assert_eq!(
             transport.with(|table| table.state(stream.held.handle)),
