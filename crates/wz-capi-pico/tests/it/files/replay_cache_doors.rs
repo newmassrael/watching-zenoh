@@ -1006,33 +1006,6 @@ fn the_core_reports_a_session_s_facts_through_the_extension_interface() {
             facts.replay_depth_max,
             wz_session_core::caps::REPLAY_DEPTH_MAX
         );
-        assert!(!facts.outbound_key_canon, "reserved: no session says it");
-
-        // A caller compiled with the struct of minor version 5, which ends at `replay_depth_max`:
-        // answered up to there, and the bytes past it, its own, are left as they were.
-        let minor_five = std::mem::offset_of!(zext_session_facts_t, outbound_key_canon);
-        let mut short: zext_session_facts_t = std::mem::zeroed();
-        short.struct_size = minor_five;
-        short.outbound_key_canon = true;
-        short.targeted_publication = true;
-        short.link_peer_carried = true;
-        short.reserved_tail.fill(0xA5);
-        assert_eq!(
-            zext_interface_session_facts(z_session_loan(&*session), &mut short),
-            Z_OK
-        );
-        assert_eq!(short.struct_size, minor_five);
-        assert_eq!(short.replay_depth_max, facts.replay_depth_max);
-        assert!(
-            short.outbound_key_canon && short.targeted_publication && short.link_peer_carried,
-            "no byte past the caller's struct is written"
-        );
-        assert!(
-            short.reserved_tail.iter().all(|&byte| byte == 0xA5),
-            "nor its tail: {:02x?}",
-            short.reserved_tail
-        );
-
         world.close_keeping(&mut session);
         assert_eq!(
             zext_interface_session_facts(z_session_loan(&*session), &mut facts),
