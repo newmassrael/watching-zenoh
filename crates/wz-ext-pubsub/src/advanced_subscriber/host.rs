@@ -1908,6 +1908,7 @@ fn issue_get<E: SubscriberHost>(
     };
     let part = shared.place();
     let to_one = query.target_peer.is_some();
+    let remote = query.allowed_destination.allows_remote();
     let tag = tag_now(shared, finish);
     // SAFETY: the context is the part, which the engine holds for the get, its column owning it,
     // until the get's end has run; a call reads the part through a shared borrow, which it admits
@@ -1924,11 +1925,7 @@ fn issue_get<E: SubscriberHost>(
     );
     match asked {
         Err(Refusal::TableFull) if engine.tells_get_room() => Asked::NoRow,
-        Ok(0) | Err(Refusal::Unavailable)
-            if engine.tells_get_room() && shared.dest.allows_remote() =>
-        {
-            Asked::Nobody
-        }
+        Ok(0) | Err(Refusal::Unavailable) if engine.tells_get_room() && remote => Asked::Nobody,
         // An engine that asks no one node by its name.
         Err(_) if to_one => Asked::Nobody,
         _ => Asked::Done,
@@ -2027,6 +2024,21 @@ enum GetOn<'a> {
     },
 }
 
+/// Whether `on` names a source of the subscriber's own session.
+fn is_of_own<E: SubscriberHost>(shared: &Shared<E>, on: GetOn<'_>) -> bool {
+    E::upgrade(&shared.engine).is_some_and(|engine| {
+        let own = engine.session_zid();
+        match on {
+            GetOn::Source(zid, _) => zid == own.as_slice(),
+            GetOn::Again { source, .. } => source.node() == own.as_slice(),
+            GetOn::Token(token) => parse_heartbeat_source(shared.contract, token)
+                .and_then(|source| SourceKey::of_publisher(&source))
+                .is_some_and(|source| source.node() == own.as_slice()),
+            GetOn::History | GetOn::Peer(_) => false,
+        }
+    })
+}
+
 /// Ask one get of the subscriber: on the key `on` names, with `parameters`, running `finish` when
 /// it is over, within `timeout_ms`. The one path every get of the subscriber takes, the selector and
 /// the key as data. A key too long to write is a get no session sends, and it is over before it
@@ -2047,7 +2059,10 @@ fn ask<E: SubscriberHost>(
         return Asked::Done;
     };
     let mut query = asked(shared, parameters, timeout_ms);
-    if let GetOn::Peer(peer) | GetOn::Again { to: Some(peer), .. } = on {
+    if query.allowed_destination == Locality::Any && is_of_own(shared, on) {
+        // No other node holds more of it, and what one is slow to say would hold it back.
+        query.allowed_destination = Locality::SessionLocal;
+    } else if let GetOn::Peer(peer) | GetOn::Again { to: Some(peer), .. } = on {
         // Of that node alone, over the link that reaches it: a node no link reaches is asked nothing,
         // and the get ends at once.
         query.allowed_destination = Locality::Remote;
