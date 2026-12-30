@@ -702,11 +702,13 @@ fn a_link_past_the_count_its_address_states_never_comes_up() {
 
 /// What an owner of the pool holds one face of a session with, turned by the test
 /// (`PooledSession::own_pass`): its set, which finds each link it holds ready at every wait, as a
-/// host's does one whose input or end nobody takes.
+/// host's does one whose input or end nobody takes, until that link's socket closes.
 #[cfg(wz_owners)]
 struct OwnerOfOne {
     set: wz_runtime_coop::session_drive::AnySet,
     mine: crate::engine::owners::OwnedRun,
+    /// How many closed sockets the set was asked to let go of.
+    closed_asked: Arc<AtomicUsize>,
 }
 
 #[cfg(wz_owners)]
@@ -720,34 +722,49 @@ impl OwnerOfOne {
     const ENOUGH: usize = 8;
 
     /// The owner of `session`'s first row, its first turn of it owed.
-    fn of(session: &IpEngine) -> Self {
+    fn of(sim: &Sim, session: &IpEngine) -> Self {
         use crate::engine::owners::{Owned, OwnedRun, PooledSession, RowOwner};
         use wz_host_sync::Mutex;
         use wz_runtime_coop::session_drive::{AnySet, ReadySet, WaitOn};
 
         /// The links held, each with its key.
-        struct AlwaysReady(Mutex<Vec<(WaitOn, usize)>>);
-        impl ReadySet for AlwaysReady {
+        struct AlwaysReady<O> {
+            held: Mutex<Vec<(WaitOn, usize)>>,
+            open: O,
+            closed_asked: Arc<AtomicUsize>,
+        }
+        impl<O: Fn(WaitOn) -> bool + Send + Sync> ReadySet for AlwaysReady<O> {
             fn hold(&self, on: WaitOn, key: usize, _room: bool) -> bool {
-                let mut held = self.0.lock();
+                let mut held = self.held.lock();
                 held.retain(|(of, _)| *of != on);
                 held.push((on, key));
                 true
             }
             fn let_go(&self, on: WaitOn) {
-                self.0.lock().retain(|(of, _)| *of != on);
+                if !(self.open)(on) {
+                    self.closed_asked.fetch_add(1, Ordering::SeqCst);
+                }
+                self.held.lock().retain(|(of, _)| *of != on);
             }
             fn wake(&self) {}
             fn wait(&self, keys: &mut [usize], _timeout_ms: u32) -> usize {
-                let held = self.0.lock();
+                let mut held = self.held.lock();
+                held.retain(|(of, _)| (self.open)(*of));
                 let found = keys.iter_mut().zip(held.iter());
                 found.map(|(into, (_, key))| *into = *key).count()
             }
         }
 
         PooledSession::owners(session).give(Self::AT, RowOwner::new(Self::MEMBER, Self::RUN));
+        let closed_asked = Arc::new(AtomicUsize::new(0));
+        let set = AlwaysReady {
+            held: Mutex::default(),
+            open: sim.open_streams(),
+            closed_asked: closed_asked.clone(),
+        };
         Self {
-            set: AnySet::try_new(AlwaysReady(Mutex::default())).expect("the heap has room"),
+            set: AnySet::try_new(set).expect("the heap has room"),
+            closed_asked,
             mine: OwnedRun {
                 faces: vec![Owned {
                     at: Self::AT,
@@ -768,10 +785,10 @@ impl OwnerOfOne {
 
         let (mine, set) = (&mut self.mine, &self.set);
         let pass = PooledSession::own_pass(session, Self::MEMBER, Self::RUN, 0, mine, came, set);
-        mine.faces.retain(|owned| {
+        mine.faces.retain_mut(|owned| {
             let gone = pass.gone.holds(owned.at);
-            if let Some(on) = owned.on.filter(|_| gone) {
-                set.let_go(on);
+            if gone {
+                owned.let_go(PooledSession::held_link(session, owned.at, owned.link), set);
             }
             !gone
         });
@@ -820,31 +837,51 @@ fn listener_owners_read(sim: &Sim) -> (EngineHold<IpEngine>, String) {
 }
 
 /// The link an owner's turn found ended is let go of by the owner's set in that turn, so the owner is
-/// woken for the end once, though a send may still keep the link's socket open. CONTROL: the set
+/// woken for the end once, though a send of another thread still keeps the link's socket open; and a
+/// set is asked to let go of no socket closed already, whose number may be another's. CONTROL: the set
 /// holds the link while it is up, and the turn gave the face back. Turned red by a turn that only
-/// forgets the link its set holds (`Owned::is_of`): every wait after it ends at once. Run under each
-/// seed of `SEEDS`.
+/// forgets the link its set holds (`Owned::is_of`): every wait beside the send ends at once; and by
+/// one that asks with no look at what became of it (`direct::held_link`). Run under each seed of
+/// `SEEDS`.
 #[cfg(wz_owners)]
 #[test]
 fn an_owner_asks_once_for_a_link_that_ended() {
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (listener, endpoint) = listener_owners_read(&sim);
-        let listener = sim.hand(listener);
-        let peer = world_client(&sim, &endpoint, 3, 0xc1);
-        sim.turns_until("CONTROL: the face up", || listener.faces_up() == 1);
-        sim.turns_to_rest();
-        let mut owner = OwnerOfOne::of(&listener);
-        for _ in 0..2 {
-            owner.turn(&listener, &[]);
-            assert!(owner.found(), "CONTROL: the set holds it (seed {seed:#x})");
+        for sent_on in [false, cfg!(wz_place_waits)] {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = listener_owners_read(&sim);
+            let listener = sim.hand(listener);
+            let peer = world_client(&sim, &endpoint, 3, 0xc1);
+            sim.turns_until("CONTROL: the face up", || listener.faces_up() == 1);
+            sim.turns_to_rest();
+            let mut owner = OwnerOfOne::of(&sim, &listener);
+            for _ in 0..2 {
+                owner.turn(&listener, &[]);
+                assert!(owner.found(), "CONTROL: the set holds it (seed {seed:#x})");
+            }
+            drop(peer);
+            #[cfg(wz_place_waits)]
+            let looks = if sent_on {
+                listener
+                    .beside_held_place(OwnerOfOne::AT, || owner.looks(&listener, false))
+                    .expect("CONTROL: the link's parts are in the place")
+            } else {
+                owner.looks(&listener, false)
+            };
+            #[cfg(not(wz_place_waits))]
+            let looks = owner.looks(&listener, false);
+            assert_eq!(looks, 1, "seed {seed:#x}, a send on it {sent_on}: looks");
+            assert!(
+                owner.mine.faces.is_empty(),
+                "CONTROL: given back ({seed:#x})"
+            );
+            #[cfg(wz_place_waits)]
+            assert_eq!(
+                owner.closed_asked.load(Ordering::SeqCst),
+                0,
+                "seed {seed:#x}, a send on it {sent_on}: asked for a closed socket"
+            );
         }
-        drop(peer);
-        assert_eq!(owner.looks(&listener, false), 1, "seed {seed:#x}: looks");
-        assert!(
-            owner.mine.faces.is_empty(),
-            "CONTROL: given back ({seed:#x})"
-        );
     });
 }
 
@@ -864,7 +901,7 @@ fn an_owner_looks_once_at_a_face_whose_slot_is_held() {
         let _peer = world_client(&sim, &endpoint, 3, 0xc1);
         sim.turns_until("CONTROL: the face up", || listener.faces_up() == 1);
         sim.turns_to_rest();
-        let mut owner = OwnerOfOne::of(&listener);
+        let mut owner = OwnerOfOne::of(&sim, &listener);
         for held_before in [false, true] {
             assert_eq!(owner.found(), held_before, "CONTROL (seed {seed:#x})");
             let looks = listener
