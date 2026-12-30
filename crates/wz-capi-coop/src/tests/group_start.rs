@@ -25,7 +25,7 @@ use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::wire_id::{EntityId, RequestNames};
 
 use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP, TURN_MS};
-use super::group_wire::{beacon, beacon_at, hand_in, walk_datagram};
+use super::group_wire::{asks_what_stands, beacon, beacon_at, hand_in, walk_datagram};
 use super::sim::{each_seed, Sim};
 use super::{rejoined_after, CatchAll};
 use crate::EngineHold;
@@ -158,7 +158,7 @@ fn asks_of(network: &Network, member: u8) -> usize {
         }
         walk_datagram(datagram, |message| {
             if let Some(NetworkMessage::Interest(asked)) = message {
-                asks += usize::from(asked.c() && asked.f());
+                asks += usize::from(asks_what_stands(&asked));
             }
         });
     }
@@ -563,13 +563,15 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
 /// members asked it once each and no more, and no socket of the size a host gives overflows: one
 /// member asks for all that want what stands and each answers all that ask meanwhile together.
 /// Every token and value is heard; where datagrams are lost, the asks for what they bore go with the
-/// number of the members. The CONTROL is the members' own values. Turned red by a member
-/// that takes no other's ask as its own (`MulticastDispatcher::takes_anothers`), by an ask at each JOIN
-/// of a member that lost some (`NextAsk::pause_ms`), or by an answer to each ask
-/// (`GroupNotes::keep_asked`). Run under each seed of `SEEDS`.
+/// number of the members: which are lost is drawn, so the seeds are held to it by their mean
+/// ([`hold_on_the_mean`]) and one alone to twice the asks. The CONTROL is the members' own values.
+/// Turned red by a member that takes no other's ask as its own
+/// (`MulticastDispatcher::takes_anothers`), or by an answer to each ask (`GroupNotes::keep_asked`).
+/// Run under each seed of `SEEDS`.
 #[cfg(feature = "push")]
 #[test]
 fn what_a_group_carries_as_its_members_come_goes_with_their_number() {
+    let lossy = std::cell::RefCell::new(Vec::new());
     each_seed(|seed| {
         for count in [2, 10, 20] {
             for comes in [Comes::Together, Comes::Apart, Comes::Late, Comes::Returned] {
@@ -580,11 +582,41 @@ fn what_a_group_carries_as_its_members_come_goes_with_their_number() {
                         stands_ms: if loses == 0 { 3_000 } else { 8_500 },
                         ..Crowd::of(count, comes)
                     };
-                    holds(crowd, &carried(seed, crowd));
+                    let carried = carried(seed, crowd);
+                    holds(crowd, &carried);
+                    if loses != 0 {
+                        lossy.borrow_mut().push((crowd, carried));
+                    }
                 }
             }
         }
     });
+    hold_on_the_mean(&lossy.into_inner());
+}
+
+/// Assert that the seeds of each scene of `lossy`, every scene once under each seed in one order,
+/// carried by their mean no more than six asks a member: ten make 48 and twenty 100 at most, where
+/// members that take no other's ask make 188 and 451 at least.
+#[cfg(feature = "push")]
+fn hold_on_the_mean(lossy: &[(Crowd, Carried)]) {
+    let seeds = wz_host_test_support::seeds::run_seeds().len();
+    let scenes = lossy.len() / seeds;
+    assert_eq!((scenes, lossy.len() % seeds), (12, 0), "CONTROL: a scene");
+    for (nth, (crowd, _)) in lossy[..scenes].iter().enumerate() {
+        let mean = |of: fn(&Carried) -> usize| {
+            let each = lossy[nth..].iter().step_by(scenes);
+            each.map(|(_, carried)| of(carried)).sum::<usize>() / seeds
+        };
+        let (asks, datagrams) = (mean(|of| of.asks), mean(|of| of.datagrams));
+        let most = match crowd.count {
+            0..=2 => 45,
+            3..=10 => 620,
+            _ => 2_100,
+        };
+        let said = format!("{crowd:?}: a mean of {asks} asks in {datagrams} datagrams");
+        assert!(asks <= 6 * usize::from(crowd.count), "{said}");
+        assert!(datagrams <= most, "{said}");
+    }
 }
 
 /// [`what_a_group_carries_as_its_members_come_goes_with_their_number`] of as many members as the
@@ -628,17 +660,14 @@ fn holds(crowd: Crowd, carried: &Carried) {
         (3..=10, true) => 360,
         (3..=10, false) => 908,
         (11..=20, true) => 1_120,
-        (11..=20, false) => 2_210,
+        (11..=20, false) => 2_900,
         (21..=33, _) => 2_706,
         _ => usize::MAX,
     };
     assert!(carried.datagrams <= most, "{crowd:?}: {carried:?}");
-    // One that loses the answers asks on by the lease, whichever the number of the members.
-    let asks = if lossless {
-        3 * members
-    } else {
-        6 * members + 8
-    };
+    // One that loses the answers asks on by the lease, whichever the number of the members; where
+    // datagrams are lost, one seed is held here and their mean by `hold_on_the_mean`.
+    let asks = if lossless { 3 * members } else { 12 * members };
     assert!(carried.asks <= asks, "{crowd:?}: {carried:?}");
     if lossless {
         assert_eq!(carried.unheard, (0, 0), "{crowd:?}: {carried:?}");

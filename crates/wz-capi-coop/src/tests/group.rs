@@ -5837,7 +5837,9 @@ mod alive {
         each_seed, member_config, members_know_each_other, open_member, Network, Turns,
         WorldMember, GROUP,
     };
-    use crate::tests::group_wire::{beacon, beacon_at, hand_in, hand_in_from, walk_datagram};
+    use crate::tests::group_wire::{
+        asks_what_stands, beacon, beacon_at, hand_in, hand_in_from, walk_datagram,
+    };
 
     /// What a liveliness subscriber heard: each sample as its kind and key.
     pub(super) type Heard = Arc<Mutex<Vec<(LivelinessSampleKind, String)>>>;
@@ -6418,7 +6420,7 @@ mod alive {
     }
 
     /// The Interests `member` sent on the group in turn, each by its id: those that ask for what
-    /// stands and what is to come with `all`, as the ask of what the members declared does, and the
+    /// stands with `all` ([`asks_what_stands`]), as the ask of what the members declared does, and the
     /// ends of Interests without it.
     fn asks_of(network: &Network, member: u8, all: bool) -> Vec<u64> {
         use wz_session_core::network_message::NetworkMessage;
@@ -6429,7 +6431,13 @@ mod alive {
             }
             walk_datagram(datagram, |message| {
                 if let Some(NetworkMessage::Interest(asked)) = message {
-                    ids.extend(((asked.c(), asked.f()) == (all, all)).then_some(asked.interest_id));
+                    let is_end = !asked.c() && !asked.f();
+                    let one = if all {
+                        asks_what_stands(&asked)
+                    } else {
+                        is_end
+                    };
+                    ids.extend(one.then_some(asked.interest_id));
                 }
             });
         }
@@ -6489,8 +6497,8 @@ mod alive {
     /// A token a member declared and one it took back, each in a datagram this session lost, are
     /// told as the member says what stands again: it is asked for that at its next JOIN, whether
     /// a later frame of it or the JOIN alone says that a number is missing, once, and the ask is
-    /// ended. What stood as the session joined is asked for as it joins, and is no news to a
-    /// subscriber that asked for no history. The CONTROL is nothing told before the member answers.
+    /// over with its answer. What stood as the session joined is asked for as it joins, and is no
+    /// news to a subscriber that asked for no history. The CONTROL is nothing told before the member answers.
     /// Turned red by a lost number that asks for nothing (`MulticastDispatcher::asks_returned`), a
     /// JOIN whose number is read past (`RxGates::lost_before`), an answer told as history
     /// (`registry::lend_token`), or one that lets go of nothing it did not say
@@ -6548,10 +6556,227 @@ mod alive {
                 );
                 assert_eq!(asked().len(), 2, "heard whole, asked no more");
                 assert_eq!(token_asks_of(&network, 1).len(), 1, "nor for tokens");
-                assert_eq!(
-                    asks_of(&network, 1, false).last(),
-                    Some(&ask),
-                    "and the ask ended"
+                assert_eq!(asks_of(&network, 1, false), [], "nor is any ended");
+                SessionDrive::close(&*session);
+            }
+        });
+    }
+
+    /// What a session asks its group leaves a member nothing to hold of it: every Interest is of what
+    /// stands alone, whether the member ends its answer or answers none and is asked on and on, and so
+    /// none is ended. A member that kept one for what is to come would say its declarations once more
+    /// to a session gone by then. The CONTROLs are the asks. Turned red by an ask for what is to come
+    /// too, or by an end told of one (`GroupFace::ask_returned`). Run under each seed of `SEEDS`.
+    #[test]
+    fn what_a_session_asks_its_group_leaves_a_member_nothing_to_hold() {
+        use wz_session_core::network_message::NetworkMessage;
+        const MEMBER: u8 = 9;
+        each_seed(|seed| {
+            for answers in [true, false] {
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let session = turns
+                    .open(&network, 1, member_config(1, GROUP))
+                    .expect("the member joins");
+                let asked = || asks_of(&network, 1, true);
+                turns.until("the ask as the session joins", || asked().len() == 1);
+                hand_in(&network, 1, MEMBER, &beacon(MEMBER));
+                let next = if answers {
+                    answer(&network, MEMBER, asked()[0], 0, &[])
+                } else {
+                    0
+                };
+                for _ in 0..16 {
+                    turns.for_ms(BEAT_MS);
+                    let beacon = beacon_at(MEMBER, u8::try_from(next).unwrap());
+                    hand_in(&network, 1, MEMBER, &beacon);
+                }
+                let asks = asked().len();
+                assert!(
+                    if answers { asks == 1 } else { asks > 4 },
+                    "CONTROL: {asks} asks, it answers: {answers}"
+                );
+                for (_, datagram) in network.datagrams.lock().unwrap().iter() {
+                    walk_datagram(datagram, |message| {
+                        if let Some(NetworkMessage::Interest(asked)) = message {
+                            let of = (asked.c(), asked.f());
+                            assert_eq!(of, (true, false), "it answers: {answers}");
+                        }
+                    });
+                }
+                SessionDrive::close(&*session);
+            }
+        });
+    }
+
+    /// A member that never ends its answer to an ask of tokens, as one that holds none may not, is
+    /// asked on and on where a liveliness subscriber stands, and no ask of the group beside it is of
+    /// what is to come: the only Interest that is asks for the subscriber's own key, as it is
+    /// declared. The CONTROLs are that one, and the asks of tokens and those beside them over four
+    /// leases. Turned red by an ask for what is to come too, made after that of the tokens
+    /// (`GroupFace::ask_returned`). Run under each seed of `SEEDS`.
+    #[test]
+    fn an_answer_of_tokens_never_ended_leaves_no_ask_for_what_is_to_come() {
+        use wz_session_core::interest_build::interest_body;
+        use wz_session_core::network_message::NetworkMessage;
+        const MEMBER: u8 = 9;
+        /// The JOINs of the member over four leases of [`member_config`].
+        const BEACONS: usize = 32;
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            let (_subscriber, _heard) = subscribe(&session, "demo/alive/**", true);
+            // Of each Interest that asks: its id, whether of what is to come, whether of tokens.
+            let asked = || {
+                let mut asked = Vec::new();
+                for (from, datagram) in network.datagrams.lock().unwrap().iter() {
+                    walk_datagram(datagram, |message| match message {
+                        Some(NetworkMessage::Interest(ask))
+                            if *from == 1 && (ask.c() || ask.f()) =>
+                        {
+                            let body =
+                                interest_body(&ask.header_c_or_f).expect("an ask has a body");
+                            asked.push((ask.interest_id, ask.f(), body.to()));
+                        }
+                        _ => {}
+                    });
+                }
+                asked
+            };
+            let is_beside = |&(_, _, tokens): &(u64, bool, bool)| !tokens;
+            turns.until("the ask as the session joins", || {
+                !asks_of(&network, 1, true).is_empty()
+            });
+            // Met past its first number, so it may hold tokens said before.
+            let (mut next, mut ended) = (1, 0);
+            for _ in 0..BEACONS {
+                hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next));
+                turns.for_ms(BEAT_MS);
+                let beside: Vec<_> = asked().into_iter().filter(is_beside).collect();
+                for (id, ..) in &beside[ended..] {
+                    let end = fx::declare_envelope_decl_final_with_interest(*id);
+                    let end = encode_frame_with_declare(next.into(), fx::stamped(end), true);
+                    hand_in(&network, 1, MEMBER, &end);
+                    next += 1;
+                }
+                ended = beside.len();
+            }
+            let asked = asked();
+            let of_tokens = asked
+                .iter()
+                .filter(|(_, future, tokens)| !future && *tokens);
+            let of_tokens = of_tokens.count();
+            assert!(of_tokens > 4 && ended > 4, "CONTROL: {asked:?}");
+            let to_come = asked.iter().filter(|(_, future, _)| *future);
+            let to_come: Vec<_> = to_come.map(|(_, _, tokens)| *tokens).collect();
+            assert_eq!(to_come, [true], "the subscriber's own alone: {asked:?}");
+            SessionDrive::close(&*session);
+        });
+    }
+
+    /// What a member declares and takes back after its answer to the session's ask is heard though
+    /// nothing asked for it, as a member says each to its group unasked. The CONTROL is the filter no
+    /// subscriber opens. Turned red by a declaration read only in answer to an ask. Run under each seed
+    /// of `SEEDS`.
+    #[cfg(feature = "push")]
+    #[test]
+    fn what_a_member_declares_after_its_answer_is_heard_with_its_end() {
+        use wz_session_core::locality::Locality;
+        const MEMBER: u8 = 9;
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            turns.until("the ask as the session joins", || {
+                !asks_of(&network, 1, true).is_empty()
+            });
+            hand_in(&network, 1, MEMBER, &beacon(MEMBER));
+            let ask = asks_of(&network, 1, true)[0];
+            let next = answer(&network, MEMBER, ask, 0, &[]);
+            let filter = session
+                .declare_write_filter(
+                    wz_capi_port::FilterPlane::Subscribers,
+                    "demo/later",
+                    &WireKey::literal(),
+                    None,
+                    Locality::Remote,
+                    None,
+                )
+                .expect("a session with ids left declares a filter")
+                .id;
+            turns.for_ms(BEAT_MS);
+            assert!(session.write_filter_active(filter), "CONTROL: none yet");
+            let later = fx::stamped(fx::declare(fx::decl_subscriber(6, 0, Some("demo/later"))));
+            let later = encode_frame_with_declare(next, later, true);
+            hand_in(&network, 1, MEMBER, &later);
+            turns.until("the member's later subscriber", || {
+                !session.write_filter_active(filter)
+            });
+            let ended = fx::stamped(fx::declare(fx::undecl_subscriber(6)));
+            let ended = encode_frame_with_declare(next + 1, ended, true);
+            hand_in(&network, 1, MEMBER, &ended);
+            turns.until("its end", || session.write_filter_active(filter));
+            session.undeclare_write_filter(filter);
+            SessionDrive::close(&*session);
+        });
+    }
+
+    /// An ask another member makes its group for what stands is taken for the one this session would
+    /// make soon, and is over with its answers: the session asks no more. The CONTROL is that ask
+    /// answered by nobody, after which the session asks on by the lease. Turned red by an ask taken for
+    /// its own only where it asks for what is to come too (`EngineState::hear_ask`), or by answers to
+    /// it that end nothing (`GroupNotes::note_answered`). Run under each seed of `SEEDS`.
+    #[cfg(feature = "interest-answer")]
+    #[test]
+    fn an_ask_another_member_made_is_over_with_its_answers_too() {
+        use wz_session_core::frame_encode::encode_frame_with_interest;
+        use wz_session_core::interest_build::{build_interest_exact, InterestKinds};
+        const MEMBER: u8 = 9;
+        const ASKER: u8 = 8;
+        each_seed(|seed| {
+            for answers in [true, false] {
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let session = turns
+                    .open(&network, 1, member_config(1, GROUP))
+                    .expect("the member joins");
+                let asked = || asks_of(&network, 1, true);
+                turns.until("the ask as the session joins", || asked().len() == 1);
+                for member in [MEMBER, ASKER] {
+                    hand_in(&network, 1, member, &beacon(member));
+                }
+                turns.until("the first ask by the lease", || asked().len() == 2);
+                // Shortly ahead of the next, a quarter of the lease later.
+                turns.for_ms(2_200);
+                assert_eq!(asked().len(), 2, "CONTROL: the next is yet to come");
+                let zid = crate::tests::group_wire::params(ASKER).zid;
+                let id = wz_session_core::multicast_dispatch::group_ask_id(&zid, 5).into();
+                let kinds = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
+                let ask = build_interest_exact(id, kinds, true, false, None).expect("an Interest");
+                let ask = encode_frame_with_interest(0, ask, true);
+                hand_in(&network, 1, ASKER, &ask);
+                let mut next = [(MEMBER, 0), (ASKER, 1)];
+                if answers {
+                    for (member, next) in &mut next {
+                        *next = answer(&network, *member, id, *next, &[]);
+                    }
+                }
+                for _ in 0..16 {
+                    turns.for_ms(BEAT_MS);
+                    for (member, next) in next {
+                        let beacon = beacon_at(member, u8::try_from(next).unwrap());
+                        hand_in(&network, 1, member, &beacon);
+                    }
+                }
+                let more = asked().len() - 2;
+                assert!(
+                    if answers { more == 0 } else { more > 1 },
+                    "{more} asks more, answered: {answers}"
                 );
                 SessionDrive::close(&*session);
             }
@@ -6986,8 +7211,8 @@ mod alive {
     }
 
     /// A member that answers no ask, as one of zenoh's rules answers none, is asked four times in the
-    /// lease after it was met and a lease apart from there on, for as long as it stands, each ask
-    /// ended as the next is made. The CONTROL is the member that is heard no more, after whose lease
+    /// lease after it was met and a lease apart from there on, for as long as it stands, and is left
+    /// none of the asks to hold. The CONTROL is the member that is heard no more, after whose lease
     /// nothing is asked. Turned red by asks that end while it stands (`AskAgain::APART`), or that go
     /// on past it (`MulticastDispatcher::note_joined`). Run under each seed of `SEEDS`.
     #[test]
@@ -7016,8 +7241,7 @@ mod alive {
             }
             let by_the_lease = [1, 3, 5, 7, 15, 23, 31, 39, 47, 55, 63, 71, 79];
             assert_eq!(asked_at, by_the_lease, "seed {seed:#x}");
-            let asks = asked();
-            assert_eq!(asks_of(&network, 1, false), asks[..asks.len() - 1], "ended");
+            assert_eq!(asks_of(&network, 1, false), [], "none is to be ended");
             turns.for_ms(8 * EIGHTH_MS as u64);
             let asks = asked().len();
             turns.for_ms(24 * EIGHTH_MS as u64);
