@@ -5610,7 +5610,8 @@ impl<
     }
 
     /// The tag of the first member past the one tagged `after` whose node is still waited for to say
-    /// what it declares (`MulticastDispatcher::next_waited`). Under the session's lock.
+    /// what it declares, and ends what it does not (`MulticastDispatcher::next_waited`). Under the
+    /// session's lock.
     #[cfg(feature = "liveliness")]
     #[cold]
     pub(super) fn next_waited(&self, after: u64) -> Option<u64> {
@@ -6559,6 +6560,15 @@ impl<
                 return any;
             }
             any = true;
+        }
+    }
+
+    /// Have the walk of the step [`Self::walk_begins`] began wait once in the group's receive
+    /// (`wz_session_core::group_step::GroupStep::waits_once`).
+    pub(super) fn waits_once(&mut self) {
+        // SAFETY: as `Self::place_mut`.
+        if let Some(step) = unsafe { self.row.place.as_mut() }.step.as_mut() {
+            step.waits_once();
         }
     }
 

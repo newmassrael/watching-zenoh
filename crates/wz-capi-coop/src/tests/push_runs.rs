@@ -640,7 +640,7 @@ fn keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock() {
 /// A peer names its keys by any id the wire has: seventeen keys by the ids 1 to 17, more than the rows
 /// kept for it, and one by the last id, are each heard by a Push that names its id alone, and so is
 /// the last id once it names another key, and once more after it was taken back. The CONTROL is that
-/// the session refused none. Turned red by a bound on a peer's ids, whose key past it a Push names and
+/// the session refused none but the Push that named the id while it stood for no key. Turned red by a bound on a peer's ids, whose key past it a Push names and
 /// nobody hears.
 #[test]
 fn a_push_is_heard_by_every_id_its_peer_declared() {
@@ -684,15 +684,16 @@ fn a_push_is_heard_by_every_id_its_peer_declared() {
         names(&mut told, &[keys[0], keys[usize::from(IDS) - 1]]);
         router.send(Command::DeclareKeyexpr(LAST, "demo/again"));
         names(&mut told, &[(LAST, "demo/again"), keys[0]]);
+        let refused = super::warnings::take();
+        assert_eq!(refused, [""; 0], "CONTROL: none was refused");
+        // One Push that names the id while it stands, and one once it was taken back.
         router.send(Command::PushAliasThenUndeclare(LAST, b"gone"));
         told.push((b'a', "demo/again".to_owned(), b"gone".to_vec()));
         router.send(Command::DeclareKeyexpr(LAST, "demo/back"));
         names(&mut told, &[(LAST, "demo/back"), keys[0]]);
-        assert_eq!(
-            super::warnings::take(),
-            [""; 0],
-            "CONTROL: none was refused"
-        );
+        let refused = super::warnings::take();
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(refused[0].contains("of number 65535"), "{refused:?}");
     });
 }
 

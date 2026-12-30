@@ -216,10 +216,12 @@ fn a_put_behind_a_begun_all_or_none_put_waits_its_own_wait() {
 /// A declaration made behind a begun all-or-none put waits for none of the group's room, as the group
 /// is owed what it had no room for: its leg would keep the turn of every change after it, the
 /// session's reader's among them. A get, whose query is told once, waits there as a blocking put does,
-/// with the group's place let go of, and no longer than to its own deadline: one that ends by it is
-/// refused by its call, as one no link took. CONTROL: the put found no room past its first datagram, so both
-/// came behind it. Turned red by a plan's leg that waits at its turn (`Session::write_leg`), or by a
-/// get's query dropped with nothing waited or waited for past its get (`Session::rest_for_group`).
+/// with the group's place let go of, and no longer than to its own deadline: with no room by the end
+/// of either wait it is refused by its call, as one no link took. CONTROL: the put found no room past
+/// its first datagram, so both came behind it. Turned red by a plan's leg that waits at its turn
+/// (`Session::write_leg`), by a get's query dropped with nothing waited or waited for past its get
+/// (`Session::rest_for_group`), or by a get answered as asked that the group had no room for
+/// (`GroupAsked::NoRoom`).
 #[cfg(all(
     feature = "multicast-send-hold",
     feature = "query",
@@ -268,12 +270,11 @@ fn a_get_behind_a_begun_all_or_none_put_waits_for_the_groups_room_and_a_declarat
                         None,
                         ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
                     );
-                    let answer = if timeout_ms == 0 {
-                        Ok(1)
-                    } else {
-                        Err(wz_capi_port::Refusal::Unavailable)
-                    };
-                    assert_eq!(issued, answer, "a get of {timeout_ms} ms");
+                    assert_eq!(
+                        issued,
+                        Err(wz_capi_port::Refusal::Unavailable),
+                        "a get of {timeout_ms} ms"
+                    );
                 } else {
                     let _ = counting(&session, "lab/told");
                 }
