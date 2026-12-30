@@ -383,7 +383,17 @@ typedef struct zext_replay_subscriber_counts_t {
   uint64_t table_full;
   uint64_t abandoned; /* rounds: a deadline passed, the store of held samples
                          was full, or a query was answered with an error: the
-                         sum of the four abandoned_* counts below */
+                         sum of the four counts after it */
+  uint64_t abandoned_no_progress;  /* no reply came within progress_ms; since
+                                      revision
+                                      @abi-revision(replay-abandoned-by-cause),
+                                      as the three after it */
+  uint64_t abandoned_round_time;   /* the round lasted round_ms, replies coming
+                                      all the while */
+  uint64_t abandoned_hold_full;    /* a live sample came that held had no room
+                                      for */
+  uint64_t abandoned_query_failed; /* every query ended, one of them answered
+                                      with an error */
   uint64_t frames_given_up; /* segmented: a piece never came */
   uint64_t unjoined_pieces; /* segmented: not a piece, bad CRC, no place */
   uint64_t declarations_lost; /* since revision
@@ -394,17 +404,6 @@ typedef struct zext_replay_subscriber_counts_t {
                                  the start and asks a publisher it missed; until
                                  it has, the rounds may miss a publisher or wait
                                  on one that went */
-  uint64_t abandoned_no_progress; /* of abandoned, those no reply came to within
-                                     progress_ms; since revision
-                                     @abi-revision(replay-abandoned-by-cause),
-                                     as the three below */
-  uint64_t abandoned_round_time;  /* of abandoned, those that lasted round_ms,
-                                     replies coming all the while */
-  uint64_t abandoned_hold_full;   /* of abandoned, those a live sample came to
-                                     that held had no room for */
-  uint64_t abandoned_query_failed; /* of abandoned, those whose queries all
-                                      ended, one of them answered with an
-                                      error */
 } zext_replay_subscriber_counts_t;
 
 typedef struct zext_owned_replay_subscriber_t {
