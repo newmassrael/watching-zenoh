@@ -1666,7 +1666,11 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
             {
                 shared.lost_no_more(miss.nb());
                 // SAFETY: as above.
-                unsafe { tell_miss(shared, miss) };
+                unsafe {
+                    if !tell_listeners(shared, miss) {
+                        decide(shared, |state| state.keep_untold(miss));
+                    }
+                }
             }
         });
         match declared {
@@ -3642,12 +3646,31 @@ unsafe fn place_jobs<E: SubscriberHost>(at: *const (), block: usize, jobs: NonNu
     }
 }
 
-/// Tell `miss` to the listeners of the subscription's row, the program's and its host's alike, in
-/// its host's scope. While none stands it is kept for the next one declared, and counted lost.
+/// Tell the listeners of `miss`, a hole found now, which says what a history that came short left out
+/// ([`State::numbers_tell`]). While none stands it is kept for the next one declared, and counted
+/// lost.
 ///
 /// # Safety
 /// As [`decide`]'s.
 unsafe fn tell_miss<E: SubscriberHost>(shared: &Shared<E>, miss: Miss) {
+    // SAFETY: the caller's.
+    unsafe {
+        let told = tell_listeners(shared, miss);
+        decide(shared, |state| {
+            if !told {
+                state.keep_untold(miss);
+            }
+            state.numbers_tell(&SourceKey::Sequenced(miss.source()));
+        });
+    }
+}
+
+/// Tell `miss` to the listeners of the subscription's row, the program's and its host's alike, in
+/// its host's scope: whether one stands.
+///
+/// # Safety
+/// As [`decide`]'s.
+unsafe fn tell_listeners<E: SubscriberHost>(shared: &Shared<E>, miss: Miss) -> bool {
     let event = MissEvent::of(miss);
     let event = core::ptr::from_ref(&event).cast::<c_void>();
     let mut told = false;
@@ -3659,15 +3682,7 @@ unsafe fn tell_miss<E: SubscriberHost>(shared: &Shared<E>, miss: Miss) {
         Some(scope) => scope(wz_session_core::thin_call::Step::new(&mut tell)),
         None => tell(),
     }
-    // SAFETY: the caller's.
-    unsafe {
-        decide(shared, |state| {
-            if !told {
-                state.keep_untold(miss);
-            }
-            state.numbers_tell(&SourceKey::Sequenced(miss.source()));
-        });
-    }
+    told
 }
 
 /// Start or stop the periodic job of a source of the machine: whether a start started it.

@@ -6336,6 +6336,18 @@ fn declared_in_lent_with(
     on_sample: impl Fn(Delivery<'_>) + Send + 'static,
     on_miss: impl Fn(Miss) + Send + 'static,
 ) -> EngineSubscriber<Arc<wz_capi_port::PortEngine>> {
+    let subscriber = declared_in_lent_unheard(script, lent, options, on_sample);
+    subscriber.sample_miss_listener(on_miss).background();
+    subscriber
+}
+
+/// [`declared_in_lent_with`], with no miss listener declared.
+fn declared_in_lent_unheard(
+    script: &Arc<Script>,
+    lent: LentCore<Arc<wz_capi_port::PortEngine>>,
+    options: &AdvancedSubscriberOptions,
+    on_sample: impl Fn(Delivery<'_>) + Send + 'static,
+) -> EngineSubscriber<Arc<wz_capi_port::PortEngine>> {
     let mut place = core::mem::MaybeUninit::uninit();
     let _ = EngineSubscriber::declare_in(
         &mut place,
@@ -6351,9 +6363,7 @@ fn declared_in_lent_with(
     )
     .expect("the subscriber declares in the lent core");
     // SAFETY: the declaration wrote the subscriber in `place`, which is read out of it once.
-    let subscriber = unsafe { place.assume_init_read() };
-    subscriber.sample_miss_listener(on_miss).background();
-    subscriber
+    unsafe { place.assume_init_read() }
 }
 
 /// [`sample`] with `v` over half the least span a host may lend, which is one record's at its
@@ -7827,6 +7837,47 @@ fn a_miss_listener_reads_the_losses_before_its_hole() {
         );
         assert_eq!(losses.load(Ordering::SeqCst), 0, "the hole told tells it");
     });
+}
+
+/// A hole kept from before a history came short, told to the listener declared after, says nothing of
+/// what that history left out: the hole is counted lost no more, and the history's one stays counted.
+/// Turned red by a listener's declaration that notes the hole as one found then
+/// (`State::numbers_tell`).
+#[test]
+fn a_hole_told_late_leaves_the_short_history_counted() {
+    let losses = AtomicU64::new(0);
+    let given = AtomicU64::new(0);
+    let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+    let mut words = Vec::new();
+    let script = Script::new(1);
+    script.opens.store(true, Ordering::SeqCst);
+    let overflow = crate::advanced_cache::Overflow::EvictOldest;
+    let lent = lent_core_over(&mut core, &mut words, 64 * 1024, overflow, &given);
+    // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after.
+    let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    let subscriber = declared_in_lent_unheard(&script, lent, &options, |_| {});
+    let lost = || losses.load(Ordering::SeqCst);
+    script.answer_leg(0, 0);
+    script.callback(0)(&sample(0, 10).record());
+    script.callback(0)(&sample(2, 12).record());
+    assert_eq!(lost(), 1, "CONTROL: the hole, no listener standing");
+    script.opening.lock().unwrap().push((2, None));
+    script.came.fetch_add(1, Ordering::SeqCst);
+    tell_room(&script, false);
+    assert_eq!(script.get_count(), 2, "CONTROL: the node is asked");
+    script.time_comes(get_timeout());
+    assert_eq!(lost(), 2, "CONTROL: its history came short");
+    let misses = Arc::new(Mutex::new(Vec::new()));
+    let told = Arc::clone(&misses);
+    let listener = subscriber.sample_miss_listener(move |miss| {
+        told.lock().unwrap().push(miss.nb());
+    });
+    assert_eq!(*misses.lock().unwrap(), [1], "CONTROL: the hole is told");
+    assert_eq!(lost(), 1, "the history's one is told by nothing");
+    drop(listener);
+    drop(subscriber);
+    drop(script);
 }
 
 /// A queryable of the session's own, which the engine asks as it takes the get, reads what was lost
