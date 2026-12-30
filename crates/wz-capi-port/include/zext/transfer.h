@@ -276,7 +276,8 @@ ZEXT_API void ZEXT_CALL zext_transfer_receiver_options_default(
  * or a storage shorter than streams times the size of one stream;
  * ZEXT_ERR_CONFIG_INVALID_VALUE (-89) for a segment profile refused, a shape
  * whose streams is not the protection's, or segment_bytes that are not the
- * profile's, refusal saying why. */
+ * profile's, refusal saying why; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap
+ * has no room for the receiver. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_receiver_new_in(
     zext_owned_transfer_receiver_t *this_, uint8_t *storage, size_t len,
     const zext_transfer_shape_t *shape, zext_moved_e2e_receiver_t *protection,
@@ -427,7 +428,8 @@ zext_transfer_sender_options_default(zext_transfer_sender_options_t *this_);
  * ZEXT_ERR_CONFIG_INVALID_VALUE (-89) for a segment profile or values refused,
  * a segment_bytes of 0 or not the profile's, a stream the protection does not
  * keep, or a segment whose frame the protection's length field cannot state,
- * refusal saying why. */
+ * refusal saying why; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no room
+ * for the sender. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_sender_new(
     zext_owned_transfer_sender_t *this_, zext_moved_e2e_sender_t *protection,
     const char *segment_profile_json, const char *values_json,

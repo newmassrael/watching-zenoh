@@ -51,6 +51,8 @@
 use alloc::vec::Vec;
 
 use wz_app_schema::piece_runs::{Added, Runs};
+use wz_session_core::bounded::{heap_rows, push_heap_row};
+use wz_session_core::byte_cells::zeroed_bytes;
 
 use crate::e2e_profile::DocError;
 use crate::segment_chain::MAX_OPEN_BYTES;
@@ -63,8 +65,8 @@ pub enum Joined {
     Frame(Vec<u8>),
     /// It is a piece of a frame not yet complete.
     Pending,
-    /// It joins nothing: not a piece of the profile, a CRC that does not match, or a place that
-    /// does not fit.
+    /// It joins nothing: not a piece of the profile, a CRC that does not match, a place that does
+    /// not fit, or a piece the heap has no room for.
     Unjoined,
 }
 
@@ -161,7 +163,8 @@ impl PieceJoiner {
         })
     }
 
-    /// Put `piece` where it stands in the frame it is of; `None` where it stands in none.
+    /// Put `piece` where it stands in the frame it is of; `None` where it stands in none, or the
+    /// heap has no room for the frame it begins.
     fn put(&mut self, request: Option<u64>, piece: &Piece<'_>) -> Option<Joined> {
         if piece.crc.is_some_and(|crc| !crc.matches()) {
             return None;
@@ -182,8 +185,9 @@ impl PieceJoiner {
         let at = match at.filter(under_way) {
             Some(at) => at,
             None => {
-                let values = of.collect();
-                self.begin(at, request, values, transfer, total)
+                let mut values = heap_rows(self.profile.stream().len()).ok()?;
+                values.extend(of);
+                self.begin(at, request, values, transfer, total)?
             }
         };
         self.clock += 1;
@@ -205,7 +209,7 @@ impl PieceJoiner {
     }
 
     /// Begin the transfer numbered `transfer` of a stream, in place of the one it was at, if any:
-    /// the stream's place.
+    /// the stream's place, or `None` where the heap has no room for it.
     #[inline(never)]
     fn begin(
         &mut self,
@@ -214,7 +218,7 @@ impl PieceJoiner {
         values: Vec<u64>,
         transfer: u64,
         total: u64,
-    ) -> usize {
+    ) -> Option<usize> {
         if let Some(at) = before {
             self.let_go(at);
         }
@@ -227,16 +231,17 @@ impl PieceJoiner {
             };
             self.let_go(oldest);
         }
-        self.streams.push(Stream {
+        let begun = Stream {
             request,
             values,
             transfer,
             total,
-            room: alloc::vec![0; bytes],
+            room: zeroed_bytes(bytes)?,
             arrived: Runs::NONE,
             fed: self.clock,
-        });
-        self.streams.len() - 1
+        };
+        push_heap_row(&mut self.streams, begun).ok()?;
+        self.streams.len().checked_sub(1)
     }
 
     /// How many bytes the frames being joined hold.

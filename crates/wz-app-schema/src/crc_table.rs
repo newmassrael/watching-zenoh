@@ -152,18 +152,20 @@ impl Crc {
         Ok(crc)
     }
 
-    /// An engine for `params` in a block of the heap, or the reason they cannot be one. The
-    /// table is derived in the block, where it stays: a reader that keeps the engine in what it
-    /// returns moves a pointer up its callers, not the table.
+    /// An engine for `params` in a block of the heap, none where the heap has no room for it, or
+    /// the reason they cannot be one. The table is derived in the block, where it stays: a reader
+    /// that keeps the engine in what it returns moves a pointer up its callers, not the table.
     #[cfg(feature = "alloc")]
-    pub fn boxed(params: CrcParams) -> Result<alloc::boxed::Box<Self>, CrcParamsError> {
+    pub fn boxed(params: CrcParams) -> Result<Option<alloc::boxed::Box<Self>>, CrcParamsError> {
         check(&params)?;
-        let mut crc = alloc::boxed::Box::new(Self {
+        let made = wz_session_core::bounded::heap_box(|| Self {
             params,
             table: [0; 256],
         });
-        crc.derive_table();
-        Ok(crc)
+        Ok(made.ok().map(|mut crc| {
+            crc.derive_table();
+            crc
+        }))
     }
 
     /// Derives the table from the parameters, which [`check`] admitted.
@@ -237,7 +239,8 @@ mod tests {
     #[test]
     fn a_boxed_engine_is_the_engine_new_makes() {
         for params in SETS {
-            let (boxed, made) = (Crc::boxed(params).unwrap(), Crc::new(params).unwrap());
+            let boxed = Crc::boxed(params).unwrap().expect("the heap has room");
+            let made = Crc::new(params).unwrap();
             assert_eq!(boxed.params(), made.params());
             assert_eq!(boxed.table(), made.table());
             assert_ne!(boxed.table()[1], 0, "the table is derived, not left zero");

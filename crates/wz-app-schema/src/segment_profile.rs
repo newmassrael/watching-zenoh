@@ -108,6 +108,8 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use wz_session_core::bounded::{heap_rows, push_heap_row};
+use wz_session_core::byte_cells::zeroed_bytes;
 use wz_session_core::json5::Json5Value;
 use wz_session_core::text_out::Hex;
 
@@ -116,7 +118,7 @@ use crate::e2e_profile::{
     field_called, read_crc_object, read_field_head, read_json, read_own_name, Covered, CrcFields,
     DocError, Members, Pointer, MAX_FIELDS,
 };
-use crate::json_doc::Refused;
+use crate::json_doc::{kept_text, Refused};
 pub use crate::layout_table::Order;
 use crate::message_layout::{read_equals, read_order};
 use crate::refusal;
@@ -311,7 +313,7 @@ impl SegmentProfile {
     /// where it stands, with no text written and read again.
     pub fn from_tree(root: &Json5Value) -> Result<Self, DocError> {
         let mut made = Self::NOTHING;
-        made.read(root).map_err(|refused| *refused)?;
+        made.read(root)?;
         Ok(made)
     }
 
@@ -340,7 +342,7 @@ impl SegmentProfile {
     /// a field the profile does not have, holds a value past its field, or leaves one of the
     /// caller's fields out, at its place.
     pub fn stated_header(&self, values_text: &str) -> Result<Vec<u8>, DocError> {
-        self.state(values_text).map_err(|refused| *refused)
+        self.state(values_text).map_err(DocError::from)
     }
 
     #[inline(never)]
@@ -348,7 +350,7 @@ impl SegmentProfile {
         let root = read_json(values_text)?;
         let doc = Pointer::text("");
         let entries = doc.named(&root)?;
-        let mut header = alloc::vec![0; self.header_bytes];
+        let mut header = zeroed_bytes(self.header_bytes).ok_or(Refused::NO_ROOM)?;
         for field in &self.fields {
             if let Some(value) = field.equals {
                 field.write(&mut header, value);
@@ -424,7 +426,7 @@ impl SegmentProfile {
     fn read(&mut self, root: &Json5Value) -> Result<(), Refused> {
         let doc = Pointer::text("");
         let members = doc.members(root, "name, segments")?;
-        self.name.push_str(read_own_name(&members)?);
+        self.name = kept_text(read_own_name(&members)?)?;
 
         let path = Pointer::text("/segments");
         let body = path.members(
@@ -451,7 +453,7 @@ impl SegmentProfile {
             roles: Vec::new(),
         };
         if let Some(crc) = &self.crc {
-            taken.roles.push((crc.field, "crc"));
+            push_heap_row(&mut taken.roles, (crc.field, "crc"))?;
         }
         self.transfer = taken.member(&body, "transfer")?;
         self.total = taken.member(&body, "total")?;
@@ -461,7 +463,7 @@ impl SegmentProfile {
             for (i, item) in at.array(value)?.iter().enumerate() {
                 let here = at.index(i);
                 let name = here.read_string(item)?;
-                self.stream.push(taken.claim(name, "stream", &here)?);
+                push_heap_row(&mut self.stream, taken.claim(name, "stream", &here)?)?;
             }
         }
         if body.get("last").is_some() {
@@ -629,7 +631,7 @@ impl Taken<'_> {
                 " field"
             ]);
         }
-        self.roles.push((index, role));
+        push_heap_row(&mut self.roles, (index, role))?;
         Ok(index)
     }
 }
@@ -648,13 +650,14 @@ fn read_fields(body: &Members<'_>, fields: &mut Vec<Field>) -> Result<(), Refuse
         let (name, bytes) = read_field_head(&field, &named)?;
         let order = read_order(&field)?;
         let equals = read_equals(&field, bytes)?;
-        fields.push(Field {
-            name: String::from(name),
+        let read = Field {
+            name: kept_text(name)?,
             bytes,
             offset,
             order,
             equals,
-        });
+        };
+        push_heap_row(fields, read)?;
         offset += bytes;
     }
     Ok(())
@@ -688,7 +691,7 @@ impl CrcFields for &[Field] {
 
 fn read_crc(value: &Json5Value, path: &Pointer<'_>, fields: &[Field]) -> Result<CrcSpec, Refused> {
     let crc = read_crc_object(value, path, &fields)?;
-    let mut cover = Vec::with_capacity(crc.cover.len());
+    let mut cover = heap_rows(crc.cover.len())?;
     for (i, entry) in crc.cover.into_iter().enumerate() {
         cover.push(match entry {
             Covered::Field(index) => Cover::Field(index),

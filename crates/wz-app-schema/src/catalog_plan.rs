@@ -269,14 +269,14 @@ fn refuse_named(
     refused![kind, at, before, name, after]
 }
 
-impl From<Box<DocError>> for Refused {
+impl From<crate::json_doc::Refused> for Refused {
     /// What the readers every document shares refuse a value for: it is of another type than its
     /// member's.
     #[inline(never)]
-    fn from(refused: Box<DocError>) -> Self {
-        let (path, reason) = match *refused {
+    fn from(refused: crate::json_doc::Refused) -> Self {
+        let (path, reason) = match DocError::from(refused) {
             DocError::Invalid { path, reason } => (path, reason),
-            syntax => (String::new(), sentence![syntax]),
+            other => (String::new(), sentence![other]),
         };
         Self::new(Refusal {
             kind: RefusalKind::WrongType,
@@ -461,7 +461,7 @@ fn uint(value: &Json5Value, at: &Pointer<'_>) -> Result<u64, Refused> {
             _ => RefusalKind::WrongType,
         };
         let digits = "` is not decimal digits, nor `0x` and hex digits";
-        refuse_for(kind, at, not.reason(digits, digits))
+        refused![kind, at, not.reason(digits, digits)]
     })
 }
 

@@ -15,13 +15,13 @@
 //! its whole. [`roles`] reads a piece's roles with no allocation, for a node
 //! that joins transfers into storage it was lent.
 
-use alloc::vec::Vec;
-
 pub use wz_app_schema::segment_profile::*;
+use wz_session_core::bounded::heap_rows;
 
 use crate::e2e_crc::Digest;
 
-/// Read `payload` as a piece of `profile`, or `None` when it is not one.
+/// Read `payload` as a piece of `profile`, or `None` when it is not one, or the heap has no room
+/// for its fields' values.
 ///
 /// What makes a payload a piece is the `equals` fields, and the CRC only when
 /// there are none: a damaged piece of a known stream is a fact worth reporting,
@@ -29,7 +29,7 @@ use crate::e2e_crc::Digest;
 pub fn recognise<'p>(profile: &SegmentProfile, payload: &'p [u8]) -> Option<Piece<'p>> {
     let (header, chunk) = payload.split_at_checked(profile.header_bytes())?;
     let fields = profile.fields();
-    let mut values = Vec::with_capacity(fields.len());
+    let mut values = heap_rows(fields.len()).ok()?;
     for field in fields {
         let value = field.read(header);
         if field.equals.is_some_and(|wanted| wanted != value) {

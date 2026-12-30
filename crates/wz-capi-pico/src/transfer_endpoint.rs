@@ -58,7 +58,7 @@ pub use body::*;
 mod codes {
     use crate::result::{
         ZEXT_ERR_NOT_FOUND, ZEXT_ERR_PAYLOAD_WIRE, ZEXT_ERR_UNSUPPORTED, Z_EINVAL,
-        Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK,
+        Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
     };
 
     pub(super) use crate::result::ZResult;
@@ -76,6 +76,8 @@ mod codes {
     pub(super) const UNSUPPORTED: ZResult = ZEXT_ERR_UNSUPPORTED;
     /// No room for another message or receiver.
     pub(super) const FULL: ZResult = Z_ERR_OVERFLOW;
+    /// No room on the heap for what the door makes.
+    pub(super) const NO_MEMORY: ZResult = Z_ERR_SYSTEM_OUT_OF_MEMORY;
     /// A payload that is no message of its channel.
     pub(super) const WIRE: ZResult = ZEXT_ERR_PAYLOAD_WIRE;
 }
@@ -119,6 +121,7 @@ mod port {
     use core::ffi::c_void;
 
     use wz_app_frame::transfer_endpoint::Outcome;
+    use wz_session_core::bounded::{heap_box, heap_rows};
 
     use super::binding::LINKS_NAMED;
 
@@ -234,13 +237,14 @@ mod port {
         session: &z_loaned_session_t,
         told: F,
     ) -> Result<ClosedWatch, ZResult> {
+        let told = heap_box(|| told).map_err(|_| super::codes::NO_MEMORY)?;
         let mut closure: z_owned_closure_transport_event_t = core::mem::zeroed();
         // The closure door refuses only a null closure.
         z_closure_transport_event(
             &mut closure,
             Some(on_transport::<F>),
             Some(on_told_drop::<F>),
-            Box::into_raw(Box::new(told)).cast::<c_void>(),
+            Box::into_raw(told).cast::<c_void>(),
         );
         let mut watch = ClosedWatch(core::mem::zeroed());
         let declared = crate::ffi::step(|| {
@@ -315,19 +319,21 @@ mod port {
 
     pub(super) use ReportedLinks as PutLinks;
 
-    impl Default for ReportedLinks {
-        fn default() -> Self {
+    impl ReportedLinks {
+        /// Room for the report of a put on none yet; `None` where the heap has none for it.
+        pub(super) fn empty() -> Option<Self> {
+            let mut entries = heap_rows(LINKS_NAMED).ok()?;
             // SAFETY: all-zero bytes are a valid entry, as a program lays one out.
-            let entry: zext_link_outcome_t = unsafe { core::mem::zeroed() };
-            Self {
-                entries: alloc::vec![entry; LINKS_NAMED],
+            entries.resize(LINKS_NAMED, unsafe {
+                core::mem::zeroed::<zext_link_outcome_t>()
+            });
+            Some(Self {
+                entries,
                 count: 0,
                 past: 0,
-            }
+            })
         }
-    }
 
-    impl ReportedLinks {
         fn named(&self) -> impl Iterator<Item = &zext_link_outcome_t> + '_ {
             self.entries.iter().take(self.count)
         }
@@ -526,7 +532,8 @@ pub unsafe extern "C" fn zext_transfer_endpoint_options_default(
 /// protocol refused, one with no piece, a `piece_bytes` longer than a piece can be or other than
 /// the size the protocol states, a `put_bytes` shorter than a message of the protocol, an
 /// `end_ms` times `ends` past a `lease_ms` not 0, or a `decide_ms` or `judge_ms` the program
-/// judges by past it; `Z_OK` otherwise.
+/// judges by past it; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the endpoint;
+/// `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is null or writable; `storage` is null or writable for `len` bytes, left to the
@@ -995,7 +1002,8 @@ pub unsafe extern "C" fn zext_transfer_binding_options_default(
 /// `ZEXT_ERR_UNSUPPORTED` for a reserved byte of the options set, a session whose engine names no
 /// link's node, and a time base in a build without the time base's doors; `ZEXT_ERR_POLICY_OFF`
 /// for a protocol that puts to one node on a session whose `targeted-publication` is off; the
-/// code of a declaration the session refused; `Z_OK` otherwise. Nothing is declared on an error.
+/// code of a declaration the session refused; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no
+/// room for the binding; `Z_OK` otherwise. Nothing is declared on an error.
 ///
 /// # Safety
 /// `this_` is null or a loaned endpoint; `session` is null or a loaned session that outlives the
@@ -1300,6 +1308,64 @@ mod tests {
         fn loan(&self) -> *const zext_loaned_transfer_endpoint_t {
             // SAFETY: the peer's own endpoint.
             unsafe { zext_transfer_endpoint_loan(&self.this) }
+        }
+    }
+
+    /// An endpoint is refused each allocation of its making, and of the reason its protocol is refused
+    /// for, by the code of a full heap, with no reason told. Turned red by an allocation that ends
+    /// the program when it is refused.
+    #[cfg(not(wz_additional_library))]
+    #[test]
+    fn a_full_heap_is_answered_by_the_making_of_an_endpoint() {
+        use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        use crate::test_heap::{each_refused, refused_at};
+        let options = options(1);
+        let mut storage = vec![0u8; PLACE_BYTES];
+        let mut make = |given, protocol: *const c_char| {
+            let mut owned = zext_owned_transfer_endpoint_t {
+                handle: core::ptr::null_mut(),
+            };
+            // SAFETY: C strings and locals of this frame, the endpoint dropped before the storage;
+            // the slot is a string or null.
+            unsafe {
+                let mut reason: z_owned_string_t = core::mem::zeroed();
+                let (code, reached) = refused_at(given, || {
+                    zext_transfer_endpoint_new_in(
+                        &mut owned,
+                        storage.as_mut_ptr(),
+                        storage.len(),
+                        &shape(1, 1),
+                        protocol,
+                        &options,
+                        &mut reason,
+                    )
+                });
+                let told = z_internal_string_check(&reason);
+                z_string_drop(z_string_move(&mut reason));
+                assert_eq!(zext_internal_transfer_endpoint_check(&owned), code == Z_OK);
+                dropped(&mut owned);
+                (code, reached, told)
+            }
+        };
+        let made = each_refused(|given| {
+            let (code, reached, told) = make(given, protocol());
+            assert!(!told);
+            (code, reached)
+        });
+        assert!(made > 0, "CONTROL: an endpoint is made on the heap");
+        let nameless = c"{\"transfer\": {\"layouts\": {\"part\": {\"record\": []}}}}";
+        let mut given = 0;
+        loop {
+            match make(given, nameless.as_ptr()) {
+                (code, true, told) => {
+                    assert_eq!((code, told), (Z_ERR_SYSTEM_OUT_OF_MEMORY, false), "{given}");
+                }
+                (code, false, told) => {
+                    assert_eq!((code, told), (Z_ERR_CONFIG_INVALID_VALUE, true));
+                    break;
+                }
+            }
+            given += 1;
         }
     }
 

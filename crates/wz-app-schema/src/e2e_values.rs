@@ -13,11 +13,13 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use wz_session_core::bounded::{heap_rows, push_heap_row};
 use wz_session_core::json5::Json5Value;
-use wz_session_core::sentence;
+use wz_session_core::put_pieces;
+use wz_session_core::text_out::{PieceOut, Pieces};
 
 use crate::e2e_profile::{ExpectedField, Field, Part, Profile};
-use crate::json_doc::{read_json, DocError, Pointer, Refused};
+use crate::json_doc::{kept_text, read_json, DocError, Pointer, Refused};
 use crate::refusal;
 
 /// What the caller supplies for one field.
@@ -69,6 +71,13 @@ impl Values {
         self
     }
 
+    /// [`Self::whole`], or the heap's refusal where it has no room for the field.
+    pub fn try_whole(mut self, field: &str, value: u64) -> Result<Self, Refused> {
+        let entry = (kept_text(field)?, Supplied::Whole(value));
+        push_heap_row(&mut self.entries, entry)?;
+        Ok(self)
+    }
+
     /// Supply the parts of a split field.
     pub fn parts(mut self, field: &str, parts: &[(&str, u64)]) -> Self {
         let parts = parts.iter().map(|&(n, v)| (n.into(), v)).collect();
@@ -106,7 +115,7 @@ impl Values {
         let doc = Pointer::text("");
         let entries = doc.object(root)?;
         doc.check_distinct(entries)?;
-        let mut out = Vec::with_capacity(entries.len());
+        let mut out = heap_rows(entries.len())?;
         let mut address = None;
         for (name, value) in entries
             .iter()
@@ -120,15 +129,15 @@ impl Values {
             let supplied = match value {
                 Json5Value::Object(parts) => {
                     here.check_distinct(parts)?;
-                    let mut list = Vec::with_capacity(parts.len());
+                    let mut list = heap_rows(parts.len())?;
                     for (part, v) in parts {
-                        list.push((part.clone(), here.key(part).read_uint(v)?));
+                        list.push((kept_text(part)?, here.key(part).read_uint(v)?));
                     }
                     Supplied::Parts(list)
                 }
                 other => Supplied::Whole(here.read_uint(other)?),
             };
-            out.push((name.clone(), supplied));
+            out.push((kept_text(name)?, supplied));
         }
         Ok(Self {
             entries: out,
@@ -185,7 +194,7 @@ impl Values {
     /// frame whose length is `length`; the CRC's value is 0.
     #[inline(never)]
     pub fn resolve(&self, profile: &Profile, length: u64) -> Result<Vec<(u64, Vec<u64>)>, Refused> {
-        let mut resolved = Vec::with_capacity(profile.fields().len());
+        let mut resolved = heap_rows(profile.fields().len())?;
         for (index, field) in profile.fields().iter().enumerate() {
             let mut parts = Vec::new();
             let value = match computed(profile, index) {
@@ -273,16 +282,22 @@ impl Values {
                 return Ok(*value);
             }
             Some(Supplied::Whole(_)) => {
-                let mut why = String::from("` is split into parts: supply an object");
-                if only.is_none() {
-                    why.push_str(" with ");
-                    why.push_str(&part_names(field));
-                }
-                return Err(at.refuse_named("the field `", &field.name, &why));
+                let why = "` is split into parts: supply an object";
+                return Err(match only {
+                    Some(_) => at.refuse_named("the field `", &field.name, why),
+                    None => refusal![
+                        at,
+                        "the field `",
+                        field.name,
+                        why,
+                        " with ",
+                        PartNames(field)
+                    ],
+                });
             }
             None if only.is_some() || all_derived() => &[],
             None => {
-                return Err(refusal![doc, "no value for the ", called(field, None)]);
+                return Err(refusal![doc, "no value for the ", Called(field, None)]);
             }
         };
         for (i, (name, _)) in given.iter().enumerate() {
@@ -315,10 +330,10 @@ impl Values {
                 check_fits(&at.key(&part.name), *given, field, Some(part))?;
                 *given
             } else {
-                return Err(refusal![at, "no value for the ", called(field, Some(part))]);
+                return Err(refusal![at, "no value for the ", Called(field, Some(part))]);
             };
             value |= part_value << part.lsb;
-            parts.push(part_value);
+            push_heap_row(parts, part_value)?;
         }
         Ok(value)
     }
@@ -329,7 +344,7 @@ impl Values {
             refusal![
                 Pointer::text(""),
                 "no `@address` is stated, and the ",
-                called(field, part),
+                Called(field, part),
                 " is derived from it"
             ]
         })
@@ -347,26 +362,34 @@ fn computed(profile: &Profile, index: usize) -> Option<&'static str> {
     }
 }
 
-/// `field`, or its `part`, as a refusal names it.
-#[inline(never)]
-fn called(field: &Field, part: Option<&Part>) -> String {
-    match part {
-        Some(part) => sentence!["part `", part.name, "` of `", field.name, "`"],
-        None => sentence!["field `", field.name, "`"],
+/// A field, or its part, as a refusal names it.
+struct Called<'f>(&'f Field, Option<&'f Part>);
+
+wz_session_core::nested_pieces!(Called<'_>);
+
+impl Pieces for Called<'_> {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        if let Some(part) = self.1 {
+            put_pieces!(out, "part `", part.name, "` of `", self.0.name, "`");
+        } else {
+            put_pieces!(out, "field `", self.0.name, "`");
+        }
     }
 }
 
-/// The names of the parts of `field`, as a refusal lists them.
-#[inline(never)]
-pub fn part_names(field: &Field) -> String {
-    let mut names = String::new();
-    for part in &field.parts {
-        if !names.is_empty() {
-            names.push_str(", ");
+/// The names of the parts of a field, as a refusal lists them.
+pub struct PartNames<'f>(pub &'f Field);
+
+wz_session_core::nested_pieces!(PartNames<'_>);
+
+impl Pieces for PartNames<'_> {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        let mut between = "";
+        for part in &self.0.parts {
+            put_pieces!(out, between, part.name);
+            between = ", ";
         }
-        names.push_str(&part.name);
     }
-    names
 }
 
 /// Refused: a value stated at `at` for `field`, or its `part`, which the profile derives.
@@ -375,7 +398,7 @@ fn derived(at: &Pointer<'_>, field: &Field, part: Option<&Part>) -> Refused {
     refusal![
         at,
         "the ",
-        called(field, part),
+        Called(field, part),
         " is derived from `@address`: leave it out"
     ]
 }
@@ -407,7 +430,7 @@ pub fn check_fits(
     if value <= largest.min(holds) {
         return Ok(());
     }
-    let called = called(field, part);
+    let called = Called(field, part);
     Err(if value > holds {
         refusal![at, value, " does not fit the ", width, unit, called]
     } else {

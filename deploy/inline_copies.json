@@ -1155,7 +1155,7 @@
         "copies": 30,
         "bytes": 655
       },
-      "wz_runtime_coop::kept::drop": {
+      "wz_heap::kept::drop": {
         "copies": 79,
         "bytes": 655
       },

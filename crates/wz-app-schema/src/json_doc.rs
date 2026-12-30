@@ -13,10 +13,11 @@
 use alloc::boxed::Box;
 use alloc::string::String;
 
+use wz_session_core::bounded::{heap_box, heap_text_copy, CapacityFull};
 use wz_session_core::json5::{self, Json5Value};
 use wz_session_core::json5_lex::{Json5Error, Lexer};
-use wz_session_core::text_out::{show, text_of, Piece, PieceOut, Pieces};
-use wz_session_core::{put_pieces, sentence};
+use wz_session_core::put_pieces;
+use wz_session_core::text_out::{put_all, show, HeapText, Piece, PieceOut, Pieces};
 
 /// Deepest nesting a profile or a values text may have. The deepest legitimate
 /// profile has five levels (the document, `fields`, a field, `split`, a part);
@@ -41,6 +42,9 @@ pub enum DocError {
         /// The reason, as a sentence.
         reason: String,
     },
+    /// The heap has no room for what the document says, or for why it was refused: nothing is said
+    /// of the document itself.
+    NoRoom,
 }
 
 impl DocError {
@@ -49,6 +53,11 @@ impl DocError {
             path: path.into(),
             reason: reason.into(),
         }
+    }
+
+    /// Whether it is the heap's refusal, which says nothing of the document.
+    pub const fn is_no_room(&self) -> bool {
+        matches!(self, Self::NoRoom)
     }
 }
 
@@ -62,6 +71,7 @@ impl Pieces for DocError {
             }
             Self::Invalid { path, reason } if path.is_empty() => out.put(reason),
             Self::Invalid { path, reason } => put_pieces!(out, path, ": ", reason),
+            Self::NoRoom => out.put("no memory is left for what the document says"),
         }
     }
 }
@@ -75,12 +85,49 @@ impl core::fmt::Display for DocError {
 /// A refusal on its way out of a reader: one word, where [`DocError`] is the several its place and
 /// its reason take. Every read of a document may refuse and every caller hands the refusal on, so
 /// what each of them moves is the word; the door a document is handed to gives the refusal itself.
-pub type Refused = Box<DocError>;
+/// It has none where the heap had no room for it, which is then the refusal ([`DocError::NoRoom`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused(Option<Box<DocError>>);
+
+impl Refused {
+    /// The heap's refusal, which takes no memory to say.
+    pub const NO_ROOM: Self = Self(None);
+}
+
+impl core::fmt::Display for Refused {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        show(self.0.as_deref().unwrap_or(&DocError::NoRoom), f)
+    }
+}
+
+impl From<DocError> for Refused {
+    fn from(why: DocError) -> Self {
+        Self(heap_box(|| why).ok())
+    }
+}
 
 impl From<Refused> for DocError {
     fn from(refused: Refused) -> Self {
-        *refused
+        refused.0.map_or(Self::NoRoom, |why| *why)
     }
+}
+
+impl<T> From<CapacityFull<T>> for Refused {
+    fn from(_: CapacityFull<T>) -> Self {
+        Self::NO_ROOM
+    }
+}
+
+impl<T> From<CapacityFull<T>> for DocError {
+    fn from(_: CapacityFull<T>) -> Self {
+        Self::NoRoom
+    }
+}
+
+/// `text` as what is read keeps it.
+#[inline(never)]
+pub(crate) fn kept_text(text: &str) -> Result<String, Refused> {
+    heap_text_copy(text).ok_or(Refused::NO_ROOM)
 }
 
 /// The refusal of what stands at a [`Pointer`], its reason the sentence the pieces after it make
@@ -108,11 +155,12 @@ macro_rules! refusal {
 /// own. Both refusals carry the byte they stopped at.
 #[inline(never)]
 pub fn read_json(text: &str) -> Result<Json5Value, Refused> {
-    let syntax = |e: Json5Error| {
-        Box::new(DocError::Syntax {
+    let syntax = |e: Json5Error| match e.is_no_room() {
+        true => Refused::NO_ROOM,
+        false => Refused::from(DocError::Syntax {
             offset: e.offset,
             expected: e.expected,
-        })
+        }),
     };
     read_tree(text, MAX_JSON_DEPTH).map_err(syntax)
 }
@@ -181,24 +229,28 @@ impl<'a> Pointer<'a> {
         out
     }
 
-    fn write_into(&self, out: &mut String) {
+    fn write_into(&self, out: &mut dyn PieceOut) {
         if let Some(parent) = self.parent {
             parent.write_into(out);
         }
         match self.step {
-            Step::Text(text) => out.push_str(text),
+            Step::Text(text) => out.put(text),
             Step::Key(key) => {
-                out.push('/');
-                for c in key.chars() {
-                    match c {
-                        '~' => out.push_str("~0"),
-                        '/' => out.push_str("~1"),
-                        c => out.push(c),
-                    }
+                out.put("/");
+                for run in key.split_inclusive(['~', '/']) {
+                    let (plain, escaped) = match run.strip_suffix('~') {
+                        Some(plain) => (plain, "~0"),
+                        None => match run.strip_suffix('/') {
+                            Some(plain) => (plain, "~1"),
+                            None => (run, ""),
+                        },
+                    };
+                    out.put(plain);
+                    out.put(escaped);
                 }
             }
             Step::Index(index) => {
-                out.push('/');
+                out.put("/");
                 index.put_to(out);
             }
         }
@@ -207,22 +259,20 @@ impl<'a> Pointer<'a> {
     /// The refusal of what stands here, for `reason`.
     #[inline(never)]
     pub fn refuse(&self, reason: &str) -> Refused {
-        self.refuse_for(String::from(reason))
+        refusal![self, reason]
     }
 
     /// The refusal of what stands here, for the sentence `reason` makes ([`refusal!`]).
     #[doc(hidden)]
     #[inline(never)]
     pub fn refuse_pieces(&self, text: &str, stated: &[Piece<'_>]) -> Refused {
-        self.refuse_for(text_of(text, stated))
-    }
-
-    /// The refusal of what stands here, for a `reason` already written.
-    pub fn refuse_for(&self, reason: String) -> Refused {
-        Box::new(DocError::Invalid {
-            path: self.render(),
-            reason,
-        })
+        let (mut path, mut reason) = (HeapText::new(), HeapText::new());
+        self.write_into(&mut path);
+        put_all(&mut reason, text, stated);
+        match (path.finish(), reason.finish()) {
+            (Ok(path), Ok(reason)) => DocError::Invalid { path, reason }.into(),
+            _ => Refused::NO_ROOM,
+        }
     }
 
     /// The refusal of what stands here for something `name` is, between what a sentence says
@@ -375,11 +425,12 @@ impl<'a> Pointer<'a> {
     #[inline(never)]
     pub fn read_uint(&self, value: &Json5Value) -> Result<u64, Refused> {
         uint_of(value).map_err(|not| {
-            self.refuse_for(not.reason(
+            let why = not.reason(
                 "` is not hexadecimal digits after `0x`",
                 "` is not an unsigned integer: write decimal digits with no sign or leading \
                  zero, or `0x` and hex digits",
-            ))
+            );
+            refusal![self, why]
         })
     }
 
@@ -564,18 +615,28 @@ pub(crate) enum NotUint<'v> {
     TooLarge(&'v str),
 }
 
-impl NotUint<'_> {
-    /// The reason as a sentence, what a string is not said as the document says it: `hex` of one
-    /// that starts so, and `digits` of another.
+/// Why a value is no unsigned integer, as a refusal says it ([`NotUint::reason`]): what is said
+/// before what the document has, that, and what is said after it.
+pub(crate) struct NotUintReason<'v>(&'v str, &'v str, &'v str);
+
+wz_session_core::nested_pieces!(NotUintReason<'_>);
+
+impl Pieces for NotUintReason<'_> {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        put_pieces!(out, self.0, self.1, self.2);
+    }
+}
+
+impl<'v> NotUint<'v> {
+    /// The reason, what a string is not said as the document says it: `hex` of one that starts so,
+    /// and `digits` of another.
     #[inline(never)]
-    pub(crate) fn reason(&self, hex: &str, digits: &str) -> String {
+    pub(crate) fn reason(&self, hex: &'v str, digits: &'v str) -> NotUintReason<'v> {
         let (text, why) = match *self {
             Self::Type(found) => {
-                return sentence![
-                    "expected an unsigned integer (a number, or a string of decimal or 0x hex \
-                     digits), found ",
-                    describe(found)
-                ]
+                let wanted = "expected an unsigned integer (a number, or a string of decimal or \
+                              0x hex digits), found ";
+                return NotUintReason(wanted, describe(found), "");
             }
             Self::Number(text) => (
                 text,
@@ -586,7 +647,7 @@ impl NotUint<'_> {
             Self::Digits(text) => (text, digits),
             Self::TooLarge(text) => (text, "` does not fit in 64 bits"),
         };
-        sentence!["`", text, why]
+        NotUintReason("`", text, why)
     }
 }
 
@@ -628,13 +689,12 @@ pub fn read_string<'a>(value: &'a Json5Value, path: &str) -> Result<&'a str, Ref
 }
 #[cfg(test)]
 mod tests {
-    use alloc::boxed::Box;
     use alloc::string::String;
     use alloc::vec::Vec;
 
     use wz_session_core::json5::Json5Value;
 
-    use super::{at, check_keys, child, key_names, DocError, Members, Pointer};
+    use super::{at, check_keys, child, key_names, DocError, Members, Pointer, Refused};
 
     /// A key the list names is taken and another is refused with the list as written; a name is
     /// matched whole, not as the start of a longer one. Turned red by a list split at other than
@@ -650,11 +710,26 @@ mod tests {
         assert_eq!(check_keys(&entries, "name, bytes", ""), Ok(()));
         assert_eq!(
             check_keys(&entries, "name, byte", "/f"),
-            Err(Box::new(DocError::Invalid {
+            Err(Refused::from(DocError::Invalid {
                 path: String::from("/f/bytes"),
                 reason: String::from("unknown key `bytes` (allowed here: name, byte)"),
             }))
         );
+    }
+
+    /// A heap with no room is a refusal of its own: it takes no memory to say, says nothing of the
+    /// document, and a refusal the document earned is never taken for it.
+    #[test]
+    fn a_heap_with_no_room_is_a_refusal_of_its_own() {
+        let full = DocError::from(Refused::NO_ROOM);
+        assert_eq!((&full, full.is_no_room()), (&DocError::NoRoom, true));
+        assert_eq!(
+            alloc::format!("{}", Refused::NO_ROOM),
+            alloc::format!("{full}")
+        );
+        let earned = DocError::invalid("/f", "expected an object");
+        assert!(!earned.is_no_room());
+        assert_eq!(DocError::from(Refused::from(earned.clone())), earned);
     }
 
     /// A member is read at its own place, one left out refused at the object's or, where a word is
@@ -695,7 +770,8 @@ mod tests {
                 .map_err(DocError::from),
             Err(refused("/o/w", "unknown key `w` (allowed here: n)"))
         );
-        assert_eq!(*here.refuse_named("a ", "b", " c"), refused("/o", "a b c"));
+        let named = here.refuse_named("a ", "b", " c");
+        assert_eq!(DocError::from(named), refused("/o", "a b c"));
 
         let count = |len| {
             here.check_count(len, 2, "a box", "lids")
@@ -735,7 +811,7 @@ mod tests {
         assert_eq!(chosen(""), Err(refused("`` is not a byte order")));
         assert_eq!(
             here.choose(&Json5Value::Null, "big, little", "a byte order"),
-            Err(Box::new(refused("expected a string, found null")))
+            Err(Refused::from(refused("expected a string, found null")))
         );
     }
 
@@ -762,7 +838,7 @@ mod tests {
 
         let refused = doc.key("x").index(1).refuse("why");
         assert_eq!(
-            *refused,
+            DocError::from(refused),
             DocError::Invalid {
                 path: String::from("/x/1"),
                 reason: String::from("why"),

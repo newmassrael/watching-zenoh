@@ -3,13 +3,16 @@
 
 //! The allocator of this crate's unit tests: the system's, counting the allocations of a thread
 //! that asks ([`allocations`]) and refusing every allocation of a thread that asks
-//! ([`refused`]), as a full heap would, or one of them ([`refused_at`]). One for the whole test binary, which has one allocator;
-//! every other test runs through it uncounted and unrefused.
+//! ([`refused`]), as a full heap would, or one of them ([`refused_at`]), or each in turn
+//! ([`each_refused`]). One for the whole test binary, which has one allocator; every other test runs
+//! through it uncounted and unrefused.
 
 extern crate std;
 
 use core::cell::Cell;
 use std::alloc::{GlobalAlloc, Layout, System};
+
+use crate::result::{ZResult, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
 
 std::thread_local! {
     /// The allocations this thread made since it began counting, while it counts.
@@ -17,27 +20,37 @@ std::thread_local! {
     /// Whether every allocation this thread asks for is refused.
     static REFUSING: Cell<bool> = const { Cell::new(false) };
     /// The allocations this thread is still given before one is refused, while it asks for that.
-    #[cfg(any(
-    feature = "shared-key-ids",
-    all(feature = "e2e-supervision", feature = "multi-thread"),
-    feature = "task-deadlines"
-))]
     static GIVEN_BEFORE_ONE_REFUSED: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 /// `run`'s answer, the one allocation the calling thread asks for after `given` others refused
 /// and every other given, and whether `run` asked for that many: a caller that counts `given` up
 /// from 0 until it was not reached has met each allocation of `run` refused alone.
-#[cfg(any(
-    feature = "shared-key-ids",
-    all(feature = "e2e-supervision", feature = "multi-thread"),
-    feature = "task-deadlines"
-))]
 pub(crate) fn refused_at<R>(given: usize, run: impl FnOnce() -> R) -> (R, bool) {
     GIVEN_BEFORE_ONE_REFUSED.with(|left| left.set(Some(given)));
     let answer = run();
     let reached = GIVEN_BEFORE_ONE_REFUSED.with(Cell::take).is_none();
     (answer, reached)
+}
+
+/// How many allocations a door asks for, each of them refused alone in a call of its own that
+/// answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, the call no refusal reaches answering `Z_OK`.
+/// `attempt` calls the door through [`refused_at`], given the count it is handed, and makes what
+/// the door reads, and lets go of what it made, with room.
+pub(crate) fn each_refused(mut attempt: impl FnMut(usize) -> (ZResult, bool)) -> usize {
+    let mut refusals = 0;
+    loop {
+        let (code, reached) = attempt(refusals);
+        if !reached {
+            assert_eq!(code, Z_OK, "every allocation was given");
+            return refusals;
+        }
+        assert_eq!(
+            code, Z_ERR_SYSTEM_OUT_OF_MEMORY,
+            "allocation {refusals} refused"
+        );
+        refusals += 1;
+    }
 }
 
 /// Every allocation of the calling thread while `run` runs, counted: read by the kept query's
@@ -64,7 +77,9 @@ pub(crate) fn refused<R>(run: impl FnOnce() -> R) -> R {
 pub(crate) fn uncounted<R>(run: impl FnOnce() -> R) -> R {
     let was_refusing = REFUSING.with(|refusing| refusing.replace(false));
     let was_counting = COUNTING.with(Cell::take);
+    let was_given = GIVEN_BEFORE_ONE_REFUSED.with(Cell::take);
     let answer = run();
+    GIVEN_BEFORE_ONE_REFUSED.with(|left| left.set(was_given));
     COUNTING.with(|count| count.set(was_counting));
     REFUSING.with(|refusing| refusing.set(was_refusing));
     answer
@@ -85,11 +100,6 @@ unsafe impl GlobalAlloc for TestHeap {
         if REFUSING.try_with(Cell::get).unwrap_or(false) {
             return core::ptr::null_mut();
         }
-        #[cfg(any(
-            feature = "shared-key-ids",
-            all(feature = "e2e-supervision", feature = "multi-thread"),
-            feature = "task-deadlines"
-        ))]
         if GIVEN_BEFORE_ONE_REFUSED
             .try_with(|left| match left.get() {
                 Some(0) => {

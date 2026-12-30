@@ -400,8 +400,7 @@ unsafe fn adopt_keyer(
             }
         }
     };
-    (*this_).handle = adopt(Held { keyer, last });
-    Z_OK
+    adopt(&mut (*this_).handle, Held { keyer, last })
 }
 
 /// A keyer of the message `description` names, over the schema in the `len` bytes at `bytes`, a

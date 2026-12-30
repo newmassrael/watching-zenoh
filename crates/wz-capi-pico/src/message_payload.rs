@@ -661,11 +661,11 @@ pub unsafe extern "C" fn zext_message_payload_new(
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
         };
-        (*this_).handle = adopt(Held {
+        let held = Held {
             payload: Payload::over(Arc::clone(schema), message, Narrowing::Type, store),
             key_expr,
-        });
-        Z_OK
+        };
+        adopt(&mut (*this_).handle, held)
     })
 }
 

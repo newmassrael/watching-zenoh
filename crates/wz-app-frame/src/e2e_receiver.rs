@@ -65,10 +65,11 @@
 //! gives, and never grow. A fixed-memory image will take them from the static
 //! tables a generator writes from the deployment's catalogue.
 
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ffi::CStr;
 
+use wz_session_core::bounded::{heap_rows, CapacityFull};
+use wz_session_core::kept::Shared;
 use wz_session_core::put_pieces;
 use wz_session_core::text_out::{show, PieceOut, Pieces};
 
@@ -145,7 +146,18 @@ pub enum NewError {
     },
 }
 
+impl<T> From<CapacityFull<T>> for NewError {
+    fn from(full: CapacityFull<T>) -> Self {
+        Self::Expected(full.into())
+    }
+}
+
 impl NewError {
+    /// Whether it is the heap's refusal, which says nothing of what the receiver was asked for.
+    pub fn is_no_room(&self) -> bool {
+        matches!(self, Self::Expected(why) if why.is_no_room())
+    }
+
     /// The rule that refuses, in words of the program's image: no value of the call is in it, so a
     /// door tells it and takes no memory for it.
     pub fn sentence(&self) -> &'static CStr {
@@ -591,11 +603,10 @@ fn plan(
         }
         None => None,
     };
-    let expected_fields = profile
-        .expected_fields()
-        .iter()
-        .map(|judged| expected_bits(profile, judged, expected))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut expected_fields = heap_rows(profile.expected_fields().len())?;
+    for judged in profile.expected_fields() {
+        expected_fields.push(expected_bits(profile, judged, expected)?);
+    }
     let limit = profile.max_gap_limit();
     if let Some(given) = max_gap {
         if !profile.counter().judged {
@@ -662,7 +673,7 @@ pub const SLOT_BYTES: usize = core::mem::size_of::<Stream>();
 #[derive(Debug, Clone)]
 pub struct Receiver {
     /// Shared, not copied, as a sender's is.
-    profile: Arc<Profile>,
+    profile: Shared<Profile>,
     /// The bits the identifier field owns and the logical value they must carry, when it is
     /// judged.
     expected_ident: Option<ExpectedBits>,
@@ -685,19 +696,20 @@ impl Receiver {
     /// own, up to its `max_gap_ceiling`. `slot_limit` is the most sender slots
     /// the build allows.
     pub fn new(
-        profile: impl Into<Arc<Profile>>,
+        profile: Profile,
         expected: &Values,
         keying: Keying,
         max_gap: Option<u64>,
         slot_limit: usize,
     ) -> Result<Self, NewError> {
-        Self::with_profile(profile.into(), expected, keying, max_gap, slot_limit)
+        let profile = Shared::try_boxed(profile).map_err(CapacityFull)?;
+        Self::sharing(profile, expected, keying, max_gap, slot_limit)
     }
 
-    /// [`Self::new`] for a profile already shared: one body, whichever form
-    /// the caller held the profile in.
-    fn with_profile(
-        profile: Arc<Profile>,
+    /// [`Self::new`] for a profile already shared, which the receiver holds beside its other
+    /// holders.
+    pub fn sharing(
+        profile: Shared<Profile>,
         expected: &Values,
         keying: Keying,
         max_gap: Option<u64>,
@@ -711,23 +723,23 @@ impl Receiver {
                 ..profile.judge_config()
             },
         };
-        let fresh = |sender: Option<u64>| Stream {
-            judge: Judge::for_profile_with(&profile, config),
-            sender,
-            #[cfg(feature = "replay")]
-            baseline_crc: None,
-        };
-        // One collect for every keying, so the judge each stream is made with is built by one
-        // body rather than one copy for each keying.
+        // One walk for every keying, so the judge each stream is made with is built by one body
+        // rather than one copy for each keying.
         let (slots, bound_list, by_sender): (usize, &[u64], bool) = match &plan.table {
             Table::Indexed(streams) => (*streams, &[], false),
             Table::Free(slots) => (*slots, &[], true),
             Table::Bound(list) => (list.len(), list.as_slice(), true),
         };
         let bound = matches!(plan.table, Table::Bound(_));
-        let streams: Vec<Stream> = (0..slots)
-            .map(|slot| fresh(bound_list.get(slot).copied()))
-            .collect();
+        let mut streams: Vec<Stream> = heap_rows(slots)?;
+        for slot in 0..slots {
+            streams.push(Stream {
+                judge: Judge::for_profile_with(&profile, config),
+                sender: bound_list.get(slot).copied(),
+                #[cfg(feature = "replay")]
+                baseline_crc: None,
+            });
+        }
         Ok(Self {
             profile,
             expected_ident: plan.expected_ident,

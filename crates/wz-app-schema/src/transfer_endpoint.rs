@@ -155,6 +155,13 @@ pub struct Admitted<'s, 'w> {
     fit: Fit,
 }
 
+impl Admitted<'_, '_> {
+    /// The bytes of the longest sample its endpoint puts ([`Endpoint::sample_bytes`]).
+    pub fn sample_bytes(&self) -> usize {
+        self.fit.sample_bytes
+    }
+}
+
 /// A node a message goes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Receiver {

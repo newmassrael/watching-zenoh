@@ -57,6 +57,8 @@ mod codes {
     pub(super) const UNSUPPORTED: ZResult = WZ_CAPI_C_E_UNSUPPORTED;
     /// No room for another message or receiver.
     pub(super) const FULL: ZResult = WZ_CAPI_C_E_FULL;
+    /// No room on the heap for what the door makes, which there may be once some is given back.
+    pub(super) const NO_MEMORY: ZResult = WZ_CAPI_C_E_FULL;
     /// A payload that is no message of its channel.
     pub(super) const WIRE: ZResult = Z_EDESERIALIZE;
 }
@@ -72,6 +74,7 @@ mod port {
     use wz_app_frame::transfer_endpoint::Outcome;
     use wz_capi_port::FanoutError;
     use wz_host_sync::ThreadsMutex;
+    use wz_session_core::bounded::heap_rows;
     use wz_session_core::session_zid::SessionZid;
 
     pub(super) use crate::abi::{
@@ -225,16 +228,15 @@ mod port {
         past: usize,
     }
 
-    impl Default for PutLinks {
-        fn default() -> Self {
-            Self(ThreadsMutex::for_threads(Noted {
-                named: Vec::with_capacity(LINKS_NAMED),
-                past: 0,
-            }))
-        }
-    }
-
     impl PutLinks {
+        /// Room for the links of a put, none noted yet; `None` where the heap has none for it.
+        pub(super) fn empty() -> Option<Self> {
+            Some(Self(ThreadsMutex::for_threads(Noted {
+                named: heap_rows(LINKS_NAMED).ok()?,
+                past: 0,
+            })))
+        }
+
         /// Note the links of another put.
         fn clear(&mut self) {
             let mut noted = self.0.lock();

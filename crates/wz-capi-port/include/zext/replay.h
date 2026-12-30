@@ -248,7 +248,8 @@ zext_replay_publisher_storage_size(const zext_replay_shape_t *shape,
  * holds the null state on every error; refusal may be NULL. Z_OK; ZEXT_ERR_NULL
  * for a NULL argument; ZEXT_ERR_SESSION_CLOSED; ZEXT_ERR_CONFIG_INVALID_VALUE (-89)
  * for a shape out of range (a depth past the session's REPLAY_DEPTH_MAX among
- * them) or storage too short, refusal saying why. */
+ * them) or storage too short, refusal saying why;
+ * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no room for the cache. */
 ZEXT_API z_result_t ZEXT_CALL zext_replay_publisher_new(
     zext_owned_replay_publisher_t *this_, const z_loaned_session_t *session,
     const z_loaned_publisher_t *publisher, uint8_t *storage, size_t storage_len,
@@ -287,7 +288,8 @@ zext_replay_serve_options_default(zext_replay_serve_options_t *this_);
  * UTF-8, a cache that serves already, or a chunk of 0 under segmented;
  * Z_EINVAL for a suffixed key that is no key expression;
  * ZEXT_ERR_CONFIG_INVALID_VALUE for a segment profile or values refused;
- * otherwise what z_declare_queryable answers. */
+ * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no room for the key or a
+ * profile; otherwise what z_declare_queryable answers. */
 ZEXT_API z_result_t ZEXT_CALL zext_replay_publisher_serve(
     const zext_loaned_replay_publisher_t *this_,
     const z_loaned_keyexpr_t *keyexpr, const char *suffix,
@@ -434,7 +436,9 @@ zext_replay_subscriber_options_default(zext_replay_subscriber_options_t *this_);
  * Z_EINVAL (-75) for an option out of range;
  * Z_EINVAL for a suffixed key that is no key expression; under
  * replay-reply-shape segmented, ZEXT_ERR_NULL for no segment_profile and
- * ZEXT_ERR_CONFIG_INVALID_VALUE for one refused; otherwise what declaring the
+ * ZEXT_ERR_CONFIG_INVALID_VALUE for one refused;
+ * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no room for the
+ * subscriber; otherwise what declaring the
  * subscription or the watch answers. Under segmented every payload, live or
  * replied, is joined from its pieces before it is judged; a frame with a
  * piece missing is given up and counted. The replies to each query are

@@ -9,8 +9,10 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use wz_session_core::bounded::{push_heap_row, push_heap_text, CapacityFull};
+
 /// What ends a name: a character none has, as a name is letters, digits, `_`, `-` and `.`.
-const END: char = '\0';
+const END: &str = "\0";
 
 /// Values, each with a name no other has.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,9 +29,10 @@ impl<T> Named<T> {
     };
 
     /// Call `value` by the texts of `name`, one after another. `false` when an earlier value is
-    /// called that already: the list is then not one to look a name up in.
-    pub(crate) fn push(&mut self, name: &[&str], value: T) -> bool {
-        self.values.push(value);
+    /// called that already: the list is then not one to look a name up in, nor is it once the heap
+    /// had no room for the value or its name.
+    pub(crate) fn push(&mut self, name: &[&str], value: T) -> Result<bool, CapacityFull<()>> {
+        push_heap_row(&mut self.values, value).map_err(|_| CapacityFull(()))?;
         push_name(&mut self.names, name)
     }
 
@@ -75,15 +78,15 @@ impl Named<u64> {
 
 /// Put the texts of `name` behind `names` as one name. `false` when that name was there.
 #[inline(never)]
-fn push_name(names: &mut String, name: &[&str]) -> bool {
+fn push_name(names: &mut String, name: &[&str]) -> Result<bool, CapacityFull<()>> {
     let start = names.len();
     for text in name {
-        names.push_str(text);
+        push_heap_text(names, text)?;
     }
     let (earlier, added) = names.split_at_checked(start).unwrap_or_default();
     let is_new = position_in(earlier, added).is_none();
-    names.push(END);
-    is_new
+    push_heap_text(names, END)?;
+    Ok(is_new)
 }
 
 /// Where `name` stands among `names`.
@@ -110,9 +113,9 @@ mod tests {
     fn a_value_is_found_by_its_whole_name() {
         let mut named = Named::NONE;
         assert_eq!((named.position(""), named.get("a")), (None, None));
-        assert!(named.push(&["ab"], 1));
-        assert!(named.push(&["ab", ".", "c"], 2));
-        assert!(named.push(&["b"], 1));
+        assert!(matches!(named.push(&["ab"], 1), Ok(true)));
+        assert!(matches!(named.push(&["ab", ".", "c"], 2), Ok(true)));
+        assert!(matches!(named.push(&["b"], 1), Ok(true)));
         assert_eq!(named.values(), [1, 2, 1]);
         for (name, value) in [("ab", Some(&1)), ("ab.c", Some(&2)), ("b", Some(&1))] {
             assert_eq!(named.get(name), value, "{name}");
@@ -134,9 +137,9 @@ mod tests {
     #[test]
     fn a_name_is_given_once() {
         let mut named = Named::NONE;
-        assert!(named.push(&["a", ".", "b"], 1));
-        assert!(named.push(&["a"], 2));
-        assert!(!named.push(&["a.b"], 3));
+        assert!(matches!(named.push(&["a", ".", "b"], 1), Ok(true)));
+        assert!(matches!(named.push(&["a"], 2), Ok(true)));
+        assert!(matches!(named.push(&["a.b"], 3), Ok(false)));
         assert_eq!(named.name(2), "a.b");
         if let Some(last) = named.last_mut() {
             *last = 4;
