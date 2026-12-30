@@ -4451,8 +4451,8 @@ fn next_beside(
 /// token in all its life, so one held on another key that it said by the same id elsewhere, or as it
 /// was before, ends with this word where the key `record` names is one it was not held to say: it is
 /// held by the id `record` names, which waits for it to be let go of
-/// (`DirectSink::declare_renumbered`), so its end is told ahead of the other. Whether the node is to
-/// be asked instead what it holds: `record` takes back a token by such an id and no key says which,
+/// (`DirectSink::declare_renumbered`), so its end is told ahead of the other. Whether `record` leaves
+/// what the node holds unsaid: it takes back a token by such an id and no key says which,
 /// or it answers an ask, whose rest may yet say the token held by an id of its own, or its key is
 /// held, as of a node that says all it holds again and numbers it apart at each address.
 // Out of line: a token comes by a name of its own, and is taken back by it.

@@ -5,8 +5,9 @@
 //! transport at one of three addresses, as the program it was or as one that starts again, declares
 //! and takes back tokens, answers what it is asked, has a datagram lost, and leaves without a word;
 //! what the session sends is lost for longer than its lease, or its own link is cut twice in a row.
-//! After each event the session was told of each key what the nodes that stand hold, and once all is
-//! quiet it owes no ask.
+//! After each event the session was told of each key what it heard the nodes that stand hold, and once
+//! all is quiet it owes no ask. What it did not hear of a node it did not let go of stays unknown to it,
+//! as in its first release: it asks a returned member for tokens, and no other.
 //!
 //! Two ways after which the session holds and owes the same go on as one (`Group::print`), as do
 //! two that differ by which node, which key or which address did it alone.
@@ -128,6 +129,9 @@ struct Node {
     /// Whether it opened where it stood, by a JOIN the session did not hear, and none was since: the
     /// session reads each number it says again as one more copy of the datagram that bore it.
     hidden: bool,
+    /// Whether the session did not hear all it said of its tokens while it held the node for one that
+    /// stands, and heard no answer to an ask for them since.
+    untold: bool,
 }
 
 struct Group {
@@ -145,8 +149,6 @@ struct Group {
     puts: [usize; 2],
     alive: [bool; 2],
     now_ms: u64,
-    /// When the event that goes on began.
-    from_ms: u64,
     /// Since when a token on each key is held of a node under no name it gave.
     unnamed: [Option<u64>; 2],
     trace: Vec<String>,
@@ -191,7 +193,6 @@ impl Group {
             puts: [0; 2],
             alive: [false; 2],
             now_ms: 0,
-            from_ms: 0,
             unnamed: [None; 2],
             trace: Vec::new(),
             verbose: false,
@@ -228,15 +229,29 @@ impl Group {
     }
 
     fn says(&mut self, node: usize, id: u64, key: usize, asked: Option<u64>) {
-        let at = self.nodes[node].at.expect("it stands");
-        let heard = !self.nodes[node].loses
-            && self.whose[at] == Some(node)
-            && u64::from(self.nodes[node].next) >= self.waits_for(at);
-        if heard {
+        if self.is_heard(node) {
             self.nodes[node].fresh.push(id);
             self.nodes[node].before.retain(|said| *said != id);
+        } else if asked.is_none() {
+            self.misses(node);
         }
         self.declares(node, token(id, key, asked));
+    }
+
+    /// Whether the session reads what `node` says next.
+    fn is_heard(&self, node: usize) -> bool {
+        let at = self.nodes[node].at.expect("it stands");
+        !self.nodes[node].loses
+            && self.whose[at] == Some(node)
+            && u64::from(self.nodes[node].next) >= self.waits_for(at)
+    }
+
+    /// The session does not hear what `node` says of a token now: it is asked for them only where it was
+    /// let go of, and what a loss told gone is not told there again.
+    fn misses(&mut self, node: usize) {
+        let node = &mut self.nodes[node];
+        node.untold |= !node.unheard;
+        node.let_go.clear();
     }
 
     fn declares(
@@ -327,7 +342,6 @@ impl Group {
     fn does(&mut self, does: Does) -> Result<(), String> {
         self.trace.push(format!("{does:?}"));
         self.turns.passes(1_300);
-        self.from_ms = self.now_ms;
         self.now_ms += EVENT_MS;
         let mut own = [0; 2];
         match does {
@@ -346,6 +360,7 @@ impl Group {
                 }
                 opened.before = opened.heard.clone();
                 opened.let_go.clear();
+                opened.untold = !again && !self.replays && !opened.tokens.is_empty();
                 self.joins(node, 0);
                 if self.replays {
                     for (id, key) in self.nodes[node].tokens.clone() {
@@ -360,9 +375,18 @@ impl Group {
             }
             Does::JoinsLate(node, ago) => {
                 self.nodes[node].knows = true;
-                if self.nodes[node].unheard {
+                let at = self.nodes[node].at.expect("it stands");
+                let rows = self.session.group_read().rows;
+                let row = rows.iter().find(|row| at_and_node(row).0 == Some(at));
+                let stated = row.map_or(0, |row| row.stated);
+                let late = &mut self.nodes[node];
+                if late.unheard {
                     // It states less than the node was heard to send, as another life of it does.
-                    self.nodes[node].let_go.clear();
+                    late.let_go.clear();
+                } else if u64::from(late.next - ago) < stated {
+                    // Behind one sent after it: what another life said is over, and the node stands.
+                    late.before = late.heard.clone();
+                    late.untold = true;
                 }
                 self.joins(node, ago);
             }
@@ -383,6 +407,9 @@ impl Group {
                     .unwrap();
                 let (id, _) = self.nodes[node].tokens.remove(at);
                 own[key] = 1;
+                if !self.is_heard(node) {
+                    self.misses(node);
+                }
                 self.declares(
                     node,
                     fx::declare_envelope_undecl_token(fx::undecl_token(id)),
@@ -502,7 +529,8 @@ impl Group {
         }
         for (at, node) in self.nodes.iter().enumerate() {
             let stands = node.at.is_some_and(|here| self.whose[here] == Some(at));
-            let untold = |t: &&(u64, usize)| node.heard.contains(&t.0) && !self.alive[t.1];
+            let named = |id: &u64| node.heard.contains(id) && !node.before.contains(id);
+            let untold = |t: &&(u64, usize)| named(&t.0) && !self.alive[t.1];
             if stands && !node.unheard && node.tokens.iter().any(|t| untold(&t)) {
                 return Err("heard and not told".to_owned());
             }
@@ -517,12 +545,12 @@ impl Group {
             if u64::from(held.id as u32) < NAMELESS {
                 continue;
             }
-            if !read.rows[(held.id >> 32) as usize - 1].waits {
+            let row = &read.rows[(held.id >> 32) as usize - 1];
+            if !row.waits && !row.doubted {
                 return Err("held of a node under no name it gave and not asked for".to_owned());
             }
             let key = KEYS.iter().position(|key| *key == held.key).unwrap();
             let since = self.unnamed[key].unwrap_or(self.now_ms);
-            let row = &read.rows[(held.id >> 32) as usize - 1];
             if self.now_ms - since > 2 * ANSWERS_IN_MS && !row.doubted {
                 return Err("held under no name past the time to answer".to_owned());
             }
@@ -570,6 +598,9 @@ impl Group {
 
     fn answers(&mut self, node: usize) {
         for ask in core::mem::take(&mut self.nodes[node].asked) {
+            if ask.tokens && ask.key.is_none() && self.is_heard(node) {
+                self.nodes[node].untold = false;
+            }
             for (id, key) in self.nodes[node].tokens.clone() {
                 let meets = |asked: &String| keyexpr_intersects(asked, KEYS[key]);
                 if ask.tokens && ask.key.as_ref().is_none_or(meets) {
@@ -605,12 +636,9 @@ impl Group {
                 let holds = |node: &Node| {
                     node.at.is_some() && !node.unheard && node.tokens.iter().any(|t| t.1 == key)
                 };
-                // One the event itself left without a name had all of it to be named in.
-                let since = self.unnamed[key].unwrap_or(self.from_ms);
-                let over = self.now_ms - since >= ANSWERS_IN_MS - EVENT_MS;
                 let heard = |at: usize| {
                     let node = &self.nodes[at];
-                    let ends = |id: &u64| over && node.before.contains(id);
+                    let ends = |id: &u64| node.before.contains(id);
                     let heard =
                         |t: &(u64, usize)| t.1 == key && node.heard.contains(&t.0) && !ends(&t.0);
                     node.at.is_some_and(|here| self.whose[here] == Some(at))
@@ -667,7 +695,12 @@ impl Group {
                 .nodes
                 .iter()
                 .any(|n| n.at.is_some() && n.tokens.iter().any(|t| t.1 == key));
-            if held != self.alive[key] {
+            let excused = |at: usize| {
+                let node = &self.nodes[at];
+                let holds = node.tokens.iter().any(|t| t.1 == key);
+                node.at.is_some() && (node.untold || self.is_doubted(at)) && (holds || !held)
+            };
+            if held != self.alive[key] && !(0..NODES).any(excused) {
                 let what = if held { "unknown" } else { "still alive" };
                 return Err(format!("{what} at rest"));
             }
@@ -676,6 +709,14 @@ impl Group {
             return Err("owed at rest".to_owned());
         }
         Ok(())
+    }
+
+    /// Whether the session cannot say if `node` stands in the life it knew: what that life said is then
+    /// held until the node says otherwise.
+    fn is_doubted(&self, node: usize) -> bool {
+        let rows = self.session.group_read().rows;
+        rows.iter()
+            .any(|row| at_and_node(row).1 == Some(node) && row.doubted)
     }
 
     /// Whether the session still waits for what a node that stands declared.
@@ -782,7 +823,13 @@ impl Group {
                         (t.0, keys[t.1], told.map(|ids| ids.contains(&t.0)))
                     })
                     .collect();
-                let words = (node.knows, node.loses, node.unheard, node.hidden);
+                let words = (
+                    node.knows,
+                    node.loses,
+                    node.unheard,
+                    node.hidden,
+                    node.untold,
+                );
                 (
                     nodes[at],
                     node.at.map(|at| ats[at]),
@@ -886,7 +933,7 @@ fn walks_every_way(replays: bool) {
 }
 
 /// Of two nodes that say nothing of what they hold as they open again, the session is told what
-/// stands, never one gone that does, and owes nothing at rest. Turned red by a token taken for its
+/// stands of what it heard, never one gone that does, and owes nothing at rest. Turned red by a token taken for its
 /// node's last where another address or node holds the key (`registry::name_token`), by what
 /// a node declared gone on with no ask for it (`MulticastDispatcher::note_handed_on`), by what it
 /// did not say again kept (`MemberRows::unheard_of`), by what a loss told gone let go of
