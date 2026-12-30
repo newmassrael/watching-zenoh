@@ -7819,6 +7819,131 @@ fn a_lost_final_holds_a_first_sample_for_a_silence_and_not_for_the_gets_time() {
     }
 }
 
+/// The clock of `script` goes on from `from` until the sample `last` is handed on, each get asked
+/// meanwhile handed to `answer`: the instant it went on at.
+fn handed_on_at(
+    script: &Script,
+    delivered: &Mutex<Vec<u8>>,
+    last: u8,
+    from: u64,
+    mut answer: impl FnMut(usize),
+) -> u64 {
+    const TICK: u64 = 100;
+    let (mut now, mut seen) = (from, script.get_count());
+    while !delivered.lock().unwrap().contains(&last) {
+        now += TICK;
+        assert!(now < 4 * get_timeout(), "held for good");
+        silence_comes(script, now);
+        let asked = script.get_count();
+        (seen..asked).for_each(&mut answer);
+        seen = asked;
+    }
+    now
+}
+
+/// A first sample held for its source's history goes on one get's time after the last answer that
+/// brought a new one, however often the same answer comes again while its end is lost, as each asking
+/// after a silence brings the history from its start: of a source with numbers, which asks for its
+/// own, and of one ordered by time, which every publisher's is for. Turned red by an answer that
+/// brings nothing new and has either wait for a get's time from there (`State::admit`), or by a
+/// sample held already that counts as new (`Outlet::hold_back`).
+#[test]
+fn a_first_sample_waits_one_gets_time_however_often_the_same_answer_comes() {
+    const NEW: u64 = 1_000;
+    let time = |v: u8| Some(TimestampHint::new(u64::from(v), &[0x02]).unwrap());
+    for timed in [false, true] {
+        let script = Script::new(1);
+        let (_subscriber, delivered, misses) = told_of_silence(&script);
+        let mut live = sample(5, 15);
+        if timed {
+            (live.source_info, live.timestamp) = (None, time(15));
+        }
+        script.callback(0)(&live.record());
+        let brings = |get| {
+            for sn in 3..5 {
+                let v = 10 + sn as u8;
+                let mut reply = reply(sn, v);
+                if let (
+                    true,
+                    InboundReplyBody::Put {
+                        source_info,
+                        timestamp,
+                        ..
+                    },
+                ) = (timed, &mut reply.body)
+                {
+                    (*source_info, *timestamp) = (None, time(v));
+                }
+                script.reply(get, 0, &reply);
+            }
+        };
+        script.time_comes(NEW);
+        brings(usize::from(!timed));
+        let asked = script.get_count();
+        let at = handed_on_at(&script, &delivered, 15, NEW, brings);
+        assert!(script.get_count() > asked + 1, "CONTROL: it came again");
+        assert_eq!(at, NEW + get_timeout(), "timed {timed}");
+        assert_eq!(*delivered.lock().unwrap(), [13, 14, 15]);
+        assert!(misses.lock().unwrap().is_empty());
+    }
+}
+
+/// A first sample waits for its source's history for as long as that brings new ones, past the time
+/// of a get, and for a get's time after the last. Turned red by a wait counted from the ask, or from
+/// the sample held.
+#[test]
+fn a_first_sample_waits_for_as_long_as_its_history_brings_new_ones() {
+    const NEW: u32 = 12;
+    let script = Script::new(1);
+    let (_subscriber, delivered, misses) = told_of_silence(&script);
+    script.callback(0)(&sample(NEW, NEW as u8).record());
+    let mut now = 0;
+    for sn in 0..NEW {
+        now += SILENCE - 100;
+        silence_comes(&script, now);
+        script.reply(1, 0, &reply(sn, sn as u8));
+        assert!(delivered.lock().unwrap().is_empty(), "held at {now}");
+    }
+    assert!(now > get_timeout(), "CONTROL: longer than a get's time");
+    let at = handed_on_at(&script, &delivered, NEW as u8, now, |_| {});
+    assert_eq!(at, now + get_timeout());
+    let whole: Vec<u8> = (0..=NEW as u8).collect();
+    assert_eq!(*delivered.lock().unwrap(), whole);
+    assert!(misses.lock().unwrap().is_empty());
+}
+
+/// A history longer than a get's time whose last sample and end are lost comes again from its start,
+/// and is heard to that sample: nothing of it is given up while it comes, though what it brings first
+/// is held already. Turned red by a wait that an answer that says nothing new leaves as it was
+/// (`State::admit`).
+#[test]
+fn a_long_history_that_comes_again_is_heard_to_what_was_lost_of_it() {
+    const LOST: u32 = 10;
+    let script = Script::new(1);
+    let (_subscriber, delivered, misses) = told_of_silence(&script);
+    script.callback(0)(&sample(LOST + 1, LOST as u8 + 1).record());
+    let brings = |get, to, from: u64| {
+        (0..to).fold(from, |came, sn| {
+            let now = came + SILENCE - 1_000;
+            silence_comes(&script, now);
+            script.reply(get, 0, &reply(sn, sn as u8));
+            now
+        })
+    };
+    let last = brings(1, LOST, 0);
+    let asked = script.get_count();
+    silence_comes(&script, last + SILENCE);
+    let again = (asked..script.get_count())
+        .find(|&get| script.gets.lock().unwrap()[get].keyexpr.contains("/7/"))
+        .expect("asked again after a silence");
+    let over = brings(again, LOST + 1, last + SILENCE);
+    assert!(over > last + get_timeout(), "CONTROL: past a get's time");
+    script.answer_leg(again, 0);
+    let whole: Vec<u8> = (0..=LOST as u8 + 1).collect();
+    assert_eq!(*delivered.lock().unwrap(), whole);
+    assert!(misses.lock().unwrap().is_empty());
+}
+
 /// A source whose own get is answered waits no longer for the get of every publisher's history,
 /// which one idle member's lost end holds out, and that get is asked again after a silence. Turned
 /// red by an answered source that waits for every member (`State::takes_end`), or by a history asked
