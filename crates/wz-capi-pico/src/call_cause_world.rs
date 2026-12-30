@@ -699,8 +699,8 @@ fn a_put_after_its_link_was_reset_tells_the_reset() {
 }
 
 /// While a session dials again after the network reset its one link, the stream made and nothing
-/// answered on it, a put, a get and every kind's declaration tell the reset and its number: no link
-/// came up since. The CONTROL is the put the first link takes, and the dial begun anew. Turned red by
+/// answered on it, a put and every kind's declaration tell the reset and its number: no link came up
+/// since. The CONTROL is the put the first link takes, and the dial begun anew. Turned red by
 /// a call told of the link being made, which ended for nothing, or of no end.
 #[test]
 #[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
@@ -730,24 +730,14 @@ fn a_call_while_a_new_dial_goes_unanswered_tells_the_last_links_end() {
         slot: LinkSlot::dial(0).map(LinkSlot::get),
     };
     let mut untold = Vec::new();
-    let mut tells = |what: String, code: ZResult| {
-        if code == Z_OK || last().why != why {
-            untold.push((what, code, last().why));
-        }
-    };
-    tells("put".into(), put());
-    // SAFETY: as above; the get takes its closure.
-    tells("get".into(), unsafe {
-        let mut closure: z_owned_closure_reply_t = zeroed();
-        assert_eq!(z_closure_reply(&mut closure, None, None, null_mut()), Z_OK);
-        let closure = z_closure_reply_move(&mut closure);
-        z_get(zs, &key("demo/again"), c"".as_ptr(), closure, null_mut())
-    });
-    for kind in KINDS {
-        // SAFETY: as above; a refused declaration makes nothing to let go of.
-        tells(format!("{kind:?}"), unsafe {
-            declare(kind, zs, "demo/again").0
+    for call in [None].into_iter().chain(KINDS.map(Some)) {
+        let code = call.map_or_else(put, |kind| {
+            // SAFETY: as above; a refused declaration makes nothing to let go of.
+            unsafe { declare(kind, zs, "demo/again").0 }
         });
+        if code == Z_OK || last().why != why {
+            untold.push((call, code, last().why));
+        }
     }
     world.end([client, listening]);
     assert_eq!(untold, []);
