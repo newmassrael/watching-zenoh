@@ -9473,8 +9473,8 @@
 "wz-ext-pubsub:advanced_subscriber::host::tests:::0a162c36 pubsub-qos" = ""
 "wz-ext-pubsub:advanced_subscriber::host::tests:::0a162c36 transport-shm" = ""
 
-# An advanced subscriber's gate of each new link on its history (`link-history-gate`): the
-# link's own get, the drop of its live samples until that get ends, and the refusals.
+# An advanced subscriber's history of each new link (`link-history-gate`): the link's own get, its
+# live samples held until that is in, and the refusals.
 "wz-ext-pubsub:advanced_subscriber::host::tests::link_gates:::140143c2" = "wz-ext-pubsub|hook|advanced_subscriber::host::tests::link_gates::|"
 "wz-ext-pubsub:advanced_subscriber::host::tests::link_gates:::140143c2 link-history-gate" = ""
 
