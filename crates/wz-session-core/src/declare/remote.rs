@@ -1095,7 +1095,6 @@ impl<P: Storage> RemoteDeclPeer<P> {
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[cold]
     pub(super) fn set_aside(&mut self, keys: &P::Keys, kind: DeclKind, id: u64, to: u64) {
-        use crate::id_map::IdMap;
         let rows = Self::declared_ref(&self.declared, keys, kind);
         let kept = Some(crate::wire_id::sender_entity_id(to, nameless(id)));
         let kept = kept.filter(|kept| rows.find(*kept).is_none());
