@@ -2221,6 +2221,37 @@ pub trait EventSink {
         false
     }
 
+    /// Whether a record read now stands behind a Request the host keeps to hand later. Where it does,
+    /// every record that is no Request is given to it to keep ([`Self::keep_in_line`]) and not handed, so
+    /// the program is handed a link's records in the order they were sent, as a peer that reads one
+    /// message at a time would be. Asked as a walk of a link's records begins, and behind each Request.
+    /// Defaults to `false`.
+    fn stands_behind(&self) -> bool {
+        false
+    }
+
+    /// `record` was read behind a Request the host keeps ([`Self::stands_behind`]): whether the host
+    /// keeps it, to hand in its turn ([`crate::drive::lend_in_line`]), leaves it unread where the link
+    /// holds it, which only a walk that may stop (`may_stop`) does and the host then says of
+    /// [`Self::reads_on`], or has it handed now. Defaults to handed.
+    fn keep_in_line(
+        &mut self,
+        record: LineRecord<'_>,
+        may_stop: bool,
+    ) -> crate::network_message::InLine {
+        let _ = (record, may_stop);
+        crate::network_message::InLine::Handed
+    }
+
+    /// Whether the host leaves unread a message in fragments that is no Request, of at most `wire`
+    /// bytes beginning with `head`, that is to be kept behind a Request it keeps
+    /// ([`Self::stands_behind`]). Asked before its last fragment is taken, where that lies in a
+    /// datagram its link keeps, in place of [`Self::leaves_answer`]. Defaults to `false`.
+    fn leaves_in_line(&mut self, head: &[u8], wire: usize) -> bool {
+        let _ = (head, wire);
+        false
+    }
+
     /// The records of the frame just walked have been handed, all of them or as many as the host
     /// took: a host that put off what follows each record of a run does it now. Called once a
     /// walk of a frame's records, after its last record and before what the walk answers is acted
@@ -3177,6 +3208,21 @@ pub struct LentDeclare<'r, 'a, 'f: 'a> {
     record: &'r InPlaceRecord<'a, 'f>,
 }
 
+/// The number `declare` declares a key under (`true`) or takes one back of
+/// ([`LentDeclare::numbered_key`]).
+#[cfg(feature = "codec-declare")]
+fn numbered_key_in(
+    declare: &wz_codecs::declare::DeclareView<'_>,
+) -> Option<(crate::wire_id::ExprId, bool)> {
+    use wz_codecs::declare::DeclareViewVariant as V;
+    let (id, declares) = match &declare.body {
+        V::CodecZenohDeclKexpr(decl) => (decl.id, true),
+        V::CodecZenohUndeclKexpr(undecl) => (undecl.id, false),
+        _ => return None,
+    };
+    Some((crate::wire_id::ExprId::try_from(id).ok()?, declares))
+}
+
 /// Whether `named`, the key an undeclaration carries beside its id, is named by an id of the reader's own
 /// space.
 #[cfg(feature = "codec-declare")]
@@ -3236,13 +3282,7 @@ impl<'r, 'a, 'f> LentDeclare<'r, 'a, 'f> {
     /// The number it declares a key under (`true`) or takes one back of, `None` for any other
     /// declaration and for a number no key is declared under.
     pub fn numbered_key(self) -> Option<(crate::wire_id::ExprId, bool)> {
-        use wz_codecs::declare::DeclareViewVariant as V;
-        let (id, declares) = match &self.declare.body {
-            V::CodecZenohDeclKexpr(decl) => (decl.id, true),
-            V::CodecZenohUndeclKexpr(undecl) => (undecl.id, false),
-            _ => return None,
-        };
-        Some((crate::wire_id::ExprId::try_from(id).ok()?, declares))
+        numbered_key_in(self.declare)
     }
 
     /// The parts the subscriber, the queryable or the token it declares names its key by, `None` for
@@ -3320,6 +3360,36 @@ pub(crate) fn admission_of<'f, S: EventSink + ?Sized>(
         return Admission::Deliver;
     }
     sink.admit(&facts())
+}
+
+/// A record of a link that stands behind a Request its host keeps ([`EventSink::keep_in_line`]): its
+/// bytes as its frame held them, and what the frame said of it, which it is handed with in its turn.
+#[derive(Clone, Copy, Debug)]
+pub struct LineRecord<'a> {
+    /// The record's bytes, whole.
+    pub wire: &'a [u8],
+    /// The sequence number of its frame.
+    pub sn: u64,
+    /// Whether it came on the reliable channel.
+    pub reliable: bool,
+    /// The priority of its frame.
+    pub priority: crate::qos::Priority,
+}
+
+impl LineRecord<'_> {
+    /// The number the record, a Declare, declares a key under (`true`) or takes one back of; `None` for
+    /// every other record ([`LentDeclare::numbered_key`]).
+    #[cfg(feature = "codec-declare")]
+    #[cold]
+    #[inline(never)]
+    pub fn numbered_key(&self) -> Option<(crate::wire_id::ExprId, bool)> {
+        use sce_forge_runtime::codec::SceCursor;
+        if !crate::network_message::declares(self.wire) {
+            return None;
+        }
+        let declare = wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(self.wire));
+        numbered_key_in(&declare.ok()?)
+    }
 }
 
 /// What a host answers of one record before it is handed (`EventSink::admit`).
@@ -3571,6 +3641,31 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
         let leaves = self.lends && self.may_stop && self.on_event.leaves_answer(ahead, ahead.len());
         self.dispatched |= leaves;
         leaves
+    }
+
+    // Of a walk that lends its records alone: one of a frame its session dropped keeps none.
+    #[inline(always)]
+    fn stands_behind(&mut self) -> bool {
+        self.lends && self.on_event.stands_behind()
+    }
+
+    #[inline(always)]
+    fn step_over(&mut self, over: bool) {
+        self.lends = !over;
+    }
+
+    #[inline(always)]
+    fn keep_in_line(&mut self, wire: &[u8]) -> crate::network_message::InLine {
+        // A record all the same, kept, left or handed behind this.
+        self.dispatched = true;
+        let place = self.place;
+        let record = LineRecord {
+            wire,
+            sn: place.sn,
+            reliable: place.reliable,
+            priority: place.priority,
+        };
+        self.on_event.keep_in_line(record, self.may_stop)
     }
 
     // A record all the same: the frame that brought it is none of no records.
@@ -4208,6 +4303,35 @@ impl<'a> LentWalk<'a> {
             payload: wire,
             place,
             may_stop: false,
+            lends: true,
+            late: false,
+            #[cfg(feature = "alloc")]
+            has_ext: false,
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            counted: None,
+            #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+            admit: None,
+        }
+    }
+
+    /// The walk of a record its host kept behind a Request ([`EventSink::keep_in_line`]), lent as the
+    /// walk of its frame would have, judged by `rules`, stopping before it where `may_stop` and the
+    /// sink takes it not yet. Counted by no one: it was counted as it was kept.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "session-unicast",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn in_line(
+        rules: crate::ext_admit::ChainRules,
+        record: LineRecord<'a>,
+        may_stop: bool,
+    ) -> Self {
+        Self {
+            rules,
+            payload: record.wire,
+            place: RecordPlace::of_frame(record.reliable, record.sn, record.priority),
+            may_stop,
             lends: true,
             late: false,
             #[cfg(feature = "alloc")]
@@ -6407,6 +6531,204 @@ mod lending_walk_tests {
             assert_eq!(host.handed.len(), usize::from(lends));
             assert_eq!((host.events, host.ended), (0, usize::from(lends)));
         }
+    }
+}
+
+/// The walk of a frame's records whose host keeps a Request to hand later.
+#[cfg(all(
+    test,
+    feature = "alloc",
+    feature = "codec-frame",
+    feature = "codec-request",
+    feature = "rx-request",
+    feature = "session-unicast",
+    feature = "storage-profile",
+    feature = "codec-push",
+    feature = "rx-push"
+))]
+mod line_tests {
+    use super::{EventSink, InPlaceRecord, IterationEvent, LentWalk, LineRecord, RecordKind};
+    use crate::network_message::InLine;
+    use crate::qos::Priority;
+    use alloc::vec::Vec;
+
+    /// A host that keeps each Request it is handed, and what comes behind it.
+    #[derive(Default)]
+    struct Keeps {
+        holds: bool,
+        /// Whether it has no room for what comes behind it.
+        full: bool,
+        handed: Vec<(RecordKind, u64, Priority)>,
+        kept: Vec<Vec<u8>>,
+    }
+
+    impl EventSink for Keeps {
+        fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+        fn record(&mut self, record: InPlaceRecord<'_, '_>) {
+            self.holds |= record.kind() == RecordKind::Request;
+            self.handed
+                .push((record.kind(), record.sn(), record.priority()));
+        }
+
+        fn stands_behind(&self) -> bool {
+            self.holds
+        }
+
+        fn keep_in_line(&mut self, record: LineRecord<'_>, may_stop: bool) -> InLine {
+            assert_eq!(
+                (record.sn, record.reliable, record.priority),
+                (9, true, Priority::DataHigh),
+                "with what its frame says"
+            );
+            if self.full {
+                return if may_stop {
+                    InLine::Left
+                } else {
+                    InLine::Handed
+                };
+            }
+            self.kept.push(record.wire.to_vec());
+            InLine::Kept
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
+    }
+
+    fn push(key: &str) -> Vec<u8> {
+        crate::push_build::build_push_literal(key, b"v")
+            .expect("a push on a short key")
+            .try_as_borrowed()
+            .expect("a view")
+            .encode_to_vec()
+    }
+
+    fn walk(payload: &[u8], may_stop: bool, host: &mut Keeps) -> (usize, bool) {
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
+        let mut walk = LentWalk::new(
+            crate::ext_admit::ChainRules::PICO,
+            payload,
+            true,
+            9,
+            Priority::DataHigh,
+            may_stop,
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            &mut uncounted,
+        );
+        host.walk_lent(&mut walk).expect("the payload walks")
+    }
+
+    /// The Push before a Request is handed as it is read, and each behind it is given to the host whole
+    /// and handed to nobody, while a Request behind it is handed as any is; one kept is then lent alone,
+    /// on the number and priority of its frame. The CONTROL is a host that keeps no Request, which is
+    /// handed every record. Turned red by a Push handed behind a Request its host keeps, by one whose
+    /// bytes are cut, or by one lent again as of another frame (`LentWalk::in_line`).
+    #[test]
+    fn what_comes_behind_a_request_its_host_keeps_is_kept_whole() {
+        let (query, before) = (
+            crate::request_build::laid_out::literal(5, "demo/query"),
+            push("demo/before"),
+        );
+        let behind = [push("demo/a"), push("demo/longer/b")];
+        let payload = [&before[..], &query, &behind[0], &query, &behind[1]].concat();
+        let of_frame = |kind| (kind, 9, Priority::DataHigh);
+        let mut host = Keeps::default();
+        assert_eq!(walk(&payload, true, &mut host), (payload.len(), false));
+        assert_eq!(
+            host.handed,
+            [RecordKind::Push, RecordKind::Request, RecordKind::Request].map(of_frame)
+        );
+        assert_eq!(host.kept, behind);
+        host.handed.clear();
+        let kept = LineRecord {
+            wire: &behind[1],
+            sn: 9,
+            reliable: true,
+            priority: Priority::DataHigh,
+        };
+        host.holds = false;
+        let mut lent = LentWalk::in_line(crate::ext_admit::ChainRules::PICO, kept, true);
+        assert_eq!(
+            host.walk_lent(&mut lent).ok(),
+            Some((behind[1].len(), false))
+        );
+        assert_eq!(host.handed, [of_frame(RecordKind::Push)]);
+
+        let mut handed = 0;
+        let mut control = |event: IterationEvent<'_, '_>| {
+            handed += usize::from(matches!(event, IterationEvent::InPlace(_)));
+        };
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
+        let mut walk = LentWalk::new(
+            crate::ext_admit::ChainRules::PICO,
+            &payload,
+            true,
+            9,
+            Priority::DataHigh,
+            true,
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            &mut uncounted,
+        );
+        control.walk_lent(&mut walk).expect("the payload walks");
+        assert_eq!(handed, 5, "CONTROL: every record");
+    }
+
+    /// A record kept says the number it declares a key under or takes one back of, whatever its key is
+    /// named by, and none where it is no such declaration. Turned red by either read as the other, or by
+    /// another declaration taken for one (`numbered_key_in`).
+    #[cfg(feature = "codec-declare")]
+    #[test]
+    fn a_record_kept_says_the_number_it_declares_a_key_under() {
+        use wz_codecs::wire_const::N_MID_DECLARE;
+        let put = push("demo/a");
+        let said = |wire: &[u8]| {
+            let record = LineRecord {
+                wire,
+                sn: 9,
+                reliable: true,
+                priority: Priority::DataHigh,
+            };
+            record
+                .numbered_key()
+                .map(|(id, declares)| (u64::from(id), declares))
+        };
+        for (wire, number) in [
+            (&[N_MID_DECLARE, 0x20, 3, 0, 1, b'a'][..], Some((3, true))),
+            (&[N_MID_DECLARE, 0x01, 3], Some((3, false))),
+            (&[N_MID_DECLARE, 0x1a], None),
+            (&put, None),
+        ] {
+            assert_eq!(said(wire), number, "{wire:?}");
+        }
+    }
+
+    /// A record its host has no room to keep behind a Request ends the walk before it where the link
+    /// holds the bytes, and a walk that begins there gives it again; one its host has handed now, as a
+    /// walk that may not stop does, is handed as one read, once, and the one behind it asked of again.
+    /// Turned red by a record passed over that nobody kept or was handed (`pull::hand_records`).
+    #[test]
+    fn a_record_its_host_has_no_room_for_stays_where_it_lies() {
+        let query = crate::request_build::laid_out::literal(5, "demo/query");
+        let behind = push("demo/behind");
+        let payload = [&query[..], &behind].concat();
+        let mut host = Keeps {
+            full: true,
+            ..Keeps::default()
+        };
+        assert_eq!(walk(&payload, true, &mut host), (query.len(), true));
+        assert!(host.kept.is_empty(), "left");
+        assert_eq!(walk(&behind, true, &mut host), (0, true), "and again");
+        host.full = false;
+        assert_eq!(walk(&behind, true, &mut host), (behind.len(), false));
+        assert_eq!(host.kept, [&behind[..]]);
+        host.full = true;
+        host.handed.clear();
+        let two = [&behind[..], &behind].concat();
+        assert_eq!(walk(&two, false, &mut host), (two.len(), false));
+        assert_eq!(host.kept.len(), 1, "a walk that may not stop keeps none");
+        assert_eq!(host.handed.len(), 2, "and hands each once");
     }
 }
 

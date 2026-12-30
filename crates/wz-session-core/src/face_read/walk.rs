@@ -522,6 +522,22 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
         self.0.leaves_answer(head, wire)
     }
 
+    fn stands_behind(&self) -> bool {
+        self.0.stands_behind()
+    }
+
+    fn keep_in_line(
+        &mut self,
+        record: crate::driver_loop::LineRecord<'_>,
+        may_stop: bool,
+    ) -> crate::network_message::InLine {
+        self.0.keep_in_line(record, may_stop)
+    }
+
+    fn leaves_in_line(&mut self, head: &[u8], wire: usize) -> bool {
+        self.0.leaves_in_line(head, wire)
+    }
+
     fn end_records(&mut self) {
         self.0.end_records();
     }
