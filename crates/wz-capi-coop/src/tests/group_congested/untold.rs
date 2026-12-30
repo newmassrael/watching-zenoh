@@ -354,6 +354,63 @@ fn a_telling_the_full_socket_refuses_again_is_told_within_the_rows_tick() {
     });
 }
 
+/// A close says in its one line the declarations its group was never told, each by its number and with
+/// its bytes, as it says what its links left. The CONTROL is a group told both, which no line names.
+/// Turned red by a group that counts what it owes and leaves it out of the close's line
+/// (`GroupFace::count_untold`).
+#[cfg(all(
+    feature = "app-transport",
+    feature = "link-facts",
+    not(wz_told_at_once)
+))]
+#[test]
+fn a_close_says_what_its_group_was_never_told() {
+    use std::sync::atomic::Ordering::SeqCst;
+    use wz_capi_port::{ListenerAsk, SessionDrive, WireKey};
+
+    use super::{each_seed, Sim};
+    use crate::tests::warnings;
+
+    const KEYS: [&str; 2] = ["demo/untold/first", "demo/untold/second"];
+    for full in [false, true] {
+        each_seed(|seed| {
+            warnings::keep();
+            let sim = Sim::new(seed);
+            let (socket, _transport, member) = super::open_on_program_socket(&sim, false);
+            let step = || {
+                for _ in 0..8 {
+                    SessionDrive::step_once(&*member, 0).expect("the session steps");
+                }
+            };
+            step();
+            socket.full.store(full, SeqCst);
+            for key in KEYS {
+                member
+                    .declare_entity_on_wire(key, WireKey::literal(), None, ListenerAsk::token(()))
+                    .expect("the token is declared");
+            }
+            step();
+            let _ = warnings::take_of_links();
+            SessionDrive::close(&*member);
+            let mut told = warnings::take_of_links();
+            told.retain(|line| line.contains("never left"));
+            let lost = member.messages_lost_on_the_books();
+            if !full {
+                assert_eq!((told, lost), (Vec::new(), 0), "CONTROL: seed {seed:#x}");
+                return;
+            }
+            let [line] = told.as_slice() else {
+                panic!("one line, seed {seed:#x}: {told:?}");
+            };
+            let mut numbers = line.split(' ').filter_map(|word| word.parse::<u64>().ok());
+            let (messages, bytes) = (numbers.next(), numbers.next());
+            assert_eq!(messages, Some(KEYS.len() as u64), "seed {seed:#x}: {line}");
+            let least = KEYS.iter().map(|key| key.len() as u64).sum();
+            assert!(bytes > Some(least), "seed {seed:#x}: {line}");
+        });
+    }
+}
+
 /// The end of what a session asked its group, a liveliness subscriber's Interest, which its full
 /// socket refuses and keeps none of, is told within the row's tick of the socket's room, once. The
 /// CONTROLs are the same end told at once while the socket has room, and nothing taken while it has
