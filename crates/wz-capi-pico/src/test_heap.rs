@@ -19,7 +19,8 @@ std::thread_local! {
     /// The allocations this thread is still given before one is refused, while it asks for that.
     #[cfg(any(
     feature = "shared-key-ids",
-    all(feature = "e2e-supervision", feature = "multi-thread")
+    all(feature = "e2e-supervision", feature = "multi-thread"),
+    feature = "task-deadlines"
 ))]
     static GIVEN_BEFORE_ONE_REFUSED: Cell<Option<usize>> = const { Cell::new(None) };
 }
@@ -29,7 +30,8 @@ std::thread_local! {
 /// from 0 until it was not reached has met each allocation of `run` refused alone.
 #[cfg(any(
     feature = "shared-key-ids",
-    all(feature = "e2e-supervision", feature = "multi-thread")
+    all(feature = "e2e-supervision", feature = "multi-thread"),
+    feature = "task-deadlines"
 ))]
 pub(crate) fn refused_at<R>(given: usize, run: impl FnOnce() -> R) -> (R, bool) {
     GIVEN_BEFORE_ONE_REFUSED.with(|left| left.set(Some(given)));
@@ -85,7 +87,8 @@ unsafe impl GlobalAlloc for TestHeap {
         }
         #[cfg(any(
             feature = "shared-key-ids",
-            all(feature = "e2e-supervision", feature = "multi-thread")
+            all(feature = "e2e-supervision", feature = "multi-thread"),
+            feature = "task-deadlines"
         ))]
         if GIVEN_BEFORE_ONE_REFUSED
             .try_with(|left| match left.get() {
