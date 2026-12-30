@@ -2741,7 +2741,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             let Some(retraction) = next else {
                 break;
             };
-            retraction.lend(|record| self.hand_record(RecordKind::Declare, record));
+            retraction.lend(|record| self.hand_record(RecordKind::Declare, &record));
         }
         #[cfg(feature = "liveliness")]
         self.retracts_member(false);
@@ -3064,11 +3064,63 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         (holders, false)
     }
 
+    /// Hand `record` as a walk hands it (`EventSink::record`), lent where its caller holds it.
+    #[inline(always)]
+    fn hand_lent(&mut self, record: &InPlaceRecord<'_, '_>) {
+        let kind = record.kind();
+        // The hold the Declare before it left is a Declare's to take over: another kind's arm takes
+        // the session as its own calls and send places need it. A step made under the lock hands
+        // its hold to every kind.
+        #[cfg(all(feature = "threads", not(wz_one_lock)))]
+        if self.in_take && kind != RecordKind::Declare {
+            self.let_go();
+        }
+        #[cfg(all(feature = "group", feature = "router"))]
+        if let Some(group) = self.group.as_mut().filter(|_| kind == RecordKind::Declare) {
+            group.moved |= group.routes;
+        }
+        #[cfg(all(feature = "group", feature = "router"))]
+        if self.routes_group_record(record) {
+            return;
+        }
+        #[cfg(wz_one_lock)]
+        let link_held = self.link_held();
+        if !self.record_under_hold(kind, record) {
+            #[cfg(all(feature = "group", feature = "threads", test))]
+            let group_held = self.group_held();
+            // Dispatched under the step's hold, which the record's arm takes over and lets go of
+            // before it calls out (`Self::take_session`): the session is taken once for the
+            // record, not let go of and taken again around it.
+            self.hand_record(kind, record);
+            #[cfg(all(feature = "group", feature = "threads", test))]
+            if group_held && self.held.is_none() {
+                self.engine
+                    .takes
+                    .group_records_let_go
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        #[cfg(wz_one_lock)]
+        if link_held {
+            self.take_again();
+        }
+    }
+
+    /// Hand `record`, a Request the reader kept, to the session's queryables
+    /// (`EventSink::kept_request`).
+    #[cfg(wz_owes_answers)]
+    #[inline(always)]
+    fn hand_kept_request(&mut self, record: &InPlaceRecord<'_, '_>) {
+        if let Some(held) = self.for_own_link(self.engine.live()) {
+            self.request(held, record);
+        }
+    }
+
     /// Hand `record`, a record of a frame lent where it lies, by its kind `kind`
     /// ([`Self::on_record`]), and tell the declaration watches after it what its dispatch held for
     /// them.
     #[inline(always)]
-    fn hand_record(&mut self, kind: RecordKind, record: InPlaceRecord<'_, '_>) {
+    fn hand_record(&mut self, kind: RecordKind, record: &InPlaceRecord<'_, '_>) {
         // Only the link's own records write its peer's naming, and a Push writes none of it.
         #[cfg(wz_push_runs)]
         if !keeps_pushes_known(kind) {
@@ -3090,7 +3142,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         #[cfg(test)]
         let before = holds();
-        let watched = self.on_record(kind, &record);
+        let watched = self.on_record(kind, record);
         #[cfg(test)]
         {
             let took = holds().wrapping_sub(before);
@@ -4910,43 +4962,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // hand is compiled there alone and nothing on the way asks the record what it is.
     #[inline(always)]
     fn record(&mut self, record: InPlaceRecord<'_, '_>) {
-        let kind = record.kind();
-        // The hold the Declare before it left is a Declare's to take over: another kind's arm takes
-        // the session as its own calls and send places need it. A step made under the lock hands
-        // its hold to every kind.
-        #[cfg(all(feature = "threads", not(wz_one_lock)))]
-        if self.in_take && kind != RecordKind::Declare {
-            self.let_go();
-        }
-        #[cfg(all(feature = "group", feature = "router"))]
-        if let Some(group) = self.group.as_mut().filter(|_| kind == RecordKind::Declare) {
-            group.moved |= group.routes;
-        }
-        #[cfg(all(feature = "group", feature = "router"))]
-        if self.routes_group_record(&record) {
-            return;
-        }
-        #[cfg(wz_one_lock)]
-        let link_held = self.link_held();
-        if !self.record_under_hold(kind, &record) {
-            #[cfg(all(feature = "group", feature = "threads", test))]
-            let group_held = self.group_held();
-            // Dispatched under the step's hold, which the record's arm takes over and lets go of
-            // before it calls out (`Self::take_session`): the session is taken once for the
-            // record, not let go of and taken again around it.
-            self.hand_record(kind, record);
-            #[cfg(all(feature = "group", feature = "threads", test))]
-            if group_held && self.held.is_none() {
-                self.engine
-                    .takes
-                    .group_records_let_go
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        #[cfg(wz_one_lock)]
-        if link_held {
-            self.take_again();
-        }
+        self.hand_lent(&record);
     }
 
     // A record is judged where the session states ingress rules; a group's step hands its
@@ -5196,9 +5212,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // a record's arm: its key's note, its judging and its keeping were done as it was first read.
     #[cfg(wz_owes_answers)]
     fn kept_request(&mut self, record: InPlaceRecord<'_, '_>) {
-        if let Some(held) = self.for_own_link(self.engine.live()) {
-            self.request(held, &record);
+        self.hand_kept_request(&record);
+    }
+
+    // Under the program's callbacks the record lies in the face's room alone, and in no frame.
+    #[cfg(feature = "queryable")]
+    #[inline(always)]
+    fn record_left(&mut self, record: &InPlaceRecord<'_, '_>, kept: bool) {
+        #[cfg(wz_owes_answers)]
+        if kept {
+            return self.hand_kept_request(record);
         }
+        let _ = kept;
+        self.hand_lent(record);
     }
 
     // Where every send ends in its call no answer is owed, so no Request is kept for its dispatch.
