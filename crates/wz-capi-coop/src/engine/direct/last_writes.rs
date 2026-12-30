@@ -422,21 +422,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         actions: &LinkHandle<C, SinkOf<L>>,
         closes: bool,
     ) {
-        if !Self::face_is_owed(face) {
+        // A stream that ended under a declaration unmarked what its face is owed.
+        if !closes && !Self::face_is_owed(face) {
             return;
         }
         let at = face.at();
         let tx = &actions.link.tx;
         tx.sends_nowhere(|| {
-            // Declarations first, as they would have left. A paced turn is due at the end of the clock.
+            // Declarations first, as they would have left.
             #[cfg(not(wz_told_at_once))]
-            while closes && core.owes_changes(at) {
-                let counted = tx.messages_lost_this_life();
-                let reach = crate::engine::replay::Reach::Lent(actions);
-                let _ = core.tell_owed(at, Some(u64::MAX), &reach, None);
-                if tx.messages_lost_this_life() == counted {
-                    break;
-                }
+            if closes {
+                core.send_owed_nowhere(at, actions);
             }
             #[cfg(wz_owes_answers)]
             {
@@ -466,8 +462,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let Some(row) = self.plane.with_holds(|holds| holds.row_final_at(at)) else {
                         break;
                     };
+                    // The replies their maker was refused, which it makes no more.
+                    if row.unsaid != 0 {
+                        actions.count_refused_lost(row.unsaid);
+                    }
                     ends(&row.of);
-                    self.plane.with_holds(|holds| holds.final_left(&row.of));
+                    self.plane.with_holds(|holds| {
+                        holds.refused_said(&row.of);
+                        holds.final_left(&row.of)
+                    });
                 }
             }
         });

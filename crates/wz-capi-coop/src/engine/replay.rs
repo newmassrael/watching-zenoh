@@ -198,7 +198,7 @@ pub(super) enum Reach<'a, C: ClockSource + 'static, L: CoopLinks + 'static> {
         waits: bool,
     },
     /// Over the link's actions, which the caller holds lent.
-    #[cfg(all(wz_send_waits, wz_plans))]
+    #[cfg(any(all(wz_send_waits, wz_plans), feature = "link-facts"))]
     Lent(&'a super::LinkHandle<C, SinkOf<L>>),
 }
 
@@ -247,7 +247,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
     ) -> Option<U> {
         match self {
             Self::Held { tx, .. } => super::with_link(wire, *tx, send),
-            #[cfg(all(wz_send_waits, wz_plans))]
+            #[cfg(any(all(wz_send_waits, wz_plans), feature = "link-facts"))]
             Self::Lent(actions) => Some(send(actions)),
         }
     }
@@ -288,7 +288,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
                     wz_one_send_place
                 )) || tx.held_wire(wire).is_some()
             }
-            #[cfg(all(wz_send_waits, wz_plans))]
+            #[cfg(any(all(wz_send_waits, wz_plans), feature = "link-facts"))]
             Self::Lent(_) => true,
         };
         keeps_place && self.on_link(wire, |actions| actions.begin_burst()) == Some(true)
@@ -786,6 +786,12 @@ impl Replay {
     /// more, and the link is left to its receive to end.
     pub(super) fn sends_ended(&self) {
         self.excluded.set(true);
+    }
+
+    /// What the link was not told is said again, to be counted ([`Replays::send_owed_nowhere`]).
+    #[cfg(feature = "link-facts")]
+    fn counts_again(&self) {
+        self.excluded.set(false);
     }
 
     /// The link has just come up: whether its peer is owed the `DeclareFinal` of the initial
@@ -1437,6 +1443,12 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
         reach: &Reach<'_, C, L>,
         whole: Option<Owed>,
     ) -> Option<OwedWalked>;
+
+    /// Send the face at `at` all it is owed of the declarations over `actions`, whose sends go nowhere
+    /// (`LinkTx::sends_nowhere`), as its session closes: each counted, whatever its replay's pace and
+    /// whether its stream refused one before.
+    #[cfg(all(not(wz_told_at_once), feature = "link-facts"))]
+    fn send_owed_nowhere(&mut self, at: usize, actions: &super::LinkHandle<C, SinkOf<L>>);
 
     /// What [`Self::walk_owed`] left settled, in the same hold of the session: the end of the
     /// transfer sent behind the last change, the frame the changes wait in let go, a refusal
@@ -2648,6 +2660,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match self.walk_owed(at, now_ms, reach, whole) {
             Some(walked) => self.settle_owed(at, reach, whole, &walked),
             None => OwedTurn::NONE,
+        }
+    }
+
+    #[cfg(all(not(wz_told_at_once), feature = "link-facts"))]
+    #[cold]
+    #[inline(never)]
+    fn send_owed_nowhere(&mut self, at: usize, actions: &super::LinkHandle<C, SinkOf<L>>) {
+        // The router tells the faces' peers for the session, so the session owes them nothing.
+        #[cfg(feature = "router")]
+        if !self.engine.tells_faces() {
+            return;
+        }
+        let Some(face) = self.faces.face(at) else {
+            return;
+        };
+        if face.facts.standing().is_none() {
+            return;
+        }
+        face.replay.counts_again();
+        super::tables_mut(&mut self.app).owe_face(at);
+        let tx = &actions.link.tx;
+        loop {
+            let counted = tx.messages_lost_this_life();
+            // Every turn of a paced replay is due at the end of the clock.
+            let _ = self.walk_owed(at, Some(u64::MAX), &Reach::Lent(actions), None);
+            if tx.messages_lost_this_life() == counted {
+                return;
+            }
         }
     }
 

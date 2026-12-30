@@ -653,7 +653,9 @@ fn a_close_says_once_what_never_left_however_its_wait_ends() {
             let of = format!("driven {driven}, {ends:?}: counted {counted}, told {told:?}");
             assert_eq!(tokens_told(&router), 0, "CONTROL: {of}");
             let (messages, bytes) = said_left(&told);
-            assert_eq!(messages, counted, "{of}");
+            // A declaration the stream's end refused is a send lost as well, and owed on.
+            let refused = u64::from(matches!(ends, WaitEnds::Stream));
+            assert!((messages..=messages + refused).contains(&counted), "{of}");
             let (took, tokens) = (took.len() as u64, TOKENS as u64);
             let reached = WINDOW as u64 / 700 + 1;
             assert!(
