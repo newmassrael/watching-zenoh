@@ -212,7 +212,14 @@ void z_keyexpr_drop(z_moved_keyexpr_t *obj);
    heard where the member answers no ask to say its tokens again, as zenoh-pico and
    zenoh do not, and, besides, moved to another address, or sent over 65536 frames
    unheard, or shares the group with a node that was first met past its first frame
-   and holds no token: a zenoh node may leave the group for the ask that is left. */
+   and is not known to hold a token: a zenoh node may leave the group for the ask
+   that is left. Beside such a node, a member that comes back past its lease in the
+   same life after frames of it were lost has its tokens told alive again unasked,
+   one it took back in them too, until it ends: the log says so, and frames_missed
+   of zext_session_counts_t (zext/links.h) counts the frames. One whose row
+   another member took while it was away is known no more as it comes back, and its
+   tokens are told alive as it says them again alone: messages_dropped counts
+   each. */
 typedef struct { uint8_t __dummy; } z_liveliness_token_options_t;
 typedef struct { bool history; } z_liveliness_subscriber_options_t;
 typedef struct { void *_handle; void *_pad[2]; } z_owned_liveliness_token_t;  /* 24 B */
