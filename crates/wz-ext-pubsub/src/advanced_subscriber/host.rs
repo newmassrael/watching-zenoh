@@ -2982,11 +2982,12 @@ unsafe fn get_ended<E: SubscriberHost>(
     // What is left of a link's own is asked for already.
     let left = !finish.is_of_link();
     // SAFETY: the caller's.
-    if left && matches!(end, GetOutcome::Cut) && (of_every || unsafe { is_of_time(shared, finish) })
-    {
+    if matches!(end, GetOutcome::Cut) && (of_every || unsafe { is_of_time(shared, finish) }) {
         // SAFETY: the caller's.
         unsafe {
-            await_next_node(shared, true);
+            if left {
+                await_next_node(shared, true);
+            }
             if let Some(by) = decide(shared, |state| state.history_cut(now)) {
                 if let Some(engine) = E::upgrade(&shared.engine) {
                     // A node that came meanwhile is told of already.

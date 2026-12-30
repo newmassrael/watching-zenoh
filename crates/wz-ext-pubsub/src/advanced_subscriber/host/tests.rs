@@ -7769,6 +7769,52 @@ mod link_gates {
         }
     }
 
+    /// A new link's history the link went amid is counted as one that came short once no node came in the
+    /// time its get would have waited on its last answer, what it brought of a publisher that numbers its
+    /// samples handed on before. The CONTROL is the count a millisecond before. Turned red by a link's own
+    /// history cut from its node that is counted by none (`State::history_cut`).
+    #[test]
+    fn a_new_links_history_cut_short_is_counted_once_no_link_came_in_its_time() {
+        let losses = AtomicU64::new(0);
+        let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+        let mut words = Vec::new();
+        let given = AtomicU64::new(0);
+        let script = Script::new(1);
+        script.tells_faces.store(true, Ordering::SeqCst);
+        script.tells_room.store(true, Ordering::SeqCst);
+        let lent = lent_core_over(
+            &mut core,
+            &mut words,
+            bytes_of_records(16, &sample(0, 0).record()),
+            crate::advanced_cache::Overflow::EvictOldest,
+            &given,
+        );
+        // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after both.
+        let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
+        let options = AdvancedSubscriberOptions::new()
+            .with_history(HistoryConfig::new())
+            .with_link_history();
+        let (subscriber, delivered) = asking_in(&script, lent, &options);
+        script.answer_leg(0, 0);
+        script.time_comes(1_000);
+        script.face(FaceEventKind::Up, node(0x0B), false);
+        script.reply(1, 0, &reply(3, 13));
+        script.face(FaceEventKind::Down, node(0x0B), false);
+        script.cut_leg(1, 0);
+        assert_eq!(script.get_count(), 2, "there is no node to ask");
+        assert_eq!(*delivered.lock().unwrap(), [13]);
+        let by = 1_000 + get_timeout();
+        script.time_comes(by - 1);
+        tell_room(&script, false);
+        assert_eq!(losses.load(Ordering::SeqCst), 0, "CONTROL: one may come");
+        assert_eq!(script.told_by.load(Ordering::SeqCst), by);
+        script.time_comes(by);
+        tell_room(&script, true);
+        assert_eq!(losses.load(Ordering::SeqCst), 1);
+        drop(subscriber);
+        drop(script);
+    }
+
     /// A link that comes up as the subscriber is declared, between the links it read and its first get,
     /// is asked by that get alone, however late its coming up is told: what is live over it waits for that
     /// history, and no other is asked. One that takes its place is asked as after any departure,
