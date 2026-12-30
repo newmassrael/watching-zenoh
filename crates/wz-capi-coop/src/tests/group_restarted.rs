@@ -339,7 +339,7 @@ const DOWN_MS: [u64; 4] = [3, 300, 700, 2_000];
 /// JOIN tells from the next by the node's answer for its tokens, where it gives one. Turned red by a token of the address that ended held at the new one
 /// (`MulticastDispatcher::moved_to`), by a life
 /// begun again where the old one was asked of at a JOIN alone (`DirectSink::hear_anew`), or by the
-/// old one's id said on another key read as the old one said again (`registry::name_token`).
+/// old one's id said on another key read as the old one said again (`registry::name_entity`).
 #[test]
 fn a_node_that_starts_again_as_its_lease_ends_is_told_gone_and_there() {
     let mut wrong = Vec::new();
@@ -418,7 +418,7 @@ fn the_end_of_a_life_no_answer_names_comes_from_its_lease() {
 /// A node that starts again within its lease, in place or at another address, and whose answer comes but
 /// for its end: what its old life said is told gone as that life's lease ends at the latest, whatever of
 /// the asks and answers is out by then, whenever in the lease it starts again. Turned red by a time to
-/// answer counted in beats of the asks (`NodeDebt::former_ends`), or by a token of an address that ended
+/// answer counted in beats of the asks (`Standing::former_ends`), or by a token of an address that ended
 /// held at the other until an answer comes whole (`MulticastDispatcher::moved_to`).
 #[test]
 fn a_life_whose_answer_lost_its_end_is_over_by_its_lease() {

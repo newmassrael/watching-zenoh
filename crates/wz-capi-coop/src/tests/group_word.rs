@@ -915,7 +915,7 @@ fn walks_every_way(reads: bool) {
 /// Of two nodes that say all they hold as they open again, and as they are asked for what a lost
 /// datagram bore, the session is told what stands, never one gone that does, and owes
 /// nothing at rest. Turned red by a token taken for its
-/// node's last where another address or node holds the key (`registry::name_token`), by what
+/// node's last where another address or node holds the key (`registry::name_entity`), by what
 /// a node declared gone on with no ask for it (`MulticastDispatcher::note_handed_on`), by what it
 /// did not say again kept (`MemberRows::unheard_of`), by what a loss told gone let go of
 /// (`TokenNews::keeps`), or by a node asked at its JOINs alone (`MulticastDispatcher::begins`).

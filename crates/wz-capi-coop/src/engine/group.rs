@@ -3601,6 +3601,11 @@ impl<
         };
         let shy = |after: Option<usize>| table.next_shy(after.map_or(0, |row| row + 1));
         let mut shy = core::iter::successors(shy(None), |row| shy(Some(*row)));
+        // Its token may be one it said at another of its addresses.
+        let holds = |tag: u64| {
+            let next = |after: &u64| self.next_beside(tag, *after);
+            holds(tag) || core::iter::successors(self.next_beside(tag, 0), next).any(&holds)
+        };
         shy.all(|row| member_tag(row).is_some_and(&holds))
     }
 
