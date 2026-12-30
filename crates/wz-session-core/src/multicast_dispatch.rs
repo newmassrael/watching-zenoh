@@ -8993,7 +8993,7 @@ mod tests {
     /// begins again by one that states less. The CONTROLs are no ask between two of them, and the end
     /// told once. Turned red by an ask made once (`AskAgain::joined`), by one that goes on once
     /// answered (`MulticastDispatcher::note_answered`), or by a doubt kept or none held
-    /// (`NodeDebt::doubts`).
+    /// (`NodeDebt::is_doubted`).
     #[test]
     fn what_no_answer_ends_is_asked_again_by_the_lease_and_ends_with_it() {
         use alloc::vec::Vec;
