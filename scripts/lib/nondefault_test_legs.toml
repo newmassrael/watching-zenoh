@@ -2271,6 +2271,15 @@
 "wz-capi-coop:tests::app_step:::ff695d0c queryable" = ""
 "wz-capi-coop:tests::app_step:::ff695d0c std" = ""
 
+# A reply to the session's own get (`local-queryable`) refused inside the program's own transport's
+# send (`app-transport`, over which this module's sessions listen), then given as a buffer of shared
+# memory (`transport-shm`).
+"wz-capi-coop:tests::app_step::a_reply_refused_inside_a_send_and_given_again_leaves_its_own_get_whole:a6bf88db" = "wz-capi-coop|hook|tests::app_step::a_reply_refused_inside_a_send_and_given_again_leaves_its_own_get_whole|"
+"wz-capi-coop:tests::app_step::a_reply_refused_inside_a_send_and_given_again_leaves_its_own_get_whole:a6bf88db app-transport" = ""
+"wz-capi-coop:tests::app_step::a_reply_refused_inside_a_send_and_given_again_leaves_its_own_get_whole:a6bf88db listen" = ""
+"wz-capi-coop:tests::app_step::a_reply_refused_inside_a_send_and_given_again_leaves_its_own_get_whole:a6bf88db local-queryable" = ""
+"wz-capi-coop:tests::app_step::a_reply_refused_inside_a_send_and_given_again_leaves_its_own_get_whole:a6bf88db transport-shm" = ""
+
 # What a session keeps for a datagram link whose program's stack is full
 # (`tests::app_step::datagrams::`) where its link paces its fragments, so the due of what it keeps
 # is the session's own: no leg that carries the pacing holds the program's transport.
@@ -4615,6 +4624,9 @@
 "wz-capi-coop:tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer:d9cddbeb" = "wz-capi-coop|hook|tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer|"
 "wz-capi-coop:tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer:d9cddbeb local-subscriber" = ""
 "wz-capi-coop:tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer:d9cddbeb transport-shm" = ""
+"wz-capi-coop:tests::local_query::a_buffer_given_in_an_answer_is_its_own_gets_one_holder:eae9c4d9" = "wz-capi-coop|hook|tests::local_query::a_buffer_given_in_an_answer_is_its_own_gets_one_holder|"
+"wz-capi-coop:tests::local_query::a_buffer_given_in_an_answer_is_its_own_gets_one_holder:eae9c4d9 local-queryable" = ""
+"wz-capi-coop:tests::local_query::a_buffer_given_in_an_answer_is_its_own_gets_one_holder:eae9c4d9 transport-shm" = ""
 "wz-capi-coop:tests::local_query::a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer:b3ceb5d2" = "wz-capi-coop|hook|tests::local_query::a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer|"
 "wz-capi-coop:tests::local_query::a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer:b3ceb5d2 local-queryable" = ""
 "wz-capi-coop:tests::local_query::a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer:b3ceb5d2 transport-shm" = ""
