@@ -1489,6 +1489,65 @@ fn a_session_counts_its_entities_from_a_place_of_its_own_where_it_joins_a_group(
     });
 }
 
+/// A token a node said behind its last JOIN, or as it opened, is told gone where the node ends without
+/// a word and starts again within its lease, at its address and under its zid, and declares none: once,
+/// within a lease of its start. No JOIN says of such a life that it sent anything, so the one that
+/// begins the next may be taken for one of the same life come late. The CONTROLs are the token told
+/// there, and that no JOIN left the node behind it. Turned red by a life so begun taken for the same
+/// (`PeerSlot::began_again`), or by the group not asked then for its members' tokens
+/// (`NodeDebt::may_have_said`). Run under each seed of `SEEDS`.
+#[test]
+fn a_token_said_behind_the_last_join_ends_with_its_life() {
+    const JOIN_MS: u64 = 1_000;
+    const LEASE_MS: u64 = JOIN_MS * 4;
+    const SOON_MS: u64 = 250;
+    const NODE: u8 = 2;
+    each_seed(|seed| {
+        for (settled, down_ms) in [(false, 50), (false, 2_000), (true, 50), (true, 2_000)] {
+            let case = format!("settled {settled}, down {down_ms} ms, seed {seed:#x}");
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let config = |member| {
+                let mut config = member_config(member, GROUP);
+                config.groups[0].profile.join_interval_ms = JOIN_MS;
+                config.groups[0].profile.lease_ms = LEASE_MS;
+                config
+            };
+            let watcher = turns.open(&network, 1, config(1)).expect("it joins");
+            let told = watch_alive_with(&watcher, "demo/alive/**", false);
+            turns.for_ms(300);
+            let first = turns.open(&network, NODE, config(NODE)).expect("it joins");
+            let joins = || {
+                let beacons = network.beacons.lock().unwrap();
+                beacons.iter().filter(|from| **from == NODE).count()
+            };
+            if settled {
+                turns.for_ms(2 * JOIN_MS);
+                let before = joins();
+                turns.until("CONTROL: a JOIN of the node", || joins() > before);
+            }
+            let before = joins();
+            says(&first, &key_of(NODE));
+            turns.until("CONTROL: the token", || *told.lock().unwrap() == [true]);
+            assert!(!settled || joins() == before, "CONTROL: {case}");
+
+            network.unheard.lock().unwrap().push((NODE, 1));
+            SessionDrive::close(&*first);
+            drop(first);
+            turns.for_ms(down_ms);
+            network.unheard.lock().unwrap().clear();
+            let again = turns.open_again(&network, NODE, config(NODE));
+            let again = again.expect("the node joins again");
+            turns.for_ms(LEASE_MS + SOON_MS);
+            assert_eq!(*told.lock().unwrap(), [true, false], "{case}");
+            turns.for_ms(2 * LEASE_MS);
+            assert_eq!(*told.lock().unwrap(), [true, false], "for good, {case}");
+            SessionDrive::close(&*again);
+            SessionDrive::close(&*watcher);
+        }
+    });
+}
+
 /// A node that ends without a word and is there again under its zid within its lease, with the token
 /// it held and one more, is told gone at neither, and each token alive once: it says the first by
 /// another id than before. The end of each is told once as it takes it back. Turned red by a token
