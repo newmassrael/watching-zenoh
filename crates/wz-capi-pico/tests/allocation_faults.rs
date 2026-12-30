@@ -546,14 +546,8 @@ fn run_once(call: Call, point: Option<Point>) {
         passed(&format!("the call returned {rc}"));
         let (balanced, dropped) = pair.close();
         passed("the sessions closed");
-        // The blocks made in the call that are still live once everything is closed, read where
-        // they are judged: a run whose call returned after its failure, and the run with no failure.
-        let left = if seen.fired || point.is_none() {
-            settled_window_blocks(SETTLE_BOUND, 0)
-        } else {
-            0
-        };
-        say_verdict(rc, &seen, opened, left, (balanced, dropped), answer);
+        let closed = (balanced, dropped);
+        say_verdict(rc, point.as_ref(), &seen, opened, 0, closed, answer);
     }
 }
 
@@ -603,13 +597,8 @@ fn run_host_open(open: HostOpen, point: Option<Point>) {
             close_session(listener);
         }
         passed("the sessions closed");
-        let left = if seen.fired || point.is_none() {
-            settled_window_blocks(SETTLE_BOUND, kept)
-        } else {
-            kept
-        };
         let answer = ListeningAnswer::default();
-        say_verdict(rc, &seen, 0, left, (true, true), answer);
+        say_verdict(rc, point.as_ref(), &seen, 0, kept, (true, true), answer);
     }
 }
 
@@ -624,18 +613,27 @@ unsafe fn close_session(session: &mut z_owned_session_t) {
     z_session_drop(z_session_move(session));
 }
 
-/// Print the verdict of a run for the process that started it (`parse_verdict`): the call's code,
-/// what its window saw, what opening the sessions before it allocated, what is left of it, whether
-/// every closure and every transport was let go, and the listening side's answer.
+/// Print the verdict of the run whose allocation at `point` failed, its sessions closed, for the
+/// process that started it (`parse_verdict`): the call's code, what its window saw, what opening the
+/// sessions before it allocated, what is left of it past the `kept` the process holds for its life,
+/// whether every closure and every transport was let go, and the listening side's answer.
 #[cfg(feature = "link-tcp")]
 fn say_verdict(
     rc: ZResult,
+    point: Option<&Point>,
     seen: &Seen,
     opened: u64,
-    left: u64,
+    kept: u64,
     (balanced, dropped): (bool, bool),
     answer: ListeningAnswer,
 ) {
+    // The blocks made in the call that are still live, read where they are judged: a run whose call
+    // returned after its failure, and the run with no failure.
+    let left = if seen.fired || point.is_none() {
+        settled_window_blocks(SETTLE_BOUND, kept)
+    } else {
+        kept
+    };
     let places: Vec<String> = seen
         .places
         .iter()
@@ -1074,25 +1072,25 @@ impl Tally {
 /// thread was made at the open, before the window.
 const LEFT_RERUNS: usize = 2;
 
-/// The run of `call` whose allocation at `point` fails, a process of its own.
+/// The run of `call` whose allocation at `point` fails, a process of its own with `variables`.
+fn run_at(call: Call, point: Option<&Point>, variables: &[(&str, &str)]) -> Ended {
+    let request = format!("{}:{}", call.name(), point_word(point));
+    run_child(call.test_name(), &request, variables)
+}
+
+/// What the run of `call` at `point` came to, `kept` blocks its process's own.
 fn run_point(call: Call, point: Option<&Point>, kept: u64) -> Outcome {
-    outcome(run_child(
-        call.test_name(),
-        &format!("{}:{}", call.name(), point_word(point)),
-        &[(KEPT_VARIABLE, &kept.to_string())],
-    ))
+    outcome(run_at(call, point, &[(KEPT_VARIABLE, &kept.to_string())]))
 }
 
 /// The library's frames under the allocation of `call` at `point`, innermost first: what the run of the same point writes with `SITE_VARIABLE` set.
 fn ending_site(call: Call, point: &Point) -> String {
     /// How many of the library's frames tell a site from the next that calls the same helper.
     const FRAMES: usize = 4;
-    let ended = run_child(
-        call.test_name(),
-        &format!("{}:{}", call.name(), point_word(Some(point))),
-        // No wait for what the call left: the run is read for its site alone.
-        &[(SITE_VARIABLE, "1"), (KEPT_VARIABLE, &u64::MAX.to_string())],
-    );
+    // No wait for what the call left: the run is read for its site alone.
+    let unread = u64::MAX.to_string();
+    let variables = [(SITE_VARIABLE, "1"), (KEPT_VARIABLE, unread.as_str())];
+    let ended = run_at(call, Some(point), &variables);
     let frames: Vec<&str> = ended
         .stderr
         .lines()
