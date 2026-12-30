@@ -200,6 +200,9 @@ wz-session-core = { path = "../wz-session-core", features = [
     # The number a Push sent both on a link and to a group carries, which `layer3_push.rs` hands
     # pico's own reader.
     "group-link-once",
+    # The digest of a node's list of keys in its JOIN, which `layer3_join.rs` hands pico's own
+    # reader.
+    "group-key-form",
     # R311y248 — the layer3 query VALUE byte-parity test
     # (layer3_request.rs::layer3_request_query_value_byte_equivalent) builds a
     # wz Query carrying the value ext via the production

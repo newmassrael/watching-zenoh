@@ -14608,8 +14608,9 @@ mod unicast_transport {
             }
             fn release(&self, _token: u64) {}
             #[cfg(feature = "link-capacity")]
-            fn port_refused(&self, _token: u64) -> bool {
+            fn port_refused(&self, _token: u64) -> Option<crate::link_admission::PortFull> {
                 self.past
+                    .then_some(crate::link_admission::PortFull { port: 0, most: 1 })
             }
         }
 
