@@ -17521,7 +17521,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &core.faces,
             now_us,
             &mut wz_runtime_coop::faces::OwingWaits::new_static(),
-            |_, _| false,
+            |_| false,
             &super::LeftStanding,
         );
     }
@@ -22597,64 +22597,73 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Send the puts kept for the end of the declarations of their links (`Self::keep_put`), which the
     /// close that began tells no more: each link begins chains from here on, and what it has no room
-    /// for is tried again for as long as the links' answers wait for room, where `waits` and some
-    /// thread but the program's steps makes that room. What is left then is let go of, counted lost
-    /// on its link.
+    /// for is tried again for as long as the close waits for what the session holds
+    /// (`Self::look_at_owed`). What is left then is let go of, counted lost
+    /// on its link and said in the log. What is left of the `given_us` the close waits for its links.
     #[cfg(wz_keeps_puts)]
     #[inline(always)]
-    pub(super) fn end_kept_puts(&self, waits: bool) {
+    pub(super) fn end_kept_puts(&self, given_us: u64) -> u64 {
         if self.answers_owed.owing_any() {
             cold_path();
-            self.end_kept_puts_of(waits);
+            return self.end_kept_puts_of(given_us);
         }
+        given_us
     }
 
     /// The puts of [`Self::end_kept_puts`], once some link is owed something.
     #[cfg(wz_keeps_puts)]
     #[inline(never)]
-    fn end_kept_puts_of(&self, waits: bool) {
+    fn end_kept_puts_of(&self, given_us: u64) -> u64 {
+        use last_writes::{say_left, LinksWait, NextLook};
         let keeps = || (self.direct.slots().enumerate()).any(|(at, _)| self.keeps_puts_at(at));
         if !keeps() {
-            return;
+            return given_us;
         }
-        let began_us = {
+        {
             let held = self.lock_called();
             for (at, face) in self.direct.slots().enumerate() {
                 if let Some(face) = face {
                     let _ = self.hold_chains_of(&held.0, at, face);
                 }
             }
-            held.0.now_us()
-        };
-        let waits = waits && !self.program_drives();
+        }
+        let mut wait = LinksWait::begun_at(self.read_out_clock_us(), given_us);
         loop {
             self.send_answers_owed();
             if !keeps() {
-                return;
+                return wait.left_us(self.read_out_clock_us());
             }
-            let held = self.lock_called();
             #[cfg(wz_runtime_link_owes)]
-            let _ = held.0.engine.transport.links.write_owed_now(&held.0.faces);
-            let spent_us = held.0.now_us().saturating_sub(began_us);
-            drop(held);
-            let left_us = self.owed_wait_us.saturating_sub(spent_us);
-            if !waits || left_us == 0 {
-                break;
+            {
+                let held = self.lock_called();
+                let _ = held.0.engine.transport.links.write_owed_now(&held.0.faces);
             }
-            self.rest_a_look(left_us);
+            match self.look_at_owed(&mut wait) {
+                NextLook::Now => {}
+                NextLook::After(us) => {
+                    self.rest_a_look(us);
+                    wait.rested(us);
+                }
+                NextLook::Never => break,
+            }
         }
+        let (mut links, mut messages) = (0_usize, 0_u32);
         for (at, face) in self.direct.slots().enumerate() {
             let Some(face) = face else {
                 continue;
             };
             let lost = self.answers_owed.let_go_puts_at(at, &face.words.owes);
             if lost != 0 {
+                links = links.saturating_add(1);
+                messages = messages.saturating_add(lost);
                 let held = self.lock_called();
                 #[cfg(feature = "link-facts")]
                 self.of_waited_link(&held.0, at, |link| link.count_refused_lost(lost));
                 drop(held);
             }
         }
+        say_left(links, messages);
+        wait.left_us(self.read_out_clock_us())
     }
 
     /// Keep `leg`, which the link of `actions`, the one of the face at place `at`, may not take
