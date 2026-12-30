@@ -702,7 +702,10 @@ zenoh-pico's. It is the build without `reader-never-waits` (`wz-capi-coop`'s fea
    program's link and connectivity events tell it; a message refused or dropped is answered to its
    sender and counted.
 4. A droppable message waits for the transmit lock and for its link's room no longer than
-   `wait_before_drop`, and is dropped and counted.
+   `wait_before_drop`, and is dropped and counted. A get's request that waits with nothing held
+   (`wz_request_waits`, `wz-capi-coop`'s `build.rs`) waits no longer than the get's own deadline
+   either, in every build: one no link took by then is refused by its call, and its callback is let go
+   of with nothing told; one a link took ends by its deadline, told once.
 5. What waits with it: every send behind the transmit lock, as zenoh-pico's senders wait for
    `_mutex_tx`, and, where the read makes the send, the read of every link of the session. A wait is
    made with the session's lock let go of where a second thread can need it: a put, a get and a

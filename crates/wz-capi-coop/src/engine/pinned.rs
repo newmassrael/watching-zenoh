@@ -187,6 +187,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
+#[cfg(all(test, feature = "std", feature = "liveliness", wz_counts_others))]
+std::thread_local! {
+    /// How many rows of tokens this thread read for the tokens let go of (`still_said`).
+    pub(crate) static TOKEN_ROWS_READ: core::cell::Cell<usize> =
+        const { core::cell::Cell::new(0) };
+}
+
 /// The links a token on `key` is still said over once one was taken out of a face's rows because
 /// the node that declared it was lost, beside the `holders` its caller counts: a face's one peer
 /// lost with its link (`Session::hand_lost_tokens`), a group's member with its lease or its Close
@@ -201,9 +208,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// so which of the links it hears is asked for each subscriber (`KeyHolders::reach`). Read under
 /// the hold that took the token: a row of another member of the group counts, and one whose own
 /// retraction is owed, so of nodes that all went, on whichever threads, the hold that takes the
-/// last row finds none and tells the key gone. A key nothing else of the session holds is said over
-/// none, which its count of holders tells with no row read (`TokenNews::said_alone`): the loss of a
-/// peer of many tokens reads the rows of the others for none of its own keys alone.
+/// last row finds none and tells the key gone. A key no other token is on is said over none, which
+/// the count of its tokens tells with no row read (`TokenNews::others`), and one the same id says
+/// over another link, as a node held twice or started again does, is found there by that id. So the
+/// loss of a peer of many tokens reads the rows of a face for those alone that another id says.
 // Out of line: the walk of the faces is made at a loss alone, by a body its caller's frame would
 // otherwise carry through every callback it makes.
 #[cfg(all(feature = "liveliness", wz_counts_others))]
@@ -218,21 +226,29 @@ pub(super) fn still_said<
     at: usize,
     mut holders: KeyHolders,
 ) -> KeyHolders {
-    if news.said_alone() {
-        return holders;
-    }
     let (own, said) = (at, news.sample());
-    for (at, place) in core.faces.held_places() {
-        let tokens = place.row.peer.tokens();
-        let says = if at == own {
-            tokens.iter().any(|(id, held)| {
-                held == said.keyexpr && id != said.token_id && tokens.holds(id, held, EntityId::MAX)
-            })
-        } else {
-            tokens.says(said.token_id, said.keyexpr)
-        };
-        if says {
-            holders.hold(link_sets::face_link(&place.row));
+    let mut unfound = news.others();
+    for by_id in [true, false] {
+        for (at, place) in core.faces.held_places() {
+            if unfound == 0 {
+                return holders;
+            }
+            let tokens = place.row.peer.tokens();
+            let says = if by_id {
+                at != own && tokens.holds(said.token_id, said.keyexpr, EntityId::MAX)
+            } else {
+                tokens.iter().any(|(id, held)| {
+                    #[cfg(all(test, feature = "std"))]
+                    TOKEN_ROWS_READ.set(TOKEN_ROWS_READ.get() + 1);
+                    held == said.keyexpr
+                        && (at, id) != (own, said.token_id)
+                        && tokens.holds(id, held, EntityId::MAX)
+                })
+            };
+            if says {
+                holders.hold(link_sets::face_link(&place.row));
+                unfound = unfound.saturating_sub(usize::from(by_id));
+            }
         }
     }
     holders
