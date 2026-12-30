@@ -8615,6 +8615,7 @@ fn outcome_of(fate: GetFate) -> wz_capi_port::GetOutcome {
         GetFate::Lost => wz_capi_port::GetOutcome::Cut,
         GetFate::Unasked => wz_capi_port::GetOutcome::Unasked,
         GetFate::Holed | GetFate::Short => wz_capi_port::GetOutcome::Holed,
+        GetFate::HoledEarlier => wz_capi_port::GetOutcome::HoledEarlier,
         GetFate::Standing | GetFate::Answered | GetFate::Unlinked | GetFate::Refused => {
             wz_capi_port::GetOutcome::Answered
         }
