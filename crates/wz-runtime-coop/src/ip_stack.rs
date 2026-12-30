@@ -1274,6 +1274,16 @@ where
         )
     }
 
+    fn choose_group_interface(
+        &self,
+        group: &mut wz_session_core::group_locator::UdpGroup,
+        #[cfg(feature = "link-settings")] carrier: wz_session_core::link_settings::LinkCarrier,
+    ) -> bool {
+        #[cfg(feature = "link-settings")]
+        let _ = carrier;
+        self.groups.choose_interface(group)
+    }
+
     fn groups_apart(&self) -> crate::group_transport::GroupsApart {
         self.groups.groups_apart()
     }

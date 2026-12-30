@@ -449,6 +449,15 @@ fn main() {
             println!("cargo:rustc-cfg=wz_leaves_declares");
         }
     }
+    // The one thread that reads the links hands their answers too: a step of a link whose get's call
+    // took long ends there, and the other links are read (`src/engine/direct.rs`, `CALLS_US`).
+    println!("cargo:rustc-check-cfg=cfg(wz_long_calls_end_step)");
+    if !threads
+        && set("CARGO_FEATURE_QUERY")
+        && (set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP"))
+    {
+        println!("cargo:rustc-cfg=wz_long_calls_end_step");
+    }
     // A face's send place is a lock another thread may hold with nothing of the session held, so
     // a holder of the session's lock only tries it and a placing takes it before that lock. In
     // the one-lock form every take of it is made under the session's lock, and with no other

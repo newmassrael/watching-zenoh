@@ -55,6 +55,8 @@ mod pico_abi_option_layout;
 ))]
 mod quic_listen_cert;
 mod region_pages;
+#[cfg(all(feature = "scout", target_os = "linux"))]
+mod scout_device_down;
 #[cfg(all(
     target_os = "linux",
     feature = "object-pool",

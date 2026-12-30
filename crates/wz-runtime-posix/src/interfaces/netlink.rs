@@ -184,6 +184,8 @@ fn entry<'a>(name: &'a [u8], index: u32, flags: i32, address: Option<IpAddr>) ->
         up: flags & libc::IFF_UP != 0,
         running: flags & libc::IFF_RUNNING != 0,
         multicast: flags & libc::IFF_MULTICAST != 0,
+        #[cfg(feature = "host-multicast")]
+        loopback: flags & libc::IFF_LOOPBACK != 0,
         address,
     }
 }

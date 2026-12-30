@@ -36,8 +36,8 @@ use wz_capi_pico::config_policy::{
 use wz_capi_pico::device_requires::zext_config_get_device_requires;
 use wz_capi_pico::key_ids::{zext_config_set_key_ids, zext_config_set_key_wire_form};
 use wz_capi_pico::result::{
-    ZResult, ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_CONFIG_FAILED_INSERT, Z_ERR_CONFIG_INVALID_VALUE,
-    Z_OK,
+    ZResult, ZEXT_ERR_POLICY_OFF, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_FAILED_INSERT,
+    Z_ERR_CONFIG_INVALID_VALUE, Z_OK,
 };
 use wz_capi_pico::{
     z_config_clone, z_config_default, z_config_drop, z_config_loan, z_config_loan_mut,
@@ -69,15 +69,16 @@ fuzz_target!(|data: &[u8]| {
             0 => {
                 let text = r.c_field();
                 // The document writes its members other than `zext` to the config's keys, which
-                // may have no room left for them.
-                twice(
-                    "config_document",
-                    &[Z_OK, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_CONFIG_FAILED_INSERT],
-                    || {
-                        // SAFETY: `loan` is a live config; `text` is NUL-terminated.
-                        unsafe { zext_config_apply_document(loan, text.as_ptr()) }
-                    },
-                );
+                // may have no room left for them. A build that reads `zext/e2e` tells a catalog of a
+                // shape it does not take yet apart from a wrong one (config.h).
+                let mut codes = vec![Z_OK, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_CONFIG_FAILED_INSERT];
+                if cfg!(feature = "config-e2e") {
+                    codes.push(ZEXT_ERR_UNSUPPORTED);
+                }
+                twice("config_document", &codes, || {
+                    // SAFETY: `loan` is a live config; `text` is NUL-terminated.
+                    unsafe { zext_config_apply_document(loan, text.as_ptr()) }
+                });
             }
             1 => {
                 let (policy, value) = (r.c_field(), r.c_field());

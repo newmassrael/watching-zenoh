@@ -1997,6 +1997,27 @@ pub trait BoxedLinkDriver {
         false
     }
 
+    /// Whether the link is written on the one thread a program steps its session on
+    /// (`app-link`), so that a message another thread sends waits for a step
+    /// ([`Self::left_to_step`]). The default is a link any thread writes.
+    #[cfg(feature = "app-link")]
+    fn is_stepped(&self) -> bool {
+        false
+    }
+
+    /// Whether a message of the calling thread's waits for the program's next step, asked before it
+    /// is written of a link that is stepped ([`Self::is_stepped`]): the link then says that it owes
+    /// a write until that step made it ([`Self::step_writes`]).
+    #[cfg(feature = "app-link")]
+    fn left_to_step(&self) -> bool {
+        false
+    }
+
+    /// The program's step writes what the link was left ([`Self::left_to_step`]), as far as the
+    /// program takes it now.
+    #[cfg(feature = "app-link")]
+    fn step_writes(&self) {}
+
     /// Whether the link ended as a send waited in it for room, or for what that send had begun,
     /// asked by that send's owner once the send failed and forgotten as it is answered: such a send
     /// is one its link failed, where one made as the link had ended is one more made after its

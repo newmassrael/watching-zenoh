@@ -54,7 +54,7 @@ pub struct wz_capi_c_session_step_report_t {
     /// the config named one): 0 with input held for the next step, `UINT32_MAX` with nothing due.
     pub next_due_ms: u32,
     /// The datagrams its transport counted lost since the last report
-    /// (`AppTransport::count_send_not_made`), in a session the application drives.
+    /// (`LinkWaits::take_sends_not_made`), in a session the application drives.
     pub sends_not_made: u32,
     /// Writes (puts, deletes, gets) refused since the last report for want of a link up, in a
     /// session the application drives.

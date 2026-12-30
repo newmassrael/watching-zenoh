@@ -639,6 +639,16 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
         }
     }
 
+    // As the calls: the program's alone loses one.
+    fn take_sends_not_made(&self) -> u32 {
+        match &self.0 {
+            Sides::System(system) => system.take_sends_not_made(),
+            Sides::Program(program) => program.take_sends_not_made(),
+            #[cfg(feature = "link-settings")]
+            Sides::Both(_, program) => program.waits.take_sends_not_made(),
+        }
+    }
+
     type Wake = StackWake;
 
     // One stack's own wake, counted; over both, the one wake the program's links wake as well, so
@@ -1422,6 +1432,32 @@ where
         }
     }
 
+    // The stack that joins the group names its interface.
+    fn choose_group_interface(
+        &self,
+        group: &mut wz_session_core::group_locator::UdpGroup,
+        #[cfg(feature = "link-settings")] carrier: LinkCarrier,
+    ) -> bool {
+        match self {
+            Self::Left(links) => links.choose_group_interface(
+                group,
+                #[cfg(feature = "link-settings")]
+                carrier,
+            ),
+            Self::Right(links) => links.choose_group_interface(
+                group,
+                #[cfg(feature = "link-settings")]
+                carrier,
+            ),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => {
+                both.program.choose_group_interface(group, carrier)
+            }
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => both.system.choose_group_interface(group, carrier),
+        }
+    }
+
     fn groups_apart(&self) -> crate::group_transport::GroupsApart {
         match self {
             Self::Left(links) => links.groups_apart(),
@@ -1790,6 +1826,13 @@ mod tests {
         fn groups_apart(&self) -> crate::group_transport::GroupsApart {
             crate::group_transport::GroupsApart::ByNothing
         }
+        fn choose_group_interface(
+            &self,
+            group: &mut wz_session_core::group_locator::UdpGroup,
+            #[cfg(feature = "link-settings")] _: wz_session_core::link_settings::LinkCarrier,
+        ) -> bool {
+            group.name_iface("first0")
+        }
 
         fn waits(&self) -> Room<true> {
             Room
@@ -1878,6 +1921,13 @@ mod tests {
         type Waits = Room<false>;
         fn groups_apart(&self) -> crate::group_transport::GroupsApart {
             crate::group_transport::GroupsApart::ByNothing
+        }
+        fn choose_group_interface(
+            &self,
+            group: &mut wz_session_core::group_locator::UdpGroup,
+            #[cfg(feature = "link-settings")] _: wz_session_core::link_settings::LinkCarrier,
+        ) -> bool {
+            group.name_iface("second0")
         }
 
         fn waits(&self) -> Room<false> {
@@ -2259,6 +2309,50 @@ mod tests {
             ],
             [true, false]
         );
+    }
+
+    /// The interface a group's endpoint leaves open is named by the stack that joins the group: the
+    /// chosen one, and of both the one the group is stated to ride. Turned red by an either that
+    /// names it by the other stack, or by none.
+    #[test]
+    fn an_interface_left_open_is_named_by_the_stack_that_joins_the_group() {
+        let named = |links: &Both, #[cfg(feature = "link-settings")] on: LinkCarrier| {
+            let mut group = wz_session_core::group_locator::parse_group_locator(
+                "udp/239.1.2.3:7447#iface=auto",
+                wz_session_core::group_locator::PairRule::OF_THE_BUILD,
+            )
+            .expect("a group");
+            let group = group.udp_mut().expect("a UDP group");
+            assert!(links.choose_group_interface(
+                group,
+                #[cfg(feature = "link-settings")]
+                on,
+            ));
+            alloc::string::String::from(group.iface().expect("a name"))
+        };
+        #[cfg(not(feature = "link-settings"))]
+        assert_eq!([named(&left()), named(&right())], ["first0", "second0"]);
+        #[cfg(feature = "link-settings")]
+        {
+            let both: Both = EitherLinks::both(First, Second);
+            for (links, on, name) in [
+                (left(), LinkCarrier::Config, "first0"),
+                (right(), LinkCarrier::Config, "second0"),
+                (both, LinkCarrier::System, "first0"),
+                (
+                    EitherLinks::both(First, Second),
+                    LinkCarrier::Program,
+                    "second0",
+                ),
+                (
+                    EitherLinks::both(First, Second),
+                    LinkCarrier::Config,
+                    "second0",
+                ),
+            ] {
+                assert_eq!(named(&links, on), name, "{on:?}");
+            }
+        }
     }
 
     #[test]

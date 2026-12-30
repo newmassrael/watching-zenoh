@@ -1,0 +1,16 @@
+summary = '''
+A udp/ group whose endpoint states #iface=auto, by a key, a document, a dialled locator or
+zext_config_group, is joined on the first interface, in the order the host lists them, that is up
+with a carrier, carries multicast, is not a loopback and holds an address of the group's family, and the session keeps
+to that interface by its name. Where there is none, the open answers as for a name no interface has now,
+or waits the same; the loopback and the host's default are not taken. An interface called auto is the
+one meant, as before. The word was the name of an interface before and nothing else, so the group was
+refused, or waited for with nothing joined. Two groups of one address on one port, one of which leaves
+its interface so, are refused with ZEXT_ERR_GROUP_DESTINATION_UNKNOWN. A group on a program's transport
+is left to the program.
+'''
+change = "meaning"
+reason = '''
+The owner decided on 2026-12-30 that the library takes the word as the first interface a group can be carried on. An open that answered Z_OK and joined nothing told a program that wrote the word nothing of it.
+'''
+approved_by = "the owner's delegate, 2026-12-30"

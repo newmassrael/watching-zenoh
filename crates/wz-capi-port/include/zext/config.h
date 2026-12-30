@@ -134,10 +134,28 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * ZEXT_ERR_TRANSPORT_OPEN_FAILED whatever else the config names and whatever
  * exit_on_failure states, by a key, a document or zext_config_group alike,
  * since no later try finds it; one that no host has now is waited for. So on
- * POSIX hosts, but for a link the program's transport carries. A member zenoh
- * has and a zenoh-pico session has no counterpart of (transport/unicast,
- * connect/retry, scouting/delay, timestamping/drop_future_timestamp,
- * adminspace, routing, ...) is stepped over, and one that states something,
+ * POSIX hosts, but for a link the program's transport carries. A udp/ group
+ * whose endpoint states #iface=auto, in lower case, listened on or dialled,
+ * leaves the interface to the library: it is joined on the first interface, in
+ * the order the host lists them (getifaddrs, GetAdaptersAddresses on Windows),
+ * that is up with a carrier (OperStatus up on Windows), carries multicast, is
+ * not a loopback and holds an address of the group's family, and sends from the
+ * first of those addresses; one the join would refuse by its name, unplugged or
+ * down, is passed over. The session then keeps to that interface as if the
+ * endpoint had named it: gone, it is waited for, and no other takes its place.
+ * Until a join stood the interface is chosen again at each try. Where no
+ * interface is fit, the word reads as a name no interface has now: the open
+ * refuses it or waits for it the same, and joins neither the loopback nor the
+ * host's default. An interface that is called auto
+ * is the one meant. The log names the interface chosen, and the locator the
+ * links of the group's members start at (z_link_src) names it in place of the
+ * word: on Windows by the adapter's own name, "{" to "}". Since revision
+ * @abi-revision(group-interface-auto); before, the word was a name as any
+ * other.
+ * A member zenoh has and a zenoh-pico session has no counterpart of
+ * (transport/unicast, connect/retry, scouting/delay,
+ * timestamping/drop_future_timestamp, adminspace, routing, ...) is stepped
+ * over, and one that states something,
  * other than null, false or empty, is named in the log as the session opens, as
  * a warning, since it changes nothing here. Five of them ask for a protection
  * no session of this library gives, and z_open refuses a config whose document

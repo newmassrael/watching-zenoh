@@ -1445,6 +1445,12 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
         state.send_unframed(&mut io, datagram)
     }
 
+    /// Whether the place holds a batch open for the messages after it.
+    #[cfg(all(feature = "app-link", wz_bands_share_ring))]
+    pub(crate) fn holds_batch(&self) -> bool {
+        self.state.len != 0
+    }
+
     /// Whether the batch window is open.
     pub fn windowed(&self) -> bool {
         self.state.windowed()
