@@ -37,7 +37,9 @@ pub struct FinalHold {
     /// of a program, one each.
     holds: u16,
     /// How many of `holds` are keeps of programs, at most the most a byte counts: what tells a
-    /// keep's hold from a call's, so a keep given back twice lets go of no call's hold.
+    /// keep's hold from a call's, so a keep given back twice lets go of no call's hold. Of a row
+    /// nothing holds, how many queries numbered next after `rid` owe their Finals by it too
+    /// ([`FinalHolds::join_ends`]).
     keeps: u8,
     /// The query's QoS, which each reply to it takes, written as its queryables are about to be
     /// asked ([`FinalHolds::answering`]).
@@ -57,10 +59,19 @@ pub struct RefusedReplies {
     /// Where the query's row lies among the table's, which moves down as one before it goes.
     row: u16,
     /// Which of `prints` no link counts lost yet ([`FinalHolds::say_refused`]), a bit each
-    /// ([`refused_bit`]).
+    /// ([`refused_bit`]), or, with [`COUNTED`], how many replies of the queries whose Finals the row
+    /// joined ([`FinalHolds::join_ends`]).
     #[cfg(feature = "link-loss-count")]
-    unsaid: u8,
+    unsaid: u16,
 }
+
+/// The bit of `RefusedReplies::unsaid` that says the others are a count.
+#[cfg(feature = "link-loss-count")]
+const COUNTED: u16 = 1 << 15;
+
+// The count of a row that joined as many queries as it can, each refused as many as are kept.
+#[cfg(feature = "link-loss-count")]
+const _: () = assert!((u8::MAX as usize + 1) * REFUSED_KEPT < COUNTED as usize);
 
 /// The replies refused for want of room a query knows as they are made again: as many as the queryables
 /// that answer it may each be refused one of at once. One more ends its answer with an Err though each
@@ -69,8 +80,8 @@ pub(crate) const REFUSED_KEPT: usize = if cfg!(target_os = "none") { 2 } else { 
 
 /// The bit of `RefusedReplies::unsaid` that is of the place `at` of `RefusedReplies::prints`.
 #[cfg(feature = "link-loss-count")]
-const fn refused_bit(at: usize) -> u8 {
-    1u8.wrapping_shl(at as u32)
+const fn refused_bit(at: usize) -> u16 {
+    1u16.wrapping_shl(at as u32)
 }
 
 impl RefusedReplies {
@@ -90,6 +101,16 @@ impl RefusedReplies {
         #[cfg(not(feature = "link-loss-count"))]
         let _ = at;
     }
+
+    /// How many replies no link counts lost yet.
+    #[cfg(feature = "link-loss-count")]
+    const fn unsaid(&self) -> u32 {
+        if self.unsaid & COUNTED != 0 {
+            (self.unsaid & !COUNTED) as u32
+        } else {
+            self.unsaid.count_ones()
+        }
+    }
 }
 
 impl FinalHold {
@@ -101,9 +122,77 @@ impl FinalHold {
         self.holds > 0
     }
 
+    /// How many queries numbered next after the row's own owe their Finals by it too.
+    const fn more(&self) -> u8 {
+        if self.is_live() {
+            0
+        } else {
+            self.keeps
+        }
+    }
+
+    /// The request id next after those of the queries the row stands for.
+    const fn next_rid(&self) -> RequestId {
+        self.rid.wrapping_add(self.more() as u32).wrapping_add(1)
+    }
+
+    /// Whether the row is of the query `rid` of the link `generation` keys, its Final left or not.
+    const fn stands_for(&self, generation: u32, rid: RequestId) -> bool {
+        self.generation == generation && rid.wrapping_sub(self.rid) <= self.more() as u32
+    }
+
     /// Whether the row is of the query `of` names, its Final left or not.
     const fn answers(&self, of: &UnsentFinal) -> bool {
-        self.generation == of.generation && self.rid == of.rid
+        self.stands_for(of.generation, of.rid)
+    }
+
+    /// Whether both rows stand for Finals owed alone, of the same link.
+    const fn owes_beside(&self, other: &Self) -> bool {
+        !self.is_live()
+            && !other.is_live()
+            && self.generation == other.generation
+            && self.at == other.at
+    }
+
+    /// The Finals of `self` and `other` owed by one row, where they are the same but for their
+    /// numbers, which follow one another, and for the Err of the very first, which may have left:
+    /// `None` where they are not, or are more than a row counts, and where a reply of either waits in
+    /// a held frame, which only its own Final is told of.
+    fn joined(&self, other: &Self) -> Option<Self> {
+        let (first, next) = if self.next_rid() == other.rid {
+            (self, other)
+        } else if other.next_rid() == self.rid {
+            (other, self)
+        } else {
+            return None;
+        };
+        let (went, behind) = (first.marks.went(), next.marks.went());
+        // A link takes an Err and not the Final behind it, so the ends past it are owed theirs still.
+        let told = went == Went::Told
+            && first.more() == 0
+            && matches!(behind.ends_as(), Went::Cut | Went::Unasked);
+        let alike = self.owes_beside(other)
+            && self.owed() == other.owed()
+            && (told || went.ends_as() == behind.ends_as())
+            && !self.marks.waits_held()
+            && !other.marks.waits_held()
+            && !next.first_told();
+        let keeps = first.more().checked_add(next.more())?.checked_add(1)?;
+        let mut marks = first.marks;
+        if told {
+            marks.set_went(behind);
+        }
+        marks.set(Marks::FIRST_TOLD, told || first.first_told());
+        alike.then_some(Self {
+            keeps,
+            marks,
+            ..*first
+        })
+    }
+
+    /// Whether the Err of the first query of several the row stands for left.
+    const fn first_told(&self) -> bool {
+        self.more() > 0 && self.marks.has(Marks::FIRST_TOLD)
     }
 
     /// The QoS of the Final the query owes, once it owes one.
@@ -127,6 +216,9 @@ impl Marks {
     const OWES: u8 = 1;
     /// The query's parameters accept a reply on any key ([`ReplyKeyExpr::Any`]).
     const ANY_KEY: u8 = 1 << 1;
+    /// Of a row that stands for the Finals of several queries, whose replies are all made: the Err of
+    /// the first left ([`FinalHolds::cut_told`]).
+    const FIRST_TOLD: u8 = Self::ANY_KEY;
     /// A reply made while a call of the query ran raised the hold on its link's replies, which the
     /// end of that call lets go of ([`FinalHolds::take_raised`]). Set only with [`Self::CALLING`].
     const RAISED: u8 = 1 << 2;
@@ -153,13 +245,22 @@ impl Marks {
         }
     }
 
+    /// Whether a reply told as sent waits in its link's open frame.
+    const fn waits_held(self) -> bool {
+        #[cfg(feature = "query-replies-with-final")]
+        return self.has(Self::HELD);
+        #[cfg(not(feature = "query-replies-with-final"))]
+        false
+    }
+
     const fn went(self) -> Went {
         match self.0 >> Self::WENT {
             0 => Went::Whole,
             1 => Went::Refused,
             2 => Went::Cut,
             3 => Went::Short,
-            _ => Went::Told,
+            4 => Went::Told,
+            _ => Went::Unasked,
         }
     }
 
@@ -185,6 +286,19 @@ enum Went {
     Short,
     /// The Err left ([`FinalHolds::cut_told`]): the Final alone is owed.
     Told,
+    /// No queryable was asked, for want of a row ([`FinalHolds::keep_end`]).
+    Unasked,
+}
+
+impl Went {
+    /// What leaves before the Final once nothing holds the query: the same Err however the answer
+    /// was cut.
+    const fn ends_as(self) -> Self {
+        match self {
+            Self::Refused | Self::Short => Self::Cut,
+            other => other,
+        }
+    }
 }
 
 /// What a reply to a query is built from, read where its row keeps it ([`FinalHolds::answer_of`]).
@@ -547,7 +661,8 @@ impl<P: Storage> FinalHolds<P> {
         self.quota.get()
     }
 
-    /// Whether a Request that arrives now takes a row.
+    /// Whether a row is free: a Request that arrives with none takes one where the Finals owed, joined
+    /// ([`Self::join_ends`]), leave one.
     pub fn has_room(&self) -> bool {
         self.holds.free_slots() > 0
             && self
@@ -624,29 +739,112 @@ impl<P: Storage> FinalHolds<P> {
         marks.set(Marks::ANY_KEY, any_key);
         // Where the policy's tables hold no values (the region policy's, whose tables keep no
         // stage of a peer's) no row is taken, as where every row is.
-        let taken = self
-            .quota
-            .admits_in::<P>(self.holds.len().saturating_add(1))
-            && matches!(
-                P::when_grows(Put {
-                    rows: &mut self.holds,
-                    row: FinalHold {
-                        generation: generation_key(generation),
-                        rid,
-                        at: u16::try_from(at).unwrap_or(u16::MAX),
-                        holds: 1,
-                        keeps: 0,
-                        qos,
-                        due: QosLevel::DEFAULT,
-                        marks,
-                    },
-                }),
-                Ok(true)
-            );
+        let taken = self.put(FinalHold {
+            generation: generation_key(generation),
+            rid,
+            at: u16::try_from(at).unwrap_or(u16::MAX),
+            holds: 1,
+            keeps: 0,
+            qos,
+            due: QosLevel::DEFAULT,
+            marks,
+        });
         if !taken {
             self.refused = self.refused.saturating_add(1);
         }
         taken
+    }
+
+    /// Put `row` in the table, where a row is free or the Finals owed leave one ([`Self::join_ends`]):
+    /// whether it did.
+    fn put(&mut self, row: FinalHold) -> bool {
+        (self.has_room() || self.join_ends())
+            && matches!(
+                P::when_grows(Put {
+                    rows: &mut self.holds,
+                    row,
+                }),
+                Ok(true)
+            )
+    }
+
+    /// Owe the Finals of queries numbered one after another by one row each run, where they are the
+    /// same but for their numbers: a peer that asks on and reads nothing is owed many, and each needs a
+    /// row of its own only while its query is answered. Whether a row is free then.
+    #[cold]
+    #[inline(never)]
+    fn join_ends(&mut self) -> bool {
+        let mut at = 1usize;
+        while let Some(row) = self.holds.get(at) {
+            // The Finals of a link are looked at in the order its queries came, so the one before is
+            // the one whose number a row's follows.
+            let before = self
+                .holds
+                .iter()
+                .take(at)
+                .rposition(|before| before.owes_beside(row));
+            let one = before.and_then(|to| Some((to, self.holds.get(to)?.joined(row)?)));
+            match one {
+                Some((to, one)) => self.join(to, at, one),
+                None => at = at.saturating_add(1),
+            }
+        }
+        self.has_room()
+    }
+
+    /// The row at `to` stands for the Finals of the one at `at` too, as `one`, which goes: what of
+    /// the replies refused of either is still to be counted lost is the first's to say.
+    fn join(&mut self, to: usize, at: usize, one: FinalHold) {
+        #[cfg(feature = "link-loss-count")]
+        {
+            let unsaid = self.unsaid_of(to).saturating_add(self.unsaid_of(at));
+            if unsaid > 0 {
+                let of = self.refused_of(to).or_else(|| self.refused_of(at));
+                let (kept, row) = (
+                    of.and_then(|of| self.refused_replies.get_mut(of)),
+                    u16::try_from(to),
+                );
+                if let (Some(refused), Ok(row)) = (kept, row) {
+                    refused.row = row;
+                    refused.unsaid = u16::try_from(unsaid).unwrap_or(!COUNTED) | COUNTED;
+                }
+            }
+        }
+        if let Some(row) = self.holds.get_mut(to) {
+            *row = one;
+        }
+        let _ = self.drop_row(at);
+    }
+
+    /// Owe the Final `of`, of a query no row holds, as the Final a row keeps is
+    /// ([`Self::row_final_at`]): whether there is a place for it, in a row of its own or in one of a
+    /// Final it follows or goes before.
+    pub fn keep_end(&mut self, of: &UnsentFinal) -> bool {
+        let mut marks = Marks::default();
+        marks.set(Marks::OWES, true);
+        marks.set_went(match of.behind {
+            // The Final alone is owed.
+            ErrFirst::Nothing => Went::Told,
+            ErrFirst::Refusal => Went::Unasked,
+            ErrFirst::Cut => Went::Cut,
+        });
+        let end = FinalHold {
+            generation: of.generation,
+            rid: of.rid,
+            at: of.at,
+            holds: 0,
+            keeps: 0,
+            qos: QosLevel::DEFAULT,
+            due: of.qos,
+            marks,
+        };
+        for row in self.holds.iter_mut() {
+            if let Some(one) = row.joined(&end) {
+                *row = one;
+                return true;
+            }
+        }
+        self.put(end)
     }
 
     /// The place of the engine the query of `rid` on link `generation` came by, which its replies
@@ -781,7 +979,7 @@ impl<P: Storage> FinalHolds<P> {
         }
         self.refused_of(at)
             .and_then(|of| self.refused_replies.get(of))
-            .map_or(0, |refused| refused.unsaid.count_ones())
+            .map_or(0, RefusedReplies::unsaid)
     }
 
     /// No link of the build counts a lost reply.
@@ -874,7 +1072,7 @@ impl<P: Storage> FinalHolds<P> {
         for refused in self.refused_replies.iter_mut() {
             let row = self.holds.get(usize::from(refused.row));
             if row.is_some_and(|row| row.generation == generation_key(generation)) {
-                lost = lost.saturating_add(refused.unsaid.count_ones());
+                lost = lost.saturating_add(refused.unsaid());
                 refused.unsaid = 0;
             }
         }
@@ -911,7 +1109,8 @@ impl<P: Storage> FinalHolds<P> {
     }
 
     /// A reply of the query `of` names, told as sent, was lost: the query takes no other reply and its
-    /// Final leaves behind an Err ([`Self::is_short`]), its row kept or let go of as before.
+    /// Final leaves behind an Err ([`Self::is_short`]), its row kept or let go of as before. The Finals
+    /// owed by one row with it leave behind one too: it says too much of them and loses nothing.
     pub fn fall_short(&mut self, of: &UnsentFinal) {
         if let Some(row) = self.holds.iter_mut().find(|row| row.answers(of)) {
             row.marks.set_went(row.marks.went().max(Went::Short));
@@ -933,7 +1132,11 @@ impl<P: Storage> FinalHolds<P> {
     pub fn cut_told(&mut self, of: &UnsentFinal) {
         let mut owed = self.holds.iter_mut().filter(|row| !row.is_live());
         if let Some(row) = owed.find(|row| row.answers(of)) {
-            row.marks.set_went(Went::Told);
+            if row.more() > 0 {
+                row.marks.set(Marks::FIRST_TOLD, true);
+            } else {
+                row.marks.set_went(Went::Told);
+            }
         }
     }
 
@@ -1039,7 +1242,7 @@ impl<P: Storage> FinalHolds<P> {
     pub fn has_row(&self, generation: u64, rid: RequestId) -> bool {
         self.holds
             .iter()
-            .any(|h| h.generation == generation_key(generation) && h.rid == rid)
+            .any(|h| h.stands_for(generation_key(generation), rid))
     }
 
     /// The query of `rid` on link `generation` owes its Final, of `qos`: it leaves when the last
@@ -1110,7 +1313,7 @@ impl<P: Storage> FinalHolds<P> {
 
     /// Whether a program keeps one of the queries past its callback.
     pub fn keeps_a_query(&self) -> bool {
-        self.holds.iter().any(|row| row.keeps > 0)
+        self.holds.iter().any(|row| row.is_live() && row.keeps > 0)
     }
 
     /// Let go of one keep of the query of `rid` on link `generation`, which a program keeps: as
@@ -1201,7 +1404,7 @@ impl<P: Storage> FinalHolds<P> {
             if let Some(row) = self.holds.get(at) {
                 send(row.rid, row.owed().unwrap_or(QosLevel::DEFAULT));
             }
-            if !self.drop_row(at) {
+            if !self.end_goes(at) {
                 break;
             }
         }
@@ -1230,6 +1433,8 @@ impl<P: Storage> FinalHolds<P> {
         if hold.is_live() {
             return None;
         }
+        // A row nothing holds counts its keeps no more, but the queries it stands for.
+        hold.keeps = 0;
         let due = hold.owed();
         // No Err says that an answer was cut in a build that writes none.
         #[cfg(not(feature = "query-reply-err"))]
@@ -1245,7 +1450,8 @@ impl<P: Storage> FinalHolds<P> {
     /// it ([`Self::final_left`]): what an engine whose link may have no room for a Final does, so
     /// the Final is sent again rather than lost and the row stays the query's one reservation until
     /// it leaves. A row so kept counts against the table's quota as a held one does, which is what
-    /// bounds the Finals owed.
+    /// bounds the Finals owed: those numbered one after another share a row once none is free
+    /// ([`Self::join_ends`]).
     pub fn keeping_finals<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let before = core::mem::replace(&mut self.keeps, true);
         let answer = f(self);
@@ -1263,7 +1469,11 @@ impl<P: Storage> FinalHolds<P> {
                 rid: row.rid,
                 at: row.at,
                 qos: row.owed().unwrap_or(QosLevel::DEFAULT),
-                behind: ErrFirst::Nothing,
+                behind: if row.marks.went() == Went::Unasked && !row.first_told() {
+                    ErrFirst::Refusal
+                } else {
+                    ErrFirst::Nothing
+                },
             })
     }
 
@@ -1275,11 +1485,12 @@ impl<P: Storage> FinalHolds<P> {
             .holds
             .iter()
             .position(|row| !row.is_live() && row.answers(&of))?;
-        let went = self.holds.get(row)?.marks.went();
+        let first = self.holds.get(row)?;
+        let went = first.marks.went();
         Some(RowFinal {
             of,
             short: went != Went::Whole,
-            untold: went != Went::Whole && went != Went::Told,
+            untold: went.ends_as() == Went::Cut && !first.first_told(),
             #[cfg(feature = "link-loss-count")]
             unsaid: self.unsaid_of(row),
         })
@@ -1292,7 +1503,21 @@ impl<P: Storage> FinalHolds<P> {
             .holds
             .iter()
             .position(|h| !h.is_live() && h.generation == unsent.generation && h.rid == unsent.rid);
-        row.is_some_and(|row| self.drop_row(row))
+        row.is_some_and(|row| self.end_goes(row))
+    }
+
+    /// The first Final the row at `at` owes left, and the row with it where it owes no other: whether
+    /// there was one.
+    fn end_goes(&mut self, at: usize) -> bool {
+        match self.holds.get_mut(at) {
+            Some(row) if row.more() > 0 => {
+                row.rid = row.rid.wrapping_add(1);
+                row.keeps = row.keeps.saturating_sub(1);
+                row.marks.set(Marks::FIRST_TOLD, false);
+                true
+            }
+            _ => self.drop_row(at),
+        }
     }
 
     /// The rows whose Final is owed.
