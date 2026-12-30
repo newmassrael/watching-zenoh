@@ -290,6 +290,7 @@ fn closes_behind<R>(
                     .collect()
             });
             assert_eq!(took().len(), before, "CONTROL: {case}");
+            println!("{case}: {answered:?}");
             SessionDrive::close(&*member.engine);
             within[usize::from(judge(&case, &answered, &took()[before..]))] = true;
             member.transport.end_drive(this_thread());
