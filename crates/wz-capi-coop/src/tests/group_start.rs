@@ -3282,3 +3282,165 @@ fn what_a_group_owes_leaves_before_what_its_program_puts() {
         group.close();
     });
 }
+
+/// Two members of a group about to meet: one that stood, and one that opens beside it and is not
+/// heard by it yet, so its first word reaches a node that knows no member at its address.
+struct Meeting {
+    turns: Turns,
+    holder: EngineHold<WorldMember>,
+    reader: EngineHold<WorldMember>,
+}
+
+impl Meeting {
+    /// The two of `seed`, each beaconing at `join_ms`, the holder's token `stood` declared before the
+    /// reader opened.
+    fn of(seed: u64, join_ms: u64, stood: &str) -> Self {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let open = |member| {
+            let mut config = member_config(member, GROUP);
+            config.groups[0].profile.join_interval_ms = join_ms;
+            config.groups[0].profile.lease_ms = join_ms * 4;
+            turns
+                .open(&network, member, config)
+                .expect("the member joins")
+        };
+        let holder = open(2);
+        says(&holder, stood);
+        turns.for_ms(300);
+        let reader = open(1);
+        Self {
+            turns,
+            holder,
+            reader,
+        }
+    }
+
+    /// Step `member` alone.
+    fn step(member: &WorldMember) {
+        SessionDrive::step_once(member, 0).expect("a member no read task steps");
+    }
+
+    fn close(self) {
+        SessionDrive::close(&*self.reader);
+        SessionDrive::close(&*self.holder);
+    }
+}
+
+/// The keys a liveliness subscriber of `session` is told alive and gone, in order.
+fn watch_ends(session: &WorldMember) -> Arc<Mutex<Vec<(LivelinessSampleKind, String)>>> {
+    let heard: Arc<Mutex<Vec<(LivelinessSampleKind, String)>>> = Arc::default();
+    let into = Arc::clone(&heard);
+    let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+        into.lock()
+            .unwrap()
+            .push((sample.kind, sample.keyexpr.to_owned()));
+    });
+    session
+        .declare_entity_on_wire(
+            "demo/alive/**",
+            WireKey::literal(),
+            None,
+            ListenerAsk::liveliness_subscriber(false, sink),
+        )
+        .expect("the engine has liveliness");
+    heard
+}
+
+/// A token a node declares while another opens beside it is told to the other's subscriber, which
+/// asked for no history, once, whenever in the meeting it is declared: before the node read the
+/// other's JOIN, whose answer is the JOIN the other knows it by, and after. No datagram is lost. The
+/// CONTROL is the token that stood before the other opened, which is told to none. Turned red by a
+/// declaration dropped for the want of a member at its address (`face_rejoin::Unmet`). Run under each
+/// seed of `SEEDS`, at a JOIN each second and at zenoh-pico's interval.
+#[test]
+fn a_token_said_as_two_nodes_meet_is_told_whenever_it_is_said() {
+    const STOOD: &str = "demo/alive/stood";
+    const SAID: &str = "demo/alive/said";
+    const STEP_US: u64 = 20;
+    /// When the holder's reader wakes to the other's JOIN.
+    const WAKES_US: u64 = 500;
+    each_seed(|seed| {
+        for join_ms in [1_000, 2_500] {
+            for said_us in (0..=1_000).step_by(STEP_US as usize) {
+                let met = Meeting::of(seed, join_ms, STOOD);
+                let (_, heard) = watch_with(&met.reader, false);
+                for at_us in (0..=1_500).step_by(STEP_US as usize) {
+                    if at_us == said_us {
+                        says(&met.holder, SAID);
+                    }
+                    Meeting::step(&met.reader);
+                    if at_us >= WAKES_US {
+                        Meeting::step(&met.holder);
+                    }
+                    met.turns.passes_us(STEP_US);
+                }
+                met.turns.for_ms(3 * join_ms);
+                assert_eq!(
+                    *heard.lock().unwrap(),
+                    [SAID],
+                    "seed {seed:#x}, JOINs each {join_ms} ms, said at {said_us} us"
+                );
+                met.close();
+            }
+        }
+    });
+}
+
+/// A token that came before the node that said it was met is told to the subscribers that stood as
+/// it came, and to one declared since that asked for history, each once, and not to one declared
+/// since that asked for none. Turned red by such a token told as one that comes as its member is met
+/// (`TokenNews::came_after`). Run under each seed of `SEEDS`.
+#[test]
+fn a_subscriber_without_history_is_told_no_token_that_came_before_it() {
+    const STOOD: &str = "demo/alive/stood";
+    const SAID: &str = "demo/alive/said";
+    each_seed(|seed| {
+        let met = Meeting::of(seed, 1_000, STOOD);
+        let (_, before) = watch_with(&met.reader, false);
+        Meeting::step(&met.reader);
+        says(&met.holder, SAID);
+        Meeting::step(&met.reader);
+        let (_, since) = watch_with(&met.reader, false);
+        let (_, asked) = watch_with(&met.reader, true);
+        met.turns.for_ms(3_000);
+        assert_eq!(*before.lock().unwrap(), [SAID], "stood, seed {seed:#x}");
+        assert_eq!(*since.lock().unwrap(), [""; 0], "since, seed {seed:#x}");
+        let mut asked = asked.lock().unwrap().clone();
+        asked.sort();
+        assert_eq!(asked, [SAID, STOOD], "with history, seed {seed:#x}");
+        met.close();
+    });
+}
+
+/// What a node says before it is met is read in the order it was said: a token it takes back is told
+/// alive and gone, and one it leaves is told alone. Turned red by what came first of a node not met
+/// read last, or by its retractions dropped (`face_rejoin::Unmet`). Run under each seed of `SEEDS`.
+#[test]
+fn what_a_node_said_before_it_was_met_is_read_in_its_order() {
+    use LivelinessSampleKind::{Delete, Put};
+    const STOOD: &str = "demo/alive/stood";
+    const TAKEN_BACK: &str = "demo/alive/back";
+    const LEFT: &str = "demo/alive/left";
+    each_seed(|seed| {
+        let met = Meeting::of(seed, 1_000, STOOD);
+        let heard = watch_ends(&met.reader);
+        let token = met
+            .holder
+            .declare_entity_on_wire(TAKEN_BACK, WireKey::literal(), None, ListenerAsk::token(()))
+            .expect("the engine has liveliness");
+        says(&met.holder, LEFT);
+        met.holder.undeclare_entity(token.id);
+        met.turns.for_ms(3_000);
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [
+                (Put, TAKEN_BACK.to_owned()),
+                (Put, LEFT.to_owned()),
+                (Delete, TAKEN_BACK.to_owned())
+            ],
+            "seed {seed:#x}"
+        );
+        met.close();
+    });
+}
