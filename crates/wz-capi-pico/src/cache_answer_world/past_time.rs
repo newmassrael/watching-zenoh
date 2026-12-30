@@ -60,6 +60,8 @@ struct Late {
     stops: Option<usize>,
     /// How many more samples each puts while the history comes, one for each few turns.
     live: usize,
+    /// The subscriber's session, a client, dials its lost link no more, driven by the program where so.
+    ends: Option<bool>,
 }
 
 impl Late {
@@ -77,6 +79,7 @@ impl Late {
         cuts: &[],
         stops: None,
         live: 0,
+        ends: None,
     };
 
     /// Each value comes in parts, each of them within the timeout and all of them past it.
@@ -172,7 +175,17 @@ unsafe fn heard_in(of: Late) -> (Came, Took) {
     let put = |nth: usize| put_on(&publishers[nth % of.publishers], nth, of.bytes) == Z_OK;
     assert!((0..of.kept * of.publishers).all(put), "kept, no one there");
     world.turns_to_rest();
-    let asking = asking.unwrap_or_else(|| world.dialling());
+    #[cfg(all(feature = "config-policy", feature = "reconnect-pace"))]
+    if of.ends.is_some() {
+        crate::redial_world::policies_next_open(&world, &[(c"reconnect", c"none")]);
+    }
+    let asking = asking.unwrap_or_else(|| {
+        if of.ends == Some(true) {
+            world.driven()
+        } else {
+            world.dialling()
+        }
+    });
     world.turns_to_rest();
     world.cap_sends(of.takes);
     let sent = world.sends_of(&serving);
@@ -427,6 +440,38 @@ fn a_history_its_link_cut_goes_on_by_the_next() {
             .filter(within),
         );
     }
+}
+
+/// What came of a history before the one link of a client that dials it no more ended goes on, and what
+/// did not come is counted or told, whatever of an answer the end cut and whoever drives the client.
+/// The CONTROL is that some of it came and not all. Turned red by a subscriber that holds what came
+/// for an end of its get that no step tells it of, as its session takes none any more.
+#[cfg(all(feature = "config-policy", feature = "reconnect-pace"))]
+#[test]
+fn what_came_before_a_clients_link_ended_for_good_goes_on_and_the_rest_is_told() {
+    let mut wrong = Vec::new();
+    for driven in [false, true] {
+        for detects in [false, true] {
+            for cuts in [&[60][..], &[63], &[66]] {
+                for of in forms(Late {
+                    detects,
+                    cuts,
+                    ends: Some(driven),
+                    ..Late::PLAIN
+                }) {
+                    // SAFETY: the handles are of that frame, over sessions of its world's.
+                    let came = unsafe { heard_of(of) };
+                    let every = of.kept * of.publishers;
+                    let goes_on = came.missing != 0 && came.missing + 5 <= every;
+                    let known = came.lost != 0 || came.told != 0;
+                    if !goes_on || !known || came.twice != 0 || came.back != 0 {
+                        wrong.push(format!("{of:?}: {came:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Both, of more samples than the subscriber has room to hold back. The samples of publishers that

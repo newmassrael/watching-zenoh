@@ -33439,6 +33439,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Session::is_closed(self)
     }
 
+    // The close marks itself before it marks the session closed.
+    #[inline(always)]
+    fn is_let_go(&self) -> bool {
+        Session::is_closed(self) && self.is_closing()
+    }
+
     #[inline(always)]
     fn next_entity_id(&self) -> Option<EntityId> {
         Session::next_entity_id(self)
