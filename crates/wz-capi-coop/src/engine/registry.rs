@@ -4298,8 +4298,11 @@ pub(super) fn name_token<Abi: EngineCallbacks, Rec: RowParts>(
     let other = |&(held, on): &(u64, &str)| {
         alike(held) && on != key && says(held) && tokens.holds(held, on, EntityId::MAX)
     };
-    let mut others = tokens.iter().filter(|_| !taken_back);
-    let ended = others.find(other).map(|(held, _)| held);
+    let ended = if taken_back {
+        None
+    } else {
+        tokens.iter().find(other).map(|(held, _)| held)
+    };
     let named = declare.interest_id.as_option().copied();
     let answers = wz_session_core::extbound::answers_current_interest(named);
     // The token `record` names is given its name once the one that ends has left it.

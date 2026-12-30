@@ -2293,7 +2293,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// Mark what the member at `addr`, which began again there, said before as not said again: by an id
-    /// of it the member may name another from here on.
+    /// of it the member may name another from here on. It is asked for at once: no JOIN of it is
+    /// waited for, as what it holds no more ended with the life that said it.
     // Out of line: a JOIN is never a record's path.
     #[cfg(feature = "group")]
     #[cold]
@@ -2308,6 +2309,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let place = held.0.faces.get_mut(at);
         if let Some((place, member)) = place.zip(group.notes.tag_at(addr)) {
             place.row.peer.remote_mut().mark_member_unheard(member);
+            // Behind the JOIN it is owed, as one that starts takes nothing of a node it met none of.
+            group.notes.await_join(super::group::AWAITS_OWN_ASK);
         }
     }
 
