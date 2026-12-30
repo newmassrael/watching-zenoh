@@ -3999,7 +3999,7 @@ impl State {
                     let timed = matches!(source, SourceKey::Timestamped(_))
                         && state.waits(&source, held_for_history);
                     let passes = (out.held.as_ref())
-                        .and_then(|held| passing(state, &source, held, held_for_history));
+                        .and_then(|held| passing(state, &source, held, history_pending));
                     // A live one past a hole an answer is filling makes no hole told for its own room.
                     let past = live
                         && matches!(source, SourceKey::Sequenced(_))
@@ -4014,13 +4014,13 @@ impl State {
                             let gives = if alone {
                                 own.map(|(tag, first)| (tag, if timed { passes } else { first }))
                             } else {
-                                gives_up(sources, held, held_for_history, (tag, bytes))
+                                gives_up(sources, held, history_pending, (tag, bytes))
                                     .filter(|&(of, how)| !past || of != tag || how.is_none())
                             };
                             #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
                             {
                                 let of = gives.map_or(tag, |(of, _)| of);
-                                if unanswered(sources, held_for_history, of) {
+                                if unanswered(sources, history_pending, of) {
                                     return self.waits_no_more(of);
                                 }
                             }
