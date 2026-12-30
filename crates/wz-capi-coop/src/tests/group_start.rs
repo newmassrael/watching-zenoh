@@ -1433,14 +1433,16 @@ fn a_session_counts_its_entities_from_its_zid_where_it_joins_a_group_alone() {
 }
 
 /// A member whose interface went and came back within its lease is heard from another address and
-/// says none of its tokens again of itself: each stands, told neither gone nor alive, past the lease
-/// of the address it left, whether or not its subscriber asked for history, and is told gone as the
-/// member goes. It is so for each time. The CONTROL is the last. Turned red by a token
-/// told gone with the address its member left (`DirectSink::retract_member`), or by one said at the
-/// other told for itself (`pinned::said_by_node`). Run under each seed of `SEEDS`.
+/// says none of its tokens again of itself: each is told gone once, with the lease of the address it
+/// left, whether or not its subscriber asked for history, and not there again, as in the session's
+/// first release. It was not let go of, so it is asked for no token, whose answer may end another node.
+/// The CONTROLs are its JOINs at each address, and that its next token is told. Turned red by an ask for
+/// the tokens of a member that moved (`MulticastDispatcher::owes_tokens`). Run under each seed of
+/// `SEEDS`.
 #[test]
 fn a_member_whose_address_went_and_came_keeps_its_tokens() {
     const JOIN_MS: u64 = 1_000;
+    const NEXT: &str = "demo/alive/next";
     each_seed(|seed| {
         for history in [false, true] {
             let turns = Turns::new(seed);
@@ -1455,15 +1457,13 @@ fn a_member_whose_address_went_and_came_keeps_its_tokens() {
                 network.moves(2);
                 turns.for_ms(12 * JOIN_MS);
                 assert_eq!(network.joins_of(2), 1 + time, "CONTROL: it joined again");
-                assert_eq!(
-                    *heard.lock().unwrap(),
-                    [""; 0],
-                    "time {time}, history {history}"
-                );
+                let told = heard.lock().unwrap().clone();
+                assert_eq!(told, [key_of(2)], "time {time}, history {history}");
             }
-            SessionDrive::close(&*members[1]);
+            says(&members[1], NEXT);
             turns.for_ms(JOIN_MS);
-            assert_eq!(*heard.lock().unwrap(), [key_of(2)], "CONTROL: told gone");
+            assert_eq!(heard.lock().unwrap()[1..], [NEXT], "CONTROL: told");
+            SessionDrive::close(&*members[1]);
             SessionDrive::close(&*members[0]);
         }
     });
@@ -1852,17 +1852,17 @@ fn what_a_node_declared_stands_while_the_node_does_at_any_address() {
     });
 }
 
-/// A token whose one datagram the group loses is told at its member's next JOIN, which states a
-/// number past it, and once: the member is asked for what it declared, by the key of the subscriber.
-/// It is so right after the two opened and once they stood, whether or not the subscriber asked for
-/// history, and at a JOIN each second and at zenoh-pico's interval alike. The CONTROL is nothing told
-/// before that JOIN. Turned red by a JOIN's number read past
-/// (`MulticastDispatcher::meet_join_seated`), by an ask that names no token
-/// (`NodeDebt::owes_tokens`), or by one lost before the member answered read as one that stood before
-/// the session joined (`NodeDebt::lost`). Run under each seed of `SEEDS`.
+/// A token whose one datagram the group loses is not told at its member's next JOINs, which state a
+/// number past it, as in the session's first release: a member that was not let go of is asked for no
+/// token, whose answer may end another node. It is so right after the two opened and once they stood,
+/// whether or not the subscriber asked for history, and at a JOIN each second and at zenoh-pico's
+/// interval alike. The CONTROL is the next token of the member, told once. Turned red by an ask for the
+/// tokens of each member something is lost of (`MulticastDispatcher::owes_tokens`). Run under each seed
+/// of `SEEDS`.
 #[test]
 fn a_token_whose_datagram_is_lost_is_told_at_the_next_join() {
     const LOST: &str = "demo/alive/lost";
+    const NEXT: &str = "demo/alive/next";
     each_seed(|seed| {
         for (join_ms, stands, history) in [1_000, 2_500].into_iter().flat_map(|join_ms| {
             [(false, false), (false, true), (true, false), (true, true)]
@@ -1885,9 +1885,12 @@ fn a_token_whose_datagram_is_lost_is_told_at_the_next_join() {
             let case = format!("JOINs each {join_ms} ms, stood {stood_ms} ms, history {history}");
             assert_eq!(*heard.lock().unwrap(), [""; 0], "CONTROL: {case}");
             turns.for_ms(join_ms + 100);
-            assert_eq!(*heard.lock().unwrap(), [LOST], "{case}");
+            assert_eq!(*heard.lock().unwrap(), [""; 0], "{case}");
             turns.for_ms(8 * join_ms);
-            assert_eq!(*heard.lock().unwrap(), [LOST], "once, {case}");
+            assert_eq!(*heard.lock().unwrap(), [""; 0], "nor later, {case}");
+            says(&members[1], NEXT);
+            turns.for_ms(join_ms);
+            assert_eq!(*heard.lock().unwrap(), [NEXT], "CONTROL: {case}");
             for session in &members {
                 SessionDrive::close(&**session);
             }
