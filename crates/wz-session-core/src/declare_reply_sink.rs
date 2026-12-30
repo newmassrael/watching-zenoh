@@ -148,6 +148,25 @@ pub trait DeclareReplySink {
         Ok(())
     }
 
+    /// Write the declaration of the entity `id` of `kind` that answers the interest `interest_id`,
+    /// its key `key` named by the declaration of the session's own it stands on, told first, on a
+    /// link that is told one just before the first message naming it (`on-use`): zenoh names the
+    /// entities of its answers so (`zenoh/src/net/routing/hat/broker/interests.rs` @
+    /// `let wire_expr = Resource::decl_key(&sub, ctx.src_face);`). `None` with nothing written where the writer names
+    /// the key whole, which its maker then writes as the kind's own reply.
+    #[cfg(feature = "keyexpr-declare-on-use")]
+    fn send_reply_on_own_key(
+        &self,
+        kind: crate::declare_form::DeclaredKind,
+        id: u64,
+        key: crate::named_key::NamedKey<'_>,
+        complete: bool,
+        interest_id: u64,
+    ) -> Option<ReplySent> {
+        let _ = (kind, id, key, complete, interest_id);
+        None
+    }
+
     /// Open a window in which the declarations of one Interest's answer and its `Final` leave
     /// together as one frame, and say whether this call opened it (to be handed back to
     /// [`Self::end_answer`]): an answer is several messages, and a datagram each costs a system
@@ -211,6 +230,17 @@ impl<S: DeclareReplySink + ?Sized> DeclareReplySink for &S {
     fn send_undeclare_queryable_reply(&self, queryable_id: u64) -> ReplySent {
         (**self).send_undeclare_queryable_reply(queryable_id)
     }
+    #[cfg(feature = "keyexpr-declare-on-use")]
+    fn send_reply_on_own_key(
+        &self,
+        kind: crate::declare_form::DeclaredKind,
+        id: u64,
+        key: crate::named_key::NamedKey<'_>,
+        complete: bool,
+        interest_id: u64,
+    ) -> Option<ReplySent> {
+        (**self).send_reply_on_own_key(kind, id, key, complete, interest_id)
+    }
     fn begin_answer(&self) -> bool {
         (**self).begin_answer()
     }
@@ -264,6 +294,17 @@ impl<S: DeclareReplySink + ?Sized> DeclareReplySink for alloc::sync::Arc<S> {
     ))]
     fn send_undeclare_queryable_reply(&self, queryable_id: u64) -> ReplySent {
         (**self).send_undeclare_queryable_reply(queryable_id)
+    }
+    #[cfg(feature = "keyexpr-declare-on-use")]
+    fn send_reply_on_own_key(
+        &self,
+        kind: crate::declare_form::DeclaredKind,
+        id: u64,
+        key: crate::named_key::NamedKey<'_>,
+        complete: bool,
+        interest_id: u64,
+    ) -> Option<ReplySent> {
+        (**self).send_reply_on_own_key(kind, id, key, complete, interest_id)
     }
     fn begin_answer(&self) -> bool {
         (**self).begin_answer()

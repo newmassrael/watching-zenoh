@@ -18,6 +18,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use wz_capi_port::{SessionApi, WireKey};
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::locality::Locality;
+#[cfg(feature = "interest-answer")]
+use wz_session_core::policy::{EntityKeyDeclaration, InterestAnswer};
 use wz_session_core::policy::{KeyDeclarationDemand, SessionPolicy};
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::session_actions::InterestAsk;
@@ -65,22 +67,32 @@ fn listening(
     demand: KeyDeclarationDemand,
     whatami: WhatAmI,
 ) -> (EngineHold<IpEngine>, StandIn) {
+    let listener = listener_of(sim, policy_of(demand));
+    let node = dialled_by(sim, &listener, whatami);
+    (listener, node)
+}
+
+/// A peer listening under `policy`, which no node dialled yet.
+fn listener_of(sim: &Sim, policy: SessionPolicy) -> EngineHold<IpEngine> {
     let at = host(2);
-    let listener = sim
-        .open_ip_keyed(
-            at,
-            client_config()
-                .with(|config| CoopConfig {
-                    whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa1),
-                    ..config
-                })
-                .listen(vec![format!("tcp/{at}:0")]),
-            policy_of(demand),
-            crate::OpenKeyIds::none(),
-        )
-        .expect("the session opens");
-    let endpoint = crate::tests::listened(&listener)
+    sim.open_ip_keyed(
+        at,
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                ..config
+            })
+            .listen(vec![format!("tcp/{at}:0")]),
+        policy,
+        crate::OpenKeyIds::none(),
+    )
+    .expect("the session opens")
+}
+
+/// The node `whatami` that dialled `listener`, whose first face it is, once that face is up.
+fn dialled_by(sim: &Sim, listener: &EngineHold<IpEngine>, whatami: WhatAmI) -> StandIn {
+    let endpoint = crate::tests::listened(listener)
         .pop()
         .expect("one port is bound");
     let to: SocketAddr = endpoint
@@ -88,11 +100,11 @@ fn listening(
         .parse()
         .expect("a tcp endpoint names an address");
     let node = sim.tcp_stand_in_dialling_with(host(3), to, NODE, whatami, CatchAll::Held);
-    sim.reads_until(&listener, "CONTROL: the node's face", || {
+    sim.reads_until(listener, "CONTROL: the node's face", || {
         sim.turn();
         listener.faces_up() == 1
     });
-    (listener, node)
+    node
 }
 
 fn remote() -> PublishOptions<'static> {
@@ -215,6 +227,74 @@ fn a_peer_tells_a_client_a_key_it_asked_for_just_before_its_first_put() {
             Some(("lab/**", false)),
         );
         assert_eq!(wire, told_on_use(used));
+    });
+}
+
+/// A client that asks for key expressions once the link is up is told those the peer made before
+/// it: under `zenoh`'s `entity-key-declaration` a subscriber declared by its key's text stands on
+/// the declaration of that key's prefix, which the client is told just before the subscriber that
+/// answers its Interest, and the put that follows names its key by the same one. CONTROL: under
+/// `zenoh-pico`'s value, whose rule the entity's own door states, the subscriber is named as its
+/// caller named it, whole. Turned red by an entity declared by its text with the policy not read
+/// (`KeyStated::ruled` in `Session::declare_entity_on_links`), or by an answer that names each
+/// entity whole (`LinkAnswer::on_own_key`).
+#[cfg(feature = "interest-answer")]
+#[test]
+fn a_client_that_asks_is_told_the_key_an_entity_was_declared_on_before_the_link() {
+    each_seed(|seed| {
+        for keys in [EntityKeyDeclaration::Zenoh, EntityKeyDeclaration::ZenohPico] {
+            let mut policy = policy_of(KeyDeclarationDemand::SouthOnInterest);
+            if policy.select_entity_key_declaration(keys).is_err() {
+                continue;
+            }
+            // The peer tells the client what it asks for and nothing before, as zenoh's does.
+            policy
+                .select_interest_answer(InterestAnswer::On)
+                .expect("a build with interest-answer allows both values");
+            let sim = Sim::new(seed);
+            let listener = listener_of(&sim, policy);
+            listener
+                .declare_entity_on_wire(
+                    "lab/used/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        wz_capi_port::SubscriberSink::shared(
+                            |_: &wz_session_core::sink::SampleRef<'_>| {},
+                        ),
+                    ),
+                )
+                .expect("an open session declares a subscriber");
+            let used = listener
+                .acquire_keyexpr("lab/used")
+                .expect("a session with ids left declares");
+            let id = u64::from(crate::tests::held_mapping(&used));
+            let node = dialled_by(&sim, &listener, WhatAmI::Client);
+            node.send(Command::Ask(ASKED, keys_and_subscribers(), "lab/**"));
+            sim.rest(&listener);
+            let wire = WireKey::aliased(crate::tests::held_mapping(&used), None).at_row(used.row());
+            listener
+                .publish_on_wire_all("lab/used", &wire, b"one", &remote())
+                .expect("a put the link carries");
+            sim.reads_until(&listener, "the node to hear the put", || {
+                sim.turn();
+                node.seen(|s| s.samples.iter().any(|(key, _)| key == "lab/used"))
+            });
+            let own = keys == EntityKeyDeclaration::Zenoh;
+            let named = [
+                ("keyexpr", id),
+                ("subscriber", if own { id } else { 0 }),
+                ("push", id),
+            ];
+            let want = if own {
+                named
+            } else {
+                [named[1], named[0], named[2]]
+            };
+            assert_eq!(node.seen(|s| s.on_use_wire.clone()), want, "{keys:?}");
+            used.release(&*listener);
+        }
     });
 }
 

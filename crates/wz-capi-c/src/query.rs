@@ -59,7 +59,6 @@ use crate::string::view_string_over;
 // The engine is its own type and answers the port's calls by the trait.
 #[cfg(feature = "os-host")]
 use wz_capi_port::SessionApi;
-use wz_capi_port::WireKey;
 use wz_capi_port::{
     answer_as, EngineHolder, EntityRow, ListenerAsk, QblId, QueryRow, QueryableSink, Refusal,
 };
@@ -1041,7 +1040,8 @@ pub(crate) unsafe fn declare_queryable_on(
         );
         let declared = match engine.declare_entity_on_link_set(
             ke,
-            WireKey::literal(),
+            // SAFETY: the caller's contract for `key_expr`, already read above.
+            unsafe { crate::keyexpr::keyexpr_wire(key_expr, &engine) },
             links,
             None,
             ListenerAsk::queryable(allowed_origin, complete, false, sink),

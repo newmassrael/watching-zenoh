@@ -213,6 +213,50 @@ fn a_put_by_a_declared_key_crosses_two_sessions_each_way() {
     });
 }
 
+/// A subscriber declared by a key its session declared keeps that declaration: the program lets its
+/// own hold of the key go, and a put of the other session on the key is still handed to it. Turned
+/// red by an entity named by a declaration its row takes no hold of.
+#[test]
+fn a_subscriber_by_a_declared_key_hears_past_the_keys_undeclaration() {
+    use crate::abi::{z_moved_keyexpr_t, z_owned_keyexpr_t};
+    use crate::keyexpr::{z_declare_keyexpr, z_keyexpr_loan, z_undeclare_keyexpr};
+
+    across(|world, putting, hearing| {
+        let heard: &'static Heard = Box::leak(Box::default());
+        // SAFETY: the declared key is a local the call overwrites, undeclared once by move, and
+        // the session stands for the calls; the context is 'static.
+        let subscriber = unsafe {
+            let mut declared: z_owned_keyexpr_t = std::mem::zeroed();
+            on_key(CROSSING, |ke| {
+                assert_eq!(
+                    z_declare_keyexpr(z_session_loan(hearing), &mut declared, ke),
+                    Z_OK
+                );
+            });
+            let subscriber = subscribe(hearing, z_keyexpr_loan(&declared), heard);
+            assert_eq!(
+                z_undeclare_keyexpr(
+                    z_session_loan(hearing),
+                    (&mut declared as *mut z_owned_keyexpr_t).cast::<z_moved_keyexpr_t>()
+                ),
+                Z_OK
+            );
+            subscriber
+        };
+        world.turns_to_rest();
+        let sender = Sender::new(putting, BOTH_PATHS[0], CROSSING);
+        world.turns_to_rest();
+        sender.put(5);
+        world.turns_to_rest();
+        assert_eq!(
+            (heard.samples.load(SeqCst), heard.bytes.load(SeqCst)),
+            (1, 5)
+        );
+        sender.end();
+        undeclare_subscriber(subscriber);
+    });
+}
+
 /// A publisher names its key and, by its entity, the session it was declared on, and what it
 /// deletes reaches the other session's subscriber as a DELETE. Turned red by a publisher that names
 /// another session, or a delete sent as a put.
