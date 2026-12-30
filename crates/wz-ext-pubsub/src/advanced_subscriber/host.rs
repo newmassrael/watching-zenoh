@@ -2920,8 +2920,8 @@ unsafe fn ask_node<E: SubscriberHost>(
 
 /// Take up the gets the sources are owed: where `room` came ask each that found no row in the
 /// engine's table of gets until one is refused again, ask each that waits for a node once one came,
-/// and give up those whose time is come, whose holes are told. Each is asked with the state let go
-/// of, so a sample that comes meanwhile is walked as any other.
+/// give up those whose time is come, whose holes are told, and let go on what waited as long as it may.
+/// Each is asked with the state let go of, so a sample that comes meanwhile is walked as any other.
 ///
 /// # Safety
 /// As [`decide`]'s.
@@ -2985,8 +2985,20 @@ unsafe fn pay_recoveries<E: SubscriberHost>(shared: &Shared<E>, now: u64, mut ro
                 // A node that came meanwhile is told of already.
                 let _ = engine.awaits_node_after(engine.nodes_came(), Some(by));
             }
-            watch(shared, &engine, now);
         }
+    }
+    from = 0;
+    // SAFETY: the caller's.
+    while let Some(tag) = unsafe { decide(shared, |state| state.next_waited_out(&mut from, now)) } {
+        // SAFETY: the caller's.
+        unsafe {
+            let run = decide(shared, |state| state.get_over(tag, false));
+            hand_run(shared, run, None, now);
+        }
+    }
+    if let Some(engine) = E::upgrade(&shared.engine) {
+        // SAFETY: the caller's.
+        unsafe { watch(shared, &engine, now) };
     }
 }
 
