@@ -353,6 +353,44 @@ mod tests {
         );
     }
 
+    /// The `#` tail is the endpoint's, whatever names its host or its device: a name's, an
+    /// address's, a path's. Turned red by a shape of endpoint whose tail is passed over.
+    #[test]
+    fn an_endpoint_of_any_shape_states_its_own_retries_and_policy() {
+        let global = RetryPolicy::ZENOH_DEFAULT;
+        let policy = PhasePolicy::connect_default_for(WhatAmI::Peer);
+        assert!(!policy.exit_on_failure, "the tail has something to change");
+        for endpoint in [
+            "tcp/127.0.0.1:7447",
+            "tcp/router.example:7447",
+            "udp/router.example:7447",
+            "serial//dev/ttyUSB0",
+            "unixsock-stream//tmp/wz.sock",
+            "unixpipe//tmp/wz.pipe",
+            "vsock/2:7447",
+        ] {
+            assert_eq!(endpoint_schedule(global, endpoint), global, "{endpoint}");
+            assert_eq!(endpoint_policy(policy, endpoint), policy, "{endpoint}");
+            let stated = format!("{endpoint}#retry_period_init_ms=20;exit_on_failure=true");
+            assert_eq!(
+                endpoint_schedule(global, &stated),
+                RetryPolicy {
+                    period_init_ms: 20,
+                    ..global
+                },
+                "{stated}"
+            );
+            assert_eq!(
+                endpoint_policy(policy, &stated),
+                PhasePolicy {
+                    exit_on_failure: true,
+                    ..policy
+                },
+                "{stated}"
+            );
+        }
+    }
+
     /// The three readings of one integer, including the two that both answer
     /// `None` to [`PhaseBudget::deadline`] and must still be told apart.
     #[test]

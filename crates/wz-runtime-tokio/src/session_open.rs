@@ -7456,6 +7456,22 @@ mod tests {
                 "{admitted} is mesh-dialable by its own key"
             );
         }
+        // The waits between its dials are the endpoint's own, whatever its shape.
+        for stated in [
+            "tcp/127.0.0.1:7447#retry_period_init_ms=20",
+            "unixsock-stream//tmp/wz.sock#retry_period_init_ms=20",
+            "unixpipe//tmp/wz.pipe#retry_period_init_ms=20",
+            "vsock/3:7447#retry_period_init_ms=20",
+            "serial//dev/ttyUSB0#baudrate=115200;retry_period_init_ms=20",
+        ] {
+            let locator = parse_any_locator(stated).expect("parses");
+            let plan = mesh_dial_plan(locator).expect("has a key");
+            assert_eq!(
+                plan.retry().and_then(|retry| retry.period_init_ms),
+                Some(20),
+                "{stated}"
+            );
+        }
         // An address that exists only after a resolution this synchronous seam
         // does not perform — the loop must never block on a resolver — for every
         // IP-family scheme that can carry a name.

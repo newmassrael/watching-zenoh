@@ -2605,6 +2605,26 @@ mod tests {
         );
     }
 
+    /// A retry key's value that does not fit its shape is refused whatever the endpoint's shape is,
+    /// rather than left for the global to stand in unsaid. Turned red by a shape whose tail is not
+    /// read for it.
+    #[test]
+    fn an_endpoint_of_any_shape_refuses_a_retry_value_that_does_not_fit() {
+        for endpoint in [
+            "tcp/1.2.3.4:7447",
+            "tcp/example.org:7447",
+            "serial//dev/ttyUSB0",
+            "unixsock-stream//tmp/wz.sock",
+            "unixpipe//tmp/wz.pipe",
+            "vsock/2:7447",
+        ] {
+            for tail in ["retry_period_init_ms=soon", "exit_on_failure=maybe"] {
+                let stated = alloc::format!("{endpoint}#{tail}");
+                assert!(parse_any_locator(&stated).is_err(), "{stated}");
+            }
+        }
+    }
+
     #[test]
     fn a_dns_named_endpoint_carries_its_retry_overrides_too() {
         // Half the endpoint population is named, and the `#` tail belongs to the
