@@ -1080,14 +1080,15 @@ fn ended(tag: u64) -> Option<wz_capi_port::GetOutcome> {
 
 /// A column's get stands while a peer's link has no room for its request, whether or not the other
 /// peer answered it, and ends as one a peer was not asked by once a full link has room: each peer left
-/// out is one the session came to since, by its identity, and the one asked is none. The CONTROL is
-/// the same get of links with room, which ends answered with no peer come since. Asked by the
+/// out is one with room since, by its identity, and none that came, and the one asked is neither. The
+/// CONTROL is the same get of links with room, which ends answered with no peer come since. Asked by the
 /// program's own call and by a session its program drives. Turned red by a leg taken back with its
-/// peer's name (`unasked::leave_unasked`), or by a look that ends with the first that finds no room.
+/// peer's name (`unasked::leave_unasked`), by a look that ends with the first that finds no room, or by
+/// a peer with room again counted as one that came (`HeldFacts::has_room_again`).
 #[cfg(wz_asks_again)]
 #[test]
 fn a_columns_get_stands_until_a_peer_it_did_not_ask_has_room() {
-    use wz_capi_port::{GetOutcome, NextNode};
+    use wz_capi_port::{Comers, GetOutcome, NextNode};
 
     each_seed(|seed| {
         for driven in [false, true] {
@@ -1112,7 +1113,7 @@ fn a_columns_get_stands_until_a_peer_it_did_not_ask_has_room() {
                 world.stands_for(1_000);
                 if stalled.is_empty() {
                     assert_eq!(ended(1), Some(GetOutcome::Answered), "CONTROL: {case}");
-                    let next = world.engine.node_after(since, true);
+                    let next = world.engine.node_after(since, Comers::Roomed);
                     assert_eq!(next, NextNode::Awaited, "CONTROL: {case}");
                     continue;
                 }
@@ -1126,7 +1127,9 @@ fn a_columns_get_stands_until_a_peer_it_did_not_ask_has_room() {
                 assert_eq!(ended(1), Some(GetOutcome::Unasked), "{case}");
                 let mut after = since;
                 let mut came = Vec::new();
-                while let NextNode::Came { count, node } = world.engine.node_after(after, true) {
+                while let NextNode::Came { count, node } =
+                    world.engine.node_after(after, Comers::Roomed)
+                {
                     assert!(count > after, "{case}");
                     after = count;
                     came.push(node);
@@ -1138,6 +1141,8 @@ fn a_columns_get_stands_until_a_peer_it_did_not_ask_has_room() {
                 came.sort_by_key(|node| node.map(|zid| zid.to_padded()));
                 left.sort_by_key(|node| node.map(|zid| zid.to_padded()));
                 assert_eq!(came, left, "{case}");
+                let next = world.engine.node_after(since, Comers::Later);
+                assert_eq!(next, NextNode::Awaited, "{case}: none came");
             }
         }
     });
@@ -1150,7 +1155,7 @@ fn a_columns_get_stands_until_a_peer_it_did_not_ask_has_room() {
 #[cfg(wz_asks_again)]
 #[test]
 fn a_columns_get_ends_with_the_full_link_or_with_its_time() {
-    use wz_capi_port::{GetOutcome, NextNode};
+    use wz_capi_port::{Comers, GetOutcome, NextNode};
 
     each_seed(|seed| {
         for lost in [true, false] {
@@ -1168,7 +1173,7 @@ fn a_columns_get_ends_with_the_full_link_or_with_its_time() {
                     .sim
                     .steps_until(&world.engine, 0, "the get to end", || ended(1).is_some());
                 assert_eq!(ended(1), Some(GetOutcome::Unasked), "{case}");
-                let next = world.engine.node_after(since, true);
+                let next = world.engine.node_after(since, Comers::Roomed);
                 assert_eq!(next, NextNode::Awaited, "{case}");
             } else {
                 world

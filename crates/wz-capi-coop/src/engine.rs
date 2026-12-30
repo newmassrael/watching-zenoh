@@ -32602,13 +32602,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::node_after`]: the first of the faces whose links came up past the
-    /// `since`th node, while the session's opening stood or, `later`, whenever, that is up still. A
-    /// node that went meanwhile has nothing to ask.
+    /// `since`th node, or had room again past it, as `of` says, that is up still. A node that went
+    /// meanwhile has nothing to ask.
     // Read and noted under the lock a link comes up under.
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
     #[cold]
     #[inline(never)]
-    pub(crate) fn node_after(&self, since: u32, later: bool) -> wz_capi_port::NextNode {
+    pub(crate) fn node_after(
+        &self,
+        since: u32,
+        of: wz_capi_port::Comers,
+    ) -> wz_capi_port::NextNode {
         use wz_capi_port::NextNode;
         let Some(mut held) = self.live() else {
             return NextNode::Over;
@@ -32621,7 +32625,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .placed()
             .filter(|_| moved)
             .filter_map(|(_, place)| {
-                let count = place.facts.came(later);
+                let count = place.facts.came(of);
                 // The count wraps, so a node came after another where it is less than half of it on.
                 let after = count.wrapping_sub(since);
                 let comes = count != 0 && after != 0 && after <= u32::MAX / 2;
@@ -32635,7 +32639,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // A build that asks no one node by name asks every node it reaches again.
                 node: peer.filter(|_| cfg!(feature = "get-to-peer")),
             },
-            None if core.engine.get_room.awaits_next(later) => NextNode::Awaited,
+            None if core.engine.get_room.awaits_next(of) => NextNode::Awaited,
             None => NextNode::Over,
         }
     }
@@ -32645,12 +32649,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(feature = "advanced", feature = "query", not(feature = "listen")))]
     #[cold]
     #[inline(never)]
-    pub(crate) fn node_after(&self, since: u32, later: bool) -> wz_capi_port::NextNode {
-        use wz_capi_port::NextNode;
-        if !later {
+    pub(crate) fn node_after(
+        &self,
+        since: u32,
+        of: wz_capi_port::Comers,
+    ) -> wz_capi_port::NextNode {
+        use wz_capi_port::{Comers, NextNode};
+        if of == Comers::Opening {
             return NextNode::Over;
         }
         if self.awaits_node_after(since, None) || self.awaits_node() {
+            return NextNode::Awaited;
+        }
+        let is_one = self.live().is_some_and(|mut held| {
+            let room = &mut held.0.engine.get_room;
+            let is_one = room.last_is(of, since);
+            if !is_one {
+                room.awaits_node();
+            }
+            is_one
+        });
+        if !is_one {
             return NextNode::Awaited;
         }
         NextNode::Came {
@@ -32705,7 +32724,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             // The count wraps, so a node came after another where it is less than half of it on.
-            let count = place.facts.came(true);
+            let count = place.facts.came(wz_capi_port::Comers::Later);
             let after = count.wrapping_sub(since);
             let asked = count != 0 && (after == 0 || after > u32::MAX / 2);
             #[cfg(wz_asks_again)]
@@ -34266,8 +34285,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(all(feature = "advanced", feature = "query"))]
     #[inline(always)]
-    fn node_after(&self, since: u32, later: bool) -> wz_capi_port::NextNode {
-        Session::node_after(self, since, later)
+    fn node_after(&self, since: u32, of: wz_capi_port::Comers) -> wz_capi_port::NextNode {
+        Session::node_after(self, since, of)
     }
 
     #[cfg(all(feature = "advanced", feature = "query"))]
