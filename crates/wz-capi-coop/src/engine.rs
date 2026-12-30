@@ -505,6 +505,19 @@ mod replies;
 mod queries;
 
 mod registry;
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "listen",
+    feature = "push",
+    feature = "declare",
+    feature = "query",
+    feature = "queryable",
+    feature = "shared-key-ids",
+    feature = "liveliness-get",
+    feature = "liveliness-to-self"
+))]
+pub(crate) use {pinned::TOKEN_ROWS_READ, registry::READ_AGAIN};
 // The open's lend, a body for each form of the session's tables, and what it hands back.
 mod open;
 use open::{image_block_layout, lend_session, reserve_session, LentBeside, OpenPlaces};

@@ -508,3 +508,99 @@ fn a_snapshot_whose_token_closes_the_session_is_answered_closed() {
         }
     });
 }
+
+/// A snapshot the session's own tokens answer too, and the loss of a link, read no token's row again
+/// for a token another says under the same id or none says: a peer numbers each token's key and
+/// declares the token by that number, as zenoh-pico does
+/// (`vendor/zenoh-pico/src/net/liveliness.c` @
+/// `_Z_RETURN_IF_ERR(_z_declared_keyexpr_declare(zn, &ke, keyexpr));`), so its key has a holder that
+/// is no token, and another node says the same tokens beside it. So the rows read do not grow with
+/// the square of the tokens. Turned red by a key taken for shared because a number names it
+/// (`KeyRef::tokens`), or by a walk of the rows for a token found by its id (`still_said`,
+/// `registry::first_by_its_id`).
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "query",
+    feature = "queryable",
+    feature = "shared-key-ids",
+    feature = "liveliness-get",
+    feature = "liveliness-to-self"
+))]
+#[test]
+fn the_tokens_a_peer_numbers_are_not_read_again_for_each_of_them() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use wz_capi_port::LivelinessSink;
+    use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+    use wz_session_core::network_message::NetworkMessage;
+    use wz_session_core_test_support as fx;
+
+    use super::snapshot::{ask, keys};
+    use super::Command;
+    use crate::engine::{READ_AGAIN, TOKEN_ROWS_READ};
+
+    const TOKENS: u16 = 200;
+    /// A second client that dials the peer.
+    const BESIDE: (IpAddr, u8, WhatAmI) = (
+        IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
+        0xc2,
+        WhatAmI::Client,
+    );
+    let sim = Sim::new(0x5eed_70c3);
+    let told = Some(crate::LivelinessToSelf::EachToken);
+    let (listener, clients) = dialled_by_told(&sim, &[CLIENT, BESIDE], told);
+    let gone = Arc::new(AtomicUsize::new(0));
+    let count = gone.clone();
+    listener
+        .declare_entity_on_wire(
+            "lab/alive/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::liveliness_subscriber(
+                false,
+                LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                    if sample.kind == LivelinessSampleKind::Delete {
+                        count.fetch_add(1, Ordering::Relaxed);
+                    }
+                }),
+            ),
+        )
+        .expect("the peer has liveliness");
+    listener
+        .declare_entity_on_wire(
+            "lab/alive/own",
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::token(()),
+        )
+        .expect("the peer has liveliness");
+    for client in &clients {
+        let say = |declare| {
+            let declare = NetworkMessage::Declare(Box::new(fx::stamped(declare)));
+            client.send(Command::Say(Box::new(declare)));
+        };
+        for id in 1..=TOKENS {
+            let key = format!("lab/alive/{id}");
+            say(fx::declare(fx::decl_kexpr(id.into(), &key)));
+            say(fx::declare(fx::decl_token(id.into(), id, None)));
+        }
+        sim.turns_to_rest();
+    }
+
+    let tokens = usize::from(TOKENS);
+    let before = READ_AGAIN.get();
+    let (_, leg) = ask(&listener, "lab/alive/**", 0, None);
+    assert_eq!(keys(&leg).len(), tokens + 1, "each key once");
+    assert_eq!(READ_AGAIN.get() - before, 1, "for the session's own alone");
+
+    let before = TOKEN_ROWS_READ.get();
+    for (client, retracted) in clients.iter().zip([0, tokens]) {
+        client.send(Command::Close);
+        sim.turns_to_rest();
+        assert_eq!(gone.load(Ordering::Relaxed), retracted);
+    }
+    assert_eq!(TOKEN_ROWS_READ.get() - before, 0);
+}
