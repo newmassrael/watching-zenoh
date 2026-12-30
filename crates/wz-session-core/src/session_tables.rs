@@ -9400,16 +9400,53 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         at: usize,
         member: Option<&[u8]>,
     ) {
-        use crate::get_legs::LegColumn;
-        // Found as an answer read whole finds it (`Self::admit_reply_of`).
-        let row = self
-            .kept_pending_get(handle)
-            .or_else(|| self.kept_pending_get(self.narrow_get_of(handle)?));
-        if let Some(row) = row {
-            if row.is_of(answers) && row.owed.owes(at) && row.answered_by(member) {
-                row.cut(GetFate::Short);
-            }
+        let get = self.get_answered(handle, answers, at, member);
+        if let Some(row) = get.and_then(|get| self.kept_pending_get(get)) {
+            row.cut(GetFate::Short);
         }
+    }
+
+    /// A part of an answer to the get `handle` names came at `now`, from where [`Self::lose_reply`]
+    /// says, and is not its last ([`IterationEvent::AnswerComes`](crate::driver_loop::IterationEvent)):
+    /// a get whose owner waits on its last answer waits on from it ([`Self::waits_on`]).
+    #[cfg(feature = "storage-profile")]
+    #[cold]
+    #[inline(never)]
+    pub fn hear_part(
+        &mut self,
+        handle: PendingGetHandle,
+        answers: GetKind,
+        at: usize,
+        member: Option<&[u8]>,
+        now: u64,
+    ) {
+        if F::PATIENCE_TICKS == 0 {
+            return;
+        }
+        let get = self.get_answered(handle, answers, at, member);
+        if let Some(row) = get.and_then(|get| self.kept_pending_get_mut(get)) {
+            row.heard = Self::ms_of(now);
+        }
+    }
+
+    /// The get an answer from the face at place `at`, and from `member` of a group there, is one to, by
+    /// the `handle` it names, as an answer read whole finds it (`Self::admit_reply_of`): none where that
+    /// face owes it nothing.
+    #[cfg(feature = "storage-profile")]
+    fn get_answered(
+        &self,
+        handle: PendingGetHandle,
+        answers: GetKind,
+        at: usize,
+        member: Option<&[u8]>,
+    ) -> Option<PendingGetHandle> {
+        use crate::get_legs::LegColumn;
+        let get = match self.kept_pending_get(handle) {
+            Some(_) => handle,
+            None => self.narrow_get_of(handle)?,
+        };
+        let row = self.kept_pending_get(get)?;
+        (row.is_of(answers) && row.owed.owes(at) && row.answered_by(member)).then_some(get)
     }
 
     /// Messages of the face at place `at`, of `member` of a group there where the engine names one,

@@ -2134,16 +2134,16 @@ where
     )
 }
 
-/// Tell `on_event` that a chain dropped was an answer past the face's room, `answered` being whose.
+/// Tell `on_event` what whoever asked is told of an answer in parts.
 // Out of line: the event is then on no frame the message of a whole chain is walked on.
 #[cfg(feature = "reassembly")]
 #[cold]
 #[inline(never)]
-fn tell_overlong<F: crate::driver_loop::EventSink + ?Sized>(
+fn tell_answer<F: crate::driver_loop::EventSink + ?Sized>(
     on_event: &mut F,
-    answered: crate::network_message::Answered,
+    told: crate::driver_loop::IterationEvent<'_, '_>,
 ) {
-    on_event.event(crate::driver_loop::IterationEvent::AnswerOverlong(answered));
+    on_event.event(told);
 }
 
 /// An admissible `Fragment` read into its face's buffer for its
@@ -2281,8 +2281,8 @@ where
             &DriverLoopOutcome::ParseError(parse_err),
         ));
     }
-    if let Some(answered) = rejoined.overlong {
-        tell_overlong(on_event, answered);
+    if let Some(told) = rejoined.told() {
+        tell_answer(on_event, told);
     }
     if let Some(reason) = rejoined.dropped {
         on_event.event(crate::driver_loop::IterationEvent::ReassemblyDropped(
