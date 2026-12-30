@@ -36,9 +36,21 @@ use crate::world::{Node, World};
 /// The group both members join. Synthetic: no socket is opened.
 const GROUP: &CStr = c"udp/239.20.0.9:7447#iface=lan7";
 const KEY: &CStr = c"demo/group/history";
-/// The values the cache keeps, and the bytes of each.
-const KEPT: usize = 400;
+/// The bytes a small socket keeps for a session that has not read them.
+const SOCKET: usize = 4 * 1_500;
+/// The bytes of each value.
 const BYTES: usize = 64;
+/// The values the cache keeps: twice what an asker's link and a small socket behind it hold together,
+/// whatever the build lets the link hold.
+const KEPT: usize = {
+    let held = wz_session_core::caps::APP_LINK_QUEUE_BYTES + SOCKET;
+    let past = 2 * held / BYTES;
+    if past < 400 {
+        400
+    } else {
+        past
+    }
+};
 /// What each value begins with, by which it is found in a datagram.
 const MARK: &[u8; 8] = b"history:";
 /// Fewer than a datagram of the least batch a group opens with holds of them.
@@ -159,7 +171,6 @@ unsafe fn late(node: &Node, told: &Told) -> ze_owned_advanced_subscriber_t {
 /// cache's session tells its declarations at a pace where `paced` (`declaration-sync-pacing`), a burst
 /// of the default limit in each millisecond.
 fn asked_late(paced: bool, keeps: usize) -> (Vec<Vec<usize>>, Vec<usize>) {
-    let _program = crate::programs::admit();
     let told = Told::default();
     let world = World::new();
     let streams = Streams::new();
@@ -209,6 +220,7 @@ fn whole() -> Vec<usize> {
 /// or says one twice, and by one past what a datagram holds, which would leave in pieces.
 #[test]
 fn a_late_members_history_fills_the_datagrams_it_leaves_in() {
+    let _program = crate::programs::admit();
     let (answers, heard) = asked_late(false, KEPT * 1_024);
     assert_eq!(answers.concat(), whole());
     assert_eq!(heard, whole());
@@ -227,7 +239,7 @@ fn a_late_members_history_fills_the_datagrams_it_leaves_in() {
 #[cfg(feature = "config-policy")]
 #[test]
 fn a_late_members_history_leaves_at_the_sessions_pace() {
-    const SOCKET: usize = 4 * 1_500;
+    let _program = crate::programs::admit();
     let (_, heard) = asked_late(false, SOCKET);
     assert!(heard.len() < KEPT, "CONTROL: {} heard", heard.len());
 
