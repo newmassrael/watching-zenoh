@@ -2930,6 +2930,123 @@ fn runtime_clock_cases() -> Vec<Case> {
     ]
 }
 
+/// The threads a test starts by a name that is not the standard library's written whole: through a
+/// `use`, and through this workspace's own doors, whose thread the model checker schedules inside a
+/// scenario it runs and the host schedules everywhere else.
+fn own_thread_cases() -> Vec<Case> {
+    let of = |text: &str| Py::strs(&source_names(of_module(text)));
+    let thread = || Py::strs(&["thread"]);
+    let none = || Py::strs::<&str>(&[]);
+    const JOINED: &str = "wz_host_sync::spawn_fn(|| ()).expect(\"a thread\").join();";
+    const SEARCH: &str = "fn search(run: impl Fn() + Send + 'static) {\n    \
+        wz_host_sync::model::check_with(SEARCH, move || run());\n}\n";
+    let test = |body: &str| format!("#[test]\nfn t() {{\n    {body}\n}}\n");
+    let helped = |body: &str| {
+        let caller = format!("mod held;\n\n{}", test(body));
+        let held = format!("pub fn joined() {{\n    {JOINED}\n}}\n");
+        let files = [
+            ("crates/a/tests/it/main.rs", caller.as_str()),
+            ("crates/a/tests/it/held.rs", held.as_str()),
+        ];
+        match fixture_reached(&files) {
+            Ok(here) => sources_of(&here.reach, files[0].0),
+            Err(why) => Py::s(&why),
+        }
+    };
+    vec![
+        (
+            "a thread started and joined in one expression is one of the test's own",
+            of(&test(JOINED)),
+            thread(),
+        ),
+        (
+            "and one whose join an assertion holds",
+            of(&test(
+                "assert_eq!(wz_host_sync::spawn_fn(|| ()).map(|own| own.join()), Ok(()));",
+            )),
+            thread(),
+        ),
+        (
+            "a platform's door is the same thread",
+            of(&format!(
+                "use wz_platform::os;\n{}",
+                test("os::spawn(|| ()).unwrap().0.join();")
+            )),
+            thread(),
+        ),
+        (
+            "a thread by the names a `use` binds is the host's",
+            Py::Tuple(vec![
+                of(&format!(
+                    "use std::thread as host;\n{}",
+                    test("host::spawn(|| ()).join().unwrap();")
+                )),
+                of(&format!(
+                    "use std::thread::{{scope, JoinHandle}};\n{}",
+                    test("scope(|own| own.spawn(|| ()).join().unwrap());")
+                )),
+            ]),
+            Py::Tuple(vec![thread(), thread()]),
+        ),
+        (
+            "a helper of the test's that starts one brings it",
+            of(&format!(
+                "fn joined() {{\n    {JOINED}\n}}\n{}",
+                test("joined();")
+            )),
+            thread(),
+        ),
+        (
+            "and so does one of another module",
+            helped("held::joined();"),
+            thread(),
+        ),
+        (
+            "CONTROL: a thread of a scenario the model checker runs is the checker's",
+            Py::Tuple(vec![
+                of(&test(&format!(
+                    "wz_host_sync::model::check(|| {{ {JOINED} }});"
+                ))),
+                of(&test(&format!(
+                    "let run = || {{ {JOINED} }};\n    wz_host_sync::model::check(run);"
+                ))),
+                of(&format!(
+                    "use wz_host_sync::model;\nfn run() {{\n    {JOINED}\n}}\n{}",
+                    test("assert!(model::check_with(SEARCH, || run()) > 1);")
+                )),
+            ]),
+            Py::Tuple(vec![none(), none(), none()]),
+        ),
+        (
+            "CONTROL: so is one of a scenario a function hands on to the checker",
+            Py::Tuple(vec![
+                of(&format!(
+                    "{SEARCH}{}",
+                    test(&format!("search(|| {{ {JOINED} }});"))
+                )),
+                helped("wz_host_sync::model::check(held::joined);"),
+            ]),
+            Py::Tuple(vec![none(), none()]),
+        ),
+        (
+            "a thread beside the scenario is the host's",
+            of(&format!(
+                "{SEARCH}{}",
+                test(&format!("search(|| ());\n    {JOINED}"))
+            )),
+            thread(),
+        ),
+        (
+            "CONTROL: a helper no test calls starts none",
+            of(&format!(
+                "fn joined() {{\n    {JOINED}\n}}\n{}",
+                test("assert!(true);")
+            )),
+            none(),
+        ),
+    ]
+}
+
 /// Every expectation of the selftest, in its order.
 fn cases() -> Vec<Case> {
     let mut all = reach_cases();
@@ -2941,6 +3058,7 @@ fn cases() -> Vec<Case> {
     all.extend(inline_cases());
     all.extend(needle_cases());
     all.extend(runtime_clock_cases());
+    all.extend(own_thread_cases());
     all
 }
 
@@ -3249,6 +3367,11 @@ mod tests {
     #[test]
     fn deterministic_test_layer_reads_each_sources_needles() {
         holds(needle_cases());
+    }
+
+    #[test]
+    fn deterministic_test_layer_reads_a_thread_by_what_its_name_means() {
+        holds(own_thread_cases());
     }
 
     #[test]
