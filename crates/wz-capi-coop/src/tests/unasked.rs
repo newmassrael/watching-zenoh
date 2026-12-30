@@ -137,24 +137,9 @@ impl World {
         })
     }
 
-    /// [`Self::new`], the session under the policies `policy` makes of its config.
-    fn under(
-        seed: u64,
-        policy: impl FnOnce(&super::Stated) -> wz_session_core::policy::SessionPolicy,
-    ) -> Self {
-        Self::waiting(seed, WAIT_US, policy)
-    }
-
-    /// [`Self::under`], a message that may be dropped waiting `drop_us` for its link's room.
-    fn waiting(
-        seed: u64,
-        drop_us: u64,
-        policy: impl FnOnce(&super::Stated) -> wz_session_core::policy::SessionPolicy,
-    ) -> Self {
-        Self::between(seed, WhatAmI::Peer, drop_us, policy)
-    }
-
-    /// [`Self::waiting`], both that dial the session in the role `peers`.
+    /// [`Self::new`], both that dial the session in the role `peers`, a message that may be dropped
+    /// waiting `drop_us` for its link's room, the session under the policies `policy` makes of its
+    /// config.
     fn between(
         seed: u64,
         peers: WhatAmI,
@@ -611,7 +596,7 @@ fn a_get_that_may_be_dropped_waits_as_a_droppable_message_does() {
                 (CongestionControl::Block, WAIT_US..WAIT_US + 1_000),
             ] {
                 let case = format!("seed {seed:#x}, {asks:?}, {congestion:?}");
-                let world = World::waiting(seed, DROP_US, |config| {
+                let world = World::between(seed, WhatAmI::Peer, DROP_US, |config| {
                     crate::engine::resolve_policy(config)
                 });
                 world.fill_unwaited(&[0, 1]);
@@ -831,7 +816,7 @@ fn what_a_spent_retry_left_no_room_for_is_lost_on_that_link() {
         for congestion in [CongestionControl::Block, CongestionControl::Drop] {
             for stalled in [&[0][..], &[0, 1]] {
                 let case = format!("seed {seed:#x}, {congestion:?}, full {stalled:?}");
-                let world = World::under(seed, |config| {
+                let world = World::between(seed, WhatAmI::Peer, WAIT_US, |config| {
                     let mut policy = crate::engine::resolve_policy(config);
                     policy
                         .select_publisher_admission_retry(PublisherAdmissionRetry::On)
@@ -951,7 +936,7 @@ fn a_waiting_gets_report_names_the_full_link_by_what_ended_the_wait() {
     ];
     for (ends, full) in ends {
         each_seed(|seed| {
-            let world = World::under(seed, |config| {
+            let world = World::between(seed, WhatAmI::Peer, WAIT_US, |config| {
                 let mut policy = crate::engine::resolve_policy(config);
                 if let Wait::Spent(keeps) = ends {
                     policy
