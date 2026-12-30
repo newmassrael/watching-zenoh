@@ -556,6 +556,80 @@ fn a_node_that_left_a_history_owing_is_named_and_asked_again_by_its_next_link() 
     });
 }
 
+/// What a history brought of a publisher that numbers nothing goes on though the one link was lost
+/// amid the answers, with two gets out for it and nothing said to the session after: once the get
+/// would have waited no more on its last answer, where the session dials the link again, as its next
+/// node may hold what goes before. The CONTROL is the time before. Turned red by a wait whose instant
+/// the second get's end takes away with nothing to walk the subscriber after
+/// (`GetRoom::left`), which holds what came for good.
+#[cfg(all(
+    feature = "advanced",
+    feature = "std",
+    feature = "push",
+    feature = "declare"
+))]
+#[test]
+fn what_a_history_brought_goes_on_after_the_last_link_is_lost() {
+    use wz_capi_port::PeerLists as _;
+    use wz_session_core::network_message::NetworkMessage;
+    use wz_session_core::sample::TimestampHint;
+    const WAITS_MS: u64 = 500;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config().with(|config| crate::CoopConfig {
+            whatami: wz_session_core::WhatAmI::Peer,
+            redial_ms: core::num::NonZeroU64::new(50),
+            ..config
+        }));
+        router.send(Command::Silence);
+        sim.reads_until(&engine, "the router to fall silent", || {
+            router.seen(|s| s.settled)
+        });
+        let options = AdvancedSubscriberOptions::default()
+            .with_history(HistoryConfig::new().detect_late_publishers())
+            .with_query_timeout(Duration::from_millis(WAITS_MS));
+        let (_subscriber, delivered) = subscribe(&sim, &engine, &router, options);
+        sim.reads_until(&engine, "the router to be asked", || {
+            router.seen(|s| s.queries >= 1 && s.interests >= 1)
+        });
+        router.send(Command::DeclareToken(1, "demo/data/@adv/pub/2/uhlc/_"));
+        sim.reads_until(&engine, "the publisher to be asked alone", || {
+            router.seen(|s| s.queries >= 2)
+        });
+        for rid in router.seen(|s| s.request_ids.clone()) {
+            for v in [1u8, 2, 3] {
+                let reply = wz_session_core::response_build::ResponseReplyBuilder::new(
+                    rid,
+                    wz_session_core::wire_key::WireKey::literal("demo/data")
+                        .expect("a literal key"),
+                    &[v],
+                )
+                .timestamp(&TimestampHint::new(100 + u64::from(v), &[0x02]).unwrap())
+                .build()
+                .expect("a reply of a few bytes");
+                router.send(Command::Tell(NetworkMessage::Response(Box::new(reply))));
+            }
+        }
+        sim.rest(&engine);
+        router.send(Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the link to be lost", || {
+            engine.peer_identities().is_empty()
+        });
+        sim.rest(&engine);
+        sim.advance_ms(WAITS_MS - 1);
+        sim.rest(&engine);
+        assert!(
+            delivered.lock().unwrap().is_empty(),
+            "CONTROL: seed {seed:#x}: held for the next node"
+        );
+        sim.advance_ms(1);
+        sim.rest(&engine);
+        assert_eq!(*delivered.lock().unwrap(), [1, 2, 3], "seed {seed:#x}");
+    });
+}
+
 /// A publisher that appears late and that the subscriber cannot name, its token's zid being no
 /// zid, still has its cache asked: by a get of the whole history, as upstream's subscriber
 /// falls back to (`zenoh-ext/src/advanced_subscriber.rs` @
