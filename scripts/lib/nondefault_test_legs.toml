@@ -13045,6 +13045,12 @@
 "wz-session-core:sealed_command:::fb23acb7 session-close-ingress" = ""
 "wz-session-core:sealed_command:::fb23acb7 session-unicast" = ""
 
+# The send lanes of a session, and the two threads that lay and write in one, searched by the model
+# checker (`model`).
+"wz-session-core:send_lane:::c19f0629" = "wz-session-core|hook|send_lane::|"
+"wz-session-core:send_lane:::c19f0629 model" = ""
+"wz-session-core:send_lane:::c19f0629 storage-profile" = ""
+
 # The messages a batch its send place gave up held, and the one message a chain of fragments
 # carried, counted lost once (`link-loss-count`, `transport-fragmentation` for the chain), with
 # the data messages a frame had taken apart (`link-loss-detail`), in the build of the session's own

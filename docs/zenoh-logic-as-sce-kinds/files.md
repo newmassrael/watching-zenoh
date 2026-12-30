@@ -1625,6 +1625,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/lent_share.rs` | S12 | |
 | `crates/wz-session-core/src/receiver_ledger.rs` | S12 | |
 | `crates/wz-session-core/src/receiver_ledger/said.rs` | S12 | |
+| `crates/wz-session-core/src/send_lane.rs` | S1 | |
 | `crates/wz-session-core/src/send_place.rs` | S1 | |
 | `crates/wz-session-core/src/group_hold.rs` | S1 | |
 | `crates/wz-session-core/src/group_step.rs` | S1 | |
