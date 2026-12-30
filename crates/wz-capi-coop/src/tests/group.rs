@@ -1119,6 +1119,65 @@ fn a_put_on_a_lost_group_is_answered_as_the_session_states() {
     }
 }
 
+/// A put made once a lost group is joined again and before the new join's first JOIN leaves, which a
+/// full stack holds back, is answered as one on the lost group is: as sent under `accept` and as the
+/// loss under `refuse`. The put behind the JOIN is sent. CONTROL: nothing leaves until the stack has
+/// room. Turned red by a group joined again that answers as one never joined
+/// (`GroupTx::publish`), whose put is told as sent and counted nowhere. Run under each seed of
+/// `SEEDS`.
+#[test]
+fn a_put_before_the_first_join_of_a_group_joined_again_is_answered_as_a_lost_groups() {
+    use wz_session_core::policy::SendWithoutLink;
+
+    /// The puts of the join whose JOIN is held back, a turn after each.
+    const AFTER: usize = 4;
+
+    for (unsent, told) in [
+        (SendWithoutLink::Accept, Ok(())),
+        (SendWithoutLink::Refuse, Err(FanoutError::LinkLost)),
+    ] {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let config = member_config(1, GROUP).under(crate::tests::rejoined_after(100));
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_send_without_link(unsent)
+                .expect("the test build's domain holds every value");
+            let member = turns
+                .open_under(&network, 1, config, policy)
+                .expect("the member joins");
+            turns.until("the group to be up", || network.beacons_of(1) > 0);
+            let sent = || network.datagrams.lock().unwrap().len();
+            let put = || {
+                let put = PublishOptions::put().with_locality(Locality::Remote);
+                member
+                    .publish_on_wire_all("demo/group/again", &WireKey::literal(), b"v", &put)
+                    .map(|_| ())
+            };
+            assert_eq!(put(), Ok(()), "CONTROL: {unsent:?}");
+            network.full.lock().unwrap().push(1);
+            network.cut(1);
+            let at_the_cut = sent();
+            turns.until("the group to be joined again", || network.joins_of(1) > 1);
+            for turn in 0..AFTER {
+                assert_eq!(put(), told, "{unsent:?}, after {turn} turns");
+                turns.turn();
+            }
+            assert_eq!(network.joins_of(1), 2, "CONTROL: in the one join");
+            assert_eq!(sent(), at_the_cut, "CONTROL: nothing left");
+            let beacons = network.beacons_of(1);
+            network.full.lock().unwrap().clear();
+            network.writable(1);
+            turns.until("the JOIN to leave", || network.beacons_of(1) > beacons);
+            let before = sent();
+            assert_eq!(put(), Ok(()), "{unsent:?}: behind the JOIN");
+            assert!(sent() > before, "{unsent:?}: the group took the put");
+            SessionDrive::close(&*member);
+        });
+    }
+}
+
 /// A read that sleeps beside a group whose send socket has ended.
 #[cfg(all(
     feature = "push",

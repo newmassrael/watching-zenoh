@@ -401,6 +401,52 @@ fn an_all_or_none_put_on_a_lost_group_answers_the_loss() {
     }
 }
 
+/// An all-or-none put made once a lost group is joined again and before the new join's first JOIN
+/// leaves is answered as one on the lost group is. CONTROL: nothing leaves on the full stack. Turned
+/// red by a group joined again that takes no part in the put (`Session::group_part`).
+#[cfg(feature = "app-transport")]
+#[test]
+fn an_all_or_none_put_before_the_first_join_of_a_group_joined_again_answers_the_loss() {
+    use std::sync::Arc;
+
+    use wz_session_core::policy::SendWithoutLink;
+
+    use super::super::group_stack::{member_config, Network, Turns, GROUP};
+
+    for (unsent, told) in [
+        (SendWithoutLink::Refuse, Err(FanoutError::LinkLost)),
+        (SendWithoutLink::Accept, Ok(0)),
+    ] {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let config = member_config(1, GROUP).under(crate::tests::rejoined_after(100));
+            let member = turns
+                .open_under(&network, 1, config, atomic_stating(unsent))
+                .expect("the member joins");
+            turns.until("the group to be up", || network.beacons_of(1) > 0);
+            assert_eq!(put_all_or_none(&member, "lab/again", b"v"), Ok(0));
+            network.full.lock().unwrap().push(1);
+            network.cut(1);
+            let sent = || network.datagrams.lock().unwrap().len();
+            let at_the_cut = sent();
+            turns.until("the group to be joined again", || network.joins_of(1) > 1);
+            for turn in 0..4 {
+                assert_eq!(
+                    put_all_or_none(&member, "lab/again", b"v"),
+                    told,
+                    "{unsent:?}, after {turn} turns"
+                );
+                turns.turn();
+            }
+            assert_eq!(network.joins_of(1), 2, "CONTROL: in the one join");
+            assert_eq!(sent(), at_the_cut, "CONTROL: nothing left");
+            network.full.lock().unwrap().clear();
+            wz_capi_port::SessionDrive::close(&*member);
+        });
+    }
+}
+
 /// An all-or-none put of a session in two groups, the link of one of which was lost, answers the
 /// loss and is not sent to the other either where the session states `send-without-link = refuse`,
 /// while the lost link's row still stands and once a step let go of it. Under `accept` the lost

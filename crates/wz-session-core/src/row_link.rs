@@ -48,6 +48,9 @@ const WRITING: u64 = 0b11;
 /// One generation, past the state's bits.
 const STEP: u64 = 0b100;
 
+/// The generation of a gate's first link: a gate that holds none yet is at the one before it.
+const FIRST_PLACED: u64 = 1;
+
 /// The word of the next generation, in `state`.
 #[inline(always)]
 const fn next_generation(word: u64, state: u64) -> u64 {
@@ -393,6 +396,11 @@ impl<W: WordCell> RowGate<W> {
     /// link was ever placed on.
     pub fn link_went(&self) -> bool {
         self.word.load(Ordering::Acquire) & STATE == OWED
+    }
+
+    /// Whether a link placed was retired, whether or not another was placed since.
+    pub fn lost_one(&self) -> bool {
+        self.generation() > FIRST_PLACED
     }
 
     /// The gate's generation: it moves at each placement and at each retire, so two reads that
@@ -955,8 +963,10 @@ mod tests {
         assert_eq!(gate.generation(), empty, "CONTROL: nothing moved it");
         // SAFETY: the gate and the link lie where they lie for the whole test.
         assert!(!gate.link_went(), "no link was placed on it yet");
+        assert!(!gate.lost_one(), "none went before it");
         let _place = unsafe { gate.place(NonNull::from(&link)) };
         assert!(!gate.link_went(), "the link is live");
+        assert!(!gate.lost_one(), "nor did one go before it");
         let live = gate.generation();
         assert_ne!(live, empty, "a placement moves it");
         assert!(gate.retire());
@@ -970,8 +980,10 @@ mod tests {
         );
         // SAFETY: as above.
         assert!(gate.link_went(), "the link was retired, none placed since");
+        assert!(gate.lost_one(), "the first went");
         let _again = unsafe { gate.place(NonNull::from(&link)) };
         assert!(!gate.link_went(), "the next link is live");
+        assert!(gate.lost_one(), "one went before the next");
         assert_ne!(gate.generation(), live, "the next link's is another");
     }
 
