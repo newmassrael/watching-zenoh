@@ -278,6 +278,66 @@ mod held {
             SessionDrive::close(&*member);
         });
     }
+
+    /// The tokens a session declared while its group had no room for them leave as it closes, each once
+    /// and in their order, where the group has room again within the close's own wait for it: the close
+    /// waits for that room as for a link's. Where none comes, it waits its whole wait and no longer, and
+    /// they are lost. The CONTROL is that none was sent before. Turned red by a close that writes what
+    /// a group has room for and waits for no more (`Session::write_rows_left`), or that waits with no end.
+    #[test]
+    fn a_close_waits_for_the_room_of_a_full_group_owed_declarations() {
+        use super::super::{CLOSE_WAIT, FULL_FOR};
+        use crate::tests::sim::SimUdpSocket;
+        use std::net::SocketAddr;
+        use wz_runtime_coop::udp_link::DatagramSocket;
+
+        const TOLD: [&str; 4] = [
+            "demo/untold/a",
+            "demo/untold/b",
+            "demo/untold/c",
+            "demo/untold/d",
+        ];
+        for (full_us, left) in [(FULL_FOR, TOLD.len()), (4 * CLOSE_WAIT, 0)] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let member = hold_member_of(&sim);
+                let host = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 200));
+                let mut reader = SimUdpSocket::bind(SocketAddr::new(host, GROUP_AT.port()))
+                    .expect("a host of its own");
+                reader.receive_group(GROUP_AT);
+                sim.spend_idle_waits();
+                sim.fill_group_for(GROUP_AT, full_us);
+                let sent = sim.sent_to_group(GROUP_AT);
+                TOLD.iter().for_each(|key| token(&member, key));
+                assert_eq!(sim.sent_to_group(GROUP_AT), sent, "CONTROL");
+
+                let began_us = sim.clock().now_us();
+                SessionDrive::close(&*member);
+                let took_us = sim.clock().now_us() - began_us;
+                let mut buf = vec![0; usize::from(u16::MAX)];
+                let mut named = Vec::new();
+                while let Ok(Some(got)) = reader.try_recv(&mut buf) {
+                    let texts = buf[..got.len].windows(TOLD[0].len());
+                    named.extend(
+                        texts.filter_map(|text| TOLD.iter().position(|key| key.as_bytes() == text)),
+                    );
+                }
+                assert_eq!(
+                    named,
+                    (0..left).collect::<Vec<_>>(),
+                    "full for {full_us} us, closed in {took_us} us"
+                );
+                if left == 0 {
+                    assert!(
+                        (CLOSE_WAIT..full_us).contains(&took_us),
+                        "closed in {took_us} us"
+                    );
+                } else {
+                    assert!(took_us < CLOSE_WAIT, "closed in {took_us} us");
+                }
+            });
+        }
+    }
 }
 
 /// A group owed a declaration, whose socket refuses the telling too and keeps none of it, leaves its
