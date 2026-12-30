@@ -2342,12 +2342,11 @@ unsafe fn stream_peer_common_name<S: StreamSocket>(
     unsafe { socket::<S>(place) }.peer_common_name(read);
 }
 
-/// A serial line's failure as the link acts on it: its link ends, for a failure the line names no
-/// number for.
+/// A serial line's failure as the link acts on it: its link ends, for the cause the line names.
 #[cfg(feature = "serial")]
-fn line_fault<S: SerialDevice>(_error: S::Error) -> SocketFault {
+fn line_fault<S: SerialDevice>(error: S::Error) -> SocketFault {
     SocketFault {
-        lost: Some(LostCause::OsError(0)),
+        lost: Some(S::lost_cause_of(&error)),
         lost_datagram: None,
     }
 }

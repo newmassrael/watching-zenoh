@@ -36,10 +36,15 @@ use core::ops::Deref;
 use crate::tcp::TcpSocketPool;
 use crate::tcp::{LwipTcpListener, LwipTcpSocket, TcpError, TcpState};
 use crate::{ipv4_addr_from_octets, ipv4_octets, netif_names_of, route_source, LwipLink};
+use lwip_sys::{
+    err_enum_t_ERR_ABRT, err_enum_t_ERR_CLSD, err_enum_t_ERR_RST, err_enum_t_ERR_RTE,
+    err_enum_t_ERR_TIMEOUT,
+};
 use wz_runtime_coop::session_drive::LinkProto;
 use wz_runtime_coop::stream_link::{
     made_within, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken,
 };
+use wz_session_core::link::{LinkCause, LinkCauseKind, LostCause};
 use wz_session_core::policy::TcpKeepalive;
 use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::session_init_params::{TcpConnection, TcpMss};
@@ -80,6 +85,32 @@ where
 {
     type Error = TcpError;
     type Carried = wz_runtime_coop::erased_socket::Present;
+
+    // lwIP's own numbers (`err_t`), told as the kinds of end they name.
+    fn lost_cause_of(error: &TcpError) -> LostCause {
+        let code = match *error {
+            TcpError::Failed(err)
+            | TcpError::Write(err)
+            | TcpError::ConnectFailed(err)
+            | TcpError::ListenFailed(err) => c_int::from(err),
+            // The control block is gone and lwIP named no error for it: this end closed it.
+            TcpError::NotOpen => return LostCause::ClosedHere,
+            TcpError::PcbExhausted
+            | TcpError::SlotsExhausted
+            | TcpError::HeapRefused
+            | TcpError::RxBelowWindow { .. }
+            | TcpError::WouldBlock
+            | TcpError::AlreadyListening => return LostCause::OsError(0),
+        };
+        let kind = match code {
+            err_enum_t_ERR_RST | err_enum_t_ERR_ABRT => LinkCauseKind::Reset,
+            err_enum_t_ERR_TIMEOUT => LinkCauseKind::Timeout,
+            err_enum_t_ERR_RTE => LinkCauseKind::Unreachable,
+            err_enum_t_ERR_CLSD => return LostCause::PeerClosed,
+            _ => return LostCause::OsError(code),
+        };
+        LostCause::Stated(LinkCause::new(kind, code))
+    }
 
     // This end is the address the stack routes to the peer from, on the port it picked.
     fn ends(&self) -> StreamEnds<'_> {
@@ -185,7 +216,7 @@ where
             TcpState::Open => Ok(true),
             TcpState::Connecting => Ok(false),
             // Ended before it began: the peer closed it as it was made.
-            TcpState::PeerClosed => Err(TcpError::NotOpen),
+            TcpState::PeerClosed => Err(TcpError::Failed(err_enum_t_ERR_CLSD as i8)),
             // Refused (reset), or given up by lwIP's own retransmission.
             TcpState::Failed(why) => Err(TcpError::Failed(why)),
         }
@@ -681,6 +712,36 @@ mod tests {
         assert_eq!(&got[..2], b"hi");
     }
 
+    /// Each of lwIP's numbers is told as the kind of end it names, with the number: a reset and an
+    /// abort, a timeout, no route, the peer's close, and another number as it is; a stream this end
+    /// closed is lost for that, and what is no end of a connection's for no number. Turned red by a
+    /// number read as another kind, or one dropped.
+    #[test]
+    fn a_stream_is_lost_for_the_cause_lwip_names() {
+        let lost = |error| LwipTcpStream::<&LwipLink, RX>::lost_cause_of(&error);
+        let stated = |kind, code| LostCause::Stated(LinkCause::new(kind, code));
+        assert_eq!(
+            lost(TcpError::Failed(-14)),
+            stated(LinkCauseKind::Reset, -14)
+        );
+        assert_eq!(
+            lost(TcpError::Write(-13)),
+            stated(LinkCauseKind::Reset, -13)
+        );
+        assert_eq!(
+            lost(TcpError::Failed(-3)),
+            stated(LinkCauseKind::Timeout, -3)
+        );
+        assert_eq!(
+            lost(TcpError::Write(-4)),
+            stated(LinkCauseKind::Unreachable, -4)
+        );
+        assert_eq!(lost(TcpError::Failed(-15)), LostCause::PeerClosed);
+        assert_eq!(lost(TcpError::Write(-11)), LostCause::OsError(-11));
+        assert_eq!(lost(TcpError::NotOpen), LostCause::ClosedHere);
+        assert_eq!(lost(TcpError::WouldBlock), LostCause::OsError(0));
+    }
+
     /// A begun dial to a port nobody listens on is not refused when it begins, which would need
     /// the stack polled: the refusal is the answer of a later ask, and comes without a wait.
     #[test]
@@ -699,10 +760,7 @@ mod tests {
             asks += 1;
             assert!(asks < 4_000, "the refusal never came");
         };
-        assert!(
-            matches!(refused, TcpError::Failed(_) | TcpError::NotOpen),
-            "{refused:?}"
-        );
+        assert!(matches!(refused, TcpError::Failed(_)), "{refused:?}");
         assert!(matches!(
             dial(&link).dial_started(SocketAddr::from((core::net::Ipv6Addr::LOCALHOST, 47_398))),
             Err(LinkOpenError::Unsupported)

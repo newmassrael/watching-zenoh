@@ -1121,7 +1121,7 @@ pub(crate) mod tests {
     }
 
     /// A sample closure that calls nothing and counts its drops in `drops`.
-    fn counted_closure(drops: &AtomicUsize) -> z_owned_closure_sample_t {
+    pub(crate) fn counted_closure(drops: &AtomicUsize) -> z_owned_closure_sample_t {
         // SAFETY: `closure` is a live value of this frame; the context outlives every drop the
         // caller lets happen.
         unsafe {
@@ -1140,7 +1140,7 @@ pub(crate) mod tests {
     }
 
     /// A subscriber element on `key` of the size this build's struct has, stating `kind`.
-    pub(super) fn subscriber(
+    pub(crate) fn subscriber(
         kind: zext_declaration_kind_t,
         key: *const z_loaned_keyexpr_t,
         callback: *mut z_moved_closure_sample_t,

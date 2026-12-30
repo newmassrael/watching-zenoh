@@ -1254,7 +1254,7 @@ fn all_networked(items: &[syn::Item]) -> bool {
     let mut tests = 0;
     for item in items {
         if let syn::Item::Fn(f) = item {
-            if f.attrs.iter().any(is_test) {
+            if f.attrs.iter().any(|attr| harness_of(&attr.meta).test) {
                 if !names_of(&f.block).contains("enter_network") {
                     return false;
                 }

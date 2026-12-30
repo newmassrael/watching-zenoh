@@ -32,6 +32,7 @@ use core::fmt::Debug;
 use core::marker::PhantomData;
 
 use wz_session_core::group_locator::GroupLocator;
+use wz_session_core::link::LostCause;
 
 use crate::erased_socket::HoldsSocket;
 use crate::ip_link::{PlacesStream, WrappedShape};
@@ -74,6 +75,9 @@ pub trait Fifo: Sized {
     /// Why a call failed, as the platform reports it. `Copy`, because a link keeps the last
     /// failure for the deploy to report.
     type Error: Copy + Debug;
+
+    /// What a link ended by `error` lost its link for ([`StreamSocket::lost_cause_of`]).
+    fn lost_cause_of(error: &Self::Error) -> LostCause;
 
     /// Write `bytes` as far as the FIFO takes them now, without waiting: how many it took, `0`
     /// when it has no room.
@@ -163,6 +167,10 @@ impl<F: Fifo> StreamSocket for PipeStream<F> {
     // A FIFO has no connection to reset: what the link wrote stays in it for the peer whatever
     // the link left unread, and the peer's end is read only when the peer lets go of its own link.
     const CLOSE_WITH_UNREAD_RESETS: bool = false;
+
+    fn lost_cause_of(error: &F::Error) -> LostCause {
+        F::lost_cause_of(error)
+    }
 
     fn ends(&self) -> StreamEnds<'_> {
         StreamEnds::Unixpipe {
@@ -1044,6 +1052,10 @@ mod tests {
     impl Fifo for TestFifo {
         type Error = ();
 
+        fn lost_cause_of(_: &()) -> wz_session_core::link::LostCause {
+            wz_session_core::link::LostCause::OsError(32)
+        }
+
         fn write(&self, bytes: &[u8]) -> Result<usize, ()> {
             self.queue.borrow_mut().extend(bytes.iter().copied());
             Ok(bytes.len())
@@ -1076,6 +1088,10 @@ mod tests {
     impl Fifo for NamedFifo {
         type Error = ();
 
+        fn lost_cause_of(_: &()) -> wz_session_core::link::LostCause {
+            wz_session_core::link::LostCause::OsError(0)
+        }
+
         fn write(&self, bytes: &[u8]) -> Result<usize, ()> {
             Ok(bytes.len())
         }
@@ -1089,6 +1105,16 @@ mod tests {
         fn input_wait(&self) -> Option<WaitOn> {
             Some(WaitOn::Socket(5))
         }
+    }
+
+    /// A link over two FIFOs is lost for the cause its FIFO names. Turned red by a
+    /// `PipeStream::lost_cause_of` that answers one of its own.
+    #[test]
+    fn a_pipe_is_lost_for_the_cause_its_fifo_names() {
+        assert_eq!(
+            PipeStream::<TestFifo>::lost_cause_of(&()),
+            LostCause::OsError(32)
+        );
     }
 
     /// A FIFO end that names only its input's handle names its room by the same handle. Turned red
