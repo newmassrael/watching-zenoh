@@ -23070,5 +23070,5 @@ pub(crate) const PROFILE_ROWS: [DeclaredProfile; PROFILE_COUNT] =
     joined(&DECLARED_PROFILES, &ORIGINAL_PROFILES, &BUILD_PROFILES);
 
 /// Every profile the build holds, which a document names by its id (`zext/profile`), in the
-/// order of [`PROFILE_ROWS`].
+/// order of `PROFILE_ROWS`.
 pub static PROFILES: [Profile; PROFILE_COUNT] = placed(&PROFILE_ROWS);

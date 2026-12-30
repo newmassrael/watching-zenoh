@@ -1148,7 +1148,7 @@ pub enum PeerSaid {
         /// The hash of the message's bytes.
         hash: u64,
         /// The link answered it again, and its handshake's deadline was not read since
-        /// ([`SessionLinkActions::answer_init_again`]).
+        /// (`SessionLinkActions::answer_init_again`).
         again: bool,
     },
     /// Its Open, by the `initial_sn` it announced, which seeded the receive gates; read by the gap
@@ -4270,7 +4270,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// could be written or no Err stands in its place, and [`ReplyError::NoRoom`] where the link did
     /// not take what was written and no one writes it again: whatever its refusal where every send
     /// ends in its call (`SessionRuntime::SENDS_END_IN_CALL`), and any but one for want of room
-    /// ([`Self::take_room_refused`]) elsewhere. An unwritable reply is counted
+    /// (`Self::take_room_refused`) elsewhere. An unwritable reply is counted
     /// ([`Self::unwritable_replies`]) once, whatever answers it. A caller that holds a reply its
     /// link had no room for holds what this names. The parts stay the caller's: they are lent to the
     /// writers, and none of them is copied here.
@@ -4762,7 +4762,7 @@ impl MadeIn {
     }
 }
 
-/// What a link's kernel is made with ([`HalvesMaking::write`]): its parameters, a value laid where
+/// What a link's kernel is made with (`HalvesMaking::write`): its parameters, a value laid where
 /// the kernel is made, or written there already by the making of the link
 /// ([`SessionCore::params_place`]), so they are never a value of its frames.
 pub trait KernelParams<R: SessionRuntime> {
@@ -12502,7 +12502,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// The peer took a key back of its number in the reliable frame `sn` of `priority`
-    /// ([`Self::brings_late_keys`]). Nothing on a link that brings each message once.
+    /// (`Self::brings_late_keys`). Nothing on a link that brings each message once.
     #[cfg(feature = "codec-frame")]
     #[cold]
     pub fn note_key_taken_back(&self, sn: u64, priority: Priority) {
@@ -19279,7 +19279,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Hand this link what it knows of the key ids every node of the deployment shares: the
     /// dictionary, when there is one, and the link's key-wire form. An id the dictionary holds is
     /// then one this node may name a key by with no declaration of its own, and the node
-    /// declares no other key under it ([`crate::session_tables::SessionTables::hold_shared_key_ids`]).
+    /// declares no other key under it (`crate::session_tables::SessionTables::hold_shared_key_ids`).
     /// Installed before the link carries anything; a second install replaces the first and
     /// forgets the queries the first kept.
     #[cfg(feature = "key-wire-forms")]
@@ -20657,7 +20657,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Ask the peer of this link for the key it declared under `number`, under `interest_id`
-    /// ([`crate::interest_build::build_interest_in_key`]). It asks nothing past its answer, so no
+    /// (`crate::interest_build::build_interest_in_key`). It asks nothing past its answer, so no
     /// end of it is sent. An ask the link's egress gate refuses is not sent.
     #[cold]
     #[inline(never)]
@@ -21727,7 +21727,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// there, per the `start_keepalive_worker` gate).
     ///
     /// It waits for its link's room as the session's other sends do, which the owed one does not
-    /// ([`Self::send_owed_keep_alive`]).
+    /// (`Self::send_owed_keep_alive`).
     pub fn send_keep_alive(
         &self,
         sink: &mut dyn crate::driver_loop::EventSink,

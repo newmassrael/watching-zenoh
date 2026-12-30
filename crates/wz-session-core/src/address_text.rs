@@ -95,7 +95,7 @@ pub fn socket_addr_v6_at(inside: &[u8], port: u16) -> Option<SocketAddrV6> {
 /// Whether `host`, out of the brackets around it, may be found: whether `getaddrinfo`, which
 /// zenoh-pico hands it to, reads it as an address, or a name may be written so. A text with a `:`
 /// is an IPv6 address or nothing, no name holds a bracket, and digits with a `.` among them are an
-/// IPv4 address in one of the forms of C's `inet_aton` ([`is_aton_address`]) or nothing, for the last
+/// IPv4 address in one of the forms of C's `inet_aton` (`is_aton_address`) or nothing, for the last
 /// label of a name is no number (RFC 3696 section 2). Any other text is left to the resolver, one
 /// of digits alone among them, which may be a host's name in its own domain.
 ///

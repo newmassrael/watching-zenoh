@@ -241,7 +241,7 @@ pub trait FaceSession {
 
     /// Offer again the batches the session's conduits keep because the link had no room to begin
     /// them (`SessionLinkActions::offer_kept`): told once the link has written what it owed its
-    /// stack, which may have been what stood in their way ([`FaceWire::write_owed_now`]). The
+    /// stack, which may have been what stood in their way (`FaceWire::write_owed_now`). The
     /// provided form keeps nothing: a session whose sends never wait on a frame of its link.
     fn offer_kept(&self) {}
 
@@ -1882,7 +1882,7 @@ pub struct ReadFacts {
     pub waits_for_buffer: bool,
     /// Whether the link's reader left what it writes under the place, or what the holder of the
     /// link's send half owes it, to the place's holder to wake it for
-    /// ([`FaceSite::tell_reader_or_next`], [`FaceSite::read_wrote`]): its read steps it each pass
+    /// ([`FaceSite::tell_reader_or_next`], `FaceSite::read_wrote`): its read steps it each pass
     /// and reads what its peer sends meanwhile, so the link is waited on for its input, and never
     /// for its room, whatever the reader or the link owes. Told only of a place another thread's
     /// send may hold.
@@ -2047,7 +2047,7 @@ impl ReadTurn {
 
     /// Whether the link's session moved: it was established, or staged a Close, or its peer's
     /// came, or one of them went. The first step told of a link that was told up ahead of it
-    /// ([`SiteFacts::tell_ahead`]) moved it.
+    /// (`SiteFacts::tell_ahead`) moved it.
     pub fn moves_link(self) -> bool {
         const LINK: u32 = READ_ESTABLISHED
             | READ_PEER_CLOSED
@@ -2134,9 +2134,9 @@ const WAIT_OWN_LOOP: u64 = !(u64::MAX >> 3);
 /// - whether the link owes its stack a write: two counts, as a producer's and a consumer's. Whoever
 ///   leaves bytes owed on the link (a send under the place, or the read's step outside it) moves
 ///   `written` on, and whoever leaves nothing owed sets `drained` to the count of `written` it
-///   read before it wrote ([`Self::write_mark`], [`Self::wrote`]). The link owes a write while
+///   read before it wrote (`Self::write_mark`, `Self::wrote`). The link owes a write while
 ///   the two differ. A writer that finds the link's send half held by the other tells nothing,
-///   that one telling as it lets go ([`Self::read_wrote`], [`FaceSite::tell_written`]);
+///   that one telling as it lets go (`Self::read_wrote`, [`FaceSite::tell_written`]);
 /// - whether another link's read took input of this one off the socket the two share, since this
 ///   link's read last began: told by whoever took it (`Self::tell_sorted`), from any thread and
 ///   at any time while the place holds the link, and taken by the holder of the face's read as it
@@ -4456,7 +4456,7 @@ pub enum RoomOwed {
 }
 
 /// What a publish that waits for an outbound slot waits on where no other thread reads or sends
-/// ([`LinkSupervisor::owing_waits`]), in the publishing thread's own frame, so no wait takes a buffer
+/// (`LinkSupervisor::owing_waits`), in the publishing thread's own frame, so no wait takes a buffer
 /// of the heap. The wait is for room on any of them, and the write that follows looks at every link,
 /// so the room is the faces a session holds (`MAX_FACES` and the dial role's), each link's ring
 /// its own.
@@ -5089,7 +5089,7 @@ impl<
 
     /// `link-loss-count` — the messages the faces' links lost since the session began, in the life
     /// of each link held now and of each let go of, saturating: a count that only grows. Asked under
-    /// the lock the links are let go of under, as [`Self::link_totals`] is.
+    /// the lock the links are let go of under, as `Self::link_totals` is.
     #[cfg(feature = "link-loss-count")]
     pub fn messages_lost<P: FacePlaces<K, N>>(&self, faces: &P) -> u64 {
         faces

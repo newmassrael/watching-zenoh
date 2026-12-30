@@ -1191,11 +1191,11 @@ fn pause_after(now_ms: u64, config: &MulticastConfig) -> u64 {
 }
 
 /// The least, in milliseconds, between two JOINs that answer nodes that open again
-/// ([`JoinDebt`]): a few times what a datagram takes to every member of a segment and back.
+/// (`JoinDebt`): a few times what a datagram takes to every member of a segment and back.
 pub const JOIN_AGAIN_MS: u64 = 5;
 
 /// The most, in milliseconds, between the JOINs that answer nodes that open again and again
-/// ([`JoinDebt`]): ten a second however many those nodes are, and a twenty-fifth of the 2,500 ms
+/// (`JoinDebt`): ten a second however many those nodes are, and a twenty-fifth of the 2,500 ms
 /// between two beacons, which is how long a node that is answered nothing waits
 /// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_JOIN_INTERVAL 2500`).
 pub const JOIN_APART_MS: u64 = 100;
@@ -3007,7 +3007,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// from here on by this alone: the member had shown that it holds the list, or was held to it on
     /// the deployment's word, and shows that it lacks it. The caller is to have it so before anything
     /// else is said, as no step of the group may come between. Of any other its JOIN had that said
-    /// already ([`Self::hear_list`]).
+    /// already (`Self::hear_list`).
     #[cfg(wz_hears_lists)]
     #[cold]
     pub fn hear_shown(
@@ -4323,7 +4323,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Whether the group is to be asked for what its members declared, which the host is told as it is
-    /// due ([`Self::takes_ask`]): what one of them declared is owed ([`NodeDebt`]), and was not heard
+    /// due ([`Self::takes_ask`]): what one of them declared is owed (`NodeDebt`), and was not heard
     /// to its end since the last ask.
     pub fn asks_returned(&self) -> bool {
         self.owes_join.next.is(NextAsk::WANTED | NextAsk::SET)
@@ -4395,7 +4395,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Whether the session owes the group a JOIN that leaves at once, which the caller sends: a
-    /// member was met, never before or long after the last answer ([`JoinDebt`]).
+    /// member was met, never before or long after the last answer (`JoinDebt`).
     pub fn take_owed_join(&self) -> bool {
         let owed = self.owes_join.is(JoinDebt::NOW);
         if owed {
@@ -4610,7 +4610,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// Whether the group is to be asked at `now_ms`, or what was asked for let
     /// go of ([`Self::takes_overdue`]): told once. `own` is the session's id, by which each member
-    /// draws a time of its own ([`NextAsk`]).
+    /// draws a time of its own (`NextAsk`).
     pub fn takes_ask(&mut self, now_ms: u64, own: &SessionZid) -> bool {
         const EITHER: u8 = NextAsk::WANTED | NextAsk::SET;
         self.owes_join.next.rests(now_ms, self.config.lease_ms);

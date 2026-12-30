@@ -15,7 +15,7 @@
 //!
 //! What is dropped came by another link than it came by first. One that comes again by the same link is
 //! its publisher's to send twice. A publication is known by its name
-//! ([`MessageName`](wz_session_core::message_name::MessageName)), its key and its kind; one
+//! ([`MessageName`]), its key and its kind; one
 //! with no name is never dropped, nor is one whose first copy [`HEARD`] other names came after.
 
 use core::hash::BuildHasher;

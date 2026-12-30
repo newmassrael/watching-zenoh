@@ -2954,7 +2954,7 @@ impl<K, T, const N: usize, P: Storage, H: SlotHead> SlotMap<K, T, N, P, H> {
 
     /// Whether an insert would be refused for want of a slot: at its bound, or with a row in every
     /// slot made and none to add in either column. A slot spent is one an insert may take
-    /// ([`Core::revive`]).
+    /// (`Core::revive`).
     pub fn is_full(&self) -> bool {
         self.core.held >= self.core.limit()
             || (self.len() >= self.cols.slots() && !self.cols.has_room())

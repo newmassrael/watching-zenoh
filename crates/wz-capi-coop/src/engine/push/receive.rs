@@ -61,7 +61,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// What the in-place receive cost the peers of the faces the session holds now
     /// ([`InPlaceFallbacks`](wz_session_core::pubsub::InPlaceFallbacks)): a message whose key,
     /// composed from the peer's declaration and the message's suffix, is past the row a face
-    /// composes keys in is counted there and handed another way ([`Self::hand_lent_push_held`]).
+    /// composes keys in is counted there and handed another way (`Self::hand_lent_push_held`).
     /// A face's counts leave with it; a closed session reports none.
     pub fn in_place_fallbacks(&self) -> wz_session_core::pubsub::InPlaceFallbacks {
         self.live()
