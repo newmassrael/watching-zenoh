@@ -3536,7 +3536,7 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
     ))]
     #[inline(always)]
     fn sender(&self) -> Option<u64> {
-        self.place.member
+        Some(self.place.member.unwrap_or(0))
     }
 
     // A walk that lends nothing steps over a frame its session dropped whole, and tells nothing.

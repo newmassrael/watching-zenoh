@@ -7982,12 +7982,12 @@ times MAX_REMOTE_DECLS rows past them for the faces whose peers declare
 more, or this many less the kept rows where that is fewer. A face takes one
 of those while it holds fewer than eight times what is left of them, so
 whatever one peer declares some are left for the next; the face of a session
-of one takes them all. The members of a group declare to one face, and each
-takes them by what it holds itself: all of them only while no other declared
-any and the session has no other face. The default is the most rows the pool
-names, so a session of one face takes 65503 of a kind, and one of the default
-MAX_FACES shares 17487 past the kept rows, of which one peer takes 15544 of a
-kind at most.
+of one link takes them all. The members of a group declare to one face, and
+each takes them by what it holds itself, so one alone in it leaves some for
+those that join later. The default is the most rows the pool names, so a
+session of one link takes 65503 of a kind, and one of the default MAX_FACES
+shares 17487 past the kept rows, of which one peer takes 15544 of a kind at
+most.
 '''
 
 [limit.pico]
@@ -8027,7 +8027,7 @@ in one pool its faces share: 16 rows for every face, which no other face
 takes, and four times MAX_INBOUND_SUB_INTERESTS rows past them for the faces
 whose peers ask more, or this many less the kept rows where that is fewer. A
 face takes one of those while it holds fewer than eight times what is left
-of them, and the face of a session of one takes them all. The default is the most rows the pool names, so
+of them, and the face of a session of one link takes them all. The default is the most rows the pool names, so
 it refuses nothing the pool of the default MAX_FACES holds.
 '''
 

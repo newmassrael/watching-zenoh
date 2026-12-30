@@ -928,10 +928,16 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
     }
 
     /// Hold the token `id` of a group's member under `now`, the name its node gives it now, which no row
-    /// is held under.
+    /// is held under, or under none where `now` is a `0` of that member's.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn rename(&mut self, id: u64, now: u64) {
         let (table, keys) = self.parts();
+        if cfg!(feature = "sourced-tokens") && super::remote::names_none(now) {
+            // Its node says it by its key, by which its Declare finds it among that address's.
+            let to = crate::wire_id::entity_sender(now);
+            table.0.set_aside(keys, TOKEN, id, to);
+            return;
+        }
         table.0.rename(keys, TOKEN, id, now, false);
     }
 
@@ -2311,6 +2317,18 @@ impl<P: Storage> RemoteTokens<P> {
         );
     }
 
+    /// Whether the token `id` was told gone (`super::remote::RowSaid::is_gone`).
+    #[cfg(all(
+        feature = "codec-declare",
+        feature = "storage-profile",
+        feature = "sourced-tokens"
+    ))]
+    fn is_gone(&self, keys: &P::Keys, id: u64) -> bool {
+        self.tokens(keys)
+            .find(id)
+            .is_some_and(|row| row.said.is_gone())
+    }
+
     /// The token rule a token's bind (`RemoteDeclPeer::bind`, which keeps the row of an id held)
     /// is asked under: the id a token a peer declared under `id` on `resolved` is held under,
     /// or what its declaration came to: nothing for a repeat of a token declared by its keyexpr,
@@ -2320,13 +2338,19 @@ impl<P: Storage> RemoteTokens<P> {
     fn bound_as(&mut self, keys: &P::Keys, id: u64, resolved: &str) -> Result<u64, DeclareCame> {
         // A token declared by its keyexpr (id `0`) is not one id repeated but a token for each
         // keyexpr: it is held under an id of its own, found again by the keyexpr. Without
-        // `sourced-tokens` it is held under `0`, as zenoh-pico keeps a token by the id it came by.
+        // `sourced-tokens` it is held under `0`, as zenoh-pico keeps a token by the id it came by, and
+        // one of a group's member under that member's.
         #[cfg(not(feature = "sourced-tokens"))]
         let _ = (keys, resolved);
         #[cfg(feature = "sourced-tokens")]
-        let id = if id == 0 {
-            match self.0.sourced_id(keys, TOKEN, resolved) {
-                Ok(_) => return Err(DeclareCame::NOTHING),
+        let id = if super::remote::names_none(id) {
+            match self.0.sourced_id(keys, TOKEN, id, resolved) {
+                // One told gone with its member is there again.
+                Ok(held) if held == id || self.is_gone(keys, held) => held,
+                Ok(held) => {
+                    self.0.heard(keys, TOKEN, held);
+                    return Err(DeclareCame::NOTHING);
+                }
                 // No id left past the ones held: refused and counted as a full table refuses, and
                 // not held under an id another token has.
                 Err(None) => {
@@ -2360,14 +2384,15 @@ impl<P: Storage> RemoteTokens<P> {
     ) {
         // A retraction by keyexpr (id `0`) names a token held under the id its declaration was
         // given: the one the keyexpr was found under.
+        let id = peer_keyexpr_table.sourced(id);
         #[cfg(feature = "sourced-tokens")]
-        let id = if id == 0 {
+        let id = if super::remote::names_none(id) {
             match crate::declare_ext_keyexpr::resolve_ext_keyexpr_in(
                 named,
                 peer_keyexpr_table,
                 composed,
             ) {
-                Ok(Some(text)) => self.0.sourced_id(keys, TOKEN, text).unwrap_or(id),
+                Ok(Some(text)) => self.0.sourced_id(keys, TOKEN, id, text).unwrap_or(id),
                 _ => id,
             }
         } else {
@@ -2506,15 +2531,16 @@ impl<P: Storage> RemoteTokens<P> {
     ) -> DeclareCame {
         match body {
             DeclareVariant::CodecZenohDeclToken(decl) => {
+                let id = peer_keyexpr_table.sourced(decl.id);
                 let resolved =
                     resolve_wireexpr_viewed(&decl.keyexpr.body, peer_keyexpr_table, composed);
                 if crate::caps::PEER_KEYS_RUN_LONGER && resolved.is_err() {
                     let named = crate::wireexpr_resolve::ViewedParts::of(&decl.keyexpr.body);
                     let named = named.named(&peer_keyexpr_table);
-                    return self.declared_long(keys, decl.id, named, given, told);
+                    return self.declared_long(keys, id, named, given, told);
                 }
                 let resolved = self.0.resolved(keys, TOKEN, resolved);
-                self.told_declared(keys, decl.id, resolved, given, told)
+                self.told_declared(keys, id, resolved, given, told)
             }
             DeclareVariant::CodecZenohUndeclToken(undecl) => {
                 #[cfg(feature = "session-multicast")]
@@ -2562,8 +2588,8 @@ impl<P: Storage> RemoteTokens<P> {
                         (&mut composed).into(),
                     ),
                 );
-                self.told_declared(keys, decl.id, resolved, given, told)
-                    .moved()
+                let id = peer_keyexpr_table.sourced(decl.id);
+                self.told_declared(keys, id, resolved, given, told).moved()
             }
             DeclareOwnedVariant::CodecZenohUndeclToken(undecl) => self.told_undeclared(
                 keys,
