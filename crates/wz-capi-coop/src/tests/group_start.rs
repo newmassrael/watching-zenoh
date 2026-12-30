@@ -1791,7 +1791,7 @@ fn a_key_several_members_say_is_told_gone_as_the_last_says_it_no_more() {
             if others {
                 assert!(!now.contains(&false), "{case}: {now:?}");
             } else if how == How::LostUndeclaration {
-                assert_eq!(now, [], "{case}");
+                assert_eq!(now, [] as [bool; 0], "{case}");
             } else if says {
                 assert_ne!(now.last(), Some(&false), "CONTROL: {case}: {now:?}");
             } else {

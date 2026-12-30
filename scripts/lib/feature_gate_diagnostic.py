@@ -1192,6 +1192,11 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # (`SessionTables::reserve_matching_listeners`,
                 # `WriteFilterRow::reserved_listeners`); the count of those taken is private.
                 "filter-listeners",
+                # `fragment-pacing` tells a link that paces its fragments the session's time. What it
+                # gates in public under a simple cfg is METHODS; the route's own holder of that time,
+                # `transport_tx::RoutePacing`, is behind an `all(..)` with `session-unicast`, whose
+                # link's state it holds.
+                "fragment-pacing",
                 # `growing-chains` gates `HeapByteCells::try_growing`, a table whose buffers
                 # start empty and grow as they are written, a METHOD under a simple cfg; the
                 # rest is the table's private `grows` field and the claim's room.

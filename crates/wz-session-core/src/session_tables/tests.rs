@@ -96,8 +96,7 @@ fn begin_owned(tables: &mut Tables, owner: u32) -> PendingGetHandle {
             false,
             Some(GetsOwner::of_filter(owner)),
             &[],
-            #[cfg(feature = "pubsub-ts-stack")]
-            None,
+            GetArrival::default(),
         )
         .0
         .handle
@@ -5133,14 +5132,7 @@ fn a_columns_get_waits_on_the_last_answer_and_a_programs_ends_at_its_deadline() 
                 deadline: 1_000,
             })
             .unwrap()
-            .fill(
-                1,
-                false,
-                owner,
-                &[],
-                #[cfg(feature = "pubsub-ts-stack")]
-                None,
-            )
+            .fill(1, false, owner, &[], GetArrival::default())
             .0
             .handle;
         assert!(tables.owe_leg(get, ASKED_AT, LegOwes::Final));
@@ -5865,14 +5857,7 @@ fn a_filled_get_is_the_row_its_request_finds() {
         })
         .unwrap();
     let reserved = slot.begun();
-    let (begun, row) = slot.fill(
-        7,
-        false,
-        None,
-        &[1 << 3],
-        #[cfg(feature = "pubsub-ts-stack")]
-        None,
-    );
+    let (begun, row) = slot.fill(7, false, None, &[1 << 3], GetArrival::default());
     assert_eq!(begun, reserved, "the get is what its reservation named");
     let handed: *const _ = row;
     let (found, kept) = tables.pending_get(begun.request()).unwrap();
@@ -6656,14 +6641,7 @@ fn a_face_is_heard_apart_from_every_other() {
                 deadline: u64::MAX,
             })
             .unwrap()
-            .fill(
-                latched(1),
-                false,
-                owner,
-                &[],
-                #[cfg(feature = "pubsub-ts-stack")]
-                None,
-            )
+            .fill(latched(1), false, owner, &[], GetArrival::default())
             .0
             .handle;
         for at in [HEARD, SILENT, LOST] {
@@ -6750,14 +6728,7 @@ fn a_part_of_an_answer_lost_is_not_hidden_by_a_link_lost_before() {
                 deadline: u64::MAX,
             })
             .unwrap()
-            .fill(
-                1,
-                false,
-                Some(column),
-                &[],
-                #[cfg(feature = "pubsub-ts-stack")]
-                None,
-            )
+            .fill(1, false, Some(column), &[], GetArrival::default())
             .0
             .handle;
         for at in [3, 5, 7] {
@@ -7111,14 +7082,7 @@ fn a_groups_member_is_heard_apart_from_the_others() {
             deadline: u64::MAX,
         })
         .unwrap()
-        .fill(
-            latched(1),
-            false,
-            Some(column),
-            &[],
-            #[cfg(feature = "pubsub-ts-stack")]
-            None,
-        )
+        .fill(latched(1), false, Some(column), &[], GetArrival::default())
         .0
         .handle;
     for at in [ASKED_AT, SECOND_GROUP] {

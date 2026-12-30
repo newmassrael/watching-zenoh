@@ -8322,7 +8322,11 @@ fn the_rest_of_a_history_is_asked_for_from_where_it_went_on() {
     assert_eq!(*delivered.lock().unwrap(), all);
     assert_eq!(losses.load(Ordering::SeqCst), 0);
     let more: Vec<usize> = (0..brought.len()).filter(|&v| brought[v] > 2).collect();
-    assert_eq!(more, [], "brought more than twice in {get} gets");
+    assert_eq!(
+        more,
+        [] as [usize; 0],
+        "brought more than twice in {get} gets"
+    );
     drop(subscriber);
     drop(script);
 }

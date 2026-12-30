@@ -85,7 +85,8 @@ fn fnv(bytes: impl Iterator<Item = u8>) -> u64 {
 
 /// What the notes name the entity `eid` of the node `zid` by, which an answer named as its maker: none of
 /// the marks of a note, and zero for an entity zero, by which zenoh-pico names every one of its node.
-#[cfg(feature = "advanced-history")]
+/// Asked by the engine's host, whose answers name their maker.
+#[cfg(any(feature = "engine-host", all(test, feature = "advanced-history")))]
 pub(crate) fn answerer_of_notes((zid, eid): (&[u8], u32)) -> u32 {
     if eid == 0 {
         return 0;
@@ -95,7 +96,7 @@ pub(crate) fn answerer_of_notes((zid, eid): (&[u8], u32)) -> u32 {
 }
 
 /// What a note names the samples of the key `keyexpr` by that `answerer` answered with
-/// ([`answerer_of_notes`]): the key in its upper half.
+/// (`answerer_of_notes`): the key in its upper half.
 #[cfg(feature = "advanced-history")]
 pub(crate) fn name_of_notes(keyexpr: &str, answerer: u32) -> u64 {
     let hash = fnv(keyexpr.bytes());

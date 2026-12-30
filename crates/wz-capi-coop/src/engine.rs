@@ -26750,7 +26750,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     owner,
                     owed,
                     #[cfg(feature = "pubsub-ts-stack")]
-                    by.arrival,
+                    by.arrival.into(),
+                    // A build without this crate's own feature hands none, whatever the core's says.
+                    #[cfg(not(feature = "pubsub-ts-stack"))]
+                    Default::default(),
                 );
                 core.engine.ledger.owe_leg_due(ask.deadline);
                 // The engine took the get: its callback, let go of with no end noted from here, is
