@@ -6659,6 +6659,13 @@ impl Sim {
             feature = "query",
             feature = "queryable",
             feature = "liveliness-get"
+        ),
+        all(
+            feature = "group",
+            feature = "multicast-beside-unicast",
+            feature = "udp-listen",
+            feature = "liveliness",
+            feature = "filter-listeners"
         )
     ))]
     pub(super) fn lose_datagram(&self, before: usize) {
@@ -6689,13 +6696,38 @@ impl Sim {
 
     /// How many datagrams the ends of the world sent since the simulation began, lost ones among
     /// them, and the bytes of them all.
-    #[cfg(all(feature = "push", feature = "udp-listen", feature = "liveliness"))]
+    #[cfg(all(
+        feature = "push",
+        feature = "udp-listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "connectivity",
+        feature = "liveliness",
+        feature = "interest-answer"
+    ))]
     pub(super) fn datagrams_sent(&self) -> (usize, usize) {
         self.net.state().datagrams
     }
 
     /// Whether the datagram [`Self::lose_datagram`] named is lost already.
-    #[cfg(all(feature = "push", feature = "udp-listen", feature = "liveliness"))]
+    #[cfg(any(
+        all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity",
+            feature = "liveliness",
+            feature = "interest-answer"
+        ),
+        all(
+            feature = "group",
+            feature = "multicast-beside-unicast",
+            feature = "udp-listen",
+            feature = "liveliness",
+            feature = "filter-listeners"
+        )
+    ))]
     pub(super) fn lost_it(&self) -> bool {
         self.net.state().loses.is_none()
     }
