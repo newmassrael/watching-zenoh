@@ -237,6 +237,46 @@ fn a_pico_member_reads_two_members_that_number_alike_as_one() {
     }
 }
 
+/// A node that ends without a word and opens again under its zid keeps its zenoh-pico neighbour's
+/// transport of the group, whatever it declares then: that member holds the tokens of the node's
+/// session before by their ids, and lets go of none at its lease
+/// (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
+/// `_z_interest_peer_disconnected(s, &peer->common);`). It holds the new one beside the old, and
+/// ends the new one alone. Turned red by a session that counts from the place its zid gives it,
+/// which is the one before's (`wz_session_core::wire_id::RequestNames::entities_from`). Run under
+/// each seed of `SEEDS`.
+#[test]
+fn a_node_that_opens_again_ends_no_transport_of_a_pico_member() {
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let before = turns
+            .open(&network, 1, member_config(1, GROUP))
+            .expect("the member joins");
+        declare(&before, "demo/stock/before", Kind::Token);
+        turns.for_ms(200);
+        // Its end is heard by none.
+        let heard = network.datagrams.lock().unwrap().len();
+        SessionDrive::close(&*before);
+        turns.for_ms(200);
+        network.datagrams.lock().unwrap().truncate(heard);
+        let again = turns
+            .open_again(&network, 1, member_config(1, GROUP))
+            .expect("the member joins again");
+        let token = declare(&again, "demo/stock/again", Kind::Token);
+        turns.for_ms(200);
+        let standing = Stock::that_heard(&network);
+        assert_eq!(standing.reopened, 0, "its transport stands");
+        assert_eq!(standing.keys(), ["demo/stock/again", "demo/stock/before"]);
+        again.undeclare_entity(token);
+        turns.for_ms(200);
+        let ended = Stock::that_heard(&network);
+        assert_eq!(ended.reopened, 0, "and at the end of the new one");
+        assert_eq!(ended.keys(), ["demo/stock/before"]);
+        SessionDrive::close(&*again);
+    });
+}
+
 /// Two zenoh-pico members that each hold a token, of one id as each counts its ids from 1, and
 /// answer what the others ask as zenoh-pico does (`vendor/zenoh-pico/src/session/interest.c` @
 /// `static z_result_t _z_interest_send_decl_token(`).

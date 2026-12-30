@@ -712,6 +712,29 @@ impl Turns {
         self.open_links(member_links(network, member, &config), config)
     }
 
+    /// [`Self::open`] of a node that ran in this world before: its source gives other numbers than
+    /// it gave the session before it, as no source gives one stream twice.
+    #[cfg(all(
+        feature = "liveliness",
+        any(feature = "multicast-beside-unicast", feature = "threads")
+    ))]
+    pub(super) fn open_again(
+        &self,
+        network: &Arc<Network>,
+        member: u8,
+        config: crate::tests::Stated,
+    ) -> Result<EngineHold<WorldMember>, OpenError> {
+        let of_its_own = core::net::IpAddr::from([198, 51, 100, member]);
+        let engine = WorldMember::open_stated(
+            member_links(network, member, &config),
+            self.sim.clock(),
+            self.sim.entropy_on(of_its_own),
+            config,
+        )?;
+        self.members.borrow_mut().push(engine.clone());
+        Ok(engine)
+    }
+
     /// [`Self::open`], the session holding `key_ids`.
     #[cfg(all(feature = "shared-key-ids", feature = "threads", feature = "push"))]
     pub(super) fn open_holding(

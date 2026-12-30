@@ -22,7 +22,7 @@ use wz_session_core::interest_build::{build_interest_exact, InterestKinds};
 use wz_session_core::join_decode::read_join;
 use wz_session_core::multicast_dispatch::{JOIN_AGAIN_MS, JOIN_APART_MS};
 use wz_session_core::network_message::NetworkMessage;
-use wz_session_core::wire_id::{EntityId, RequestNames};
+use wz_session_core::wire_id::EntityId;
 
 use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP, TURN_MS};
 use super::group_wire::{beacon, beacon_at, hand_in, walk_datagram};
@@ -1405,23 +1405,38 @@ fn a_member_stopped_past_its_lease_is_told_the_tokens_again_as_it_wakes() {
     });
 }
 
-/// A session that joins a group numbers what it declares from the place its zid gives it, and one of
-/// a link alone from 1, as zenoh-pico numbers its own. Turned red by a group's session that counts
-/// from 1, whose ids another member's meet, or by a link's that counts from its zid, whose ids take
-/// more bytes on a wire where nothing meets them. Run under each seed of `SEEDS`.
+/// A session that joins a group numbers what it declares from a place of its own, apart from
+/// another member's and from its node's session before it, and one of a link alone from 1, as
+/// zenoh-pico numbers its own. Turned red by a group's session that counts from 1, whose ids another
+/// member's meet, by one whose place its zid alone gives, or by a link's that counts from such a
+/// place, whose ids take more bytes on a wire where nothing meets them. Run under each seed of
+/// `SEEDS`.
 #[test]
-fn a_session_counts_its_entities_from_its_zid_where_it_joins_a_group_alone() {
+fn a_session_counts_its_entities_from_a_place_of_its_own_where_it_joins_a_group() {
     /// More ids than an open and the first Interests of a session take.
     const EARLY: EntityId = 16;
     each_seed(|seed| {
         let turns = Turns::new(seed);
         let network = Arc::new(Network::default());
-        for session in open_members(&turns, &network, 2, 0, 50) {
-            let from = RequestNames::entities_from(session.session_zid().as_slice());
-            let (row, _) = watch(&session);
-            let id = session.entity_id_of(row).expect("the row stands");
-            assert!((from..from + EARLY).contains(&id), "{id} from {from}");
-            SessionDrive::close(&*session);
+        let first_id = |session: &WorldMember| {
+            let (row, _) = watch(session);
+            session.entity_id_of(row).expect("the row stands")
+        };
+        let members = open_members(&turns, &network, 2, 0, 50);
+        let mut ids: Vec<EntityId> = members.iter().map(|member| first_id(member)).collect();
+        for session in &members {
+            SessionDrive::close(&**session);
+        }
+        let again = turns
+            .open_again(&network, 1, member_config(1, GROUP))
+            .expect("the node joins again");
+        ids.push(first_id(&again));
+        SessionDrive::close(&*again);
+        for (at, id) in ids.iter().enumerate() {
+            assert!(!(1..EARLY).contains(id), "{ids:?}: a group's session");
+            for other in &ids[at + 1..] {
+                assert!(id.abs_diff(*other) > EARLY, "{ids:?}");
+            }
         }
 
         let sim = Sim::new(seed);
@@ -1432,6 +1447,49 @@ fn a_session_counts_its_entities_from_its_zid_where_it_joins_a_group_alone() {
             .expect("the engine has liveliness");
         let id = session.entity_id_of(token.id).expect("the row stands");
         assert!((1..EARLY).contains(&id), "{id}: a link's session");
+    });
+}
+
+/// A node that ends without a word and is there again under its zid within its lease, with the token
+/// it held and one more, is told gone at neither, and each token alive once: it says the first by
+/// another id than before. The end of each is told once as it takes it back. Turned red by a token
+/// said by another id read as another of its key (`RemoteDeclPeer::heard_as`). Run under each seed of
+/// `SEEDS`.
+#[test]
+fn a_node_that_opens_again_within_its_lease_holds_its_tokens_on() {
+    const JOIN_MS: u64 = 1_000;
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let members = open_members(&turns, &network, 2, 50, JOIN_MS);
+        let [held, more] = [key_of(1), "demo/alive/more".to_owned()];
+        let told = [&held, &more].map(|key| watch_alive(&members[1], key));
+        let of_each = || told.each_ref().map(|told| told.lock().unwrap().clone());
+        turns.until("CONTROL: the token of the first", || of_each()[0] == [true]);
+        network.unheard.lock().unwrap().push((1, 2));
+        SessionDrive::close(&*members[0]);
+        turns.for_ms(50);
+        network.unheard.lock().unwrap().clear();
+        let mut config = member_config(1, GROUP).under(rejoined_after(100));
+        config.groups[0].profile.join_interval_ms = JOIN_MS;
+        config.groups[0].profile.lease_ms = JOIN_MS * 4;
+        let again = turns
+            .open_again(&network, 1, config)
+            .expect("the node joins again");
+        let tokens = [&held, &more].map(|key| {
+            let token = ListenerAsk::token(());
+            let token = again.declare_entity_on_wire(key, WireKey::literal(), None, token);
+            token.expect("the engine has liveliness").id
+        });
+        turns.for_ms(6 * JOIN_MS);
+        assert_eq!(of_each(), [[true], [true]], "past its lease");
+        for token in tokens {
+            again.undeclare_entity(token);
+        }
+        turns.for_ms(JOIN_MS);
+        assert_eq!(of_each(), [[true, false], [true, false]], "taken back");
+        SessionDrive::close(&*again);
+        SessionDrive::close(&*members[1]);
     });
 }
 
