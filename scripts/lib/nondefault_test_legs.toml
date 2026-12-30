@@ -9024,6 +9024,20 @@
 "wz-capi-pico:models::a_callback_that_blocks_past_the_lease_leaves:107b7a7d session-step" = ""
 "wz-capi-pico:models::a_callback_that_blocks_past_the_lease_leaves:107b7a7d time-base" = ""
 
+# A callback that goes on until its session reads closed, beside the close that waits for it, searched
+# (`model`), over the build of the row below.
+"wz-capi-pico:models::a_callback_that_waits_for_its_sessions_close:6c658efe" = "wz-capi-pico|hook|models::a_callback_that_waits_for_its_sessions_close|"
+"wz-capi-pico:models::a_callback_that_waits_for_its_sessions_close:6c658efe advanced" = ""
+"wz-capi-pico:models::a_callback_that_waits_for_its_sessions_close:6c658efe app-transport" = ""
+"wz-capi-pico:models::a_callback_that_waits_for_its_sessions_close:6c658efe config-drive" = ""
+"wz-capi-pico:models::a_callback_that_waits_for_its_sessions_close:6c658efe liveliness" = ""
+"wz-capi-pico:models::a_callback_that_waits_for_its_sessions_close:6c658efe model" = ""
+"wz-capi-pico:models::a_callback_that_waits_for_its_sessions_close:6c658efe peer" = ""
+"wz-capi-pico:models::a_callback_that_waits_for_its_sessions_close:6c658efe query" = ""
+"wz-capi-pico:models::a_callback_that_waits_for_its_sessions_close:6c658efe queryable" = ""
+"wz-capi-pico:models::a_callback_that_waits_for_its_sessions_close:6c658efe session-step" = ""
+"wz-capi-pico:models::a_callback_that_waits_for_its_sessions_close:6c658efe time-base" = ""
+
 # A reply made on one thread while another closes the session, searched (`model`): it reaches the
 # peer or is told of the close. The file's own features and no more: a lease's thread beside each
 # read (`lease-beside-read`) gives the search more schedules than its runs.

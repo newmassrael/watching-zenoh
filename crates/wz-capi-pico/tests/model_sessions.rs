@@ -2100,10 +2100,10 @@ mod models {
 
     /// A session's put and a publisher's put made once the session's close has begun are refused
     /// as on the closed session, though the close still waits for the read task, whose callback
-    /// makes them, before it marks the session closed, in every schedule of the close against the
+    /// makes them, before it ends the session, in every schedule of the close against the
     /// callback. The CONTROL is the session's put before the close, sent. Turned red by a door that
-    /// reads the session closed only once its close has ended (`life_refusal` reading
-    /// `Session::is_closed`), which sends a callback's put on the link the close has not ended.
+    /// reads the session closed only once it ended (`life_refusal` reading
+    /// `Session::has_ended`), which sends a callback's put on the link the close has not ended.
     #[test]
     fn a_write_made_once_the_close_has_begun_is_refused_as_on_a_closed_session() {
         model::check_with(SEARCH, || {
@@ -2150,6 +2150,84 @@ mod models {
                 );
                 let _ = z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
                 z_publisher_drop(z_publisher_move(&mut (*context).publisher));
+                z_session_drop(z_session_move(&mut dialler));
+                close(listener);
+            }
+        });
+    }
+
+    /// What the callback that waits for its session's close shares with the program.
+    struct Awaiting {
+        session: *const z_owned_session_t,
+        /// The callback runs, and the close is the program's next call.
+        entered: AtomicBool,
+        /// Whether the callback read the session closed before it gave up.
+        read_closed: Mutex<Option<bool>>,
+    }
+
+    /// The first sample's call waits until its session reads closed, as a callback that loops for as
+    /// long as its session is open does.
+    unsafe extern "C" fn on_wait_for_the_close(
+        _sample: *const z_loaned_sample_t,
+        context: *mut c_void,
+    ) {
+        // SAFETY: the context the test made, leaked, whose session outlives the subscriber.
+        unsafe {
+            let awaiting = &*context.cast::<Awaiting>();
+            if awaiting.entered.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let closed = until(|| z_session_is_closed(z_session_loan(&*awaiting.session)));
+            *awaiting.read_closed.lock() = Some(closed);
+        }
+    }
+
+    /// A callback that goes on until its session reads closed ends by the session's close, which
+    /// waits for that callback: the session is closed from the moment its close is called, in every
+    /// schedule of the close against the callback, and the close returns once the callback has. The
+    /// CONTROL is the session before its close, open. Turned red by a session that reads closed only
+    /// once its close is past that wait (`Session::close` raising no `Standing::BEGUN`), where the
+    /// close and the callback wait for each other.
+    #[test]
+    fn a_callback_that_waits_for_its_sessions_close_reads_it_closed_as_the_close_waits() {
+        model::check_with(SEARCH, || {
+            let streams = Streams::new();
+            // SAFETY: every object is the test's own, alive while it is used; the context is
+            // leaked, and the session outlives the subscriber that reads it.
+            unsafe {
+                let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
+                let mut dialler = open(&streams, Z_CONFIG_CONNECT_KEY);
+                let awaiting: &'static Awaiting = Box::leak(Box::new(Awaiting {
+                    session: &dialler,
+                    entered: AtomicBool::new(false),
+                    read_closed: Mutex::new(None),
+                }));
+                let mut subscriber = subscriber_on(
+                    &dialler,
+                    c"closing/a",
+                    on_wait_for_the_close,
+                    core::ptr::from_ref(awaiting).cast_mut().cast(),
+                );
+                assert!(
+                    until(|| {
+                        put(&listener, c"closing/a", c"a");
+                        awaiting.entered.load(Ordering::SeqCst)
+                    }),
+                    "CONTROL: the callback was not called"
+                );
+                assert!(
+                    !z_session_is_closed(z_session_loan(&dialler)),
+                    "CONTROL: open before its close"
+                );
+                let closed = z_close(z_session_loan_mut(&mut dialler), std::ptr::null());
+                assert_eq!(closed, Z_OK);
+                assert_eq!(
+                    *awaiting.read_closed.lock(),
+                    Some(true),
+                    "what the callback read before the close that waited for it returned"
+                );
+                assert!(z_session_is_closed(z_session_loan(&dialler)), "closed");
+                let _ = z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
                 z_session_drop(z_session_move(&mut dialler));
                 close(listener);
             }
