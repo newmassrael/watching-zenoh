@@ -1063,8 +1063,11 @@ impl CoopSession {
     /// destination allows. A put whose
     /// payload is a buffer of shared memory, or one its promotion copies into the provider, is sent
     /// as the buffer: its descriptor to a peer that negotiated shared memory, its bytes to any
-    /// other, and the buffer to a subscriber of the session.
-    pub(super) fn publish(&self, publication: &Publication<'_>) -> ZResult<()> {
+    /// other, and the buffer to a subscriber of the session. The payload is taken out of the
+    /// publication, which holds no reference to the buffer while those subscribers are called.
+    pub(super) fn publish(&self, mut publication: Publication<'_>) -> ZResult<()> {
+        let payload = std::mem::take(&mut publication.payload);
+        let publication = &publication;
         let attachment = port_glue::attachment_bytes(publication);
         let mut options = port_glue::publish_options(publication, attachment.as_deref());
         // A publication the caller gave no time takes the node's where the role stamps, before it
@@ -1076,12 +1079,12 @@ impl CoopSession {
             }
         }
         let wire = port_glue::wire_key(publication);
+        let engine = self.drive.engine_ref();
         #[cfg(feature = "shared-memory")]
-        if publication.kind == crate::api::sample::SampleKind::Put {
-            let engine = self.drive.engine_ref();
-            if let Some(handle) =
-                port_glue::put_buffer(publication, || SessionApi::has_shm_peer(engine))
-            {
+        let payload = match port_glue::put_buffer(payload, publication, || {
+            SessionApi::has_shm_peer(engine)
+        }) {
+            Ok(handle) => {
                 let answer = SessionApi::publish_shm_on_wire_all(
                     engine,
                     publication.key,
@@ -1095,13 +1098,13 @@ impl CoopSession {
                     publication,
                 );
             }
-        }
-        let payload = publication.payload.to_bytes();
+            Err(payload) => payload,
+        };
         let answer = SessionApi::publish_on_wire_all(
-            self.drive.engine_ref(),
+            engine,
             publication.key,
             &wire,
-            &payload,
+            &payload.to_bytes(),
             &options,
         );
         port_glue::publish_answer(answer, self.policy.send_without_link(), publication)

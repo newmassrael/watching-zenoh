@@ -268,6 +268,15 @@ impl ZBytes {
         zslices.next().is_none().then_some(slice)
     }
 
+    /// [`Self::single_shm_slice`] taken out of the payload, whose every reference to the buffer is the
+    /// slice's then; the payload as it was where it is none.
+    pub(crate) fn into_shm_slice(self) -> Result<ZSlice, Self> {
+        match self.single_shm_slice().cloned() {
+            Some(slice) => Ok(slice),
+            None => Err(self),
+        }
+    }
+
     /// The payload that is `slice`, a slice of shared memory.
     pub(crate) fn from_shm_slice(slice: ZSlice) -> Self {
         Self(slice.into())

@@ -110,15 +110,13 @@ pub(crate) mod transport {
             .then(|| ZBytes::from_shm_slice(holder.slice.clone()))
     }
 
-    /// The buffer a put of `payload` is sent from, when it is one slice of shared memory: the
-    /// application's, which a receiver of the session is handed as itself.
-    pub(crate) fn send_handle_of(payload: &ZBytes) -> Option<ShmSendHandle> {
-        let slice = payload.single_shm_slice()?;
-        buffer_of(slice)?;
-        let holder: Arc<dyn ShmBufHolder> = Arc::new(SliceHolder {
-            slice: slice.clone(),
-        });
-        Some(ShmBuffer::new(holder, ReceiverView::Shared).into_handle())
+    /// The buffer a message of `payload` is sent from, when it is one slice of shared memory: the
+    /// application's, moved into the handle, so that the last receiver of the session it is handed to
+    /// holds it alone unless its program kept another. Any other payload is given back.
+    pub(crate) fn send_handle_of(payload: ZBytes) -> Result<ShmSendHandle, ZBytes> {
+        let slice = payload.into_shm_slice()?;
+        let holder: Arc<dyn ShmBufHolder> = Arc::new(SliceHolder { slice });
+        Ok(ShmBuffer::new(holder, ReceiverView::Shared).into_handle())
     }
 
     /// The implicit optimisation of large messages: a payload that is a plain buffer as large as
@@ -236,7 +234,7 @@ pub(crate) mod transport {
         fn a_reservation_that_is_dropped_gives_its_reference_back() {
             let (_provider, payload) = a_shared_payload();
             let base = references(&payload);
-            let handle = send_handle_of(&payload).expect("a handle of the buffer");
+            let handle = send_handle_of(payload.clone()).expect("a handle of the buffer");
 
             let reservation = handle.reserve_for_receiver();
             assert_eq!(
@@ -261,7 +259,7 @@ pub(crate) mod transport {
         fn a_receiver_of_the_session_is_handed_the_applications_buffer_itself() {
             let (_provider, payload) = a_shared_payload();
             let base = references(&payload);
-            let handle = send_handle_of(&payload).expect("a handle of the buffer");
+            let handle = send_handle_of(payload.clone()).expect("a handle of the buffer");
             let view = handle
                 .receiver_view()
                 .expect("the session is handed the buffer");
@@ -281,7 +279,7 @@ pub(crate) mod transport {
         fn a_committed_reservation_leaves_the_receivers_reference_and_the_receiver_returns_it() {
             let (_provider, payload) = a_shared_payload();
             let base = references(&payload);
-            let handle = send_handle_of(&payload).expect("a handle of the buffer");
+            let handle = send_handle_of(payload.clone()).expect("a handle of the buffer");
 
             let reservation = handle.reserve_for_receiver();
             let descriptor = reservation.descriptor();
@@ -316,7 +314,7 @@ pub(crate) mod transport {
         #[test]
         fn a_buffers_sole_bytes_let_go_of_it() {
             let (_provider, payload) = a_shared_payload();
-            let handle = send_handle_of(&payload).expect("a handle of the buffer");
+            let handle = send_handle_of(payload.clone()).expect("a handle of the buffer");
             let own = handle
                 .receiver_view()
                 .expect("the session is handed the buffer");
@@ -457,7 +455,7 @@ pub(crate) mod transport {
                     .is_none(),
                 "a buffer goes as itself"
             );
-            let handle = send_handle_of(&payload).expect("a handle of the buffer");
+            let handle = send_handle_of(payload.clone()).expect("a handle of the buffer");
             assert!(
                 handle.receiver_view().is_some(),
                 "the session itself is handed the application's buffer"
