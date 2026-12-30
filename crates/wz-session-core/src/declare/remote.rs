@@ -1707,6 +1707,11 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
         peer.mark_unheard(keys, asks);
     }
 
+    /// As above, of a build that reads no declaration: the peer is held as declaring nothing.
+    #[cfg(all(not(feature = "codec-declare"), feature = "storage-profile"))]
+    #[inline(always)]
+    pub fn mark_unheard(&mut self, _asks: &mut dyn FnMut(DeclKind, Option<&str>) -> bool) {}
+
     /// Whether what the peer declared of `kind` under `id` is held as said unasked: what it says in
     /// answer to an Interest under the same id is that declaration again.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
