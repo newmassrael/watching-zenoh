@@ -701,10 +701,10 @@ impl NodeDebt {
     /// behind the frame sent after it says the same: what it declared ends by its answer alone, and
     /// not as the time it had to answer does.
     const DOUBTED: u8 = 1 << 7;
-    /// The part of the group's lease after an ask in which no JOIN is counted, half of zenoh-pico's
-    /// interval of them at its lease: a member says a JOIN ahead of its answer to any member's ask, so
-    /// with each JOIN counted the asks of the members would call for one another. A beat
-    /// ([`AskAgain`]) is as long.
+    /// A beat of the asks ([`AskAgain`]) as a part of the group's lease, half of zenoh-pico's interval
+    /// of JOINs at its lease. In the first half of the one after an ask no JOIN is counted: a member
+    /// says a JOIN ahead of its answer to any member's ask, so with each JOIN counted the asks of the
+    /// members would call for one another.
     const PAUSE_OF_LEASE: u64 = 8;
     /// The beats a node has to answer: a lease of them.
     const BEATS: u8 = Self::PAUSE_OF_LEASE as u8;
@@ -1916,7 +1916,8 @@ pub struct MulticastDispatcher<
     /// The last instant a member met is held to have stood before this session joined
     /// (`Self::stood_before`), 0 before the session met one.
     stood_until_ms: u64,
-    /// The first instant a JOIN counts towards the next ask ([`NodeDebt::PAUSE_OF_LEASE`]).
+    /// When the beat after the last ask is over, half of which before it a JOIN counts towards the
+    /// next ([`NodeDebt::PAUSE_OF_LEASE`]).
     asks_from_ms: u64,
     /// How many members that may still stand no row remembers any more: a new member took the row
     /// of each. The next node admitted that no row remembers is held one of them
@@ -3583,7 +3584,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 // numbers, so none is told from one that came late.
                 let opened_anew = peer.rx.gates().numbers_anew(sent)
                     && (judges_rejoin || peer.began_again(baseline.sn_res, sent));
-                let counts = now_ms >= self.asks_from_ms;
+                // Half a beat ahead too: zenoh-pico's JOINs come two beats apart, so one is due just as
+                // the beat after an ask by the lease is over.
+                let half_ms = self.config.lease_ms / (2 * NodeDebt::PAUSE_OF_LEASE);
+                let counts = now_ms.saturating_add(half_ms) >= self.asks_from_ms;
                 if counts {
                     debt.join();
                 }
