@@ -810,6 +810,41 @@ mod tests {
         assert_eq!(rows.text(EndpointRole::Listen, 0), "dtls/0.0.0.0:7449");
     }
 
+    /// A `dtls/` link's row holds the waits its endpoint states and none of its key, written
+    /// `dtls/` or as a `tls/` endpoint of that transport, whose link has no stream to size: the
+    /// link reads its waits off the row, to dial and to listen on. Turned red by a row cut at its
+    /// config, or by one that holds a key of the material or of a stream's socket.
+    #[cfg(all(feature = "link-dtls", feature = "link-times"))]
+    #[test]
+    fn a_dtls_row_holds_the_waits_of_its_endpoint_and_none_of_its_key() {
+        use wz_session_core::link_settings::{LinkRetry, LinkSettings};
+        const KEY: &str = "psk=000102030405060708090a0b0c0d0e0f;psk_identity=n";
+        const WAITS: &str = "retry_period_init_ms=250;retry_period_max_ms=4000";
+        let own = format!("dtls/127.0.0.1:7448#{KEY};{WAITS}");
+        let by_transport =
+            format!("tls/127.0.0.1:7448#retry_period_init_ms=250;{KEY};transport=dtls;retry_period_max_ms=4000");
+        #[cfg(feature = "stream-socket-buffers")]
+        let by_transport = format!("{by_transport};so_rcvbuf=65536");
+        let dial = [own.as_str(), by_transport.as_str()];
+        let rows = admitted(written(&dial, &[own.as_str()]), (2, 1)).expect("admitted");
+        for text in [
+            rows.text(EndpointRole::Dial, 0),
+            rows.text(EndpointRole::Dial, 1),
+            rows.text(EndpointRole::Listen, 0),
+        ] {
+            assert_eq!(text, format!("dtls/127.0.0.1:7448#{WAITS}"));
+            let mut stated = LinkSettings::default();
+            stated.read_endpoint_config(text);
+            assert_eq!(
+                stated.retry(),
+                Some(LinkRetry {
+                    first_ms: 250,
+                    most_ms: 4000
+                })
+            );
+        }
+    }
+
     /// A `tls/` endpoint's row holds its locator, its metadata and the keys its link reads, in the
     /// order written, and none of the keys its material is read from, wherever they stand: a
     /// material longer than a row is admitted, one whose other keys are is refused, and a form

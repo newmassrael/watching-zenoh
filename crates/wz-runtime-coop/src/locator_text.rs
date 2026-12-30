@@ -1384,6 +1384,42 @@ mod tests {
         std::assert!(!admits_keys(late));
     }
 
+    /// The waits between the tries of an endpoint are taken off the text of every link of the build,
+    /// each reading to the link its bare text names, where the build states the times of a link:
+    /// zenoh reads them off every endpoint
+    /// (`commons/zenoh-config/src/connection_retry.rs` @ `if let Some(endpoint) = endpoint {`).
+    /// Turned red by a link whose text refuses them.
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn the_waits_of_an_endpoint_are_taken_on_every_link() {
+        for bare in [
+            "udp/127.0.0.1:7447",
+            "tcp/127.0.0.1:7447",
+            "tls/127.0.0.1:7447",
+            #[cfg(feature = "ws")]
+            "ws/127.0.0.1:7447",
+            #[cfg(feature = "dtls")]
+            "dtls/127.0.0.1:7447",
+            #[cfg(feature = "quic")]
+            "quic/127.0.0.1:7447",
+            #[cfg(feature = "serial")]
+            "serial//dev/ttyS0",
+            #[cfg(feature = "unixpipe")]
+            "unixpipe//tmp/wz",
+            #[cfg(feature = "unixsock-stream")]
+            "unixsock-stream//tmp/wz.sock",
+            #[cfg(feature = "vsock")]
+            "vsock/3:7447",
+        ] {
+            let stated = std::format!("{bare}#retry_period_init_ms=250;retry_period_max_ms=4000");
+            let read = parse_locator(bare);
+            std::assert!(read.is_ok(), "CONTROL: {bare}");
+            std::assert_eq!(parse_locator(&stated), read, "{stated}");
+            std::assert_eq!(parse_listen_locator(&stated), read, "{stated}");
+            std::assert!(admits_keys(&stated), "{stated}");
+        }
+    }
+
     /// A `tls/` endpoint whose transport is `dtls` names the `dtls/` link of its address, whatever
     /// key of its material or its pre-shared key stands before the transport; one whose transport
     /// is `tls` or none, and an endpoint of another scheme, name none. Turned red by a transport
