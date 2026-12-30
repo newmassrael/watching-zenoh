@@ -27,7 +27,10 @@ use std::cell::Cell;
 ))]
 use std::rc::Rc;
 
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
 use wz_capi_port::{FanoutError, SessionDrive, WireKey};
+use wz_runtime_coop::udp_link::DatagramSocket;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 #[cfg(feature = "multicast-send-hold")]
@@ -38,7 +41,7 @@ use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::TxQueueConf;
 
 use super::client_config;
-use super::sim::{each_seed, SetClock, Sim, SESSION_HOST};
+use super::sim::{each_seed, SetClock, Sim, SimUdpSocket, SESSION_HOST};
 use super::world_group::{open_member_under, MemberEngine, GROUP_AT};
 use crate::EngineHold;
 
@@ -84,6 +87,8 @@ const CLOSE_WAIT: u64 = 300_000;
 /// How long the socket stays full under a put that waits for it, in microseconds: past a droppable
 /// put's own wait.
 const FULL_FOR: u64 = 5 * DROP_WAIT;
+/// The batch the group's members state (`world_group::open_member_under`).
+const GROUP_BATCH: usize = 2_048;
 /// A payload that fills most of a frame of its own: two do not share a datagram.
 const PAYLOAD: [u8; 1_000] = [0x5a; 1_000];
 
@@ -597,6 +602,25 @@ fn answer_on(
     (sent, clock.now_us() - started)
 }
 
+/// A socket of a host of its own that receives what is sent to the group from here on.
+fn group_reader() -> SimUdpSocket {
+    let host = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 200));
+    let reader =
+        SimUdpSocket::bind(SocketAddr::new(host, GROUP_AT.port())).expect("a host of its own");
+    reader.receive_group(GROUP_AT);
+    reader
+}
+
+/// Every datagram `reader` holds, in the order the group's sockets sent them.
+fn read_all(reader: &mut SimUdpSocket) -> Vec<Vec<u8>> {
+    let mut buf = vec![0; usize::from(u16::MAX)];
+    let mut read = Vec::new();
+    while let Ok(Some(got)) = reader.try_recv(&mut buf) {
+        read.push(buf[..got.len].to_vec());
+    }
+    read
+}
+
 /// Read `member` until `done`, the clock moved 5 ms between two reads, for at most a second of it.
 #[cfg(feature = "multicast-send-hold")]
 fn read_until(sim: &Sim, member: &MemberEngine, what: &str, done: impl Fn() -> bool) {
@@ -795,6 +819,52 @@ fn droppable_gets_that_leave_by_their_deadlines_wait_for_a_full_group_once() {
     });
 }
 
+/// A put dropped behind a held frame spends no sequence number, so a member reads no gap where it
+/// was dropped: the held frame and the put after two dropped ones leave numbered one after the
+/// other. The CONTROL is the two drops, each told its caller. Turned red by a place that numbers a
+/// message before the held frame left it room (`SendPlace::push_riding`).
+#[cfg(feature = "multicast-send-hold")]
+#[test]
+fn a_put_dropped_behind_a_held_frame_spends_no_sequence_number() {
+    use wz_session_core::inbound::{parse_inbound, InboundFrame};
+
+    each_seed(|seed| {
+        let (sim, member) = open_holding(seed);
+        let mut reader = group_reader();
+        sim.fill_group(GROUP_AT);
+        put_with(&sim, &member, CongestionControl::Drop);
+        for _ in 0..2 {
+            dropped_with(&sim, &member, CongestionControl::Drop);
+        }
+
+        let before = sim.sent_to_group(GROUP_AT);
+        sim.drain_group(GROUP_AT);
+        read_until(&sim, &member, "the held frame", || {
+            sim.sent_to_group(GROUP_AT) > before
+        });
+        put_with(&sim, &member, CongestionControl::Drop);
+
+        let numbers: Vec<_> = read_all(&mut reader)
+            .iter()
+            .filter_map(|datagram| match parse_inbound(datagram) {
+                Ok(InboundFrame::Frame { sn, .. }) => Some(sn),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            numbers.len(),
+            2,
+            "the held put and the one after the drops: {numbers:?}"
+        );
+        assert_eq!(
+            numbers[1],
+            numbers[0] + 1,
+            "no number was spent on the two dropped between them"
+        );
+        SessionDrive::close(&*member);
+    });
+}
+
 /// Under the policy off, in every build, a put on a full socket waits inside its send until the
 /// socket takes its frame, droppable or not, as zenoh-pico's group send blocks on its socket:
 /// nothing is held and nothing is dropped. The socket has room again five times a droppable put's
@@ -832,13 +902,11 @@ fn without_the_hold_a_put_on_a_full_socket_waits_until_the_socket_takes_it() {
 /// than cutting the chain, though the socket stays full past the put's own wait for room: once it
 /// has room the whole chain leaves inside the put, one sequence number after another, with no drop
 /// marker, and nothing is counted dropped, whether the queue credits a chain its fragments or not.
-/// Turned red by a socket that refuses its sender under the policy off, the chain then cut as under
-/// the policy on, or by a chain given up at the put's own wait.
+/// Every fragment is of the reliable channel and fits the group's batch. Turned red by a socket that
+/// refuses its sender under the policy off, the chain then cut as under the policy on, by a chain
+/// given up at the put's own wait, or by a fragment cut past the batch.
 #[test]
 fn without_the_hold_a_chain_on_a_full_socket_waits_for_it_and_leaves_whole() {
-    use super::sim::SimUdpSocket;
-    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-    use wz_runtime_coop::udp_link::DatagramSocket;
     use wz_session_core::inbound::{parse_inbound, InboundFrame};
 
     /// A payload of several more fragments than one batch of the group.
@@ -851,10 +919,7 @@ fn without_the_hold_a_chain_on_a_full_socket_waits_for_it_and_leaves_whole() {
                 |config| config.tx_queue.fragment_credit = credits,
                 |_| {},
             );
-            let reader = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 200));
-            let mut reader = SimUdpSocket::bind(SocketAddr::new(reader, GROUP_AT.port()))
-                .expect("a host of its own");
-            reader.receive_group(GROUP_AT);
+            let mut reader = group_reader();
             sim.fill_group_for(GROUP_AT, FULL_FOR);
 
             let started = sim.clock().now_us();
@@ -878,14 +943,26 @@ fn without_the_hold_a_chain_on_a_full_socket_waits_for_it_and_leaves_whole() {
                 "a chain that waited for the socket is no drop"
             );
 
-            let mut buf = vec![0; usize::from(u16::MAX)];
             let mut fragments = Vec::new();
-            while let Ok(Some(got)) = reader.try_recv(&mut buf) {
-                if let Ok(InboundFrame::Fragment {
-                    sn, more, markers, ..
-                }) = parse_inbound(&buf[..got.len])
-                {
-                    fragments.push((sn, more, markers.dropped));
+            for datagram in read_all(&mut reader) {
+                match parse_inbound(&datagram) {
+                    Ok(InboundFrame::Fragment {
+                        reliable,
+                        sn,
+                        more,
+                        markers,
+                        ..
+                    }) => {
+                        assert!(reliable, "a put's chain is of the reliable channel");
+                        assert!(
+                            datagram.len() <= GROUP_BATCH,
+                            "a fragment of {} bytes, past the group's batch",
+                            datagram.len()
+                        );
+                        fragments.push((sn, more, markers.dropped));
+                    }
+                    Ok(InboundFrame::Frame { .. }) => panic!("a chain leaves in no frame"),
+                    _ => {}
                 }
             }
             let (last, run) = fragments.split_last().expect("the chain was sent");
@@ -894,7 +971,7 @@ fn without_the_hold_a_chain_on_a_full_socket_waits_for_it_and_leaves_whole() {
                 "the chain ends with its last fragment, and none is the drop marker: {fragments:?}"
             );
             assert!(
-                fragments.len() > LARGE.len() / 2_048,
+                fragments.len() > LARGE.len() / GROUP_BATCH,
                 "the chain was sent whole: {fragments:?}"
             );
             assert!(

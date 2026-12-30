@@ -48,7 +48,6 @@ type QuicRefused = HostTlsError<RustlsError, MaterialError>;
 /// The TLS of a host's `quic/` links: the session's, and that of each `quic/` endpoint whose text
 /// stated material of its own, as `crate::tls::HostTls` holds a `tls/` endpoint's: a dial and a
 /// listener each find their endpoint's by the row of the session's that holds it and its text.
-#[derive(Clone)]
 pub struct HostQuic {
     session: QuicTls,
     dials: Vec<EndpointOwn<Option<QuicTls>>>,

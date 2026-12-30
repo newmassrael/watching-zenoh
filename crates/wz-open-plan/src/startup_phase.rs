@@ -10,6 +10,7 @@
 use std::time::Duration;
 
 use wz_codecs::whatami::WhatAmI;
+use wz_session_core::locator::{parse_any_locator, AnyLocator};
 use wz_session_core::retry_period::RetryPolicy;
 #[cfg(feature = "transport-unicast")]
 use wz_session_core::session_timeouts::OPEN_TIMEOUT_MS;
@@ -297,16 +298,11 @@ impl ListenPhase {
 /// endpoint's own `#retry_period_*` tail layered on top, as upstream resolves
 /// it (`commons/zenoh-config/src/connection_retry.rs` @ `pub fn get_retry_config(`).
 ///
-/// An endpoint that does not parse, or whose shape carries no tail, keeps the
-/// global schedule: the dial itself is what reports a bad locator, and a
-/// schedule is not the place to refuse one.
+/// An endpoint that does not parse keeps the global schedule: the dial itself is
+/// what reports a bad locator, and a schedule is not the place to refuse one.
 pub fn endpoint_schedule(global: RetryPolicy, endpoint: &str) -> RetryPolicy {
-    match wz_session_core::locator::parse_any_locator(endpoint) {
-        Ok(wz_session_core::locator::AnyLocator::Ip(parsed)) => {
-            global.layered(parsed.retry.as_deref())
-        }
-        _ => global,
-    }
+    let read = parse_any_locator(endpoint).ok();
+    global.layered(read.as_ref().and_then(AnyLocator::retry))
 }
 
 /// One endpoint's failure policy: the global `connect/timeout_ms` and
@@ -316,16 +312,14 @@ pub fn endpoint_schedule(global: RetryPolicy, endpoint: &str) -> RetryPolicy {
 /// Only a PEER's connect reads this per endpoint; a client's single-link
 /// connect never reads `exit_on_failure`, upstream's or the tail's.
 pub fn endpoint_policy(global: PhasePolicy, endpoint: &str) -> PhasePolicy {
-    match wz_session_core::locator::parse_any_locator(endpoint) {
-        Ok(wz_session_core::locator::AnyLocator::Ip(parsed)) => PhasePolicy {
-            exit_on_failure: parsed
-                .retry
-                .as_deref()
-                .and_then(|r| r.exit_on_failure)
-                .unwrap_or(global.exit_on_failure),
-            ..global
-        },
-        _ => global,
+    let read = parse_any_locator(endpoint).ok();
+    PhasePolicy {
+        exit_on_failure: read
+            .as_ref()
+            .and_then(AnyLocator::retry)
+            .and_then(|stated| stated.exit_on_failure)
+            .unwrap_or(global.exit_on_failure),
+        ..global
     }
 }
 
@@ -351,6 +345,44 @@ mod tests {
             layered.period_increase_factor, global.period_increase_factor,
             "a field the tail is silent about keeps the global value"
         );
+    }
+
+    /// The `#` tail is the endpoint's, whatever names its host or its device: a name's, an
+    /// address's, a path's. Turned red by a shape of endpoint whose tail is passed over.
+    #[test]
+    fn an_endpoint_of_any_shape_states_its_own_retries_and_policy() {
+        let global = RetryPolicy::ZENOH_DEFAULT;
+        let policy = PhasePolicy::connect_default_for(WhatAmI::Peer);
+        assert!(!policy.exit_on_failure, "the tail has something to change");
+        for endpoint in [
+            "tcp/127.0.0.1:7447",
+            "tcp/router.example:7447",
+            "udp/router.example:7447",
+            "serial//dev/ttyUSB0",
+            "unixsock-stream//tmp/wz.sock",
+            "unixpipe//tmp/wz.pipe",
+            "vsock/2:7447",
+        ] {
+            assert_eq!(endpoint_schedule(global, endpoint), global, "{endpoint}");
+            assert_eq!(endpoint_policy(policy, endpoint), policy, "{endpoint}");
+            let stated = format!("{endpoint}#retry_period_init_ms=20;exit_on_failure=true");
+            assert_eq!(
+                endpoint_schedule(global, &stated),
+                RetryPolicy {
+                    period_init_ms: 20,
+                    ..global
+                },
+                "{stated}"
+            );
+            assert_eq!(
+                endpoint_policy(policy, &stated),
+                PhasePolicy {
+                    exit_on_failure: true,
+                    ..policy
+                },
+                "{stated}"
+            );
+        }
     }
 
     /// The three readings of one integer, including the two that both answer

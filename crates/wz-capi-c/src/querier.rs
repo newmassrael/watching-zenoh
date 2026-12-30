@@ -17,14 +17,15 @@ use std::ffi::{c_char, c_int};
 
 use wz_host_sync::Mutex;
 
-use wz_session_core::query_options::QueryOptions;
+use wz_session_core::bounded::heap_box;
+use wz_session_core::query_options::{QueryOptions, QueryOptionsOf};
 
 use crate::abi::{
     z_loaned_keyexpr_t, z_loaned_querier_t, z_loaned_session_t, z_moved_bytes_t,
     z_moved_closure_reply_t, z_moved_querier_t, z_owned_querier_t, Handle,
 };
 use crate::ffi::{guard_val, guarded};
-use crate::get::{issue_get, z_query_consolidation_t, CReplyClosure};
+use crate::get::{issue_get, z_query_consolidation_t, CReplyClosure, Carried};
 use crate::keyexpr::keyexpr_str;
 use crate::matching::{
     matching_sink, z_moved_closure_matching_status_t, CMatchClosure, MatchingHold,
@@ -382,6 +383,11 @@ pub(crate) unsafe fn declare_querier_stated(
             return Z_EGENERIC;
         }
         let base = stated.apply(base);
+        // The place the querier's state stands on is taken first, so a heap with no room for it
+        // refuses while nothing is declared.
+        let Ok(place) = heap_box(std::mem::MaybeUninit::<QuerierState>::uninit) else {
+            return Z_EGENERIC;
+        };
         // Every querier is recorded in the session, which keeps its key, as zenoh's session records
         // each one (`zenoh/src/api/session.rs` @
         // `let declared_querier = state.register_querier(id, &key_expr, destination);`). One that
@@ -424,20 +430,11 @@ pub(crate) unsafe fn declare_querier_stated(
             ))]
             promotion: crate::shm::Promotion::of(held),
         };
+        let handle = Box::into_raw(Box::write(place, declared)) as Handle;
         // SAFETY: the caller's contract; the slot was gravestoned above.
-        unsafe { hand_out(querier, declared) };
+        unsafe { *querier = z_owned_querier_t::from_handle(handle) };
         Z_OK
     })
-}
-
-/// Hand `declared` out through `querier`, boxed.
-///
-/// # Safety
-/// `querier` must be valid and writable.
-unsafe fn hand_out(querier: *mut z_owned_querier_t, declared: QuerierState) {
-    let handle = Box::into_raw(Box::new(declared)) as Handle;
-    // SAFETY: the caller's contract.
-    unsafe { *querier = z_owned_querier_t::from_handle(handle) };
 }
 
 /// Fold a `z_querier_options_t` into the query bundle every `z_querier_get`
@@ -596,7 +593,7 @@ pub unsafe extern "C" fn z_querier_get_with_parameters_substr(
 /// form the caller used.
 unsafe fn querier_get_with_selector(
     querier: *const z_loaned_querier_t,
-    params: Option<Vec<u8>>,
+    params: Option<&[u8]>,
     callback: *mut z_moved_closure_reply_t,
     options: *mut z_querier_get_options_t,
 ) -> ZResult {
@@ -609,14 +606,13 @@ unsafe fn querier_get_with_selector(
 
         // The per-get moved payload / attachment are consumed on every path
         // too, matching upstream's unconditional ownership transfer.
-        let ((payload, value), attachment, encoding, source_info, token) = if options.is_null() {
-            ((None, None), None, None, None, None)
+        let ((carried, value), encoding, source_info, token) = if options.is_null() {
+            ((Carried::default(), None), None, None, None)
         } else {
             // SAFETY: the caller's contract.
             unsafe {
                 (
-                    crate::bytes::take_query_value((*options).payload),
-                    crate::bytes::take_payload((*options).attachment),
+                    Carried::take((*options).payload, (*options).attachment),
                     crate::encoding::take_stated_encoding(&mut (*options).encoding),
                     querier_get_source_info(options),
                     querier_get_token(options),
@@ -630,18 +626,13 @@ unsafe fn querier_get_with_selector(
         };
         let callback = crate::get::reply_callback(closure);
         let mut opts = held.base.clone();
-        if let Some(payload) = payload {
-            opts = opts.with_payload(payload);
-        }
         if let Some(encoding) = encoding {
             opts = opts.with_encoding(encoding);
-        }
-        if let Some(attachment) = attachment {
-            opts = opts.with_attachment(attachment);
         }
         if let Some(info) = source_info {
             opts = opts.with_source_info(info);
         }
+        let opts = carried.lent(opts);
         let state = held;
         #[cfg(all(
             feature = "zenoh-c-shared-memory",
@@ -650,7 +641,7 @@ unsafe fn querier_get_with_selector(
         let (opts, value) = promoted_value(state.promotion.as_ref(), opts, value);
         issue_get(
             state.engine.as_ref(),
-            state.key().to_owned(),
+            state.key(),
             params,
             opts,
             value,
@@ -670,11 +661,11 @@ unsafe fn querier_get_with_selector(
     feature = "zenoh-c-shared-memory",
     not(feature = "zenoh-c-no-unstable-api")
 ))]
-fn promoted_value(
+fn promoted_value<'a>(
     promotion: Option<&crate::shm::Promotion>,
-    opts: QueryOptions,
+    opts: QueryOptionsOf<'a>,
     value: crate::bytes::ValueChunk,
-) -> (QueryOptions, crate::bytes::ValueChunk) {
+) -> (QueryOptionsOf<'a>, crate::bytes::ValueChunk) {
     crate::get::with_promoted_value(opts, value, |bytes| {
         promotion?.promote_bytes(
             wz_open_plan::session_defaults::PromotedMessage::Query,

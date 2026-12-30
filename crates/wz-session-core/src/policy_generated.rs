@@ -4107,6 +4107,12 @@ pub struct SessionPolicy {
     /// (`vendor/zenoh-pico/src/session/utils.c` @
     /// `z_result_t _z_session_close(_z_session_t *zn) {`).
     close_tells_peers: CloseTellsPeersBound,
+    /// `datagram-close-tag`. Upstream: A Close says its reason and nothing of whose it is,
+    /// and ends the link of the address it came from
+    /// (`commons/zenoh-protocol/src/transport/close.rs` @ `pub struct Close {`,
+    /// `vendor/zenoh-pico/src/protocol/codec/transport.c` @
+    /// `z_result_t _z_close_decode(_z_t_msg_close_t *msg, _z_zbuf_t *zbf, uint8_t header) {`).
+    datagram_close_tag: DatagramCloseTagBound,
     /// `close-confirm`. Upstream: Neither library's close asks its peer anything: zenoh's
     /// writes a Close behind what its pipeline holds and lets the link go
     /// (`io/zenoh-transport/src/unicast/universal/link.rs` @
@@ -4319,6 +4325,7 @@ impl SessionPolicy {
             retraction_naming: Bound::build_default(),
             entity_key_declaration: Bound::build_default(),
             close_tells_peers: Bound::build_default(),
+            datagram_close_tag: Bound::build_default(),
             close_confirm: Bound::build_default(),
             get_tells_cut_short: Bound::build_default(),
             initial_final_every_peer_link: Bound::build_default(),
@@ -6098,6 +6105,20 @@ impl SessionPolicy {
         value: CloseTellsPeers,
     ) -> Result<(), OutsideDomain<CloseTellsPeers>> {
         self.close_tells_peers = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `datagram-close-tag` as this snapshot holds it: `true` for `on`.
+    pub const fn datagram_close_tag(&self) -> bool {
+        self.datagram_close_tag.get().is_on()
+    }
+
+    /// Selects `datagram-close-tag`, when the build's domain holds `value`.
+    pub fn select_datagram_close_tag(
+        &mut self,
+        value: DatagramCloseTag,
+    ) -> Result<(), OutsideDomain<DatagramCloseTag>> {
+        self.datagram_close_tag = Bound::select(value)?;
         Ok(())
     }
 
@@ -17977,6 +17998,131 @@ impl PolicyField for CloseTellsPeers {
     }
 }
 
+/// `datagram-close-tag` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DatagramCloseTag {
+    /// `off`.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl DatagramCloseTag {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_DATAGRAM_CLOSE_TAG");
+        policy_bool(stated, false)
+    }
+}
+
+impl From<bool> for DatagramCloseTag {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<DatagramCloseTag> for bool {
+    fn from(value: DatagramCloseTag) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for DatagramCloseTag {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `datagram-close-tag` is held: in no byte when its domain is one value.
+type DatagramCloseTagBound = Bound<DatagramCloseTag, { DatagramCloseTag::HELD }>;
+
+impl PolicyValue for DatagramCloseTag {
+    const POLICY: &'static str = "datagram-close-tag";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "datagram-close-tag\x03off\x02on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_DATAGRAM_CLOSE_TAG_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_DATAGRAM_CLOSE_TAG_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-datagram-close-tag"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl DatagramCloseTag {
+    /// The domain the build states of `datagram-close-tag`, read as though it carried
+    /// `carries-datagram-close-tag`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_DATAGRAM_CLOSE_TAG_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_DATAGRAM_CLOSE_TAG_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    DatagramCloseTag::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<DatagramCloseTag>(DatagramCloseTag::DEFAULT as usize),
+    "the default of datagram-close-tag is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+#[cfg(feature = "carries-datagram-close-tag")]
+impl PolicyField for DatagramCloseTag {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::DatagramCloseTag);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_datagram_close_tag(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.datagram_close_tag.get()
+    }
+}
+
 /// How `close-confirm` is held: in no byte when its domain is one value.
 type CloseConfirmBound = Bound<CloseConfirm, { CloseConfirm::HELD }>;
 
@@ -19453,7 +19599,7 @@ impl PolicyField for LeaseBesideRead {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 53] = [
+const CARRIED: [bool; 54] = [
     cfg!(feature = "carries-multicast-loopback"),
     cfg!(feature = "carries-switch-doors"),
     cfg!(feature = "carries-zenoh-session-rules"),
@@ -19503,6 +19649,7 @@ const CARRIED: [bool; 53] = [
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-zenoh-session-rules"),
+    cfg!(feature = "carries-datagram-close-tag"),
     cfg!(feature = "carries-initial-final-every-peer-link"),
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-keep-alive-after-send"),
@@ -19684,6 +19831,8 @@ pub enum SnapshotField {
     RetractionNaming,
     EntityKeyDeclaration,
     CloseTellsPeers,
+    #[cfg(feature = "carries-datagram-close-tag")]
+    DatagramCloseTag,
     CloseConfirm,
     GetTellsCutShort,
     #[cfg(feature = "carries-initial-final-every-peer-link")]
@@ -19883,6 +20032,8 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(RetractionNaming, retraction_naming),
     field_held!(EntityKeyDeclaration, entity_key_declaration),
     field_held!(CloseTellsPeers, close_tells_peers),
+    #[cfg(feature = "carries-datagram-close-tag")]
+    field_held!(DatagramCloseTag, datagram_close_tag),
     field_held!(CloseConfirm, close_confirm),
     field_held!(GetTellsCutShort, get_tells_cut_short),
     #[cfg(feature = "carries-initial-final-every-peer-link")]
@@ -20065,6 +20216,8 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     0b11,
     0b111,
     0b11,
+    0b11,
+    #[cfg(feature = "carries-datagram-close-tag")]
     0b11,
     0b11,
     0b11,
@@ -20250,6 +20403,8 @@ const NAME_PARTS: [&str; POLICY_COUNT] = [
     RetractionNaming::NAMES,
     EntityKeyDeclaration::NAMES,
     CloseTellsPeers::NAMES,
+    #[cfg(feature = "carries-datagram-close-tag")]
+    DatagramCloseTag::NAMES,
     CloseConfirm::NAMES,
     GetTellsCutShort::NAMES,
     #[cfg(feature = "carries-initial-final-every-peer-link")]
@@ -20446,6 +20601,8 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<RetractionNaming>(),
     PolicyEntry::of::<EntityKeyDeclaration>(),
     PolicyEntry::of::<CloseTellsPeers>(),
+    #[cfg(feature = "carries-datagram-close-tag")]
+    PolicyEntry::of::<DatagramCloseTag>(),
     PolicyEntry::of::<CloseConfirm>(),
     PolicyEntry::of::<GetTellsCutShort>(),
     #[cfg(feature = "carries-initial-final-every-peer-link")]
@@ -20472,7 +20629,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// its value type keeps them (`NAMES`). What a profile the build declares may state for a
 /// build that has the policy (`crate::profile_table::check_when_built`); read as the build
 /// compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 119] = [
+pub const STATABLE_POLICY_NAMES: [&str; 120] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     UdpInterfaceBind::NAMES,
@@ -20579,6 +20736,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 119] = [
     RetractionNaming::NAMES,
     EntityKeyDeclaration::NAMES,
     CloseTellsPeers::NAMES,
+    DatagramCloseTag::NAMES,
     CloseConfirm::NAMES,
     GetTellsCutShort::NAMES,
     InitialFinalEveryPeerLink::NAMES,
@@ -20757,6 +20915,8 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("retraction-naming", "declared"),
         Statement::new("entity-key-declaration", "zenoh-pico"),
         Statement::new("close-tells-peers", "on"),
+        #[cfg(feature = "carries-datagram-close-tag")]
+        Statement::new("datagram-close-tag", "off"),
         Statement::new("close-confirm", "wait"),
         Statement::new("get-tells-cut-short", "on"),
         #[cfg(feature = "carries-initial-final-every-peer-link")]
@@ -20941,6 +21101,8 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("retraction-naming", "declared"),
         Statement::new("entity-key-declaration", "zenoh-pico"),
         Statement::new("close-tells-peers", "on"),
+        #[cfg(feature = "carries-datagram-close-tag")]
+        Statement::new("datagram-close-tag", "off"),
         Statement::new("close-confirm", "wait"),
         Statement::new("get-tells-cut-short", "on"),
         #[cfg(feature = "carries-initial-final-every-peer-link")]
@@ -20969,7 +21131,7 @@ pub const DECLARED_PROFILES: [DeclaredProfile; 2] = [PROFILE_STANDARD, PROFILE_E
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 123] = [
+const OWN_ZENOH_PICO: [OwnValue; 124] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21507,6 +21669,11 @@ const OWN_ZENOH_PICO: [OwnValue; 123] = [
         <CloseTellsPeers as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "datagram-close-tag",
+        "off",
+        <DatagramCloseTag as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "close-confirm",
         "wait",
         <CloseConfirm as PolicyValue>::DEFAULT as usize,
@@ -21694,6 +21861,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("retraction-naming", "declared"),
         Statement::new("entity-key-declaration", "zenoh-pico"),
         Statement::new("close-tells-peers", "on"),
+        Statement::new("datagram-close-tag", "off"),
         Statement::new("close-confirm", "wait"),
         Statement::new("get-tells-cut-short", "on"),
         Statement::new("initial-final-every-peer-link", "off"),
@@ -21712,7 +21880,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 123] = [
+const OWN_ZENOH_C: [OwnValue; 124] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -22250,6 +22418,11 @@ const OWN_ZENOH_C: [OwnValue; 123] = [
         <CloseTellsPeers as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "datagram-close-tag",
+        "off",
+        <DatagramCloseTag as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "close-confirm",
         "wait",
         <CloseConfirm as PolicyValue>::DEFAULT as usize,
@@ -22437,6 +22610,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
         Statement::new("retraction-naming", "none"),
         Statement::new("entity-key-declaration", "zenoh"),
         Statement::new("close-tells-peers", "on"),
+        Statement::new("datagram-close-tag", "off"),
         Statement::new("close-confirm", "wait"),
         Statement::new("get-tells-cut-short", "on"),
         Statement::new("initial-final-every-peer-link", "off"),
@@ -22455,7 +22629,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 123] = [
+const OWN_ZENOH: [OwnValue; 124] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -22993,6 +23167,11 @@ const OWN_ZENOH: [OwnValue; 123] = [
         <CloseTellsPeers as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "datagram-close-tag",
+        "off",
+        <DatagramCloseTag as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "close-confirm",
         "wait",
         <CloseConfirm as PolicyValue>::DEFAULT as usize,
@@ -23180,6 +23359,7 @@ const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
         Statement::new("retraction-naming", "none"),
         Statement::new("entity-key-declaration", "zenoh"),
         Statement::new("close-tells-peers", "on"),
+        Statement::new("datagram-close-tag", "off"),
         Statement::new("close-confirm", "wait"),
         Statement::new("get-tells-cut-short", "on"),
         Statement::new("initial-final-every-peer-link", "off"),

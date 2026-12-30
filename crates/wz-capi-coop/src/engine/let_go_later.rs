@@ -46,6 +46,9 @@ pub(super) enum LetGoLater<Abi: EngineCallbacks> {
     /// Every get of one owner.
     #[cfg(feature = "query")]
     Gets(wz_capi_port::GetsOwner),
+    /// What holds a query the router handed: the end of its answer is the router's to send.
+    #[cfg(all(feature = "router", feature = "queryable"))]
+    Routed(wz_session_core::wire_id::RequestId, super::query::Release),
     /// A periodic job.
     #[cfg(feature = "ticker")]
     Ticker(wz_capi_port::TickerId),
@@ -146,6 +149,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     LetGoLater::Get(get) => self.cancel_get(get),
                     #[cfg(feature = "query")]
                     LetGoLater::Gets(owner) => self.cancel_gets_of(owner, false),
+                    #[cfg(all(feature = "router", feature = "queryable"))]
+                    LetGoLater::Routed(rid, release) => self.end_routed(rid, release),
                     #[cfg(feature = "ticker")]
                     LetGoLater::Ticker(id) => self.stop_ticker(id),
                     LetGoLater::Place(at, by, give_back) => {

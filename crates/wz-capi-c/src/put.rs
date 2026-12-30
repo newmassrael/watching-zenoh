@@ -27,7 +27,7 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sample::SampleKind;
 
 use crate::abi::{z_loaned_keyexpr_t, z_loaned_session_t, z_moved_bytes_t, z_moved_encoding_t};
-use crate::bytes::{delete_outbound, publish_outbound, take_outbound, take_payload};
+use crate::bytes::{delete_outbound, publish_outbound, take_outbound, take_payload, Payload};
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
@@ -172,7 +172,7 @@ fn delete_options() -> PublishOptions<'static> {
 /// `attachment` fields are null or valid moved values.
 unsafe fn resolve_put_options(
     options: *mut z_put_options_t,
-) -> (Result<PublishOptions<'static>, ZResult>, Option<Vec<u8>>) {
+) -> (Result<PublishOptions<'static>, ZResult>, Option<Payload>) {
     let base = put_options();
     if options.is_null() {
         return (Ok(base), None);

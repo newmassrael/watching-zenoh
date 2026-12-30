@@ -369,8 +369,15 @@ impl SharedRows {
         self.refused.store(!given, Ordering::Relaxed);
         if given {
             // At most `end`, a `u32`; a thread that reads it finds the pages under it committed.
-            self.till
-                .fetch_max(till.saturating_add(bytes as u32), Ordering::AcqRel);
+            let past = till.saturating_add(bytes as u32);
+            #[cfg(target_has_atomic = "32")]
+            self.till.fetch_max(past, Ordering::AcqRel);
+            // As `LateBlock::commit`: no memory of such a target commits its blocks in parts.
+            #[cfg(not(target_has_atomic = "32"))]
+            self.till.store(
+                self.till.load(Ordering::Acquire).max(past),
+                Ordering::Release,
+            );
         }
         given
     }

@@ -203,6 +203,15 @@ the tokio engine does. A matching listener keeps counting every face, as the tok
   `link_rule`, appended past the base of the options of the subscriber's, queryable's, querier's,
   publisher's and token's declaring doors, so a program built before the member states none; a reserved byte set, a bit
   no rule names, and any rule in a build without the capability are refused by name.
+- **No rule of a liveliness subscriber.** Its declaration refuses one by name
+  (`SessionTables::declare`), and the pico ABI's options of it have no member to state one. A row
+  is told a token only where no other link it hears says the key, and that is decided once, at the
+  hold that changed the token (`KeyHolders`): a set of slots, exact for a row that reads a link by
+  either name. Under two conditions the answer is of the links one by one, and a token told to more
+  rows than one hold pins is handed under several: asked again under the later ones, a second link
+  that began to say the token in between would have each of the two news passed over for the other,
+  and one that ended would have its end told twice. A rule here needs the answer of the first hold
+  kept for each row still to be told.
 - **Not here: a publisher held back on a link until that link has its history.** That is the
   publisher's end of the gate `link-history-gate` keeps (`wz_session_core::link_gate`), whose
   subscriber's end the advanced subscriber holds: closed as a link comes up and opened once the

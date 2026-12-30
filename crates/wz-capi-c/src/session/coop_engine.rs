@@ -841,7 +841,7 @@ enum NotOpened {
     /// The engine refused the open.
     Engine(OpenError),
     /// A secure listener whose half of the material read at the link cannot be made, which
-    /// zenoh-c's listener is not added for. The ABI answers a code alone, so the words upstream
+    /// zenoh-c's listener is not added for, or material the heap has no room for. The ABI answers a code alone, so the words upstream
     /// says it in (`wz_capi_coop::secure_material::MaterialRefused`) are not kept.
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
     SecureListener,
@@ -1255,10 +1255,12 @@ impl ConfigKeeps {
 struct HostMade<'a> {
     policy: &'a wz_session_core::policy::SessionPolicy,
     link_socket_buffers: wz_open_plan::zenoh_config::LinkSocketBuffers,
+    /// Whether a dial may be made of the material read at the link; `None` where it was read whole
+    /// at the open.
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-    material: &'a Option<wz_capi_coop::secure_material::Material<'a>>,
-    /// The `tls/` and the `quic/` links' material: the session's, read at the link where
-    /// `material` is, and each endpoint's own laid over it.
+    dials_at_link: Option<bool>,
+    /// The `tls/` and the `quic/` links' material: the session's, and each endpoint's own laid over
+    /// it.
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
     session_tls: wz_platform::tls_material::SessionTls,
     /// The time an inbound `tls/` handshake is given, an accepted link's.
@@ -1316,7 +1318,7 @@ impl HostMade<'_> {
             policy,
             link_socket_buffers,
             #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-            material,
+            dials_at_link,
             #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
             session_tls,
             #[cfg(feature = "transport_tls")]
@@ -1347,13 +1349,13 @@ impl HostMade<'_> {
         // timeout, on its clock.
         #[cfg(feature = "transport_tls")]
         let links = links.with_tls(
-            match material {
-                Some(material) => wz_capi_coop::tls::HostTls::from_session_at_link(
+            match dials_at_link {
+                Some(dials) => wz_capi_coop::tls::HostTls::from_session_at_link(
                     host::tcp_dial(policy, link_socket_buffers.tls()),
                     &session_tls,
                     accept_ms,
                     clock,
-                    material.dials,
+                    dials,
                 )
                 .map_err(|refused| refused.refused),
                 None => wz_capi_coop::tls::HostTls::from_session(
@@ -1397,9 +1399,9 @@ impl HostMade<'_> {
         #[cfg(feature = "transport_quic")]
         let links: HostLinks = host::with_quic(
             links,
-            match material {
-                Some(material) => {
-                    wz_capi_coop::quic::HostQuic::from_session_at_link(&session_tls, material.dials)
+            match dials_at_link {
+                Some(dials) => {
+                    wz_capi_coop::quic::HostQuic::from_session_at_link(&session_tls, dials)
                         .map_err(|refused| refused.refused)
                 }
                 None => wz_capi_coop::quic::HostQuic::from_session(&session_tls),
@@ -1536,19 +1538,18 @@ fn open_planned(
     // be made refuses the open before anything is bound, as zenoh-c's listener is not added and
     // its open fails (`let tls_server_config = TlsServerConfig::new(&epconf)`).
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-    let material = if at_link {
-        Some(
-            wz_capi_coop::secure_material::material_of(
-                &tls,
-                &unread,
-                &plan.listen,
-                &own_tls,
-                CARRIED_SECURE,
-            )
-            .map_err(|_| NotOpened::SecureListener)?,
+    let (tls, dials_at_link) = if at_link {
+        let read = wz_capi_coop::secure_material::material_of(
+            &tls,
+            &unread,
+            &plan.listen,
+            &own_tls,
+            CARRIED_SECURE,
         )
+        .map_err(|_| NotOpened::SecureListener)?;
+        (read.tls, Some(read.dials))
     } else {
-        None
+        (tls, None)
     };
     // Each `tls/` or `quic/` endpoint that stated material of its own, by the text and the row the
     // engine is handed it with, its listener judged as the session's is: zenoh-c makes each link of
@@ -1672,12 +1673,10 @@ fn open_planned(
                 policy: &policy,
                 link_socket_buffers,
                 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-                material: &material,
+                dials_at_link,
                 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
                 session_tls: wz_platform::tls_material::SessionTls {
-                    session: material
-                        .as_ref()
-                        .map_or_else(|| tls.clone(), |material| material.tls.clone().into_owned()),
+                    session: tls,
                     endpoints: own_tls,
                     ..Default::default()
                 },

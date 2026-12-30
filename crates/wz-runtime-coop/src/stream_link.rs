@@ -102,7 +102,7 @@ use crate::erased_socket::{
 use crate::link_storage::{RxRegion, TxRegion, Unwritten};
 use crate::read_right::ReadRight;
 use crate::session_drive::{
-    AfterUnit, CloseClock, CloseTurn, HeldUnit, LinkProto, PostedRead, CLOSE_OVER_US,
+    AfterUnit, CloseClock, CloseTurn, HeldUnit, LinkProto, PostedRead, WalkedBy, CLOSE_OVER_US,
 };
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::{LinkWait, WaitOn};
@@ -5130,10 +5130,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // would be paid per message, and `Self::unit_after_within` is the rest.
     #[cfg(feature = "placed-reads")]
     #[inline(always)]
-    pub(crate) fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
+    pub(crate) fn unit_after(&self, unit: HeldUnit, by: WalkedBy) -> Result<HeldUnit, bool> {
         let held = self.rx.held.get();
         if self.rx.place.get().is_none() || self.rx.spent.get().wrapping_add(unit.used()) != held {
-            return self.unit_after_within(unit);
+            return self.unit_after_within(unit, by);
         }
         self.rx.out.set(false);
         self.unit_passed();
@@ -5153,7 +5153,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// behind it, or one that lies in the link's buffer.
     #[cfg(feature = "placed-reads")]
     #[inline(never)]
-    fn unit_after_within(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
+    fn unit_after_within(&self, unit: HeldUnit, by: WalkedBy) -> Result<HeldUnit, bool> {
         if self.rx.place.get().is_some() && !self.gone() {
             self.rx.out.set(false);
             self.unit_passed();
@@ -5162,17 +5162,39 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 .set(self.rx.spent.get().wrapping_add(unit.used()));
             return self.receive_placed().ok_or_else(|| self.none_after());
         }
-        if !self.unit_over(unit, AfterUnit::Passed) {
-            return Err(false);
-        }
-        self.next_unit().ok_or_else(|| self.none_after())
+        self.unit_after_read(unit, by)
     }
 
     /// [`Self::unit_after`] of a build whose streams hold no input in a place of their own.
     #[cfg(not(feature = "placed-reads"))]
-    pub(crate) fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
+    pub(crate) fn unit_after(&self, unit: HeldUnit, by: WalkedBy) -> Result<HeldUnit, bool> {
+        self.unit_after_read(unit, by)
+    }
+
+    /// [`Self::unit_after`] of a unit read into the link's buffer, or lent by a socket of datagrams.
+    /// What a datagram's socket holds behind it is left to the wait of a reader that waits on it next
+    /// where the last looks found none (`Self::looks_behind`): the link then holds no input, as after
+    /// a read that found none, and what is there ends that wait at once.
+    #[inline(always)]
+    fn unit_after_read(&self, unit: HeldUnit, by: WalkedBy) -> Result<HeldUnit, bool> {
+        #[cfg(not(any(test, wz_readers_wait)))]
+        let _ = by;
         if !self.unit_over(unit, AfterUnit::Passed) {
             return Err(false);
+        }
+        #[cfg(any(test, wz_readers_wait))]
+        if let Some(looks) = self.looks_behind(by) {
+            let mut gate = looks.get();
+            let next = if gate.due() {
+                let next = self.next_unit();
+                gate.looked(next.is_some());
+                next
+            } else {
+                self.rx.behind.set(Behind::Part);
+                None
+            };
+            looks.set(gate);
+            return next.ok_or_else(|| self.none_after());
         }
         self.next_unit().ok_or_else(|| self.none_after())
     }
@@ -8870,7 +8892,7 @@ mod tests {
         while let Some(unit) = next {
             // SAFETY: the link stands, and the unit is over below.
             read.push(unsafe { unit.bytes() }.to_vec());
-            next = link.unit_after(unit).ok();
+            next = link.unit_after(unit, WalkedBy::READER).ok();
         }
         read
     }
@@ -11008,7 +11030,7 @@ mod tests {
                     assert!(!stream.held.get(), "batch {at}: the walk ended");
                     next = link.next_unit();
                 } else {
-                    next = link.unit_after(unit).ok();
+                    next = link.unit_after(unit, WalkedBy::READER).ok();
                     if at < 2 {
                         assert_eq!(link.rx.fronts.get(), fronts + 1, "batch {at}");
                     }
@@ -11036,7 +11058,7 @@ mod tests {
         stream.put(&batch(b"one"));
         let unit = link.next_unit().expect("a whole batch");
         assert!(stream.held.get(), "CONTROL: the unit's");
-        assert_eq!(link.unit_after(unit).err(), Some(false));
+        assert_eq!(link.unit_after(unit, WalkedBy::READER).err(), Some(false));
         assert!(!stream.held.get());
         assert_eq!(stream.let_go.get(), 1);
         assert!(!link.holds_input());
@@ -11078,7 +11100,9 @@ mod tests {
         let wire = [batch(b"first"), batch(b"kept"), batch(b"last")].concat();
         queue(&link, &wire);
         let first = link.next_unit().expect("the first batch");
-        let kept = link.unit_after(first).expect("the batch behind it");
+        let kept = link
+            .unit_after(first, WalkedBy::READER)
+            .expect("the batch behind it");
         // SAFETY: the link stands, and the unit is over below.
         assert_eq!(unsafe { kept.bytes() }, b"kept");
         assert!(link.unit_over(kept, AfterUnit::Keep));
@@ -11263,7 +11287,8 @@ mod tests {
             wire.extend(behind);
             queue(&link, &wire);
             let unit = link.next_unit().expect("the batch before it");
-            assert_eq!(link.unit_after(unit).map(|_| ()), answer);
+            let after = link.unit_after(unit, WalkedBy::READER);
+            assert_eq!(after.map(|_| ()), answer);
             assert_eq!(link.lost(), lost);
         }
     }

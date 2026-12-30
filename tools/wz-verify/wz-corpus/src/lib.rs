@@ -58,7 +58,7 @@ pub use item_tables::Tables;
 pub use lines::LineIndex;
 pub use shapes::Shapes;
 pub use strip::{strip, Literals};
-pub use syntax::{ItemSpan, ModDecl, StructDef, StructField, Syntax};
+pub use syntax::{InlineMod, ItemSpan, ModDecl, StructDef, StructField, Syntax};
 pub use trace::{Read, Tracer};
 pub use tree::{
     glob_regex, CargoMetadata, CargoRun, Corpus, Entry, Error, ObjectId, Result, SourceFile,

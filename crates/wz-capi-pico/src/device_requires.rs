@@ -101,6 +101,11 @@ fn refused(why: OpenRefused) -> Refused {
             "the groups its rows join are more than the session admits, name one group \
              twice, or state what the session or its stack cannot carry out"
         }
+        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+        OpenRefused::Drive(_) => {
+            "the application drives its session, and it names no locator, whose scout would wait, \
+             or asks for a task of the library's"
+        }
         #[cfg(feature = "link-settings")]
         OpenRefused::LinkSettings(_) => {
             "what it states for one link names no endpoint of it, \
@@ -817,6 +822,39 @@ mod against_the_open {
     fn open(entries: &[(u8, &str)]) -> ZResult {
         // SAFETY: the config is made here and handed to the open, which consumes it.
         unsafe { open_of(config(entries)) }
+    }
+
+    /// A session the application drives is refused by both a config that names no locator, whose
+    /// scout would wait for its answers. The CONTROLS are the same config of a session the library
+    /// drives, and an application's that names one. Turned red by a refusal the open answers past
+    /// its reading, which the door goes by.
+    #[cfg(all(
+        feature = "config-drive",
+        feature = "link-tcp",
+        any(feature = "scout", feature = "scout-mcu")
+    ))]
+    #[test]
+    fn a_scout_the_application_would_wait_for_is_refused_by_both() {
+        use crate::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
+        use crate::result::ZEXT_ERR_UNSUPPORTED;
+        /// A config of `entries` whose session the application drives.
+        ///
+        /// # Safety
+        /// The caller lets go of the config it is handed.
+        unsafe fn driven(entries: &[(u8, &str)]) -> z_owned_config_t {
+            let mut config = config(entries);
+            let stated = z_config_loan_mut(&mut config);
+            assert_eq!(zext_config_set_drive(stated, ZEXT_DRIVE_APPLICATION), Z_OK);
+            config
+        }
+        let dials = [(Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447")];
+        // SAFETY: each config is made here and handed to one door, which lets go of it.
+        unsafe {
+            assert_eq!(door_of(config(&[])), Z_OK, "CONTROL: the library drives");
+            assert_eq!(door_of(driven(&dials)), Z_OK, "CONTROL: a locator is named");
+            assert_eq!(open_of(driven(&[])), ZEXT_ERR_UNSUPPORTED);
+            assert_eq!(door_of(driven(&[])), ZEXT_ERR_UNSUPPORTED);
+        }
     }
 
     /// A dial the open refuses before any link: a scheme the engine has no link for, a port it

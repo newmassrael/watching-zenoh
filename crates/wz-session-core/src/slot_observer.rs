@@ -3478,6 +3478,83 @@ mod tests {
         assert_eq!(f.peers.remote_subscribers().declared_count(), 0);
     }
 
+    /// An entity a member declares by its key alone, under the id `0`, is a row of that member's: one for
+    /// each member that says its key, taken back by its key by the member that said it alone, and ended
+    /// with that member. A link's peer's is no member's. Turned red by a row held under no member
+    /// (`MappingSpaces::sourced`): the two are one, and it stays once both have left.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "rx-control",
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "liveliness-subscriber",
+        feature = "sourced-tokens"
+    ))]
+    #[test]
+    fn what_a_member_declares_by_its_key_is_that_members() {
+        use crate::multicast_member_scope::MemberRows;
+        let mut f = fixture(false);
+        let held = |f: &Fixture| {
+            [
+                f.peers.remote_subscribers().declared_count(),
+                f.peers.remote_queryables().declared_count(),
+                f.peers.tokens().iter().count(),
+            ]
+        };
+        for sender in [1, 2, 1] {
+            for declare in [
+                fx::declare(fx::decl_subscriber(0, 0, Some("home/one"))),
+                fx::declare(fx::decl_subscriber(0, 0, Some("home/two"))),
+                fx::declare(fx::decl_queryable(0, 0, Some("home/ask"))),
+                fx::declare(fx::decl_token(0, 0, Some("home/alive"))),
+            ] {
+                take_from_member(&mut f, sender, &fx::stamped(declare));
+            }
+        }
+        assert_eq!(
+            held(&f),
+            [4, 2, 2],
+            "each member's, and one it says again once"
+        );
+        let back = fx::stamped(fx::declare(fx::undecl_token_naming(0, 0, "home/alive")));
+        take_from_member(&mut f, 1, &back);
+        assert_eq!(held(&f), [4, 2, 1]);
+        let kinds = |rows: Vec<(&'static str, u64, u64)>| -> Vec<_> {
+            rows.into_iter()
+                .map(|(kind, id, sender)| (kind, id >> 32, sender))
+                .collect()
+        };
+        let entities = |sender| {
+            [
+                ("subscriber", sender, sender),
+                ("subscriber", sender, sender),
+                ("queryable", sender, sender),
+            ]
+        };
+        assert_eq!(kinds(retract(&mut f, MemberRows::of(1))), entities(1));
+        assert_eq!(held(&f), [2, 1, 1], "the other's stay");
+        let mut last = entities(2).to_vec();
+        last.push(("token", 2, 2));
+        assert_eq!(kinds(retract(&mut f, MemberRows::of(2))), last);
+        take_from_member(
+            &mut f,
+            0,
+            &fx::stamped(fx::declare(fx::decl_token(0, 0, Some("home/alive")))),
+        );
+        assert!(retract(&mut f, MemberRows::of_every_member()).is_empty());
+        assert_eq!(
+            held(&f),
+            [0, 0, 1],
+            "CONTROL: a link's peer's is no member's"
+        );
+    }
+
     /// What a departed member still has declared is retracted kind by kind (its subscribers, its
     /// queryables, its tokens, its keyexprs), each kind's ids in ascending order, an id declared
     /// twice once and one it undeclared not at all; another member's stay, until the group's link

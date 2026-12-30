@@ -855,3 +855,123 @@ fn no_older_value_a_full_link_keeps_back_goes_uncounted() {
     let heard = unsafe { heard_past_a_full_link(true) };
     assert_eq!(heard, (vec![1, 4], 1, 1));
 }
+
+/// What a subscriber heard of a node that puts a value every [`DRIP_MS`] and whose program answers the
+/// query of its history on and on, with one value as often: of each value put its number, and how long
+/// after it was put it was heard, in milliseconds; how many were put; and how many it counts lost.
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
+unsafe fn heard_of_an_endless_node(
+    numbered: bool,
+    limit_ms: u64,
+) -> (Vec<(usize, u64)>, usize, u64) {
+    const CACHED: usize = 10;
+    let world = World::moving(STEP_MS);
+    let own = world.listening();
+    world.peer_next_open();
+    let other = world.dialling();
+    let queries = Queries::default();
+    let dated = Box::new(Dated {
+        world: Arc::clone(&world),
+        heard: Mutex::default(),
+    });
+    let mut publisher = publisher_on(&other, c"mix/a/8", CACHED, numbered);
+    let on = view(c"mix/a/*/@adv/**");
+    let mut closure: z_owned_closure_query_t = core::mem::zeroed();
+    let context = core::ptr::from_ref(&queries).cast_mut().cast();
+    assert_eq!(
+        z_closure_query(&mut closure, Some(keeps), None, context),
+        Z_OK
+    );
+    let declared = z_declare_background_queryable(
+        z_session_loan(other.place()),
+        z_view_keyexpr_loan(&on),
+        z_closure_query_move(&mut closure),
+        core::ptr::null(),
+    );
+    assert_eq!(declared, Z_OK);
+    world.turns_to_rest();
+    let mut before: z_timestamp_t = core::mem::zeroed();
+    let stamped = z_timestamp_new(&mut before, z_session_loan(other.place()));
+    assert_eq!(stamped, Z_OK);
+    before.time -= 1_000_000 << 32;
+
+    let mut options: ze_advanced_subscriber_options_t = core::mem::zeroed();
+    ze_advanced_subscriber_options_default(&mut options);
+    options.history.is_enabled = true;
+    options.query_timeout_ms = limit_ms;
+    let mut closure = z_moved_closure_sample_t {
+        _this: z_owned_closure_sample_t {
+            context: core::ptr::from_ref(&*dated).cast_mut().cast(),
+            call: Some(on_dated),
+            drop: None,
+        },
+    };
+    let every = view(c"mix/a/*");
+    let mut subscriber: ze_owned_advanced_subscriber_t = core::mem::zeroed();
+    let declared = ze_declare_advanced_subscriber(
+        z_session_loan(own.place()),
+        &mut subscriber,
+        z_view_keyexpr_loan(&every),
+        &mut closure,
+        &mut options,
+    );
+    assert_eq!(declared, Z_OK);
+    world.turns_to_rest();
+    let asks = || queries.lock().expect("no test failed in it").len();
+    assert_eq!(asks(), 1, "CONTROL: its history was asked for");
+
+    let puts = (12 * limit_ms / DRIP_MS) as usize;
+    let mut put_at = Vec::new();
+    for nth in 1..=puts {
+        let by_ms = world.now_ms() + DRIP_MS;
+        put_at.push(world.now_ms());
+        assert_eq!(put_on(&publisher, nth, SHORT), Z_OK);
+        for query in queries.lock().expect("no test failed in it").iter() {
+            drips(query, nth, &before);
+        }
+        world.turns_to_rest();
+        world.advance_ms(by_ms.saturating_sub(world.now_ms()));
+    }
+    let heard = dated.heard.lock().expect("no test failed in it")[0]
+        .iter()
+        .map(|&(nth, at_ms)| (nth, at_ms - put_at[nth - 1]))
+        .collect();
+    let lost = counted_lost(&subscriber);
+    for mut query in core::mem::take(&mut *queries.lock().expect("no test failed in it")) {
+        z_query_drop(z_query_move(&mut query));
+    }
+    ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber));
+    let moved = ze_advanced_publisher_move(&mut publisher);
+    assert_eq!(ze_undeclare_advanced_publisher(moved), Z_OK);
+    world.turns_to_rest();
+    world.end([other, own]);
+    (heard, puts, lost)
+}
+
+/// What a node puts is heard, numbered or not, though it never ends its answer to the history it is
+/// asked: all of it once and in order, the first after ten limits of the get and from there on as it is
+/// put, with something counted lost. Turned red by a history waited for as long as it is answered
+/// (`State::next_waited_out`), which hands on none of it and says nothing.
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
+#[test]
+fn a_node_that_never_ends_its_answer_is_heard_after_ten_limits() {
+    const LIMIT_MS: u64 = 3_000;
+    for numbered in [true, false] {
+        // SAFETY: the handles are of that frame, over sessions of its world's.
+        let (heard, puts, lost) = unsafe { heard_of_an_endless_node(numbered, LIMIT_MS) };
+        let numbers: Vec<usize> = heard.iter().map(|(nth, _)| *nth).collect();
+        let all: Vec<usize> = (1..=puts).collect();
+        assert_eq!(numbers, all, "numbered {numbered}");
+        let longest = heard.iter().map(|(_, waited)| *waited).max();
+        assert!(
+            longest.is_some_and(|ms| ms < 11 * LIMIT_MS),
+            "numbered {numbered}: {longest:?} ms"
+        );
+        let last = heard.last().map(|(_, waited)| *waited);
+        assert!(
+            last.is_some_and(|ms| ms < DRIP_MS),
+            "numbered {numbered}: {last:?} ms"
+        );
+        assert_ne!(lost, 0, "numbered {numbered}: told of");
+    }
+}

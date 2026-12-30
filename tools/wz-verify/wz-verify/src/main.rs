@@ -44,6 +44,7 @@ mod kept;
 mod parity;
 mod pylib;
 mod ssot;
+mod test_code;
 mod unmodeled_locks;
 
 use std::io::Write;

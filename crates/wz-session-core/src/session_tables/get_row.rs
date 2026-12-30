@@ -366,7 +366,9 @@ impl MembersOver {
         }
     }
 
-    /// Whether the member tagged `sender` was noted.
+    /// Whether the member tagged `sender` was noted. Gated as its reader
+    /// ([`GetRow::owes_from`]) is.
+    #[cfg(any(feature = "storage-profile", all(test, feature = "group-key-form")))]
     pub(super) fn has(self, sender: u64) -> bool {
         let (byte, bit) = Self::at(sender);
         self.0.get(byte).is_some_and(|rows| rows & bit != 0)

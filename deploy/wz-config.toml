@@ -4220,6 +4220,22 @@ abis = ["core", "pico"]
 implies = []
 help = "The Close a session's close tells the peer of a link with, kept where the link's send ring is full of frames its stream has yet to take, and written behind them (wz-own in the pico preset). Off, a link in that state ends with no Close; every other link is told the close either way, unless the session's policy of the same name is off."
 
+# The tag by which the two ends of a datagram link know the messages of their handshake and its Close
+# from late ones of another session of the same addresses, for sessions whose policy of the same name
+# is on. zenoh and zenoh-pico have none: a Close is two bytes, and each ends the link of the address
+# it came from. The tag is an extension that is not mandatory, which every peer read of reads past
+# (`crates/wz-session-core/src/link_tag.rs`). Not a door.
+[[capability]]
+id = "datagram-close-tag"
+kconfig = "WZ_CAP_DATAGRAM_CLOSE_TAG"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+basis = "use: A node that dials from a port it chose keeps its new session where the network brings the Close of its last one late."
+help = "A session whose datagram-close-tag policy is on gives each datagram link it dials a tag of its own, which the messages of the link's handshake and its Close carry between two ends that know it, so neither end is ended by a late Close of another session of the same addresses (wz-own). Off, or with the policy off, no message carries a tag and a Close ends the link of the address it came from, as in zenoh and zenoh-pico."
+
 # Every link a session meets a peer on, its first transport too, told the DeclareFinal of the
 # initial interest once the session's declarations were told it, as zenoh's peer tells every new
 # face (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`). Off in a build
@@ -4941,13 +4957,16 @@ and its length, rounded up to 16; rows that name the same key share its block.
 It is a budget of key text, not a block for each row: a declaration of the
 session whose key finds no room is refused with an out-of-memory error, as one
 that finds its table full is; one a peer sends is not held, which a log line
-tells and no callback does. The peers' declarations share the arena with the
+tells and, of a subscriber or a queryable, a listener of the peers' declarations
+(ZEXT_DECLARATION_LOST). The peers' declarations share the arena with the
 session's own, so it bounds them beside MAX_REMOTE_DECLS and
-SESSION_MAX_REMOTE_DECLS, whichever is reached first: 4,194,304 bytes hold
-32,781 liveliness tokens whose keys, no two alike, are of 100 bytes, and 18,726
-of 200, and where the tokens filled it the session's next subscriber on a key
-of its own is refused. The default holds 65,535 keys of up to 216 bytes. A key
-given back is taken again. The replies
+SESSION_MAX_REMOTE_DECLS, whichever is reached first, and never more of it than
+leaves the session a thirty-second part for keys of its own, and the keys below
+that a message names theirs: 4,194,304 bytes hold 30,736 liveliness tokens whose
+keys, no two alike, are of 100 bytes, and 17,557 of 200, and the session's next
+subscriber on a key of its own finds room beside them. The default holds 65,535
+keys a peer declares of up to 216 bytes. A key given back is taken again. The
+replies
 the session's gets hold back past what its tables hold lie in it too
 (MAX_PENDING_REPLIES), and leave a quarter of it to the keys. So does a key a
 message names by an id with more after it, where that is longer than
@@ -4970,7 +4989,7 @@ reason = "No key of upstream's configuration bounds it: a zenoh session keeps ea
 
 [limit.no_os]
 value = 11984
-reason = "A microcontroller's image reserves the arena's memory whether a key goes there or not. The value holds, with keys of the 20 bytes the keys of zenoh-pico's c11 examples average (`vendor/zenoh-pico/examples/unix/c11/z_pub.c` @ `demo/example/zenoh-pico-pub`) in blocks of 28 bytes, one key for each of the 332 entities a session holds at the defaults for no operating system (100 subscribers, 100 queryables, 100 publishers, 16 queriers, 8 tokens and 8 liveliness subscribers, whose declarations, write filters, Interests and matching listeners name the same key and share its block), the 16 of one face's pending gets and the 80 rows of what one face's peer declares and asks, 428 keys and 11,984 bytes. Every keyed row holding a key of MAX_KEYEXPR_BYTES (256) apart would take 908 blocks of 264 bytes, 239,712 bytes (the one table set's 548, the engine record's 264, then 16 and 80). A declaration past the budget is refused with an out-of-memory error (crates/wz-capi-pico/src/keyexpr.rs, KeyNotHeld::NoRoom)."
+reason = "A microcontroller's image reserves the arena's memory whether a key goes there or not. The value holds, with keys of the 20 bytes the keys of zenoh-pico's c11 examples average (`vendor/zenoh-pico/examples/unix/c11/z_pub.c` @ `demo/example/zenoh-pico-pub`) in blocks of 28 bytes, one key for each of the 332 entities a session holds at the defaults for no operating system (100 subscribers, 100 queryables, 100 publishers, 16 queriers, 8 tokens and 8 liveliness subscribers, whose declarations, write filters, Interests and matching listeners name the same key and share its block), the 16 of one face's pending gets and the 80 rows of what one face's peer declares and asks, 428 keys and 11,984 bytes. Of these a peer's keys leave a thirty-second part free, 374 bytes, so beside every entity declared 66 of the peer's 80 rows find room for a key none of them names. Every keyed row holding a key of MAX_KEYEXPR_BYTES (256) apart would take 908 blocks of 264 bytes, 239,712 bytes (the one table set's 548, the engine record's 264, then 16 and 80). A declaration past the budget is refused with an out-of-memory error (crates/wz-capi-pico/src/keyexpr.rs, KeyNotHeld::NoRoom)."
 
 [[limit]]
 id = "OPEN_COMMITTED_ROWS"
@@ -6440,12 +6459,17 @@ wire = "none"
 help = '''
 The declarations of one kind (subscribers, queryables, liveliness tokens)
 one peer may hold open to this session at a time. One more is refused and
-counted, and the application is not told of it. Until that peer's link is
-lost, writes and queries to it are then sent past its filter rather than lost.
-The default is SESSION_MAX_REMOTE_DECLS, so one peer may take what the
-session has: a router tells a client of the tokens of every node behind it.
-The cooperative engine keeps 16 rows of each kind for every peer, and the
-rows past them are shared by its peers: address space a host reserves at
+counted. A listener of the peers' declarations is told of a subscriber or a
+queryable so refused as a loss (ZEXT_DECLARATION_LOST), and one declared later
+that its picture misses some. A token so refused reaches no liveliness
+subscriber, and a listener of tokens is told of each, held or not. Until that
+peer's link is lost, writes and queries to it are then sent past its filter
+rather than lost.
+The default is SESSION_MAX_REMOTE_DECLS, so the peer of a session of one
+link may take what the session has: a router tells a client of the tokens of
+every node behind it. The cooperative engine keeps 16 rows of each kind for
+every peer, and the rows past them are shared by its peers, none of which
+takes them all (SESSION_MAX_REMOTE_DECLS): address space a host reserves at
 the open and touches only as a peer declares. A build whose sessions lie in
 a static block or a heap's, or whose faces keep their rows in themselves,
 lays rows out for 256 where this is more than 1024: there each is memory
@@ -7341,7 +7365,9 @@ share the rows of the group's face: those of one peer
 (MAX_PEER_KEYEXPR_ALIASES), or, in a session that keeps the members' keys
 apart, as zenoh's does and zenoh-pico's with the multicast-declarations
 policy on, no fewer than this many, and 16 where this is more than 1024,
-for each of its MAX_GROUP_MEMBERS members.
+for each of its MAX_GROUP_MEMBERS members. Past the 16 kept for the face a
+member takes one while it holds fewer than eight times what is left, so
+whatever one declares some are left for the next.
 '''
 
 [limit.pico]
@@ -7911,10 +7937,11 @@ The key expressions all the peers of a session may have declared to it at
 a time, each peer also held to MAX_PEER_KEYEXPR_ALIASES. One more is
 refused and counted as one past a peer's own bound is. The cooperative
 engine keeps them in one pool its faces share: 16 rows for every face, and
-more that any face takes for what its peer declares past them. The pool
-holds the fewer of this and as many as its faces could hold. The default
-is the most rows one pool names, and a microcontroller's image has 16 for
-each face of the default MAX_FACES and the dial's.
+more for what a peer declares past them, of which a face takes one while it
+holds fewer than eight times what is left, and a member of a group while it
+does itself. The pool holds the fewer of this and as many as its faces could
+hold. The default is the most rows one pool names, and a microcontroller's
+image has 16 for each face of the default MAX_FACES and the dial's.
 '''
 
 [limit.pico]
@@ -7948,14 +7975,19 @@ help = '''
 The declarations of one kind (subscribers, queryables, liveliness tokens)
 all the peers of a session may hold open to it at a time, each peer also
 held to MAX_REMOTE_DECLS. One more is refused and counted as one past a
-peer's own bound is, and the application is not told of it. The
+peer's own bound is, and told the application as that one is. The
 cooperative engine keeps the three kinds in one pool its faces share: 16
 rows of each kind for every face, which no other face takes, and four
-times MAX_REMOTE_DECLS rows past them for whichever face's peer declares
-more, first come first served, or this many less the kept rows where that
-is fewer. The default is the most rows the pool names, so a session of one
-face takes 65503 of a kind and one of the default MAX_FACES shares 17487
-past the kept rows.
+times MAX_REMOTE_DECLS rows past them for the faces whose peers declare
+more, or this many less the kept rows where that is fewer. A face takes one
+of those while it holds fewer than eight times what is left of them, so
+whatever one peer declares some are left for the next; the face of a session
+of one link takes them all. The members of a group declare to one face, and
+each takes them by what it holds itself, so one alone in it leaves some for
+those that join later. The default is the most rows the pool names, so a
+session of one link takes 65503 of a kind, and one of the default MAX_FACES
+shares 17487 past the kept rows, of which one peer takes 15544 of a kind at
+most.
 '''
 
 [limit.pico]
@@ -7992,9 +8024,10 @@ The interests in this session's subscribers that all its peers may have
 it remember at a time, each peer also held to MAX_INBOUND_SUB_INTERESTS.
 One more is one past a peer's own bound. The cooperative engine keeps them
 in one pool its faces share: 16 rows for every face, which no other face
-takes, and four times MAX_INBOUND_SUB_INTERESTS rows past them for whichever
-face's peer asks more, first come first served, or this many less the kept
-rows where that is fewer. The default is the most rows the pool names, so
+takes, and four times MAX_INBOUND_SUB_INTERESTS rows past them for the faces
+whose peers ask more, or this many less the kept rows where that is fewer. A
+face takes one of those while it holds fewer than eight times what is left
+of them, and the face of a session of one link takes them all. The default is the most rows the pool names, so
 it refuses nothing the pool of the default MAX_FACES holds.
 '''
 
@@ -13708,6 +13741,49 @@ its lease runs out.
 zenoh-pico = "off"
 
 [[policy]]
+id = "datagram-close-tag"
+kind = "bool"
+kconfig = "WZ_POLICY_DATAGRAM_CLOSE_TAG"
+default = "off"
+capability = "datagram-close-tag"
+upstream = "A Close says its reason and nothing of whose it is, and ends the link of the address it came from (`commons/zenoh-protocol/src/transport/close.rs` @ `pub struct Close {`, `vendor/zenoh-pico/src/protocol/codec/transport.c` @ `z_result_t _z_close_decode(_z_t_msg_close_t *msg, _z_zbuf_t *zbf, uint8_t header) {`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: the InitSyn of a dialled datagram link carries the tag, and between two ends that
+# know it the other messages of the handshake and the Close do too.
+wire = "visible"
+on_node = "session"
+since = 2
+help = '''
+Whether the two ends of a datagram link (udp/, dtls/) know the Close of their
+session from a late one of another session of the same two addresses, which the
+network kept back or carries twice. Such addresses are the same only where the
+node that dials chose its port (`#bind=`): each dial takes another otherwise.
+Off, as zenoh and zenoh-pico, a Close ends the link of the address it came from,
+so a late one ends the session that stands there now. On, a node draws a tag
+for each such link it dials, the messages of its handshake and each Close carry
+it, and an end that knows its peer carries it passes over one with another tag
+or none. It acts between two sessions that both have it on, where the one that
+listens opens a link by that link's own cookie: one whose handshake-cookie is
+fixed or unchecked says no tag, and its links are as with it off. The tag is an
+extension a peer that does not know it reads past, zenoh, zenoh-pico and a
+session with it off among them: none of them ends a session for it, the InitSyn
+alone brings it to them, and with them each end reads a Close as with it off.
+The Close of a dial given up before its peer answered carries none, and may
+end a later dial that has not opened yet. A build without the datagram-close-tag
+capability has only off.
+'''
+
+[policy.basis]
+on = "use: A node that dials from a port it chose keeps its new session where the network brings the Close of its last one late."
+
+[policy.original_default]
+# A Close is its header and its reason
+# (`vendor/zenoh-pico/src/protocol/codec/transport.c` @ `z_result_t _z_close_encode(_z_wbuf_t *wbf, uint8_t header, const _z_t_msg_close_t *msg) {`).
+zenoh-pico = "off"
+
+[[policy]]
 id = "close-confirm"
 kind = "choice"
 kconfig = "WZ_POLICY_CLOSE_CONFIRM"
@@ -14443,6 +14519,7 @@ link-activation = "at-open"
 retraction-naming = "declared"
 entity-key-declaration = "zenoh-pico"
 close-tells-peers = "on"
+datagram-close-tag = "off"
 close-confirm = "wait"
 get-tells-cut-short = "on"
 initial-final-every-peer-link = "off"
@@ -14574,6 +14651,7 @@ link-activation = "at-open"
 retraction-naming = "declared"
 entity-key-declaration = "zenoh-pico"
 close-tells-peers = "on"
+datagram-close-tag = "off"
 close-confirm = "wait"
 get-tells-cut-short = "on"
 initial-final-every-peer-link = "on"

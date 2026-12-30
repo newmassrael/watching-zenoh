@@ -230,7 +230,7 @@ pub(super) fn plan_into<
 
 /// The open lays the queues of the program's links past the first out as its last row: a memory that
 /// gives each of them its own takes the arena's end off (`ArenaPlan::reserved_over`), and the first
-/// link's queue, the room it is placed in and the wake stand inside what the open reserves. Turned red by a row laid out after
+/// link's queue and the wake stand inside what the open reserves. Turned red by a row laid out after
 /// those queues.
 #[cfg(wz_queues_parted)]
 #[test]
@@ -262,9 +262,6 @@ fn the_queues_of_the_further_links_stay_the_last_row() {
     );
     let last: Vec<_> = plan.rows().map(|row| row.name).collect();
     let mut queues = vec![crate::arena::ArenaPart::FirstLinkQueue];
-    if crate::arena::ROWS_BESIDE {
-        queues.push(crate::arena::ArenaPart::FirstQueueRoom);
-    }
     // A build whose session takes no link beside the one it dials has no further link.
     if BESIDE_DIAL != 0 {
         queues.push(crate::arena::ArenaPart::FurtherLinkQueues);
@@ -1930,6 +1927,26 @@ fn a_session_of_groups_alone_lays_out_the_first_place_beside_them() {
     assert_eq!(places_of(3, 1), 3, "a group among three faces");
 }
 
+/// A session of one link lends its peer every row the pools have past those kept, as no other peer
+/// comes beside it, and one of a group alone holds some back, as a member may join it later. Turned
+/// red by a group's face counted as the session's one face (`ArenaPlan::lone_peer`).
+#[cfg(all(feature = "group", wz_face_spans))]
+#[test]
+fn a_group_alone_is_no_session_of_one_peer() {
+    let lone = |groups| {
+        client_config()
+            .with(|config| CoopConfig {
+                max_faces: 0,
+                ..config
+            })
+            .joining(groups)
+            .plan(&SessionLimits::defaults())
+            .expect("lays an arena out")
+            .lone_peer()
+    };
+    assert_eq!((lone(vec![]), lone(vec![group_join(1_024)])), (true, false));
+}
+
 /// Each face's peer tables are lent no stage: the answers to its peer's Interests and the
 /// engine's queryable's replies are written where they are made. Nor is the `Final`s' stage lent
 /// a row: a peer's queries owe theirs in the rows of the queryables' plane. `MAX_PENDING_REPLIES`
@@ -2109,6 +2126,41 @@ fn the_interests_pool_keeps_sixteen_a_face_and_shares_the_hosts_bound() {
     assert_eq!(rows(4, 4_096, 1), Ok((1, 0)), "a session held to one");
 }
 
+/// The pools a declaration takes a row of lie with their slots beside one another in a session of up
+/// to twenty faces at the default bounds, so what a peer declares first is written on the page its
+/// link's buffers start on. Turned red by a count of the declarations' rows that outgrows what the
+/// pools lie beside one another over (`BESIDE_ROWS`), which parts them.
+#[cfg(all(
+    feature = "host-pages",
+    wz_face_spans,
+    any(feature = "listen", feature = "group")
+))]
+#[test]
+fn a_session_of_a_few_faces_lays_its_pools_slots_together() {
+    if !crate::arena::POOLS_MEET_LINKS
+        || caps::MAX_REMOTE_DECLS > 256
+        || caps::MAX_PEER_KEYEXPR_ALIASES > 16
+    {
+        // Bounds of another build's, whose pools may be past what lies together.
+        return;
+    }
+    for max_faces in [0, 1, 4, 10, 19] {
+        let plan = client_config()
+            .with(|config| CoopConfig {
+                max_faces,
+                ..config
+            })
+            .plan(&SessionLimits::defaults())
+            .expect("lays an arena out");
+        let pools = plan.peers().pools;
+        assert!(
+            pools.laid_bytes(true) > pools.laid_bytes(false),
+            "{max_faces} faces besides the dial's: {} aliases, {} declarations",
+            pools.aliases,
+            pools.decl_rows()
+        );
+    }
+}
 /// The declarations' pool keeps sixteen rows of each kind for a face and shares others past them: a
 /// session of one face lends that face its bound of one kind, one of any number of faces up to four
 /// such bounds, one that raises the face's bound more, and one of a lower limit of its own no more of
@@ -3046,8 +3098,14 @@ fn the_receive_rows_are_the_buffers_and_their_heads_and_take_what_the_cells_take
             cells,
             "the receive cells take the buffers' and the heads' rows, a batch of {batch}"
         );
+        // Where the plan places the buffers in a page, the cells past the first lie past the rings.
+        let ahead = if crate::arena::ROWS_BESIDE {
+            cells.and_then(|cells| cells.checked_div(buffers.count))
+        } else {
+            cells
+        };
         assert_eq!(
-            cells.map(|cells| rows.rx_at.past(cells)),
+            ahead.map(|cells| rows.rx_at.past(cells)),
             Some(rows.tx_at.cells),
             "the transmit rings lie past the receive cells in the body, a batch of {batch}"
         );
@@ -3546,24 +3604,14 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
         peer.rows().filter(kept).count(),
         KEPT_PARTS.len() * usize::from(keeps)
     );
-    let mut of_peer: Vec<_> = peer.rows().filter(|row| !kept(row)).collect();
-    let mut of_client: Vec<_> = client.rows().collect();
+    let of_peer = || peer.rows().filter(|row| !kept(row));
     // Each lays a room beside its links' buffers where they are placed in a page.
-    for rows in [&of_peer, &of_client] {
-        assert_eq!(
-            rows.iter()
-                .filter(|row| row.part() == "places beside link buffers")
-                .count(),
-            usize::from(crate::arena::ROWS_BESIDE && cfg!(wz_links_lent))
-        );
-    }
-    assert_eq!(of_peer.len(), of_client.len());
-    // The peer's links' buffers lie past its pools there, and the client's before.
-    if crate::arena::ROWS_BESIDE {
-        of_peer.sort_by_key(|row| row.part());
-        of_client.sort_by_key(|row| row.part());
-    }
-    for (theirs, ours) in of_peer.into_iter().zip(of_client) {
+    let beside = |row: &crate::arena::ArenaRow| row.part() == "places beside link buffers";
+    let rooms = usize::from(crate::arena::ROWS_BESIDE && cfg!(wz_links_lent));
+    assert_eq!(peer.rows().filter(beside).count(), rooms);
+    assert_eq!(client.rows().filter(beside).count(), rooms);
+    assert_eq!(of_peer().count(), client.rows().count());
+    for (theirs, ours) in of_peer().zip(client.rows()) {
         assert_eq!(
             (theirs.part(), theirs.basis()),
             (ours.part(), ours.basis()),
@@ -3899,6 +3947,56 @@ fn the_arena_lays_no_span_of_queued_replies_for_the_groups() {
         rows.map(|row| row.count).collect::<Vec<_>>()
     };
     assert_eq!(stores(&plan), stores(&alone), "no store of a group's");
+}
+
+/// A session's plan lends the queue of its faces' changes the seats its own faces and groups may
+/// fill, two for each cell: a session that joins no group none for a group's members, whatever the
+/// build admits. The CONTROL is a session that joins one, whose members' cells are counted. Turned
+/// red by seats counted of the build's bounds, or by a group's members left out of them.
+#[cfg(feature = "connectivity")]
+#[test]
+fn a_session_is_lent_seats_for_its_own_faces_and_groups() {
+    use crate::engine::told::face_seats;
+    let seats = |plan: &ArenaPlan| {
+        plan.rows()
+            .find(|row| row.part() == "link change seats")
+            .map(|row| row.count)
+    };
+    let alone = dialer_client(1)
+        .plan(&SessionLimits::BUILD)
+        .expect("the build's limits lay an arena out");
+    assert_eq!(seats(&alone), Some(face_seats(alone.face_sets(), 0)));
+    #[cfg(feature = "group")]
+    {
+        use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
+        let join = GroupJoin {
+            endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
+            profile: GroupProfile {
+                lease_ms: 10_000,
+                join_interval_ms: 2_500,
+                max_sessions: None,
+                seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+                req_id_res: 0x02,
+                batch_size: 2_048,
+                is_qos: false,
+                compression: false,
+            },
+            is_shm: false,
+            declarations: GroupDeclarations::Entities,
+            slot: wz_session_core::link_restriction::LinkSlot::group(0),
+            loopback: None,
+        };
+        let joined = dialer_client(1)
+            .joining(vec![join])
+            .plan(&SessionLimits::BUILD)
+            .expect("the build's limits lay an arena out");
+        let members = 2 * wz_session_core::caps::MAX_GROUP_MEMBERS;
+        assert_eq!(
+            seats(&joined),
+            Some(face_seats(joined.face_sets(), 0) + members),
+            "CONTROL: each member's row holds an arrival and a departure"
+        );
+    }
 }
 
 /// The allocator, counting what it gives and what it is given back. Each value of it is reserved
@@ -5291,8 +5389,8 @@ fn the_face_table_is_lent_the_engines_place_for_each_place() {
 
 /// What an open writes of the session's rows lies apart from what it does not: the directory of the
 /// peers' pools and their heads in the arena's head, and in the body the ABI's places of the session's
-/// own, the faces' claims and the links' admission rows, then the faces' rows, ahead of the pools' rows. In a build whose pools lie beside one another a session of many faces lays its links'
-/// receive buffers right past them, and one that dials alone right past its face's row. Turned red by a
+/// own, the faces' claims and the links' admission rows, then the faces' rows, ahead of the pools' rows. In a build whose pools lie beside one another a session lays its links' receive buffers right past
+/// them, and in another right past its faces' rows. Turned red by a
 /// plan that lays the pools' rows out in the head, the first face's row past rows the limits size, or a buffer the pools' first slots do not meet.
 #[cfg(wz_face_spans)]
 #[test]
@@ -5348,7 +5446,7 @@ fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
             assert_eq!(
                 [past(of_pools), past(of_faces)]
                     .map(|next| next == Some(ArenaPart::LinkReceiveBuffers)),
-                if crate::arena::ROWS_BESIDE && plan.peers().tables > 1 {
+                if crate::arena::POOLS_MEET_LINKS {
                     [true, false]
                 } else {
                     [false, true]
@@ -5360,24 +5458,34 @@ fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
     }
 }
 
-/// The open of a session that dials places its link's two buffers by how far into its block its
-/// arena starts, so a handshake each way writes one page of the block. Turned red by an open that
+/// The open of a session places the rows its first link and its first declarations write by how
+/// far into its block its arena starts, so the runs of them lie on as few pages of the block as they
+/// can: the same places past any other start of the arena lie on no fewer. Turned red by an open that
 /// places none, or that places them by another start than its arena's.
-#[cfg(all(feature = "host-pages", wz_links_lent))]
+#[cfg(all(feature = "host-pages", wz_face_spans))]
 #[test]
-fn a_dialling_sessions_buffers_start_on_one_page_of_its_block() {
-    use crate::arena::LINK_HANDSHAKE_BYTES;
-    const PAGE: usize = wz_host_sync::pages::ALIGN;
-    let arena_at = SimEngine::arena_at();
-    for dials in [1, 2] {
-        let plan = sim_plan(&dialer_client(dials)).expect("lays an arena out");
-        let (rx, tx) = plan.link_buffers_at();
-        let last = arena_at + tx + LINK_HANDSHAKE_BYTES - 1;
-        assert!(
-            tx - rx + LINK_HANDSHAKE_BYTES <= PAGE,
-            "CONTROL: a page holds the two fronts"
+fn a_sessions_first_link_writes_one_page_for_each_run_of_its_rows() {
+    let one_face = client_config().with(|config| CoopConfig {
+        max_faces: BESIDE_DIAL.min(1),
+        ..config
+    });
+    for config in [dialer_client(1), dialer_client(2), one_face] {
+        let plan = sim_plan(&config).expect("lays an arena out");
+        // The pages of the runs past the rows ahead of the faces' first.
+        let runs = |arena_at: usize| {
+            let ahead = arena_at + plan.bytes_before_faces() + 1;
+            plan.opened_pages(arena_at, 1) - ahead.div_ceil(crate::arena::BLOCK_PAGE)
+        };
+        let fewest = (0..crate::arena::BLOCK_PAGE)
+            .step_by(crate::arena::ARENA_ALIGN)
+            .map(runs)
+            .min();
+        assert_eq!(
+            Some(runs(SimEngine::arena_at())),
+            fewest,
+            "{} receive buffers",
+            link_receive_buffers(&plan)
         );
-        assert_eq!((arena_at + rx) / PAGE, last / PAGE, "{dials} endpoints");
     }
 }
 

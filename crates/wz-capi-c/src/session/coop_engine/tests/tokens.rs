@@ -7,8 +7,6 @@
 
 #[cfg(feature = "interest-answer")]
 use super::pair::across;
-#[cfg(all(feature = "interest-answer", feature = "liveliness-get"))]
-use super::pair::{across_where, Acts};
 use super::pair::{on_key, undeclare_subscriber};
 use super::*;
 use crate::sim_world::World;
@@ -106,36 +104,27 @@ fn watcher_of(
 }
 
 /// A liveliness get is answered once with the token the other of two sessions that meet holds.
-/// Turned red by a session that answers no get of the other's.
-///
-/// A plain peer that asks for its client's token is left out. It asks a client nothing, as zenoh's
-/// does, but zenoh's answers with the token its client declared to it
-/// (`zenoh/src/net/routing/dispatcher/interests.rs` @ `hats[region].send_current_tokens(`) and this
-/// engine's `issue_get` answers with its own alone: the fix of that takes the condition out.
+/// Turned red by a session that answers no get of the other's, or by a plain peer, which asks its
+/// client nothing, that leaves the token its client declared to it out of the answer.
 #[cfg(all(feature = "interest-answer", feature = "liveliness-get"))]
 #[test]
 fn a_token_that_stands_answers_the_other_sessions_get() {
     use std::sync::atomic::Ordering::SeqCst;
 
     const ON: &str = "wz/coop/standing";
-    across_where(
-        |meeting, holds| {
-            meeting.gateway.is_some() || meeting.dialler != "client" || holds != Acts::Dialler
-        },
-        |world, holding, asking| {
-            let token = token_of(holding, ON);
-            world.turns_to_rest();
-            let asked: &'static Answered = Box::leak(Box::default());
-            let taken = on_key(ON, |ke| {
-                // SAFETY: the session and the key stand for the call; the context is 'static.
-                unsafe { get_tokens(asking, ke, asked) }
-            });
-            assert_eq!(taken, Z_OK);
-            world.turns_until("the get ends", || asked.ended.load(SeqCst) == 1);
-            assert_eq!(asked.replies.load(SeqCst), 1);
-            retract(token);
-        },
-    );
+    across(|world, holding, asking| {
+        let token = token_of(holding, ON);
+        world.turns_to_rest();
+        let asked: &'static Answered = Box::leak(Box::default());
+        let taken = on_key(ON, |ke| {
+            // SAFETY: the session and the key stand for the call; the context is 'static.
+            unsafe { get_tokens(asking, ke, asked) }
+        });
+        assert_eq!(taken, Z_OK);
+        world.turns_until("the get ends", || asked.ended.load(SeqCst) == 1);
+        assert_eq!(asked.replies.load(SeqCst), 1);
+        retract(token);
+    });
 }
 
 /// A subscriber that asks for the tokens that stand is told once of the one the other of two

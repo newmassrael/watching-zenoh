@@ -18,7 +18,7 @@ use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 use wz_session_core::sink::SampleRef;
 use wz_session_core_test_support as fx;
 
-use super::entity_tables::lowered;
+use super::entity_tables::{declare_subscriber, lowered};
 use super::get::{ask, remote_get, settle};
 use super::queryable::declare;
 use super::sim::{each_seed, Sim, SimEngine, StandIn};
@@ -476,6 +476,36 @@ fn a_key_the_arena_has_no_room_for_is_told_and_counted() {
         assert_eq!(engine.key_counts().used, used, "nothing is kept of them");
         settle(&sim, &router, &engine, Command::Push("demo/long/a", b"v"));
         assert_eq!(*read.lock().unwrap(), [whole("demo/long/a")], "CONTROL");
+    });
+}
+
+/// A peer whose declared keys fill the session's key arena leaves the program room for its own: what it
+/// declares past its part is refused, and the program's next declaration on a key of its own is taken.
+/// Turned red by a peer's keys that take the arena to its end, after which the declaration is answered as
+/// one that finds its table full.
+#[test]
+fn a_peer_that_fills_the_key_arena_refuses_no_declaration_of_the_program() {
+    use std::sync::atomic::AtomicUsize;
+    use wz_session_core::wire_id::ExprId;
+    const ARENA: usize = 4_096;
+    // Sixteen blocks of it are the arena whole.
+    const LEN: usize = 248;
+    let whole = ARENA / block_bytes(LEN).expect("a key's block");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let limits = lowered(|l| l.select_key_arena_bytes(ARENA));
+        let engine = sim.open(sim.config().under(limits));
+        for n in 1..=whole {
+            let key: &'static str = Box::leak(format!("{n:p>LEN$}").into_boxed_str());
+            let id = ExprId::try_from(n).expect("a few ids");
+            settle(&sim, &router, &engine, Command::DeclareKeyexpr(id, key));
+        }
+        let counts = engine.key_counts();
+        assert!(counts.used > ARENA / 8 * 7, "CONTROL: {counts:?}");
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let own = declare_subscriber(&engine, "demo/own/after", &dropped);
+        assert!(own.is_ok(), "{own:?} beside {counts:?}");
     });
 }
 

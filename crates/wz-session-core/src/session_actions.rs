@@ -37,9 +37,12 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use portable_atomic::{AtomicU32, Ordering};
 // The link's sync bits are set with `fetch_or`, a read-modify-write a core without compare-and-swap
 // (a Cortex-M0) does not have natively, so a `no_std` build takes portable-atomic's, as above.
-#[cfg(all(feature = "alloc", not(feature = "no_std")))]
+#[cfg(all(
+    any(feature = "alloc", feature = "call-cause"),
+    not(feature = "no_std")
+))]
 use core::sync::atomic::AtomicU8;
-#[cfg(all(feature = "alloc", feature = "no_std"))]
+#[cfg(all(any(feature = "alloc", feature = "call-cause"), feature = "no_std"))]
 use portable_atomic::AtomicU8;
 
 /// Take the next id of a `u32` id space whose counter is `counter`, or `None` once every id has
@@ -625,6 +628,9 @@ enum ControlBody<
         /// so its Open has no chain.
         #[cfg(all(not(wz_ext_chains), feature = "handshake-regions"))]
         bound: Option<crate::extbound::Bound>,
+        /// The tag of the link, behind the chain (`crate::link_tag`).
+        #[cfg(feature = "datagram-close-tag")]
+        tag: Option<core::num::NonZeroU32>,
         role: ExtChainRole,
     },
     /// The establishment answer held for a replay, the very bytes that went out.
@@ -1856,6 +1862,10 @@ pub struct LinkState<R: SessionRuntime> {
     /// recorded by the action bodies and carried out by the holder after the step
     /// ([`SessionLinkActions::carry_link_intents`]).
     pub(crate) intents: crate::link_intent::LinkIntents<R::Word>,
+    /// The tag of this link, where the session gives its datagram links one
+    /// ([`SessionLinkActions::hears`]): none held under a policy that is off.
+    #[cfg(feature = "datagram-close-tag")]
+    tag: crate::link_tag::LinkTag<R::Word>,
     /// The link's time stamps ([`LinkStamps`]), each a word of the runtime's and none under a
     /// lock: the receive stamps every message, and the lease and keepalive deadlines read them
     /// at every step of the link. Reached through [`Self::stamps()`], the `fact_*` doors and
@@ -4543,7 +4553,7 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::TokenReply {
             token_id,
             keyexpr,
-            interest_id,
+            interest_id: Some(interest_id),
         })
     }
     #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
@@ -5233,6 +5243,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
                 link_lease: R::new_mutex(None),
                 intents: crate::link_intent::LinkIntents::default(),
+                #[cfg(feature = "datagram-close-tag")]
+                tag: crate::link_tag::LinkTag::new(),
             } in_place {}
         );
     }
@@ -6730,6 +6742,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 has_ext,
                 #[cfg(all(not(wz_ext_chains), feature = "handshake-regions"))]
                 bound,
+                #[cfg(feature = "datagram-close-tag")]
+                tag,
                 role,
             } => {
                 use crate::handshake_encode::encode_open_head_into;
@@ -6737,6 +6751,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 let has_ext = bound.is_some();
                 #[cfg(all(not(wz_ext_chains), not(feature = "handshake-regions")))]
                 let has_ext = false;
+                #[cfg(feature = "datagram-close-tag")]
+                let has_ext = has_ext || tag.is_some();
                 // The head under the cookie's mutex when it echoes one, then the staged chain
                 // under the chain's: the two scopes stay disjoint.
                 // Read before the cookie's hold: the lease is read under the same lock.
@@ -6779,10 +6795,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         crate::handshake_encode::encode_held_chain_into(
                             out,
                             crate::ext_chain::ChainRef::from(&*chain),
+                            #[cfg(feature = "datagram-close-tag")]
+                            tag,
                         );
                     });
-                    #[cfg(all(not(wz_ext_chains), feature = "handshake-regions"))]
-                    crate::handshake_encode::encode_open_bound_into(out, bound);
+                    #[cfg(all(
+                        not(wz_ext_chains),
+                        any(feature = "handshake-regions", feature = "datagram-close-tag")
+                    ))]
+                    crate::handshake_encode::encode_open_bound_into(
+                        out,
+                        #[cfg(feature = "handshake-regions")]
+                        bound,
+                        #[cfg(not(feature = "handshake-regions"))]
+                        None,
+                        #[cfg(feature = "datagram-close-tag")]
+                        tag,
+                    );
                     Ok(())
                 })?;
                 #[cfg(wz_held_answer)]
@@ -6938,6 +6967,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 has_ext,
                 #[cfg(all(not(wz_ext_chains), feature = "handshake-regions"))]
                 bound,
+                #[cfg(feature = "datagram-close-tag")]
+                tag: self.link.tag.says(),
                 role,
             },
         )
@@ -7063,14 +7094,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Write the Close of `reason` and scope `session` on the stack and hand it to this link as
-    /// `message` says: its two bytes are copied in behind what the link holds, so no build keeps
+    /// `message` says: its two bytes, and the tag of a link that says one (`crate::link_tag`), are
+    /// copied in behind what the link holds, so no build keeps
     /// a block of the heap for them, the close a lost link owes its peer included. A Close its link
     /// took no byte of is told at debug, as the one sent is ([`Self::note_close_sent`]).
     #[cfg(feature = "codec-close")]
     fn send_close_bytes(&self, reason: u8, session: bool, message: crate::transport_tx::Unframed) {
+        #[cfg(not(feature = "datagram-close-tag"))]
         let mut wire = [0u8; 1 + wz_codecs::close::Close::MAX_ENCODED_BYTES];
+        #[cfg(feature = "datagram-close-tag")]
+        let mut wire = [0u8; 1
+            + wz_codecs::close::Close::MAX_ENCODED_BYTES
+            + crate::link_tag::LINK_TAG_MAX_BYTES];
         let written = crate::tx_buf::over_slice(&mut wire, |out| {
+            #[cfg(not(feature = "datagram-close-tag"))]
             crate::handshake_encode::write_close(out, reason, session);
+            #[cfg(feature = "datagram-close-tag")]
+            crate::handshake_encode::write_close_of_link(
+                out,
+                reason,
+                session,
+                self.link.tag.says(),
+            );
             Ok(())
         });
         let taken = written
@@ -7189,6 +7234,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 let ids = facts.link_keys.ids();
                 ids.and_then(crate::shared_key_ids::KeyIds::digest)
             }),
+            #[cfg(feature = "datagram-close-tag")]
+            tag: self.link.tag.offered(),
         }
     }
 
@@ -8087,6 +8134,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     is_ack,
                     cookie_override,
                     crate::ext_chain::ChainRef::from(&*chain),
+                    #[cfg(feature = "datagram-close-tag")]
+                    self.link.tag.says(),
                 )
             })
         }
@@ -8099,7 +8148,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 .local_remote_bound()
                 .map(crate::extbound::encode_remote_bound_ext);
             let params = params_owned.as_ref().unwrap_or(&self.params);
-            encode_open_chain(params, is_ack, cookie_override, chain.as_slice().into())
+            encode_open_chain(
+                params,
+                is_ack,
+                cookie_override,
+                chain.as_slice().into(),
+                #[cfg(feature = "datagram-close-tag")]
+                self.link.tag.says(),
+            )
         }
     }
 
@@ -11145,6 +11201,75 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.seed_rx_sn(peer, f, initial_sn);
             self.take_peer_lease(lease);
         });
+        // A peer that knows the tag said it on the OpenSyn this end just took.
+        #[cfg(feature = "datagram-close-tag")]
+        self.link.tag.opens();
+    }
+
+    /// Whether this link is given a tag: the session's `datagram-close-tag` is on, and the link is one
+    /// whose late messages may be another session's.
+    #[cfg(feature = "datagram-close-tag")]
+    fn tags_its_link(&self) -> bool {
+        self.params.policy.datagram_close_tag() && !self.link.brings_each_once()
+    }
+
+    /// Whether `unit`, which came in the step `step`, is this link's by the tag it says
+    /// (`crate::link_tag`), and what it says of its peer kept: the tag of the InitSyn an acceptor
+    /// awaits, and that the peer knows it once the InitAck or the OpenSyn a step awaits says it. A
+    /// message no tag is judged on, and any where the session gives its links none, is the link's.
+    #[cfg(feature = "datagram-close-tag")]
+    pub(crate) fn hears(&self, step: crate::link_step::LinkStep, unit: &[u8]) -> bool {
+        use crate::link_step::{LinkStep, Message};
+        let got = Message::of_header(unit.first().copied());
+        if step == LinkStep::Shut
+            || !(got.of_handshake() || got == Message::Close)
+            || !self.tags_its_link()
+        {
+            return true;
+        }
+        let said = crate::link_tag::said(unit);
+        if got == Message::InitSyn {
+            if step == LinkStep::Awaits(got) {
+                self.link
+                    .tag
+                    .answers(said.filter(|_| self.opens_by_its_own_cookie()));
+            }
+            return true;
+        }
+        let takes = self.link.tag.takes(said);
+        if takes
+            && said.is_some()
+            && matches!(got, Message::InitAck | Message::OpenSyn)
+            && step == LinkStep::Awaits(got)
+        {
+            self.link.tag.heard();
+        }
+        takes
+    }
+
+    /// Whether an OpenSyn opens the link only by the cookie this end made for that link
+    /// (`handshake-cookie` = `drawn`, or `stateless` where the build mints one). A cookie that is
+    /// configured, or not read, is any try's from the address: one that knew no tag could open the
+    /// link of one that does, and neither end then hears the other's Close.
+    #[cfg(feature = "datagram-close-tag")]
+    fn opens_by_its_own_cookie(&self) -> bool {
+        !self.fixed_cookie()
+            || matches!(
+                self.params.policy.handshake_cookie(),
+                crate::policy::HandshakeCookie::Drawn
+            )
+    }
+
+    /// The bytes of a Close this end sends on the link, with the tag it says.
+    #[cfg(all(wz_frame_admission, feature = "codec-init-body"))]
+    pub(crate) fn close_bytes(&self) -> usize {
+        #[cfg(feature = "datagram-close-tag")]
+        if let Some(tag) = self.link.tag.says() {
+            return crate::close_reason::CLOSE_BYTES
+                .saturating_add(1)
+                .saturating_add(wz_codecs::vle::zint_len(u64::from(tag.get())));
+        }
+        crate::close_reason::CLOSE_BYTES
     }
 
     /// Note `init`, an Init the link's step takes, as the one a repeat is told by
@@ -13177,7 +13302,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             if open && self.sends_held() && !stage.holds_room() && !self.goes_on_with_a_chain(stage)
             {
                 return self.answer_held_back(
-                    #[cfg(feature = "alloc")]
+                    #[cfg(any(feature = "alloc", feature = "link-loss-count"))]
                     stage,
                     message,
                     #[cfg(any(
@@ -13673,7 +13798,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         use crate::tx_deadline::PushOutcome;
         #[cfg(feature = "alloc")]
         let probing = stage.probes();
-        #[cfg(feature = "alloc")]
+        #[cfg(any(feature = "alloc", feature = "link-loss-count"))]
         let held_dropped = matches!(pushed, Pushed::NotTaken);
         #[cfg(feature = "alloc")]
         if probing && held_dropped {
@@ -19532,13 +19657,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// a block-first one is scheduled as ever, whose push meets the hold itself, and any other is
     /// one its link has no room for, its sender's `again` where it asked once or came back for the
     /// rest of what it sends, as no sender does in a build with no heap. `stage` is read by the
-    /// schedule alone, and `priority`, its conduit's, by the schedule and by the counts of a drop.
+    /// schedule and by the count of a loss, and `priority`, its conduit's, by the schedule and by the
+    /// counts of a drop.
     #[cfg(all(feature = "codec-linkstate", wz_data_send))]
     #[cold]
     #[inline(never)]
     fn answer_held_back(
         &self,
-        #[cfg(feature = "alloc")] stage: DispatchStage,
+        #[cfg(any(feature = "alloc", feature = "link-loss-count"))] stage: DispatchStage,
         message: &crate::transport_tx::OutboundMessage<'_>,
         #[cfg(any(
             all(feature = "alloc", not(feature = "tx-lend-only")),
@@ -22616,6 +22742,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // The close reason is the closed transport's; the replacement
             // has staged none.
             self.link.set_close_reason(None);
+            // So is the tag: the next try draws its own.
+            #[cfg(feature = "datagram-close-tag")]
+            self.link.tag.clear();
             // A transport the peer deleted is the closed transport's, as its
             // close reason is: the replacement starts with none to take.
             #[cfg(feature = "transport-multilink")]
@@ -23367,9 +23496,15 @@ pub struct SessionActionsBinding<R: SessionRuntime, T: TimeSource> {
     /// The session's one entropy source, as the runtime hands it to each of the
     /// session's links ([`SessionRuntime::EntropyDraw`]): what every InitAck this
     /// binding sends draws its cookie nonce and its challenges from. The link's
-    /// bundle keeps none. Only an acceptor draws, so a build without the accept path
-    /// holds none.
-    #[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
+    /// bundle keeps none. Only an acceptor draws, and a dial that gives its link a tag
+    /// (`crate::link_tag`), so a build with neither holds none.
+    #[cfg(all(
+        feature = "codec-init-body",
+        any(
+            feature = "session-unicast-accept",
+            all(feature = "session-unicast-open", feature = "datagram-close-tag")
+        )
+    ))]
     entropy: R::EntropyDraw,
 }
 
@@ -23382,11 +23517,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionActionsBinding<R, T> {
     /// test can drive an individual action method directly (the
     /// engine-free successor of the retired `dispatch_script` shim).
     pub fn new(actions: R::ActionsHandle<T>, entropy: R::EntropyDraw) -> Self {
-        #[cfg(not(all(feature = "codec-init-body", feature = "session-unicast-accept")))]
+        #[cfg(not(all(
+            feature = "codec-init-body",
+            any(
+                feature = "session-unicast-accept",
+                all(feature = "session-unicast-open", feature = "datagram-close-tag")
+            )
+        )))]
         let _ = entropy;
         Self {
             inner: actions,
-            #[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
+            #[cfg(all(
+                feature = "codec-init-body",
+                any(
+                    feature = "session-unicast-accept",
+                    all(feature = "session-unicast-open", feature = "datagram-close-tag")
+                )
+            ))]
             entropy,
         }
     }
@@ -23538,6 +23685,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             // This node dialled the link.
             #[cfg(feature = "alloc")]
             a.note_link_role(false);
+            // The tag of this try, which its InitSyn says.
+            #[cfg(feature = "datagram-close-tag")]
+            a.link.tag.begins(
+                a.tags_its_link()
+                    .then(|| crate::link_tag::drawn(&mut self.entropy))
+                    .flatten(),
+            );
             // R3b — initiator usrpwd offer (Unit) staged into the InitSyn chain.
             #[cfg(feature = "session-extauth")]
             a.stage_auth_send(ExtChainRole::InitSyn, |d| d.open_init_syn());
@@ -24483,7 +24637,7 @@ mod lent_declaration_tests {
     #[test]
     fn a_token_reply_is_written_as_the_declaration_of_its_kind() {
         let reply = LentDeclaration::TokenReply {
-            interest_id: 7,
+            interest_id: Some(7),
             token_id: 3,
             keyexpr: "lv/a",
         };

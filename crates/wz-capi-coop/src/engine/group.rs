@@ -50,7 +50,6 @@ use wz_session_core::face_table::{PlaceStore, Strided};
 use wz_session_core::group_hold::Hold;
 #[cfg(feature = "reassembly-router")]
 use wz_session_core::group_step::ChosenChains;
-#[cfg(wz_group_beside)]
 use wz_session_core::group_step::OwnDues;
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{
@@ -506,6 +505,7 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
                 wake,
                 answered: Cell::new(false),
                 answered_ms: Cell::new(0),
+                let_go: LetGo(Cell::new(LetGo::NEVER)),
                 #[cfg(feature = "interest-answer")]
                 turn_ms: Cell::new(0),
                 #[cfg(feature = "interest-answer")]
@@ -1402,7 +1402,7 @@ pub(super) struct RowCells {
     drops: GroupDrops,
     /// The spacing of the transport messages the session receives (`resource-snapshot`), retired
     /// into the session's reading when the join's end is read or the session closes
-    /// (`EngineHalf::retired_groups`). It takes only differences of the session's clock, read on
+    /// (`LinkSupervisor::retire_reading`). It takes only differences of the session's clock, read on
     /// the session's epoch (`GroupPlace::reads`), and so holds no absolute time.
     #[cfg(feature = "resource-snapshot")]
     meter: wz_session_core::interval_meter::BuildIntervalMeter,
@@ -1972,6 +1972,22 @@ impl GroupRow {
         !cfg!(feature = "interest-answer")
             || group_asker(id.into()).is_none()
             || id == group_ask_id(&self.params().zid, id)
+    }
+
+    /// The id of the ask for tokens made right ahead of the ask `id` (`GroupFace::ask_tokens_again`):
+    /// the one before it, and of this session's always one that says whose it is, by which a member
+    /// knows the ask from what a program asks (`wz_session_core::interest_build::TOKENS_AGAIN`).
+    #[cfg(feature = "liveliness")]
+    fn tokens_ask(
+        &self,
+        id: wz_session_core::wire_id::InterestId,
+    ) -> wz_session_core::wire_id::InterestId {
+        let before = id.wrapping_sub(1);
+        if self.asked_by(id) {
+            wz_session_core::multicast_dispatch::group_ask_id(&self.params().zid, before)
+        } else {
+            before
+        }
     }
 
     /// Renew the row's cells for a join that begins.
@@ -3527,11 +3543,50 @@ impl<
         self.ask_held(push, u64::from(interest_id), kinds)
     }
 
-    /// Whether the next ask of what the members declared is for their tokens too
-    /// (`MulticastDispatcher::owes_tokens`): not where the session's egress rules refuse that. Under
-    /// the session's lock.
+    /// Ask the group for the tokens its members hold (`wz_session_core::interest_build::TOKENS_AGAIN`)
+    /// right ahead of the ask `ask_id` for the rest ([`Self::ask_returned`]): a member answers in the
+    /// order it is asked, so where it ends its answer to that with none to this, it reads no such ask,
+    /// or lost it. Whether it was asked: not where the session's egress rules refuse it, nor where the
+    /// group had no room for it. Under the row's send place and the session's lock.
     #[cfg(feature = "liveliness")]
-    pub(super) fn asks_tokens(&self, push: &GroupTx<K, C>) -> bool {
+    pub(super) fn ask_tokens_again(
+        &self,
+        push: &GroupTx<K, C>,
+        ask_id: wz_session_core::wire_id::InterestId,
+    ) -> bool {
+        let ask = wz_session_core::interest_build::TOKENS_AGAIN;
+        #[cfg(feature = "access-acl-multicast")]
+        if told_refused(
+            push,
+            JudgedKind::Interest {
+                current: ask.current,
+                future: ask.future,
+                tokens: true,
+            },
+            None,
+        ) {
+            return false;
+        }
+        let id = u64::from(push.row.tokens_ask(ask_id));
+        self.ask_every(push, id, ask)
+    }
+
+    /// Whether the next ask of what the members declared has [`Self::ask_tokens_again`] ahead of it
+    /// (`MulticastDispatcher::asks_tokens_again`). Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn asks_tokens_again(&self) -> bool {
+        self.table().is_some_and(|table| table.asks_tokens_again())
+    }
+
+    /// Whether the next ask of what the members declared is for the tokens that stand too
+    /// (`MulticastDispatcher::owes_tokens`): not where the session's egress rules refuse that, nor
+    /// while a member may leave the group for it ([`may_leave`]). Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn asks_tokens(
+        &self,
+        push: &GroupTx<K, C>,
+        holds: impl Fn(u64, bool) -> bool,
+    ) -> bool {
         #[cfg(feature = "access-acl-multicast")]
         if told_refused(
             push,
@@ -3545,18 +3600,24 @@ impl<
             return false;
         }
         let _ = push;
-        self.table().is_some_and(|table| table.owes_tokens())
+        let table = self.table().filter(|table| table.owes_tokens());
+        table.is_some_and(|table| !may_leave(table, holds))
     }
 
-    /// The ask `interest_id` ([`Self::ask_returned`]) left, for the members' `tokens` too or not.
+    /// The ask `interest_id` ([`Self::ask_returned`]) left, for the members' `tokens` too or not, and
+    /// behind an ask for them (`again`, [`Self::ask_tokens_again`]) or not.
     pub(super) fn note_asked(
         &self,
         interest_id: wz_session_core::wire_id::InterestId,
         tokens: bool,
+        again: bool,
     ) {
         self.cells().asked_returned.at(self.held()).set(interest_id);
         if let Some(table) = self.table() {
             table.note_asked(tokens);
+            if again {
+                table.note_tokens_asked();
+            }
         }
     }
 
@@ -3601,41 +3662,57 @@ impl<
         }
     }
 
-    /// Take the ask `id` another member made its group, for the members' `tokens` too or not, for this
-    /// session's own. Whether it was taken (`MulticastDispatcher::takes_anothers`). Under the row's
-    /// send place and the session's lock.
+    /// Take the ask `id` another member made its group, for the members' `tokens` too or not, and right
+    /// behind one for them (`again`, [`Self::ask_tokens_again`]) or not, for this session's own. Whether
+    /// it was taken (`MulticastDispatcher::takes_anothers`): not where this session, which `hears`
+    /// tokens or none, would ask for more. Under the row's send place and the session's lock.
     #[cfg(feature = "interest-answer")]
     pub(super) fn takes_anothers(
         &self,
         push: &GroupTx<K, C>,
         id: wz_session_core::wire_id::InterestId,
-        tokens: bool,
+        (tokens, again): (bool, bool),
+        hears: bool,
     ) -> bool {
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&push.actions.clock);
-        let table = self.table();
-        let Some(table) = table.filter(|table| table.takes_anothers(now_ms, tokens)) else {
+        let more = hears
+            && !(tokens || again)
+            && (self.table()).is_some_and(|table| table.asks_tokens_again());
+        let table = self.table().filter(|_| !more);
+        if !table.is_some_and(|table| table.takes_anothers(now_ms, tokens)) {
             return false;
-        };
-        self.cells().asked_returned.at(self.held()).set(id);
-        table.note_asked(tokens);
+        }
+        self.note_asked(id, tokens, again && hears);
         true
     }
 
     /// Ask the group by `interest_id` for its members' declarations of `kinds` on any key, the
     /// ones held now. Whether the group had room for it.
     fn ask_held(&self, push: &GroupTx<K, C>, interest_id: u64, kinds: InterestKinds) -> bool {
-        interest_exact(
-            interest_id,
+        let ask = wz_session_core::interest_build::InterestAsk {
             kinds,
-            /*current=*/ true,
-            /*future=*/ false,
-            None,
+            current: true,
+            future: false,
+            aggregate: false,
+        };
+        self.ask_every(push, interest_id, ask)
+    }
+
+    /// Ask the group by `interest_id` for what `ask` says, on any key. Whether the group had room for it.
+    fn ask_every(
+        &self,
+        push: &GroupTx<K, C>,
+        interest_id: u64,
+        ask: wz_session_core::interest_build::InterestAsk,
+    ) -> bool {
+        interest_exact(interest_id, ask.kinds, ask.current, ask.future, None).map_or(
+            true,
+            |interest| {
+                found_room(multicast_tx_interest(&interest, |message| {
+                    push.push(message, RoomAsk::Tries)
+                }))
+            },
         )
-        .map_or(true, |interest| {
-            found_room(multicast_tx_interest(&interest, |message| {
-                push.push(message, RoomAsk::Tries)
-            }))
-        })
     }
 }
 
@@ -3689,9 +3766,17 @@ struct RowSteps {
     /// waker as they are placed.
     wake: super::direct::RowWake,
     /// Whether a JOIN a member met waited for left, and when the last did (`GroupTx::join_met`): apart,
-    /// so what the first leaves of its word holds [`Self::turn_ms`].
+    /// so what the first leaves of its word holds [`Self::answers_ms`]. The time is cut to the word,
+    /// and read within [`JOIN_APART_MS`] alone: the group's own sends unmark one past it
+    /// (`GroupTx::own_sends`).
+    ///
+    /// [`JOIN_APART_MS`]: wz_session_core::multicast_dispatch::JOIN_APART_MS
     answered: Cell<bool>,
-    answered_ms: Cell<u64>,
+    answered_ms: Cell<u32>,
+    /// When the group's members may let go of this node: never before the group's first step and once
+    /// its Close left. Written by whichever makes the group's own sends, and read ahead of each
+    /// message, under the row's send place.
+    let_go: LetGo,
     /// When the last turn of what the group is told again was taken ([`Self::turn_begins`]), in
     /// milliseconds of the session's clock cut to the word: under the row's send place.
     #[cfg(feature = "interest-answer")]
@@ -3716,15 +3801,51 @@ struct RowSteps {
     dues: Cell<KeptDues>,
 }
 
-// The words of the turn and of the answers lie in what the mark of a first JOIN leaves of its own,
-// where a `u64` is aligned to its size. Where it is aligned to less, the mark leaves that much less, and
-// the word of the turn is the row's own.
+// The mark of a first JOIN and the answers' word lie in one word, beside the three of a word each.
 #[cfg(feature = "interest-answer")]
-const _: () = assert!(
-    core::mem::size_of::<(Cell<bool>, Cell<u64>, Cell<u32>, Cell<u16>)>()
-        == core::mem::size_of::<Cell<Option<u64>>>()
-            + (core::mem::size_of::<u64>() - core::mem::align_of::<u64>())
-);
+const _: () =
+    assert!(core::mem::size_of::<(Cell<bool>, Cell<u32>, Cell<u32>, Cell<u32>, Cell<u16>)>() == 16);
+
+/// When a group's members may let go of this node (`OwnDues::let_go_ms`), in a word: in turns of
+/// [`Self::GRAIN_MS`] of the session's clock, which no session outlives the word of.
+struct LetGo(Cell<u32>);
+
+impl LetGo {
+    /// How finely it tells time: a word lasts two thousand years, and it is early by less than this.
+    const GRAIN_MS: u64 = 16;
+    /// At no time.
+    const NEVER: u32 = u32::MAX;
+
+    /// They may at `at_ms`.
+    fn set(&self, at_ms: u64) {
+        let turns = at_ms / Self::GRAIN_MS;
+        self.0.set(u32::try_from(turns).unwrap_or(Self::NEVER));
+    }
+
+    /// When they may, `None` for never.
+    fn at_ms(&self) -> Option<u64> {
+        let turns = self.0.get();
+        (turns != Self::NEVER).then(|| u64::from(turns).saturating_mul(Self::GRAIN_MS))
+    }
+
+    /// Whether they may have by `now_ms`.
+    fn by(&self, now_ms: u64) -> bool {
+        self.at_ms().is_some_and(|at_ms| now_ms >= at_ms)
+    }
+}
+
+impl RowSteps {
+    /// Whether the last JOIN a member met waited for left less than `JOIN_APART_MS` before `now_ms`.
+    fn answers_near(&self, now_ms: u64) -> bool {
+        self.answered.get() && is_near(self.answered_ms.get(), now_ms)
+    }
+}
+
+/// Whether `now_ms` is less than `JOIN_APART_MS` past the time whose low word is `at`.
+fn is_near(at: u32, now_ms: u64) -> bool {
+    use wz_session_core::multicast_dispatch::JOIN_APART_MS;
+    u64::from((now_ms as u32).wrapping_sub(at)) < JOIN_APART_MS
+}
 
 #[cfg(feature = "interest-answer")]
 impl RowSteps {
@@ -3855,14 +3976,21 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
     }
 
+    /// The id of the ask for tokens made right ahead of the ask `id` ([`GroupRow::tokens_ask`]).
+    #[cfg(feature = "liveliness")]
+    pub(super) fn tokens_ask(
+        &self,
+        id: wz_session_core::wire_id::InterestId,
+    ) -> wz_session_core::wire_id::InterestId {
+        self.row.tokens_ask(id)
+    }
+
     /// `say`, which sends the group several messages it hears as one, each asking for room once: they
     /// leave in as few datagrams as hold them. How much of it left: what did not, `say`'s messages
     /// answered as sent among it, is its caller's to say again and counted nowhere. Under the row's send
     /// place.
     pub(super) fn together<U>(&self, say: impl FnOnce() -> U) -> (U, Left) {
         // Sent among them, these would be told as gone with a datagram that was refused.
-        #[cfg(wz_group_beside)]
-        self.join_if_let_go();
         self.join_if_awaited();
         #[cfg(wz_owes_answers)]
         let room = self.row.finals.is_empty() || self.send_finals();
@@ -4056,8 +4184,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// a link the send found lost (`Self::arm_if_lost`).
     #[inline(always)]
     fn send_on_link(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
-        #[cfg(wz_group_beside)]
-        self.join_if_let_go();
         self.join_if_awaited();
         let sent = self.actions.send_message(message, ask);
         self.arm_if_lost();
@@ -4158,35 +4284,37 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     }
 
     /// The time now, where the group's members may have let go of this node by it
-    /// (`OwnDues::may_be_let_go`): read off the clock under the row's send place, and judged by the
-    /// dues as they stood before the sends under way, whose stamp would hide the silence they end.
-    #[cfg(wz_group_beside)]
+    /// ([`RowSteps::let_go`]): read off the clock under the row's send place, and judged by what the
+    /// own sends before those under way left, whose stamp would hide the silence they end.
     #[inline(always)]
     fn let_go_by(&self) -> Option<u64> {
-        let kept = self.steps.dues.get();
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
-        (kept.next)
-            .may_be_let_go(self.row.params(), kept.interval_ms, now_ms)
-            .then_some(now_ms)
+        self.steps.let_go.by(now_ms).then_some(now_ms)
     }
 
-    /// Make the group's own sends that are due, a JOIN first, where its members may have let go of
-    /// this node (`OwnDues::may_be_let_go`): what a thread kept from running past the lease sends
-    /// next would reach no member, and its sender would be answered that it went. Read off the clock
-    /// at each message, as no step of the group ran meanwhile to tell the time.
-    #[cfg(wz_group_beside)]
-    #[inline(always)]
-    fn join_if_let_go(&self) {
-        if let Some(now_ms) = self.let_go_by() {
-            self.keep_beside(now_ms);
-        }
+    /// Ask a JOIN of the message under way, by whose time, `now_ms`, the members may have let go of
+    /// this node, behind what the link keeps, whose numbers it states. The members it brings back hold
+    /// this node for a lease more; until it leaves, it stays asked ([`JOIN_ASKED`]).
+    #[cold]
+    #[inline(never)]
+    fn ask_past_the_lease(&self, now_ms: u64) {
+        self.drive_held();
+        self.cells().ask_join();
+        let lease_ms = self.row.params().lease_ms;
+        self.steps.let_go.set(now_ms.saturating_add(lease_ms));
     }
 
     /// Send the JOIN a member met waits for, or one asked of the session, ahead of what the session says
     /// next, which the member would drop: a JOIN or a KeepAlive the socket had no room for asks one, and
-    /// a node that had none for its lease was let go of.
+    /// so does a message by whose time the members may have let go of this node, which its thread was
+    /// kept from running past the lease before. That is read off the clock at each message, as no step
+    /// of the group ran meanwhile to tell the time: said behind no JOIN, the message would reach no
+    /// member, and its sender be answered that it went.
     #[inline(always)]
     pub(super) fn join_if_awaited(&self) {
+        if let Some(now_ms) = self.let_go_by() {
+            self.ask_past_the_lease(now_ms);
+        }
         if self.cells().awaits(JOIN_AWAITED | JOIN_ASKED) {
             self.join_met();
         }
@@ -4218,13 +4346,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     #[cold]
     #[inline(never)]
     fn join_met(&self) {
-        use wz_session_core::multicast_dispatch::JOIN_APART_MS;
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
-        let apart_ms = self.steps.answered_ms.get().saturating_add(JOIN_APART_MS);
-        if self.cells().awaits(JOIN_SOON | JOIN_ASKED)
-            || !self.steps.answered.get()
-            || now_ms >= apart_ms
-        {
+        if self.cells().awaits(JOIN_SOON | JOIN_ASKED) || !self.steps.answers_near(now_ms) {
             // The step's own JOIN, due later, is let go of and what waited behind this one goes.
             self.join_or_owe();
             self.arm_row();
@@ -4617,8 +4740,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         if !self.is_live() {
             return Ok(LegRoom::Absent);
         }
-        #[cfg(wz_group_beside)]
-        self.join_if_let_go();
         self.join_if_awaited();
         // As a message that asks once finds none (`Self::send`).
         #[cfg(wz_owes_answers)]
@@ -4825,7 +4946,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             let clock = &self.actions.clock;
             let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(clock);
             self.steps.answered.set(true);
-            self.steps.answered_ms.set(now_ms);
+            self.steps.answered_ms.set(now_ms as u32);
         }
         true
     }
@@ -4834,15 +4955,18 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// keep-alive tick where `end_tick`, whose rule reads the JOIN as speech. What the link takes
     /// neither of is owed the session's next step.
     ///
-    /// The JOIN goes too where the members may have let go of this node ([`Self::let_go_by`]), whatever
+    /// The JOIN goes too where the members may have let go of this node ([`RowSteps::let_go`]), whatever
     /// time the caller judged by: its thread may have been kept from running since, waiting for the
     /// place or in it, and the group is told nothing by the KeepAlive that ends such a silence, whose
     /// stamp has the group look as if it had heard this node all along.
     // Out of line: reached through a lent closure, whose vtable's two entries would each inline it.
     #[inline(never)]
     fn own_sends(&self, join: bool, end_tick: Option<TickEnd<'_>>) {
-        #[cfg(wz_group_beside)]
-        let join = join || self.let_go_by().is_some();
+        let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
+        if !self.steps.answers_near(now_ms) {
+            self.steps.answered.set(false);
+        }
+        let join = join || self.steps.let_go.by(now_ms);
         if join {
             let _ = self.join_or_owe();
         }
@@ -4860,7 +4984,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
                 self.cells().ask_join();
             }
             // Kept from running between the look above and the KeepAlive.
-            #[cfg(wz_group_beside)]
             if !join && !tick.refused && self.let_go_by().is_some() {
                 let _ = self.join_or_owe();
             }
@@ -4943,6 +5066,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             self.own_sends(join, end_tick);
             kept.next.alive_ms = alive_ms;
             self.steps.dues.set(kept);
+            let let_go_ms = (kept.next).let_go_ms(self.row.params(), kept.interval_ms);
+            self.steps.let_go.set(let_go_ms);
         }
         kept.next.join_ms.min(kept.next.alive_ms)
     }
@@ -5200,6 +5325,28 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
                 | (owed & (DECLARATIONS_ALONE | NEWCOMERS | HELD | ANSWERED))
         };
         untold.store(owes, Ordering::Release);
+        self.arm_row();
+    }
+
+    /// Owe the group the tokens the session holds as it joins, told by the row's next walk as they were
+    /// made, answering no Interest: a member that let go of this one, or held it at another address, is
+    /// told them by nothing else, as zenoh-pico tells what it declared again over a transport it opened
+    /// anew (`vendor/zenoh-pico/src/net/session.c` @
+    /// `_z_network_message_slist_t *iter = s->_declaration_cache;`). One that holds a token holds it
+    /// once. Under the row's send place and the session's lock.
+    #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+    pub(super) fn owe_tokens(&self) {
+        let untold = &self.cells().untold;
+        let owed = untold.load(Ordering::Relaxed);
+        let left_out = (u32::from(!InterestKinds::TOKENS.bits()) << LEAVES_OUT_AT) & LEAVES_OUT;
+        // A walk under way begins again, of all it tells.
+        let marks = if owed & WALK_PLACE == 0 {
+            DECLARATIONS_ALONE | left_out
+        } else {
+            owed & (DECLARATIONS_ALONE | left_out)
+        };
+        let behind = owed & (NEWCOMERS | HELD | ANSWERED);
+        untold.store(walk_place_past(0) | marks | behind, Ordering::Release);
         self.arm_row();
     }
 
@@ -5843,15 +5990,26 @@ where
         }
     }
 
-    #[cfg(wz_group_beside)]
-    fn dues_stand(&mut self, dues: OwnDues, interval_ms: Option<u64>) {
-        if let Some(tx) = self.held.as_mut().and_then(H::tx) {
-            let interval_ms = interval_ms.unwrap_or_else(|| tx.steps.dues.get().interval_ms);
-            tx.steps.dues.set(KeptDues {
-                next: dues,
-                interval_ms,
-            });
+    fn let_go_ms(&mut self, dues_ms: u64) -> u64 {
+        let tx = self.held.as_mut().and_then(H::tx);
+        let kept_ms = tx.and_then(|tx| tx.steps.let_go.at_ms());
+        kept_ms.map_or(dues_ms, |kept_ms| dues_ms.max(kept_ms))
+    }
+
+    fn dues_stand(&mut self, dues: OwnDues, interval_ms: Option<u64>, let_go_ms: Option<u64>) {
+        let Some(tx) = self.held.as_mut().and_then(H::tx) else {
+            return;
+        };
+        if let Some(let_go_ms) = let_go_ms {
+            tx.steps.let_go.set(let_go_ms);
         }
+        #[cfg(wz_group_beside)]
+        tx.steps.dues.set(KeptDues {
+            next: dues,
+            interval_ms: interval_ms.unwrap_or_else(|| tx.steps.dues.get().interval_ms),
+        });
+        #[cfg(not(wz_group_beside))]
+        let _ = (dues, interval_ms);
     }
 
     // The Close is the link's last send, behind what it and a batch window's open frames hold.
@@ -5863,6 +6021,7 @@ where
     ) {
         if let Some(tx) = self.tx() {
             tx.actions.end_behind(close);
+            tx.steps.let_go.set(u64::MAX);
             #[cfg(wz_group_beside)]
             tx.steps.dues.set(KeptDues::LEFT);
         }
@@ -6200,6 +6359,21 @@ pub(super) fn member_tag(row: usize) -> Option<u64> {
     u64::try_from(row).ok()?.checked_add(1)
 }
 
+/// Whether a member of `table` may leave the group for an ask of the tokens that stand
+/// (`MulticastDispatcher::next_shy`): one that is not known to hold a token. `holds` answers of a
+/// member, by its tag, whether it is held to hold one, or with `true` one it said since the group was
+/// asked last: what a member of which something was lost said before may be taken back by now.
+#[cfg(feature = "liveliness")]
+#[cold]
+fn may_leave(table: &MemberTable, holds: impl Fn(u64, bool) -> bool) -> bool {
+    let shy = |after: Option<usize>| table.next_shy(after.map_or(0, |row| row + 1));
+    let mut shy = core::iter::successors(shy(None), |row| shy(Some(*row)));
+    shy.any(|row| {
+        let holds = |member| holds(member, table.gapped_at(row));
+        table.may_have_said_at(row) || !member_tag(row).is_some_and(holds)
+    })
+}
+
 /// What a group's read notes each event of the group's session against before it is handed out,
 /// as only a group's events ask: the asks of its members, and its members.
 pub(super) struct GroupNotes<
@@ -6509,7 +6683,8 @@ impl<
     }
 
     /// The member whose records are handed under the tag `sender` ended its answer to the Interest
-    /// `id`: the last ask of `GroupFace::ask_returned`, or another's, which ends nothing. Whether
+    /// `id`: the last ask of `GroupFace::ask_returned`, the one for its tokens ahead of it, which is
+    /// noted alone (`MulticastDispatcher::note_tokens_told`), or another's, which ends nothing. Whether
     /// it so said again every subscriber and queryable it declares
     /// (`MulticastDispatcher::note_answered`, and of another member's ask
     /// `MulticastDispatcher::note_anothers_answered`, which `left` is for). Under the session's lock,
@@ -6530,6 +6705,10 @@ impl<
         }
         let last = self.cells().asked_returned.at(held).get();
         if u64::from(last) != id {
+            #[cfg(feature = "liveliness")]
+            if u64::from(self.slot.row().tokens_ask(last)) == id {
+                table.note_tokens_told(row);
+            }
             return false;
         }
         if self.slot.row().asked_by(last) {
@@ -6601,6 +6780,22 @@ impl<
         member_tag(self.member_table()?.next_overdue(past)?)
     }
 
+    /// The tag of the first member past the one tagged `after` whose tokens its loss told gone and no
+    /// ask brings back (`MulticastDispatcher::next_held_back`), as a member may leave the group for the
+    /// one that would ([`may_leave`]). Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    #[cold]
+    pub(super) fn next_held_back(
+        &self,
+        after: u64,
+        holds: impl Fn(u64, bool) -> bool,
+    ) -> Option<u64> {
+        let table = self.member_table()?;
+        // A tag is its row counted from one, so the row past it is the tag itself.
+        let row = table.next_held_back(usize::try_from(after).ok()?)?;
+        member_tag(row).filter(|_| may_leave(table, holds))
+    }
+
     /// Whether the node of the member tagged `sender` was heard no more at its address that ended once
     /// it was met at another (`MulticastDispatcher::moved_to`). Under the session's lock.
     #[cold]
@@ -6617,6 +6812,13 @@ impl<
         self.member_table().is_some_and(MemberTable::goes_on)
     }
 
+    /// Whether that member was admitted in the row that remembered another
+    /// (`MulticastDispatcher::took_over`). Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn took_over(&self) -> bool {
+        self.member_table().is_some_and(MemberTable::took_over)
+    }
+
     /// Whether what the loss of the member tagged `sender` told gone may be over
     /// (`MulticastDispatcher::gapped_at`). Under the session's lock.
     #[cfg(feature = "liveliness")]
@@ -6627,10 +6829,22 @@ impl<
             .is_some_and(|(row, table)| table.gapped_at(row))
     }
 
-    /// Whether the last ask of what the members declared was for their tokens too
-    /// (`MulticastDispatcher::asked_tokens`). Under the session's lock.
-    pub(super) fn asked_tokens(&self) -> bool {
-        self.member_table().is_some_and(MemberTable::asked_tokens)
+    /// Whether the end of the answer of the member tagged `sender` to the last ask of what the members
+    /// declared is that of its tokens too (`MulticastDispatcher::told_tokens`). Under the session's
+    /// lock.
+    pub(super) fn told_tokens(&self, sender: u64) -> bool {
+        member_row(sender)
+            .zip(self.member_table())
+            .is_some_and(|(row, table)| table.told_tokens(row))
+    }
+
+    /// Whether a token the member tagged `sender` declares unasked may be one it says again
+    /// (`MulticastDispatcher::says_tokens_again`). Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn says_tokens_again(&self, sender: u64) -> bool {
+        member_row(sender)
+            .zip(self.member_table())
+            .is_some_and(|(row, table)| table.says_tokens_again(row))
     }
 
     /// Whether the member tagged `sender` may have gone on where it is read as one that began again
@@ -8567,6 +8781,42 @@ pub(super) fn awaited_alone(
             Some(us.min(u64::from(WAKE_LEFT_MOST_MS).saturating_mul(1_000)))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod steps_tests {
+    use core::cell::Cell;
+
+    use super::{is_near, LetGo};
+
+    /// The time the members may let go of a node at is kept early by less than a turn of the word and
+    /// never late, and a time past the word is none. Turned red by a time cut to the word's low bits, or
+    /// rounded up (`LetGo::set`).
+    #[test]
+    fn a_let_go_time_is_kept_no_later_than_it_was_told() {
+        let mark = LetGo(Cell::new(LetGo::NEVER));
+        assert!(!mark.by(u64::MAX), "none told yet");
+        for told in [0, 15, 16, 4_999, 1 << 33] {
+            mark.set(told);
+            let kept = mark.at_ms().expect("a time told");
+            assert!(kept <= told && told - kept < LetGo::GRAIN_MS, "{told}");
+            assert!(mark.by(told) && mark.by(kept));
+            assert!(kept == 0 || !mark.by(kept - 1), "{told}");
+        }
+        mark.set(u64::MAX);
+        assert_eq!(mark.at_ms(), None, "never");
+    }
+
+    /// A JOIN is near for its time apart, across the turn of the word it is kept in too. Turned red by
+    /// a time compared whole with the word (`is_near`).
+    #[test]
+    fn a_join_is_near_until_its_time_apart_is_over() {
+        use wz_session_core::multicast_dispatch::JOIN_APART_MS;
+        for at in [0, 7_000, u64::from(u32::MAX) - 3, (1 << 32) + 9] {
+            assert!(is_near(at as u32, at) && is_near(at as u32, at + JOIN_APART_MS - 1));
+            assert!(!is_near(at as u32, at + JOIN_APART_MS));
+        }
     }
 }
 

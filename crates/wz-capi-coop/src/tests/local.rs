@@ -1791,18 +1791,20 @@ fn a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer() {
 /// A buffer its owner gave up, put to the session's own subscriber, is that subscriber's one
 /// holder while it is called, as upstream hands the last of its own subscribers the put's own
 /// payload (`zenoh/src/api/session.rs` @ `if let Some((cb, key_expr)) = last {`); the CONTROL is
-/// a buffer its owner still holds, which is not. Turned red by a leg to the session's own
-/// subscribers called while the put still holds its handle of the buffer.
+/// a buffer its owner still holds, which is not. The one call of each put says it is the last that
+/// reads the payload. Turned red by a leg to the session's own subscribers called while the put still
+/// holds its handle of the buffer, or one that says nothing of its last call.
 #[cfg(feature = "transport-shm")]
 #[test]
 fn a_buffer_given_up_is_its_own_subscribers_one_holder() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
+        use wz_session_core::sink::LastCall;
         use wz_shm_host::shm_buffer::IssuedBuffer;
 
         let _router = sim.stand_in(CatchAll::Held);
         let engine = sim.open_delivering();
-        let alone: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let alone: Arc<Mutex<Vec<(bool, LastCall)>>> = Arc::default();
         let into = alone.clone();
         engine
             .declare_entity_on_wire(
@@ -1816,7 +1818,7 @@ fn a_buffer_given_up_is_its_own_subscribers_one_holder() {
                             .payload_shared
                             .and_then(|bytes| bytes.shm_chunk().map(|view| view.is_unique()))
                             .unwrap_or(false);
-                        into.lock().unwrap().push(unique);
+                        into.lock().unwrap().push((unique, sample.last_call));
                     }),
                 ),
             )
@@ -1842,7 +1844,7 @@ fn a_buffer_given_up_is_its_own_subscribers_one_holder() {
             .expect("the publish is accepted");
         assert_eq!(
             *alone.lock().unwrap(),
-            [true, false],
+            [(true, LastCall::Now), (false, LastCall::Now)],
             "the one holder of a buffer given up; CONTROL: not of one its owner holds"
         );
         drop(kept);

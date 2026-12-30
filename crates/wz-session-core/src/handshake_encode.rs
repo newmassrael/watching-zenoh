@@ -142,6 +142,9 @@ pub struct InitCaps {
     /// says nothing of it.
     #[cfg(feature = "shared-key-ids")]
     pub dictionary: Option<u64>,
+    /// The tag of the link (`crate::link_tag`), `None` for one that says none.
+    #[cfg(feature = "datagram-close-tag")]
+    pub tag: Option<core::num::NonZeroU32>,
 }
 
 #[cfg(feature = "codec-init-body")]
@@ -158,6 +161,8 @@ impl InitCaps {
             batch_size: params.effective_batch_size(),
             #[cfg(feature = "shared-key-ids")]
             dictionary: None,
+            #[cfg(feature = "datagram-close-tag")]
+            tag: None,
         }
     }
 }
@@ -195,6 +200,8 @@ pub fn encode_init_into<P, M>(
             region_entry(params),
             #[cfg(feature = "shared-key-ids")]
             dictionary_entry(caps),
+            #[cfg(feature = "datagram-close-tag")]
+            caps.tag.map(crate::link_tag::entry),
         ],
     );
     Ok(())
@@ -252,6 +259,8 @@ pub(crate) fn encode_init_patch_into<P, M>(
             region_entry(params),
             #[cfg(feature = "shared-key-ids")]
             dictionary_entry(caps),
+            #[cfg(feature = "datagram-close-tag")]
+            caps.tag.map(crate::link_tag::entry),
         ],
     );
     Ok(())
@@ -431,28 +440,39 @@ pub fn encode_open<P, M>(
     cookie_override: Option<&[u8]>,
     extensions: &[ExtEntryOwned],
 ) -> Result<Vec<u8>, CodecError> {
-    encode_open_chain(params, is_ack, cookie_override, extensions.into())
+    encode_open_chain(
+        params,
+        is_ack,
+        cookie_override,
+        extensions.into(),
+        #[cfg(feature = "datagram-close-tag")]
+        None,
+    )
 }
 
-/// [`encode_open`] of a chain as its writers read it: a staged chain, or a slice.
+/// [`encode_open`] of a chain as its writers read it, a staged chain or a slice, with the tag of
+/// the link behind it where the Open says one (`crate::link_tag`).
 #[cfg(all(feature = "alloc", feature = "codec-open-body"))]
 pub(crate) fn encode_open_chain<P, M>(
     params: &SessionInitParams<P, M>,
     is_ack: bool,
     cookie_override: Option<&[u8]>,
     extensions: ChainRef<'_>,
+    #[cfg(feature = "datagram-close-tag")] tag: Option<core::num::NonZeroU32>,
 ) -> Result<Vec<u8>, CodecError> {
     // No reservation up front, for the reason `encode_init_with_caps` gives: an
     // Open body has no largest frame at all, its cookie length being a `usize`.
     let mut wire = Vec::new();
     crate::tx_buf::over_vec(&mut wire, |out| {
-        encode_open_into(
+        lay_open(
             out,
             params,
             params.initial_sn,
             is_ack,
             cookie_override,
             extensions,
+            #[cfg(feature = "datagram-close-tag")]
+            tag,
         );
         Ok(())
     })?;
@@ -478,10 +498,44 @@ pub fn encode_open_into<P, M>(
     cookie_override: Option<&[u8]>,
     extensions: ChainRef<'_>,
 ) {
+    lay_open(
+        out,
+        params,
+        initial_sn,
+        is_ack,
+        cookie_override,
+        extensions,
+        #[cfg(feature = "datagram-close-tag")]
+        None,
+    );
+}
+
+/// [`encode_open_into`] with the tag of the link behind the chain, where the Open says one
+/// (`crate::link_tag`).
+#[cfg(feature = "codec-open-body")]
+fn lay_open<P, M>(
+    out: &mut Layout<'_>,
+    params: &SessionInitParams<P, M>,
+    initial_sn: u64,
+    is_ack: bool,
+    cookie_override: Option<&[u8]>,
+    extensions: ChainRef<'_>,
+    #[cfg(feature = "datagram-close-tag")] tag: Option<core::num::NonZeroU32>,
+) {
     let message = open_message(params, initial_sn, is_ack, cookie_override);
-    out.byte(message.header(!extensions.is_empty()));
+    let has_ext = !extensions.is_empty();
+    #[cfg(feature = "datagram-close-tag")]
+    let has_ext = has_ext || tag.is_some();
+    out.byte(message.header(has_ext));
     message.lay_body(out);
-    lay_chain(out, extensions, &[]);
+    lay_chain(
+        out,
+        extensions,
+        &[
+            #[cfg(feature = "datagram-close-tag")]
+            tag.map(crate::link_tag::entry),
+        ],
+    );
 }
 
 /// What [`encode_open_into`] writes before the extension chain: the header byte,
@@ -563,8 +617,20 @@ pub(crate) fn encode_open_head_into<P, M>(
         feature = "codec-open-body"
     )
 ))]
-pub(crate) fn encode_held_chain_into(out: &mut Layout<'_>, entries: ChainRef<'_>) {
-    lay_chain(out, entries, &[]);
+pub(crate) fn encode_held_chain_into(
+    out: &mut Layout<'_>,
+    entries: ChainRef<'_>,
+    // The tag of the link, behind the chain held (`crate::link_tag`).
+    #[cfg(feature = "datagram-close-tag")] tag: Option<core::num::NonZeroU32>,
+) {
+    lay_chain(
+        out,
+        entries,
+        &[
+            #[cfg(feature = "datagram-close-tag")]
+            tag.map(crate::link_tag::entry),
+        ],
+    );
 }
 
 /// `encode_held_chain_into` for a build that stages no handshake extension (`ext_chain`): the
@@ -572,8 +638,8 @@ pub(crate) fn encode_held_chain_into(out: &mut Layout<'_>, entries: ChainRef<'_>
 /// presented from the value with no chain held for it. The bytes are those
 /// `encode_held_chain_into` writes for the chain of that one entry
 /// ([`crate::extbound::encode_remote_bound_ext`]), and nothing for none, which is what such a
-/// build staged on the Open it sent. A build without `handshake-regions` announces no bound and
-/// writes no chain on its Open, so it has no use for it.
+/// build staged on the Open it sent. A build without `handshake-regions` announces no bound, and has
+/// use for it only for the tag of a link, the entry behind the bound (`crate::link_tag`).
 #[cfg(any(
     all(
         not(wz_ext_chains),
@@ -581,7 +647,7 @@ pub(crate) fn encode_held_chain_into(out: &mut Layout<'_>, entries: ChainRef<'_>
         feature = "session-unicast",
         feature = "codec-open-body",
         feature = "session-unicast-open",
-        feature = "handshake-regions"
+        any(feature = "handshake-regions", feature = "datagram-close-tag")
     ),
     all(
         test,
@@ -590,17 +656,27 @@ pub(crate) fn encode_held_chain_into(out: &mut Layout<'_>, entries: ChainRef<'_>
         feature = "codec-open-body"
     )
 ))]
-pub(crate) fn encode_open_bound_into(out: &mut Layout<'_>, bound: Option<crate::extbound::Bound>) {
+pub(crate) fn encode_open_bound_into(
+    out: &mut Layout<'_>,
+    bound: Option<crate::extbound::Bound>,
+    #[cfg(feature = "datagram-close-tag")] tag: Option<core::num::NonZeroU32>,
+) {
     use crate::lent_layout::EntryBody;
-    let Some(bound) = bound else {
-        return;
-    };
-    let entry = Entry {
+    let entry = bound.map(|bound| Entry {
         header: crate::extbound::REMOTE_BOUND_EXT_HEADER,
         body: EntryBody::Zint(u64::from(bound as u8)),
-    };
+    });
+    #[cfg(feature = "datagram-close-tag")]
+    lay_chain(
+        out,
+        ChainRef::Slice(&[]),
+        &[entry, tag.map(crate::link_tag::entry)],
+    );
     // The chain's one entry, so its continuation bit is clear.
-    out.entry(entry, false);
+    #[cfg(not(feature = "datagram-close-tag"))]
+    if let Some(entry) = entry {
+        out.entry(entry, false);
+    }
 }
 
 /// The fields of an Open message, borrowed where the parameters hold them. The header presents
@@ -718,6 +794,24 @@ const fn close_bytes(reason: u8, session: bool) -> [u8; crate::close_reason::CLO
 #[inline(never)]
 pub fn write_close(out: &mut Layout<'_>, reason: u8, session: bool) {
     out.bytes(&close_bytes(reason, session));
+}
+
+/// [`write_close`] of a link whose Close says `tag` (`crate::link_tag`), the one entry of its chain;
+/// the two bytes alone for one that says none.
+#[cfg(feature = "datagram-close-tag")]
+pub fn write_close_of_link(
+    out: &mut Layout<'_>,
+    reason: u8,
+    session: bool,
+    tag: Option<core::num::NonZeroU32>,
+) {
+    let Some(tag) = tag else {
+        return write_close(out, reason, session);
+    };
+    let [header, reason] = close_bytes(reason, session);
+    out.byte(header | wire_const::FLAG_T_Z);
+    out.byte(reason);
+    out.entry(crate::link_tag::entry(tag), false);
 }
 
 /// R311y782 — the wire bytes a multicast group member puts on the group when
@@ -1229,6 +1323,8 @@ mod tests {
         super::InitCaps {
             #[cfg(feature = "shared-key-ids")]
             dictionary: Some(u64::MAX),
+            #[cfg(feature = "datagram-close-tag")]
+            tag: Some(core::num::NonZeroU32::MAX),
             ..super::InitCaps::of(params)
         }
     }
@@ -1257,9 +1353,19 @@ mod tests {
         };
         let init_syn = init(false, &init_syn, None);
         let init_ack = init(true, &init_ack, Some(&cookie));
-        let open_syn =
-            super::encode_open(&params, false, Some(&cookie), &open_syn).expect("encodes");
-        let open_ack = super::encode_open(&params, true, None, &open_ack).expect("encodes");
+        let open = |is_ack: bool, cookie: Option<&[u8]>, chain: &[_]| {
+            super::encode_open_chain(
+                &params,
+                is_ack,
+                cookie,
+                chain.into(),
+                #[cfg(feature = "datagram-close-tag")]
+                Some(core::num::NonZeroU32::MAX),
+            )
+            .expect("encodes")
+        };
+        let open_syn = open(false, Some(&cookie), &open_syn);
+        let open_ack = open(true, None, &open_ack);
         assert_eq!(init_syn.len(), INIT_SYN_MAX_BYTES, "InitSyn");
         assert_eq!(init_ack.len(), INIT_ACK_MAX_BYTES, "InitAck");
         assert_eq!(open_syn.len(), OPEN_SYN_MAX_BYTES, "OpenSyn");
@@ -1311,7 +1417,14 @@ mod tests {
                         None,
                     )
                 },
-                super::encode_init(&params, false, &init_syn, None).expect("InitSyn"),
+                super::encode_init_with_caps(
+                    &params,
+                    caps,
+                    false,
+                    init_syn.as_slice().into(),
+                    None,
+                )
+                .expect("InitSyn"),
             ),
             (
                 "InitAck",
@@ -1325,7 +1438,14 @@ mod tests {
                         cookie,
                     )
                 },
-                super::encode_init(&params, true, &init_ack, cookie).expect("InitAck"),
+                super::encode_init_with_caps(
+                    &params,
+                    caps,
+                    true,
+                    init_ack.as_slice().into(),
+                    cookie,
+                )
+                .expect("InitAck"),
             ),
             (
                 "OpenSyn",
@@ -1414,7 +1534,12 @@ mod tests {
                     })
                     .expect("head");
                     let chain_written = crate::tx_buf::over_vec(&mut split, |out| {
-                        super::encode_held_chain_into(out, chain.into());
+                        super::encode_held_chain_into(
+                            out,
+                            chain.into(),
+                            #[cfg(feature = "datagram-close-tag")]
+                            None,
+                        );
                         Ok(())
                     });
                     whole_written.expect("whole");
@@ -1439,13 +1564,23 @@ mod tests {
             let held: alloc::vec::Vec<_> = bound.map(encode_remote_bound_ext).into_iter().collect();
             let mut staged = alloc::vec::Vec::new();
             crate::tx_buf::over_vec(&mut staged, |out| {
-                super::encode_held_chain_into(out, held.as_slice().into());
+                super::encode_held_chain_into(
+                    out,
+                    held.as_slice().into(),
+                    #[cfg(feature = "datagram-close-tag")]
+                    None,
+                );
                 Ok(())
             })
             .expect("held");
             let mut direct = alloc::vec::Vec::new();
             crate::tx_buf::over_vec(&mut direct, |out| {
-                super::encode_open_bound_into(out, bound);
+                super::encode_open_bound_into(
+                    out,
+                    bound,
+                    #[cfg(feature = "datagram-close-tag")]
+                    None,
+                );
                 Ok(())
             })
             .expect("direct");
@@ -1486,6 +1621,8 @@ mod tests {
                 batch_size,
                 #[cfg(feature = "shared-key-ids")]
                 dictionary: None,
+                #[cfg(feature = "datagram-close-tag")]
+                tag: None,
             };
             let none: &[crate::transport_profile::ExtEntryOwned] = &[];
             super::encode_init_with_caps(&params, caps, is_ack, none.into(), None).expect("encodes")
@@ -1652,7 +1789,8 @@ mod codec_oracle {
     }
 
     /// The Init the codec's writer writes for `params` with `chain` (the region the parameters
-    /// name after it, and the dictionary's digest the sizes state closing it), from the fields `init_message` reads.
+    /// name after it, then the dictionary's digest and the link's tag the sizes state), from the
+    /// fields `init_message` reads.
     fn codec_init(
         params: &SessionInitParams,
         caps: InitCaps,
@@ -1677,6 +1815,10 @@ mod codec_oracle {
                 crate::extkeytable::DICTIONARY_EXT_HEADER,
                 ExtEntryOwnedVariant::CodecZenohExtZint(wz_codecs::ext_zint::ExtZint { value }),
             ));
+        }
+        #[cfg(feature = "datagram-close-tag")]
+        if let Some(tag) = caps.tag {
+            chain.push(tag_entry(tag));
         }
         let held_zbufs = zbufs(&chain);
         let parts = parts(&chain, &held_zbufs);
@@ -1704,6 +1846,74 @@ mod codec_oracle {
             &mut VecSink::new(&mut wire),
         );
         wire
+    }
+
+    /// The entry that says `tag`, held as a chain of the codec's holds one.
+    #[cfg(feature = "datagram-close-tag")]
+    fn tag_entry(tag: core::num::NonZeroU32) -> ExtEntryOwned {
+        entry(
+            crate::link_tag::LINK_TAG_EXT_HEADER,
+            ExtEntryOwnedVariant::CodecZenohExtZint(wz_codecs::ext_zint::ExtZint {
+                value: u64::from(tag.get()),
+            }),
+        )
+    }
+
+    /// An Open and a Close that say the tag of their link are the codec writer's bytes with the tag's
+    /// entry closing the chain, however the Open's chain is written, and the reader of the tag reads
+    /// it off each. Turned red by a header whose Z does not say that the entry follows, or an entry
+    /// ahead of it with no word of another behind.
+    #[cfg(feature = "datagram-close-tag")]
+    #[test]
+    fn an_open_and_a_close_carry_the_tag_behind_their_chain() {
+        use crate::link_tag::said;
+        let tag = core::num::NonZeroU32::new(0x1234_5678);
+        let params = params(4, 10_000, None);
+        let written = |write: &dyn Fn(&mut Layout<'_>)| {
+            let mut wire = Vec::new();
+            crate::tx_buf::over_vec(&mut wire, |out| {
+                write(out);
+                Ok(())
+            })
+            .expect("written");
+            wire
+        };
+        for is_ack in [false, true] {
+            for held in chains() {
+                let mut chain = held.to_vec();
+                chain.extend(tag.map(tag_entry));
+                let whole = codec_open(&params, params.initial_sn, is_ack, None, &chain);
+                let hand = encode_open_chain(&params, is_ack, None, held.as_slice().into(), tag);
+                assert_eq!(hand.expect("encodes"), whole);
+                // The last of the chains holds an entry of the reserved encoding, which has no length
+                // to read past.
+                assert_eq!(said(&whole), tag.filter(|_| held.len() < 2));
+                let behind =
+                    written(&|out| encode_held_chain_into(out, held.as_slice().into(), tag));
+                assert!(whole.ends_with(&behind) && !behind.is_empty());
+            }
+        }
+        use crate::extbound::{encode_remote_bound_ext, Bound};
+        for bound in [None, Some(Bound::South)] {
+            let held: Vec<_> = bound.map(encode_remote_bound_ext).into_iter().collect();
+            assert_eq!(
+                written(&|out| encode_open_bound_into(out, bound, tag)),
+                written(&|out| encode_held_chain_into(out, held.as_slice().into(), tag)),
+                "bound {bound:?}"
+            );
+        }
+        for session in [false, true] {
+            let close = written(&|out| write_close_of_link(out, 5, session, tag));
+            let mut plain = encode_close(5, session);
+            assert_eq!(
+                written(&|out| write_close_of_link(out, 5, session, None)),
+                plain,
+                "a link with no tag writes the Close it always wrote"
+            );
+            plain[0] |= wire_const::FLAG_T_Z;
+            assert_eq!(close[..2], plain[..]);
+            assert_eq!(said(&close), tag);
+        }
     }
 
     /// The Open the codec's writer writes, from the fields `open_message` reads.
@@ -1775,7 +1985,7 @@ mod codec_oracle {
     /// role, cookie, size statement, zid length, region and chain, the held entries' encoding and
     /// continuation bits stated again by where they stand. Turned red by a writer that keeps a held
     /// header's `Z` or encoding, sets S for the implied sizes, or writes the region before the
-    /// chain, or the dictionary's digest anywhere but last.
+    /// chain, or the dictionary's digest or the link's tag anywhere but behind it, in that order.
     #[test]
     fn an_init_is_the_codecs_bytes_for_its_fields() {
         let long_cookie = [0x5au8; 300];
@@ -1790,6 +2000,8 @@ mod codec_oracle {
                         batch_size: u16::MAX,
                         #[cfg(feature = "shared-key-ids")]
                         dictionary: None,
+                        #[cfg(feature = "datagram-close-tag")]
+                        tag: None,
                     },
                     InitCaps {
                         seq_num_res: 1,
@@ -1797,6 +2009,8 @@ mod codec_oracle {
                         batch_size: 2048,
                         #[cfg(feature = "shared-key-ids")]
                         dictionary: Some(0x0123_4567_89ab_cdef),
+                        #[cfg(feature = "datagram-close-tag")]
+                        tag: core::num::NonZeroU32::new(0x1234_5678),
                     },
                 ] {
                     for is_ack in [false, true] {

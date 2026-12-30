@@ -44,6 +44,7 @@ tools/wz-verify/
                         gate, Context (one corpus per process), Site
     gates/<module>.rs   the port of scripts/lib/<module>.py, one file per gate (PORTING.md)
     decl.rs             the [[limit]] rows of deploy/wz-config.toml the gate reads
+    test_code.rs        what a module of test code reaches of the host, by syn
   wz-home-path/         the rule of home_path_range_gate, and the binary the push hook runs it
                         as: no dependency, so no change of a gate builds it again
   wz-round-prose/       what a round's prose is held to before the ledger freezes it: the rules of the

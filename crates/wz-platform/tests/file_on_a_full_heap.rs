@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The file door on a heap that refuses: every piece of memory a read asks for is refused in turn
-//! and answered, where a read through `std::fs` ends the program. The heap is this executable's
-//! own allocator, which is why the file is an executable of its own.
+//! The file door and a copy of TLS material on a heap that refuses: every piece of memory each asks
+//! for is refused in turn and answered, where a read through `std::fs` and a `Clone` end the
+//! program. The heap is this executable's own allocator, which is why the file is an executable of
+//! its own.
 
 // The door is a host's: an image's build has no files.
 #![cfg(any(feature = "std", feature = "os-sys"))]
@@ -15,6 +16,7 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 use wz_platform::file::{read, read_as_fopen, ReadRefused};
+use wz_platform::tls_material::CapiTlsConfig;
 
 thread_local! {
     /// How many more allocations this thread is given before every one is refused; `None` refuses
@@ -124,6 +126,66 @@ fn a_read_the_heap_has_no_room_for_is_refused_at_every_allocation() {
             "{path}: the copy of the path and two growths of the bytes, not {refusals}"
         );
     }
+}
+
+/// A copy of a session's TLS material is refused at each part the heap has no room for, and is the
+/// material whole once every part is given its room, each in a block of its own. Turned red by a part
+/// copied the infallible way, which ends the process on the refusal, or by one left out of the copy.
+#[test]
+fn a_copy_of_tls_material_is_whole_or_refused_at_every_allocation() {
+    let tls = CapiTlsConfig {
+        root_ca_pem: Some(b"roots".to_vec()),
+        verify_name_on_connect: true,
+        connect_cert_pem: Some(b"a client's".to_vec()),
+        connect_key_pem: Some(b"its key".to_vec().into()),
+        listen_cert_pem: Some(b"a listener's".to_vec()),
+        listen_key_pem: Some(b"its own key".to_vec().into()),
+        require_client_auth: true,
+        refuse_empty_roots: true,
+        close_link_on_expiration: true,
+        psk: Default::default(),
+    };
+    for allocations in 0..5 {
+        assert!(
+            given(allocations, || tls.try_clone()).is_none(),
+            "no room for part {allocations}"
+        );
+    }
+    let copy = given(5, || tls.try_clone()).expect("room for every part");
+    assert_eq!(copy.root_ca_pem, tls.root_ca_pem);
+    assert_eq!(copy.connect_cert_pem, tls.connect_cert_pem);
+    assert_eq!(copy.connect_key_pem, tls.connect_key_pem);
+    assert_eq!(copy.listen_cert_pem, tls.listen_cert_pem);
+    assert_eq!(copy.listen_key_pem, tls.listen_key_pem);
+    assert_ne!(
+        copy.listen_key_pem.as_ref().map(|key| key.as_ptr()),
+        tls.listen_key_pem.as_ref().map(|key| key.as_ptr()),
+        "a block of its own"
+    );
+    assert!(copy.verify_name_on_connect && copy.require_client_auth);
+    assert!(copy.refuse_empty_roots && copy.close_link_on_expiration);
+}
+
+/// A copy of a pre-shared key is refused at the key and at its name, and is whole with room for both.
+/// Turned red by either copied the infallible way, or by the link's versions left out of the copy.
+#[cfg(feature = "tls-psk")]
+#[test]
+fn a_copy_of_a_pre_shared_key_is_whole_or_refused_at_every_allocation() {
+    use wz_platform::tls_material::{PskMaterial, TlsPsk};
+
+    let tls = CapiTlsConfig {
+        psk: PskMaterial::of(TlsPsk {
+            key: b"0123456789abcdef".to_vec().into(),
+            identity: b"wz-node".to_vec(),
+            takes_tls12: true,
+        }),
+        ..CapiTlsConfig::default()
+    };
+    for allocations in 0..2 {
+        assert!(given(allocations, || tls.try_clone()).is_none());
+    }
+    let copy = given(2, || tls.try_clone()).expect("room for both");
+    assert!(copy.psk == tls.psk);
 }
 
 /// A file of exactly the bound is read whole, an empty one too, and one byte past it is refused.

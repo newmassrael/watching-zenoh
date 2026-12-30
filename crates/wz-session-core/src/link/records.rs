@@ -1187,7 +1187,24 @@ impl LinkRows {
     /// The links' records, made in `laid` where the session's plan laid each out: the receive
     /// pool, a ring for each link, and the cells of their drivers.
     pub fn laid<F: CellFlag>(&self, laid: &Laid) -> LinkRecords<F> {
-        let rx = laid.counted_cells_of::<F>(self.rx_at, self.rx_len, self.rx_buffers);
+        self.beside(
+            laid,
+            laid.counted_cells_of::<F>(self.rx_at, self.rx_len, self.rx_buffers),
+        )
+    }
+
+    /// [`Self::laid`] with the receive buffers past the first from `rest` on, where the plan laid the
+    /// rings out between them and the first.
+    #[cfg(any(unix, windows))]
+    pub fn laid_apart<F: CellFlag>(&self, laid: &Laid, rest: At) -> LinkRecords<F> {
+        self.beside(
+            laid,
+            laid.counted_cells_apart::<F>(self.rx_at, rest, self.rx_len, self.rx_buffers),
+        )
+    }
+
+    /// The records of the receive pool `rx` with the rings and the cells the plan laid beside it.
+    fn beside<F: CellFlag>(&self, laid: &Laid, rx: CountedByteCells<F>) -> LinkRecords<F> {
         let tx = laid.byte_cells_of::<F>(self.tx_at, self.ring_len, self.links);
         LinkRecords {
             tables: LinkTables::new(rx, tx, self.slot_len),

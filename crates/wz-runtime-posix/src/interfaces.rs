@@ -3069,11 +3069,14 @@ mod adapter_table_tests {
                         address: *address,
                     });
                 assert_eq!(interface_named(name, v6), Ok(first), "{name}");
-                #[cfg(feature = "host-multicast")]
-                if let Some(MulticastInterface { index, address }) = first {
-                    assert_ne!(index, 0, "{name}: 0 names no interface");
-                    let row = address_row(address, 0, index).map(|_| ());
-                    assert_eq!(row, Ok(()), "{name}: {address} by its index {index}");
+                // The row is asked for by the heap profile's group links alone.
+                wz_runtime_coop::with_heap_link_seams! {
+                    #[cfg(feature = "host-multicast")]
+                    if let Some(MulticastInterface { index, address }) = first {
+                        assert_ne!(index, 0, "{name}: 0 names no interface");
+                        let row = address_row(address, 0, index).map(|_| ());
+                        assert_eq!(row, Ok(()), "{name}: {address} by its index {index}");
+                    }
                 }
             }
             if let Some(v6) = unicast.iter().find(|address| address.is_ipv6()) {
