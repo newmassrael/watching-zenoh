@@ -739,186 +739,172 @@ leg_keys() {
     LEG_KEYS=("${LEG_NAMES[@]}")
 }
 
-# A script that sources this one (`nondefault-tests-census.sh`) reads what is above, and runs nothing.
-[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+# What this script does when it is run. A script that sources it (`nondefault-tests-census.sh`) reads
+# what is above and calls none of it.
+legs_main() {
+    # The legs' keys, one a line in table order: what a shard plans, and the names their times are
+    # recorded by.
+    if [[ "${1:-}" == "--list-legs" ]]; then
+        leg_keys
+        printf '%s\n' "${LEG_KEYS[@]}"
+        exit 0
+    fi
 
-# The legs' keys, one a line in table order: what a shard plans, and the names their times are
-# recorded by.
-if [[ "${1:-}" == "--list-legs" ]]; then
-    leg_keys
-    printf '%s\n' "${LEG_KEYS[@]}"
-    exit 0
-fi
+    if [[ "${1:-}" == "--list" ]]; then
+        for leg in "${LEGS[@]}"; do
+            IFS='|' read -r pkg scope feats filter handoff <<<"$leg"
+            leg_feature_args "$(leg_feats "$feats")" || exit 1
+            echo "  [$scope] ${LEG_ENV[*]+${LEG_ENV[*]} }$pkg ${LEG_FEATURE_ARGS[*]} ${filter:-<whole crate>}"
+            [[ -n "$handoff" ]] && echo "          hands off to another leg: $handoff"
+        done
+        for row in "${SKIPS[@]}"; do
+            IFS='|' read -r pkg spath _ <<<"$row"
+            echo "  $pkg SKIPS $spath"
+        done
+        exit 0
+    fi
 
-if [[ "${1:-}" == "--list" ]]; then
-    for leg in "${LEGS[@]}"; do
-        IFS='|' read -r pkg scope feats filter handoff <<<"$leg"
-        leg_feature_args "$(leg_feats "$feats")" || exit 1
-        echo "  [$scope] ${LEG_ENV[*]+${LEG_ENV[*]} }$pkg ${LEG_FEATURE_ARGS[*]} ${filter:-<whole crate>}"
-        [[ -n "$handoff" ]] && echo "          hands off to another leg: $handoff"
-    done
-    for row in "${SKIPS[@]}"; do
-        IFS='|' read -r pkg spath _ <<<"$row"
-        echo "  $pkg SKIPS $spath"
-    done
-    exit 0
-fi
+    # ─── --records: what every leg is planned and run from, with no cargo asked ───
+    #
+    # The row checks and the spelling of the whole table's legs (`emit_leg_records`), printed.
+    # `nondefault_records.py --check` holds it to the table, so a row this script refuses is found by the
+    # commit that adds it, where the lane would meet it first and run no leg.
+    if [[ "${1:-}" == "--records" ]]; then
+        deferred=()
+        listed_records="$(mktemp)" || exit 1
+        trap 'rm -f -- "$listed_records"' EXIT
+        emit_leg_records "$listed_records" 1 || exit 1
+        cat -- "$listed_records"
+        exit $?
+    fi
 
-# ─── --records: what every leg is planned and run from, with no cargo asked ───
-#
-# The row checks and the spelling of the whole table's legs (`emit_leg_records`), printed.
-# `nondefault_records.py --check` holds it to the table, so a row this script refuses is found by the
-# commit that adds it, where the lane would meet it first and run no leg.
-if [[ "${1:-}" == "--records" ]]; then
-    deferred=()
-    listed_records="$(mktemp)" || exit 1
-    trap 'rm -f -- "$listed_records"' EXIT
-    emit_leg_records "$listed_records" 1 || exit 1
-    cat -- "$listed_records"
-    exit $?
-fi
+    # ─── --plan: the build keys and their legs, running nothing ───
+    #
+    # `nondefault_legs.py` groups the legs by what cargo builds for them
+    # (docs/design/nondefault-build-once.md). This prints that plan for the whole table, as `--all-legs`
+    # reads it, with the shard each key falls to under `WZ_LEGS_SHARDS`. Its `leg` lines hold the legs'
+    # keys in table order, the lines `--list-legs` prints, and the `cargo test` each leg runs, so an old
+    # and a new table diff line by line.
+    #
+    # The times a plan of shards weighs by are the file `WZ_LEGS_SECONDS` names, `<key> <seconds>` lines
+    # (`test_sets.py --timed C1bnl`: the layer's record of times and its pending files folded). The record
+    # moves with every run that files a time, so this gate reads it only through the file its caller
+    # names, as the census does (`WZ_CENSUS_TIMES`): read here from the tree, each filing would move this
+    # lane's digest and run the lane again for weights that judge nothing. Unset, every piece weighs one.
+    legs_seconds=()
+    if [[ -n "${WZ_LEGS_SECONDS:-}" ]]; then
+        if [[ ! -r "$WZ_LEGS_SECONDS" ]]; then
+            echo "nondefault-tests: FAIL -- WZ_LEGS_SECONDS=$WZ_LEGS_SECONDS names no file to read" >&2
+            exit 1
+        fi
+        legs_seconds=(--seconds "$WZ_LEGS_SECONDS")
+    fi
+    if [[ "${1:-}" == "--plan" ]]; then
+        deferred=()
+        plan_records="$(mktemp)" || exit 1
+        trap 'rm -f -- "$plan_records"' EXIT
+        emit_leg_records "$plan_records" 1 || exit 1
+        python3 "$here/leg_run.py" plan --records "$plan_records" \
+            --shards "${WZ_LEGS_SHARDS:-1}" "${legs_seconds[@]}"
+        exit $?
+    fi
 
-# ─── --plan: the build keys and their legs, running nothing ───
-#
-# `nondefault_legs.py` groups the legs by what cargo builds for them
-# (docs/design/nondefault-build-once.md). This prints that plan for the whole table, as `--all-legs`
-# reads it, with the shard each key falls to under `WZ_LEGS_SHARDS`. Its `leg` lines hold the legs'
-# keys in table order, the lines `--list-legs` prints, and the `cargo test` each leg runs, so an old
-# and a new table diff line by line.
-#
-# The times a plan of shards weighs by are the file `WZ_LEGS_SECONDS` names, `<key> <seconds>` lines
-# (`test_sets.py --timed C1bnl`: the layer's record of times and its pending files folded). The record
-# moves with every run that files a time, so this gate reads it only through the file its caller
-# names, as the census does (`WZ_CENSUS_TIMES`): read here from the tree, each filing would move this
-# lane's digest and run the lane again for weights that judge nothing. Unset, every piece weighs one.
-legs_seconds=()
-if [[ -n "${WZ_LEGS_SECONDS:-}" ]]; then
-    if [[ ! -r "$WZ_LEGS_SECONDS" ]]; then
-        echo "nondefault-tests: FAIL -- WZ_LEGS_SECONDS=$WZ_LEGS_SECONDS names no file to read" >&2
+    # `--all-legs` is Layer C1bnl's shape: hosted CI runs the whole table. With no
+    # argument this is the HOOK's shape and runs only the `hook` legs.
+    want_all=0
+    case "${1:-}" in
+        "") ;;
+        --all-legs) want_all=1 ;;
+        *)
+            echo "nondefault-tests: FAIL -- $1 is no mode of this script" >&2
+            exit 2
+            ;;
+    esac
+
+    # SHARDING (hosted C1bnl). The table only grows, and one job read `elapsed 1727s of 1800s
+    # budget (95%)` with every leg green. Hosted CI therefore runs `--all-legs` as
+    # `WZ_LEGS_SHARDS` jobs. Unset, every leg runs, which is what a local run and the hook want. The
+    # partition covers the table only if ALL shards run, and this script cannot see a missing one:
+    # `scripts/lib/shard_matrix_binding.py` holds the workflow's list to the count.
+    #
+    # Which legs a shard runs is planned by their measured cost, as the census's members are
+    # (`census_shard_plan.py`, heaviest first to the least loaded shard), over the times above, keyed
+    # by each leg's key (`leg_keys`). It used to be the legs whose
+    # position was congruent to the shard, and a position says nothing about cost: run 45051019628
+    # read its four shards at 869, 1647, 810 and 995 s of legs, the one with the 543 s `wz-capture`
+    # leg and the 227 s `wz-runtime-tokio` one at 99 percent of its 1800 s budget, every leg green.
+    # Every shard computes the same plan from the same tree, so the plan is a partition whatever the
+    # weights say: they decide the balance, never which legs run.
+    #
+    # Since the build keys (docs/design/nondefault-build-once.md) a shard takes KEYS, not legs: the legs
+    # that one build serves run in one shard, so no key is compiled by two shards, and a key weighs the
+    # sum of its legs' weights. `nondefault_legs.py` plans, builds and runs; this file keeps the tables
+    # and the row checks, and hands it one record per leg.
+    legs_shards="${WZ_LEGS_SHARDS:-1}"
+    legs_shard="${WZ_LEGS_SHARD:-0}"
+    if ! [[ "$legs_shards" =~ ^[1-9][0-9]*$ && "$legs_shard" =~ ^[0-9]+$ ]] ||
+        (( legs_shard >= legs_shards )); then
+        echo "nondefault-tests: FAIL -- WZ_LEGS_SHARD=$legs_shard of" \
+             "WZ_LEGS_SHARDS=$legs_shards is not a shard of a positive count" >&2
         exit 1
     fi
-    legs_seconds=(--seconds "$WZ_LEGS_SECONDS")
-fi
-if [[ "${1:-}" == "--plan" ]]; then
+    [[ $want_all -eq 1 && "$legs_shards" -gt 1 ]] && echo "  legs: shard $legs_shard of $legs_shards"
+
+    rc=0
     deferred=()
-    plan_records="$(mktemp)" || exit 1
-    trap 'rm -f -- "$plan_records"' EXIT
-    emit_leg_records "$plan_records" 1 || exit 1
-    python3 "$here/leg_run.py" plan --records "$plan_records" \
-        --shards "${WZ_LEGS_SHARDS:-1}" "${legs_seconds[@]}"
-    exit $?
-fi
-
-# `--all-legs` is Layer C1bnl's shape: hosted CI runs the whole table. With no
-# argument this is the HOOK's shape and runs only the `hook` legs.
-want_all=0
-case "${1:-}" in
-    "") ;;
-    --all-legs) want_all=1 ;;
-    *)
-        echo "nondefault-tests: FAIL -- $1 is no mode of this script" >&2
-        exit 2
-        ;;
-esac
-
-# SHARDING (hosted C1bnl). The table only grows, and one job read `elapsed 1727s of 1800s
-# budget (95%)` with every leg green. Hosted CI therefore runs `--all-legs` as
-# `WZ_LEGS_SHARDS` jobs. Unset, every leg runs, which is what a local run and the hook want. The
-# partition covers the table only if ALL shards run, and this script cannot see a missing one:
-# `scripts/lib/shard_matrix_binding.py` holds the workflow's list to the count.
-#
-# Which legs a shard runs is planned by their measured cost, as the census's members are
-# (`census_shard_plan.py`, heaviest first to the least loaded shard), over the times above, keyed
-# by each leg's key (`leg_keys`). It used to be the legs whose
-# position was congruent to the shard, and a position says nothing about cost: run 45051019628
-# read its four shards at 869, 1647, 810 and 995 s of legs, the one with the 543 s `wz-capture`
-# leg and the 227 s `wz-runtime-tokio` one at 99 percent of its 1800 s budget, every leg green.
-# Every shard computes the same plan from the same tree, so the plan is a partition whatever the
-# weights say: they decide the balance, never which legs run.
-#
-# Since the build keys (docs/design/nondefault-build-once.md) a shard takes KEYS, not legs: the legs
-# that one build serves run in one shard, so no key is compiled by two shards, and a key weighs the
-# sum of its legs' weights. `nondefault_legs.py` plans, builds and runs; this file keeps the tables
-# and the row checks, and hands it one record per leg.
-legs_shards="${WZ_LEGS_SHARDS:-1}"
-legs_shard="${WZ_LEGS_SHARD:-0}"
-if ! [[ "$legs_shards" =~ ^[1-9][0-9]*$ && "$legs_shard" =~ ^[0-9]+$ ]] ||
-    (( legs_shard >= legs_shards )); then
-    echo "nondefault-tests: FAIL -- WZ_LEGS_SHARD=$legs_shard of" \
-         "WZ_LEGS_SHARDS=$legs_shards is not a shard of a positive count" >&2
-    exit 1
-fi
-[[ $want_all -eq 1 && "$legs_shards" -gt 1 ]] && echo "  legs: shard $legs_shard of $legs_shards"
-
-rc=0
-deferred=()
-records="$(mktemp)" || exit 1
-# The feature sets cargo resolves for the legs' spellings, asked once and read by both calls below.
-resolved="$(mktemp)" || exit 1
-trap 'rm -f -- "$records" "$resolved"' EXIT
-emit_leg_records "$records" "$want_all" || rc=1
-legs_plan=(--records "$records" --shards "$legs_shards" --shard "$legs_shard"
-    "${legs_seconds[@]}" --resolved "$resolved")
-# ONE BUILD (a part of Layer C1bnl, `WZ_LEGS_PART`, which run-ci.sh sets from the part key
-# `runci_plan.py` gives a unit of the lane, `WZ_C1BNL_PART`): the legs `row_table.legs_by_part` puts in the part, run alone because the
-# change moved their inputs (`lane_digest.py` keys the part by their rows and their package's closure).
-if [[ $want_all -eq 1 && -n "${WZ_LEGS_PART:-}" ]]; then
-    if (( legs_shards != 1 )); then
-        echo "nondefault-tests: FAIL -- WZ_LEGS_PART=$WZ_LEGS_PART is one build and comes with" \
-             "WZ_LEGS_SHARDS=$legs_shards; a part is never sharded" >&2
-        exit 1
+    records="$(mktemp)" || exit 1
+    trap 'rm -f -- "$records"' EXIT
+    emit_leg_records "$records" "$want_all" || rc=1
+    legs_plan=(--records "$records" --shards "$legs_shards" --shard "$legs_shard"
+        "${legs_seconds[@]}")
+    # ONE BUILD (a part of Layer C1bnl, `WZ_LEGS_PART`, which run-ci.sh sets from the part key
+    # `runci_plan.py` gives a unit of the lane, `WZ_C1BNL_PART`): the legs `row_table.legs_by_part` puts in the part, run alone because the
+    # change moved their inputs (`lane_digest.py` keys the part by their rows and their package's closure).
+    if [[ $want_all -eq 1 && -n "${WZ_LEGS_PART:-}" ]]; then
+        if (( legs_shards != 1 )); then
+            echo "nondefault-tests: FAIL -- WZ_LEGS_PART=$WZ_LEGS_PART is one build and comes with" \
+                 "WZ_LEGS_SHARDS=$legs_shards; a part is never sharded" >&2
+            exit 1
+        fi
+        legs_plan+=(--only-part "$WZ_LEGS_PART")
+        echo "  legs: the part $WZ_LEGS_PART alone"
     fi
-    legs_plan+=(--only-part "$WZ_LEGS_PART")
-    echo "  legs: the part $WZ_LEGS_PART alone"
-fi
-shard_list="$(python3 "$here/leg_run.py" shard "${legs_plan[@]}")" || {
-    echo "nondefault-tests: FAIL -- nondefault_legs.py could not plan legs shard" \
-         "$legs_shard of $legs_shards" >&2
-    exit 1
-}
-declare -A shard_legs=()
-while IFS= read -r key; do
-    [[ -n "$key" ]] && shard_legs[$key]=1
-done <<<"$shard_list"
-# Whether the leg at table index $1 is this shard's.
-in_shard() {
-    [[ -n "${shard_legs[$1]:-}" ]]
-}
-# Whether this invocation runs the leg at table index $1, of scope $2.
-leg_runs() {
-    [[ $want_all -eq 1 || "$2" == "hook" ]] && in_shard "$1"
+
+    # The build keys of this shard, each built once in this process's target slot, then their legs.
+    # `WZ_LEGS_NAMES_DIR` (relative to the checkout) names where the run writes the tests each leg lists,
+    # one file a shard, which the census of the tests no leg runs joins to what the crates hold (`nondefault-tests-census.sh`).
+    names=()
+    if [[ -n "${WZ_LEGS_NAMES_DIR:-}" ]]; then
+        names_dir="$WZ_LEGS_NAMES_DIR"
+        [[ "$names_dir" == /* ]] || names_dir="$repo/$names_dir"
+        names=(--names "$names_dir/shard-$legs_shard-of-$legs_shards.names")
+    fi
+    # The record of times is of the hosted machines alone: their shards are what the weights balance, and
+    # a row a machine of the fleet for each leg would hold it to no use.
+    tier=()
+    if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+        # shellcheck source=scripts/lib/host-tier.sh
+        source "$here/host-tier.sh"
+        tier=(--timed-tier "$(wz_host_tier)")
+    fi
+    python3 "$here/leg_run.py" run "${legs_plan[@]}" --repo "$repo" \
+        --target "${CARGO_TARGET_DIR:-$WZ_ARTIFACTS/target}" \
+        --slots "$WZ_ARTIFACTS/target/nondefault-legs" "${tier[@]}" "${names[@]}" || rc=1
+
+    # An omission must never read as coverage. Whatever this invocation did NOT run
+    # is named here, with the reader pointed at where it does run -- the "print the
+    # breakdown, not the total" rule this project keeps relearning.
+    if [[ ${#deferred[@]} -gt 0 ]]; then
+        echo "  nondefault-tests: ${#deferred[@]} leg(s) deferred to Layer C1bnl" \
+             "(scope=lane; hosted CI runs them via --all-legs):"
+        for d in "${deferred[@]}"; do
+            echo "    deferred: $d"
+        done
+    fi
+
+    exit $rc
 }
 
-# The build keys of this shard, each built once in this process's target slot, then their legs.
-# `WZ_LEGS_NAMES_DIR` (relative to the checkout) names where the run writes the tests each leg lists,
-# one file a shard, which the census of the tests no leg runs joins to what the crates hold (`nondefault-tests-census.sh`).
-names=()
-if [[ -n "${WZ_LEGS_NAMES_DIR:-}" ]]; then
-    names_dir="$WZ_LEGS_NAMES_DIR"
-    [[ "$names_dir" == /* ]] || names_dir="$repo/$names_dir"
-    names=(--names "$names_dir/shard-$legs_shard-of-$legs_shards.names")
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    legs_main "$@"
 fi
-# The record of times is of the hosted machines alone: their shards are what the weights balance, and
-# a row a machine of the fleet for each leg would hold it to no use.
-tier=()
-if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
-    # shellcheck source=scripts/lib/host-tier.sh
-    source "$here/host-tier.sh"
-    tier=(--timed-tier "$(wz_host_tier)")
-fi
-python3 "$here/leg_run.py" run "${legs_plan[@]}" --repo "$repo" \
-    --target "${CARGO_TARGET_DIR:-$WZ_ARTIFACTS/target}" \
-    --slots "$WZ_ARTIFACTS/target/nondefault-legs" "${tier[@]}" "${names[@]}" || rc=1
-
-# An omission must never read as coverage. Whatever this invocation did NOT run
-# is named here, with the reader pointed at where it does run -- the "print the
-# breakdown, not the total" rule this project keeps relearning.
-if [[ ${#deferred[@]} -gt 0 ]]; then
-    echo "  nondefault-tests: ${#deferred[@]} leg(s) deferred to Layer C1bnl" \
-         "(scope=lane; hosted CI runs them via --all-legs):"
-    for d in "${deferred[@]}"; do
-        echo "    deferred: $d"
-    done
-fi
-
-exit $rc

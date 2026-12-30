@@ -368,6 +368,9 @@ struct Meta {
     /// One word keeps the slot at 8 bytes with its generation at 32 bits.
     link: u16,
     state: State,
+    /// What a chain's owner marks a held row with ([`ChainedMark::mark`]): zero in every other slot,
+    /// a table's whose rows handles name among them. It lies in the byte the state leaves of the 8.
+    mark: u8,
 }
 
 const _: () = assert!(core::mem::size_of::<Meta>() == 8);
@@ -379,6 +382,7 @@ impl Meta {
         generation: 0,
         link: NIL,
         state: State::Free,
+        mark: 0,
     };
 
     /// A slot added after every slot there was at `floor`, held for a row, with no pins.
@@ -387,6 +391,7 @@ impl Meta {
             generation: floor,
             link: 0,
             state: State::Live,
+            mark: 0,
         }
     }
 
@@ -444,24 +449,34 @@ impl ChainedMark<'_> {
         self.0.generation = u32::from(run);
     }
 
-    /// The row hung under this one on `side`, in a table whose rows hang in a tree and spend on two
-    /// such rows the word a run is noted in: its place plus one in the half of the side, none as the
-    /// slot is taken.
+    /// The row this one names on `side`, in a table whose rows hang in a tree and spend on two such
+    /// rows the word a run is noted in: its place plus one in the half of the side, none as the slot is
+    /// taken.
     fn kid(&self, side: Side) -> Option<u16> {
         // Half of the word, a `u16`.
         ((self.0.generation >> side.shift()) as u16).checked_sub(1)
     }
 
-    /// Hang `kid` under this row on `side`, or nothing.
+    /// Have this row name `kid` on `side`, or nothing.
     fn set_kid(&mut self, side: Side, kid: Option<u16>) {
         // A place is below `MAX_CHAIN_SLOTS`.
         let named = u32::from(kid.map_or(0, |kid| kid.wrapping_add(1)));
         let kept = self.0.generation & !(u32::from(u16::MAX) << side.shift());
         self.0.generation = kept | (named << side.shift());
     }
+
+    /// The mark the chain's owner set on the row, zero as the slot is taken.
+    fn mark(&self) -> u8 {
+        self.0.mark
+    }
+
+    /// Mark the row.
+    fn set_mark(&mut self, mark: u8) {
+        self.0.mark = mark;
+    }
 }
 
-/// A side of a row that another hangs under ([`ChainSlots::kid`]).
+/// A side of a row that names another on each ([`ChainSlots::kid`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Side {
     /// The half of the row's word a run is noted in.
@@ -470,6 +485,14 @@ pub(crate) enum Side {
 }
 
 impl Side {
+    /// The other one.
+    pub(crate) const fn other(self) -> Self {
+        match self {
+            Self::Low => Self::High,
+            Self::High => Self::Low,
+        }
+    }
+
     const fn shift(self) -> u32 {
         match self {
             Self::Low => 0,
@@ -791,8 +814,10 @@ impl Core {
         let Some(slot) = meta.get_mut(at) else {
             return;
         };
-        // A free slot is at its table's floor.
-        ChainedMark(slot).set_run(0);
+        // A free slot is at its table's floor, and marked with nothing.
+        let mut row = ChainedMark(slot);
+        row.set_run(0);
+        row.set_mark(0);
         slot.link = NIL;
         slot.state = State::Free;
         self.held = self.held.saturating_sub(1);
@@ -1264,25 +1289,36 @@ impl ChainSlots {
         let _ = self.with(|head| head.held(at, |mut row| row.set_run(run)));
     }
 
-    /// The row hung under the held one at `at` on `side`, in a table whose rows hang in a tree
+    /// The row the held one at `at` names on `side`, in a table whose rows hang in a tree
     /// ([`crate::row_pool`]).
     pub(crate) fn kid(self, at: u16, side: Side) -> Option<u16> {
         self.with(|head| head.held(at, |row| row.kid(side)))
             .flatten()
     }
 
-    /// Hang `kid` under the held row at `at` on `side`, or nothing.
+    /// Have the held row at `at` name `kid` on `side`, or nothing.
     pub(crate) fn set_kid(self, at: u16, side: Side, kid: Option<u16>) {
         let _ = self.with(|head| head.held(at, |mut row| row.set_kid(side, kid)));
     }
 
-    /// Have the held row at `heir` note what the one at `at` does: the row it hangs under and the two
-    /// hung under it.
+    /// What the owner of the held row at `at` marked it with: zero from when it is taken.
+    pub(crate) fn mark(self, at: u16) -> u8 {
+        self.with(|head| head.held(at, |row| row.mark()))
+            .unwrap_or_default()
+    }
+
+    /// Mark the held row at `at`, until it is released.
+    pub(crate) fn set_mark(self, at: u16, mark: u8) {
+        let _ = self.with(|head| head.held(at, |mut row| row.set_mark(mark)));
+    }
+
+    /// Have the held row at `heir` note what the one at `at` does: its mark and the two rows it names.
+    /// The row each is linked to is its own.
     pub(crate) fn note_as(self, heir: u16, at: u16) {
         self.with(|head| {
-            let noted = head.held(at, |row| (row.0.link, row.0.generation));
+            let noted = head.held(at, |row| (row.0.mark, row.0.generation));
             if let Some(noted) = noted {
-                let _ = head.held(heir, |row| (row.0.link, row.0.generation) = noted);
+                let _ = head.held(heir, |row| (row.0.mark, row.0.generation) = noted);
             }
         });
     }

@@ -27,7 +27,6 @@ use wz_runtime_coop::link_cells::CountKind;
 use wz_runtime_coop::stream_link::DialPeer;
 use wz_runtime_coop::udp_link::{bind_refused, dialled_socket, DatagramSocket, LinkSocket};
 use wz_runtime_coop::ClockSource;
-use wz_session_core::bounded::heap_copy;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_tls_mbedtls::channel::{Psk, TlsError};
 pub use wz_tls_mbedtls::datagram::{DtlsPort, DtlsSocket, PortMemory};
@@ -130,11 +129,7 @@ impl<U: DatagramSocket, C: ClockSource + Clone> HostDtls<U, C> {
                 TlsRole::Dial => &mut made.dials,
                 TlsRole::Listen => &mut made.listens,
             };
-            let psk = TlsPsk {
-                key: psk.key.try_clone().ok_or(HostTlsError::NoMemory)?,
-                identity: heap_copy(&psk.identity).ok_or(HostTlsError::NoMemory)?,
-                takes_tls12: psk.takes_tls12,
-            };
+            let psk = psk.try_clone().ok_or(HostTlsError::NoMemory)?;
             EndpointOwn::keep(keys, own, psk).ok_or(HostTlsError::NoMemory)?;
         }
         Ok(made)

@@ -439,14 +439,6 @@ impl Drop for PlanSlot<'_> {
     }
 }
 
-/// What an operation that finds every slot taken does, as its congestion control says: waits for
-/// one, with no bound or for at most its own bound, and is refused and counted past it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum OnFull {
-    /// Wait for a slot, with no bound or for at most this many milliseconds.
-    Block(Option<u64>),
-}
-
 /// The place of a slot's plan.
 pub(super) type PlanPlace = UnsafeCell<MaybeUninit<Plan>>;
 /// The places of a room's plans, which the engine's open hands the room's maker.
@@ -468,8 +460,6 @@ pub(super) struct PlanRoom {
     moved: Condvar,
     /// How many wait now: an advance with none waiting takes no lock.
     waiting: AtomicUsize,
-    /// The operations refused for want of a slot.
-    refused: AtomicU64,
 }
 
 // SAFETY: a plan is written only by the holder of its slot under the session's lock, and read by
@@ -505,27 +495,16 @@ impl PlanRoom {
             });
             os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).moved)));
             addr_of_mut!((*at).waiting).write(AtomicUsize::new(0));
-            addr_of_mut!((*at).refused).write(AtomicU64::new(0));
         }
     }
 
-    /// A free slot, its plan empty: at once where one is free, else as `on_full` says, waiting
-    /// on the session's wait object with nothing held. `now_ms` reads the clock a bounded wait
-    /// counts on. `None` for an operation refused, which is counted.
-    pub(super) fn take(&self, on_full: OnFull, now_ms: impl Fn() -> u64) -> Option<PlanSlot<'_>> {
-        let taken = match on_full {
-            OnFull::Block(bound) => {
-                let until = bound.map(|ms| now_ms().saturating_add(ms));
-                self.wait_moved(
-                    || self.try_take(),
-                    || until.map(|until| until.saturating_sub(now_ms())),
-                )
-            }
-        };
-        let Some((slot, place)) = taken.and_then(|slot| Some((slot, self.plans.get(slot)?))) else {
-            self.refused.fetch_add(1, Ordering::Relaxed);
-            return None;
-        };
+    /// A free slot, its plan empty: at once where one is free, else once one is given back, waited
+    /// for on the session's wait object with nothing held and with no bound, as each holder gives its
+    /// slot back by itself. No operation is refused for want of one: `None` is a slot the table does
+    /// not hold, which no bit of the room names.
+    pub(super) fn take(&self) -> Option<PlanSlot<'_>> {
+        let slot = self.wait_moved(|| self.try_take());
+        let place = self.plans.get(slot)?;
         Some(PlanSlot {
             room: self,
             slot,
@@ -560,12 +539,6 @@ impl PlanRoom {
         self.ring();
     }
 
-    /// How many operations were refused for want of a slot.
-    #[cfg(all(test, feature = "std"))]
-    pub(super) fn refused(&self) -> u64 {
-        self.refused.load(Ordering::Relaxed)
-    }
-
     /// A ticket advanced or a slot came free: wake whoever waits on the room. Called after the
     /// change it tells of is stored; with no one waiting it takes no lock.
     pub(super) fn ring(&self) {
@@ -588,37 +561,21 @@ impl PlanRoom {
 
     /// `ready`'s answer once it has one, asked again each time the room is rung, with nothing of
     /// the session held: what a writer waits on for its faces' turns and an operation for a free
-    /// slot. `left_ms` bounds the wait, `None` for none; at its bound the answer is `None`.
-    pub(super) fn wait_moved<T>(
-        &self,
-        mut ready: impl FnMut() -> Option<T>,
-        left_ms: impl Fn() -> Option<u64>,
-    ) -> Option<T> {
+    /// slot.
+    pub(super) fn wait_moved<T>(&self, mut ready: impl FnMut() -> Option<T>) -> T {
         if let Some(found) = ready() {
-            return Some(found);
+            return found;
         }
         self.waiting.fetch_add(1, Ordering::SeqCst);
         let found = loop {
             // Read before `ready` is asked again: a ring after the ask moves it past this.
             let seen = *self.moves.lock();
             if let Some(found) = ready() {
-                break Some(found);
+                break found;
             }
             let mut moves = self.moves.lock();
-            let mut out_of_time = false;
             while *moves == seen {
-                match left_ms() {
-                    None => moves = self.moved.wait(moves),
-                    Some(0) => {
-                        out_of_time = true;
-                        break;
-                    }
-                    Some(ms) => moves = self.moved.wait_timeout_ms(moves, ms).0,
-                }
-            }
-            drop(moves);
-            if out_of_time {
-                break ready();
+                moves = self.moved.wait(moves);
             }
         };
         self.waiting.fetch_sub(1, Ordering::SeqCst);
@@ -688,10 +645,8 @@ impl<'a> Draft<'a> {
 mod tests {
     extern crate std;
 
-    use std::boxed::Box;
-    use std::time::{Duration, Instant};
-
     use super::*;
+    use std::boxed::Box;
 
     /// A room of `slots` slots, made where it stays.
     fn room(slots: usize) -> Box<PlanRoom> {
@@ -753,10 +708,12 @@ mod tests {
             })
         };
         assert!((0..caps::PLAN_SLOTS).all(untouched), "the making wrote one");
-        assert_eq!(room.refused(), 0);
-        let mut slot = room
-            .take(OnFull::Block(Some(0)), || 0)
-            .expect("CONTROL: a free slot");
+        assert_eq!(
+            room.waiting.load(Ordering::SeqCst),
+            0,
+            "a word was left unwritten"
+        );
+        let mut slot = room.take().expect("CONTROL: a free slot");
         assert_eq!(slot.at(), 0, "the first slot first");
         assert_eq!(slot.plan().len, 0);
         #[cfg(feature = "group")]
@@ -793,9 +750,7 @@ mod tests {
     #[test]
     fn a_plans_text_reads_back_and_refuses_what_has_no_room() {
         let room = room(1);
-        let mut slot = room
-            .take(OnFull::Block(Some(0)), || 0)
-            .expect("CONTROL: a free slot");
+        let mut slot = room.take().expect("CONTROL: a free slot");
         let plan = slot.plan_mut();
         let span = plan.copy("home/kitchen").expect("room for a key");
         assert_eq!(plan.text(span), "home/kitchen");
@@ -877,44 +832,25 @@ mod tests {
         assert!(face.at_turn(last), "the next writer passes its turn on");
     }
 
-    /// With every slot taken, an operation that blocks with no time left is refused at once and
-    /// counted, one with a bound is refused at it, and one with none waits until a slot comes free.
-    /// Turned red by a refusal that is not counted, a blocked take that misses the ring of a slot
-    /// given back, or a bound that is not kept.
+    /// With every slot taken a take waits, however long, and is handed the slot given back: none is
+    /// refused. The CONTROL is the take asleep before the slot comes free. Turned red by a take that
+    /// answers for want of a slot, or by one that misses the ring of a slot given back, which never
+    /// returns.
     #[test]
-    fn a_full_room_refuses_past_its_bound_and_holds_a_block_until_a_slot_is_free() {
+    fn a_take_of_a_full_room_waits_for_the_slot_given_back() {
         let room = room(1);
-        let held = room
-            .take(OnFull::Block(Some(0)), || 0)
-            .expect("CONTROL: the one slot");
-        assert!(
-            room.take(OnFull::Block(Some(0)), || 0).is_none(),
-            "every slot taken"
-        );
-        assert_eq!(room.refused(), 1);
-        let started = Instant::now();
-        let clock = || started.elapsed().as_millis() as u64;
-        assert!(
-            room.take(OnFull::Block(Some(30)), clock).is_none(),
-            "refused at its bound"
-        );
-        assert!(started.elapsed() >= Duration::from_millis(30));
-        assert_eq!(room.refused(), 2);
+        let held = room.take().expect("CONTROL: the one slot");
         std::thread::scope(|scope| {
-            let waiter = scope.spawn(|| {
-                let started = Instant::now();
-                let slot = room.take(OnFull::Block(None), || 0).map(|slot| slot.at());
-                (slot, started.elapsed())
-            });
-            std::thread::sleep(Duration::from_millis(30));
+            let waiter = scope.spawn(|| room.take().map(|slot| slot.at()));
+            while room.waiting.load(Ordering::SeqCst) == 0 {
+                assert!(!waiter.is_finished(), "a take of a full room answered");
+                std::thread::yield_now();
+            }
+            assert!(!waiter.is_finished(), "CONTROL: the take waits");
             drop(held);
-            let (slot, took) = waiter.join().expect("the blocked take");
+            let slot = waiter.join().expect("the take that waited");
             assert_eq!(slot, Some(0), "the slot given back");
-            assert!(
-                took < Duration::from_secs(30),
-                "woken by the give back ({took:?})"
-            );
         });
-        assert_eq!(room.refused(), 2, "a take that waited is not refused");
+        assert_eq!(room.waiting.load(Ordering::SeqCst), 0, "none waits on");
     }
 }

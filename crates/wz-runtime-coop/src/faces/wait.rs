@@ -396,7 +396,7 @@ pub fn put_face_entries(
     rows: &mut WaitRows,
     faces: impl IntoIterator<Item = FaceEntry>,
 ) -> Option<(bool, u64)> {
-    let held = rows.len();
+    let held = rows.len;
     let (mut look, mut stack_us) = (false, u64::MAX);
     for entry in faces {
         stack_us = entry
@@ -404,7 +404,8 @@ pub fn put_face_entries(
             .map_or(stack_us, |left| stack_us.min(left));
         match entry {
             FaceEntry::Holds => {
-                rows.truncate(held);
+                // No more than the rows held as the walk began.
+                rows.len = held;
                 return None;
             }
             // A link that waits for a buffer gives the wait no entry.
@@ -739,7 +740,10 @@ impl<
         #[cfg(feature = "listen")]
         {
             let mut ports = self.ports.edit();
-            let held = ports.held();
+            // The states whose ports give no wait, a bit a state. Each port's own state is asked for in
+            // it: a held flag asked beside the state does not change in the walk, and the compiler
+            // then writes the walk out twice, once for each value of the flag.
+            let quiet = PortState::quiet(ports.held());
             for (row, listening) in ports
                 .rows()
                 .iter_mut()
@@ -753,7 +757,7 @@ impl<
                 };
                 // A held port that listens gives no wait either; one whose open is under way is
                 // still waited on, as its open takes no connection.
-                if listening.held_by(held) && matches!(listening.state, PortState::Listening) {
+                if listening.is_quiet(quiet) {
                     continue;
                 }
                 // A port whose stack has a timer of its own is asked when it falls due, whatever its
@@ -827,7 +831,7 @@ impl<
         not(feature = "session-slot")
     ))]
     pub fn ports_due_us(&self) -> Option<u64> {
-        let held = self.ports.held();
+        let quiet = PortState::quiet(self.ports.held());
         self.ports
             .rows()
             .iter()
@@ -836,9 +840,7 @@ impl<
                     return None;
                 };
                 let left_ms = listening.listener.as_ref()?.step_due_ms()?;
-                let waits =
-                    listening.held_by(held) && matches!(listening.state, PortState::Listening);
-                Some(if waits {
+                Some(if listening.is_quiet(quiet) {
                     u64::MAX
                 } else {
                     left_ms.saturating_mul(1_000)
