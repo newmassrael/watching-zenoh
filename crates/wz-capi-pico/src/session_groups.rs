@@ -211,6 +211,20 @@ impl StatedGroups {
     #[cfg(feature = "config-document")]
     pub(crate) const NONE: Self = Self { rows: Vec::new() };
 
+    /// These rows again, or `None` where the heap has no room for them.
+    pub(crate) fn try_copy(&self) -> Option<Self> {
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(self.rows.len()).ok()?;
+        for row in &self.rows {
+            rows.push(GroupRow {
+                id: row.id,
+                endpoint: wz_session_core::bounded::heap_text_copy(&row.endpoint)?,
+                options: row.options,
+            });
+        }
+        Some(Self { rows })
+    }
+
     /// Hold `row`: in place of the row of its name, keeping that row's place, or after the rows
     /// held. `Z_ERR_CONFIG_FAILED_INSERT` when it replaces none and the rows are full or the heap
     /// has no room, the rows as they were.

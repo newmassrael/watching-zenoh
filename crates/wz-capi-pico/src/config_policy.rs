@@ -175,6 +175,11 @@ pub(crate) struct PolicyStatements;
 
 #[cfg(not(feature = "config-policy"))]
 impl PolicyStatements {
+    /// These statements again.
+    pub(crate) fn try_copy(&self) -> Option<Self> {
+        Some(Self)
+    }
+
     /// A config that stated nothing: what a scout opens under, and the tests.
     #[cfg(test)]
     pub(crate) const fn none() -> Self {
@@ -278,7 +283,7 @@ fn under(profile: Option<&'static Profile>) -> &'static SessionPolicy {
 /// profile, the policies and the limits as the build's own rows and values, which an open writes
 /// over the build's.
 #[cfg(feature = "config-policy")]
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(crate) struct PolicyStatements {
     /// The profile `zext_config_set_profile` named; it replaces the profile the document names.
     profile: Option<&'static Profile>,
@@ -291,6 +296,16 @@ pub(crate) struct PolicyStatements {
 
 #[cfg(feature = "config-policy")]
 impl PolicyStatements {
+    /// These statements again, or `None` where the heap has no room for a table of them.
+    pub(crate) fn try_copy(&self) -> Option<Self> {
+        Some(Self {
+            profile: self.profile,
+            #[cfg(feature = "config-document")]
+            document: self.document.try_copy()?,
+            stated: self.stated,
+        })
+    }
+
     /// A config that stated nothing: what a scout opens under, and the tests.
     #[cfg(test)]
     pub(crate) fn none() -> Self {
@@ -451,7 +466,10 @@ impl PolicyStatements {
     ) -> Result<wz_session_core::shared_key_ids::KeyIdsAtOpen, ZResult> {
         #[cfg(feature = "config-document")]
         let stated = match &self.document.tables {
-            Some(tables) => tables.key_ids.clone(),
+            Some(tables) => tables
+                .key_ids
+                .try_copy()
+                .map_err(|_| crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)?,
             None => Default::default(),
         };
         #[cfg(not(feature = "config-document"))]
@@ -675,7 +693,7 @@ impl PolicyStatements {
 /// ([`PolicyStatements::stated`]). `Default` is a document with no `zext`
 /// member, which states nothing.
 #[cfg(feature = "config-document")]
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct DocumentRows {
     said: DocumentSaid,
     limits: LimitSet,
@@ -709,6 +727,27 @@ struct DocumentSaid {
     /// The members it states that no reader reads, which the open tells the log of.
     #[cfg(feature = "log-sink")]
     unread: Unread,
+}
+
+#[cfg(feature = "config-document")]
+impl DocumentRows {
+    /// These rows again, or `None` where the heap has no room for a table of them.
+    fn try_copy(&self) -> Option<Self> {
+        Some(Self {
+            said: self.said,
+            limits: self.limits,
+            #[cfg(any(
+                feature = "key-wire-forms",
+                feature = "entity-link-table",
+                feature = "session-groups",
+                feature = "config-e2e"
+            ))]
+            tables: match &self.tables {
+                Some(tables) => Some(tables.try_copy()?),
+                None => None,
+            },
+        })
+    }
 }
 
 #[cfg(feature = "config-document")]
@@ -751,7 +790,7 @@ impl DocumentSaid {
         feature = "config-e2e"
     )
 ))]
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct DocumentTables {
     #[cfg(feature = "key-wire-forms")]
     key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen,
@@ -765,6 +804,31 @@ struct DocumentTables {
     /// clones share.
     #[cfg(feature = "config-e2e")]
     e2e: Option<alloc::sync::Arc<crate::config_e2e::E2eStatement>>,
+}
+
+#[cfg(all(
+    feature = "config-document",
+    any(
+        feature = "key-wire-forms",
+        feature = "entity-link-table",
+        feature = "session-groups",
+        feature = "config-e2e"
+    )
+))]
+impl DocumentTables {
+    /// These tables again, or `None` where the heap has no room for a row of them.
+    fn try_copy(&self) -> Option<Self> {
+        Some(Self {
+            #[cfg(feature = "key-wire-forms")]
+            key_ids: self.key_ids.try_copy().ok()?,
+            #[cfg(feature = "entity-link-table")]
+            link_sets: crate::link_table::copy_stated(&self.link_sets)?,
+            #[cfg(feature = "session-groups")]
+            groups: self.groups.try_copy()?,
+            #[cfg(feature = "config-e2e")]
+            e2e: self.e2e.clone(),
+        })
+    }
 }
 
 #[cfg(all(
@@ -1127,10 +1191,7 @@ fn listened_rows<'t>(
     use crate::session_groups::{GroupOptions, GroupRow, StatedGroups};
     let mut rows = StatedGroups::default();
     for entry in entries {
-        let mut text = alloc::string::String::new();
-        entry
-            .decode_into(&mut text)
-            .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+        let text = crate::config_members::decoded(entry)?;
         let row = GroupRow::judged(None, &text, GroupOptions::default())
             .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
         rows.state(row)?;
@@ -2260,6 +2321,170 @@ mod tests {
             // SAFETY: the owned config is live or already null.
             unsafe { z_config_drop(z_config_move(&mut self.0)) }
         }
+    }
+
+    /// What a config keeps on the heap, stated by its document and by its doors.
+    #[cfg(all(
+        feature = "config-document",
+        feature = "shared-key-ids",
+        feature = "link-settings",
+        feature = "session-groups"
+    ))]
+    fn stated_on_the_heap() -> Config {
+        use wz_session_core::link_settings::LinkSettings;
+        use wz_session_core::policy::KeyWireForm;
+        const LINK: &str = "tcp/192.0.2.7:7447";
+        let mut config = Config::new();
+        assert_eq!(
+            config.document(
+                "{ zext: { \"key-ids\": { dictionary: [ { id: 9, key: \"lab/one\" } ], \
+                 links: [ { locator: \"tcp/192.0.2.8:7447\", form: \"shared\" } ] }, \
+                 groups: [ { id: \"cell\", endpoint: \"udp/224.0.0.226:7450#iface=lo\" } ] } }"
+            ),
+            Z_OK
+        );
+        #[cfg(feature = "entity-link-table")]
+        {
+            config.state_mut().policies.document.tables_mut().link_sets =
+                alloc::vec![crate::link_table::StatedSet {
+                    slots: 1 << 1,
+                    #[cfg(feature = "named-link-sets")]
+                    groups: alloc::vec![
+                        wz_session_core::link_restriction::LinkName::new("cell").expect("a name")
+                    ],
+                }];
+        }
+        let beside = config.state_mut().beside_mut();
+        beside
+            .key_ids
+            .set_link(LINK, KeyWireForm::Declared)
+            .expect("the heap has room");
+        beside
+            .link_settings
+            .state(LINK, LinkSettings::default())
+            .expect("the heap has room");
+        let row = crate::session_groups::GroupRow::judged(
+            Some("site"),
+            "udp/224.0.0.227:7450#iface=lo",
+            Default::default(),
+        )
+        .expect("a group's row");
+        beside.groups.state(row).expect("the heap has room");
+        config
+    }
+
+    /// Each allocation of a config's clone refused alone: the clone states what the config does,
+    /// or the door answers that memory ran out and hands out none. The CONTROL is the call whose
+    /// every allocation is given. Turned red by a table copied by a `Clone`, which ends the
+    /// program at a refusal, and by one left out of the copy.
+    #[cfg(all(
+        feature = "config-document",
+        feature = "shared-key-ids",
+        feature = "link-settings",
+        feature = "session-groups"
+    ))]
+    #[test]
+    fn a_clone_is_whole_or_refused_as_the_heaps_at_each_allocation_refused_alone() {
+        use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        let config = stated_on_the_heap();
+        let same = |copy: &ConfigState| {
+            let of = |state: &ConfigState| {
+                let tables = state.policies.document.tables();
+                #[cfg(feature = "entity-link-table")]
+                let sets = &tables.link_sets;
+                #[cfg(not(feature = "entity-link-table"))]
+                let sets = ();
+                std::format!(
+                    "{:?} {:?} {:?} {:?}",
+                    tables.key_ids,
+                    sets,
+                    tables.groups,
+                    state.beside().map(|beside| (
+                        &beside.key_ids,
+                        &beside.link_settings,
+                        &beside.groups
+                    ))
+                )
+            };
+            of(config.state()) == of(copy)
+        };
+        let mut given = 0;
+        loop {
+            let mut copy = Config(z_owned_config_t::null_value());
+            let (code, reached) = crate::test_heap::refused_at(given, || {
+                // SAFETY: a live config and a live place for its copy.
+                unsafe {
+                    crate::config::z_config_clone(
+                        &mut copy.0,
+                        crate::config::z_config_loan(&config.0),
+                    )
+                }
+            });
+            if copy.0.handle.is_null() {
+                assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY, "allocation {given}");
+            } else {
+                assert_eq!(code, Z_OK, "allocation {given}");
+                assert!(
+                    same(copy.state()),
+                    "allocation {given}: a clone that lost a row"
+                );
+            }
+            if !reached {
+                assert_eq!(code, Z_OK, "CONTROL: every one given");
+                break;
+            }
+            given += 1;
+        }
+        assert!(given > 8, "each table asks the heap: {given}");
+    }
+
+    /// Each allocation refused alone of the two tables an open copies of a config's document: the
+    /// open is answered, never ended. The CONTROL is the copy whose every allocation is given.
+    /// Turned red by a copy of either that asks the heap for a place it must be given.
+    #[cfg(all(
+        feature = "config-document",
+        feature = "shared-key-ids",
+        feature = "link-settings",
+        feature = "session-groups"
+    ))]
+    #[test]
+    fn an_opens_copies_of_a_document_are_refused_as_the_heaps() {
+        use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        let config = stated_on_the_heap();
+        let state = config.state();
+        let mut refusals = 0;
+        for given in 0.. {
+            let (copied, reached) = crate::test_heap::refused_at(given, || {
+                state.policies.document_key_ids().map(|_| ())
+            });
+            if !reached {
+                assert_eq!(copied, Ok(()), "CONTROL: every one given");
+                break;
+            }
+            assert_eq!(
+                copied,
+                Err(Z_ERR_SYSTEM_OUT_OF_MEMORY),
+                "allocation {given}"
+            );
+            refusals += 1;
+        }
+        #[cfg(feature = "entity-link-table")]
+        for given in 0.. {
+            let (copied, reached) = crate::test_heap::refused_at(given, || {
+                crate::link_table::LinkSets::of_config(
+                    state,
+                    #[cfg(feature = "named-link-sets")]
+                    None,
+                )
+                .is_some()
+            });
+            assert_eq!(copied, !reached, "allocation {given}");
+            if !reached {
+                break;
+            }
+            refusals += 1;
+        }
+        assert!(refusals >= 2, "the forms and a locator: {refusals}");
     }
 
     /// The policies a later stage may decide.
@@ -3937,7 +4162,8 @@ mod tests {
             config.state(),
             #[cfg(feature = "named-link-sets")]
             None,
-        );
+        )
+        .expect("the heap has room");
         assert_eq!(table.set(1), Some(only(&[1])));
         assert_eq!(table.set(2), Some(only(&[0, 2])));
         assert_eq!(table.set(3), None);
