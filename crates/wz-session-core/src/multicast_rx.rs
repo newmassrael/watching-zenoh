@@ -3755,6 +3755,181 @@ mod batch_walk_tests {
         unit
     }
 
+    /// What a node declared before its JOIN was heard is read behind it, in the order it came and
+    /// told by when it did, where its numbers run up to the one the JOIN says comes next, a frame
+    /// or a fragment that declares nothing passed over. An answer to an Interest and its end, a frame
+    /// of the best-effort channel, what a number is missing behind, what came a JOIN's interval ago and
+    /// what a JOIN says is yet to come are read by nobody, and nothing is read twice. Turned red by a
+    /// frame dropped for the want of its member (`keep_unmet`), or by a JOIN whose number is not asked
+    /// (`hand_unmet`).
+    #[test]
+    #[cfg(all(wz_keeps_unmet, feature = "codec-push"))]
+    fn what_a_node_declared_before_its_join_is_read_behind_it() {
+        use crate::wire_id::EntityId;
+
+        /// The tokens handed, each with the last entity id handed out as it came, and the last now.
+        #[derive(Default)]
+        struct Told {
+            tokens: Vec<(u64, EntityId)>,
+            came: Option<EntityId>,
+            given: EntityId,
+        }
+        impl EventSink for Told {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+            fn record(&mut self, record: crate::driver_loop::InPlaceRecord<'_, '_>) {
+                use wz_codecs::declare::DeclareViewVariant as V;
+                if let Some(V::CodecZenohDeclToken(token)) = record.declare().map(|d| &d.body) {
+                    let came = self.came.unwrap_or(EntityId::MAX);
+                    self.tokens.push((token.id, came));
+                }
+            }
+
+            fn given(&self) -> EntityId {
+                self.given
+            }
+
+            fn came_after(&mut self, given: EntityId) {
+                self.came = Some(given);
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+
+        const INTERVAL_MS: u64 = 100;
+        const NOW: EntityId = EntityId::MAX;
+        let token = |sn: u8, id: u64| {
+            let declare = fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some("k")));
+            crate::frame_encode::encode_frame_with_declare(u64::from(sn), declare, true)
+        };
+        let answer = |sn: u8, id: u64| {
+            let token = fx::decl_token(id, 0, Some("k"));
+            let declare = fx::declare_envelope_decl_token_with_interest(token, 5);
+            crate::frame_encode::encode_frame_with_declare(u64::from(sn), declare, true)
+        };
+        let ended = |sn: u8| {
+            let declare = fx::declare_envelope_decl_final_with_interest(5);
+            crate::frame_encode::encode_frame_with_declare(u64::from(sn), declare, true)
+        };
+        let beside = |sn: u8, id: u64| {
+            let declare = fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some("k")));
+            crate::frame_encode::encode_frame_with_declare(u64::from(sn), declare, false)
+        };
+        let join = |next: u8| {
+            let p = params(&[0x22; 4]);
+            let mut sent = MulticastTxConduits::new(sn::mask_from_res(p.seq_num_res));
+            for _ in 0..next {
+                let _ = sent.mint(crate::qos::Priority::DEFAULT, true);
+            }
+            encode_join(&p, &sent)
+        };
+        let local = MulticastParams {
+            join_interval_ms: INTERVAL_MS,
+            ..params(&[0x11; 4])
+        };
+        // Each unit with when it comes; an id more is handed out behind each.
+        let told = |units: &[(u64, Vec<u8>)]| {
+            let (mut d, mut rows) = running_own();
+            let mut sink = Told::default();
+            for (now_ms, unit) in units {
+                walk_group_kept(
+                    &mut TableRef::of(&mut d),
+                    &mut rows,
+                    &local,
+                    GroupDatagram {
+                        bytes: unit,
+                        src: PEER,
+                        now_ms: *now_ms,
+                    },
+                    GroupWalk {
+                        resume: None,
+                        may_stop: false,
+                    },
+                    &mut sink,
+                    &(),
+                );
+                sink.given += 1;
+            }
+            sink.tokens
+        };
+
+        assert_eq!(
+            told(&[
+                (1, token(0, 7)),
+                (2, token(1, 8)),
+                (3, join(2)),
+                (4, token(2, 9))
+            ]),
+            [(7, 0), (8, 1), (9, NOW)],
+            "in their order, and the next as it comes"
+        );
+        assert_eq!(
+            told(&[(1, token(0, 7)), (2, join(1)), (3, join(1))]),
+            [(7, 0)],
+            "read once"
+        );
+        assert_eq!(
+            told(&[
+                (1, token(0, 7)),
+                (2, answer(1, 8)),
+                (3, ended(2)),
+                (4, join(3))
+            ]),
+            [(7, 0)],
+            "no answer to what this node or another asked"
+        );
+        assert_eq!(
+            told(&[(1, token(0, 7)), (2, beside(9, 8)), (3, join(1))]),
+            [(7, 0)],
+            "nor what came best effort"
+        );
+        assert_eq!(
+            told(&[
+                (1, token(0, 7)),
+                (2, fragment(1, true, b"part")),
+                (3, join(2))
+            ]),
+            [(7, 0)],
+            "past a fragment"
+        );
+        let nobody: [(u64, EntityId); 0] = [];
+        assert_eq!(
+            told(&[
+                (1, token(0, 7)),
+                (2, fragment(2, true, b"part")),
+                (3, join(3))
+            ]),
+            nobody,
+            "a fragment missing one ahead of it"
+        );
+        assert_eq!(
+            told(&[(1, token(0, 7)), (2, token(2, 8)), (3, join(3))]),
+            [(8, 1)],
+            "a frame missing ahead of the second"
+        );
+        assert_eq!(
+            told(&[(1, token(0, 7)), (2, join(3))]),
+            nobody,
+            "a frame missing ahead of the JOIN"
+        );
+        assert_eq!(
+            told(&[(1, token(1, 7)), (2, join(1))]),
+            nobody,
+            "yet to come by the JOIN"
+        );
+        let late = 1 + INTERVAL_MS;
+        assert_eq!(
+            told(&[(1, token(0, 7)), (late - 1, join(1))]),
+            [(7, 0)],
+            "CONTROL: within the interval"
+        );
+        assert_eq!(
+            told(&[(1, token(0, 7)), (late, join(1))]),
+            nobody,
+            "past it"
+        );
+    }
+
     /// A member's message in two fragments rejoins in the member's own buffers on the walk of a
     /// datagram the transport keeps, and is handed once, whole, at its last fragment; the buffer
     /// goes back then. A jump of the member's reliable channel keeps the member, even under
