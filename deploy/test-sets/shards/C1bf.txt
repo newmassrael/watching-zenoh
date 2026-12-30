@@ -1,0 +1,5 @@
+# How many jobs a sharded lane runs as on a tier: "<tier>" = "<jobs>"
+# (scripts/lib/test_sets.py, "The jobs of a sharded lane"). Written by the landing queue's
+# lane-shards action; the workflow's plan job reads it for the matrix of the lane's job.
+
+"hosted-ubuntu22" = "11"

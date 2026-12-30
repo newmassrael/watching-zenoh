@@ -300,8 +300,7 @@ def counted_outputs() -> dict[str, Counted]:
     """The plan job's outputs a matrix may be counted by, each with how it is counted."""
     import test_sets
 
-    return {test_sets.CENSUS_OUTPUT: Counted(test_sets.CENSUS_LIST_CALL, test_sets.SHARDS_FILE,
-                                             test_sets.census_rows)}
+    return {lane.output: Counted(lane.list_call, lane.path, test_sets.shard_rows) for lane in test_sets.COUNTED}
 
 
 def counted_output(job: dict) -> str | None:
@@ -2860,9 +2859,10 @@ def selftest() -> int:
     # leaves the unit a key.
     import test_sets
 
+    census = test_sets.counted_lane(test_sets.CENSUS_LANE)
     counted_job = {"runs-on": PLAN_RUNNER, "needs": "plan",
-                   "strategy": {"matrix": {"shard": test_sets.CENSUS_MATRIX}},
-                   "env": {"WZ_N_SHARDS": test_sets.CENSUS_COUNT, "WZ_N_SHARD": "${{ matrix.shard }}"},
+                   "strategy": {"matrix": {"shard": census.matrix}},
+                   "env": {"WZ_N_SHARDS": test_sets.JOB_TOTAL, "WZ_N_SHARD": "${{ matrix.shard }}"},
                    "steps": [{"name": "Layer N", "run": "bash scripts/run-ci.sh --layer N"}]}
 
     def counted_rows(n: int) -> Callable[[dict, str], list[str] | None]:
@@ -2880,15 +2880,15 @@ def selftest() -> int:
           instance_names({"jobs": {"n": named}}, "n", counted_rows(3)))
     check("a counted matrix whose count the commit does not give leaves its unit no key",
           [bool(u.unkeyed) for u in units("x.yml", {"jobs": {"n": counted_job}}, lambda job, key: None)] == [True])
-    counter = ('shards="$(python3 -I ' + test_sets.CENSUS_LIST_CALL + ' --rev "$WZ_JUDGED_SHA")"\n'
+    counter = ('shards="$(python3 -I ' + census.list_call + ' --rev "$WZ_JUDGED_SHA")"\n'
                'echo "shards=$shards" >> "$GITHUB_OUTPUT"\n')
     planner = {"id": "plan", "run": "python3 scripts/lib/lane_verdicts.py --plan --workflow x.yml"}
 
     def counted_plan(steps: list[dict], output: str = "${{ steps.census.outputs.shards }}") -> dict[str, dict]:
-        return {"plan": {"outputs": {test_sets.CENSUS_OUTPUT: output}, "steps": steps}, "n": counted_job}
+        return {"plan": {"outputs": {census.output: output}, "steps": steps}, "n": counted_job}
     good = check_counted("x.yml", counted_plan([{"id": "census", "run": counter}, planner]))
     bad_counts = [check_counted("x.yml", jobs) for jobs in (
-        counted_plan([{"id": "census", "run": counter}, planner], "${{ steps.plan.outputs.census_shards }}"),
+        counted_plan([{"id": "census", "run": counter}, planner], "${{ steps.plan.outputs.shards }}"),
         counted_plan([planner, {"id": "census", "run": counter}]),
         counted_plan([{"id": "census", "run": counter.replace(' --rev "$WZ_JUDGED_SHA"', "")}, planner]),
         {"plan": {"outputs": {}, "steps": [planner]},
@@ -3442,7 +3442,7 @@ def selftest() -> int:
             {"env": {runci_plan.PARTED_LANES["E19"][0]: "${{ matrix.part }}"}}, "part")
     check("the parts of a lane are listed from the checkout by its lister", named_here == ["E19-E19", "z"], named_here)
     shards_text = test_sets.render_shards(2)
-    shown = parts_reader(checkout(show=lambda path: shards_text if path == test_sets.SHARDS_FILE else None))
+    shown = parts_reader(checkout(show=lambda path: shards_text if path == census.path else None))
     absent_shards = parts_reader(checkout(show=lambda path: None))
     # Red if the rows are not the commit's file's, or a commit with no file reads as some count.
     check("a counted matrix's rows are read from the commit's file, and none when it has none",
