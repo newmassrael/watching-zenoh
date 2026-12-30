@@ -31,14 +31,19 @@ impl CloseQuestion {
     /// its key under no id, and its query's header.
     pub const MAX_BYTES: usize = 1 + 10 + 1 + 5 + 2 + crate::wz_root::CLOSE_KEY.len() + 1;
 
+    /// Whether `len` bytes are no more than a question takes.
+    pub const fn takes(len: usize) -> bool {
+        len <= Self::MAX_BYTES
+    }
+
     /// The question of the session of `zid`, in the frame numbered `sn`. Its id is the session's own
     /// among the sessions of the peer, whose Finals zenoh-pico sends to each of them
     /// (`vendor/zenoh-pico/src/net/query.c` @ `z_result_t _z_session_send_reply_final(`), and has the
-    /// high bit, which the ids of a session's gets reach last.
-    pub(crate) fn of(zid: &[u8], sn: crate::sn::Sn) -> Self {
+    /// high bit, which the ids of a session's gets reach last. `None` in a build that asks none.
+    pub fn of(zid: &[u8], sn: crate::sn::Sn) -> Option<Self> {
         const PAST_GETS: crate::wire_id::RequestId = 1 << (crate::wire_id::RequestId::BITS - 1);
         let id = crate::wire_id::RequestNames::on_group(zid).turned(0) | PAST_GETS;
-        Self { sn, id }
+        Some(Self { sn, id })
     }
 
     /// The question's bytes, a batch of its own, written at the front of `room`.
@@ -85,6 +90,16 @@ impl CloseQuestion {
     /// The most bytes a question takes: none.
     pub const MAX_BYTES: usize = 0;
 
+    /// No question takes `_len` bytes.
+    pub const fn takes(_len: usize) -> bool {
+        false
+    }
+
+    /// No question.
+    pub fn of(_zid: &[u8], _sn: crate::sn::Sn) -> Option<Self> {
+        None
+    }
+
     /// The bytes of no question.
     pub fn write<'r>(&self, _room: &'r mut [u8; Self::MAX_BYTES]) -> Option<&'r [u8]> {
         match *self {}
@@ -99,6 +114,8 @@ impl CloseQuestion {
 #[cfg(all(test, wz_close_asks))]
 mod tests {
     use super::CloseQuestion;
+    use alloc::vec;
+    use alloc::vec::Vec;
     use wz_codecs::wire_const::{N_MID_RESPONSE_FINAL, T_MID_FRAME, T_MID_KEEP_ALIVE};
 
     const ZID: [u8; 16] = [0xa1; 16];
@@ -129,7 +146,7 @@ mod tests {
     #[test]
     fn a_question_is_one_query_on_the_close_key_and_fits_its_room() {
         for sn in [0, 5, crate::sn::Sn::MAX] {
-            let question = CloseQuestion::of(&ZID, sn);
+            let question = CloseQuestion::of(&ZID, sn).expect("the build asks");
             let mut room = [0; CloseQuestion::MAX_BYTES];
             let bytes = question.write(&mut room).expect("the room holds it");
             let key = crate::wz_root::CLOSE_KEY.as_bytes();
@@ -151,8 +168,8 @@ mod tests {
     /// ([`CloseQuestion::answered_by`]).
     #[test]
     fn a_question_is_answered_by_its_own_final_alone() {
-        let question = CloseQuestion::of(&ZID, 5);
-        let other = CloseQuestion::of(&[0xa2; 16], 5);
+        let question = CloseQuestion::of(&ZID, 5).expect("the build asks");
+        let other = CloseQuestion::of(&[0xa2; 16], 5).expect("the build asks");
         assert_ne!(question.id, other.id, "CONTROL");
         assert!(question.answered_by(&frame(9, &final_of(question.id))));
         assert!(!question.answered_by(&frame(9, &final_of(other.id))));

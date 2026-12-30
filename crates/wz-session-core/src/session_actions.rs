@@ -7046,12 +7046,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let asks = asks && !self.is_lowlatency();
         #[cfg(feature = "transport-compression")]
         let asks = asks && !self.is_compression();
-        asks.then(|| {
-            let priority = crate::qos::Priority::DEFAULT;
-            let mask = self.negotiated_sn_mask();
-            let sn = self.tx.next_number(priority, true, mask);
-            crate::close_confirm::CloseQuestion::of(&self.params.zid, sn)
-        })
+        if !asks {
+            return None;
+        }
+        let mask = self.negotiated_sn_mask();
+        let sn = self
+            .tx
+            .next_number(crate::qos::Priority::DEFAULT, true, mask);
+        crate::close_confirm::CloseQuestion::of(&self.params.zid, sn)
     }
 
     /// [`Self::end_question`] of a build that asks none.

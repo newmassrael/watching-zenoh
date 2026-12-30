@@ -9794,9 +9794,10 @@ impl StandInInner {
 
     /// Take the stream a listening stand-in's port holds, if one waits, and pass the stand-in's
     /// local set until a pass made while it rested leaves it resting ([`Self::rests`]): whether
-    /// it moved.
+    /// it moved. One that is asked inside its own turn, as by a wait that turn makes beside which the
+    /// test turns the world (`Sim::beside_stream_waits`), goes on with the turn it is in.
     fn turn(&self) -> bool {
-        if self.frozen.get() {
+        if self.frozen.get() || self.link.try_borrow_mut().is_err() {
             return false;
         }
         let before = self.fingerprint();
