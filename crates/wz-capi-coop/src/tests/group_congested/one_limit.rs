@@ -216,10 +216,9 @@ fn no_step_of_the_session_holds_a_blocking_put_past_its_limit() {
                     let before = scene.sim.sent_to_group(GROUP_AT);
                     let (sent, took) = scene.put_from(from);
                     let joined = scene.sim.sent_to_group(GROUP_AT) - before;
-                    if from == From::Thread && !link && group.is_some() {
-                        eprintln!(
-                            "PROBE {limit_us} {join_ms} {group:?}: took {took}, sent {joined}"
-                        );
+                    let joins = cfg!(feature = "threads") && join_ms * 1_000 < limit_us;
+                    if from == From::Thread && group == Some(JOIN_FITS) && joins {
+                        assert_ne!(joined, 0, "CONTROL: a JOIN left in the put's wait");
                     }
                     let due = if from == From::Thread { limit_us } else { 0 };
                     if sent.is_ok() || !(due..=due + LOOK_US).contains(&took) {
@@ -263,7 +262,9 @@ fn a_blocking_put_waits_for_a_full_group_and_full_links_together() {
                     scene.sim.fill_group_refusing(GROUP_AT, 0, FULL_US);
                 }
                 let (sent, took) = scene.put(CongestionControl::Block);
-                assert!(sent.is_err(), "CONTROL: {case}: no room, {sent:?}");
+                // One link that ended as the put waited leaves the put to the group, which takes it.
+                let taken = !group_full && !keeps;
+                assert_eq!(sent.is_err(), !taken, "CONTROL: {case}: {sent:?}");
                 assert!(
                     (CLOSE_WAIT..=CLOSE_WAIT + LOOK_US).contains(&took),
                     "{case}: held {took} us, {sent:?}"
