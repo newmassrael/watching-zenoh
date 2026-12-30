@@ -747,6 +747,13 @@ impl Debts {
         self.0 & (OWES | LATE) == FINAL | LATE
     }
 
+    /// Whether a step of the read ended the session of the face's link with Requests of it kept.
+    #[cfg(wz_owes_answers)]
+    #[inline(always)]
+    pub(super) fn ends_keeping(self) -> bool {
+        self.link_ended() && self.keeps_requests()
+    }
+
     /// Whether the read may have kept Requests of the face's link ([`OwesMark::keep_requests`]).
     #[cfg(wz_owes_answers)]
     #[inline(always)]

@@ -1735,11 +1735,17 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// Hand the Requests the reader kept for this sink's link (`Self::keep_request`) in the order
     /// they came, each as its read would have handed it, until the link owes answers again or the
     /// session closed: made before the link's input is read, so none it reads goes before them.
+    /// Those of a link that is `over` wait for nothing, and none is owed an end
+    /// (`Self::let_ends_go`): the replies refused of its queries, lost with it, are answered.
     #[cfg(wz_owes_answers)]
-    fn hand_kept(&mut self) {
+    fn hand_kept(&mut self, over: bool) -> u32 {
         let engine = self.engine;
+        let mut lost = 0u32;
         let (at, link) = (self.row.at(), self.row.words.gate.link());
-        while engine.shut().is_none() && !self.requests_wait() {
+        while engine.shut().is_none() && (over || !self.requests_wait()) {
+            if over {
+                lost = lost.saturating_add(self.let_ends_go());
+            }
             let Some(lent) = engine.requests_kept.lend_first(at, link) else {
                 // Cleared before the store is asked again: one another read of the face kept
                 // meanwhile is handed here, or sets the bit after this.
@@ -1756,7 +1762,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 if engine.answered.asks() {
                     engine.run_answered(None);
                 }
-                return;
+                return lost;
             };
             let mut walk = wz_session_core::driver_loop::LentWalk::kept(
                 lent.wire,
@@ -1766,7 +1772,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             );
             let _ = self.walk_lent(&mut walk);
             drop(lent);
-            if let Some(to) = self.records.refused.take() {
+            if let Some(to) = self.records.refused.take().filter(|_| !over) {
                 self.keep_refused(to);
             }
             self.mark_left_unsent();
@@ -1774,6 +1780,26 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             // Another kept may follow, and the program was called with this one.
             engine.keep_links();
         }
+        lost
+    }
+
+    /// Let go of the Finals the rows owe this sink's link, which is over: nobody is left to be told
+    /// them, and a query handed yet finds their rows free. How many replies refused of its queries no
+    /// link counted lost: none is made again.
+    #[cfg(wz_owes_answers)]
+    #[cold]
+    #[inline(never)]
+    fn let_ends_go(&self) -> u32 {
+        let plane = &self.engine.plane;
+        let generation = self.row.generation();
+        plane.with_holds(|holds| {
+            #[cfg(feature = "link-facts")]
+            let lost = holds.refused_lost_with(generation);
+            #[cfg(not(feature = "link-facts"))]
+            let lost = 0;
+            holds.take_owed(generation, |_, _| plane.note_stale());
+            lost
+        })
     }
 
     /// The session for the dispatch of one record or event: the hold the step is made under, where
@@ -18820,7 +18846,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 match &mut stop.left {
                     #[cfg(wz_owes_answers)]
                     StepLeft::Kept => {
-                        self.hand_kept_of(face, slot);
+                        self.hand_kept_of(face, slot, false);
                         // The link's input is read behind their callbacks.
                         #[cfg(any(feature = "listen", feature = "group"))]
                         self.step_on(pass);
@@ -18843,6 +18869,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Ok(());
         }
         cold_path();
+        // What the read took of a link that is over goes to the program before the look tells it so.
+        #[cfg(wz_owes_answers)]
+        if face.words.owes.word().ends_keeping() {
+            #[cfg(wz_face_joins)]
+            let over = !face.goes_on_joined(slot);
+            #[cfg(not(wz_face_joins))]
+            let over = true;
+            // A face that goes on over other links answers them there.
+            if over {
+                self.hand_kept_of(face, slot, true);
+            }
+        }
         if super::replay::Replay::TIMED
             && owes == TurnOwes::ItsTime
             && self.take_replay_turn(face, pass.now_us())
@@ -20442,19 +20480,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ends
     }
 
-    /// Hand the Requests the reader kept for `face`'s link (`DirectSink::hand_kept`) by a hand of
-    /// its own, its read slot held as `slot`.
+    /// Hand the Requests the reader kept for `face`'s link, `over` or not (`DirectSink::hand_kept`),
+    /// by a hand of its own, its read slot held as `slot`.
     // Out of line: the hand of each kept Request lies in this frame, apart from the turn's, which
     // every record of the link's input is handed under.
     #[cfg(wz_owes_answers)]
     #[inline(never)]
-    fn hand_kept_of(&self, face: &DirectFace<L, C, Abi>, slot: &mut RowRead<L, C, Abi>) {
+    fn hand_kept_of(
+        &self,
+        face: &DirectFace<L, C, Abi>,
+        slot: &mut RowRead<L, C, Abi>,
+        over: bool,
+    ) {
         if let RowRecords::Link(records) = slot.beside_mut() {
             // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`),
             // and the row's read slot, held as `slot`, keeps its room from every other walk.
             #[cfg(feature = "queryable")]
             let mut asked = unsafe { AskPlace::under_walk(face.body.ask_room()) };
-            DirectSink::link(
+            let lost = DirectSink::link(
                 self,
                 face,
                 records,
@@ -20465,7 +20508,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "threads")]
                 None,
             )
-            .hand_kept();
+            .hand_kept(over);
+            if lost != 0 {
+                records.actions.count_refused_lost(lost);
+            }
         }
     }
 
