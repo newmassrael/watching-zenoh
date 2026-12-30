@@ -465,7 +465,8 @@ pub trait DatagramSocket: Sized {
     /// Whether what the calling thread sends waits for a step of the program's
     /// (`StreamSocket::left_to_step`): `None`, the provided answer, for a socket any thread sends on.
     #[cfg(feature = "app-link")]
-    fn left_to_step(&self) -> Option<bool> {
+    fn left_to_step(&self, stepped: bool) -> Option<bool> {
+        let _ = stepped;
         None
     }
 
