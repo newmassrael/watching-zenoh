@@ -27,6 +27,7 @@ use wz_session_core::bounded::{push_text, BoundedVec, Lent, SeqsGrow, Storage, Z
 #[cfg(feature = "listen")]
 use wz_session_core::bounded::{Arena, At, Laid};
 use wz_session_core::caps;
+use wz_session_core::close_confirm::CloseQuestion;
 use wz_session_core::close_reason::CloseReason;
 #[cfg(feature = "link-capacity")]
 use wz_session_core::diag::Doublings;
@@ -153,6 +154,14 @@ pub trait FaceSession {
     /// provided form says it was not.
     fn told_end(&self) -> bool {
         false
+    }
+
+    /// What the link's session asked its peer ahead of its Close as it told the link its end
+    /// ([`Self::tell_end`], `SessionLinkActions::end_question`): the turns of its close write it where
+    /// the link kept it, and hear its answer (`SessionDatagramLink::asking_turn`). The provided form
+    /// asked nothing.
+    fn end_question(&self) -> Option<CloseQuestion> {
+        None
     }
 
     /// Tell an established peer the link ends, and leave its drain to whoever ends it: its Close
@@ -860,7 +869,10 @@ impl<S: FaceSession> LentLink<'_, S> {
         {
             self.session.tell_end();
             self.session.offer_kept();
-            self.facts.fact_close_turn(now_us)
+            match self.session.end_question() {
+                Some(question) => self.facts.fact_asking_turn(&question, false, now_us),
+                None => self.facts.fact_close_turn(now_us),
+            }
         }
         // A build whose every table holds one face drains none beside another: the link's own end
         // is its whole close (`FacePlaces::closes_side_by_side`).
@@ -878,7 +890,10 @@ impl<S: FaceSession> LentLink<'_, S> {
         if !self.session.established() {
             return CloseTurn::Ended;
         }
-        self.facts.fact_read_out_turn(now_us)
+        match self.session.end_question() {
+            Some(question) => self.facts.fact_asking_turn(&question, true, now_us),
+            None => self.facts.fact_read_out_turn(now_us),
+        }
     }
 
     /// [`FaceWire::step_due_ms`].
@@ -10028,6 +10043,10 @@ mod tests {
         }
 
         fn fact_read_out_turn(&self, _now_us: u64) -> CloseTurn {
+            CloseTurn::Ended
+        }
+
+        fn fact_asking_turn(&self, _asks: &CloseQuestion, _reads: bool, _now_us: u64) -> CloseTurn {
             CloseTurn::Ended
         }
 

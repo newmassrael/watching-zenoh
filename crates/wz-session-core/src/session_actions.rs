@@ -4249,8 +4249,12 @@ enum ClosedBy {
     Machine,
     /// The session's own ask ([`SessionLinkActions::send_close_with_reason`]).
     Ask,
-    /// Whoever ends the link from outside the machine ([`SessionLinkActions::tell_link_end`]).
+    /// Whoever ends the link from outside the machine (`SessionLinkActions::tell_end`).
     Told,
+    /// [`Self::Told`] by whoever reads the link on until its peer read all
+    /// ([`SessionLinkActions::tell_link_end`]), so the peer is asked for that ahead of the Close.
+    #[cfg(wz_close_asks)]
+    ToldAsking,
     /// The node, of a session it does not hold (`SessionLinkActions::close_and_take_down`).
     #[cfg(feature = "transport-keepalive")]
     TakeDown,
@@ -4264,6 +4268,8 @@ impl ClosedBy {
             Self::Machine => "the machine's Closing",
             Self::Ask => "the session's own ask",
             Self::Told => "the link's end told from outside the machine",
+            #[cfg(wz_close_asks)]
+            Self::ToldAsking => "the link's end told from outside the machine",
             #[cfg(feature = "transport-keepalive")]
             Self::TakeDown => "the take-down of a session its node does not hold",
             #[cfg(feature = "codec-frame")]
@@ -7007,7 +7013,65 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // keep for it, as upstream's Close waits behind every batch staged before it.
         #[cfg(feature = "transport-batching")]
         let _ = self.flush_open(by.waits());
+        #[cfg(wz_close_asks)]
+        if by == ClosedBy::ToldAsking {
+            self.ask_at_end();
+        }
         self.send_close_bytes(reason, self.close_scope_is_session(), by.message());
+    }
+
+    /// What this session asks the peer of this link ahead of its Close, to learn that the peer read
+    /// all it was sent (`close-confirm`): `None` where it asks nothing. It asks a peer that dialled
+    /// it over a stream, whose program may keep its socket past its session, and so never end the
+    /// stream, as zenoh-pico's does (`vendor/zenoh-pico/src/transport/peer.c` @
+    /// `if (src->_owns_socket) {`); not a router or a client, whose link is its session's, nor one
+    /// whose ids or batches are of another size or form than the question's.
+    ///
+    /// Made of what the session holds, alike however often it is asked for once the link was told
+    /// its end ([`Self::tell_link_end`]): the link that kept the question for want of room, and the
+    /// read that hears its answer, are handed the same.
+    #[cfg(wz_close_asks)]
+    #[inline(never)]
+    pub fn end_question(&self) -> Option<crate::close_confirm::CloseQuestion> {
+        use crate::policy::CloseConfirm;
+        /// A peer's role as its INIT says it ([`Self::peer_whatami_wire`]).
+        const PEER: u8 = 1;
+        let asks = self.params.policy.close_confirm() == CloseConfirm::Query
+            && self.params.tx_queue.tells_its_end
+            && self.link_accepted()
+            && self.peer_whatami_wire() == Some(PEER)
+            && self.link_kind().is_some_and(|kind| kind.is_streamed())
+            && self.request_id_bits() == crate::wire_id::RequestIdBits::Wide;
+        #[cfg(feature = "transport-lowlatency")]
+        let asks = asks && !self.is_lowlatency();
+        #[cfg(feature = "transport-compression")]
+        let asks = asks && !self.is_compression();
+        asks.then(|| {
+            let priority = crate::qos::Priority::DEFAULT;
+            let mask = self.negotiated_sn_mask();
+            let sn = self.tx.next_number(priority, true, mask);
+            crate::close_confirm::CloseQuestion::of(&self.params.zid, sn)
+        })
+    }
+
+    /// [`Self::end_question`] of a build that asks none.
+    #[cfg(not(wz_close_asks))]
+    #[inline(always)]
+    pub fn end_question(&self) -> Option<crate::close_confirm::CloseQuestion> {
+        None
+    }
+
+    /// Hand this link its question ([`Self::end_question`]), if any, ahead of its Close and behind all
+    /// it holds, as the Close is handed over: a link with no room for it keeps it as it keeps a Close.
+    #[cfg(wz_close_asks)]
+    fn ask_at_end(&self) {
+        if let Some(question) = self.end_question() {
+            let mut room = [0u8; crate::close_confirm::CloseQuestion::MAX_BYTES];
+            if let Some(bytes) = question.write(&mut room) {
+                let last = crate::transport_tx::Unframed::Close;
+                let _ = self.route().send_unframed(bytes, last);
+            }
+        }
     }
 
     /// Write the Close of `reason` and scope `session` on the stack and hand it to this link as
@@ -21595,14 +21659,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// ([`TxQueueConf::tells_its_end`]) is handed no Close, and what is staged leaves all the
     /// same. A link whose gate is closed already was told, by this or by the machine's own close,
     /// or was lost: it is told nothing again.
-    // Out of line: two callers, each made again for every link set, share this one copy.
-    #[inline(never)]
+    ///
+    /// A peer that may keep its socket is asked ahead of the Close what it read
+    /// ([`Self::end_question`]), and whoever drains the link reads its answer.
     pub fn tell_link_end(&self, reason: CloseReason) {
+        self.tell_end(reason, true);
+    }
+
+    /// [`Self::tell_link_end`], the peer asked what it read where `asks`.
+    // Out of line: its callers, each made again for every link set, share this one copy.
+    #[inline(never)]
+    fn tell_end(&self, reason: CloseReason, asks: bool) {
         if !self.link.tx.transport_available.is_open() {
             return;
         }
+        #[cfg(not(wz_close_asks))]
+        let _ = asks;
         #[cfg(feature = "codec-close")]
         if self.params.tx_queue.tells_its_end {
+            #[cfg(wz_close_asks)]
+            if asks {
+                return self.close_here(ClosedBy::ToldAsking, reason as u8);
+            }
             return self.close_here(ClosedBy::Told, reason as u8);
         }
         #[cfg(not(feature = "codec-close"))]
@@ -21623,13 +21701,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// End this link from outside the session machine, on a thread that reads no other link of the
-    /// session: the peer is told ([`Self::tell_link_end`]), and the link then writes what it holds,
+    /// session: the peer is told (as by [`Self::tell_link_end`], asked nothing), and the link then writes what it holds,
     /// ends its stream behind it and reads its peer to its end within its linger
     /// ([`BoxedLinkDriver::close`], [`crate::link::CloseWait::PeerEnd`]). Upstream's link drains its pipeline onto the wire
     /// before it goes (`io/zenoh-transport/src/unicast/universal/link.rs` @
     /// `// Drain the transmission pipeline and write remaining bytes on the wire`).
     pub fn end_link(&self, reason: CloseReason) {
-        self.tell_link_end(reason);
+        self.tell_end(reason, false);
         // What the send places keep goes ahead of the end, as at the machine's own close
         // (`Self::carry_link_intents`).
         #[cfg(wz_link_keeps)]
@@ -21645,7 +21723,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// peer's end is not waited for. Whoever ends every link of the session drains their closes
     /// side by side before.
     pub fn end_link_beside_others(&self, reason: CloseReason) {
-        self.tell_link_end(reason);
+        self.tell_end(reason, false);
         self.link
             .intents
             .record(crate::link_intent::LinkIntent::Close);

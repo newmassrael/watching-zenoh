@@ -2783,6 +2783,55 @@ impl Default for EntityKeyDeclaration {
     }
 }
 
+/// `close-confirm`: How a session that closes learns that a peer which dialled it has read
+/// all it was sent, on a stream whose bytes the peer has not read are lost once the stream
+/// is let go of. Such a peer may keep its socket past its session, as zenoh-pico's does,
+/// and then never ends the stream. `query` asks it: one query on a key no program is handed
+/// goes ahead of the link's Close, and its end, which the peer sends in the order it reads,
+/// says that all before it was read. The close returns with it, or once the peer ends the
+/// stream. `wait` asks nothing and waits for the end of the stream alone. Under either
+/// value a peer that answers nothing is waited for as long as it was silent for less than
+/// its lease, and no longer than the linger of the close; and a link this node dialled, a
+/// peer that is a router or a client, a datagram link and a group are closed the same.
+/// Upstream: Neither library's close asks its peer anything: zenoh's writes a Close behind
+/// what its pipeline holds and lets the link go
+/// (`io/zenoh-transport/src/unicast/universal/link.rs` @
+/// `// Drain the transmission pipeline and write remaining bytes on the wire`), and
+/// zenoh-pico's writes nothing (`vendor/zenoh-pico/src/session/utils.c` @
+/// `z_result_t _z_session_close(_z_session_t *zn) {`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseConfirm {
+    /// `query`.
+    Query,
+    /// `wait`.
+    Wait,
+}
+
+impl CloseConfirm {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Query => "query",
+            Self::Wait => "wait",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["query", "wait"];
+    const ALL: [Self; 2] = [Self::Query, Self::Wait];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_CLOSE_CONFIRM");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Query)
+    }
+}
+
+impl Default for CloseConfirm {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `initial-push-interest-id`: What interest id a peer session writes on the declarations
 /// it pushes to a peer it meets, the push the DeclareFinal of the initial interest ends.
 /// `zero`, as zenoh-pico, writes the initial interest's id, 0, on each of them. `none`, as
@@ -4049,6 +4098,13 @@ pub struct SessionPolicy {
     /// (`vendor/zenoh-pico/src/session/utils.c` @
     /// `z_result_t _z_session_close(_z_session_t *zn) {`).
     close_tells_peers: CloseTellsPeersBound,
+    /// `close-confirm`. Upstream: Neither library's close asks its peer anything: zenoh's
+    /// writes a Close behind what its pipeline holds and lets the link go
+    /// (`io/zenoh-transport/src/unicast/universal/link.rs` @
+    /// `// Drain the transmission pipeline and write remaining bytes on the wire`), and
+    /// zenoh-pico's writes nothing (`vendor/zenoh-pico/src/session/utils.c` @
+    /// `z_result_t _z_session_close(_z_session_t *zn) {`).
+    close_confirm: CloseConfirmBound,
     /// `get-tells-cut-short`. Upstream: Calls a get's callback with an error reply,
     /// Timeout, before the get's end where its deadline ended it, after the replies it held
     /// (`zenoh/src/api/session.rs` @ `Timeout on query {}! Send error and close.`), a
@@ -4253,6 +4309,7 @@ impl SessionPolicy {
             retraction_naming: Bound::build_default(),
             entity_key_declaration: Bound::build_default(),
             close_tells_peers: Bound::build_default(),
+            close_confirm: Bound::build_default(),
             get_tells_cut_short: Bound::build_default(),
             initial_final_every_peer_link: Bound::build_default(),
             initial_push_interest_id: Bound::build_default(),
@@ -6017,6 +6074,20 @@ impl SessionPolicy {
         value: CloseTellsPeers,
     ) -> Result<(), OutsideDomain<CloseTellsPeers>> {
         self.close_tells_peers = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `close-confirm` as this snapshot holds it.
+    pub const fn close_confirm(&self) -> CloseConfirm {
+        self.close_confirm.get()
+    }
+
+    /// Selects `close-confirm`, when the build's domain holds `value`.
+    pub fn select_close_confirm(
+        &mut self,
+        value: CloseConfirm,
+    ) -> Result<(), OutsideDomain<CloseConfirm>> {
+        self.close_confirm = Bound::select(value)?;
         Ok(())
     }
 
@@ -17773,6 +17844,59 @@ impl PolicyField for CloseTellsPeers {
     }
 }
 
+/// How `close-confirm` is held: in no byte when its domain is one value.
+type CloseConfirmBound = Bound<CloseConfirm, { CloseConfirm::HELD }>;
+
+impl PolicyValue for CloseConfirm {
+    const POLICY: &'static str = "close-confirm";
+    const ALL: &'static [Self] = &[Self::Query, Self::Wait];
+    const IDS: &'static [&'static str] = &["query", "wait"];
+    const NAMES: &'static str = "close-confirm\x05query\x04wait";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_CLOSE_CONFIRM_ALLOWS_QUERY"),
+            option_env!("WZ_POLICY_CLOSE_CONFIRM_ALLOWS_WAIT"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::Query,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+const _: () = assert!(
+    CloseConfirm::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<CloseConfirm>(CloseConfirm::DEFAULT as usize),
+    "the default of close-confirm is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for CloseConfirm {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::CloseConfirm);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_close_confirm(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.close_confirm.get()
+    }
+}
+
 /// `get-tells-cut-short` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GetTellsCutShort {
@@ -19426,6 +19550,7 @@ pub enum SnapshotField {
     RetractionNaming,
     EntityKeyDeclaration,
     CloseTellsPeers,
+    CloseConfirm,
     GetTellsCutShort,
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     InitialFinalEveryPeerLink,
@@ -19623,6 +19748,7 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(RetractionNaming, retraction_naming),
     field_held!(EntityKeyDeclaration, entity_key_declaration),
     field_held!(CloseTellsPeers, close_tells_peers),
+    field_held!(CloseConfirm, close_confirm),
     field_held!(GetTellsCutShort, get_tells_cut_short),
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     field_held!(InitialFinalEveryPeerLink, initial_final_every_peer_link),
@@ -19802,6 +19928,7 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     0b111,
     0b11,
     0b111,
+    0b11,
     0b11,
     0b11,
     0b11,
@@ -19986,6 +20113,7 @@ const NAME_PARTS: [&str; POLICY_COUNT] = [
     RetractionNaming::NAMES,
     EntityKeyDeclaration::NAMES,
     CloseTellsPeers::NAMES,
+    CloseConfirm::NAMES,
     GetTellsCutShort::NAMES,
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     InitialFinalEveryPeerLink::NAMES,
@@ -20019,7 +20147,7 @@ const POLICY_NAME_ENDS: [u16; POLICY_COUNT] = joined_names::ends_of(&NAME_PARTS)
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 68 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 69 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -20180,6 +20308,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<RetractionNaming>(),
     PolicyEntry::of::<EntityKeyDeclaration>(),
     PolicyEntry::of::<CloseTellsPeers>(),
+    PolicyEntry::of::<CloseConfirm>(),
     PolicyEntry::of::<GetTellsCutShort>(),
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     PolicyEntry::of::<InitialFinalEveryPeerLink>(),
@@ -20205,7 +20334,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// its value type keeps them (`NAMES`). What a profile the build declares may state for a
 /// build that has the policy (`crate::profile_table::check_when_built`); read as the build
 /// compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 117] = [
+pub const STATABLE_POLICY_NAMES: [&str; 118] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     UdpInterfaceBind::NAMES,
@@ -20311,6 +20440,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 117] = [
     RetractionNaming::NAMES,
     EntityKeyDeclaration::NAMES,
     CloseTellsPeers::NAMES,
+    CloseConfirm::NAMES,
     GetTellsCutShort::NAMES,
     InitialFinalEveryPeerLink::NAMES,
     InitialPushInterestId::NAMES,
@@ -20329,7 +20459,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 117] = [
 /// that names it behaves as the core's default build whatever the build states as its
 /// defaults. A default is zenoh-pico's own value, what the policy says of itself if it
 /// states another, or, of a behaviour zenoh-pico lacks, the one wz had before the policy
-/// existed.
+/// existed, close-confirm excepted.
 const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
     id: "standard",
     statements: PolicySet::declared(&[
@@ -20487,6 +20617,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("retraction-naming", "declared"),
         Statement::new("entity-key-declaration", "zenoh-pico"),
         Statement::new("close-tells-peers", "on"),
+        Statement::new("close-confirm", "query"),
         Statement::new("get-tells-cut-short", "on"),
         #[cfg(feature = "carries-initial-final-every-peer-link")]
         Statement::new("initial-final-every-peer-link", "off"),
@@ -20507,7 +20638,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 64 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 65 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at its default, as in standard. A
@@ -20669,6 +20800,7 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("retraction-naming", "declared"),
         Statement::new("entity-key-declaration", "zenoh-pico"),
         Statement::new("close-tells-peers", "on"),
+        Statement::new("close-confirm", "query"),
         Statement::new("get-tells-cut-short", "on"),
         #[cfg(feature = "carries-initial-final-every-peer-link")]
         Statement::new("initial-final-every-peer-link", "on"),
@@ -20689,14 +20821,14 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 64 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 65 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub const DECLARED_PROFILES: [DeclaredProfile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED];
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 121] = [
+const OWN_ZENOH_PICO: [OwnValue; 122] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21229,6 +21361,11 @@ const OWN_ZENOH_PICO: [OwnValue; 121] = [
         <CloseTellsPeers as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "close-confirm",
+        "query",
+        <CloseConfirm as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "get-tells-cut-short",
         "on",
         <GetTellsCutShort as PolicyValue>::DEFAULT as usize,
@@ -21410,6 +21547,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("retraction-naming", "declared"),
         Statement::new("entity-key-declaration", "zenoh-pico"),
         Statement::new("close-tells-peers", "on"),
+        Statement::new("close-confirm", "query"),
         Statement::new("get-tells-cut-short", "on"),
         Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("initial-push-interest-id", "zero"),
@@ -21427,7 +21565,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 121] = [
+const OWN_ZENOH_C: [OwnValue; 122] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21960,6 +22098,11 @@ const OWN_ZENOH_C: [OwnValue; 121] = [
         <CloseTellsPeers as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "close-confirm",
+        "query",
+        <CloseConfirm as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "get-tells-cut-short",
         "on",
         <GetTellsCutShort as PolicyValue>::DEFAULT as usize,
@@ -22141,6 +22284,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
         Statement::new("retraction-naming", "none"),
         Statement::new("entity-key-declaration", "zenoh"),
         Statement::new("close-tells-peers", "on"),
+        Statement::new("close-confirm", "query"),
         Statement::new("get-tells-cut-short", "on"),
         Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("initial-push-interest-id", "none"),
@@ -22158,7 +22302,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 121] = [
+const OWN_ZENOH: [OwnValue; 122] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -22691,6 +22835,11 @@ const OWN_ZENOH: [OwnValue; 121] = [
         <CloseTellsPeers as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "close-confirm",
+        "query",
+        <CloseConfirm as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "get-tells-cut-short",
         "on",
         <GetTellsCutShort as PolicyValue>::DEFAULT as usize,
@@ -22872,6 +23021,7 @@ const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
         Statement::new("retraction-naming", "none"),
         Statement::new("entity-key-declaration", "zenoh"),
         Statement::new("close-tells-peers", "on"),
+        Statement::new("close-confirm", "query"),
         Statement::new("get-tells-cut-short", "on"),
         Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("initial-push-interest-id", "none"),

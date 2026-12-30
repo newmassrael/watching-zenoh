@@ -65,6 +65,15 @@ fn document_key(zid_hex: &str, document: &str) -> String {
 /// [`DOCUMENT_SPACE`], so the get reaches no document either.
 pub const LINK_BARRIER_KEY: &str = concat!(extension_root!(), "/link/barrier");
 
+/// `@zext/close`: the key a session asks a peer about ahead of a link's Close, to learn that the peer
+/// read all before it (`close-confirm`). The question is the peer's transport's and never its
+/// program's: the chunk is verbatim, so no wildcard a program declares, `**` among them, stands for it
+/// (`commons/zenoh-keyexpr/src/key_expr/intersect/classical.rs` @ `fn chunk_intersect<const STAR_DSL: bool>(`,
+/// `vendor/zenoh-pico/include/zenoh-pico/session/keyexpr_match_template.h` @
+/// `const char _Z_VERBATIM = '@';`), and a
+/// node that has nothing on a key answers a query on it with its Final alone.
+pub const CLOSE_KEY: &str = concat!("@", extension_root!(), "/close");
+
 /// The key the capacity report is served at: `zext/@/<zid>/capacity`.
 #[cfg(feature = "alloc")]
 pub fn capacity_report_key(zid_hex: &str) -> String {
@@ -99,6 +108,17 @@ mod tests {
     fn the_link_barrier_key_is_under_the_root_outside_the_documents() {
         assert_eq!(LINK_BARRIER_KEY, "zext/link/barrier");
         assert!(!LINK_BARRIER_KEY.starts_with(DOCUMENT_SPACE));
+    }
+
+    // Stated as the wire's bytes; its first chunk is verbatim, which no wildcard stands for.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn the_close_key_is_a_verbatim_chunk_of_the_root() {
+        assert_eq!(CLOSE_KEY, "@zext/close");
+        for asked in ["**", "*/close", "**/close", "zext/**", "@*/close", "*/**"] {
+            let meets = crate::pubsub::keyexpr_intersects(asked, CLOSE_KEY);
+            assert!(!meets, "{asked} meets {CLOSE_KEY}");
+        }
     }
 
     // The leg a consumer asks every node for (`@/*/*/zext/surface`), stated as the wire's bytes.

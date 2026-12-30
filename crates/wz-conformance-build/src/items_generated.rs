@@ -1401,6 +1401,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "on",
     ),
     (
+        "close-confirm",
+        "WZ_POLICY_CLOSE_CONFIRM",
+        &["query", "wait"],
+        "query",
+    ),
+    (
         "get-tells-cut-short",
         "WZ_POLICY_GET_TELLS_CUT_SHORT",
         &["off", "on"],

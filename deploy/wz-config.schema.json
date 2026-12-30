@@ -1309,6 +1309,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "close-confirm": {
+              "description": "How a session that closes learns that a peer which dialled it has read all it was sent, on a stream whose bytes the peer has not read are lost once the stream is let go of.",
+              "enum": [
+                "query",
+                "wait"
+              ],
+              "default": "query",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "get-tells-cut-short": {
               "description": "Whether a get that ended before every node it was to ask had ended its answer tells its program so.",
               "enum": [
