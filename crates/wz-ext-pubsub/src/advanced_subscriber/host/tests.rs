@@ -7776,7 +7776,8 @@ fn a_late_sample_is_told_from_its_publishers_life_before_once_the_new_one_went_o
     let options = AdvancedSubscriberOptions::new()
         .with_history(HistoryConfig::new().detect_late_publishers());
     // The late answer, each its number, when it was put and whether it came after a loss.
-    let cells: [(&str, &[(u32, u64, bool)], u64); 5] = [
+    type Late = &'static [(u32, u64, bool)];
+    let cells: [(&str, Late, u64); 5] = [
         ("no answer", &[], 1),
         ("an old answer", &[(0, 100, false), (1, 101, false)], 1),
         ("a part of an old answer", &[(2, 102, false)], 1),
