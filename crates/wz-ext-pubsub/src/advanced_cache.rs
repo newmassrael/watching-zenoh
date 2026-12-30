@@ -711,8 +711,8 @@ impl CacheRows {
 
     /// Admit `body` to the cache in `table` ([`CacheIn::check_room`], `RecordQueue::admit`). Under
     /// [`Overflow::EvictOldest`] a sample the cache has no room for even with its own samples let go
-    /// of is admitted with no room, so its put goes out, nothing is kept and the log is told, as zenoh-pico's put
-    /// goes on when its cache cannot keep the sample (`vendor/zenoh-pico/src/api/api.c` @
+    /// of is admitted with no room, so its put goes out and [`Self::keep`] keeps nothing where there is none
+    /// then either, as zenoh-pico's put goes on when its cache cannot keep the sample (`vendor/zenoh-pico/src/api/api.c` @
     /// `_Z_ERROR("Failed to add sample to advanced publisher cache: %i", res);`).
     pub(crate) fn check_room(
         &self,
@@ -721,16 +721,14 @@ impl CacheRows {
     ) -> Result<CacheRoom, PublishError> {
         match self.queue.admit(table, body, self.overflow) {
             Ok(reserved) => Ok(CacheRoom(Some(reserved))),
-            Err(_) if self.overflow == Overflow::EvictOldest => {
-                records::tell_unkept(table, &self.queue, body, false);
-                Ok(CacheRoom::unreserved())
-            }
+            Err(_) if self.overflow == Overflow::EvictOldest => Ok(CacheRoom::unreserved()),
             Err(refused) => Err(refused),
         }
     }
 
     /// Keep a sample in the room it was admitted to in `table` ([`CacheIn::keep`]). A room that
-    /// reserved nothing is taken now, and a sample with no room then is not kept.
+    /// reserved nothing is taken now, and a sample with no room then is not kept, which is
+    /// counted and told here: its put goes out, where one admitted may still be refused its time.
     pub(crate) fn keep(
         &self,
         table: &mut CacheTable,
@@ -743,7 +741,7 @@ impl CacheRows {
             Some(reserved) => reserved,
             None => match self.queue.admit(table, body, self.overflow) {
                 Ok(reserved) => reserved,
-                Err(_) => return,
+                Err(_) => return records::tell_unkept(table, &self.queue, body, false),
             },
         };
         self.queue
