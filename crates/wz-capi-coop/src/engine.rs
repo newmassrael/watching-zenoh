@@ -15043,18 +15043,18 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
         C: Clone;
 
     /// Ask the members of the group at place `at`, through `push`, for all they declared, as what
-    /// one of them declared is owed (`GroupFace::ask_returned`); or end the last ask, where no
-    /// member owes it an answer any more. An ask not ended is ended first. What the members declared is
-    /// marked unheard as it is asked, so what a member's answer leaves marked is what it undeclared
-    /// where this node did not hear.
+    /// one of them declared is owed (`GroupFace::ask_returned`); or note the last ask over, where no
+    /// member owes it an answer any more. What the members declared is marked unheard as it is asked,
+    /// so what a member's answer leaves marked is what it undeclared where this node did not hear.
     ///
-    /// The tokens are asked for where a member owes them (`GroupFace::owes_tokens`), by the key of
-    /// each liveliness subscriber that hears the group ([`ask_tokens_of`]), and never as the session
-    /// joins: a member answers the whole group, and a zenoh-pico member that hears the tokens of two
-    /// others under one id opens its transport anew
+    /// The tokens are asked for with the rest only of a member that returned and may have taken back
+    /// some of those its loss told gone (`MulticastDispatcher::owes_tokens`), where a liveliness
+    /// subscriber hears them. Every member answers such an ask to the whole group, and a zenoh-pico
+    /// member that cannot take a token said in answer ends its transport of the group for it
     /// (`vendor/zenoh-pico/src/transport/multicast/read.c` @
-    /// `_Z_WARN("Multicast read task failed");`), so an ask no program made has it lose what the
-    /// others send meanwhile. A subscriber and a get ask for theirs as they are declared.
+    /// `_Z_WARN("Multicast read task failed");`). A subscriber that asks for the history and a get ask
+    /// for theirs as they are declared; what any other member said of a token where this node did not
+    /// hear is held as it was last heard, and ends with the member or with a word of its own.
     ///
     /// Nothing on a group the session asks nothing of
     /// (`GroupDeclarations::asks_for_liveliness`), whose upstream answers no member's Interest
@@ -15066,24 +15066,21 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
 
     /// Take the ask `id` a member made the group at place `at` for the ask this session would make
     /// ([`Self::ask_returned`]), where one is wanted: what the members declared is marked unheard from
-    /// it on, and their answers to it end what they owe. `heard` is how many asks for tokens on keys of
-    /// this session's liveliness subscribers alone that member made right before it: where a member
-    /// owes tokens, one for each of those keys.
+    /// it on, and their answers to it end what they owe. `tokens` is whether it is for their tokens too.
     #[cfg(all(feature = "group", feature = "interest-answer"))]
     fn hear_ask(
         &mut self,
         at: usize,
         push: &group::GroupTx<SinkOf<L>, C>,
         id: wz_session_core::wire_id::InterestId,
-        heard: u8,
+        tokens: bool,
     ) where
         C: Clone;
 
-    /// The group at place `at` was asked for what its members declared, with `tokens` for their tokens:
-    /// what they declared is marked unheard, their tokens where `whole`, every key of the session's
-    /// liveliness subscribers being asked for.
+    /// The group at place `at` was asked for what its members declared: their subscribers and
+    /// queryables are marked unheard, and their `tokens` where those were asked for too.
     #[cfg(all(feature = "group", feature = "declare"))]
-    fn mark_asked(&mut self, at: usize, tokens: group::TokenAsks, whole: bool);
+    fn mark_asked(&mut self, at: usize, tokens: bool);
 
     /// Ask `group`, through `push`, for the tokens of each of the session's liveliness subscribers
     /// whose links reach it, each read off its row as a link is told it (`SessionTables::declared_as`)
@@ -15124,54 +15121,6 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     fn groups_left_input(&self, lent: impl RowsLent) -> bool
     where
         C: Clone;
-}
-
-/// The key of each liveliness subscriber that hears the group `nth`, one of several of one key.
-#[cfg(all(feature = "group", feature = "liveliness"))]
-fn liveliness_keys<Abi: EngineCallbacks>(
-    tables: &CoopTables<Abi>,
-    nth: group::NthGroup,
-) -> impl Iterator<Item = &str> {
-    let heard = move || {
-        tables
-            .liveliness_subscribers()
-            .iter()
-            .filter(move |(_, row)| link_sets::reaches_group(row.links(), nth))
-            .map(|(_, row)| row.key().as_str())
-    };
-    let first = move |(at, key): &(usize, &str)| !heard().take(*at).any(|held| held == *key);
-    heard().enumerate().filter(first).map(|(_, key)| key)
-}
-
-/// Ask `group`, through `push`, for the tokens its members hold on the key of each liveliness
-/// subscriber of `app` that hears it, each key once, where a member owes some
-/// (`GroupFace::owes_tokens`): the asks made, and whether a token the answers leave out is one its
-/// member ended, which is so where every key was asked for. `None` with no id left to ask by.
-#[cfg(all(feature = "group", feature = "liveliness"))]
-fn ask_tokens_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
-    app: &mut registry::App<Abi>,
-    group: &GroupFace<SinkOf<L>, C, GroupOf<L>, Abi>,
-    push: &group::GroupTx<SinkOf<L>, C>,
-) -> Option<(group::TokenAsks, bool)> {
-    let mut asks = group::TokenAsks::default();
-    if !group.owes_tokens() {
-        return Some((asks, false));
-    }
-    let most = usize::from(group::TOKEN_ASKS);
-    let asked = liveliness_keys(tables(app), group.nth()).count();
-    // The ids are drawn together, the ask's own behind them.
-    let mut first = None;
-    for _ in 0..asked.min(most) {
-        let id = tables_mut(app).take_entity_id()?;
-        first.get_or_insert(id);
-        asks.taken = asks.taken.saturating_add(1);
-    }
-    let ids = first.into_iter().flat_map(|first| first..);
-    for (id, key) in ids.zip(liveliness_keys(tables(app), group.nth()).take(most)) {
-        let made = group.ask_tokens_again(push, group.ask_id(push, id), key);
-        asks.made = asks.made.saturating_add(u8::from(made));
-    }
-    Some((asks, asked != 0 && usize::from(asks.made) == asked))
 }
 
 /// The group a write addressed to `node`, which falls back to its groups, is sent on, as `reach`
@@ -15418,51 +15367,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         else {
             return false;
         };
-        if group.end_ask(push) {
+        if group.end_ask() {
             return false;
         }
         let app = &mut self.app;
+        #[cfg(feature = "liveliness")]
+        let tokens = {
+            let mut heard = tables(app).liveliness_subscribers().iter();
+            heard.any(|(_, row)| link_sets::reaches_group(row.links(), group.nth()))
+                && group.asks_tokens(push)
+        };
+        #[cfg(not(feature = "liveliness"))]
+        let tokens = false;
         let (asked, left) = push.together(|| {
-            #[cfg(feature = "liveliness")]
-            let (tokens, whole) = ask_tokens_of::<L, C, Abi>(app, group, push)?;
-            #[cfg(not(feature = "liveliness"))]
-            let (tokens, whole) = (group::TokenAsks::default(), false);
-            let nth = tables_mut(app).take_entity_id()?;
-            let id = group.ask_id(push, nth);
-            if !group.ask_returned(push, id) {
+            let id = group.ask_id(push, tables_mut(app).take_entity_id()?);
+            if !group.ask_returned(push, id, tokens) {
                 return None;
             }
-            // What this session declares is the answer of one member more to each.
-            let own = |nth, key: Option<_>| replay::MemberAsk {
-                id: u64::from(group.ask_id(push, nth)),
+            // What this session declares is the answer of one member more.
+            let own = replay::MemberAsk {
+                id: u64::from(id),
                 keyexprs: true,
-                subscribers: key.is_none(),
-                queryables: key.is_none(),
-                tokens: key.is_some(),
-                key,
+                subscribers: true,
+                queryables: true,
+                tokens,
+                key: None,
             };
-            #[cfg(feature = "liveliness")]
-            if tokens.taken != 0 {
-                let asks = nth.saturating_sub(tokens.taken.into())..nth;
-                for (nth, key) in asks.zip(liveliness_keys(tables(app), group.nth())) {
-                    group.answer_own(push, tables(app), &own(nth, Some(key)));
-                }
-            }
-            group.answer_own(push, tables(app), &own(nth, None));
-            Some((id, tokens, whole))
+            group.answer_own(push, tables(app), &own);
+            Some(id)
         });
         if left != group::Left::All {
             group.owe_ask();
             return false;
         }
-        let Some((id, tokens, whole)) = asked else {
+        let Some(id) = asked else {
             return false;
         };
         group.note_asked(id, tokens);
         #[cfg(feature = "declare")]
-        self.mark_asked(at, tokens, whole);
-        #[cfg(not(feature = "declare"))]
-        let _ = (tokens, whole);
+        self.mark_asked(at, tokens);
         true
     }
 
@@ -15472,7 +15415,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         at: usize,
         push: &group::GroupTx<SinkOf<L>, C>,
         id: wz_session_core::wire_id::InterestId,
-        heard: u8,
+        tokens: bool,
     ) where
         C: Clone,
     {
@@ -15481,52 +15424,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         else {
             return;
         };
-        #[cfg(feature = "liveliness")]
-        let own = || liveliness_keys(tables(&self.app), group.nth()).count();
-        #[cfg(not(feature = "liveliness"))]
-        let own = || 0;
-        let tokens = || (own() == usize::from(heard)).then_some(heard);
-        let Some(tokens) = group.takes_anothers(push, id, tokens) else {
+        if !group.takes_anothers(push, id, tokens) {
             return;
-        };
+        }
         #[cfg(feature = "declare")]
-        self.mark_asked(at, tokens, tokens.taken != 0);
-        #[cfg(not(feature = "declare"))]
-        let _ = tokens;
+        self.mark_asked(at, tokens);
     }
 
     #[cfg(all(feature = "group", feature = "declare"))]
-    fn mark_asked(&mut self, at: usize, tokens: group::TokenAsks, whole: bool) {
-        use wz_session_core::declare::remote::DeclKind;
-        #[cfg(feature = "liveliness")]
-        let Some(nth) = group_at(&self.faces, at).map(GroupFace::nth) else {
-            return;
-        };
+    fn mark_asked(&mut self, at: usize, tokens: bool) {
         let Some(place) = self.faces.get_mut(at) else {
             return;
         };
-        #[cfg(feature = "liveliness")]
-        if tokens.taken == 0 {
-            place.row.peer.remote_mut().mark_entities_unheard();
-            return;
+        let mut remote = place.row.peer.remote_mut();
+        if tokens {
+            remote.mark_unheard(&mut |_, _| true);
+        } else {
+            remote.mark_entities_unheard();
         }
-        #[cfg(not(feature = "liveliness"))]
-        let _ = (tokens, whole);
-        let mut asks = |kind, _key: Option<&str>| match kind {
-            #[cfg(feature = "liveliness")]
-            DeclKind::Token => {
-                whole
-                    && _key.is_none_or(|key| {
-                        tables(&self.app)
-                            .liveliness_subscribers_for(key)
-                            .any(|(_, row)| link_sets::reaches_group(row.links(), nth))
-                    })
-            }
-            #[cfg(not(feature = "liveliness"))]
-            DeclKind::Token => false,
-            DeclKind::Subscriber | DeclKind::Queryable => true,
-        };
-        place.row.peer.remote_mut().mark_unheard(&mut asks);
     }
 
     #[cfg(all(feature = "group", feature = "liveliness", wz_told_at_once))]

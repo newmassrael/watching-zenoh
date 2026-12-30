@@ -2038,6 +2038,23 @@ pub trait EventSink {
         self.sends(true, step);
     }
 
+    /// The last entity id the host's session has handed out, read as the frame of a node of the group
+    /// whose JOIN was not heard yet is kept (`crate::unmet`), with the lock held. Defaults to the last
+    /// there is, for a host that tells nothing by when it came ([`Self::came_after`]).
+    #[cfg(wz_keeps_unmet)]
+    fn given(&self) -> crate::wire_id::EntityId {
+        crate::wire_id::EntityId::MAX
+    }
+
+    /// The records handed from here on came once the host's session had handed out the entity id
+    /// `given` and no later one, as [`Self::given`] answered then: an entity declared since was not
+    /// there to hear them. [`EntityId::MAX`](crate::wire_id::EntityId) for records that come as they are
+    /// handed, as every record does unless this is told. Defaults to nothing.
+    #[cfg(wz_keeps_unmet)]
+    fn came_after(&mut self, given: crate::wire_id::EntityId) {
+        let _ = given;
+    }
+
     /// Whether the host has room for what it keeps beside one more row of a group's member table,
     /// asked as the table grows a row past the most it grew to, before the row is made: a host
     /// that answers `false` has the JOIN refused as one the table has no row for. Defaults to

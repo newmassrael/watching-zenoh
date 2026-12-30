@@ -102,6 +102,18 @@ impl<'s, F: EventSink + ?Sized> Held<'s, F> {
         self.sink.room_for_member()
     }
 
+    /// The last entity id the host's session has handed out ([`EventSink::given`]).
+    #[cfg(wz_keeps_unmet)]
+    pub(crate) fn given(&self) -> crate::wire_id::EntityId {
+        self.sink.given()
+    }
+
+    /// Tell the sink when what is handed from here on came ([`EventSink::came_after`]).
+    #[cfg(wz_keeps_unmet)]
+    pub(crate) fn came_after(&mut self, given: crate::wire_id::EntityId) {
+        self.sink.came_after(given);
+    }
+
     /// The sink, to hand records to.
     #[inline(always)]
     pub fn lend(self) -> &'s mut F {
