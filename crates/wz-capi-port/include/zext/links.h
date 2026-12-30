@@ -1276,9 +1276,13 @@ typedef struct zext_session_counts_t {
   uint64_t frames_refused; /* the frames, and the fragments, received of a
                               group's nodes the session turned away, its table
                               of members full, or let go of as their lease ran
-                              out, until they are members; the frames of a node
-                              whose first JOIN has not come are none, unless
-                              one let go of is away still */
+                              out, until they are members. The frames of a node
+                              whose first JOIN has not come are none, but for
+                              two times when nothing tells them from the ones
+                              above, and they are counted too: while the table
+                              turns nodes away for want of room, and while a
+                              member let go of is away whose place in the table
+                              another node took */
 
   /* Of a history: what the caches of the session's advanced publishers, those
      undeclared since too, no longer have or never had for a subscriber that asks
