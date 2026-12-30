@@ -263,7 +263,7 @@ struct PicoJoin {
     left: usize,
 }
 
-/// [`PicoJoin`] of the JOIN `wire`; `None` where pico refused it.
+/// [`PicoJoin`] of the JOIN `wire`; `None` for one pico refused.
 fn zenoh_pico_reads_join(wire: &[u8]) -> Option<PicoJoin> {
     let (&header, rest) = wire.split_first().expect("a JOIN has a header");
     // SAFETY: the wbuf holds `rest` whole, and the message keeps no reference to the zbuf made of
