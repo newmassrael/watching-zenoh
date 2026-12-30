@@ -517,6 +517,8 @@ struct World {
     net: Arc<Net>,
     subject: Driven,
     peers: Vec<Driven>,
+    /// The limits a peer opens under from here on.
+    peer_limits: SessionLimits,
     clock: SetClock,
     sim: Sim,
 }
@@ -618,6 +620,7 @@ impl World {
             net,
             subject,
             peers: Vec::new(),
+            peer_limits: client_config().limits,
             clock: sim.clock(),
             sim,
         }
@@ -645,6 +648,7 @@ impl World {
                     clock_moves,
                     ..config
                 })
+                .under(self.peer_limits)
                 .dial([self.at]),
             SessionPolicy::defaults(),
             true,

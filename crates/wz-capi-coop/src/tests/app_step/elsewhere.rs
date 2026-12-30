@@ -31,15 +31,25 @@ const BOTH: [CongestionControl; 2] = [CongestionControl::Block, CongestionContro
 /// The session reported on at `at`, `peers` peers beside it, and what each of the sessions hears,
 /// that one first.
 fn world(at: &'static str, peers: usize) -> (World, Vec<Arc<Mutex<Vec<u8>>>>) {
+    world_of(at, peers, client_config().limits)
+}
+
+/// [`world`] of sessions of `limits`.
+fn world_of(
+    at: &'static str,
+    peers: usize,
+    limits: wz_session_core::limits::SessionLimits,
+) -> (World, Vec<Arc<Mutex<Vec<u8>>>>) {
     let mut world = World::listening(
         at,
         peers,
-        client_config().limits,
+        limits,
         SessionPolicy::defaults(),
         true,
         None,
         READ_MS,
     );
+    world.peer_limits = limits;
     for _ in 0..peers {
         world.joins(None);
     }
@@ -333,10 +343,20 @@ fn a_close_sends_what_another_thread_put_first() {
     }
 }
 
-/// How many tokens another thread declares before a close: more than a batch of the link holds, and
-/// no more than a peer keeps of one node.
+/// How many tokens another thread declares before a close: more than the batches of a link hold.
 #[cfg(all(feature = "liveliness", feature = "query", feature = "queryable"))]
-const MANY: usize = 28;
+const MANY: usize = 100;
+
+/// [`world`] over a transport that takes all a test sends before a peer reads: the queue of a build
+/// that states none holds a batch.
+#[cfg(all(feature = "liveliness", feature = "query", feature = "queryable"))]
+fn world_that_takes(at: &'static str, peers: usize) -> World {
+    let mut limits = client_config().limits;
+    limits
+        .select_app_link_queue_bytes(wz_session_core::limit_binding::Quota::at_most(64 * 1024))
+        .expect("a queue of the test's own");
+    world_of(at, peers, limits).0
+}
 
 /// The key of the message numbered `nth`, under [`EVERY`].
 #[cfg(all(feature = "liveliness", feature = "query", feature = "queryable"))]
@@ -378,7 +398,7 @@ fn a_close_tells_each_link_every_token_another_thread_declared() {
     for (at, closes) in EACH.iter().flat_map(|at| [false, true].map(|of| (at, of))) {
         for full in [false, true] {
             let case = format!("{at}, closes: {closes}, full: {full}");
-            let (world, _heard) = world(at, 2);
+            let world = world_that_takes(at, 2);
             let came: Vec<Arc<AtomicUsize>> = (0..2).map(|_| Arc::default()).collect();
             for (peer, came) in world.peers.iter().zip(&came) {
                 let came = Arc::clone(came);
@@ -433,7 +453,7 @@ fn a_close_sends_each_link_every_reply_it_took_and_the_end_of_its_answer() {
 
     for (at, closes) in EACH.iter().flat_map(|at| [false, true].map(|of| (at, of))) {
         let case = format!("{at}, closes: {closes}");
-        let (world, _heard) = world(at, 1);
+        let world = world_that_takes(at, 1);
         let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
         let slot = Arc::clone(&kept);
         super::super::queryable::declare(&world.subject.engine, EVERY, move |engine, _, row| {

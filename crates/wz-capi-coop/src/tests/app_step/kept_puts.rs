@@ -110,6 +110,7 @@ fn coming_up(at: &'static str) -> World {
         net,
         subject,
         peers: vec![peer],
+        peer_limits: client_config().limits,
         clock: sim.clock(),
         sim,
     };
