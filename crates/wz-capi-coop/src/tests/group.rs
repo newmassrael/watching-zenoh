@@ -7275,8 +7275,9 @@ mod alive {
                     let again = again_asks_of(&network, 1).len();
                     hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next));
                     turns.for_ms(BEAT_MS);
-                    // 1/8, 3/8, 5/8 and 7/8 of the lease after it was met, and a lease apart from there on.
-                    let by_the_lease = [1, 3, 5, 7, 15, 23].contains(&join);
+                    // 1/8, 3/8, 5/8 and 7/8 of the lease after it was met, a lease after that, and
+                    // two after that one, past the last JOIN here.
+                    let by_the_lease = [1, 3, 5, 7, 15].contains(&join);
                     let expected = if answered {
                         0
                     } else {
@@ -7550,8 +7551,8 @@ mod alive {
     }
 
     /// A member that answers no ask, as one of zenoh's rules answers none, is asked four times in the
-    /// lease after it was met and a lease apart from there on, for as long as it stands, and is left
-    /// none of the asks to hold. The CONTROL is the member that is heard no more, after whose lease
+    /// lease after it was met, then one, two and four leases apart, and four from there on, for as long
+    /// as it stands, and is left none of the asks to hold. The CONTROL is the member that is heard no more, after whose lease
     /// nothing is asked. Turned red by asks that end while it stands (`AskAgain::APART`), or that go
     /// on past it (`MulticastDispatcher::note_joined`). Run under each seed of `SEEDS`.
     #[test]
@@ -7570,7 +7571,7 @@ mod alive {
             turns.until("the ask as the session joins", || asked().len() == 1);
             // The eighths of the lease after it was met at which it was asked.
             let mut asked_at = Vec::new();
-            for at in (0..80 * EIGHTH_MS).step_by(STEP_MS) {
+            for at in (0..100 * EIGHTH_MS).step_by(STEP_MS) {
                 if at % (2 * EIGHTH_MS) == 0 {
                     hand_in(&network, 1, MEMBER, &beacon(MEMBER));
                 }
@@ -7578,7 +7579,7 @@ mod alive {
                 turns.for_ms(STEP_MS as u64);
                 asked_at.extend((asked().len() > before).then_some((at + STEP_MS) / EIGHTH_MS));
             }
-            let by_the_lease = [1, 3, 5, 7, 15, 23, 31, 39, 47, 55, 63, 71, 79];
+            let by_the_lease = [1, 3, 5, 7, 15, 31, 63, 95];
             assert_eq!(asked_at, by_the_lease, "seed {seed:#x}");
             assert_eq!(
                 asks_of(&network, 1, false),

@@ -695,7 +695,8 @@ impl Deaf {
             Self::For(0) => SOON_MS,
             Self::FirstAsk => lease_ms / 4 + SOON_MS,
             Self::For(ms) if ms < lease_ms => ms + lease_ms / 4 + SOON_MS,
-            Self::For(ms) => ms + lease_ms.max(JOIN_MS) + SOON_MS,
+            // The asks lie four of them apart at the most.
+            Self::For(ms) => ms + 4 * lease_ms.max(JOIN_MS) + SOON_MS,
         }
     }
 }
