@@ -6,7 +6,7 @@
 //! and every join of a group, those up and those let go of; and, in a build that keeps them
 //! (`transport-stats`), the bytes and network messages its links sent and received, under upstream's
 //! names. No link's life resets a count, and one the build does not keep reads
-//! `ZEXT_LINK_LOST_MESSAGES_UNREAD`, never 0. Upstream keeps the same transport counters for a
+//! `ZEXT_COUNT_UNREAD`, never 0. Upstream keeps the same transport counters for a
 //! transport's life and a program reads them through the admin space
 //! (`commons/zenoh-stats/src/stats.rs` @ `fn init_stats`); zenoh-pico keeps none. The capability
 //! `session-counts`; the counts are the engine's (`wz_capi_port::SessionApi::session_counts`),
@@ -19,7 +19,7 @@ pub use wz_capi_port::SessionCounts;
 
 /// What a session counted since it opened (`zext_session_get_counts`), each count saturating.
 /// Sized by the program: a later build appends its fields at the end, and the door writes no
-/// further than `struct_size`. 120 bytes on every target.
+/// further than `struct_size`. 128 bytes on every target.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct zext_session_counts_t {
@@ -51,23 +51,23 @@ const _: () = {
     assert!(offset_of!(zext_session_counts_t, counts.rx_bytes) == 16);
     assert!(offset_of!(zext_session_counts_t, counts.tx_n_msgs) == 24);
     assert!(offset_of!(zext_session_counts_t, counts.rx_n_msgs) == 32);
-    assert!(offset_of!(zext_session_counts_t, counts.tx_n_dropped) == 40);
-    assert!(offset_of!(zext_session_counts_t, counts.rx_n_dropped) == 48);
+    assert!(offset_of!(zext_session_counts_t, counts.links_lost) == 40);
+    assert!(offset_of!(zext_session_counts_t, counts.declared_links_lost) == 48);
     assert!(offset_of!(zext_session_counts_t, counts.messages_lost) == 56);
     assert!(offset_of!(zext_session_counts_t, counts.frames_lost) == 64);
-    assert!(offset_of!(zext_session_counts_t, counts.links_lost) == 72);
-    assert!(offset_of!(zext_session_counts_t, counts.unread_key_lost) == 80);
-    assert!(offset_of!(zext_session_counts_t, counts.numbers_missed) == 88);
-    assert!(offset_of!(zext_session_counts_t, counts.refused_member_frames) == 96);
-    assert!(offset_of!(zext_session_counts_t, counts.history_dropped) == 104);
-    assert!(offset_of!(zext_session_counts_t, counts.history_not_kept) == 112);
-    assert!(size_of::<zext_session_counts_t>() == 120);
+    assert!(offset_of!(zext_session_counts_t, counts.messages_dropped) == 72);
+    assert!(offset_of!(zext_session_counts_t, counts.dispatch_dropped) == 80);
+    assert!(offset_of!(zext_session_counts_t, counts.unread_key_dropped) == 88);
+    assert!(offset_of!(zext_session_counts_t, counts.frames_missed) == 96);
+    assert!(offset_of!(zext_session_counts_t, counts.frames_refused) == 104);
+    assert!(offset_of!(zext_session_counts_t, counts.history_dropped) == 112);
+    assert!(offset_of!(zext_session_counts_t, counts.history_not_kept) == 120);
+    assert!(size_of::<zext_session_counts_t>() == 128);
 };
 
-// SAFETY: `#[repr(C)]`, `struct_size` first. The base is the struct as it was first declared, up to
-// `links_lost`, which a program sized so hands and is still written.
+// SAFETY: `#[repr(C)]`, `struct_size` first.
 unsafe impl SizedOut for zext_session_counts_t {
-    const BASE: usize = core::mem::offset_of!(Self, counts.unread_key_lost);
+    const BASE: usize = core::mem::size_of::<Self>();
 }
 
 /// Write what `session` counted since it opened into `out`, as it stands now, with no callback:
@@ -118,57 +118,17 @@ mod tests {
             rx_bytes: 2,
             tx_n_msgs: 3,
             rx_n_msgs: 4,
-            tx_n_dropped: 5,
-            rx_n_dropped: 6,
+            links_lost: 5,
+            declared_links_lost: 6,
             messages_lost: 7,
             frames_lost: 8,
-            links_lost: 9,
-            unread_key_lost: 10,
-            numbers_missed: 11,
-            refused_member_frames: 12,
-            history_dropped: 13,
-            history_not_kept: 14,
-        }
-    }
-
-    /// The counts the struct was first declared without, in the order it appended them.
-    fn appended(counts: &SessionCounts) -> [u64; 5] {
-        [
-            counts.unread_key_lost,
-            counts.numbers_missed,
-            counts.refused_member_frames,
-            counts.history_dropped,
-            counts.history_not_kept,
-        ]
-    }
-
-    /// A program sized before a count is written up to it, and nothing past what it sized: one of
-    /// the first 80 bytes reads `links_lost` last. Turned red by a base the struct grew, which
-    /// refuses that program, or by a door that writes past the program's size.
-    #[test]
-    fn a_program_sized_before_a_count_is_written_up_to_it() {
-        const HELD: u64 = 0xA5A5;
-        const COUNT: usize = core::mem::size_of::<u64>();
-        for told in 0..=5usize {
-            let struct_size = 80 + told * COUNT;
-            let mut held = zext_session_counts_t {
-                struct_size,
-                ..zext_session_counts_t::of(SessionCounts {
-                    unread_key_lost: HELD,
-                    numbers_missed: HELD,
-                    refused_member_frames: HELD,
-                    history_dropped: HELD,
-                    history_not_kept: HELD,
-                    ..SessionCounts::NONE_KEPT
-                })
-            };
-            // SAFETY: `held` is a live struct of no fewer bytes than its `struct_size`.
-            let out = unsafe { Out::of(&mut held) }.expect("a struct of the base is written");
-            out.put(&zext_session_counts_t::of(distinct()));
-            assert_eq!((held.struct_size, held.counts.links_lost), (struct_size, 9));
-            let mut expected = [HELD; 5];
-            expected[..told].copy_from_slice(&appended(&distinct())[..told]);
-            assert_eq!(appended(&held.counts), expected, "{struct_size} bytes");
+            messages_dropped: 9,
+            dispatch_dropped: 10,
+            unread_key_dropped: 11,
+            frames_missed: 12,
+            frames_refused: 13,
+            history_dropped: 14,
+            history_not_kept: 15,
         }
     }
 
@@ -249,13 +209,12 @@ mod world_tests {
     }
 
     /// What a build with no transport counters does not keep of `counts`, each read as such.
-    fn transport_counts(counts: &SessionCounts) -> [u64; 5] {
+    fn transport_counts(counts: &SessionCounts) -> [u64; 4] {
         [
             counts.tx_bytes,
             counts.rx_bytes,
             counts.tx_n_msgs,
             counts.rx_n_msgs,
-            counts.tx_n_dropped,
         ]
     }
 
@@ -282,14 +241,18 @@ mod world_tests {
             "CONTROL: the link stands and the world's links write every frame"
         );
         assert_eq!(
-            (up.rx_n_dropped, up.unread_key_lost),
-            (0, 0),
+            (
+                up.messages_dropped,
+                up.dispatch_dropped,
+                up.unread_key_dropped
+            ),
+            (0, 0, 0),
             "nor was anything received let go of"
         );
-        // The five are kept together or not at all, whichever crate of the build asks for them.
+        // The four are kept together or not at all, whichever crate of the build asks for them.
         assert_eq!(
             transport_counts(&up).map(|count| count == SessionCounts::UNREAD),
-            [up.tx_bytes == SessionCounts::UNREAD; 5],
+            [up.tx_bytes == SessionCounts::UNREAD; 4],
             "{up:?}"
         );
 
@@ -304,8 +267,21 @@ mod world_tests {
         assert_eq!(code, Z_OK);
         assert_eq!(gone.links_lost, 1, "{gone:?}");
         assert_eq!(
-            (gone.rx_n_dropped, gone.unread_key_lost),
-            (0, 0),
+            gone.declared_links_lost,
+            if cfg!(feature = "link-loss-detail") {
+                1
+            } else {
+                SessionCounts::UNREAD
+            },
+            "{gone:?}"
+        );
+        assert_eq!(
+            (
+                gone.messages_dropped,
+                gone.dispatch_dropped,
+                gone.unread_key_dropped
+            ),
+            (0, 0, 0),
             "{gone:?}"
         );
         assert!(

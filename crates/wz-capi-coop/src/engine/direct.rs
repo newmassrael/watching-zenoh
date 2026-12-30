@@ -23645,7 +23645,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The one place every message comes to that was let go of for naming its key by `number`, which
     /// its sender is not known to have said the key of: `tag` is the group's member that sent it to
     /// the group of face `face`, `0` for the peer of the face's link. It is counted
-    /// (`SessionCounts::unread_key_lost`, and among `SessionCounts::rx_n_dropped`), the log is told,
+    /// (`SessionCounts::unread_key_dropped`), the log is told,
     /// and the peer of a link that may lose a declaration is asked for what was lost (`wz_session_core::reask`). A
     /// link that brings each message once asks nothing: its peer never said the key.
     #[cfg(any(
@@ -23666,7 +23666,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         #[cfg(feature = "session-counts")]
         {
-            core.engine.unread_key_lost = core.engine.unread_key_lost.saturating_add(1);
+            core.engine.unread_key_dropped = core.engine.unread_key_dropped.saturating_add(1);
         }
         super::dropped::count(core);
         // A group's member is asked by the group's own notes (`GroupNotes::note_unread`).

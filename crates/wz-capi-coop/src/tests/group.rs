@@ -674,7 +674,10 @@ fn lost_messages_of_a_group_member_are_its_group_links() {
         let (row, _, facts) = SessionApi::face_link_facts_at(&*first, 0).expect("the member's row");
         assert!(row.is_multicast, "CONTROL: the row is the member's");
         assert_eq!(facts.role, LinkRole::Group);
-        assert_eq!(facts.lost_frames, None, "no member's frames are counted");
+        assert_eq!(
+            facts.frames_lost_this_life, None,
+            "no member's frames are counted"
+        );
         assert_eq!(
             facts.messages_lost_this_life,
             Some(0),
@@ -686,16 +689,8 @@ fn lost_messages_of_a_group_member_are_its_group_links() {
         );
         assert_eq!(
             SessionApi::session_link_counts(&*first),
-            wz_capi_port::SessionLinkCounts {
-                links_lost: 0,
-                dispatch_lost: if cfg!(feature = "link-dispatch") {
-                    0
-                } else {
-                    wz_capi_port::SessionLinkCounts::UNREAD
-                },
-                ..wz_capi_port::SessionLinkCounts::default()
-            },
-            "the group's link counted by the session"
+            wz_capi_port::SessionLinkCounts::default(),
+            "the group's link is no unicast link, and lost none"
         );
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);
@@ -3201,8 +3196,13 @@ fn what_a_group_counted_stays_in_the_session_counts_across_a_join_again() {
         );
         for counts in [&before, &again] {
             assert_eq!(
-                (counts.links_lost, counts.messages_lost, counts.rx_n_dropped),
-                (0, 0, 0),
+                (
+                    counts.links_lost,
+                    counts.messages_lost,
+                    counts.messages_dropped,
+                    counts.unread_key_dropped
+                ),
+                (0, 0, 0, 0),
                 "a group's join is no unicast link, and none was lost: {counts:?}"
             );
         }

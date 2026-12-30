@@ -64,14 +64,15 @@ fn never_fell(earlier: &SessionCounts, later: &SessionCounts) -> bool {
             counts.rx_bytes,
             counts.tx_n_msgs,
             counts.rx_n_msgs,
-            counts.tx_n_dropped,
-            counts.rx_n_dropped,
+            counts.links_lost,
+            counts.declared_links_lost,
             counts.messages_lost,
             counts.frames_lost,
-            counts.links_lost,
-            counts.unread_key_lost,
-            counts.numbers_missed,
-            counts.refused_member_frames,
+            counts.messages_dropped,
+            counts.dispatch_dropped,
+            counts.unread_key_dropped,
+            counts.frames_missed,
+            counts.frames_refused,
             counts.history_dropped,
             counts.history_not_kept,
         ]
@@ -91,7 +92,6 @@ fn read_as_kept(counts: &SessionCounts, case: &str) {
         counts.rx_bytes,
         counts.tx_n_msgs,
         counts.rx_n_msgs,
-        counts.tx_n_dropped,
     ];
     if cfg!(feature = "transport-stats") {
         assert!(
@@ -99,16 +99,22 @@ fn read_as_kept(counts: &SessionCounts, case: &str) {
             "{case}: {counts:?}"
         );
     } else {
-        assert_eq!(transport, [SessionCounts::UNREAD; 5], "{case}: {counts:?}");
+        assert_eq!(transport, [SessionCounts::UNREAD; 4], "{case}: {counts:?}");
     }
     assert_eq!(
         [
-            counts.rx_n_dropped,
             counts.messages_lost,
             counts.frames_lost,
-            counts.unread_key_lost,
+            counts.messages_dropped,
+            counts.dispatch_dropped,
+            counts.unread_key_dropped,
         ],
-        [0; 4],
+        [0; 5],
+        "{case}: {counts:?}"
+    );
+    assert_eq!(
+        counts.declared_links_lost == SessionCounts::UNREAD,
+        !cfg!(feature = "link-loss-detail"),
         "{case}: {counts:?}"
     );
 }

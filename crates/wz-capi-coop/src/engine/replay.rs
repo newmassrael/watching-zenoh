@@ -1891,7 +1891,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         };
         let told_face = super::FaceRec::told_face(face);
-        #[cfg(feature = "link-loss-detail")]
+        #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
         face.facts.declare_to();
         let peer_asks = face.replay.asks();
         let mut offer = Offer {
@@ -2462,7 +2462,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "router")]
         if !self.engine.tells_faces() {
             // The router tells the peer what it declares for the session from here on.
-            #[cfg(feature = "link-loss-detail")]
+            #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
             if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
                 face.facts.declare_to();
             }
@@ -2656,7 +2656,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Some(OwedWalk::new(at, told_face, telling, budget))
                 }
             };
-            #[cfg(feature = "link-loss-detail")]
+            #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
             face.facts.declare_to();
             let ended = match walk {
                 None => WriteEnd::Done,

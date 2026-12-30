@@ -37,7 +37,7 @@ pub struct LinkFacts {
     /// (`wz_session_core::transport_tx::LinkTx::lost_frames`), `None` where the engine keeps no
     /// count for the link: a group's member, whose frames the group's link sends, or an engine
     /// that keeps none.
-    pub lost_frames: Option<u64>,
+    pub frames_lost_this_life: Option<u64>,
     /// The network messages sent for the link that the session did not put on the wire in the
     /// link's current life, for any cause on its own side and whatever their senders were told, a
     /// message sent in fragments counted once
@@ -54,7 +54,7 @@ pub struct LinkFacts {
     /// taken out for a newer one, or left waiting when the session ended, every link of the path
     /// reporting its path's lane. `None` for a link whose path runs no dispatch task, and where
     /// the engine runs none.
-    pub dispatch_lost: Option<u64>,
+    pub dispatch_dropped: Option<u64>,
     /// The data messages the link lost in its current life after a frame had taken them
     /// (`wz_session_core::transport_tx::LinkTx::framed_data_lost_this_life`): what was dropped
     /// for want of room before that, and a control message, are none of them. `None` where the
@@ -75,10 +75,10 @@ impl LinkFacts {
                 LinkRole::Unstated
             },
             declarations_synced: false,
-            lost_frames: None,
+            frames_lost_this_life: None,
             messages_lost_this_life: None,
             messages_lost_every_life: None,
-            dispatch_lost: None,
+            dispatch_dropped: None,
             #[cfg(feature = "link-loss-detail")]
             framed_data_lost_this_life: None,
         }
@@ -97,7 +97,7 @@ impl LinkFacts {
 
 /// What an engine counts of its links as a whole ([`crate::SessionApi::session_link_counts`]): its
 /// unicast links that are up, by the end that opened each and by whether its declarations are
-/// synced, with what they and the links of the groups it joined lost, and the links that went. A
+/// synced, with what they and the links of the groups it joined lost in their current lives. A
 /// group's members, and a link whose role the engine cannot say, are counted in none.
 ///
 /// The counts are the body of the struct an ABI writes for its program (`zext_session_links_t`,
@@ -116,51 +116,32 @@ pub struct SessionLinkCounts {
     pub accepted_synced: usize,
     /// The frames the counted links did not write, summed, saturating. A link whose count the
     /// engine does not keep adds none.
-    pub lost_frames: u64,
+    pub frames_lost_this_life: u64,
     /// The messages the counted links lost in their current lives, and those the links of the
     /// groups the session joined lost in their joins', each group's link once however many members
     /// it has, summed, saturating. A link whose count the engine does not keep adds none.
     pub messages_lost_this_life: u64,
-    /// The unicast links of the session that went since it opened, each departure of a link that
-    /// came up counted (a link that comes back and goes again counts again), saturating, whether
-    /// or not a watcher of the links was set; no link's life resets it. [`Self::UNREAD`] where the
-    /// engine keeps no such count.
-    pub links_lost: u64,
     /// The data messages those links and groups lost after a frame had taken them, summed as
-    /// [`Self::messages_lost_this_life`] is. A detail of a loss, 0 in a build without
+    /// [`Self::messages_lost_this_life`] is; [`Self::UNREAD`] in a build without
     /// `link-loss-detail`.
     pub framed_data_lost_this_life: u64,
-    /// Of [`Self::links_lost`], the links whose peer the session had begun to tell its
-    /// declarations before they went: its first send of them was made ready, or it had none to
-    /// send and its telling ended. Saturating. A detail of a loss, as the count before it.
-    pub declared_links_lost: u32,
-    /// What the ABI tells its program of the two details of a loss, in the ABI's own number: its
-    /// to write, and 0 as an engine leaves it.
-    pub loss_detail_result: i8,
-    /// Zero: the bytes a C compiler would pad the struct with.
-    pub reserved: [u8; 3],
-    /// The samples the dispatch lanes of the session's paths lost since it opened, summed,
-    /// saturating; [`Self::UNREAD`] where the engine runs no dispatch task. Each link of a path
-    /// reports its path's lane, so no sum over the links is this.
-    pub dispatch_lost: u64,
 }
 
 impl Default for SessionLinkCounts {
-    /// No link counted, and no count kept of what the engine may not keep.
+    /// No link counted, and what the build keeps no count of said so.
     fn default() -> Self {
         Self {
             dialled: 0,
             accepted: 0,
             dialled_synced: 0,
             accepted_synced: 0,
-            lost_frames: 0,
+            frames_lost_this_life: 0,
             messages_lost_this_life: 0,
-            links_lost: Self::UNREAD,
-            framed_data_lost_this_life: 0,
-            declared_links_lost: 0,
-            loss_detail_result: 0,
-            reserved: [0; 3],
-            dispatch_lost: Self::UNREAD,
+            framed_data_lost_this_life: if cfg!(feature = "link-loss-detail") {
+                0
+            } else {
+                Self::UNREAD
+            },
         }
     }
 }
@@ -187,9 +168,9 @@ impl SessionLinkCounts {
         self.accepted = self.accepted.wrapping_add(of(accepted));
         self.dialled_synced = self.dialled_synced.wrapping_add(of(dialled & synced));
         self.accepted_synced = self.accepted_synced.wrapping_add(of(accepted & synced));
-        self.lost_frames = self
-            .lost_frames
-            .saturating_add(facts.lost_frames.unwrap_or(0));
+        self.frames_lost_this_life = self
+            .frames_lost_this_life
+            .saturating_add(facts.frames_lost_this_life.unwrap_or(0));
         self.add_messages_lost(facts.messages_lost_this_life.unwrap_or(0));
         #[cfg(feature = "link-loss-detail")]
         {
@@ -208,12 +189,13 @@ impl SessionLinkCounts {
 
 /// What a session counted since its open ([`crate::SessionApi::session_counts`]), over every link
 /// it held and every join of a group, those up and those let go of: no link's life resets a count,
-/// and each saturates. The transport counters carry upstream's names and quantities
-/// (`commons/zenoh-stats/src/stats.rs` @ `fn init_stats`), which upstream keeps for a
-/// transport's life alone. A count the engine does not keep reads [`Self::UNREAD`], never as none:
-/// the first five are kept by a build with `transport-stats` alone. The body of the struct an ABI
-/// writes (`zext_session_counts_t`), as [`SessionLinkCounts`] is of its own: the fields keep their
-/// order.
+/// and each saturates. In a name, `lost` is what was not sent, `dropped` what was received and let
+/// go of, `missed` what never arrived and `refused` what was turned away. The transport counters
+/// carry upstream's names and quantities (`commons/zenoh-stats/src/stats.rs` @ `fn init_stats`),
+/// which upstream keeps for a transport's life alone. A count the engine does not keep reads
+/// [`Self::UNREAD`], never as none: the first four are kept by a build with `transport-stats`
+/// alone. The body of the struct an ABI writes (`zext_session_counts_t`), as
+/// [`SessionLinkCounts`] is of its own: the fields keep their order.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionCounts {
@@ -225,29 +207,37 @@ pub struct SessionCounts {
     pub tx_n_msgs: u64,
     /// The network messages received.
     pub rx_n_msgs: u64,
-    /// The messages the transport did not put on the wire: those dropped for want of room, and
-    /// the writes a link refused.
-    pub tx_n_dropped: u64,
-    /// The messages the session received whole or in part and let go of, each once, whatever the
-    /// cause: for a limit of its own (a key, a value or a query longer than it reads, a message in
-    /// more fragments than it holds, rows that were full), or for what it could not read. Those of
-    /// [`Self::unread_key_lost`] are among them.
-    pub rx_n_dropped: u64,
+    /// The unicast links of the session that went since it opened, each departure of a link that
+    /// came up counted (a link that comes back and goes again counts again), whether or not a
+    /// watcher of the links was set.
+    pub links_lost: u64,
+    /// Of [`Self::links_lost`], the links whose peer the session had begun to tell its
+    /// declarations before they went: its first send of them was made ready, or it had none to
+    /// send and its telling ended. Kept by a build with `link-loss-detail`.
+    pub declared_links_lost: u64,
     /// The network messages sent for a link that the session did not put on the wire, for any
     /// cause on its own side, summed over every life of every link and every join of a group.
     pub messages_lost: u64,
     /// The frames the session handed a link that the link did not write, over every link.
     pub frames_lost: u64,
-    /// The unicast links of the session that came up and went (`SessionLinkCounts::links_lost`).
-    pub links_lost: u64,
+    /// The messages the session received whole or in part and let go of, each once, whatever the
+    /// cause but for those of the two counts after this one, which hold nothing in common with it:
+    /// for a limit of its own (a key, a value or a query longer than it reads, a message in more
+    /// fragments than it holds, rows that were full), or for what it could not read.
+    pub messages_dropped: u64,
+    /// The samples received that the dispatch lanes of the session's paths let go of, summed; none
+    /// where the engine runs no dispatch task. Each link of a path reports its path's lane
+    /// ([`LinkFacts::dispatch_dropped`]), so no sum over the links is this.
+    pub dispatch_dropped: u64,
     /// The messages the session let go of for naming their key by a number it could not read: one of
     /// a group's member that says another list of keys, or one its sender is not known to have
     /// declared nor the session's list to hold. Of a link's peer and of a group's member alike.
-    pub unread_key_lost: u64,
-    /// The numbers of a peer's messages the session never received.
-    pub numbers_missed: u64,
-    /// The frames received of a group's member the session refuses.
-    pub refused_member_frames: u64,
+    pub unread_key_dropped: u64,
+    /// The frames of the session's peers and of its groups' members that never arrived: the numbers
+    /// a `Frame` or a `Fragment` takes, one each, that the next one left out.
+    pub frames_missed: u64,
+    /// The frames received of a group's nodes the session turned away.
+    pub frames_refused: u64,
     /// The samples of a history a cache let go of before its subscriber heard them.
     pub history_dropped: u64,
     /// The puts a cache sent and did not keep.
@@ -264,14 +254,15 @@ impl SessionCounts {
         rx_bytes: Self::UNREAD,
         tx_n_msgs: Self::UNREAD,
         rx_n_msgs: Self::UNREAD,
-        tx_n_dropped: Self::UNREAD,
-        rx_n_dropped: Self::UNREAD,
+        links_lost: Self::UNREAD,
+        declared_links_lost: Self::UNREAD,
         messages_lost: Self::UNREAD,
         frames_lost: Self::UNREAD,
-        links_lost: Self::UNREAD,
-        unread_key_lost: Self::UNREAD,
-        numbers_missed: Self::UNREAD,
-        refused_member_frames: Self::UNREAD,
+        messages_dropped: Self::UNREAD,
+        dispatch_dropped: Self::UNREAD,
+        unread_key_dropped: Self::UNREAD,
+        frames_missed: Self::UNREAD,
+        frames_refused: Self::UNREAD,
         history_dropped: Self::UNREAD,
         history_not_kept: Self::UNREAD,
     };
@@ -309,10 +300,10 @@ mod tests {
             LinkFacts {
                 role: LinkRole::Group,
                 declarations_synced: false,
-                lost_frames: None,
+                frames_lost_this_life: None,
                 messages_lost_this_life: None,
                 messages_lost_every_life: None,
-                dispatch_lost: None,
+                dispatch_dropped: None,
                 #[cfg(feature = "link-loss-detail")]
                 framed_data_lost_this_life: None,
             }
@@ -322,10 +313,10 @@ mod tests {
             LinkFacts {
                 role: LinkRole::Unstated,
                 declarations_synced: false,
-                lost_frames: None,
+                frames_lost_this_life: None,
                 messages_lost_this_life: None,
                 messages_lost_every_life: None,
-                dispatch_lost: None,
+                dispatch_dropped: None,
                 #[cfg(feature = "link-loss-detail")]
                 framed_data_lost_this_life: None,
             }
@@ -362,10 +353,10 @@ mod tests {
         LinkFacts {
             role,
             declarations_synced,
-            lost_frames: Some(1),
+            frames_lost_this_life: Some(1),
             messages_lost_this_life: Some(2),
             messages_lost_every_life: Some(64),
-            dispatch_lost: Some(64),
+            dispatch_dropped: Some(64),
             #[cfg(feature = "link-loss-detail")]
             framed_data_lost_this_life: Some(3),
         }
@@ -405,7 +396,7 @@ mod tests {
                 accepted: 4,
                 dialled_synced: 1,
                 accepted_synced: 1,
-                lost_frames: 5,
+                frames_lost_this_life: 5,
                 messages_lost_this_life: 10,
                 #[cfg(feature = "link-loss-detail")]
                 framed_data_lost_this_life: 15,
@@ -422,7 +413,7 @@ mod tests {
         let mut counts = SessionLinkCounts::default();
         counts.count(&lossy(LinkRole::Accepted, true), 2);
         assert_eq!((counts.accepted, counts.accepted_synced), (2, 2));
-        assert_eq!(counts.lost_frames, 1);
+        assert_eq!(counts.frames_lost_this_life, 1);
         assert_eq!(counts.messages_lost_this_life, 2);
         #[cfg(feature = "link-loss-detail")]
         assert_eq!(counts.framed_data_lost_this_life, 3);
@@ -439,13 +430,13 @@ mod tests {
         counts.add_messages_lost(u64::MAX - 1);
         assert_eq!(counts.messages_lost_this_life, u64::MAX);
         let most = LinkFacts {
-            lost_frames: Some(u64::MAX),
+            frames_lost_this_life: Some(u64::MAX),
             #[cfg(feature = "link-loss-detail")]
             framed_data_lost_this_life: Some(u64::MAX),
             ..lossy(LinkRole::Dialled, false)
         };
         counts.count(&most, 1);
-        assert_eq!(counts.lost_frames, u64::MAX);
+        assert_eq!(counts.frames_lost_this_life, u64::MAX);
         #[cfg(feature = "link-loss-detail")]
         assert_eq!(counts.framed_data_lost_this_life, u64::MAX);
     }
