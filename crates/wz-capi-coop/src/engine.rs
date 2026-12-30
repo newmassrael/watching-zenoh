@@ -26393,12 +26393,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if let Err(why) = link_sets::refused_of_query(query, || self.refuses_links()) {
                     break 'legs Err(why.into());
                 }
-                // In the router role the router asks the faces for the session: the walk notes no face
-                // a report could name.
-                #[cfg(all(feature = "link-report", feature = "router"))]
-                if query.states_link_report() && self.router().is_some() {
-                    break 'legs Err(wz_capi_port::StatementNotHonoured::LinkReport.into());
-                }
             }
             let reach = self.reach_of_get(order);
             // What the get reads of the session before its first leg (the row of its own Final, the

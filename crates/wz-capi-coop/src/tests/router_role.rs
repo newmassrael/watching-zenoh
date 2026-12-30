@@ -849,40 +849,6 @@ fn a_node_turned_late_still_ticks_once_a_period() {
     });
 }
 
-/// A routing session refuses a get that asks for a report of its sends link by link, by name, and
-/// notes nothing in it: its router asks the faces for it, so no face's send is the session's to
-/// note. The CONTROL is the same get stating no report, which is asked. Turned red by a router's
-/// get that takes a report it leaves empty (`Session::issue_order`).
-#[cfg(all(feature = "link-report", feature = "query"))]
-#[test]
-fn a_routing_sessions_get_refuses_a_report_of_its_links() {
-    use wz_session_core::query_options::{QueryOptions, QueryOptionsOf};
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (hub, _) = handed_hub(&sim, sim.open_ip_on(hub_host(), node_config()));
-        let (asked, _) = super::get::ask(&*hub, "demo/report/x", &QueryOptions::get(), None);
-        assert!(
-            asked.is_ok(),
-            "CONTROL: a get stating no report is asked: {asked:?}"
-        );
-        let reported = super::get::Reported::with_room(2);
-        let opts: QueryOptionsOf<'_> = QueryOptions::get();
-        let (refused, _) = super::get::ask(
-            &*hub,
-            "demo/report/x",
-            &opts.with_link_report(&reported),
-            None,
-        );
-        assert_eq!(
-            refused,
-            Err(wz_capi_port::Refusal::NotHonoured(
-                wz_capi_port::StatementNotHonoured::LinkReport
-            ))
-        );
-        assert!(reported.entries().is_empty(), "nothing noted");
-    });
-}
-
 /// A routing session refuses a set of links, a retry and the all-or-none form by name, whatever its
 /// policies say: its router sends by its own tables on every face they name, so each would be taken
 /// and kept by nothing, and what a set limits would go to the faces it leaves out. A put of each
@@ -3807,7 +3773,7 @@ mod routed_queries {
     /// The report of the routing session's get names each face its router asked by what the face's
     /// link made of it: D's took the request, and C's, full to the end of the wait, dropped it. The
     /// CONTROL is the same get while both have room. Turned red by a request the router sends itself,
-    /// which no report is told of.
+    /// which no report is told of, or by a routing session that refuses the report.
     #[cfg(feature = "link-report")]
     #[test]
     fn the_routing_sessions_gets_report_names_each_face_its_router_asked() {
