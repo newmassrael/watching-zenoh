@@ -261,57 +261,51 @@ fn replies_of_another_thread_past_a_batch_leave_the_group_what_it_took() {
 /// key each names is longer, one session for each: what those calls come to ends at every byte about the
 /// end of a batch, the last few the end of an answer takes among them.
 const CLOSED_AFTER: usize = 10;
-const LONGER: core::ops::Range<usize> = 40..150;
+const LONGER: core::ops::Range<usize> = 40..200;
 
 /// Have a session `readied` for it close with no step after ten calls another thread makes by `sends`,
-/// each naming a key of its number, at every length of [`LONGER`]: the messages it answered it took leave
-/// in the close, in their order, and `ends` Finals with them. CONTROL: at some length every call was taken
-/// and at some length one was refused, so the walk crosses the end of a batch, and none leaves before the
+/// each naming a key of its number, at every length of [`LONGER`], and `judge` what each call was
+/// answered and what left in the close, which says whether one batch held all of it. CONTROL: one did at
+/// some length and not at another, so the walk crosses the end of a batch, and nothing leaves before the
 /// close.
-fn a_close_leaves_what_was_taken<R>(
+fn closes_behind<R>(
     case: &str,
-    ends: usize,
     readied: impl Fn(&Member) -> R,
     sends: impl Fn(&Engine, &R, usize, usize) -> bool,
+    judge: impl Fn(&str, &[bool], &[Vec<u8>]) -> bool,
 ) {
     each_seed(|seed| {
-        let mut crossed = [false; 2];
+        let mut within = [false; 2];
         for more in LONGER {
             let case = format!("{case}, {more} longer");
             let member = Member::over(seed, Some(this_thread));
             let _ = member.engine.step_reported(0).expect("the member steps");
             let ready = readied(&member);
-            let before = member.stack.took.lock().unwrap().len();
-            let took: Vec<bool> = elsewhere(|| {
+            let took = || member.stack.took.lock().unwrap();
+            let before = took().len();
+            let answered: Vec<bool> = elsewhere(|| {
                 let calls = 0..CLOSED_AFTER;
                 calls
                     .map(|nth| sends(&member.engine, &ready, nth, more))
                     .collect()
             });
-            assert_eq!(
-                member.stack.took.lock().unwrap().len(),
-                before,
-                "CONTROL: {case}"
-            );
-            let held = took.iter().take_while(|took| **took).count();
-            assert!(!took[held..].contains(&true), "{case}: {took:?}");
-            crossed[usize::from(held < CLOSED_AFTER)] = true;
+            assert_eq!(took().len(), before, "CONTROL: {case}");
             SessionDrive::close(&*member.engine);
-            let left = member.stack.took.lock().unwrap()[before..].to_vec();
-            let whole: Vec<usize> = (0..held).collect();
-            assert_eq!(numbers_in(&left), whole, "{case}: {held} were taken");
-            let mut finals = 0;
-            for datagram in &left {
-                walk_datagram(datagram, |message| {
-                    finals +=
-                        usize::from(matches!(message, Some(NetworkMessage::ResponseFinal(_))));
-                });
-            }
-            assert_eq!(finals, ends, "{case}: {held} were taken");
+            within[usize::from(judge(&case, &answered, &took()[before..]))] = true;
             member.transport.end_drive(this_thread());
         }
-        assert_eq!(crossed, [true; 2], "CONTROL: {case}");
+        assert_eq!(within, [true; 2], "CONTROL: {case}");
     });
+}
+
+/// Each message the session `answered` it took `left`, in their order and with none of the others, which
+/// are the last ones: whether it took all of them.
+fn what_was_taken_left(case: &str, answered: &[bool], left: &[Vec<u8>]) -> bool {
+    let held = answered.iter().take_while(|took| **took).count();
+    assert!(!answered[held..].contains(&true), "{case}: {answered:?}");
+    let whole: Vec<usize> = (0..held).collect();
+    assert_eq!(numbers_in(left), whole, "{case}: {held} were taken");
+    held == answered.len()
 }
 
 /// The puts of either class, the deletes and the gets another thread's calls were told taken leave as the
@@ -320,18 +314,16 @@ fn a_close_leaves_what_was_taken<R>(
 fn a_close_sends_the_group_each_put_delete_and_get_it_took() {
     for (congestion, ..) in CLASSES {
         for options in [PublishOptions::put, PublishOptions::del] {
-            let case = format!("{congestion:?}, {:?}", options());
-            a_close_leaves_what_was_taken(
-                &case,
-                0,
+            closes_behind(
+                &format!("{congestion:?}, {:?}", options()),
                 |_| (),
                 |engine, (), nth, more| publishes(engine, nth, more, &[], options(), congestion),
+                what_was_taken_left,
             );
         }
     }
-    a_close_leaves_what_was_taken(
+    closes_behind(
         "gets",
-        0,
         |_| (),
         |engine, (), nth, more| {
             let options = crate::tests::get::remote_get();
@@ -340,17 +332,18 @@ fn a_close_sends_the_group_each_put_delete_and_get_it_took() {
             let issued = engine.issue_get(&order, None, ReplyCallback::shared(|_| {}));
             issued.is_ok_and(|links| links > 0)
         },
+        what_was_taken_left,
     );
 }
 
 /// The replies another thread makes, each to a query of its own that it then lets go of, leave as the
 /// session closes with no step after them, and the end of each answer with them: a member that holds the
 /// replies of its get until the answer ends would hear none of an answer whose end stayed behind.
+/// Turned red by a close that leaves the Finals in their queries' rows (`Session::write_group_rows`).
 #[test]
 fn a_close_sends_the_group_each_reply_it_took_and_the_end_of_its_answer() {
-    a_close_leaves_what_was_taken(
+    closes_behind(
         "replies",
-        CLOSED_AFTER,
         |member| {
             hears(member, &beacon(ASKS));
             let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
@@ -377,21 +370,44 @@ fn a_close_sends_the_group_each_reply_it_took_and_the_end_of_its_answer() {
             engine.release_query(kept[nth]);
             sent.is_ok()
         },
+        |case, answered, left| {
+            let mut finals = 0;
+            for datagram in left {
+                walk_datagram(datagram, |message| {
+                    let last = matches!(message, Some(NetworkMessage::ResponseFinal(_)));
+                    finals += usize::from(last);
+                });
+            }
+            assert_eq!(finals, answered.len(), "{case}: an answer's end");
+            what_was_taken_left(case, answered, left)
+        },
     );
 }
 
-/// The declarations another thread makes leave as the session closes with no step after them.
+/// The declarations another thread makes, which a session never refuses, all leave as the session closes
+/// with no step after them: those the batch held, and behind them all that stand, told again for the ones
+/// past it. Turned red by a close that leaves what its group had no room for untold
+/// (`Session::write_group_rows`).
 #[test]
 fn a_close_tells_the_group_each_declaration_it_took() {
-    a_close_leaves_what_was_taken(
+    closes_behind(
         "tokens",
-        0,
         |_| (),
         |engine, (), nth, more| {
             let (key, ask) = (key_of(nth, more), ListenerAsk::token(()));
             engine
                 .declare_entity_on_wire(&key, WireKey::literal(), None, ask)
                 .is_ok()
+        },
+        |case, answered, left| {
+            assert!(!answered.contains(&false), "{case}: {answered:?}");
+            let left = numbers_in(left);
+            let again = left.len().checked_sub(answered.len());
+            let again = again.unwrap_or_else(|| panic!("{case}: only {left:?} left"));
+            assert!(again < answered.len(), "{case}: {left:?}");
+            let whole: Vec<usize> = (0..again).chain(0..answered.len()).collect();
+            assert_eq!(left, whole, "{case}");
+            again == 0
         },
     );
 }
