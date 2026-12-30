@@ -589,6 +589,7 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-group-tx-coalesce",
             "carries-connect-joins-group",
             "carries-group-link-once",
+            "carries-group-key-form",
             "carries-close-tells-peers",
             "carries-initial-final-every-peer-link",
             "carries-declaration-sync-lose-link",

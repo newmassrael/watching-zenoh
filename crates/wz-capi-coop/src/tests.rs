@@ -9125,6 +9125,17 @@ mod group_stack;
     any(feature = "threads", feature = "multicast-send-hold")
 ))]
 mod group_said;
+// The keys of a group named by the list its members share, in both forms of the engine's calls.
+#[cfg(all(
+    feature = "group-key-form",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+mod group_key_form;
 // Members that open together, in both forms of the engine's calls.
 #[cfg(all(
     feature = "group",

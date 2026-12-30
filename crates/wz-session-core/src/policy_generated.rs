@@ -1961,6 +1961,61 @@ impl Default for LossClose {
     }
 }
 
+/// `group-key-form`: How a session names its keys to the groups it holds. `whole` names
+/// each whole, or by the declaration the group was told where multicast declarations are
+/// on, as zenoh-pico does. `shared` names it by the list of keys every node of the
+/// deployment holds (the shared-key-ids capability): a put, a get, a reply, an Interest and
+/// a declaration name a key of the list by its number, or by the number of the entry it
+/// goes on from and the rest, whichever is shorter than the whole key, and no declaration
+/// of a key of the list goes ahead of them, so a member that joins late reads them too. A
+/// key outside the list is named as under `whole`, and what a routing node hands on to a
+/// group names its keys whole. The session's JOIN says which list it holds. A member that
+/// says another in its own is still sent the numbers, reads none of them, and none of its
+/// numbers is read in this session's list; one that says none is held to share the list,
+/// and its numbers are read by it. The log names each such member once. Every member of the
+/// group holds the list: a zenoh-pico without it leaves the group and joins it again at
+/// each number it is sent, and hears little of what is named whole either, and a zenoh
+/// drops what is named by a number. A JOIN does not tell either from a node that holds the
+/// list and does not say so. A session opened with `shared` and no list is refused, and so
+/// is one in a build without the group-key-form capability, which has only `whole`. A link
+/// is named keys as key-wire-form says, whatever this one.
+/// Upstream: Names a key on a group whole, or by the id of a declaration its members heard
+/// where the build's multicast declarations are on
+/// (`vendor/zenoh-pico/src/session/keyexpr.c` @
+/// `#if Z_FEATURE_MULTICAST_DECLARATIONS == 0`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupKeyForm {
+    /// `whole`.
+    Whole,
+    /// `shared`.
+    Shared,
+}
+
+impl GroupKeyForm {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Whole => "whole",
+            Self::Shared => "shared",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["whole", "shared"];
+    const ALL: [Self; 2] = [Self::Whole, Self::Shared];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_GROUP_KEY_FORM");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Whole)
+    }
+}
+
+impl Default for GroupKeyForm {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `link-takeover`: What a listening session does with a link taken off its port from a
 /// node it holds an established link from that it took off a port too: the node opened a
 /// new session, its end of the held one having gone with no word that reached this end.
@@ -3842,6 +3897,11 @@ pub struct SessionPolicy {
     /// transport's and none is a session's (`io/zenoh-transport/src/multicast/rx.rs` @
     /// `fn trigger_callback(`).
     group_link_once: GroupLinkOnceBound,
+    /// `group-key-form`. Upstream: Names a key on a group whole, or by the id of a
+    /// declaration its members heard where the build's multicast declarations are on
+    /// (`vendor/zenoh-pico/src/session/keyexpr.c` @
+    /// `#if Z_FEATURE_MULTICAST_DECLARATIONS == 0`).
+    group_key_form: GroupKeyFormBound,
     /// `govern-multicast`. Upstream: Installs no access control, downsampling, low-pass or
     /// QoS overwrite on a multicast group, in either direction
     /// (`zenoh/src/net/routing/interceptor/access_control.rs` @
@@ -4149,6 +4209,7 @@ impl SessionPolicy {
             group_tx_coalesce: Bound::build_default(),
             connect_joins_group: Bound::build_default(),
             group_link_once: Bound::build_default(),
+            group_key_form: Bound::build_default(),
             govern_multicast: Bound::build_default(),
             link_admission: Bound::build_default(),
             link_takeover: Bound::build_default(),
@@ -5587,6 +5648,20 @@ impl SessionPolicy {
         value: GroupLinkOnce,
     ) -> Result<(), OutsideDomain<GroupLinkOnce>> {
         self.group_link_once = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `group-key-form` as this snapshot holds it.
+    pub const fn group_key_form(&self) -> GroupKeyForm {
+        self.group_key_form.get()
+    }
+
+    /// Selects `group-key-form`, when the build's domain holds `value`.
+    pub fn select_group_key_form(
+        &mut self,
+        value: GroupKeyForm,
+    ) -> Result<(), OutsideDomain<GroupKeyForm>> {
+        self.group_key_form = Bound::select(value)?;
         Ok(())
     }
 
@@ -15064,6 +15139,75 @@ impl PolicyField for GroupLinkOnce {
     }
 }
 
+/// How `group-key-form` is held: in no byte when its domain is one value.
+type GroupKeyFormBound = Bound<GroupKeyForm, { GroupKeyForm::HELD }>;
+
+impl PolicyValue for GroupKeyForm {
+    const POLICY: &'static str = "group-key-form";
+    const ALL: &'static [Self] = &[Self::Whole, Self::Shared];
+    const IDS: &'static [&'static str] = &["whole", "shared"];
+    const NAMES: &'static str = "group-key-form\x05whole\x06shared";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_GROUP_KEY_FORM_ALLOWS_WHOLE"),
+            option_env!("WZ_POLICY_GROUP_KEY_FORM_ALLOWS_SHARED"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-group-key-form"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::Whole,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl GroupKeyForm {
+    /// The domain the build states of `group-key-form`, read as though it carried
+    /// `carries-group-key-form`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_GROUP_KEY_FORM_ALLOWS_WHOLE"),
+            option_env!("WZ_POLICY_GROUP_KEY_FORM_ALLOWS_SHARED"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    GroupKeyForm::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<GroupKeyForm>(GroupKeyForm::DEFAULT as usize),
+    "the default of group-key-form is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+#[cfg(feature = "carries-group-key-form")]
+impl PolicyField for GroupKeyForm {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::GroupKeyForm);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_group_key_form(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.group_key_form.get()
+    }
+}
+
 /// `govern-multicast` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GovernMulticast {
@@ -19033,7 +19177,7 @@ impl PolicyField for LeaseBesideRead {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 52] = [
+const CARRIED: [bool; 53] = [
     cfg!(feature = "carries-multicast-loopback"),
     cfg!(feature = "carries-switch-doors"),
     cfg!(feature = "carries-zenoh-session-rules"),
@@ -19070,6 +19214,7 @@ const CARRIED: [bool; 52] = [
     cfg!(feature = "carries-group-tx-coalesce"),
     cfg!(feature = "carries-connect-joins-group"),
     cfg!(feature = "carries-group-link-once"),
+    cfg!(feature = "carries-group-key-form"),
     cfg!(feature = "carries-access-acl-multicast"),
     cfg!(feature = "carries-link-admission"),
     cfg!(feature = "carries-link-takeover"),
@@ -19224,6 +19369,8 @@ pub enum SnapshotField {
     ConnectJoinsGroup,
     #[cfg(feature = "carries-group-link-once")]
     GroupLinkOnce,
+    #[cfg(feature = "carries-group-key-form")]
+    GroupKeyForm,
     #[cfg(feature = "carries-access-acl-multicast")]
     GovernMulticast,
     #[cfg(feature = "carries-link-admission")]
@@ -19419,6 +19566,8 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(ConnectJoinsGroup, connect_joins_group),
     #[cfg(feature = "carries-group-link-once")]
     field_held!(GroupLinkOnce, group_link_once),
+    #[cfg(feature = "carries-group-key-form")]
+    field_held!(GroupKeyForm, group_key_form),
     #[cfg(feature = "carries-access-acl-multicast")]
     field_held!(GovernMulticast, govern_multicast),
     #[cfg(feature = "carries-link-admission")]
@@ -19597,6 +19746,8 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     #[cfg(feature = "carries-connect-joins-group")]
     0b11,
     #[cfg(feature = "carries-group-link-once")]
+    0b11,
+    #[cfg(feature = "carries-group-key-form")]
     0b11,
     #[cfg(feature = "carries-access-acl-multicast")]
     0b11,
@@ -19778,6 +19929,8 @@ const NAME_PARTS: [&str; POLICY_COUNT] = [
     ConnectJoinsGroup::NAMES,
     #[cfg(feature = "carries-group-link-once")]
     GroupLinkOnce::NAMES,
+    #[cfg(feature = "carries-group-key-form")]
+    GroupKeyForm::NAMES,
     #[cfg(feature = "carries-access-acl-multicast")]
     GovernMulticast::NAMES,
     #[cfg(feature = "carries-link-admission")]
@@ -19970,6 +20123,8 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<ConnectJoinsGroup>(),
     #[cfg(feature = "carries-group-link-once")]
     PolicyEntry::of::<GroupLinkOnce>(),
+    #[cfg(feature = "carries-group-key-form")]
+    PolicyEntry::of::<GroupKeyForm>(),
     #[cfg(feature = "carries-access-acl-multicast")]
     PolicyEntry::of::<GovernMulticast>(),
     #[cfg(feature = "carries-link-admission")]
@@ -20031,7 +20186,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// its value type keeps them (`NAMES`). What a profile the build declares may state for a
 /// build that has the policy (`crate::profile_table::check_when_built`); read as the build
 /// compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 116] = [
+pub const STATABLE_POLICY_NAMES: [&str; 117] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     UdpInterfaceBind::NAMES,
@@ -20114,6 +20269,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 116] = [
     GroupTxCoalesce::NAMES,
     ConnectJoinsGroup::NAMES,
     GroupLinkOnce::NAMES,
+    GroupKeyForm::NAMES,
     GovernMulticast::NAMES,
     LinkAdmission::NAMES,
     LinkTakeover::NAMES,
@@ -20276,6 +20432,8 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("connect-joins-group", "off"),
         #[cfg(feature = "carries-group-link-once")]
         Statement::new("group-link-once", "off"),
+        #[cfg(feature = "carries-group-key-form")]
+        Statement::new("group-key-form", "whole"),
         #[cfg(feature = "carries-access-acl-multicast")]
         Statement::new("govern-multicast", "off"),
         #[cfg(feature = "carries-link-admission")]
@@ -20456,6 +20614,8 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("connect-joins-group", "on"),
         #[cfg(feature = "carries-group-link-once")]
         Statement::new("group-link-once", "off"),
+        #[cfg(feature = "carries-group-key-form")]
+        Statement::new("group-key-form", "whole"),
         #[cfg(feature = "carries-access-acl-multicast")]
         Statement::new("govern-multicast", "on"),
         #[cfg(feature = "carries-link-admission")]
@@ -20517,7 +20677,7 @@ pub const DECLARED_PROFILES: [DeclaredProfile; 2] = [PROFILE_STANDARD, PROFILE_E
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 120] = [
+const OWN_ZENOH_PICO: [OwnValue; 121] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -20925,6 +21085,11 @@ const OWN_ZENOH_PICO: [OwnValue; 120] = [
         <GroupLinkOnce as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "group-key-form",
+        "whole",
+        <GroupKeyForm as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "govern-multicast",
         "off",
         <GovernMulticast as PolicyValue>::DEFAULT as usize,
@@ -21203,6 +21368,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("group-tx-coalesce", "off"),
         Statement::new("connect-joins-group", "off"),
         Statement::new("group-link-once", "off"),
+        Statement::new("group-key-form", "whole"),
         Statement::new("govern-multicast", "off"),
         Statement::new("link-admission", "off"),
         Statement::new("link-takeover", "keep-held"),
@@ -21242,7 +21408,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 120] = [
+const OWN_ZENOH_C: [OwnValue; 121] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21648,6 +21814,11 @@ const OWN_ZENOH_C: [OwnValue; 120] = [
         "group-link-once",
         "off",
         <GroupLinkOnce as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "group-key-form",
+        "whole",
+        <GroupKeyForm as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "govern-multicast",
@@ -21928,6 +22099,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
         Statement::new("group-tx-coalesce", "off"),
         Statement::new("connect-joins-group", "off"),
         Statement::new("group-link-once", "off"),
+        Statement::new("group-key-form", "whole"),
         Statement::new("govern-multicast", "off"),
         Statement::new("link-admission", "on"),
         Statement::new("link-takeover", "keep-held"),
@@ -21967,7 +22139,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 120] = [
+const OWN_ZENOH: [OwnValue; 121] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -22375,6 +22547,11 @@ const OWN_ZENOH: [OwnValue; 120] = [
         <GroupLinkOnce as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "group-key-form",
+        "whole",
+        <GroupKeyForm as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "govern-multicast",
         "off",
         <GovernMulticast as PolicyValue>::DEFAULT as usize,
@@ -22653,6 +22830,7 @@ const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
         Statement::new("group-tx-coalesce", "on"),
         Statement::new("connect-joins-group", "off"),
         Statement::new("group-link-once", "off"),
+        Statement::new("group-key-form", "whole"),
         Statement::new("govern-multicast", "off"),
         Statement::new("link-admission", "on"),
         Statement::new("link-takeover", "keep-held"),

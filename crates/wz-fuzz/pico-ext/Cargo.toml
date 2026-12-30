@@ -104,6 +104,7 @@ default = [
     "multicast-loopback",
     "multicast-beside-unicast",
     "group-link-once",
+    "group-key-form",
     "connect-joins-group",
     "group-shared-port",
     "session-groups",
@@ -259,6 +260,7 @@ group-answer-resume = ["wz-capi-pico/group-answer-resume"]
 multicast-loopback = ["wz-capi-pico/multicast-loopback"]
 multicast-beside-unicast = ["wz-capi-pico/multicast-beside-unicast"]
 group-link-once = ["wz-capi-pico/group-link-once"]
+group-key-form = ["wz-capi-pico/group-key-form"]
 connect-joins-group = ["wz-capi-pico/connect-joins-group"]
 group-shared-port = ["wz-capi-pico/group-shared-port"]
 session-groups = ["wz-capi-pico/session-groups"]
@@ -344,6 +346,7 @@ publication-reached-targets = ["wz-capi-pico/publication-reached-targets"]
 keep-alive-after-send = "upstream: zenoh's link writer sends a KeepAlive an interval after the last batch it wrote (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`)"
 lease-beside-read = "upstream: zenoh sends a link's keep-alives from a task apart from the one that receives, which a slow callback does not hold (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message: TransportMessage = KeepAlive.into();`)"
 group-link-once = "use: A program that hears a node on a link and in a group gets each value that node sends both ways once."
+group-key-form = "use: Nodes that hold one list of keys name each key of a message to their group by its number, so a datagram of the group carries more messages."
 
 [dependencies]
 libfuzzer-sys = "0.4.10"

@@ -82,6 +82,8 @@ use wz_session_core::session_tables::Plane;
 use wz_session_core::session_tables::Retracting;
 #[cfg(wz_group_senders)]
 use wz_session_core::session_zid::SessionZid;
+#[cfg(feature = "group-key-form")]
+use wz_session_core::shared_key_ids::GroupList;
 use wz_session_core::table_growth::TableGrowth;
 use wz_session_core::transport_tx::OutboundMessage;
 use wz_session_core::tx_deadline::PushOutcome;
@@ -515,6 +517,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup, Abi: EngineCa
             stats: self.stats(),
             #[cfg(feature = "link-times")]
             keep_alives: row.facts().keep_alives,
+            #[cfg(feature = "group-key-form")]
+            list: row.facts().list.as_ref(),
         }
     }
 }
@@ -1604,6 +1608,10 @@ struct JoinFacts {
     /// buffer of shared memory is sent the descriptor of.
     #[cfg(feature = "transport-shm")]
     shm: bool,
+    /// The list the numbers of the group's members are read by, and by which the session names its
+    /// own keys there where its `group-key-form` is `shared`; `None` for a group that reads none.
+    #[cfg(feature = "group-key-form")]
+    list: Option<GroupList>,
 }
 
 impl GroupRow {
@@ -1975,6 +1983,22 @@ pub(super) trait GroupFaces<
     fn group_shm(&self, row: usize) -> Option<&crate::SessionShm>;
 }
 
+/// The list the numbers of the members of the config's group `row` are read by, where the session
+/// holds one and either form of the group says its members share it: those of a member that says the
+/// list, and of one that says none, as such a list is held by every node of the deployment.
+#[cfg(feature = "group-key-form")]
+fn group_list<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    state: &super::EngineState<L, C, Abi>,
+    row: usize,
+) -> Option<GroupList> {
+    use wz_session_core::policy::{GroupKeyForm, KeyWireForm};
+    use wz_session_core::transport_refusal::EndpointAt;
+    let ids = super::tables(&state.app).shared_key_ids()?;
+    let form = (state.engine.transport.key_forms).form_of(Some(EndpointAt::Group(row)));
+    let names = state.engine.policy.group_key_form() == GroupKeyForm::Shared;
+    (names || form == KeyWireForm::Shared).then(|| GroupList::new(ids.clone(), names))
+}
+
 impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
     GroupFaces<L, C, Abi> for super::EngineState<L, C, Abi>
 {
@@ -2155,6 +2179,8 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             keep_alives,
             #[cfg(feature = "transport-shm")]
             shm,
+            #[cfg(feature = "group-key-form")]
+            list: group_list(self, row),
         };
         // SAFETY: as the cells' above.
         unsafe { slot.row().hold(facts) };
@@ -2586,7 +2612,7 @@ impl<
         ) {
             return GroupAsked::Denied;
         }
-        let key = self.declarations().names(keyexpr, wire.names_in(keyexpr));
+        let key = push.names(self.declarations(), keyexpr, wire.names_in(keyexpr));
         let asked = |message: &OutboundMessage<'_>| push.push(message);
         let written = ask(
             asked,
@@ -2647,7 +2673,7 @@ impl<
                 _ => query,
             }
         };
-        let key = self.declarations().names(keyexpr, wire.names_in(keyexpr));
+        let key = push.names(self.declarations(), keyexpr, wire.names_in(keyexpr));
         let Some(key) = wz_session_core::wire_key::WireKey::from_parts(key.mapping_id, key.suffix)
         else {
             return GroupAsked::Unwritten;
@@ -2990,7 +3016,7 @@ impl<
         }
         // Named whole: a member may have lost the declaration of the key. Those a token is named by
         // are asked for with it, as this session may have lost one.
-        let key = self.declarations().names(keyexpr, (0, Some(keyexpr)));
+        let key = push.names(self.declarations(), keyexpr, (0, Some(keyexpr)));
         let send = |message: &OutboundMessage<'_>| push.push(message);
         let kinds = if self.declarations().declares_keyexprs() {
             InterestKinds::TOKENS | InterestKinds::KEYEXPRS
@@ -3138,6 +3164,47 @@ impl<K: ?Sized + DynSink, C: ClockSource> GroupTx<K, C> {
     /// What the session tells the group of its declarations.
     fn declarations(&self) -> GroupDeclarations {
         self.facts().answering.told
+    }
+
+    /// How the group is named the key `keyexpr`, which the session's tables name as `names`: by the
+    /// list its nodes share where the session names its keys so (`group-key-form`), and else as
+    /// `told` says (`GroupDeclarations::names`).
+    #[inline]
+    fn names<'k>(
+        &self,
+        told: GroupDeclarations,
+        keyexpr: &'k str,
+        names: (wz_session_core::wire_id::ExprId, Option<&'k str>),
+    ) -> wz_session_core::declare_form::GroupKey<'k> {
+        #[cfg(feature = "group-key-form")]
+        if let Some(key) = (self.facts().list.as_ref()).and_then(|list| list.name(keyexpr, names)) {
+            return key;
+        }
+        told.names(keyexpr, names)
+    }
+
+    /// How the group is named `named`, the key of a leg of a put: as [`Self::names`] names a put's.
+    #[cfg(wz_atomic_tx)]
+    fn leg_key<'p>(
+        &self,
+        named: wz_session_core::named_key::NamedKey<'p>,
+    ) -> wz_session_core::named_key::NamedKey<'p> {
+        #[cfg(feature = "group-key-form")]
+        if let Some(by_list) = (self.facts().list.as_ref()).and_then(|list| list.renamed(named)) {
+            return by_list;
+        }
+        wz_session_core::named_key::NamedKey::literal(named.text())
+            .filter(|_| !self.declarations().declares_keyexprs())
+            .unwrap_or(named)
+    }
+
+    /// Whether `id` is one of the list the group is named its keys by, which its nodes hold: no
+    /// declaration of it is told them.
+    #[cfg(feature = "group-key-form")]
+    fn names_by(&self, id: wz_session_core::wire_id::ExprId) -> bool {
+        (self.facts().list.as_ref())
+            .and_then(GroupList::naming)
+            .is_some_and(|ids| ids.reserves(id))
     }
 }
 
@@ -3384,9 +3451,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         };
         // A group told the session's keyexprs is sent the key by its declaration, as the tokio
         // engine's group is; any other by its literal.
-        let key = self
-            .declarations()
-            .names(put.keyexpr, put.wire.names_in(put.keyexpr));
+        let key = self.names(
+            self.declarations(),
+            put.keyexpr,
+            put.wire.names_in(put.keyexpr),
+        );
         // Written from its parts, the bytes of the owned Push the builders would make; a key, a
         // payload or a field past its bound is refused as the builders refuse it.
         let suffix = match key.mapping_id {
@@ -3632,8 +3701,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             #[cfg(not(wz_face_places))]
             reach: put.reach,
         };
-        leg.to_group(&body, self.declarations().declares_keyexprs())
-            .promise_to(&self.actions, at, verdicts, promises, true)
+        leg.to_group(&body, |named| self.leg_key(named)).promise_to(
+            &self.actions,
+            at,
+            verdicts,
+            promises,
+            true,
+        )
     }
 
     /// Send the group the put of `leg` under the promise `promises` keep of its place `at`
@@ -3651,7 +3725,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         pass: &PromisedPass<'_>,
         rest: &mut super::DroppedOn,
     ) -> Result<usize, FanoutError> {
-        let leg = leg.to_group(leg.put, self.declarations().declares_keyexprs());
+        let leg = leg.to_group(leg.put, |named| self.leg_key(named));
         let sent = self.leaving_open(|| {
             leg.send_under_promise_at(&self.actions, at, promises, pass, rest, true)
         });
@@ -3732,6 +3806,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     fn join_at_once(&self) -> bool {
         // A member met from here on may join the group behind it, and awaits another.
         let met = self.cells().take_awaits(JOIN_AWAITED | JOIN_SOON);
+        #[cfg(feature = "group-key-form")]
+        let sent = self.actions.send_join_of_list(
+            self.row.params(),
+            self.facts().list.as_ref().and_then(GroupList::said),
+        );
+        #[cfg(not(feature = "group-key-form"))]
         let sent = self.actions.send_join(self.row.params());
         if !sent {
             self.cells().await_join(met);
@@ -4186,7 +4266,21 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> StageReplies<'_, K, C> {
                 Some(true) => {}
             }
         }
-        let sent = reply.encoded(|message| self.0.send(message, true));
+        #[cfg(feature = "group-key-form")]
+        let list = (self.0.facts().list.as_ref()).and_then(GroupList::naming);
+        #[cfg(feature = "group-key-form")]
+        if list.is_some_and(|ids| reply.declares_entry(ids)) {
+            self.1.set(Ok(()));
+            return ReplyOffer::Taken;
+        }
+        let send = |message: &OutboundMessage<'_>| self.0.send(message, true);
+        #[cfg(feature = "group-key-form")]
+        let sent = match list {
+            Some(ids) => reply.encoded_by(ids, send),
+            None => reply.encoded(send),
+        };
+        #[cfg(not(feature = "group-key-form"))]
+        let sent = reply.encoded(send);
         self.1.set(match sent {
             Some(PushOutcome::Pushed) => Ok(()),
             None | Some(PushOutcome::Refused(_)) => Err(ReplyError::Unwritable),
@@ -4331,6 +4425,8 @@ struct RunRow<'r> {
     stats: &'r RunStats,
     #[cfg(feature = "link-times")]
     keep_alives: Option<u32>,
+    #[cfg(feature = "group-key-form")]
+    list: Option<&'r GroupList>,
 }
 
 /// Run `f` on the chains a step of the group's session stages its members' messages in: `reasm`,
@@ -4705,6 +4801,8 @@ impl<T: GroupTransport> GroupPlace<T> {
         if let Some(namespace) = namespace {
             dispatcher.set_namespace(namespace.clone());
         }
+        #[cfg(feature = "group-key-form")]
+        dispatcher.set_key_list(run.list.cloned());
         let step = step.insert(SessionStep::opened(
             dispatcher,
             &mut StepLink::of(transport),
@@ -4890,7 +4988,9 @@ impl<T: GroupTransport> GroupPlace<T> {
 /// The row of the member whose records are handed under the tag `sender`
 /// (`MulticastDispatcher`'s, the row counted from one); `None` for the tag of no member.
 fn member_row(sender: u64) -> Option<usize> {
-    usize::try_from(sender).ok()?.checked_sub(1)
+    usize::try_from(wz_session_core::wire_id::sender_tag(sender))
+        .ok()?
+        .checked_sub(1)
 }
 
 /// The tag the records of the member in row `row` are handed under: what [`member_row`] reads.
@@ -5093,6 +5193,10 @@ impl<
     #[cold]
     pub(super) fn note_unread(&self, sender: u64) {
         if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
+            #[cfg(feature = "group-key-form")]
+            if table.holds_another_list(row) {
+                return;
+            }
             table.note_unread(row);
         }
     }
@@ -6364,6 +6468,8 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
     // The declaration a member must hold to be told `declaration`, and the bytes of both's texts.
     let mut ahead = None;
     let declaration = match *change {
+        #[cfg(feature = "group-key-form")]
+        Delta::Keyexpr(id, _) | Delta::KeyexprGone(id) if push.names_by(id) => return true,
         Delta::Keyexpr(id, keyexpr) if told.declares_keyexprs() => {
             let Some(mapping_id) = core::num::NonZero::new(id) else {
                 return true;
@@ -6399,7 +6505,7 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
                 return true;
             }
             let wire = key.wire();
-            let key = told.names(key.text(), (wire.id(), wire.suffix()));
+            let key = push.names(told, key.text(), (wire.id(), wire.suffix()));
             kind.declared(announced, key.mapping_id, key.suffix, complete)
         }
         #[cfg(feature = "liveliness")]
@@ -6421,7 +6527,7 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
             ) {
                 return true;
             }
-            let key = told.names(key, (form.mapping, Some(form.suffix)));
+            let key = push.names(told, key, (form.mapping, Some(form.suffix)));
             let kinds = InterestKinds::TOKENS;
             return ask(send, u64::from(id), kinds, history, true, key).is_none_or(found_room);
         }
@@ -6445,7 +6551,7 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
             ) {
                 return true;
             }
-            let key = told.names(filter.keyexpr, filter.names);
+            let key = push.names(told, filter.keyexpr, filter.names);
             return ask(send, filter.id, kinds, true, false, key).is_none_or(found_room);
         }
         Delta::InterestEnds {
@@ -6509,14 +6615,18 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
                     Some(gone.wire.suffix).filter(|rest| !rest.is_empty()),
                 ),
             };
-            let key = told.names(gone.key, names);
+            let key = push.names(told, gone.key, names);
             // A group holds no limits snapshot of its own: its key is bounded by the build's longest.
             let bound = wz_session_core::limits::MaxKeyexprBytesHeld::default();
             let suffix = key.suffix.unwrap_or("");
             if named.name(key.mapping_id, suffix, bound).is_err() {
                 return true;
             }
-            let whole = kind.declared(announced, 0, Some(gone.key), gone.complete);
+            #[cfg(feature = "group-key-form")]
+            let known = push.names(GroupDeclarations::Entities, gone.key, (0, Some(gone.key)));
+            #[cfg(not(feature = "group-key-form"))]
+            let known = wz_session_core::declare_form::GroupKey::literal(gone.key);
+            let whole = kind.declared(announced, known.mapping_id, known.suffix, gone.complete);
             ahead = Some((whole, gone.key.len().saturating_add(suffix.len())));
             kind.retracted(announced, Some(named.ext()))
         }
@@ -7177,6 +7287,8 @@ mod place_tests {
                 stats: &*self.stats,
                 #[cfg(feature = "link-times")]
                 keep_alives: None,
+                #[cfg(feature = "group-key-form")]
+                list: None,
             }
         }
     }
@@ -8466,6 +8578,8 @@ mod place_tests {
             keep_alives: None,
             #[cfg(feature = "transport-shm")]
             shm: false,
+            #[cfg(feature = "group-key-form")]
+            list: None,
         }
     }
 

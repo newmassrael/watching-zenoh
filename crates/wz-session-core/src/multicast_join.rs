@@ -133,6 +133,17 @@ pub fn encode_join_into<S: SceSink>(
     tx_sn: &MulticastTxConduits,
     out: &mut S,
 ) -> Result<(), S::Error> {
+    write_join(params, tx_sn, None, out)
+}
+
+/// The one writer of a beacon: [`encode_join_into`]'s, and, with `list`, that of a node that says the
+/// digest of the list its keys are numbered by (`encode_join_of_list`).
+fn write_join<S: SceSink>(
+    params: &MulticastParams,
+    tx_sn: &MulticastTxConduits,
+    list: Option<u64>,
+    out: &mut S,
+) -> Result<(), S::Error> {
     // R311ku — the unit projection SSOT (`crate::lease`) is shared with
     // the unicast OPEN encoder; both carry the same `_Z_FLAG_T_*_T` rule.
     let (lease_in_seconds, lease) = crate::lease::lease_to_wire(params.lease_ms);
@@ -191,7 +202,7 @@ pub fn encode_join_into<S: SceSink>(
     let qos: Option<&[u8]> = sns.as_ref().map(ArraySink::as_slice);
     #[cfg(not(feature = "transport-qos"))]
     let qos: Option<&[u8]> = None;
-    let chain = join_chain(qos, patch);
+    let chain = join_chain(qos, patch, list);
     let more = chain.iter().flatten().count();
     // `S` follows from the sizes the body states and `Z` from the chain, so a NON-qos beacon
     // that carries only the patch level still announces its chain (pico:
@@ -243,9 +254,32 @@ pub fn encode_join_into_slice(
     tx_sn: &MulticastTxConduits,
     out: &mut [u8],
 ) -> Result<usize, CodecError> {
+    join_in_slice(params, tx_sn, None, out)
+}
+
+/// [`encode_join_into_slice`] of the beacon of a node whose group names keys by a list
+/// (`group-key-form`): `list` is the digest it says of its own
+/// ([`crate::shared_key_ids::KeyIds::digest`]), in the extension a link's handshake says it in, which a
+/// decoder that does not know it passes over; `None` says none.
+#[cfg(feature = "group-key-form")]
+pub fn encode_join_of_list(
+    params: &MulticastParams,
+    tx_sn: &MulticastTxConduits,
+    list: Option<u64>,
+    out: &mut [u8],
+) -> Result<usize, CodecError> {
+    join_in_slice(params, tx_sn, list, out)
+}
+
+fn join_in_slice(
+    params: &MulticastParams,
+    tx_sn: &MulticastTxConduits,
+    list: Option<u64>,
+    out: &mut [u8],
+) -> Result<usize, CodecError> {
     let room = out.len();
     let mut layout = crate::lent_layout::Layout::window(out);
-    let Ok(()) = encode_join_into(params, tx_sn, &mut layout);
+    let Ok(()) = write_join(params, tx_sn, list, &mut layout);
     // A store past the window leaves no room counted: the datagram did not fit.
     let left = layout.left().ok_or(CodecError::BufferOverflow)?;
     Ok(room.wrapping_sub(left))
@@ -254,9 +288,18 @@ pub fn encode_join_into_slice(
 /// A bound on one JOIN datagram [`encode_join_into`] writes, for a caller that
 /// holds an array for it: the flags byte, the longest base body the codec writes
 /// (`Join::MAX_ENCODED_BYTES`), the QoS extension (header, length and
-/// `Priority::NUM * 2` SNs of at most nine VLE bytes each) and the Patch
-/// extension (header and a one-byte level).
-pub const JOIN_MAX_BYTES: usize = 1 + Join::MAX_ENCODED_BYTES + 2 + QOS_EXT_BODY_BYTES + 2;
+/// `Priority::NUM * 2` SNs of at most nine VLE bytes each), the Patch
+/// extension (header and a one-byte level) and, in a build that says a list, that one's
+/// (`LIST_EXT_BYTES`).
+pub const JOIN_MAX_BYTES: usize =
+    1 + Join::MAX_ENCODED_BYTES + 2 + QOS_EXT_BODY_BYTES + 2 + LIST_EXT_BYTES;
+
+/// The extension that says the digest of a list, at its widest: its header and a 64-bit VLE.
+const LIST_EXT_BYTES: usize = if cfg!(feature = "group-key-form") {
+    1 + <Vle<u64> as BoundedWrite>::MAX_BYTES
+} else {
+    0
+};
 
 /// A bound on one JOIN datagram this build writes: [`JOIN_MAX_BYTES`] less the extensions the
 /// build cannot write, the QoS SNs without `transport-qos` and the patch level without
@@ -273,7 +316,8 @@ pub const JOIN_WRITTEN_MAX_BYTES: usize = 1
         2
     } else {
         0
-    };
+    }
+    + LIST_EXT_BYTES;
 
 /// The body of the JOIN QoS extension as a write: for each priority its reliable
 /// and its best-effort SN, each a 64-bit VLE.
@@ -315,7 +359,18 @@ fn qos_sns(
 /// `0x2 First` / `0x3 Drop`", which is why [`encode_join_into`] presents it on the
 /// feature that makes those markers reach the wire rather than on the one that
 /// reads them.
-fn join_chain(qos: Option<&[u8]>, patch: Option<u64>) -> [Option<Entry<'_>>; 2] {
+///
+/// `list`, the digest of the list a node names a group's keys by, goes last: an entry neither
+/// upstream knows, without the mandatory bit, which both decoders pass over
+/// (`commons/zenoh-codec/src/transport/join.rs` @
+/// `has_ext = extension::skip(reader, "Join", ext)?;`).
+fn join_chain(
+    qos: Option<&[u8]>,
+    patch: Option<u64>,
+    list: Option<u64>,
+) -> [Option<Entry<'_>>; JOIN_ENTRIES] {
+    #[cfg(not(feature = "group-key-form"))]
+    let _ = list;
     [
         qos.map(|sns| Entry {
             header: JOIN_QOS_EXT_HEADER,
@@ -325,7 +380,27 @@ fn join_chain(qos: Option<&[u8]>, patch: Option<u64>) -> [Option<Entry<'_>>; 2] 
             header: JOIN_PATCH_EXT_HEADER,
             body: EntryBody::Zint(level),
         }),
+        #[cfg(feature = "group-key-form")]
+        list.map(|digest| Entry {
+            header: crate::extkeytable::DICTIONARY_EXT_HEADER,
+            body: EntryBody::Zint(digest),
+        }),
     ]
+}
+
+/// How many extensions a beacon of this build carries at most.
+const JOIN_ENTRIES: usize = if cfg!(feature = "group-key-form") {
+    3
+} else {
+    2
+};
+
+/// The digest of the list the announcer of a JOIN names its group's keys by, `None` where its beacon
+/// says none: read by the rule a link's handshake is
+/// ([`crate::extkeytable::peer_dictionary_in`]), wherever in the chain it stands.
+#[cfg(feature = "group-key-form")]
+pub fn join_list(join: &wz_codecs::transport_join::TransportJoinView<'_>) -> Option<u64> {
+    crate::extkeytable::peer_dictionary_in(crate::ext_view::walked(join.extensions.as_option()))
 }
 
 /// R2417 — the announcer's protocol PATCH level from the beacon `bytes`, read as the
@@ -1124,6 +1199,58 @@ mod tests {
             crate::extpatch::CURRENT_PATCH,
             "and so is the patch level BEHIND it"
         );
+    }
+
+    /// A beacon that says the digest of its list says it last, in an extension of its own, and the
+    /// rest of it is the beacon that says none, byte for byte but for the marks that a chain goes on:
+    /// each reader of that one reads the same of it. The widest digest fits the bound of a beacon.
+    /// The CONTROL is the beacon that says none, which reads as none. Turned red by a digest written
+    /// as an extension a reader must know (`extkeytable`), or ahead of the entries both references
+    /// read.
+    #[test]
+    #[cfg(feature = "group-key-form")]
+    fn a_beacon_says_the_digest_of_its_list_behind_every_other_extension() {
+        for qos in [false, cfg!(feature = "transport-qos")] {
+            let mut p = params(&[0x5a; 16]);
+            p.is_qos = qos;
+            let tx = MulticastTxConduits::new(sn::mask_from_res(p.seq_num_res));
+            let said = |list| {
+                let mut out = [0; JOIN_MAX_BYTES];
+                let len = encode_join_of_list(&p, &tx, list, &mut out).expect("fits its bound");
+                out[..len].to_vec()
+            };
+            let none = said(None);
+            assert_eq!(
+                none,
+                join0(&p),
+                "a session that says none beacons as before"
+            );
+            for digest in [1, u64::MAX] {
+                let with = said(Some(digest));
+                let (join, len) = crate::join_decode::read_join(&with).expect("a JOIN");
+                assert_eq!(len, with.len());
+                assert_eq!(join_list(&join), Some(digest));
+                #[cfg(feature = "reassembly")]
+                assert_eq!(join_patch_of(&with), join_patch_of(&none));
+                #[cfg(feature = "transport-qos")]
+                assert_eq!(decode_join_qos(&with), decode_join_qos(&none));
+                let last = crate::ext_view::walked(join.extensions.as_option())
+                    .last()
+                    .expect("a chain");
+                // Without the mandatory bit, 0x10, on which zenoh-pico leaves the group and zenoh the
+                // member: neither passes over an extension it does not know that carries it.
+                assert_eq!(last.header, 0x2e, "0xe, a 64-bit integer, not mandatory");
+            }
+            let (join, _) = crate::join_decode::read_join(&none).expect("a JOIN");
+            assert_eq!(join_list(&join), None, "CONTROL");
+        }
+    }
+
+    /// The patch level `dgram` says.
+    #[cfg(all(feature = "group-key-form", feature = "reassembly"))]
+    fn join_patch_of(dgram: &[u8]) -> u8 {
+        let (join, _) = crate::join_decode::read_join(dgram).expect("a JOIN");
+        join_patch(&join)
     }
 
     /// R2417 — a beacon that announces nothing reads as
