@@ -1,0 +1,13 @@
+summary = '''
+The answer of a history cache, an advanced publisher's or a replay publisher's, is sent whole to a peer
+that stops reading for however long its link lives: the cache goes on with it as the link has room.
+Before, an advanced publisher's was cut once the peer had taken nothing for as long as a send waits
+(5 s), and its requester was told an error. `ZEXT_AFTER_ANSWER_ROOM` is refused with
+`Z_ERR_ENTITY_UNKNOWN` where the answer is over or its link is gone, and no more where its link took
+nothing for that long; while one waits so, what that link is owed waits as long as the link lives. A
+reply of an advanced publisher's cache that has no room is no longer waited with inside the query's
+callback, which held a `zext_session_step` of a session of one link for those 5 s.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a link whose peer is alive cuts no history, and that its lease alone judges how long it is waited for, are the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-29"

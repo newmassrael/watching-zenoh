@@ -1,0 +1,16 @@
+summary = '''
+A session of a library that carries `lease-beside-read`, whose build and program state no
+`lease-beside-read`, opens at `on`: a lease task of its own, one thread however many links it has,
+sends its keep-alives beside its read, so a callback that stands longer than its peers' lease leaves
+its links up, where the peers ended them (`off`). zext_session_get_task_count counts the task and
+zext_session_get_task_name names it `lease`; a program that runs the session's tasks on threads of its
+own arms and runs this one too, or states `off`. A library built from the zenoh-pico preset, and a
+session that names the profile `zenoh-pico` or states `off`, keep one task; so do a library of one
+thread and a session the application drives. The profiles `standard` and `extended` state `on` too.
+'''
+change = "meaning"
+reason = '''
+A callback of the program that stood longer than the peers' lease had them end links that were alive,
+and what was sent on them was lost. The owner approved this default on 2026-12-29.
+'''
+approved_by = "the owner, 2026-12-29"

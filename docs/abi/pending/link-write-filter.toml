@@ -1,0 +1,10 @@
+summary = '''
+`zext_link_settings_t` has a member `write_filter`, which says for one link whether a put, a delete
+or a get of an entity with a write filter is held back from it by what its peer declared
+(`ZEXT_LINK_WRITE_FILTER_ON`), or never held back from it (`ZEXT_LINK_WRITE_FILTER_OFF`). A link
+that states none (`ZEXT_LINK_WRITE_FILTER_SESSION`) follows the session's `write-filter-scope`, as
+every link did. In builds with the link-write-filter capability, off unless named; one without it
+answers a statement that names one with `ZEXT_ERR_UNSUPPORTED`.
+'''
+change = "addition"
+adds = ["link-write-filter"]

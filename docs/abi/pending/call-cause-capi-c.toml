@@ -1,0 +1,7 @@
+summary = '''
+wz_capi_c_transport_failed takes three kinds more of a program's own stack:
+WZ_CAPI_C_LINK_CAUSE_NAME_NOT_FOUND (11), _SECURE (12) and _NO_SOCKET (17). It refused them before as
+kinds no constant names.
+'''
+change = "addition"
+family = "capi-c"

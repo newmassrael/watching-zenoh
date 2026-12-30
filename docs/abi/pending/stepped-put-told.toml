@@ -1,0 +1,12 @@
+summary = '''
+A put or a delete that may be dropped answers the same whoever drives the session. In a session its
+program drives (`ZEXT_DRIVE_APPLICATION`) one that a link took answers `Z_OK`, also where another link
+had no room for it; one that no link took answers `_Z_ERR_TRANSPORT_TX_FAILED` at once, as before. Each
+link that did not take it counts it in `messages_lost_this_life`, one made again as another. Before,
+one link without room was enough for the refusal, so a program that made the put again sent it twice
+to the peers that had it, and no link counted it. A put that may not be dropped answers as before, and
+one that a link took is counted on each link that had no room for it, as under the other drive.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a droppable put is told and counted alike under both drives is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-29"

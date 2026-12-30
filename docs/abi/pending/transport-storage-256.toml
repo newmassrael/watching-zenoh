@@ -1,0 +1,11 @@
+summary = '''
+`zext_transport_storage_t`, the storage a program gives `zext_transport_new`, is 256 bytes on every
+target (`ZEXT_TRANSPORT_STORAGE_SIZE`), where it was 200; its alignment is as it was. A transport takes
+as much of it as before, and the rest is the library's too. The size stays: a transport that grows
+does so inside it. `zext_transport_new` is not told the size of the storage it is given, and
+`zext_version_info` answers the same major, so nothing refuses a program compiled with 200 bytes: this
+library writes no byte past them, a later one may, and such a program is compiled again.
+'''
+change = "break"
+reason = '''the owner's principle, of 2026-12-29, is that the interface is made in its final form at once. The delegate's judgement: the size is compiled into a program and no call can grow it later, so it is given room once, before a release holds it; 256 bytes cost a program 56 bytes for each transport.'''
+approved_by = "the owner's delegate, 2026-12-29"

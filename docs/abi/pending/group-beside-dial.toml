@@ -1,0 +1,15 @@
+summary = '''
+z_open of a config whose Z_CONFIG_LISTEN_KEY names a multicast group and whose Z_CONFIG_CONNECT_KEY
+names a locator opens both: the session joins the group and dials the locator, each a link of its own.
+It answered success, joined the group and dialled nothing, as zenoh-pico does. In a library without
+multicast-beside-unicast, or whose config states no limits, document or group rows
+(config-limits, config-document, session-groups), whose session holds a group alone, the open is
+refused with ZEXT_ERR_UNSUPPORTED and says why in the log. The same holds of a peer that joins the
+group its first connect locator names (connect-joins-group). A config that names a group alone, or no
+group, opens as before.
+'''
+change = "meaning"
+reason = '''
+The owner's standing rules: a defect of zenoh-pico is not followed (2026-12-24), and a setting a program states and the library passes over in silence is a defect (2026-12-26). zenoh's peer opens both of the same endpoints. The coordinator's order of 2026-12-29 asks for both opened where the build can and a refusal that says why where it cannot.
+'''
+approved_by = "the owner's delegate, 2026-12-29"

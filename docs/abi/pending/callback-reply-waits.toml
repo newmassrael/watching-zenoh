@@ -1,0 +1,19 @@
+summary = '''
+A reply made in its query's callback, on a link that has no room for it and once the library holds as many
+for that link as it may, follows one rule, whatever other links the session has. Under
+`callback-reply-waits = on` it waits in the call until the link has room, and is refused once the link's
+peer acknowledged nothing for the session's wait before close (or the link's `send_ms`); that is once for a
+peer that stopped, the replies after it refused at once until the peer takes more, and the session's other
+links are read meanwhile. Under `off` it is refused at once. In a `zext_session_step` it is refused at once
+either way. Before, it waited where its link was the session's only one, in a step too, and was refused at
+once where the session had another. In a session its program drives (`ZEXT_DRIVE_APPLICATION`) a reply so
+refused is counted in `messages_lost_this_life` as in any other; before, it was counted nowhere.
+'''
+change = "meaning"
+reason = '''
+Whether a reply waited turned on how many links its session had, and a step that is to return at once
+stood for the whole wait. The owner approved that a session's links are read while a callback waits, and
+the policy, on 2026-12-29; that a step waits for nothing, and that a driven session counts what it refuses,
+are the judgment of the owner's delegate.
+'''
+approved_by = "the owner, 2026-12-29"

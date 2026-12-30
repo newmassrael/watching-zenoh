@@ -1,0 +1,18 @@
+summary = '''
+A put past one frame made while a link that came up is still told the session's declarations answers
+`Z_OK` at once and leaves once the last of them left, whoever drives the session and whichever its
+congestion control, and each put made on that link after it leaves behind it. Before, a session its
+program drives (`ZEXT_DRIVE_APPLICATION`) refused it with `_Z_ERR_TRANSPORT_TX_FAILED`, sending nothing;
+in one the library drives a put that may not be dropped held its caller until the last declaration left,
+and one that may be dropped was dropped past its wait. A link keeps 64 such puts and 65535 bytes of them;
+one that finds no room in them, or is longer, is treated as before, except that a longer one that may be
+dropped has its wait counted from the end of the declarations in a session the library drives. A put
+kept whose link ends first, or finds no room within `wait_before_close`, is counted in
+`messages_lost_every_life`, and `z_close` sends the puts kept before it closes. The open reserves the
+addresses of that room for each link a session may hold, and a page of it is taken once a put is kept
+there. In libraries whose sessions take their memory in the system's pages and send to each link under a
+lock of its own.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a long put waits in the library for the end of the declarations, under either drive and either congestion control, and the room it waits in, are the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-29"

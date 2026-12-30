@@ -1,0 +1,11 @@
+summary = '''
+zext_interface_after_answer: in a run of a struct with `ZEXT_AFTER_ANSWER_PUTS` that stands for no link,
+a put past the 16th answers `ZEXT_ERR_BUSY`, and nothing of it is sent, though every link has room. The
+run comes once more when the session looked at one of its links, and that put is then made as any other.
+Before, such a run made every put it had, and `ZEXT_ERR_BUSY` there said that a link had no room for one;
+a run of a struct that stands for a link is stopped at its 16th put as before. A caller that makes the
+refused put again first in the next run, as the header asked of it already, loses nothing by the count.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a run with ever more to put is stopped for the sake of what the session has to read, at the count a link's run is stopped at, and told so by the code of a link with no room, is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-29"

@@ -1,0 +1,18 @@
+summary = '''
+z_open joins two groups of the session on one port wherever the links hand each its own datagrams:
+two groups of different addresses, and one address joined on two interfaces, on Linux, Android and
+Windows, with no capability named. It refused them with
+ZEXT_ERR_GROUP_DESTINATION_UNKNOWN in a library without group-shared-port. A pair no link tells apart
+(one address on one interface, or where a locator names no interface) is refused with that code before
+anything is bound, dialled or joined, also where the session goes on without a listener it could not
+open; there z_open answered success and left the later group out in silence. A listen locator or a
+group no later try can open (a link the library does not carry, a value no socket is made by) is tried
+once, said in the log, and told by zext_session_get_endpoint; it was tried without end.
+'''
+change = "meaning"
+reason = '''
+A group the program stated and the session never joined, with nothing said, is a setting passed over
+in silence. The coordinator's order of 2026-12-29 asks for both groups wherever they can be told apart
+and for the refusal at the open where they cannot.
+'''
+approved_by = "the owner's delegate, 2026-12-29"

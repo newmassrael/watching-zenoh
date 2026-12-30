@@ -1,0 +1,13 @@
+summary = '''
+A channel of replies (`z_fifo_channel_reply_new`, `z_ring_channel_reply_new`) that had no memory for
+a reply hands one error reply, `Reply lost` under `zenoh/string`, after the last reply it kept and
+before it answers `Z_CHANNEL_DISCONNECTED`, once however many it lost. Before, such a reply was let go
+of with a line in the log alone, and the channel ended as one that was handed every reply. A reply that
+finds a fifo of the single-threaded library full is dropped as before, and told so too, where before it
+was untold; one a ring drops for a newer one is untold as in zenoh-pico; a channel dropped before its
+end is told nothing; and a build whose `get-tells-cut-short` admits `off` alone tells none. Elsewhere
+the channel tells it whatever that policy states, which is the session's.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a program is told of a reply its channel had no memory for by the error reply every other lost reply has is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-29"

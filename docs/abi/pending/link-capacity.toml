@@ -1,0 +1,8 @@
+summary = '''
+`zext_link_settings_t` has a member `max_links`, how many links taken on one listened endpoint the
+session holds at once. An endpoint that states none (0) takes links until the session holds all it
+may, as every endpoint did. In builds with the link-capacity capability, off unless named; one
+without it answers a statement that names one with `ZEXT_ERR_UNSUPPORTED`.
+'''
+change = "addition"
+adds = ["link-capacity"]
