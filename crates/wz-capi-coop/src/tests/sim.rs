@@ -574,7 +574,20 @@ struct NetState {
     #[cfg(feature = "group")]
     full_groups: BTreeMap<SocketAddr, u64>,
     /// The hosts whose datagram sockets have no room for a datagram (`Sim::fill_datagrams_of`).
-    #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
+    #[cfg(any(
+        all(feature = "push", wz_atomic_tx, feature = "udp-listen"),
+        all(
+            feature = "group",
+            feature = "interest-answer",
+            feature = "link-facts",
+            feature = "liveliness",
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "udp-listen",
+            wz_owes_answers
+        )
+    ))]
     full_hosts: BTreeSet<IpAddr>,
     /// The datagrams each group's senders sent, whoever received them (`Sim::sent_to_group`).
     #[cfg(feature = "group")]
@@ -1177,7 +1190,20 @@ impl NetState {
     }
 
     /// Whether the datagram sockets of `host` are full (`Sim::fill_datagrams_of`).
-    #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
+    #[cfg(any(
+        all(feature = "push", wz_atomic_tx, feature = "udp-listen"),
+        all(
+            feature = "group",
+            feature = "interest-answer",
+            feature = "link-facts",
+            feature = "liveliness",
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "udp-listen",
+            wz_owes_answers
+        )
+    ))]
     fn host_is_full(&self, host: IpAddr) -> bool {
         self.full_hosts.contains(&host)
     }
@@ -4025,7 +4051,20 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
                 return Err(SocketRefused::Host(errno));
             }
         }
-        #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
+        #[cfg(any(
+            all(feature = "push", wz_atomic_tx, feature = "udp-listen"),
+            all(
+                feature = "group",
+                feature = "interest-answer",
+                feature = "link-facts",
+                feature = "liveliness",
+                feature = "push",
+                feature = "query",
+                feature = "queryable",
+                feature = "udp-listen",
+                wz_owes_answers
+            )
+        ))]
         if self.net.state().host_is_full(self.local.ip()) {
             return Err(SocketRefused::Datagram(DatagramLoss::NoRoom));
         }
@@ -7471,13 +7510,39 @@ impl Sim {
 
     /// No datagram socket of `host` has room for a datagram until [`Self::drain_datagrams_of`], as
     /// one whose send buffer is full.
-    #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
+    #[cfg(any(
+        all(feature = "push", wz_atomic_tx, feature = "udp-listen"),
+        all(
+            feature = "group",
+            feature = "interest-answer",
+            feature = "link-facts",
+            feature = "liveliness",
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "udp-listen",
+            wz_owes_answers
+        )
+    ))]
     pub(super) fn fill_datagrams_of(&self, host: IpAddr) {
         self.net.state().full_hosts.insert(host);
     }
 
     /// Give the datagram sockets of `host` the room back [`Self::fill_datagrams_of`] took.
-    #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
+    #[cfg(any(
+        all(feature = "push", wz_atomic_tx, feature = "udp-listen"),
+        all(
+            feature = "group",
+            feature = "interest-answer",
+            feature = "link-facts",
+            feature = "liveliness",
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "udp-listen",
+            wz_owes_answers
+        )
+    ))]
     pub(super) fn drain_datagrams_of(&self, host: IpAddr) {
         self.net.state().full_hosts.remove(&host);
     }
