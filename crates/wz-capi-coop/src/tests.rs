@@ -5186,17 +5186,18 @@ fn an_open_whose_clock_bound_is_refused_opens_nothing() {
     assert_eq!(bound, build_bound.as_word(), "the clock is held to it");
 
     // A build of the default alone refuses the next value; every build refuses a word past the
-    // domain's 32-bit ceiling.
-    let (refused_ms, outside) = [build_ms + 1, usize::MAX]
-        .into_iter()
-        .find_map(|ms| {
-            let mut probe = LIMITS;
-            probe
-                .select_clock_max_forward_step_ms(ms)
-                .err()
-                .map(|why| (ms, why))
-        })
-        .expect("a value the build's domain refuses");
+    // domain's 32-bit ceiling, which a target of 32-bit words has none to state.
+    let refusable = [build_ms + 1, usize::MAX].into_iter().find_map(|ms| {
+        let mut probe = LIMITS;
+        probe
+            .select_clock_max_forward_step_ms(ms)
+            .err()
+            .map(|why| (ms, why))
+    });
+    let Some((refused_ms, outside)) = refusable else {
+        assert_eq!(usize::BITS, 32, "a value the build's domain refuses");
+        return;
+    };
     let other = Router::start(CatchAll::None);
     let refused = Engine::open_stated(
         host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
