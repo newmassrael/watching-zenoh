@@ -978,6 +978,12 @@ impl<W: WordCell> RxConduitWords<W> {
         behind(sn) < behind(since)
     }
 
+    /// The last number the reliable channel of `priority` admitted or was seeded behind.
+    #[cfg(wz_keeps_unmet)]
+    pub(crate) fn last(&self, priority: crate::qos::Priority) -> Option<Sn> {
+        self.select(priority).row().reliable
+    }
+
     /// The `(priority)` conduit, as [`RxConduits::select_mut`] picks it.
     #[inline]
     fn select(&self, _priority: crate::qos::Priority) -> &RxSnWords<W> {

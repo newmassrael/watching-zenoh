@@ -2621,6 +2621,10 @@ pub mod reassembly_dispatch;
 #[cfg(all(feature = "reassembly", feature = "storage-profile"))]
 pub mod face_rejoin;
 
+// What a group's nodes declared before their JOINs were heard, kept beside the members' buffers.
+#[cfg(wz_keeps_unmet)]
+pub(crate) mod unmet;
+
 /// SCE-generated active scouting state machine (R311ik). The emit comes
 /// from `sources/session/scouting.scxml`; R311y22b: COMMITTED at
 /// `out/wz-session-core/scouting_sm.rs`, `include!`-ed from there (regenerated

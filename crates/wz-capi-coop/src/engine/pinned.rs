@@ -373,7 +373,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand the liveliness subscribers the tokens of the group's member tagged `member`, of the face at
     /// `at`, that its loss told gone, as ones that are there again: it goes on in the life it said them
-    /// in, and did not answer what became of them in the time it had.
+    /// in, and sent nothing since that this node did not hear.
     #[cfg(all(feature = "liveliness", feature = "group"))]
     #[cold]
     #[inline(never)]
@@ -453,6 +453,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         let sample = news.sample();
         let fan = PinnedFanOut::token(sample.keyexpr, news.historical()).through(news.face_link());
+        #[cfg(feature = "group")]
+        let fan = fan.came_after(news.came());
         #[cfg(all(feature = "liveliness-by-key", not(feature = "link-sets")))]
         let fan = fan.beside(holders);
         #[cfg(feature = "link-sets")]

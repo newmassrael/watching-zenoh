@@ -315,6 +315,9 @@ pub struct TokenNews {
     link: FaceLink,
     /// The last entity id the session handed out as the token was read ([`Self::read_after`]).
     given: crate::wire_id::EntityId,
+    /// The last it had handed out as the token came ([`Self::came_after`]).
+    #[cfg(wz_keeps_unmet)]
+    came: crate::wire_id::EntityId,
     /// Whether a row stands to hear it ([`Self::heard`]).
     heard: bool,
     /// Whether the row of a token retracted stays ([`Self::keeps`]).
@@ -359,6 +362,8 @@ impl Default for TokenNews {
             long: crate::key_arena::LongPlace::new(),
             link: FaceLink::UNNAMED,
             given: 0,
+            #[cfg(wz_keeps_unmet)]
+            came: crate::wire_id::EntityId::MAX,
             heard: true,
             keeps: false,
             answers: false,
@@ -404,6 +409,20 @@ impl TokenNews {
     /// Unsaid, every history reads the token.
     pub fn read_after(&mut self, given: crate::wire_id::EntityId) {
         self.given = given;
+    }
+
+    /// The news of a token that came once the session had handed out the entity id `given`, and was kept
+    /// until its node was known: only a subscriber declared by then, or one that asked for history,
+    /// hears it. Unsaid, the token came as it is read.
+    #[cfg(wz_keeps_unmet)]
+    pub fn came_after(&mut self, given: crate::wire_id::EntityId) {
+        self.came = given;
+    }
+
+    /// What [`Self::came_after`] said.
+    #[cfg(wz_keeps_unmet)]
+    pub fn came(&self) -> crate::wire_id::EntityId {
+        self.came
     }
 
     /// Whether a liveliness subscriber stands to hear the token, said under the hold the token is

@@ -103,6 +103,17 @@ pub(super) fn hand_in_from(network: &Network, to: u8, from: &str, datagram: &[u8
         .expect("the stack takes the datagram");
 }
 
+/// Whether `asked` is a session's ask of its group for all that stands of its members' subscribers and
+/// queryables, or a liveliness subscriber's for the tokens that stand and those to come.
+#[cfg(feature = "liveliness")]
+pub(super) fn asks_what_stands(
+    asked: &wz_session_core::transport_profile::owned::InterestOwned,
+) -> bool {
+    let of_all = wz_session_core::interest_build::interest_body(&asked.header_c_or_f)
+        .is_some_and(|body| body.su() && body.keyexpr.as_option().is_none());
+    asked.c() && (asked.f() || of_all)
+}
+
 /// Hand `each` what `datagram` carries: `None` for a JOIN, and each network message of its
 /// frame.
 pub(super) fn walk_datagram(datagram: &[u8], mut each: impl FnMut(Option<NetworkMessage>)) {

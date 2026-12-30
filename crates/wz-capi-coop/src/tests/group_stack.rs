@@ -883,6 +883,12 @@ impl Turns {
         self.sim.advance_ms(ms);
     }
 
+    /// Move the clock on by `us`, no member stepped meanwhile.
+    #[cfg(all(feature = "multicast-beside-unicast", feature = "liveliness"))]
+    pub(super) fn passes_us(&self, us: u64) {
+        self.sim.advance_us(us);
+    }
+
     /// Step every member once, a closed one not at all, and move the clock on.
     pub(super) fn turn(&self) {
         self.step_every();
