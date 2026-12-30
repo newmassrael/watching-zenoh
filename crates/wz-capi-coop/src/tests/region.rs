@@ -844,14 +844,14 @@ fn the_applications_rows_lie_last_and_the_open_writes_none_of_them() {
     declare("demo/a");
     let first = written();
     assert!(!first.is_empty(), "the declaration's row lies there");
-    if crate::arena::ROWS_BESIDE {
+    if crate::arena::TABLES_BESIDE {
         assert_eq!(first.len(), 1, "its row and its key on one page");
     }
     for n in 1..wz_session_core::caps::MAX_SUBSCRIPTIONS {
         declare(&alloc::format!("demo/{n}"));
     }
     assert!(first.iter().all(|page| written().contains(page)));
-    if crate::arena::ROWS_BESIDE {
+    if crate::arena::TABLES_BESIDE {
         let low = written()[0] * 4096;
         assert!(
             low > start as usize + 4096,
@@ -990,7 +990,7 @@ fn the_memory_rows_are_the_parts_of_the_block_the_open_took() {
     );
     assert_eq!(
         place(c"places between tables").is_some(),
-        crate::arena::ROWS_BESIDE
+        crate::arena::TABLES_BESIDE
     );
     let head = bytes_of(c"session state");
     // A part is aligned where it starts, and a table over several columns at each of them.
