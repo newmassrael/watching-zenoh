@@ -207,7 +207,7 @@ mod of_a_group {
     use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
     use wz_session_core::multicast_join::encode_join;
     use wz_session_core::multicast_params::MulticastParams;
-    use wz_session_core::policy::GroupJoinRule;
+    use wz_session_core::policy::{GroupJoinRule, SessionPolicy};
     use wz_session_core::push_build::build_push_literal;
     use wz_session_core::qos::Priority;
     use wz_session_core::session_zid::SessionZid;
@@ -297,6 +297,14 @@ mod of_a_group {
     fn each_frame_a_member_sent_and_the_group_lost_is_counted_once() {
         each_seed(|seed| {
             for rule in [GroupJoinRule::Pico, GroupJoinRule::Zenoh] {
+                // A build that holds the rule at one value tests that value alone.
+                if SessionPolicy::defaults()
+                    .select_group_join_rule(rule)
+                    .is_err()
+                {
+                    assert_eq!(rule, GroupJoinRule::Zenoh, "zenoh-pico's is in every build");
+                    continue;
+                }
                 let sim = Sim::new(seed);
                 let member = member(&sim, rule, 2);
                 let mut node = Node::new(7);

@@ -1255,8 +1255,8 @@ typedef struct zext_session_counts_t {
                              one did, read off the gap in their numbers: by the
                              next frame, by a group member's JOIN, or, on a
                              datagram link, by the keep-alive of a peer that
-                             runs this library. One that comes behind that is
-                             not read, and is counted here alone. A frame carries one message or more; a
+                             says its last number again in it. One that comes
+                             behind that is not read, and is counted here alone. A frame carries one message or more; a
                              message sent in fragments takes a frame for each,
                              so it counts as many as its fragments that did not
                              arrive. NOT counted: the last frames of a peer that
