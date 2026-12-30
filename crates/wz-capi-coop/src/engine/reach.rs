@@ -1033,7 +1033,8 @@ mod tests {
         assert_eq!(grown(&GROWN), 1, "the row let go of was taken again");
     }
 
-    /// A row is the place of its engine and a mark of 32 bits beside it, under no lock of its own;
+    /// A row is the place of its engine and two words of 32 bits beside it, its mark and the
+    /// generation its next session numbers from, under no lock of its own;
     /// a reach is where the row lies and its generation. The heap policy's table holds in static
     /// memory the word that keeps its rows of the heap, the count it is held to and the build's first
     /// rows ([`HOST_ROWS`]), none but on a host whose rows are its pages', and the fixed policy's
@@ -1043,7 +1044,7 @@ mod tests {
     #[test]
     fn a_policy_names_its_table_and_a_row_is_its_engine_and_its_mark() {
         let word = core::mem::size_of::<usize>();
-        assert!(core::mem::size_of::<Row>() <= 2 * word);
+        assert!(core::mem::size_of::<Row>() <= word + 2 * core::mem::size_of::<u32>());
         assert_eq!(
             core::mem::size_of::<ReachEngine<u32>>(),
             core::mem::size_of::<EngineAt>()

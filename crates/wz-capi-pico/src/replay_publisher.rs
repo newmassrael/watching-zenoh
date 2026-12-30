@@ -3744,9 +3744,13 @@ mod tests {
     /// wraps below them, or by links no storage was given up for.
     #[test]
     fn the_storage_size_is_the_rings_and_what_the_answers_need_and_zero_for_a_shape_refused() {
+        /// As many links as lie between the fewest a cache keeps and the most.
+        const LINKS: usize = usize::midpoint(LINKS_LEAST, MOST_ANSWERS);
+        /// The frame that pays for them on this target: one and a word, three times.
+        const FRAME: usize = LINKS * size_of::<Lane>() / 3 - size_of::<usize>();
         let shape = zext_replay_shape_t {
             struct_size: core::mem::size_of::<zext_replay_shape_t>(),
-            frame_max: 1000,
+            frame_max: FRAME,
             depth: 3,
             instances: 2,
         };
@@ -3776,11 +3780,10 @@ mod tests {
         unsafe {
             assert_eq!(zext_replay_publisher_storage_size(&shape, &mut out), Z_OK);
             // A frame and a word for five of the six cells, for each instance and for half a ring.
-            let each = 1000 + size_of::<usize>();
-            let links = 3 * each / size_of::<Lane>();
-            assert!((LINKS_LEAST..MOST_ANSWERS).contains(&links));
-            let kept = 8 * each - IN_THE_ROWS - links * size_of::<Lane>();
-            assert_eq!(out, model.storage_bytes().unwrap() + kept + 2 * 1000);
+            let each = FRAME + size_of::<usize>();
+            assert_eq!(beside_of(&model).map(|beside| beside.links), Some(LINKS));
+            let kept = 8 * each - IN_THE_ROWS - LINKS * size_of::<Lane>();
+            assert_eq!(out, model.storage_bytes().unwrap() + kept + 2 * FRAME);
             out = usize::MAX;
             assert_eq!(
                 zext_replay_publisher_storage_size(core::ptr::null(), &mut out),
