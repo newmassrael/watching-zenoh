@@ -6519,7 +6519,7 @@ impl LinkWaits for WatchedWaits {
         self.0.wait_room(on, timeout_us)
     }
 
-    fn wake(&self) -> Option<Self::Wake> {
+    fn wake(&self) -> Result<Option<Self::Wake>, wz_session_core::link::HeapRefused> {
         self.0.wake()
     }
 
@@ -8167,7 +8167,9 @@ fn on_use_is_refused_in_a_build_of_the_forms_without_it() {
             .expect("a host build allows every value of the key-wire form");
         let mut at_open = KeyIdsAtOpen::default();
         if let Some(stated) = endpoint {
-            at_open.set_link("tcp/127.0.0.1:7447", stated);
+            at_open
+                .set_link("tcp/127.0.0.1:7447", stated)
+                .expect("the heap has room");
         }
         Engine::open_made_in(
             host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),

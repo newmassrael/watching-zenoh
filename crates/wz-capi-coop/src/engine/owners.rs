@@ -61,6 +61,7 @@
 //! the session's links share: what it waits for could then reach the session by no link.
 
 use crate::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+#[cfg(any(test, feature = "driven-reader"))]
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
@@ -70,10 +71,12 @@ use core::time::Duration;
 
 #[cfg(feature = "driven-reader")]
 use wz_capi_port::{DriveHandle, DrivenOwner, DrivenTurn};
+use wz_heap::Block;
 use wz_platform::caller_span::CallerSpan;
 use wz_platform::os;
 use wz_runtime_coop::kept::{KeptHold, Shared};
 use wz_runtime_coop::session_drive::{AnySet, WaitOn};
+use wz_session_core::link::HeapRefused;
 
 use super::direct::SeatCalls;
 use super::leader_seat::LentSet;
@@ -770,6 +773,36 @@ pub(crate) struct OwnedRun {
     pub(crate) waiting: bool,
 }
 
+impl OwnedRun {
+    /// Take the face of row `at` in, its link to be held at its next turn, which is owed at once:
+    /// one held already stands. `false`, and nothing taken, when the heap has no room for it.
+    fn takes_in(&mut self, at: usize) -> bool {
+        if self.faces.iter().any(|owned| owned.at == at) {
+            return true;
+        }
+        if self.faces.try_reserve(1).is_err() {
+            return false;
+        }
+        self.faces.push(Owned {
+            at,
+            on: None,
+            link: 0,
+            room: false,
+            owed: true,
+        });
+        true
+    }
+}
+
+/// The rows of one session's run an owner was given and the heap had no room for it to take in
+/// (`OwnerPool::sync`), which go back to the session's seat.
+struct NotTaken {
+    reach: Reach,
+    place: usize,
+    run: usize,
+    rows: LentSet,
+}
+
 /// What one turn of an owner over one session's faces came to.
 pub(crate) struct Pass {
     /// The faces that are no longer the owner's to wait on, to go back to the seat.
@@ -1054,8 +1087,9 @@ wz_session_core::thin_fn! {
 }
 
 wz_session_core::thin_fn! {
-    /// The set of an owner made for the session, `None` where none could be made.
-    pub(crate) struct MakeSet: Fn() -> Option<AnySet>;
+    /// The set of an owner made for the session, `None` where the system made none, refused where
+    /// the heap had no room for it.
+    pub(crate) struct MakeSet: Fn() -> Result<Option<AnySet>, HeapRefused>;
 }
 
 /// A session as the pool reaches it: the word it names itself by (`session`), its record of
@@ -1072,7 +1106,7 @@ pub(crate) struct SessionReach<'a> {
 /// What the pool's lock holds, made with the pool by its first start ([`OwnerPool::lay`]).
 struct State {
     /// Each place's thread, as many places as the pool was laid with.
-    slots: Box<[Slot]>,
+    slots: Block<[Slot]>,
     /// The first session in the pool's list (`PoolSeat`), held by it.
     head: Option<Reach>,
     /// How many sessions started a read in the pool and did not close (`PoolSeat::opened`).
@@ -1268,6 +1302,9 @@ pub(crate) struct OwnerPool {
     /// Whether the pool's threads are refused, as a host out of threads refuses them.
     #[cfg(test)]
     refuse_threads: AtomicBool,
+    /// How many of the rows its owners take in next the heap refuses.
+    #[cfg(test)]
+    refuse_rows: AtomicUsize,
 }
 
 /// The pool as its first start laid it (`OwnerPool::lay`): its lock and as many places as the
@@ -1276,13 +1313,13 @@ struct Laid {
     state: os::StaticMutex<State>,
     /// Told when a session's run lets go of faces, which a stop waits on.
     changed: os::StaticCondvar,
-    places: Box<[Place]>,
+    places: Block<[Place]>,
 }
 
 /// An owner's place in the pool, read with no lock.
 struct Place {
     /// The owner's set, made with its first thread and kept with the pool, so a wake reaches it
-    /// with no lock: a box leaked once, never moved, and freed with the pool alone.
+    /// with no lock: a block leaked once, never moved, and freed with the pool alone.
     set: AtomicPtr<AnySet>,
     /// Whether the owner's thread runs.
     live: AtomicBool,
@@ -1314,6 +1351,15 @@ impl Laid {
 }
 
 impl Place {
+    /// Have the owner's waits be on `set` for as long as the pool stands, or the heap's refusal of
+    /// the block it is kept in, which lets it go.
+    fn keep(&self, set: AnySet) -> Result<(), HeapRefused> {
+        let set = Block::try_new(set).map_err(|_| HeapRefused)?;
+        self.set
+            .store(Block::into_raw(set).as_ptr(), Ordering::Release);
+        Ok(())
+    }
+
     /// No owner.
     const fn new() -> Self {
         Self {
@@ -1384,6 +1430,8 @@ impl OwnerPool {
             environment: os::StaticMutex::new(EnvironmentRead::Unread),
             #[cfg(test)]
             refuse_threads: AtomicBool::new(false),
+            #[cfg(test)]
+            refuse_rows: AtomicUsize::new(0),
         }
     }
 
@@ -1541,7 +1589,7 @@ impl OwnerPool {
 
     /// The pool laid by its first start, `None` before it.
     fn laid(&self) -> Option<&'static Laid> {
-        // SAFETY: a pool placed here is a box leaked for the rest of the process (`Self::lay`),
+        // SAFETY: a pool placed here is a block leaked for the rest of the process (`Self::lay`),
         // never freed nor moved.
         unsafe { self.laid.load(Ordering::Acquire).as_ref() }
     }
@@ -1569,36 +1617,41 @@ impl OwnerPool {
     /// now (`Self::width`), made in one open and kept for the process, as upstream's runtime pool
     /// is a static made at its first use
     /// (`commons/zenoh-runtime/src/lib.rs` @ `pub static ref ZRUNTIME_POOL: ZRuntimePool = ZRuntimePool::new();`).
-    /// A start beside it that laid one first has its own let go of, unused.
-    fn lay(&self) -> &'static Laid {
+    /// A start beside it that laid one first has its own let go of, unused. `None`, with nothing
+    /// laid or kept, where the heap has no room for it.
+    fn lay(&self) -> Option<&'static Laid> {
         if let Some(laid) = self.laid() {
-            return laid;
+            return Some(laid);
         }
         let width = self.width();
-        let made = Box::into_raw(Box::new(Laid {
+        let made = Block::try_new(Laid {
             state: os::StaticMutex::new(State {
-                slots: (0..width).map(|_| Slot::new()).collect(),
+                slots: Block::try_from_fn(width, |_| Slot::new())?,
                 head: None,
                 opened: 0,
             }),
             changed: os::StaticCondvar::new(),
-            places: (0..width).map(|_| Place::new()).collect(),
-        }));
-        match self.laid.compare_exchange(
-            core::ptr::null_mut(),
-            made,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            // SAFETY: the box made above, leaked from here for the rest of the process.
-            Ok(_) => unsafe { &*made },
-            Err(first) => {
-                // SAFETY: the box made above, which no other thread has seen.
-                drop(unsafe { Box::from_raw(made) });
-                // SAFETY: as `Self::laid`: a pool another start placed and leaked.
-                unsafe { &*first }
-            }
-        }
+            places: Block::try_from_fn(width, |_| Place::new())?,
+        })
+        .ok()?;
+        let made = Block::into_raw(made);
+        Some(
+            match self.laid.compare_exchange(
+                core::ptr::null_mut(),
+                made.as_ptr(),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                // SAFETY: the block made above, leaked from here for the rest of the process.
+                Ok(_) => unsafe { made.as_ref() },
+                Err(first) => {
+                    // SAFETY: the block made above, which no other thread has seen.
+                    drop(unsafe { Block::from_raw(made) });
+                    // SAFETY: as `Self::laid`: a pool another start placed and leaked.
+                    unsafe { &*first }
+                }
+            },
+        )
     }
 
     /// Give back what the pool keeps for the process: the places its first start laid, with each
@@ -1612,15 +1665,15 @@ impl OwnerPool {
     #[cfg(any(windows, all(test, feature = "std")))]
     pub(crate) unsafe fn let_go(&self) {
         let laid = self.laid.swap(core::ptr::null_mut(), Ordering::AcqRel);
-        if !laid.is_null() {
-            // SAFETY: the box `Self::lay` leaked, dropped once: the pool names it no more, and no
+        if let Some(laid) = NonNull::new(laid) {
+            // SAFETY: the block `Self::lay` leaked, dropped once: the pool names it no more, and no
             // other thread holds it (the caller's contract).
-            let laid = unsafe { Box::from_raw(laid) };
+            let laid = unsafe { Block::from_raw(laid) };
             for place in laid.places.iter() {
                 let set = place.set.swap(core::ptr::null_mut(), Ordering::AcqRel);
-                if !set.is_null() {
-                    // SAFETY: the box `Self::spawn` leaked, dropped once, as above.
-                    drop(unsafe { Box::from_raw(set) });
+                if let Some(set) = NonNull::new(set) {
+                    // SAFETY: the block `Place::keep` leaked, dropped once, as above.
+                    drop(unsafe { Block::from_raw(set) });
                 }
             }
         }
@@ -1674,13 +1727,22 @@ impl OwnerPool {
         self.refuse_threads.store(refused, Ordering::Relaxed);
     }
 
+    /// Whether the heap has room for the row an owner takes in, as a test has it.
+    #[cfg(test)]
+    fn row_room(&self) -> bool {
+        let taken = |left: usize| left.checked_sub(1);
+        self.refuse_rows
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, taken)
+            .is_err()
+    }
+
     /// The set of the owner `member`, once one was made.
     fn set(&self, member: usize) -> Option<&AnySet> {
         let at = self
             .place(member)
             .map(|place| &place.set)?
             .load(Ordering::Acquire);
-        // SAFETY: a set placed here is a box leaked for the rest of the process (`Self::spawn`),
+        // SAFETY: a set placed here is a block leaked for the rest of the process (`Place::keep`),
         // never freed nor moved, and a set is reached from any thread.
         unsafe { at.as_ref() }
     }
@@ -2040,9 +2102,13 @@ impl OwnerPool {
     /// The start of a read of `of`'s session that gives its faces to the pool: the session is
     /// counted among those the owners stand for, and each place within the width with no owner
     /// running is given one, its set made by `of`'s `made` where the place has none. No owner is
-    /// made past the start. `false` where the host gives no thread or no set could be made: the
-    /// owners made before it are kept, the session is not counted, and the start is refused.
-    pub(crate) fn open_owners(&'static self, of: SessionReach<'_>) -> bool {
+    /// made past the start. Refused where the heap has no room for the pool or an owner, or the
+    /// host gives no thread or no set: the owners made before it are kept, the session is not
+    /// counted, and the start is refused.
+    pub(crate) fn open_owners(
+        &'static self,
+        of: SessionReach<'_>,
+    ) -> Result<(), os::ThreadRefused> {
         let opened = self.open_held(of);
         #[cfg(feature = "driven-reader")]
         self.start_made();
@@ -2051,22 +2117,20 @@ impl OwnerPool {
 
     /// [`Self::open_owners`] under the pool's lock: an owner made for a driver is handed to it
     /// after.
-    fn open_held(&'static self, of: SessionReach<'_>) -> bool {
-        let laid = self.lay();
+    fn open_held(&'static self, of: SessionReach<'_>) -> Result<(), os::ThreadRefused> {
+        let laid = self.lay().ok_or(os::ThreadRefused::NoRoom)?;
         let mut state = laid.lock();
         let missing = (0..self.width())
             .filter(|&member| !self.alive(member))
             .count();
         for _ in 0..missing {
-            if self.spawn(&mut state, of.made).is_none() {
-                return false;
-            }
+            self.spawn(&mut state, of.made)?;
         }
         if !of.owners.seat(&state).opened {
             of.owners.seat_mut(&mut state).opened = true;
             state.opened = state.opened.saturating_add(1);
         }
-        true
+        Ok(())
     }
 
     /// The close of the session whose record is `owners`, after its faces came back
@@ -2104,15 +2168,16 @@ impl OwnerPool {
     }
 
     /// Make an owner in the first place with no thread, at a start (`Self::open_owners`), its set
-    /// made by `made` where the place has none yet: the place, or `None` where every place runs,
-    /// no set could be made or the host gave no thread. Where a driver turns the owners
+    /// made by `made` where the place has none yet. Refused where the heap had no room for the set
+    /// or the thread's record, or where every place runs, the system made no set or the host gave
+    /// no thread. Where a driver turns the owners
     /// (`Self::drive_owners`) the owner is marked made and handed to the driver once the caller
     /// let go of the pool's lock (`Self::start_made`): a driver may drop it at once, which gives
     /// its faces back under that lock.
-    fn spawn(&'static self, state: &mut State, made: MakeSet<'_>) -> Option<usize> {
+    fn spawn(&'static self, state: &mut State, made: MakeSet<'_>) -> Result<(), os::ThreadRefused> {
         #[cfg(test)]
         if self.refuse_threads.load(Ordering::Relaxed) {
-            return None;
+            return Err(os::ThreadRefused::NoThread);
         }
         let member = (0..self.places().len()).find(|&member| {
             !self.alive(member)
@@ -2120,34 +2185,29 @@ impl OwnerPool {
                     .slots
                     .get(member)
                     .is_some_and(|slot| slot.thread.is_none())
-        })?;
+        });
+        let member = member.ok_or(os::ThreadRefused::NoThread)?;
+        let place = self.place(member).ok_or(os::ThreadRefused::NoThread)?;
         if self.set(member).is_none() {
-            let set = made.call()?;
-            self.place(member)
-                .map(|place| &place.set)?
-                .store(Box::into_raw(Box::new(set)), Ordering::Release);
+            let no_room = |HeapRefused| os::ThreadRefused::NoRoom;
+            let set = made.call().map_err(no_room)?;
+            place
+                .keep(set.ok_or(os::ThreadRefused::NoThread)?)
+                .map_err(no_room)?;
         }
         #[cfg(feature = "driven-reader")]
         if self.driver_start().is_some() {
-            let (Some(live), Some(made)) = (
-                self.place(member).map(|place| &place.live),
-                self.place(member).map(|place| &place.made),
-            ) else {
-                return None;
-            };
-            live.store(true, Ordering::Release);
-            made.store(true, Ordering::Release);
-            return Some(member);
+            place.live.store(true, Ordering::Release);
+            place.made.store(true, Ordering::Release);
+            return Ok(());
         }
         static OWNER: os::ThreadRole = os::ThreadRole::new("zext-owner");
-        let (thread, _) = os::spawn_as(&OWNER, move || self.run_owner(member)).ok()?;
+        let (thread, _) = os::spawn_as(&OWNER, move || self.run_owner(member))?;
         if let Some(slot) = state.slots.get_mut(member) {
             slot.run_on(thread);
         }
-        if let Some(live) = self.place(member).map(|place| &place.live) {
-            live.store(true, Ordering::Release);
-        }
-        Some(member)
+        place.live.store(true, Ordering::Release);
+        Ok(())
     }
 
     /// The owner `me`'s thread: its turns ([`Self::owner_turn`]), each followed by one wait on
@@ -2284,7 +2344,9 @@ impl OwnerPool {
     /// Read the owner `me`'s rows again into `entries` from the marks of the runs registered: a
     /// row marked its own since is taken in, its link held in its set at its first turn, which is
     /// owed at once; a row no longer marked its own (moved by another owner while this one was in
-    /// a turn, or let go of by a stop on its thread) is let go of by its set.
+    /// a turn, or let go of by a stop on its thread) is let go of by its set. A row the heap has no
+    /// room to take in goes back to its session's seat, which reads it: those of one run at each
+    /// call, and any others at the next, which is owed at once.
     fn sync(&'static self, me: usize, entries: &mut Vec<Entry>) {
         let set = self.set(me);
         let Some(mut state) = self.lock() else {
@@ -2304,6 +2366,8 @@ impl OwnerPool {
                 false
             });
         }
+        let mut not_taken: Option<NotTaken> = None;
+        let mut more = false;
         for (reach, seat, place, held) in placed(&state) {
             let owners = reach.owners();
             for at in owners
@@ -2313,7 +2377,8 @@ impl OwnerPool {
                 let index = match entries.iter().position(|entry| {
                     entry.place == place && entry.session == seat.session && entry.run == held.run
                 }) {
-                    Some(index) => index,
+                    Some(index) => Some(index),
+                    None if entries.try_reserve(1).is_err() => None,
                     None => {
                         entries.push(Entry {
                             place,
@@ -2324,25 +2389,79 @@ impl OwnerPool {
                             mine: OwnedRun::default(),
                             over: false,
                         });
-                        entries.len().saturating_sub(1)
+                        entries.len().checked_sub(1)
                     }
                 };
-                if let Some(entry) = entries.get_mut(index) {
-                    if !entry.mine.faces.iter().any(|owned| owned.at == at) {
-                        entry.mine.faces.push(Owned {
-                            at,
-                            on: None,
-                            link: 0,
-                            room: false,
-                            owed: true,
-                        });
-                    }
+                #[cfg(test)]
+                let index = index.filter(|_| self.row_room());
+                let taken = index
+                    .and_then(|index| entries.get_mut(index))
+                    .is_some_and(|entry| entry.mine.takes_in(at));
+                if taken {
+                    continue;
+                }
+                let back = not_taken.get_or_insert_with(|| NotTaken {
+                    reach: reach.clone(),
+                    place,
+                    run: held.run,
+                    rows: LentSet::new(),
+                });
+                if back.place == place {
+                    back.rows.lend(at);
+                } else {
+                    more = true;
                 }
             }
         }
         drop(state);
+        if let Some(back) = not_taken {
+            self.hand_back(me, &back);
+        }
+        if more {
+            self.tell(me);
+        }
         self.release_unneeded();
         entries.retain(|entry| !entry.mine.faces.is_empty());
+    }
+
+    /// The rows `back` names, the owner `me`'s by their marks alone, are the seat's of their
+    /// session again, as those an owner lets go of are ([`Self::leave`]).
+    #[cold]
+    fn hand_back(&'static self, me: usize, back: &NotTaken) {
+        let NotTaken {
+            reach,
+            place,
+            run,
+            rows,
+        } = back;
+        let owners = reach.owners();
+        let mut lent = LentSet::new();
+        let mut released = 0usize;
+        {
+            let Some(mut state) = self.lock() else {
+                return;
+            };
+            if !owners.seat(&state).holds(*place, *run) {
+                return;
+            }
+            for at in (0..MAX_FACE_SETS).filter(|&at| rows.holds(at)) {
+                if owners.release(at, RowOwner::new(me, *run)) {
+                    lent.lend(at);
+                    released = released.saturating_add(1);
+                }
+            }
+            let held = owners.seat_mut(&mut state).run_at(*place, *run);
+            if let Some(held) = held.and_then(Option::as_mut) {
+                held.leaving = held.leaving.saturating_add(released);
+            }
+        }
+        if released > 0 {
+            reach.give_back(lent);
+            if let Some(mut state) = self.lock() {
+                given_back(&mut state, owners, (*place, *run), released);
+                state.changed();
+            }
+        }
     }
 
     /// The faces of `entry` that `which` names, held by the owner `me`, are its no longer: each
@@ -2957,7 +3076,7 @@ mod tests {
         }
         assert_eq!(reads.load(Ordering::SeqCst), 1, "the variable is read once");
         assert_eq!(pool.configured.load(Ordering::Relaxed), MOST_OWNERS);
-        let state = pool.lay().lock();
+        let state = pool.lay().expect("the heap has room").lock();
         assert!(state.slots.iter().all(|slot| slot.thread.is_none()));
         assert!(state.head.is_none(), "CONTROL: laid empty");
         assert_eq!(
@@ -2997,14 +3116,17 @@ mod tests {
         let width = MOST_OWNERS.min(2);
         pool.name(NonZeroUsize::new(width))
             .expect("the build holds that many owners");
-        let laid = pool.lay();
+        let laid = pool.lay().expect("the heap has room");
         assert_eq!(
             laid.places.len(),
             width,
             "a place for each owner of the width"
         );
         assert_eq!(laid.lock().slots.len(), width, "and a slot");
-        assert!(core::ptr::eq(pool.lay(), laid), "laid once");
+        assert!(
+            core::ptr::eq(pool.lay().expect("the heap has room"), laid),
+            "laid once"
+        );
     }
 
     /// A pool let go of gives back its places and each owner's set, and is a pool no start was made
@@ -3032,19 +3154,24 @@ mod tests {
 
         let pool = pool(1);
         let dropped = Arc::new(AtomicUsize::new(0));
-        let set = Box::new(AnySet::new(Counting(dropped.clone())));
+        let set = AnySet::try_new(Counting(dropped.clone())).expect("the heap has room");
         pool.lay()
+            .expect("the heap has room")
             .places
             .first()
             .expect("a place for the one owner")
-            .set
-            .store(Box::into_raw(set), Ordering::Release);
+            .keep(set)
+            .expect("the heap has room");
         assert_eq!(dropped.load(Ordering::SeqCst), 0, "CONTROL: the set stands");
         // SAFETY: no owner was started, and nothing reached through the pool is read after.
         unsafe { pool.let_go() };
         assert_eq!(dropped.load(Ordering::SeqCst), 1);
         assert!(pool.laid().is_none(), "no places are laid");
-        assert_eq!(pool.lay().places.len(), 1, "laid anew");
+        assert_eq!(
+            pool.lay().expect("the heap has room").places.len(),
+            1,
+            "laid anew"
+        );
         // SAFETY: as above.
         unsafe { pool.let_go() };
     }
@@ -3061,7 +3188,7 @@ mod tests {
         pool.name(NonZeroUsize::new(wide))
             .expect("CONTROL: the build holds that many owners");
         pool.name(NonZeroUsize::new(1)).expect("narrower");
-        let _ = pool.lay();
+        let _ = pool.lay().expect("the heap has room");
         assert_eq!(
             pool.name(NonZeroUsize::new(wide)),
             Err(super::super::ReadTeamRefused {
@@ -3144,7 +3271,7 @@ mod tests {
         }
 
         fn owned() -> AnySet {
-            AnySet::new(Self::kept())
+            AnySet::try_new(Self::kept()).expect("the heap has room")
         }
     }
 
@@ -3279,8 +3406,9 @@ mod tests {
                 session: self.at(),
                 owners: &self.owners,
                 reach: HoldSession::new(&|| Some(Reach::of(self.clone()))),
-                made: MakeSet::new(&|| Some(FakeSet::owned())),
+                made: MakeSet::new(&|| Ok(Some(FakeSet::owned()))),
             })
+            .is_ok()
         }
 
         fn owe(&self, pool: &'static OwnerPool) -> bool {
@@ -3289,7 +3417,7 @@ mod tests {
                     session: self.at(),
                     owners: &self.owners,
                     reach: HoldSession::new(&|| Some(Reach::of(self.clone()))),
-                    made: MakeSet::new(&|| Some(FakeSet::owned())),
+                    made: MakeSet::new(&|| Ok(Some(FakeSet::owned()))),
                 })
         }
 
@@ -3304,7 +3432,7 @@ mod tests {
                         session: self.at(),
                         owners: &self.owners,
                         reach: HoldSession::new(&|| Some(Reach::of(self.clone()))),
-                        made: MakeSet::new(&|| Some(FakeSet::owned())),
+                        made: MakeSet::new(&|| Ok(Some(FakeSet::owned()))),
                     },
                     run,
                     at,
@@ -3549,7 +3677,7 @@ mod tests {
                 session: seat.at(),
                 owners: &seat.owners,
                 reach: HoldSession::new(&|| Some(Reach::of(seat.clone()))),
-                made: MakeSet::new(&|| None),
+                made: MakeSet::new(&|| Ok(None)),
             }),
             "no owner, no owe"
         );
@@ -3674,6 +3802,60 @@ mod tests {
         );
         assert_eq!(pool.owners_now(), 2, "no thread more");
         assert!(fake.owners.owner_of(2).is_some_and(|owner| owner < 2));
+        stop_all(pool, &[&fake]);
+    }
+
+    /// A start whose owner's set the heap has no room for is refused as the heap's, and one of a
+    /// stack that gives no set as a start with no thread, with no owner made by either. CONTROL:
+    /// the start given a set makes its owner. Turned red by a start that answers one refusal for
+    /// the other, or that leaves an owner behind it.
+    #[test]
+    fn a_start_refused_its_set_says_whether_the_heap_refused_it() {
+        let pool = pool(1);
+        let fake = Fake::new();
+        let start = |made: &dyn Fn() -> Result<Option<AnySet>, HeapRefused>| {
+            pool.open_owners(SessionReach {
+                session: fake.at(),
+                owners: &fake.owners,
+                reach: HoldSession::new(&|| Some(Reach::of(fake.clone()))),
+                made: MakeSet::new(&|| made()),
+            })
+        };
+        assert_eq!(
+            start(&|| Err(HeapRefused)),
+            Err(os::ThreadRefused::NoRoom),
+            "the heap's"
+        );
+        assert_eq!(
+            start(&|| Ok(None)),
+            Err(os::ThreadRefused::NoThread),
+            "the stack's"
+        );
+        assert_eq!(pool.owners_now(), 0, "neither start made an owner");
+        assert_eq!(start(&|| Ok(Some(FakeSet::owned()))), Ok(()), "CONTROL");
+        assert_eq!(pool.owners_now(), 1);
+        stop_all(pool, &[&fake]);
+    }
+
+    /// A face its owner has no room of the heap for goes back to its session's seat, which reads
+    /// it, and is the owner's again once given with room. Turned red by an owner that drops the
+    /// row it could not take in, or that keeps its mark.
+    #[test]
+    fn a_face_its_owner_has_no_room_for_goes_back_to_its_seat() {
+        let pool = pool(1);
+        let fake = Fake::new();
+        assert!(fake.open(pool), "the start makes its owner");
+        pool.refuse_rows.store(1, Ordering::Relaxed);
+        assert!(fake.give(pool, 0, RUN), "an owner is told of it");
+        until("the face given back to the seat", || {
+            fake.given_back.load(Ordering::SeqCst) == 1
+        });
+        assert_eq!(fake.owners.owner_of(0), None, "nobody owns the face");
+        assert!(fake.give(pool, 0, RUN), "CONTROL: given again");
+        until("a turn of the face", || {
+            fake.passes.load(Ordering::SeqCst) > 0
+        });
+        assert_eq!(fake.owners.owner_of(0), Some(0));
         stop_all(pool, &[&fake]);
     }
 
@@ -3940,20 +4122,22 @@ mod tests {
         let other = Fake::new();
         for member in 0..2 {
             let set = FakeSet::owned();
-            pool.lay().places[member]
-                .set
-                .store(Box::into_raw(Box::new(set)), Ordering::Release);
-            pool.lay().places[member]
+            pool.lay().expect("the heap has room").places[member]
+                .keep(set)
+                .expect("the heap has room");
+            pool.lay().expect("the heap has room").places[member]
                 .live
                 .store(true, Ordering::Release);
         }
-        pool.lay().places[0].turns.store(1, Ordering::Release);
-        pool.lay().places[0]
+        pool.lay().expect("the heap has room").places[0]
+            .turns
+            .store(1, Ordering::Release);
+        pool.lay().expect("the heap has room").places[0]
             .turning
             .store(other.at(), Ordering::Release);
         let reach = || Some(Reach::of(other.clone()));
         assert!(seat_run(
-            &mut pool.lay().lock(),
+            &mut pool.lay().expect("the heap has room").lock(),
             other.at(),
             RUN,
             HoldSession::new(&reach),
@@ -4062,17 +4246,19 @@ mod tests {
         let other = Fake::new();
         for member in 0..2 {
             let set = FakeSet::owned();
-            pool.lay().places[member]
-                .set
-                .store(Box::into_raw(Box::new(set)), Ordering::Release);
-            pool.lay().places[member]
+            pool.lay().expect("the heap has room").places[member]
+                .keep(set)
+                .expect("the heap has room");
+            pool.lay().expect("the heap has room").places[member]
                 .live
                 .store(true, Ordering::Release);
         }
-        pool.lay().places[0].turns.store(1, Ordering::Release);
+        pool.lay().expect("the heap has room").places[0]
+            .turns
+            .store(1, Ordering::Release);
         let reach = || Some(Reach::of(other.clone()));
         assert!(seat_run(
-            &mut pool.lay().lock(),
+            &mut pool.lay().expect("the heap has room").lock(),
             other.at(),
             RUN,
             HoldSession::new(&reach),
@@ -4085,19 +4271,24 @@ mod tests {
             "CONTROL: an unmarked turn first seen is not stuck"
         );
         assert_eq!(other.owners.owner_of(0), Some(0), "CONTROL: its face stays");
-        pool.lay().places[0].blocked.store(true, Ordering::Release);
+        pool.lay().expect("the heap has room").places[0]
+            .blocked
+            .store(true, Ordering::Release);
         assert!(
             pool.take_stuck(1, &mut seen, &|_| Some(1_000 + STUCK_US / 4), &mut []),
             "a marked turn's face is taken within the clock's bound"
         );
         assert_eq!(other.owners.owner_of(0), Some(1), "the face moved");
         assert_eq!(
-            held_counts(&pool.lay().lock())[..2],
+            held_counts(&pool.lay().expect("the heap has room").lock())[..2],
             [0, 1],
             "the taker holds it by its mark alone"
         );
         assert!(
-            pool.lay().places[1].share.load(Ordering::Acquire) > 0,
+            pool.lay().expect("the heap has room").places[1]
+                .share
+                .load(Ordering::Acquire)
+                > 0,
             "the taker is told, to take it in"
         );
     }
@@ -4105,11 +4296,9 @@ mod tests {
     /// `owners` owners of a pool of that width, made by hand with no thread, none in a turn.
     fn owners_by_hand(owners: usize) -> &'static OwnerPool {
         let pool = pool(owners);
-        for place in &pool.lay().places[..owners] {
+        for place in &pool.lay().expect("the heap has room").places[..owners] {
             let set = FakeSet::owned();
-            place
-                .set
-                .store(Box::into_raw(Box::new(set)), Ordering::Release);
+            place.keep(set).expect("the heap has room");
             place.live.store(true, Ordering::Release);
         }
         pool
@@ -4118,7 +4307,7 @@ mod tests {
     /// The answer to a mark asked in a turn of `session` by the owner `member`, whose thread the
     /// test's is for the ask alone.
     fn marks(pool: &'static OwnerPool, member: usize, session: &Shared<Fake>) -> CallbackWait {
-        let place = &pool.lay().places[member];
+        let place = &pool.lay().expect("the heap has room").places[member];
         place.turning.store(session.at(), Ordering::Release);
         place
             .word
@@ -4170,7 +4359,7 @@ mod tests {
         use super::Marking;
         let session = Fake::new();
         let marks_reading = |pool: &'static OwnerPool, member: usize| {
-            let place = &pool.lay().places[member];
+            let place = &pool.lay().expect("the heap has room").places[member];
             place.turning.store(session.at(), Ordering::Release);
             let here = wz_platform::os::current_word();
             place.word.store(here, Ordering::Release);
@@ -4215,7 +4404,7 @@ mod tests {
         for session in &sessions {
             let reach = || Some(Reach::of(session.clone()));
             assert!(seat_run(
-                &mut pool.lay().lock(),
+                &mut pool.lay().expect("the heap has room").lock(),
                 session.at(),
                 RUN,
                 HoldSession::new(&reach),
@@ -4231,7 +4420,7 @@ mod tests {
         pool.read_others_on(sessions[3].at());
         assert_eq!(asked(), [2, 1, 2, 1]);
         let gone = {
-            let mut state = pool.lay().lock();
+            let mut state = pool.lay().expect("the heap has room").lock();
             unmarked(&mut state, |session, _| session == sessions[0].at());
             unlink_unneeded(&mut state)
         };
@@ -4256,7 +4445,7 @@ mod tests {
             session.shared_buffers.store(buffers, Ordering::SeqCst);
             let reach = || Some(Reach::of(session.clone()));
             assert!(seat_run(
-                &mut pool.lay().lock(),
+                &mut pool.lay().expect("the heap has room").lock(),
                 session.at(),
                 RUN,
                 HoldSession::new(&reach),
@@ -4329,7 +4518,7 @@ mod tests {
         let pool = pool(1);
         let fake = Fake::new();
         let set = FakeSet::kept();
-        let asked = AnySet::new(set);
+        let asked = AnySet::try_new(set).expect("the heap has room");
         let mut owner = OwnerLoop::new(0);
         owner.entries.push(Entry {
             place: 0,
@@ -4494,6 +4683,7 @@ mod tests {
         assert_eq!(pool.owners_now(), 2);
         assert!(
             pool.lay()
+                .expect("the heap has room")
                 .lock()
                 .slots
                 .iter()
@@ -4810,7 +5000,7 @@ mod tests {
         let session = Fake::new();
         let later = RUN + super::RUN_MARKS;
         let place = {
-            let mut state = pool.lay().lock();
+            let mut state = pool.lay().expect("the heap has room").lock();
             let reach = || Some(Reach::of(session.clone()));
             assert!(seat_run(
                 &mut state,
@@ -4873,7 +5063,7 @@ mod tests {
 
         let pool = pool(1);
         let (first, second, third, fourth) = (Fake::new(), Fake::new(), Fake::new(), Fake::new());
-        let mut state = pool.lay().lock();
+        let mut state = pool.lay().expect("the heap has room").lock();
         for fake in [&first, &second, &third] {
             let reach = || Some(Reach::of(fake.clone()));
             assert!(seat_run(
@@ -5191,13 +5381,13 @@ mod tests {
                 [Box::leak(Box::default()), Box::leak(Box::default())];
             // A session's start counted, as `OwnerPool::open_owners` counts it: the owners end only
             // once the last session that started its read closed (`OwnerPool::end`).
-            pool.lay().lock().opened = 1;
+            pool.lay().expect("the heap has room").lock().opened = 1;
             for (member, set) in sets.iter().enumerate() {
-                let set = AnySet::new(*set);
-                pool.lay().places[member]
-                    .set
-                    .store(Box::into_raw(Box::new(set)), Ordering::Release);
-                pool.lay().places[member]
+                let set = AnySet::try_new(*set).expect("the heap has room");
+                pool.lay().expect("the heap has room").places[member]
+                    .keep(set)
+                    .expect("the heap has room");
+                pool.lay().expect("the heap has room").places[member]
                     .live
                     .store(member < running, Ordering::Release);
             }
@@ -5222,7 +5412,7 @@ mod tests {
                     reach: super::super::HoldSession::new(&|| {
                         Some(super::super::Reach::of(session.clone()))
                     }),
-                    made: super::super::MakeSet::new(&|| None),
+                    made: super::super::MakeSet::new(&|| Ok(None)),
                 },
                 RUN,
                 at,
@@ -5232,7 +5422,7 @@ mod tests {
         /// One turn of `owner` on the calling thread, which it names as the owner's.
         fn turn(pool: &'static OwnerPool, owner: &mut OwnerLoop) {
             let member = owner.me;
-            pool.lay().places[member]
+            pool.lay().expect("the heap has room").places[member]
                 .word
                 .store(os::current_word(), Ordering::Release);
             let set = pool.set(member).expect("made by the test");
@@ -5267,7 +5457,12 @@ mod tests {
                     seat.join();
                     turning.join();
                 });
-                let told = owner.share == Some(pool.lay().places[0].share.load(Ordering::Acquire));
+                let told = owner.share
+                    == Some(
+                        pool.lay().expect("the heap has room").places[0]
+                            .share
+                            .load(Ordering::Acquire),
+                    );
                 assert_eq!(
                     holds(&owner, 1),
                     told,
@@ -5386,7 +5581,7 @@ mod tests {
             check_with(search(), || {
                 let (pool, _, session) = owners_made(2);
                 let mark = |member: usize| {
-                    let place = &pool.lay().places[member];
+                    let place = &pool.lay().expect("the heap has room").places[member];
                     place.turning.store(session.at(), Ordering::Release);
                     place.word.store(os::current_word(), Ordering::Release);
                     pool.block_here()
@@ -5437,7 +5632,9 @@ mod tests {
                             "the stop returns with the row not marked"
                         );
                         assert!(
-                            super::super::placed(&pool.lay().lock()).next().is_none(),
+                            super::super::placed(&pool.lay().expect("the heap has room").lock())
+                                .next()
+                                .is_none(),
                             "and no run placed"
                         );
                         assert_eq!(

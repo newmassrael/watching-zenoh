@@ -185,7 +185,8 @@ impl CopiedLane {
     pub fn new(limits: &SessionLimits) -> Self {
         let mut slot = MaybeUninit::uninit();
         let area = vec![0; limits.delivery_lane_bytes()];
-        Self::made_in(&mut slot, || Lane::with_limits(limits), area, false);
+        let meta = (0..Lane::SLOTS).map(|_| None).collect();
+        Self::made_in(&mut slot, || Lane::with_limits(limits), (area, meta), false);
         // SAFETY: `made_in` wrote the lane whole in `slot`.
         unsafe { slot.assume_init() }
     }
@@ -239,14 +240,18 @@ impl<X> CopiedLane<X> {
                 bounds.callbacks.map(NonZeroUsize::get),
             )
         };
-        Some(Self::made_in(slot, lane, area, true))
+        let mut meta = Vec::new();
+        meta.try_reserve_exact(Lane::SLOTS).ok()?;
+        meta.resize_with(Lane::SLOTS, || None);
+        Some(Self::made_in(slot, lane, (area, meta), true))
     }
 
-    /// The lane `lane` makes, empty, whose bytes lie in `area`, made in `slot` and lent.
+    /// The lane `lane` makes, empty, whose bytes and records lie in `area` and `meta`, made in `slot`
+    /// and lent.
     fn made_in(
         slot: &mut MaybeUninit<Self>,
         lane: impl FnOnce() -> Lane,
-        area: Vec<u8>,
+        (area, meta): (Vec<u8>, Vec<Option<Kept<X>>>),
         whole: bool,
     ) -> &mut Self {
         let at = slot.as_mut_ptr();
@@ -255,7 +260,7 @@ impl<X> CopiedLane<X> {
         unsafe {
             addr_of_mut!((*at).lane).write(lane());
             addr_of_mut!((*at).area).write(area);
-            addr_of_mut!((*at).meta).write((0..Lane::SLOTS).map(|_| None).collect());
+            addr_of_mut!((*at).meta).write(meta);
             addr_of_mut!((*at).held).write(VecDeque::new());
             addr_of_mut!((*at).whole).write(whole);
             addr_of_mut!((*at).dropped_best_effort).write(0);

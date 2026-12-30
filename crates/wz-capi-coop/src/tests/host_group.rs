@@ -1784,7 +1784,7 @@ fn an_owner_turns_a_group_read_to_its_bound_again_whatever_its_wait_found() {
             0,
             &mut mine,
             came,
-            &AnySet::new(Silent),
+            &AnySet::try_new(Silent).expect("the heap has room"),
         );
         assert!(pass.gone.none(), "the row stays the owner's");
         pass.wait_ms.expect("the session runs")
@@ -1949,7 +1949,7 @@ fn a_row_given_as_many_runs_later_as_its_mark_tells_apart_is_not_the_earlier_run
         0,
         &mut earlier,
         &[at],
-        &AnySet::new(Silent),
+        &AnySet::try_new(Silent).expect("the heap has room"),
     );
     assert!(pass.wait_ms.is_none(), "the earlier run is over");
     assert_eq!(
@@ -1968,7 +1968,7 @@ fn a_row_given_as_many_runs_later_as_its_mark_tells_apart_is_not_the_earlier_run
         0,
         &mut later,
         &[at],
-        &AnySet::new(Silent),
+        &AnySet::try_new(Silent).expect("the heap has room"),
     );
     assert!(pass.wait_ms.is_some(), "CONTROL: the later run goes on");
     assert_eq!(

@@ -94,6 +94,7 @@ use core::fmt;
 #[cfg(feature = "shared-key-ids")]
 use core::mem::size_of;
 
+use crate::bounded::heap_text_copy;
 #[cfg(feature = "shared-key-ids")]
 use crate::caps;
 #[cfg(feature = "shared-key-ids")]
@@ -116,6 +117,7 @@ use crate::keyexpr_match::is_wild;
 use crate::limit_binding::Quota;
 #[cfg(feature = "shared-key-ids")]
 use crate::limits::SessionLimits;
+use crate::link::HeapRefused;
 use crate::policy::{GroupKeyForm, KeyWireForm, SessionPolicy};
 use crate::policy_binding::PolicyValue;
 use crate::policy_document::{KeyIdsReason, Origin, Reason, Refusal, Refusals};
@@ -288,7 +290,10 @@ impl<'a> Fault<'a> {
             Self::NotAKeyExpr { at, refusal, .. } => KeyIdsRefused::NotAKeyExpr { at, refusal },
             Self::DuplicateId { id } => KeyIdsRefused::DuplicateId { id },
             Self::DuplicateKey { key } => KeyIdsRefused::DuplicateKey {
-                key: String::from(key),
+                key: match heap_text_copy(key) {
+                    Some(key) => key,
+                    None => return KeyIdsRefused::NoRoom,
+                },
             },
         }
     }
@@ -310,12 +315,13 @@ impl<'a> Fault<'a> {
 /// Each fault of the entries of a dictionary, those read whole, each with its place among them,
 /// its id and its key: each entry's own faults in their order (id 0, a key longer than a message can
 /// state, then one that is not a canonical key expression), then each id and each key named more than once, ascending, once
-/// each. An id 0 named twice is refused as id 0 and not again as a duplicate.
+/// each. An id 0 named twice is refused as id 0 and not again as a duplicate. Refused where the heap
+/// had no room to order the ids and keys in, the entries' own faults reported.
 #[cfg(feature = "shared-key-ids")]
 pub(crate) fn dictionary_faults<'a>(
     entries: &[(usize, ExprId, &'a str)],
     mut report: impl FnMut(Fault<'a>),
-) {
+) -> Result<(), HeapRefused> {
     for &(at, id, key) in entries {
         if id == 0 {
             report(Fault::ZeroId { at });
@@ -333,11 +339,11 @@ pub(crate) fn dictionary_faults<'a>(
     let (mut ids, mut ids_again) = (Vec::new(), Vec::new());
     let (mut keys, mut keys_again) = (Vec::new(), Vec::new());
     for &(_, id, key) in entries {
-        if id != 0 && !placed(&mut ids, id) {
-            placed(&mut ids_again, id);
+        if id != 0 && !placed(&mut ids, id)? {
+            placed(&mut ids_again, id)?;
         }
-        if !placed(&mut keys, key) {
-            placed(&mut keys_again, key);
+        if !placed(&mut keys, key)? {
+            placed(&mut keys_again, key)?;
         }
     }
     for id in ids_again {
@@ -351,6 +357,7 @@ pub(crate) fn dictionary_faults<'a>(
             report(fault);
         }
     }
+    Ok(())
 }
 
 /// The faults an entry has against the build's key table, which is read beside the dictionary on a
@@ -383,14 +390,13 @@ fn against_the_build<'a>(id: ExprId, key: &'a str) -> [Option<Fault<'a>>; 2] {
 
 /// Put `value` at its place in `list`, which ascends; `false` where the list holds it already.
 #[cfg(feature = "shared-key-ids")]
-fn placed<T: Ord>(list: &mut Vec<T>, value: T) -> bool {
-    match list.binary_search(&value) {
-        Ok(_) => false,
-        Err(at) => {
-            list.insert(at, value);
-            true
-        }
-    }
+fn placed<T: Ord>(list: &mut Vec<T>, value: T) -> Result<bool, HeapRefused> {
+    let Err(at) = list.binary_search(&value) else {
+        return Ok(false);
+    };
+    list.try_reserve(1).map_err(|_| HeapRefused)?;
+    list.insert(at, value);
+    Ok(true)
 }
 
 /// One entry: an id, and where the key it names lies in the dictionary's text.
@@ -711,17 +717,25 @@ impl KeyIds {
     pub fn new<'a>(
         entries: impl IntoIterator<Item = (ExprId, &'a str)>,
     ) -> Result<Self, KeyIdsRefused> {
-        let given: Vec<(usize, ExprId, &'a str)> = entries
-            .into_iter()
-            .enumerate()
-            .map(|(at, (id, key))| (at, id, key))
-            .collect();
-        Self::of_given(&given).ok_or_else(|| {
-            let mut first = None;
-            dictionary_faults(&given, |fault| {
-                first.get_or_insert(fault);
-            });
-            first.map_or(KeyIdsRefused::NoRoom, Fault::refused)
+        let entries = entries.into_iter();
+        let mut given: Vec<(usize, ExprId, &'a str)> = Vec::new();
+        given
+            .try_reserve_exact(entries.size_hint().0)
+            .map_err(|_| KeyIdsRefused::NoRoom)?;
+        for (at, (id, key)) in entries.enumerate() {
+            given.try_reserve(1).map_err(|_| KeyIdsRefused::NoRoom)?;
+            given.push((at, id, key));
+        }
+        if let Some(ids) = Self::of_given(&given) {
+            return Ok(ids);
+        }
+        let mut first = None;
+        let judged = dictionary_faults(&given, |fault| {
+            first.get_or_insert(fault);
+        });
+        Err(match (first, judged) {
+            (Some(fault), _) => fault.refused(),
+            (None, _) => KeyIdsRefused::NoRoom,
         })
     }
 
@@ -1225,7 +1239,7 @@ impl LinkKeyForms {
         if links.is_empty() {
             return Ok(Self::session_only(session));
         }
-        Ok(Self::bound(session, links, rows))
+        Self::bound(session, links, rows).map_err(|HeapRefused| KeyIdsRefused::NoRoom)
     }
 
     /// The forms [`Self::new`] judged, each bound to its rows. Out of line: an open that states no
@@ -1235,14 +1249,18 @@ impl LinkKeyForms {
         session: KeyWireForm,
         links: &[(String, KeyWireForm)],
         rows: impl Iterator<Item = (EndpointAt, &'e str)>,
-    ) -> Self {
-        let links = rows
-            .filter_map(|(at, text)| {
-                let (_, form) = links.iter().find(|(stated, _)| stated == text)?;
-                Some((at, *form))
-            })
-            .collect();
-        Self { session, links }
+    ) -> Result<Self, HeapRefused> {
+        let mut bound = Vec::new();
+        for (at, text) in rows {
+            if let Some((_, form)) = links.iter().find(|(stated, _)| stated == text) {
+                bound.try_reserve(1).map_err(|_| HeapRefused)?;
+                bound.push((at, *form));
+            }
+        }
+        Ok(Self {
+            session,
+            links: bound,
+        })
     }
 
     /// Whether [`Self::new`] takes the same, with nothing made of it.
@@ -1257,7 +1275,7 @@ impl LinkKeyForms {
             let before = links.get(..at).unwrap_or_default();
             if before.iter().any(|(other, _)| other == locator) {
                 return Err(KeyIdsRefused::DuplicateLink {
-                    locator: locator.clone(),
+                    locator: heap_text_copy(locator).ok_or(KeyIdsRefused::NoRoom)?,
                 });
             }
         }
@@ -1390,27 +1408,31 @@ impl KeyIdsAtOpen {
         }
     }
 
-    /// State `form` for the link to `locator`, in place of a form stated for it before.
-    pub fn set_link(&mut self, locator: &str, form: KeyWireForm) {
+    /// State `form` for the link to `locator`, in place of a form stated for it before: refused,
+    /// with every form as it was, where the heap has no room for it.
+    pub fn set_link(&mut self, locator: &str, form: KeyWireForm) -> Result<(), HeapRefused> {
+        let own = heap_text_copy(locator).ok_or(HeapRefused)?;
+        self.links.try_reserve(1).map_err(|_| HeapRefused)?;
         self.links.retain(|(stated, _)| stated != locator);
-        self.links.push((String::from(locator), form));
+        self.links.push((own, form));
+        Ok(())
     }
 
     /// What the open's caller states (`self`) over what the configuration document states
     /// (`document`), the order the policies are composed in: the caller's dictionary in place of
     /// the document's when the caller states one, and the form the caller states for an endpoint
     /// in place of the document's for the same endpoint. What the caller does not state is the
-    /// document's.
-    pub fn over(&self, document: KeyIdsAtOpen) -> KeyIdsAtOpen {
+    /// document's. Refused where the heap has no room for a form.
+    pub fn over(&self, document: KeyIdsAtOpen) -> Result<KeyIdsAtOpen, HeapRefused> {
         let mut composed = document;
         #[cfg(feature = "shared-key-ids")]
         if let Some(ids) = &self.ids {
             composed.ids = Some(ids.clone());
         }
         for (locator, form) in &self.links {
-            composed.set_link(locator, *form);
+            composed.set_link(locator, *form)?;
         }
-        composed
+        Ok(composed)
     }
 }
 
@@ -1532,7 +1554,8 @@ fn read_dictionary<'a>(value: &'a Json5Value, refusals: &mut Refusals<'a>) -> Op
     let ids = KeyIds::of_given(&entries);
     if ids.is_none() {
         let found = refusals.found();
-        dictionary_faults(&entries, |fault| refuse(refusals, fault.reason()));
+        // One the heap had no room to judge is refused below as one it had no room to hold.
+        let _ = dictionary_faults(&entries, |fault| refuse(refusals, fault.reason()));
         if refusals.found() == found {
             refuse(refusals, KeyIdsReason::NoRoom);
         }
@@ -4044,8 +4067,12 @@ mod link_keys_tests {
             ids: Some(dictionary()),
             links: vec![],
         };
-        at_open.set_link("tcp/192.0.2.7:7447", KeyWireForm::Literal);
-        at_open.set_link("tcp/192.0.2.7:7447", KeyWireForm::Shared);
+        at_open
+            .set_link("tcp/192.0.2.7:7447", KeyWireForm::Literal)
+            .expect("the heap has room");
+        at_open
+            .set_link("tcp/192.0.2.7:7447", KeyWireForm::Shared)
+            .expect("the heap has room");
         assert_eq!(
             at_open.links,
             [("tcp/192.0.2.7:7447".to_string(), KeyWireForm::Shared)]
@@ -4683,7 +4710,9 @@ mod document_tests {
             ]),
         };
         assert_eq!(
-            KeyIdsAtOpen::default().over(document.clone()),
+            KeyIdsAtOpen::default()
+                .over(document.clone())
+                .expect("the heap has room"),
             document,
             "a caller that states nothing leaves the document's"
         );
@@ -4691,7 +4720,7 @@ mod document_tests {
             ids: dictionary_of(&[(7, "lab/other")]),
             links: links_of(&[("tcp/192.0.2.8:7447", KeyWireForm::Declared)]),
         };
-        let composed = door.over(document.clone());
+        let composed = door.over(document.clone()).expect("the heap has room");
         assert_eq!(
             composed.ids, door.ids,
             "the caller's dictionary replaces it"
@@ -4708,7 +4737,9 @@ mod document_tests {
             ids: None,
             links: links_of(&[("tcp/192.0.2.9:7447", KeyWireForm::Literal)]),
         };
-        let composed = links_only.over(document.clone());
+        let composed = links_only
+            .over(document.clone())
+            .expect("the heap has room");
         assert_eq!(
             composed.ids, document.ids,
             "no dictionary stated keeps the document's"
@@ -5100,7 +5131,9 @@ mod forms_tests {
         const AT: &str = "tcp/192.0.2.7:7447";
         let mut at_open = KeyIdsAtOpen::default();
         assert!(!at_open.holds_dictionary());
-        at_open.set_link(AT, KeyWireForm::Literal);
+        at_open
+            .set_link(AT, KeyWireForm::Literal)
+            .expect("the heap has room");
         let forms = at_open
             .forms(KeyWireForm::Declared, ROWS.into_iter())
             .expect("no form but shared needs a dictionary");
@@ -5112,7 +5145,9 @@ mod forms_tests {
             Err(KeyIdsRefused::SharedWithoutDictionary),
             "the session's form"
         );
-        at_open.set_link(AT, KeyWireForm::Shared);
+        at_open
+            .set_link(AT, KeyWireForm::Shared)
+            .expect("the heap has room");
         assert_eq!(
             at_open.forms(KeyWireForm::Declared, ROWS.into_iter()),
             Err(KeyIdsRefused::SharedWithoutDictionary),
@@ -5233,7 +5268,9 @@ mod forms_tests {
             .forms(KeyWireForm::OnUse, ROWS.into_iter())
             .expect("the session's form");
         assert!(session.declares_on_use());
-        at_open.set_link(AT, KeyWireForm::OnUse);
+        at_open
+            .set_link(AT, KeyWireForm::OnUse)
+            .expect("the heap has room");
         let forms = at_open
             .forms(KeyWireForm::Declared, ROWS.into_iter())
             .expect("an endpoint's form");
@@ -5268,7 +5305,9 @@ mod forms_tests {
             Err(KeyIdsRefused::OnUseNotCarried),
             "the session's form"
         );
-        at_open.set_link(AT, KeyWireForm::OnUse);
+        at_open
+            .set_link(AT, KeyWireForm::OnUse)
+            .expect("the heap has room");
         assert_eq!(
             at_open.forms(KeyWireForm::Declared, ROWS.into_iter()),
             Err(KeyIdsRefused::OnUseNotCarried),

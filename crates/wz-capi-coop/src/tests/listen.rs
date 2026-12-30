@@ -746,7 +746,7 @@ impl OwnerOfOne {
 
         PooledSession::owners(session).give(Self::AT, RowOwner::new(Self::MEMBER, Self::RUN));
         Self {
-            set: AnySet::new(AlwaysReady(Mutex::default())),
+            set: AnySet::try_new(AlwaysReady(Mutex::default())).expect("the heap has room"),
             mine: OwnedRun {
                 faces: vec![Owned {
                     at: Self::AT,

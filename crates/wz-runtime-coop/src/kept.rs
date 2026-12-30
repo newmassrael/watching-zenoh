@@ -12,6 +12,7 @@ use core::alloc::Layout;
 use core::marker::PhantomData;
 use core::ops::Deref;
 use core::ptr::{self, NonNull};
+use core::task::{RawWaker, RawWakerVTable, Waker};
 
 use wz_own::{CountLayout, Owed, RetiresFirst, ONE_THREAD_LETS_GO};
 
@@ -419,6 +420,64 @@ impl<T> Deref for Shared<T> {
     }
 }
 
+/// What a waker made of a holder of a value does ([`Shared::into_waker`]).
+pub trait HeldWake: Send + Sync {
+    /// The waker was woken, from any thread.
+    fn wake_held(&self);
+}
+
+impl<T: HeldWake> Shared<T> {
+    /// The calls of a waker whose word is a holder's count ([`Self::into_raw`]).
+    const WAKER: RawWakerVTable = RawWakerVTable::new(
+        Self::waker_clone,
+        Self::waker_wake,
+        Self::waker_wake_by_ref,
+        Self::waker_drop,
+    );
+
+    /// A waker that wakes the value and holds it: this holder's count is the waker's, so making it
+    /// asks the heap nothing, and each clone of it takes a count of its own.
+    pub fn into_waker(this: Self) -> Waker {
+        // SAFETY: the word is this holder's count, handed over once, and each call of `WAKER`
+        // keeps a waker's contract over it: a clone takes a count, a wake by value and a drop give
+        // one back. `T` is `Send` and `Sync`, so any thread may.
+        unsafe { Waker::from_raw(Self::raw_waker(this)) }
+    }
+
+    fn raw_waker(this: Self) -> RawWaker {
+        RawWaker::new(Self::into_raw(this).as_ptr() as *const (), &Self::WAKER)
+    }
+
+    /// The value the word of a waker names.
+    ///
+    /// # Safety
+    /// `word` is the word of a waker [`Self::raw_waker`] made.
+    unsafe fn waker_value(word: *const ()) -> NonNull<T> {
+        // SAFETY: the caller's: the word is the place of a held value, which is not null.
+        unsafe { NonNull::new_unchecked(word as *mut T) }
+    }
+
+    unsafe fn waker_clone(word: *const ()) -> RawWaker {
+        // SAFETY: a waker's contract: the waker of the word holds its count for this call.
+        Self::raw_waker(unsafe { Self::another_of(Self::waker_value(word)) })
+    }
+
+    unsafe fn waker_wake(word: *const ()) {
+        // SAFETY: a waker's contract: the word's count is handed over here, once.
+        unsafe { Self::from_raw(Self::waker_value(word)) }.wake_held();
+    }
+
+    unsafe fn waker_wake_by_ref(word: *const ()) {
+        // SAFETY: a waker's contract: the waker of the word holds the value for this call.
+        unsafe { Self::waker_value(word).as_ref() }.wake_held();
+    }
+
+    unsafe fn waker_drop(word: *const ()) {
+        // SAFETY: a waker's contract: the word's count is handed over here, once.
+        drop(unsafe { Self::from_raw(Self::waker_value(word)) });
+    }
+}
+
 /// Memory for one held value of `T`, its head written and its value not yet: of the heap
 /// ([`Self::try_new`]), or a place in memory a count keeps ([`Self::placed`]). What an owner that
 /// is not to be refused once it has begun takes first, writes its value in where it stays, part by
@@ -672,6 +731,35 @@ mod tests {
         fn drop(&mut self) {
             self.0.set(self.0.get() + 1);
         }
+    }
+
+    /// A waker made of a holder wakes the value and holds it: a clone of it does as well, a wake by
+    /// value and a drop each let one holder go, and the last drops the value. Turned red by a
+    /// clone that counts nothing, a wake by value that keeps its count, or a wake that wakes nothing.
+    #[test]
+    fn a_waker_of_a_holder_counts_and_wakes_what_it_holds() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Default)]
+        struct Woken(AtomicUsize);
+        impl HeldWake for Woken {
+            fn wake_held(&self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let held = Shared::try_boxed(Woken::default()).ok().expect("room");
+        let woken = || held.0.load(Ordering::SeqCst);
+        let waker = Shared::into_waker(held.clone());
+        assert_eq!(Shared::holders(&held), 2, "the waker holds the value");
+        let clone = waker.clone();
+        assert_eq!(Shared::holders(&held), 3, "and its clone");
+        clone.wake_by_ref();
+        assert_eq!((woken(), Shared::holders(&held)), (1, 3));
+        clone.wake();
+        assert_eq!((woken(), Shared::holders(&held)), (2, 2));
+        drop(waker);
+        assert_eq!((woken(), Shared::holders(&held)), (2, 1));
     }
 
     // SAFETY: the tests share a `Counted` on one thread only.
