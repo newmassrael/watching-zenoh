@@ -6258,6 +6258,7 @@ unsafe fn send_on_session<'a>(
             || !wz_capi_port::SessionApi::reaches_node(engine, node, stated.falls_back())
         {
             stated.no_route();
+            engine.count_unreached();
             return Z_OK;
         }
     }

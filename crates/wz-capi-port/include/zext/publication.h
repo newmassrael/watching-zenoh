@@ -287,10 +287,13 @@ typedef uint8_t zext_send_outcome_t;
 /* Its publisher's write filter held it back, nothing matching it; Z_OK. */
 #define ZEXT_SEND_HELD_BACK ((zext_send_outcome_t)1)
 /* Addressed to a node, or to a set of nodes one of which, no established link
- * reached when the write was made; or a write that hands a link_report, made
- * with no link up and no subscriber of the session's own to take it; nothing
- * sent, Z_OK. A session that holds no transport refuses such a write instead
- * (send-without-link = refuse; zext/session.h, "before the transport"). */
+ * reached when the write was made, which the library's log is told too
+ * (zext/node.h); or a write made with no link up and no subscriber of the
+ * session's own to take it, in a build with publication-fallback (before
+ * revision @abi-revision(report-tells-no-route), only where it hands a
+ * link_report too); nothing sent, Z_OK. A session that holds no transport
+ * refuses such a write instead (send-without-link = refuse; zext/session.h,
+ * "before the transport"). */
 #define ZEXT_SEND_NO_ROUTE ((zext_send_outcome_t)2)
 /* Dropped for congestion, as the code says. */
 #define ZEXT_SEND_DROPPED ((zext_send_outcome_t)3)

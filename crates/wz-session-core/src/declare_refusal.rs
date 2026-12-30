@@ -225,7 +225,7 @@ impl StatementNotHonoured {
     #[cfg(feature = "alloc")]
     pub fn of_publish(opts: &crate::publish_options::PublishOptions) -> Result<(), Self> {
         match opts.statement() {
-            None if opts.states_link_report() => Err(Self::LinkReport),
+            None if opts.report_refused(false) => Err(Self::LinkReport),
             None => Ok(()),
             Some(stated) => Err(stated),
         }

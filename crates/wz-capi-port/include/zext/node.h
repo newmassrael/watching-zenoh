@@ -366,8 +366,11 @@ ZEXT_API uint32_t ZEXT_CALL zext_event_get_dropped(void);
  *
  * The records the library writes about itself, handed to a sink the program
  * sets: a link that ended and why (its kind in words and the stack's number),
- * an endpoint that came to no link. Requires: the log-sink capability. A build
- * without it formats no record.
+ * an endpoint that came to no link, a write addressed to a node no link reaches
+ * and, at ZEXT_LOG_LEVEL_INFO, a get that asked nobody. The last two answer
+ * Z_OK, and each is told at the first of its session and at each doubling of
+ * their count, naming no node and no key. Requires: the log-sink capability. A
+ * build without it formats no record.
  *
  * A record at the level or a more serious one is formatted where it is
  * written into a ring of the library's context, the head of the block its
