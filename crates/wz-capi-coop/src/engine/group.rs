@@ -3948,6 +3948,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// they find no room a message that asks once finds none either, so its sender, which offers it
     /// again, does not take the room they wait for.
     fn send(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
+        self.send_here(message, ask)
+    }
+
+    /// [`Self::send`] in its caller's frame, for a put, the deepest of the group's sends.
+    #[inline(always)]
+    fn send_here(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
         #[cfg(wz_owes_answers)]
         if !self.ends_first() && ask == RoomAsk::Tries {
             return PushOutcome::Congested;
@@ -3966,6 +3972,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     }
 
     /// [`Self::send`] of a message nothing the group owes goes before.
+    #[inline(always)]
     fn write(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
         #[cfg(feature = "routing-namespace")]
         if let Some(namespace) = self.actions.egress_namespace() {
@@ -4419,7 +4426,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             put.priority,
             |message| {
                 droppable = message.outbound.droppable(&self.actions.params.tx_queue);
-                self.leaving_open(|| self.send(message, ask))
+                self.leaving_open(|| self.send_here(message, ask))
             },
         );
         if unwritable(sent) {
