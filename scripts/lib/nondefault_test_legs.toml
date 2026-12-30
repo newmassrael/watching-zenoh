@@ -7526,6 +7526,25 @@
 "wz-capi-pico:ffi::tests:::9ec8c2db supervision" = ""
 "wz-capi-pico:ffi::tests:::9ec8c2db unstable-api" = ""
 
+# What a member that joins a group late is handed of a cache's history, and in how many
+# datagrams, in the simulated world of `it` (`files::advanced_history_in_a_group::`).
+"wz-capi-pico:files::advanced_history_in_a_group:::06235ae8" = "wz-capi-pico|hook|files::advanced_history_in_a_group::|"
+"wz-capi-pico:files::advanced_history_in_a_group:::06235ae8 advanced" = ""
+"wz-capi-pico:files::advanced_history_in_a_group:::06235ae8 app-transport" = ""
+"wz-capi-pico:files::advanced_history_in_a_group:::06235ae8 config-drive" = ""
+"wz-capi-pico:files::advanced_history_in_a_group:::06235ae8 config-policy" = ""
+"wz-capi-pico:files::advanced_history_in_a_group:::06235ae8 link-udp" = ""
+"wz-capi-pico:files::advanced_history_in_a_group:::06235ae8 multicast-transport" = ""
+"wz-capi-pico:files::advanced_history_in_a_group:::06235ae8 object-pool" = ""
+"wz-capi-pico:files::advanced_history_in_a_group:::06235ae8 peer" = ""
+"wz-capi-pico:files::advanced_history_in_a_group:::06235ae8 query" = ""
+"wz-capi-pico:files::advanced_history_in_a_group:::06235ae8 queryable" = ""
+"wz-capi-pico:files::advanced_history_in_a_group:::06235ae8 replay-cache" = ""
+"wz-capi-pico:files::advanced_history_in_a_group:::06235ae8 session-groups" = ""
+"wz-capi-pico:files::advanced_history_in_a_group:::06235ae8 session-step" = ""
+"wz-capi-pico:files::advanced_history_in_a_group:::06235ae8 time-base" = ""
+"wz-capi-pico:files::advanced_history_in_a_group:::06235ae8 unstable-api" = ""
+
 # Why a link of the program's transport ended, told to each session's link events listener, the ends
 # only `call-cause` tells apart among them.
 "wz-capi-pico:files::app_transport_doors::link_cause:::fb1e675a" = "wz-capi-pico|hook|files::app_transport_doors::link_cause::|"
