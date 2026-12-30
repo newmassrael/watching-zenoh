@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The release commit moves once more, for four things d9's plays found worse than the first candidate, and one line of an example.
+
+An advanced subscriber in its publisher's own session held that publisher's values for another node's history: up to two limits of six seconds, or for as long as a slow cache gave, and lost what its room could not hold. An ask of a group for what its members hold carried the ask for what is to come, so a member that ended told its last undeclaration to a session gone and answered an error. An entity that an answer had named while its declaration was owed to a busy group was told no end of when undeclared, and stood at the others for good. And an ask of a group for its members' tokens, made by itself, ended the session of a node whose program has no room for tokens.
+
+A session now asks its group for liveliness tokens of its own accord only where a member it let go of returns with something unheard or in another life; one that returns in the same life with nothing lost has its tokens told alive again at its JOIN, with no ask. What a former life of a node said ends with that life's lease or with the node's answer, whichever is first. What this costs is stated: a token word lost of a member that was not let go of is not recovered, as in the first candidate. A way of asking that harms no node comes after this release.
+'''
+changes = '''
+- crates/wz-ext-pubsub/src/advanced_subscriber: a session's own publisher is asked of in its session alone, and a history's second ask has what the first left
+- crates/wz-capi-coop/src/engine/group.rs and engine.rs: a group is asked for what its members hold alone, no end of an ask is told, and an answer marks what it named while owed
+- crates/wz-session-core/src/multicast_dispatch.rs: a member back with no gap in its numbers has its tokens stand again unasked; one with a gap is asked as before
+- scripts/lib/pico_windows_package.py: an example names the header the package carries, in its comments too
+'''
+verification = '''
+- the suites of the shipped form at 6cd3aab53874: engine 3,130 of 3,131 threaded, the one a test that asked the withdrawn recovery and is restated here; C interface 1,852 and 1,609; extension 487; none failing else
+- the Windows package's own programs at 82531fed5f95: 37 of 37 on each of x86 and x86_64
+- d9's units at 6cd3aab53874: 253 of 257 pass; the four are two scenes in both forms, one the first candidate fails as well, one a token's end told up to two beats of the asks late where a node came back at another address and an answer's end was lost
+- d9's plays: a neighbour built without room for tokens keeps its session in 16 of 16, and in 4 of 4 with our node stopped 1.5 s, where the first candidate lost 12 of 12
+'''
+carry = '''
+- A blocking put beside a full group and a full link waits its limit twice; the repair lands after this.
+- A session whose open returned before its links may bring its first link up one wait of the reader late; no call that meets it is known.
+- A token declared in the moment two nodes meet, between one's JOIN reaching the other and the other reading it, may stay unknown, as in the first candidate; the next version tells it once more.
+- A node taking another's ask for its own may let go of a living subscriber where a network brings the answer's start before the ask and its end after; read from the source, never seen, and to be made impossible in the next version.
+- An ask that recovers a lost value goes to every node's cache, as in the first candidate, and one that is slow holds what comes after; the next version asks its publisher's node alone.
+'''
