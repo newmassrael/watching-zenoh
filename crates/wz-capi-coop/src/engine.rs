@@ -3357,6 +3357,35 @@ fn session_zid(
     }
 }
 
+/// Whether the session's entities are numbered from a place its opening draws
+/// (`wz_session_core::wire_id::RequestNames::entities_from`), so that no id of theirs is another's.
+///
+/// Where its zid is not one the opening drew, the config's own or one derived of the node's address, a
+/// session of the node before this one may have had it. What names an entity to a peer is the zid and
+/// its id, so with ids from 1 again a publisher that started again is, to every subscriber, the one
+/// before with its numbers gone back: the id is to say which life of the node it is of, as an
+/// incarnation number does.
+///
+/// Where the session joins a group too: a zenoh-pico member keeps what every member declared in one
+/// table, by the id alone (`vendor/zenoh-pico/src/session/liveliness.c` @
+/// `ret = _z_keyexpr_equals(pkeyexpr, &ke) ? _Z_RES_OK : _Z_ERR_KEYEXPR_NOT_MATCH;`).
+#[cfg(any(feature = "group", feature = "advanced"))]
+fn counts_apart(
+    config: &CoopConfig,
+    policy: &SessionPolicy,
+    endpoints: &OpenEndpoints<'_>,
+) -> bool {
+    let drew = matches!(
+        policy.zid_derivation(),
+        wz_session_core::policy::ZidDerivation::Random
+    );
+    #[cfg(feature = "group")]
+    let joins = !endpoints.groups.is_empty();
+    #[cfg(not(feature = "group"))]
+    let (joins, _) = (false, endpoints);
+    config.zid.is_some() || !drew || joins
+}
+
 /// The bound of the node clock the session opened with `config`, whose zid is `zid`, asks for,
 /// resolved before the open takes anything ([`write_node_clock`] builds the clock over it where the
 /// engine keeps it); none where it asks for no clock. Refused where the clock's bound is one it
@@ -19170,15 +19199,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // takes its cell, and of the texts to listen on as the open writes them below.
         let mut entropy = entropy;
         let wire = session_zid(config, policy, endpoints, &mut entropy)?;
-        // Where a session that joins a group counts its entities from: a zenoh-pico member keeps what
-        // every member declared in one table, by the id alone
-        // (`vendor/zenoh-pico/src/session/liveliness.c` @
-        // `ret = _z_keyexpr_equals(pkeyexpr, &ke) ? _Z_RES_OK : _Z_ERR_KEYEXPR_NOT_MATCH;`), so the
-        // members' ids are to be apart, and those of a node that opens again under its zid from the
-        // ones it gave before. A source that gives nothing leaves the place the zid's alone. A
-        // session of links alone counts from 1.
-        #[cfg(feature = "group")]
-        let entities_from = (!endpoints.groups.is_empty()).then(|| {
+        // Where the session counts its entities from, one that counts apart (`counts_apart`). A source
+        // that gives nothing leaves the place the zid's alone. Any other counts from 1.
+        #[cfg(any(feature = "group", feature = "advanced"))]
+        let entities_from = counts_apart(config, policy, endpoints).then(|| {
             let drawn = entropy.try_next_u64().map_or(0, |drawn| drawn as u32);
             wz_session_core::wire_id::RequestNames::entities_from(wire.as_slice(), drawn)
         });
@@ -19443,7 +19467,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let seeded = tables_mut(&mut app).seed_generations(row.floor());
             debug_assert!(seeded, "the session declared nothing before its tables");
         }
-        #[cfg(feature = "group")]
+        #[cfg(any(feature = "group", feature = "advanced"))]
         if entities_from.is_some() {
             tables_mut(&mut app).entity_ids_from(entities_from);
         }
