@@ -748,6 +748,10 @@ struct SourceState {
     /// [`Self::let_go_from`].
     #[cfg(feature = "advanced-history")]
     first: u32,
+    /// The stamp of the last sample handed on of the life of this sequenced source before the one that
+    /// began, from that one's first handed on: zero for none.
+    #[cfg(feature = "advanced-history")]
+    over_at: u32,
     /// The samples of this sequenced source lost while no miss listener stood, which the next one
     /// declared is told ([`State::next_untold`]). A timestamped one's: the samples a full hold-back
     /// let go of while the source waited, for as long as an answer may bring them back
@@ -1514,6 +1518,8 @@ impl SourceState {
             #[cfg(feature = "advanced-history")]
             first: 0,
             #[cfg(feature = "advanced-history")]
+            over_at: 0,
+            #[cfg(feature = "advanced-history")]
             untold: 0,
             #[cfg(feature = "engine-host")]
             owed: Owes::Nothing,
@@ -1551,6 +1557,7 @@ impl SourceState {
         #[cfg(feature = "advanced-history")]
         if !self.delivers() {
             self.first = sn_of(key);
+            self.over_at = stamp_of(self.last).unwrap_or(0);
         }
         self.last = key;
         self.went.set(Self::DELIVERS, true);
@@ -1689,6 +1696,12 @@ impl SourceState {
                 Life::Same
             };
         }
+        // A number the life that began counts too, of a sample put no later than the last of the one
+        // before.
+        #[cfg(feature = "advanced-history")]
+        if before_began && !at.is_some_and(|at| stamped_after(self.over_at, at, 1)) {
+            return Life::Before;
+        }
         let over = match (stamp_of(self.last), at) {
             (Some(last), Some(at)) => {
                 let units = if self.is_renewed() {
@@ -1731,6 +1744,8 @@ impl SourceState {
             self.marks.set(Self::RENEWED, false);
             #[cfg(feature = "engine-host")]
             self.went.set(Self::SILENT, false);
+            #[cfg(feature = "engine-host")]
+            self.links.set(Self::TELLS, false);
         }
         #[cfg(feature = "advanced-recovery")]
         {
@@ -3927,20 +3942,22 @@ impl State {
             state.waits_for_every_no_more();
         }
         #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+        let speaks = if own {
+            SourceState::OWN_SPEAKS
+        } else {
+            SourceState::SPEAKS
+        };
+        #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
         if !live {
             let (after, stays) = after_loss;
             state.links.set(SourceState::AFTER_LOSS, after);
-            let speaks = if own {
-                SourceState::OWN_SPEAKS
-            } else {
+            if !own {
                 state.links.set(SourceState::LOST, stays);
-                SourceState::SPEAKS
-            };
-            // The first of an answer is the oldest its cache has.
-            if !after && !state.links.has(speaks) {
-                state.links.set(SourceState::TELLS, true);
             }
-            state.links.set(speaks, true);
+            // Whatever life it is of, the next is not the first its answer lost nothing before.
+            if after {
+                state.links.set(speaks, true);
+            }
         }
         #[cfg(feature = "engine-host")]
         if !live && patient && state.pending_queries != 0 {
@@ -3984,13 +4001,7 @@ impl State {
                     run.lent = Handed::Again;
                     return run;
                 }
-                Life::Over => {
-                    state.begin_again(key);
-                    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-                    if live {
-                        state.links.set(SourceState::TELLS, false);
-                    }
-                }
+                Life::Over => state.begin_again(key),
             }
             #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
             if sn_of(key) == 0 {
@@ -4007,6 +4018,13 @@ impl State {
             {
                 state.marks.set(SourceState::RENEWED, false);
             }
+        }
+        // The first of an answer is the oldest its cache has: known once it is of no life before, and
+        // goes on or waits.
+        #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+        if !live && !state.links.has(speaks) {
+            state.links.set(SourceState::TELLS, true);
+            state.links.set(speaks, true);
         }
         #[cfg(feature = "engine-host")]
         if stops_at_first
