@@ -3438,7 +3438,7 @@ mod routed_tokens {
                     wz_capi_port::StatementNotHonoured::TargetPeer
                 ))
             );
-            assert!(crate::tests::snapshot::keys(&leg).is_empty() && leg.lock().unwrap().ended);
+            assert!(crate::tests::snapshot::keys(&leg).is_empty() && leg.lock().ended);
             assert!(
                 alive("demo/none/**").is_empty(),
                 "a get no token meets ends with nothing"

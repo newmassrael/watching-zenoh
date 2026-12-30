@@ -182,7 +182,7 @@ impl Call {
             Self::Snapshot => {
                 let (issued, leg) = super::snapshot::ask(engine, KEY, 0, None);
                 let heard = move || {
-                    let leg = leg.lock().unwrap();
+                    let leg = leg.lock();
                     (leg.ended, leg.replies.clone())
                 };
                 (Self::told(issued), Some(Box::new(heard)))

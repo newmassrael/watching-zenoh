@@ -3097,7 +3097,7 @@ fn gets_the_tokens_of_a_paced_session(
     assert_eq!(issued, Ok(1), "one leg: the listener");
     let mut turns = 0;
     sim.turns_to_rest();
-    while !leg.lock().unwrap().ended {
+    while !leg.lock().ended {
         assert!(
             turns <= 2 * held.div_ceil(A_TURN),
             "seed {seed:#x}: {turns} turns, {} heard",
