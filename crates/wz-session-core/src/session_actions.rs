@@ -11189,7 +11189,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 &copy[..],
                 crate::reliability::Reliability::Reliable,
                 HANDSHAKE_LANE,
-                crate::transport_tx::Handover::Queued,
+                crate::transport_tx::Handover::Queued(crate::link::Carried::NONE),
             );
             true
         }
@@ -23525,7 +23525,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
                         &bytes,
                         crate::reliability::Reliability::Reliable,
                         HANDSHAKE_LANE,
-                        crate::transport_tx::Handover::Queued,
+                        crate::transport_tx::Handover::Queued(crate::link::Carried::NONE),
                     );
                 }
             }
@@ -23586,7 +23586,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
                         &bytes,
                         crate::reliability::Reliability::Reliable,
                         HANDSHAKE_LANE,
-                        crate::transport_tx::Handover::Queued,
+                        crate::transport_tx::Handover::Queued(crate::link::Carried::NONE),
                     );
                     a.hold_handshake_answer(&bytes);
                 }
@@ -23681,7 +23681,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
                         &bytes,
                         crate::reliability::Reliability::Reliable,
                         HANDSHAKE_LANE,
-                        crate::transport_tx::Handover::Queued,
+                        crate::transport_tx::Handover::Queued(crate::link::Carried::NONE),
                     );
                 }
             }
@@ -24076,7 +24076,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     bytes,
                     crate::reliability::Reliability::Reliable,
                     HANDSHAKE_LANE,
-                    crate::transport_tx::Handover::Queued,
+                    crate::transport_tx::Handover::Queued(crate::link::Carried::NONE),
                 );
                 a.hold_handshake_answer(bytes);
             }
@@ -24156,7 +24156,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         bytes,
                         crate::reliability::Reliability::Reliable,
                         HANDSHAKE_LANE,
-                        crate::transport_tx::Handover::Queued,
+                        crate::transport_tx::Handover::Queued(crate::link::Carried::NONE),
                     );
                     a.hold_handshake_answer(bytes);
                 }

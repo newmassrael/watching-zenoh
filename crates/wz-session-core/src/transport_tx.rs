@@ -438,7 +438,7 @@ impl<R: SessionRuntime> TransportTx<R> {
                 }
             };
             let took = self.told(link, wrapped.len(), outcome, reliability, priority, group);
-            return Some(link.lost_unless(took, hand.is_unframed()));
+            return Some(link.lost_unless(took, hand.carried()));
         }
         let wire_len = lent.as_ref().map_or(bytes.len(), |slot| slot.wire_len());
         let outcome = match lent {
@@ -459,7 +459,7 @@ impl<R: SessionRuntime> TransportTx<R> {
             },
         };
         let took = self.told(link, wire_len, outcome, reliability, priority, group);
-        Some(link.lost_unless(took, hand.is_unframed()))
+        Some(link.lost_unless(took, hand.carried()))
     }
 
     /// What the link made of a frame of `wire_len` bytes handed to it: charged on the side the
@@ -1215,8 +1215,8 @@ impl<R: SessionRuntime> LinkTx<R> {
         .is_ok()
     }
 
-    /// The frames the session handed this link that it did not write, its KeepAlives and its Close,
-    /// which carry no message, apart: each write the driver
+    /// The frames the session handed this link that it did not write, its handshake's messages,
+    /// KeepAlives and Close, which carry nothing of a message, apart: each write the driver
     /// answered dropped, whatever the cause (a writer gone, a frame past what one write holds, no
     /// buffer to write it in), and each frame a lend-only send gave up after it was encoded for
     /// the link; and each it answered sent and dropped unwritten, as a link that ends holding what
@@ -1280,17 +1280,16 @@ impl<R: SessionRuntime> LinkTx<R> {
     }
 
     /// `took`, what became of a frame handed to this link, counted lost where the link did not take
-    /// it, whatever that means for the link, unless the frame is `unframed`
-    /// ([`Handover::is_unframed`]).
+    /// it, whatever that means for the link, unless it `carried` nothing of a message.
     #[cfg(any(wz_emits_bytes, wz_ring_place))]
     #[inline]
-    fn lost_unless(&self, took: Took, unframed: bool) -> Took {
+    fn lost_unless(&self, took: Took, carried: crate::link::Carried) -> Took {
         #[cfg(feature = "link-loss-count")]
-        if took != Took::Sent && !unframed {
+        if took != Took::Sent && carried != crate::link::Carried::NONE {
             self.count_lost_frame();
         }
         #[cfg(not(feature = "link-loss-count"))]
-        let _ = unframed;
+        let _ = carried;
         took
     }
 
@@ -2860,7 +2859,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                     Some(slot as &mut dyn LentFrame),
                     reliability,
                     priority,
-                    Handover::Queued,
+                    Handover::Queued(crate::link::Carried::NONE),
                 );
                 #[cfg(feature = "fragment-pacing")]
                 if let Some(driver) = held.as_deref() {
@@ -2911,6 +2910,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         let Some(record) = claim.take() else {
             return Took::Lost;
         };
+        let carried = record.carried();
         #[cfg(not(wz_link_parks))]
         let _ = parks;
         #[cfg(wz_link_parks)]
@@ -2918,12 +2918,12 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let outcome =
                 crate::link::BoxedLinkDriver::ring_park(driver, record, len, reliability, priority);
             let took = (self.tx).told(link, len, outcome, reliability, priority, self.group);
-            return link.lost_unless(took, false);
+            return link.lost_unless(took, carried);
         }
         let outcome =
             crate::link::BoxedLinkDriver::ring_commit(driver, record, len, reliability, priority);
         let took = (self.tx).told(link, len, outcome, reliability, priority, self.group);
-        link.lost_unless(took, false)
+        link.lost_unless(took, carried)
     }
 
     /// Whether the link a frame of this route leaves by waits for its room in place: as the
@@ -5645,9 +5645,9 @@ pub(crate) enum Unframed {
 #[cfg(wz_emits_bytes)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Handover {
-    /// Behind what the link holds (`wz_hands_queued`).
+    /// Behind what the link holds (`wz_hands_queued`), told what it carries.
     #[cfg(any(wz_hands_queued, all(test, wz_tests_hand_queued)))]
-    Queued,
+    Queued(crate::link::Carried),
     // The three below are made by `TxRoute::send_unframed` alone, which only a unicast session has.
     /// Ahead of what the link has queued: the frame carries no sequence number
     /// ([`BoxedLinkDriver::send_urgent`](crate::link::BoxedLinkDriver::send_urgent)).
@@ -5674,24 +5674,23 @@ pub(crate) enum Handover {
 
 #[cfg(wz_emits_bytes)]
 impl Handover {
-    /// Whether the frame is the transport's own, a KeepAlive or a Close: it carries no message, so
-    /// one its link did not write is no loss of the session's.
-    const fn is_unframed(self) -> bool {
+    /// What the frame carries: of a KeepAlive and a Close, nothing of a message.
+    const fn carried(self) -> crate::link::Carried {
         match self {
             #[cfg(any(wz_hands_queued, all(test, wz_tests_hand_queued)))]
-            Self::Queued => false,
+            Self::Queued(carried) => carried,
             #[cfg(wz_link_keeps)]
-            Self::Offered(_) => false,
+            Self::Offered(carried) => carried,
             #[cfg(all(feature = "session-unicast", feature = "transport-keepalive"))]
-            Self::Urgent => true,
+            Self::Urgent => crate::link::Carried::NONE,
             #[cfg(all(feature = "session-unicast", feature = "codec-close"))]
-            Self::Last => true,
+            Self::Last => crate::link::Carried::NONE,
             #[cfg(all(
                 feature = "session-unicast",
                 feature = "codec-close",
                 feature = "transport-keepalive"
             ))]
-            Self::LastAtOnce => true,
+            Self::LastAtOnce => crate::link::Carried::NONE,
         }
     }
 
@@ -5712,7 +5711,7 @@ impl Handover {
         let _ = priority;
         match self {
             #[cfg(any(wz_hands_queued, all(test, wz_tests_hand_queued)))]
-            Self::Queued => Some(BoxedLinkDriver::send_prioritized(
+            Self::Queued(_) => Some(BoxedLinkDriver::send_prioritized(
                 driver,
                 bytes,
                 reliability,
