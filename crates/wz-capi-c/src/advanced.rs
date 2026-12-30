@@ -78,7 +78,8 @@ use wz_ext_pubsub::advanced_subscriber::{
     AdvancedSubscriberOptions, HistoryConfig, Miss, PeriodicJobs, RecoveryConfig,
     SubscriberDetection,
 };
-use wz_session_core::publish_options::{PublishEncoding, PublishError};
+use wz_session_core::policy::SendWithoutLink;
+use wz_session_core::publish_options::PublishEncoding;
 use wz_session_core::qos::QosLevels;
 use wz_session_core::sample::EncodingHint;
 
@@ -86,6 +87,7 @@ use crate::abi::{
     z_closure_drop_callback_t, z_loaned_keyexpr_t, z_loaned_session_t, z_moved_bytes_t,
     z_moved_closure_sample_t, z_owned_subscriber_t, Handle,
 };
+use crate::advanced_plane::SampleRefused;
 use crate::bytes::{take_outbound, take_payload, Outbound};
 use crate::entity::z_entity_global_id_t;
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
@@ -93,7 +95,8 @@ use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults, Preset};
 use crate::publisher::{z_publisher_options_t, z_publisher_put_options_t, PUBLISHER_SET};
 use crate::result::{
-    ZResult, WZ_CAPI_C_E_UNSUPPORTED, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK,
+    publish_refusal, ZResult, WZ_CAPI_C_E_UNSUPPORTED, Z_EGENERIC, Z_EINVAL, Z_ENULL,
+    Z_ESESSION_CLOSED, Z_EUNAVAILABLE, Z_OK,
 };
 use crate::session::{session_handle, EngineHold};
 use crate::sized::{read_in, SizedIn};
@@ -547,6 +550,9 @@ impl ze_owned_advanced_publisher_t {
 /// `ze_undeclare_advanced_publisher` take the identical path.
 struct AdvPubState {
     publisher: crate::advanced_plane::SessionPublisher,
+    /// What its session answers a sample its link failed (`send-without-link`), read as it is
+    /// declared: a put of it is made without the session's handle.
+    unsent: SendWithoutLink,
     /// The identity of the session the publisher is declared on, which its samples and its token
     /// name.
     zid: [u8; 16],
@@ -930,6 +936,7 @@ unsafe fn declare_advanced_publisher(
     let keyexpr = crate::abi::z_loaned_keyexpr_t::alias(advanced.keyexpr());
     let state = Box::new(AdvPubState {
         publisher: advanced,
+        unsent: held.unsent(),
         zid: held.zid(),
         keyexpr,
     });
@@ -987,7 +994,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_put(
                 state.publisher.put_shm_with(&chunk, stated)
             }
         };
-        advanced_put_code(sent)
+        advanced_put_code(sent, state.unsent)
     })
 }
 
@@ -1023,20 +1030,19 @@ unsafe fn taken_put_options(
     stated
 }
 
-/// What `ze_advanced_publisher_put` answers for what the publisher did with the sample.
+/// What `ze_advanced_publisher_put` answers for what the publisher did with the sample, `unsent`
+/// being what its session answers one its link failed.
 ///
-/// Best-effort, as the ordinary publish is: a put no face took is not an error to a C caller,
-/// which has no per-face handle to retry with. A sample the publisher refused for want of a time
-/// (the `trusted-only` policy withholding an untrusted clock's stamp, or a session with no time
-/// left) was never made, which the caller is told. A blocking sample whose link took nothing within
-/// its deadline on a session that was kept was dropped, and is answered as the ordinary publish
-/// answers it.
-fn advanced_put_code(sent: Result<usize, PublishError>) -> ZResult {
+/// A sample the engine refused is answered as a put of a plain publisher is, as zenoh-c answers
+/// both by what its session told them (`zenoh-c/src/advanced_publisher.rs` @
+/// `Err(e) if e.downcast_ref::<SessionClosedError>().is_some() => result::Z_ESESSION_CLOSED,`). One
+/// the publisher made none of is a put that failed: the `trusted-only` policy withheld an untrusted
+/// clock's stamp, the session has no time left, or the cache no room.
+fn advanced_put_code(sent: Result<usize, SampleRefused>, unsent: SendWithoutLink) -> ZResult {
     match sent {
-        Err(
-            PublishError::ClockUntrusted | PublishError::TimestampExhausted | PublishError::Expired,
-        ) => Z_EGENERIC,
-        _ => Z_OK,
+        Ok(_) => Z_OK,
+        Err(SampleRefused::Unsent(why)) => publish_refusal(why, unsent),
+        Err(SampleRefused::Unmade) => Z_EGENERIC,
     }
 }
 
@@ -1130,9 +1136,11 @@ pub unsafe extern "C" fn ze_advanced_publisher_delete(
             // SAFETY: the caller's contract, borrowed as a put's is.
             false => unsafe { crate::timestamp::timestamp_hint((*options).timestamp) },
         };
-        match state.publisher.delete_at(timestamp) {
-            Ok(_) => Z_OK,
-            Err(_) => Z_EINVAL,
+        match advanced_put_code(state.publisher.delete_at(timestamp), state.unsent) {
+            // zenoh-c's delete answers a closed session with the code of every refusal of it
+            // (`zenoh-c/src/advanced_publisher.rs` @ `if let Err(e) = del.wait() {`).
+            Z_ESESSION_CLOSED => Z_EGENERIC,
+            code => code,
         }
     })
 }
@@ -2205,31 +2213,47 @@ mod tests {
         );
     }
 
-    /// A sample refused for want of a time, or dropped past its deadline on a kept session, is an
-    /// error to the C caller; every other outcome of an advanced put stays best-effort, as it was.
-    /// Turned red by an expiry answered `Z_OK` with the best-effort refusals.
+    /// A sample the publisher made none of is an error to the C caller, and one the engine refused
+    /// is answered as a plain publisher's put it refused so is: a congestion drop as sent, an expiry,
+    /// a sample too large and a closed session as errors, and a lost link as the session states.
+    /// Turned red by any refusal of the engine's answered `Z_OK` on its own.
     #[test]
-    fn a_sample_refused_for_want_of_a_time_or_expired_is_an_error_of_the_put() {
-        assert_eq!(advanced_put_code(Ok(3)), Z_OK);
-        assert_eq!(advanced_put_code(Ok(0)), Z_OK);
-        assert_eq!(
-            advanced_put_code(Err(PublishError::TransportUnavailable)),
-            Z_OK
-        );
-        assert_eq!(advanced_put_code(Err(PublishError::ExceedsCapacity)), Z_OK);
-        assert_eq!(
-            advanced_put_code(Err(PublishError::ClockUntrusted)),
-            Z_EGENERIC
-        );
-        assert_eq!(
-            advanced_put_code(Err(PublishError::TimestampExhausted)),
-            Z_EGENERIC
-        );
-        assert_eq!(
-            advanced_put_code(Err(PublishError::Expired)),
-            Z_EGENERIC,
-            "a blocking sample dropped past its deadline is told, as the ordinary publish tells it"
-        );
+    fn a_sample_not_sent_is_answered_as_a_plain_publishers_put() {
+        use wz_capi_port::FanoutError;
+        use wz_session_core::policy::SendWithoutLink::{Accept, Refuse};
+
+        for unsent in [Accept, Refuse] {
+            assert_eq!(advanced_put_code(Ok(3), unsent), Z_OK);
+            assert_eq!(advanced_put_code(Ok(0), unsent), Z_OK);
+            assert_eq!(
+                advanced_put_code(Err(SampleRefused::Unmade), unsent),
+                Z_EGENERIC
+            );
+            for (why, told) in [
+                (FanoutError::HeldConduit, Z_OK),
+                (FanoutError::Expired, Z_EGENERIC),
+                (
+                    FanoutError::ExceedsCapacity,
+                    crate::result::WZ_CAPI_C_E_VALUE_TOO_LARGE,
+                ),
+                (FanoutError::SessionClosed, Z_ESESSION_CLOSED),
+            ] {
+                assert_eq!(
+                    advanced_put_code(Err(SampleRefused::Unsent(why)), unsent),
+                    told,
+                    "{why:?}"
+                );
+            }
+            assert_eq!(
+                advanced_put_code(Err(SampleRefused::Unsent(FanoutError::LinkLost)), unsent),
+                if unsent.refuses_unlinked() {
+                    Z_EGENERIC
+                } else {
+                    Z_OK
+                },
+                "{unsent:?}"
+            );
+        }
     }
 
     /// The statement beside the options reads its wait, and refuses what this build lacks: a

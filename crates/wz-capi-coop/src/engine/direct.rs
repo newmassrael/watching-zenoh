@@ -29104,15 +29104,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// What a put comes to on a group's row whose place holds no send part: the loss of the
-    /// group's link, told by every put until the group is joined again, as zenoh-pico's put
-    /// answers a send its multicast link failed. `None` for a group not joined yet, which lost
-    /// nothing, and for a closed session.
+    /// group's link, told by every put until the group is joined again where the session tells of
+    /// a write its link failed (`Self::answers_unsent`), as zenoh-pico's put
+    /// answers a send its multicast link failed. `None` where it does not, for a group not joined
+    /// yet, which lost nothing, and for a closed session.
     // Out of line: no put on a joined group enters it.
     #[cfg(feature = "group")]
     #[cold]
     #[inline(never)]
     fn lost_group(&self, row: &DirectFace<L, C, Abi>) -> Option<GroupsSent> {
-        (row.words.gate.0.link_went() && self.shut().is_none()).then(|| {
+        let told = self.answers_unsent() && row.words.gate.0.link_went() && self.shut().is_none();
+        told.then(|| {
             // The row keeps nothing of the link that went but that it did.
             #[cfg(feature = "call-cause")]
             self.note_unsent_at(row.at(), FanoutError::LinkLost);
@@ -29317,8 +29319,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// What a group's row whose place holds no send part answers a put sent to every link it
-    /// reaches or to none: the loss of the group's link, which ends the put as it ends any put on
-    /// the row (`Self::lost_group`), or no part in it.
+    /// reaches or to none: the loss of the group's link, which ends the put where the session tells
+    /// any put on the row of it (`Self::lost_group`), or no part in it.
     #[cfg(all(wz_atomic_tx, feature = "group"))]
     #[cold]
     #[inline(never)]
