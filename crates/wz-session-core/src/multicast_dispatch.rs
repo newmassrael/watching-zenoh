@@ -135,8 +135,10 @@ use core::net::SocketAddr;
 use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicU8, Ordering};
 
+#[cfg(all(feature = "group-key-form", any(wz_group_frames, test)))]
+use crate::peer_list::Shown;
 #[cfg(feature = "group-key-form")]
-use crate::peer_list::{GroupNaming, PeerList, Said, Shown};
+use crate::peer_list::{GroupNaming, PeerList, Said};
 use sce_rust_runtime::helpers::session_id::SessionId;
 
 /// The ids the multicast machines are built under (SCE ADR 0045: the host gives a machine its
@@ -1064,7 +1066,7 @@ impl Untold {
 /// Say in the log how a group of `members` is named its keys from here on, the `nth` change of it: in
 /// full for the `held_by` of its members that have not shown that they hold the list, the `first` named,
 /// by number where there is none.
-#[cfg(feature = "group-key-form")]
+#[cfg(all(feature = "group-key-form", wz_group_frames))]
 #[cold]
 #[inline(never)]
 fn tell_naming(members: usize, first: Option<SocketAddr>, held_by: usize, nth: u32) {
@@ -1081,7 +1083,7 @@ fn tell_naming(members: usize, first: Option<SocketAddr>, held_by: usize, nth: u
 }
 
 /// Say in the log that the member at `src`, the `nth` told of, holds another list than this node's.
-#[cfg(feature = "group-key-form")]
+#[cfg(all(feature = "group-key-form", any(wz_group_frames, test)))]
 #[cold]
 #[inline(never)]
 fn tell_other_list(src: SocketAddr, nth: u32) {
@@ -1094,7 +1096,7 @@ fn tell_other_list(src: SocketAddr, nth: u32) {
 
 /// Say in the log that the member of `zid` at `src`, the `nth` told of, is stated by the deployment to
 /// hold this node's list and shows that it does not.
-#[cfg(feature = "group-key-form")]
+#[cfg(all(feature = "group-key-form", any(wz_group_frames, test)))]
 #[cold]
 #[inline(never)]
 fn tell_unlike_stated(zid: Option<&SessionZid>, src: SocketAddr, nth: u32) {
@@ -2718,7 +2720,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     ///
     /// Whether the group is to be named every key in full from here on: the session names keys by the
     /// list, and this member has not shown that it holds it.
-    #[cfg(feature = "group-key-form")]
+    #[cfg(all(feature = "group-key-form", any(wz_group_frames, test)))]
     pub(crate) fn hear_list(&mut self, src: SocketAddr, told: Option<u64>) -> bool {
         let said = Said::of(told, self.key_list.as_ref());
         let Some(slot) = self.find_by_src(src).and_then(|idx| self.peers.get(idx)) else {
@@ -2805,7 +2807,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// Whether the group is named keys by the numbers of the session's list from the step at `now_ms`
     /// on, its JOINs `interval_ms` apart: `None` where the session names none by it. The log is told of
     /// a change ([`GroupNaming::tells`]).
-    #[cfg(feature = "group-key-form")]
+    #[cfg(all(feature = "group-key-form", wz_group_frames))]
     pub(crate) fn names_by_list(&mut self, now_ms: u64, interval_ms: u64) -> Option<bool> {
         self.key_list.as_ref()?.naming()?;
         let Self {
