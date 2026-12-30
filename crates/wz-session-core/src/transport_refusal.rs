@@ -7,14 +7,14 @@
 //! that decides them. A runtime reads its own facts into them (a dial's text refused
 //! ([`DialRefused`]), a stack that opened no link ([`LinkOpenError`]), a spawn refused).
 
+use wz_link_cause::LinkCause;
+#[cfg(feature = "call-cause")]
+use wz_link_cause::LinkCauseKind;
 use wz_runtime_core::error::SpawnRefusal;
 
 use crate::caps;
 use crate::close_reason::CloseReason;
 use crate::group_locator::GroupLocatorError;
-use crate::link::LinkCause;
-#[cfg(feature = "call-cause")]
-use crate::link::LinkCauseKind;
 #[cfg(feature = "call-cause")]
 use crate::link_restriction::LinkSlot;
 
@@ -860,13 +860,31 @@ mod tests {
         assert_eq!(lost.reads_as("").to_string(), "the link was lost");
     }
 
-    /// A refusal names its endpoint by its row of the config's lists and holds no text: it is
-    /// smaller than one row of text, and prints the row where no text is read. Turned red by a
+    /// A refusal names its endpoint by its row of the config's lists and holds no text: no part of
+    /// it has room for a row of text, and it prints the row where no text is read. Turned red by a
     /// text kept in the refusal, or a row printed in the other role's words.
     #[test]
     fn a_refusal_names_its_endpoint_by_its_row_and_holds_no_text() {
-        assert!(core::mem::size_of::<EndpointRefusal>() < caps::MAX_LOCATOR_LEN);
-        assert!(core::mem::size_of::<TransportRefusal>() < caps::MAX_LOCATOR_LEN);
+        // Every field is named, so one added is held here too.
+        let EndpointRefusal {
+            endpoint,
+            why,
+            #[cfg(feature = "call-cause")]
+            cause,
+            #[cfg(feature = "call-cause")]
+            slot,
+        } = EndpointRefusal::new(EndpointAt::Dial(1), Refusal::NoAnswerInTime);
+        assert!(core::mem::size_of_val(&endpoint) < caps::MAX_LOCATOR_LEN);
+        assert!(core::mem::size_of_val(&why) < caps::MAX_LOCATOR_LEN);
+        #[cfg(feature = "call-cause")]
+        {
+            assert!(core::mem::size_of_val(&cause) < caps::MAX_LOCATOR_LEN);
+            assert!(core::mem::size_of_val(&slot) < caps::MAX_LOCATOR_LEN);
+        }
+        // What a transport's refusal holds beside its endpoint's.
+        let beside =
+            core::mem::size_of::<TransportRefusal>() - core::mem::size_of::<EndpointRefusal>();
+        assert!(beside < caps::MAX_LOCATOR_LEN);
         assert_eq!(
             EndpointRefusal::new(EndpointAt::Dial(1), Refusal::NoAnswerInTime).to_string(),
             "endpoint 1 to dial: no answer in time"

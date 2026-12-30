@@ -1442,7 +1442,7 @@ pub use interned::{KeyRef, TextFound};
 mod interned {
     use super::{
         class_of, counted, held_bytes, held_len, ArenaBytes, FarArea, KeyFound, KeySpace,
-        KeysExhausted, KeysLocked, HOLDER, LEN_SHIFT, LINK, NIL, SIZE, TOKENS,
+        KeysExhausted, KeysLocked, HOLDER, LEN_SHIFT, LINK, NIL, SIZE,
     };
 
     /// What a held block keeps, written in its length word (`held_word`): bytes no one reads as
@@ -1630,8 +1630,9 @@ mod interned {
         /// How many rows of liveliness tokens hold the key's block, which every key of its text in the
         /// arena shares: `None` past what the block counts, and for the empty key. Read under the
         /// arena owner's lock.
+        #[cfg(any(test, feature = "storage-profile", feature = "session-multicast"))]
         pub(crate) fn tokens(&self) -> Option<u32> {
-            Some(self.0.tokens()).filter(|tokens| *tokens != TOKENS)
+            Some(self.0.tokens()).filter(|tokens| *tokens != super::TOKENS)
         }
 
         /// Whether the key is one of `space`'s: its block, if it has one, lies in that arena.
