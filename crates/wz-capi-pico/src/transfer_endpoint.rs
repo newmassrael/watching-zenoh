@@ -124,8 +124,6 @@ mod port {
 
     pub(super) use crate::abi::z_view_keyexpr_t;
     pub(super) use crate::door_reads::{Clock, TimeBaseLoan};
-    // A core of an earlier minor version leaves both facts as the zeroed struct had them: off,
-    // which refuses the binding as a session that carries neither.
     pub(super) use crate::e2e::session_facts as facts;
     pub(super) use crate::ffi::catch;
     pub(super) use crate::pubsub::{
