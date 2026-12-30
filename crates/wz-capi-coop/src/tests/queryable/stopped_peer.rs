@@ -6,7 +6,6 @@
 //! waited for whole again once the peer took more.
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[cfg(wz_behind_waiters)]
@@ -336,21 +335,19 @@ const ROWS: usize = 8;
 struct Filled {
     sim: Sim,
     peer: StandIn,
-    /// Where the peer's end of the link is, and the session's.
+    /// Where the peer's end of the link is.
     at: SocketAddr,
-    own: SocketAddr,
     engine: EngineHold<IpEngine>,
     handed: Arc<Mutex<Vec<u32>>>,
     kept: Arc<Mutex<Vec<QueryRow>>>,
-    /// Whether the program answers with no reply, its queries ended alone.
-    silent: Arc<AtomicBool>,
     /// The queries the peer asked.
     asked: Vec<u32>,
 }
 
 impl Filled {
-    /// Over a link the session dials, or, where it `listens`, over one its peer dials.
-    fn open(seed: u64, keeps: usize, listens: bool) -> Self {
+    /// Over a link the session dials, or, where it `listens`, over one its peer dials; its program
+    /// answers with no reply where `silent`, its queries ended alone.
+    fn open(seed: u64, keeps: usize, listens: bool, silent: bool) -> Self {
         let sim = Sim::new(seed);
         let dialled = (!listens).then(|| sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held));
         let (dials, port) = if listens {
@@ -390,8 +387,6 @@ impl Filled {
         let handed: Arc<Mutex<Vec<u32>>> = Arc::default();
         let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
         let (into, slot) = (handed.clone(), kept.clone());
-        let silent: Arc<AtomicBool> = Arc::default();
-        let says_nothing = silent.clone();
         declare(&engine, "demo/stopped/**", move |engine, query, row| {
             let nth = {
                 let mut handed = into.lock().unwrap();
@@ -401,12 +396,12 @@ impl Filled {
             if nth <= keeps {
                 let row = engine.keep_query(row).expect("room to keep the query");
                 slot.lock().unwrap().extend(row);
-            } else if !says_nothing.load(Ordering::Relaxed) {
+            } else if !silent {
                 // A reply past its wait is refused.
                 let _ = reply_own(engine, query, row, &[0x5a; 300]);
             }
         });
-        let (peer, at, own) = dialled.map_or_else(
+        let (peer, at) = dialled.map_or_else(
             || {
                 let port = listened(&engine).pop().expect("one port is bound");
                 let port = port
@@ -422,12 +417,9 @@ impl Filled {
                     CatchAll::Held,
                 );
                 let at = sim.dialled_from(host, port).expect("the peer dials");
-                (peer, at, port)
+                (peer, at)
             },
-            |peer| {
-                let own = sim.dialled_from(SESSION_HOST, STAND_IN_AT);
-                (peer, STAND_IN_AT, own.expect("the session dials"))
-            },
+            |peer| (peer, STAND_IN_AT),
         );
         sim.steps_until(&engine, 0, "the peer to see the queryable", || {
             peer.seen(|s| s.declares) >= 1
@@ -437,12 +429,10 @@ impl Filled {
         Self {
             sim,
             at,
-            own,
             peer,
             engine,
             handed,
             kept,
-            silent,
             asked: Vec::new(),
         }
     }
@@ -524,7 +514,7 @@ fn queries_behind_more_ends_than_the_rows_hold_are_handed_and_each_ends() {
                         "{before} before, {behind} behind, wait spent {spent}, reads first \
                          {reads_first}, seed {seed:#x}"
                     );
-                    let mut filled = Filled::open(seed, 0, false);
+                    let mut filled = Filled::open(seed, 0, false, false);
                     for rid in 1..=before as u32 {
                         filled.ask(rid);
                     }
@@ -563,7 +553,7 @@ fn a_query_behind_ends_that_do_not_follow_one_another_still_ends() {
         for first in 0..next_to.len() {
             for behind in [0, 12] {
                 let of = format!("the {first}th first, {behind} behind, seed {seed:#x}");
-                let mut filled = Filled::open(seed, 0, false);
+                let mut filled = Filled::open(seed, 0, false, false);
                 for nth in 1..=ROWS as u32 {
                     filled.ask(nth * APART);
                 }
@@ -599,7 +589,7 @@ fn queries_wait_unread_only_while_the_program_keeps_every_row() {
     each_seed(|seed| {
         for keeps in [ROWS - 3, ROWS] {
             let of = format!("{keeps} kept, seed {seed:#x}");
-            let mut filled = Filled::open(seed, keeps, false);
+            let mut filled = Filled::open(seed, keeps, false, false);
             for rid in 1..=keeps as u32 {
                 filled.ask(rid);
             }
@@ -689,8 +679,16 @@ fn queries_kept_as_their_link_ends(silent: bool) {
                 "its peer closes {closes}, no reply {silent}, its peer dials {listens}, seed \
                  {seed:#x}"
             );
-            let mut filled = Filled::open(seed, 0, listens);
-            filled.silent.store(silent, Ordering::Relaxed);
+            let mut filled = Filled::open(seed, 0, listens, silent);
+            let own = if listens {
+                let port = listened(&filled.engine).pop().expect("one port is bound");
+                port.trim_start_matches("tcp/")
+                    .parse()
+                    .expect("its address")
+            } else {
+                let own = filled.sim.dialled_from(SESSION_HOST, STAND_IN_AT);
+                own.expect("the session dials")
+            };
             let puts: Arc<Mutex<Vec<u32>>> = Arc::default();
             let into = Arc::clone(&puts);
             filled
@@ -737,7 +735,7 @@ fn queries_kept_as_their_link_ends(silent: bool) {
                 filled.sim.turn();
             }
             // The session reads its peer's end and is told by no write that failed.
-            filled.sim.end_sends_to(filled.own);
+            filled.sim.end_sends_to(own);
             // A session that dialled its one link is over with it.
             if listens {
                 filled
