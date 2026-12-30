@@ -937,6 +937,105 @@ fn a_group_joined_again_on_a_socket_of_the_same_number_is_held_anew() {
     });
 }
 
+/// The seat wakes an owner for a group's row it gave once the row's read slot is free, as for a
+/// face: the owner's one turn at the wake, made before the seat goes on, turns the group. Turned red
+/// by a wake made while the seat's walk holds the row (`Session::lead`), and by none. Run under each
+/// seed of `SEEDS`.
+#[cfg(all(
+    wz_owners,
+    feature = "std",
+    feature = "threads",
+    feature = "driven-reader",
+    feature = "group-host",
+    feature = "multicast-beside-unicast",
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    target_os = "linux"
+))]
+#[test]
+fn an_owner_woken_for_a_given_group_turns_it_in_that_turn() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    use wz_capi_port::{DrivenTurn, SessionDrive};
+    use wz_session_core::policy::ConcurrentReads;
+
+    use super::sim::{each_seed, owners_made_by, SESSION_HOST};
+    use crate::engine::owners::PooledSession;
+
+    /// The turns an owner that looks again with no wait is given.
+    const ENOUGH: usize = 8;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let lan: &'static Lan = Box::leak(Box::new(Lan {
+            number: 77,
+            ..Lan::default()
+        }));
+        let groups = WorldGroups {
+            host: SESSION_HOST,
+            lan: Some(lan),
+        };
+        let member = open_member_on(
+            &sim,
+            groups,
+            0xb2,
+            |_| {},
+            |policy| {
+                (policy.select_concurrent_reads(ConcurrentReads::On))
+                    .expect("a build carrying concurrent-reads admits it on");
+            },
+        );
+        let faces = member.groups_to_own();
+        assert_eq!(faces.len(), 1, "the one group's row may go to an owner");
+        let at = faces[0].at;
+        let pool = sim.team_pool(&member, 1);
+        let run = member
+            .arm_driven_team()
+            .expect("a session with no read task arms a driven read");
+        let mut owners = owners_made_by(pool);
+        assert_eq!(owners.len(), 1, "CONTROL: the start made the one owner");
+        // At each wake that finds the group an owner's: the turns until one leaves the owner a wait,
+        // and whether the group was turned in them.
+        let seen: Rc<RefCell<Vec<(usize, bool)>>> = Rc::default();
+        let (session, note) = (member.clone(), Rc::clone(&seen));
+        sim.beside_set_wakes(move || {
+            let turned = || session.takes.group_row_turns.load(SeqCst);
+            let before = turned();
+            let mut turns = 0;
+            while turns < ENOUGH {
+                turns += 1;
+                let turn = || owners[0].turn(&mut Vec::new());
+                #[cfg(debug_assertions)]
+                let waits = wz_runtime_coop::sync::RankHeld::on_another_thread(turn);
+                #[cfg(not(debug_assertions))]
+                let waits = turn();
+                if !matches!(waits, DrivenTurn::Wait { ms: 0 }) {
+                    break;
+                }
+            }
+            if PooledSession::owners(&*session).owner_of(at).is_some() {
+                note.borrow_mut().push((turns, turned() > before));
+            }
+        });
+        let waits = member.driven_turn(run, u32::MAX, &mut Vec::new());
+        // The owner is let go of with what ran it, so none holds the group as the close takes it back:
+        // a failure below unwinds with nothing left to wait for.
+        sim.beside_set_wakes(|| {});
+        member.end_driven_reader(run);
+        SessionDrive::close(&*member);
+        assert!(matches!(waits, DrivenTurn::Wait { .. }), "the read goes on");
+        assert_eq!(
+            seen.borrow().first(),
+            Some(&(1, true)),
+            "the wake of the give (seed {seed:#x})"
+        );
+    });
+}
+
 /// A group the session's rules govern is joined again where another device took its interface's
 /// place, by a half that would lay the link again too: the rules judge it by the interface it was
 /// joined on, which is read at the join. CONTROL: the member whose group no rule governs is joined
