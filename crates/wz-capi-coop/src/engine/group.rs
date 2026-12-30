@@ -5463,7 +5463,8 @@ impl<
     }
 
     /// The tag of the first member past the one tagged `after` whose node is still waited for to say
-    /// what it declares (`MulticastDispatcher::next_waited`). Under the session's lock.
+    /// what it declares, and ends what it does not (`MulticastDispatcher::next_waited`). Under the
+    /// session's lock.
     #[cfg(feature = "liveliness")]
     #[cold]
     pub(super) fn next_waited(&self, after: u64) -> Option<u64> {
