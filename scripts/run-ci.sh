@@ -5549,6 +5549,9 @@ layer_c0_test_discipline() {
     # that would refuse every package is found where it lands and not on the Windows host after;
     # and the ceiling's rows of the Windows cases held to the lane's pinned MSVC toolset and CMake.
     _runci_leg pico_windows_package.check --after pico_windows_package.selftest -- python3 scripts/lib/pico_windows_package.py --check
+    # The names the DLL's C calls, held to what defines them: the reader of the objects MSVC writes, on
+    # objects the leg makes, and each finding and refusal.
+    _runci_leg pico_windows_c_names.selftest -- python3 scripts/lib/pico_windows_c_names.py --selftest
     # The Windows fuzz run of the all-doors DLL (L37 of docs/pico-windows-proof.md) runs on a
     # Windows runner; what a round can move under it, scripts/fuzz.sh's coverage and input bound,
     # the harness, the ledger's row and the adoption's refusals, is held here by its selftest.

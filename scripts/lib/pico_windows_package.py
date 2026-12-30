@@ -550,6 +550,7 @@ import instrumentation  # noqa: E402  (what an image shows of a build that is no
 import pe_facts  # noqa: E402  (the one reader of a PE image's section table)
 import capi_library_build  # noqa: E402  (the library's crate and its build command, shared with a pinning repository)
 import run_text  # noqa: E402  (the list a library's code is laid out by)
+from pico_windows_c_names import RUNTIME_LABELS as MSVC_RUNTIME_LABELS, runtime_labels  # noqa: E402
 import no_heap_ratchet_gate  # noqa: E402  (the rows the no-heap reading of a package is judged against)
 import abi_register  # noqa: E402  (what each ABI revision says, which no packaged text holds)
 import capi_headers  # noqa: E402  (a header as packaged: its notes' revisions, its arm's text)
@@ -1067,9 +1068,6 @@ RUNTIME_SYMBOLS = frozenset({
     "_alldiv", "_aulldiv", "_allrem", "_aullrem", "_allmul",
     "_allshl", "_allshr", "_aullshr",
 })
-# The source of the C runtime the DLL links in Visual Studio's place (`wz-msvc-runtime`), each of its
-# names an assembly label there, which `--runtime-needs` reads the names it defines from.
-MSVC_RUNTIME_LABELS = ROOT / "crates/wz-msvc-runtime/src/symbols.rs"
 # The name x86's compiler calls in place of the one an object of another target names: an `f32`
 # remainder is the `f64` one, as that target's C runtime has no `fmodf` (an x86 link of the DLL
 # asks for `_fmod` alone where the x64 link of the same code asks for `fmod` and `fmodf`).
@@ -3982,44 +3980,6 @@ def guard_findings(image: bytes) -> list[str]:
         findings.append("states exception handlers (no NO_SEH in its DllCharacteristics) and names no table of "
                         "its safe ones (SEHandlerTable, SEHandlerCount), which /SAFESEH requires")
     return findings
-
-
-def runtime_labels(source: str) -> dict[str, frozenset[str]]:
-    """The C names the MSVC runtime's labels (`source`, `MSVC_RUNTIME_LABELS`) define, for each width
-    (`ARCHES`): each `jump_label!` and each `.globl` of a `global_asm!` at the top of the file, under
-    the width a `#[cfg(target_arch = ...)]` right above it names, under both when none does. A
-    label's x86 decoration (the leading underscore, a `stdcall` or `fastcall` suffix) is that
-    target's spelling of the same C name, which the macros add; a `global_asm!` inside a macro's body
-    names no label of its own."""
-    widths = {"x86_64": ("x64",), "x86": ("x86",)}
-    labels: dict[str, set[str]] = {arch: set() for arch in ARCHES}
-    pending: tuple[str, ...] | None = None
-    block: tuple[str, ...] | None = None
-    for line in source.splitlines():
-        if block is not None:
-            if line.startswith(");"):
-                block = None
-                continue
-            globl = re.search(r'"\.globl ",\s*(?:fastcall_)?symbol!\("(\w+)"', line)
-            if globl:
-                for arch in block:
-                    labels[arch].add(globl.group(1))
-            continue
-        cfg = re.fullmatch(r'#\[cfg\(target_arch = "(x86_64|x86)"\)\]', line.rstrip())
-        if cfg:
-            pending = widths[cfg.group(1)]
-            continue
-        if not line.strip() or line.lstrip().startswith("//"):
-            continue
-        under = pending or tuple(ARCHES)
-        pending = None
-        jump = re.match(r'jump_label!\("(\w+)"', line)
-        if jump:
-            for arch in under:
-                labels[arch].add(jump.group(1))
-        elif line.startswith("global_asm!("):
-            block = under
-    return {arch: frozenset(names) for arch, names in labels.items()}
 
 
 def archive_needs(listing: str) -> dict[str, str]:
