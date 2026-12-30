@@ -1054,9 +1054,10 @@ impl<P: Storage> RemoteDeclPeer<P> {
             .find(|id| rows.find(*id).is_none())
     }
 
-    /// Hold the entity a group's member said on `keyexpr` by `id` as the one it said on that key by
-    /// another id, if a row of it unheard is one: the member numbers what it declares anew, and that
-    /// row is let go of. Whether one was.
+    /// Hold the entity a group's member said on `keyexpr` by `id` as the one it said on that key in a
+    /// life that is over ([`NAMELESS`]), if a row of it unheard is one: the member numbers what it
+    /// declares anew, and that row is let go of. Whether one was. In the life it goes on in, another id
+    /// is another entity: the end of the one before was lost, and the key may have been told gone since.
     #[cfg(all(
         feature = "session-multicast",
         feature = "codec-declare",
@@ -1074,7 +1075,11 @@ impl<P: Storage> RemoteDeclPeer<P> {
         use crate::wire_id::entity_sender;
         let rows = self.rows(keys, kind).into_entries();
         let before = rows
-            .filter(|(at, row)| entity_sender(*at) == entity_sender(id) && row.said.unheard())
+            .filter(|(at, row)| {
+                entity_sender(*at) == entity_sender(id)
+                    && at & u64::from(u32::MAX) >= NAMELESS
+                    && row.said.unheard()
+            })
             .find_map(|(at, row)| (row.keyexpr.as_ref() == keyexpr).then_some(at));
         let Some(before) = before.and_then(|at| self.unbind(keys, kind, at)) else {
             return false;
