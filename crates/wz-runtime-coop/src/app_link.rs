@@ -47,7 +47,6 @@
 //! the session's lock, so a thread that takes the session for a call (a get, a declaration) finds
 //! it held nearly always, and the read task, which takes it again at once, keeps it.
 
-use alloc::sync::Arc;
 use core::cell::Cell;
 use core::ffi::c_int;
 use core::marker::PhantomData;
@@ -76,7 +75,7 @@ use crate::group_transport::{
 };
 use crate::ip_link::BodyOf;
 use crate::ip_stack::{IpPump, LinkPlace};
-use crate::kept::KeptHold;
+use crate::kept::{KeptHold, Shared, SharedClaim};
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxRegion};
 use crate::session_drive::{
@@ -1016,9 +1015,7 @@ fn begin_link(
 ) -> Result<Held, LinkOpenError> {
     // A session that lent the table its rows has a link in each: the link is refused as one a
     // stack has no buffer left for, and asked again once one of them closes.
-    let handle = session
-        .begin_open(kind, locator)
-        .ok_or(LinkOpenError::Exhausted)?;
+    let handle = session.begin_open(kind, locator)?;
     Ok(Held {
         transport: session.transport.clone(),
         handle,
@@ -2105,14 +2102,14 @@ impl DatagramSocket for AppDatagramSocket {
 /// reply its reader answers) reaches the program. `L` is the buffer its session lends, which its
 /// receive half holds (`GroupRx`).
 pub struct AppGroupTransport<L: RxBytes = ByteBuf> {
-    held: Option<Arc<Held>>,
+    held: Option<Shared<Held>>,
     /// The buffer its receive half holds.
     rx: PhantomData<fn() -> L>,
 }
 
 /// The half of an [`AppGroupTransport`] that receives.
 pub struct AppGroupReceive<L: RxBytes = ByteBuf> {
-    held: Option<Arc<Held>>,
+    held: Option<Shared<Held>>,
     /// Whether the join was kept under way by its open ([`Held::opened`]): asked of the program
     /// until it said how it went.
     under_way: bool,
@@ -2139,8 +2136,8 @@ impl<L: RxBytes> AppGroupTransport<L> {
     /// group's link held to the session's queue bound and waited on with `waits`, its two halves
     /// made apart, receiving into what the session gave the group (`SessionLinks::lend_groups`): a
     /// buffer it lent, or one of the group's own of the length it sized or of the widest datagram.
-    /// A buffer of its own the heap refuses is [`LinkOpenError::NoMemory`], before the program is
-    /// asked.
+    /// What the heap refuses of it, its buffer or the halves' hold of the link, is
+    /// [`LinkOpenError::NoMemory`], before the program is asked.
     pub fn join(
         transport: &SessionTransport,
         waits: &AppWaits,
@@ -2150,12 +2147,17 @@ impl<L: RxBytes> AppGroupTransport<L> {
         let rx = GroupRx::of_heap(rx, DATAGRAM_MAX).ok_or(LinkOpenError::NoMemory)?;
         // A join of a session the program drives, answered later, is kept under way, and no session
         // is seated on the group until its receive says it joined (`GroupReceive::opening`).
+        let claim = SharedClaim::try_new().ok_or(LinkOpenError::NoMemory)?;
         let Port { held, under_way } =
             begin_link(transport, waits, AppLinkKind::Group, locator)?.opened()?;
-        let held = Arc::new(held);
+        // SAFETY: the place is the claim's own, written here, once.
+        let held = unsafe {
+            claim.value().write(held);
+            claim.written()
+        };
         Ok(GroupHalves {
             transport: Self {
-                held: Some(Arc::clone(&held)),
+                held: Some(held.clone()),
                 rx: PhantomData,
             },
             receive: AppGroupReceive {
@@ -2298,7 +2300,7 @@ impl<L: RxBytes> GroupTransport for AppGroupTransport<L> {
 /// The socket a group the program joined sends by: what the group's one datagram link is over
 /// ([`SessionLinks::group_link_in`]). It reads nothing, as the group's receive half does.
 pub struct AppGroupSocket {
-    held: Arc<Held>,
+    held: Shared<Held>,
     /// Whether the link keeps a datagram the program had no room for, and waits for the room
     /// itself: the socket then holds no send. Of a session the program drives it always does, as a
     /// link to one peer does: a thread that may not call the program was told that the link took
@@ -2314,7 +2316,7 @@ pub struct AppGroupSocket {
 impl AppGroupSocket {
     /// The socket of `held`, whose link keeps what the program refuses where `holds` or where the
     /// program drives the session.
-    fn new(held: Arc<Held>, holds: bool) -> Self {
+    fn new(held: Shared<Held>, holds: bool) -> Self {
         let holds = holds || held.transport.waits_are_looks(held.handle);
         Self {
             held,
@@ -3094,6 +3096,7 @@ mod tests {
     use super::*;
     use crate::session_drive::{HeldDial, LinkBody, OpenedLink, WakePlace};
     use alloc::boxed::Box;
+    use alloc::sync::Arc;
     use alloc::vec::Vec;
     use wz_session_core::app_link_table::InboundRefusal;
 
@@ -3233,13 +3236,20 @@ mod tests {
 
     struct Port(Arc<Script>);
 
+    /// `f`'s answer, the program's own memory given whatever a test refuses the library.
+    fn of_the_program<R>(f: impl FnOnce() -> R) -> R {
+        #[cfg(not(feature = "session-slot"))]
+        return crate::table_tests::given(f);
+        #[cfg(feature = "session-slot")]
+        f()
+    }
+
     impl AppPort for Port {
         fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
-            self.0
-                .opens
-                .lock()
-                .unwrap()
-                .push((link, kind, String::from(locator)));
+            of_the_program(|| {
+                let asked = (link, kind, String::from(locator));
+                self.0.opens.lock().unwrap().push(asked);
+            });
             self.0
                 .open_answer
                 .lock()
@@ -3265,7 +3275,7 @@ mod tests {
         }
 
         fn close(&self, link: LinkHandle) {
-            self.0.closes.lock().unwrap().push(link);
+            of_the_program(|| self.0.closes.lock().unwrap().push(link));
         }
     }
 
@@ -3407,6 +3417,50 @@ mod tests {
             GroupBuffer::Unsized,
         )
         .expect("joined")
+    }
+
+    /// Each allocation of a group's join refused alone: the group is joined, or the join is out of
+    /// memory, and a link the program was asked for is closed on it. The CONTROL is the join whose
+    /// every allocation is given. Turned red by a memory of the join asked for with no answer, which
+    /// ends the program.
+    #[cfg(not(feature = "session-slot"))]
+    #[test]
+    fn a_join_is_whole_or_refused_as_the_heaps_at_each_allocation_refused_alone() {
+        let mut given = 0;
+        loop {
+            let (script, transport) = transport();
+            let session = session(&transport, 64);
+            let waits = AppWaits::new(transport.clone());
+            let (joined, reached) = crate::table_tests::refused_at(given, || {
+                AppGroupTransport::<ByteBuf>::join(
+                    &session,
+                    &waits,
+                    "udp/239.7.7.7:7447#iface=lan7",
+                    GroupBuffer::Unsized,
+                )
+                .map(drop)
+            });
+            let asked = script.opens.lock().unwrap().len();
+            assert_eq!(
+                script.closes.lock().unwrap().len(),
+                asked,
+                "allocation {given}"
+            );
+            if !reached {
+                assert_eq!((joined, asked), (Ok(()), 1), "CONTROL: every one given");
+                break;
+            }
+            assert_eq!(joined, Err(LinkOpenError::NoMemory), "allocation {given}");
+            assert_eq!(
+                asked, 0,
+                "allocation {given}: refused before the program is asked"
+            );
+            given += 1;
+        }
+        assert!(
+            given >= 4,
+            "the buffer, the hold, the row and its texts: {given}"
+        );
     }
 
     #[test]
@@ -7285,7 +7339,7 @@ mod tests {
                 let mut group = joined(&driven(&transport, 64), &waits).transport;
                 let held = group.held.clone().expect("the joined link");
                 for keeps in [false, true] {
-                    let socket = AppGroupSocket::new(Arc::clone(&held), keeps);
+                    let socket = AppGroupSocket::new(held.clone(), keeps);
                     assert!(socket.holds, "keeps {keeps}");
                     let off =
                         scope(|threads| threads.spawn(|| socket.send_to(UNNAMED, b"x")).join());

@@ -37,6 +37,29 @@ std::thread_local! {
     static COUNTED: Cell<Option<usize>> = const { Cell::new(None) };
     /// Whether every allocation this thread asks for is refused, as a heap that is full would.
     static REFUSING: Cell<bool> = const { Cell::new(false) };
+    /// The allocations this thread is still given before one is refused, while it asks for that.
+    static GIVEN_BEFORE_ONE_REFUSED: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// `f`'s answer, the one allocation this thread asks for after `given` others refused and every
+/// other given, and whether `f` asked for that many: a caller that counts `given` up from 0 until
+/// it was not reached has met each allocation of `f` refused alone.
+#[cfg(feature = "app-link")]
+pub(crate) fn refused_at<R>(given: usize, f: impl FnOnce() -> R) -> (R, bool) {
+    GIVEN_BEFORE_ONE_REFUSED.with(|left| left.set(Some(given)));
+    let answer = f();
+    let reached = GIVEN_BEFORE_ONE_REFUSED.with(Cell::take).is_none();
+    (answer, reached)
+}
+
+/// `f`'s answer, what this thread asks for while it runs neither refused nor counted towards
+/// [`refused_at`]: a stand-in's own memory, inside a call of the library's under test.
+#[cfg(feature = "app-link")]
+pub(crate) fn given<R>(f: impl FnOnce() -> R) -> R {
+    let left = GIVEN_BEFORE_ONE_REFUSED.with(Cell::take);
+    let answer = f();
+    GIVEN_BEFORE_ONE_REFUSED.with(|held| held.set(left));
+    answer
 }
 
 /// `f`'s answer, every allocation this thread asks for while it runs refused: what a caller of
@@ -48,9 +71,14 @@ pub(crate) fn refused<R>(f: impl FnOnce() -> R) -> R {
     answer
 }
 
-/// Whether this thread's allocations are refused now (`refused`).
+/// Whether this thread's allocation is refused now (`refused`, `refused_at`).
 fn refusing() -> bool {
-    REFUSING.try_with(Cell::get).unwrap_or(false)
+    let this_one = GIVEN_BEFORE_ONE_REFUSED.try_with(|left| {
+        let given = left.get();
+        left.set(given.and_then(|given| given.checked_sub(1)));
+        given == Some(0)
+    });
+    this_one.unwrap_or(false) || REFUSING.try_with(Cell::get).unwrap_or(false)
 }
 
 fn note() {
