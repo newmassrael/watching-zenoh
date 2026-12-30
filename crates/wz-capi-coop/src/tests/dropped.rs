@@ -511,12 +511,11 @@ fn a_repeated_drop_is_told_at_each_doubling() {
     });
 }
 
-/// A message whose key the session knows and whose body it does not read is counted once and told as a
-/// warning, and the link reads on: a put and a reply whose values lie in shared memory the build does
-/// not map, and a query whose parameters are past the session's bound, each of them counted beside one
-/// the session reads, the CONTROL. The get the reply answers is told that one was lost. Turned red by a
-/// message let go of with no word (`Session::hand_long_push_held`, `Session::hand_reply`,
-/// `DirectSink::request_in`).
+/// A message the session cannot read, though it knows its key, is counted once and told as a warning,
+/// and the link reads on: a query whose parameters are past the session's bound, and a reply whose key
+/// is past the room a reply's is composed in, each beside one the session reads, the CONTROL. The get
+/// the reply answers is told that one was lost. Turned red by a message let go of with no word
+/// (`Session::hand_reply`, `DirectSink::request_in`).
 #[cfg(all(
     wz_owes_answers,
     not(wz_one_lock),
@@ -529,22 +528,20 @@ fn a_repeated_drop_is_told_at_each_doubling() {
     feature = "liveliness-get"
 ))]
 #[test]
-fn a_message_the_build_does_not_read_is_told_and_counted_once() {
+fn a_message_the_session_cannot_read_is_told_and_counted_once() {
     use super::queryable::declare;
     use std::sync::{Arc, Mutex};
     use wz_session_core::limit_binding::Quota;
     use wz_session_core::network_message::NetworkMessage;
     use wz_session_core::reply_sink::ReplyKind;
-    use wz_session_core::wire::parts::ReplyOwnedVariant;
-    use wz_session_core::wire::{ResponseOwnedVariant, WireStorage};
     use wz_session_core::wire_key::WireKey;
     const UNREAD: &str = "dropped a put, a query or a reply it cannot read";
-    const DESCRIPTOR: [u8; 6] = [0x35, 0xCA, 0xC3, 0x01, 0x00, 0x00];
-    // A build that projects a message the lent form does not represent hands it, or counts it where
-    // it projects it.
+    const BASE: &str = "demo/unread";
+    // A build that projects a message the lent form does not represent hands it.
     if wz_session_core::driver_loop::OwedToProjection::BUILT {
         return;
     }
+    let long: &'static str = Box::leak(format!("/{}", "k".repeat(400)).into_boxed_str());
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (router, engine) = opened_with(&sim, |config| {
@@ -552,81 +549,56 @@ fn a_message_the_build_does_not_read_is_told_and_counted_once() {
                 l.select_query_parameters_max_bytes(Quota::at_most(4))
             });
         });
-        let heard = lengths_heard(&engine);
         let asked = Arc::new(Mutex::new(0));
         let into = asked.clone();
         declare(&engine, "demo/asked", move |_, _query, _row| {
             *into.lock().unwrap() += 1;
         });
         sim.rest(&engine);
-        let sliced = || {
-            wz_session_core::put_payload::shm::<WireStorage>(&DESCRIPTOR).expect("one slice fits")
+        let query = |rid, bytes| {
+            let query = Command::QueryLong(rid, "demo/asked", bytes);
+            settle(&sim, &router, &engine, query);
         };
-
-        settle(&sim, &router, &engine, Command::Push("demo/in", b"v"));
-        assert_eq!(*heard.lock().unwrap(), [1], "CONTROL: read");
-        let mut push = wz_session_core::push_build::build_push_literal("demo/in", b"")
-            .expect("a put of a few bytes");
-        push.body = wz_session_core::wire::PushOwnedVariant::CodecZenohMsgPut(sliced());
-        let push = NetworkMessage::Push(Box::new(push));
-        settle(&sim, &router, &engine, Command::Say(Box::new(push)));
-        assert_eq!(*heard.lock().unwrap(), [1], "not read");
+        query(1, 4);
+        assert_eq!(*asked.lock().unwrap(), 1, "CONTROL: at the bound");
+        counted(&engine, 0);
+        query(2, 5);
+        assert_eq!(*asked.lock().unwrap(), 1, "past the bound");
         told(false, UNREAD);
         counted(&engine, 1);
 
-        settle(
-            &sim,
-            &router,
-            &engine,
-            Command::QueryLong(1, "demo/asked", 4),
-        );
-        assert_eq!(*asked.lock().unwrap(), 1, "CONTROL: at the bound");
-        counted(&engine, 1);
-        settle(
-            &sim,
-            &router,
-            &engine,
-            Command::QueryLong(2, "demo/asked", 5),
-        );
-        assert_eq!(*asked.lock().unwrap(), 1, "past the bound");
-        told(false, "; 2 so far");
-        counted(&engine, 2);
-
         settle(&sim, &router, &engine, Command::Silence);
-        let (issued, leg) = ask(&engine, "demo/unread/**", &remote_get(), None);
+        settle(&sim, &router, &engine, Command::DeclareKeyexpr(7, BASE));
+        let (issued, leg) = ask(&engine, "demo/**", &remote_get(), None);
         assert_eq!(issued, Ok(1), "one leg: the link's peer");
         sim.rest(&engine);
         let rid = router
             .seen(|seen| seen.request_ids.last().copied())
             .expect("the peer was asked");
-        settle(
-            &sim,
-            &router,
-            &engine,
-            Command::ReplyBatch(rid, "demo/unread/a", 1),
-        );
-        let key = WireKey::literal("demo/unread/b").expect("a literal key");
-        let mut reply = wz_session_core::response_build::build_response_reply(rid, key, b"")
-            .expect("a reply of a few bytes");
-        let ResponseOwnedVariant::CodecZenohReply(said) = &mut reply.body else {
-            panic!("a Reply");
+        let replies = |rest: &str| {
+            let key = WireKey::from_parts(7, Some(rest)).expect("a key by its id");
+            let reply = wz_session_core::response_build::build_response_reply(rid, key, b"v")
+                .expect("a reply of a few bytes");
+            let reply = NetworkMessage::Response(Box::new(reply));
+            settle(&sim, &router, &engine, Command::Say(Box::new(reply)));
         };
-        said.body = ReplyOwnedVariant::CodecZenohMsgPut(sliced());
-        let reply = NetworkMessage::Response(Box::new(reply));
-        settle(&sim, &router, &engine, Command::Say(Box::new(reply)));
-        assert_eq!(warnings::take(), [""; 0], "between two doublings");
-        counted(&engine, 3);
+        replies("/a");
+        assert_eq!(warnings::take(), [""; 0], "CONTROL: read");
+        counted(&engine, 1);
+        replies(long);
+        told(false, "; 2 so far");
+        counted(&engine, 2);
         settle(&sim, &router, &engine, Command::EndReplies(rid));
         let leg = leg.lock().unwrap();
         assert!(leg.ended, "the end came");
         assert_eq!(
             leg.replies,
             [
-                (ReplyKind::Put, "demo/unread/a".to_owned(), b"v".to_vec()),
+                (ReplyKind::Put, format!("{BASE}/a"), b"v".to_vec()),
                 (ReplyKind::Err, String::new(), b"Reply lost".to_vec())
             ]
         );
-        counted(&engine, 3);
+        counted(&engine, 2);
     });
 }
 

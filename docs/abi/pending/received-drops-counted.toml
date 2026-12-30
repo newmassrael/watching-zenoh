@@ -2,7 +2,7 @@ summary = '''
 `zext_session_counts_t`'s `rx_n_dropped` counts every message the session received and let go of, each
 once, whatever let go of it: one sent in fragments with no buffer left to rejoin it in or past the longest
 the session rejoins; one on a key, or with parameters or an attachment, longer than the session reads, or
-with a value in shared memory the library does not map; one that names its key by a number the session
+a query with a value in shared memory the library does not map; one that names its key by a number the session
 cannot read (`unread_key_lost`); a declaration past the rows the session keeps of its peers; a query past
 those kept unanswered; a reply its get no longer waits for or that found no room to wait for the get's
 callback; and a kind the library does not read, with what followed it in its frame. Before, it counted
