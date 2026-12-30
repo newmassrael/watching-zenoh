@@ -766,9 +766,7 @@ fn a_close_says_once_what_never_left_however_its_wait_ends() {
             let (messages, bytes) = said_left(&told);
             let lived = matches!(ends, WaitEnds::Linger);
             assert_eq!(told[0].contains(&unread_line()), lived, "{of}");
-            // A declaration the stream's end refused is a send lost as well, and owed on.
-            let refused = u64::from(matches!(ends, WaitEnds::Stream));
-            assert!((messages..=messages + refused).contains(&counted), "{of}");
+            assert_eq!(counted, messages, "{of}");
             let (took, tokens) = (took.len() as u64, TOKENS as u64);
             let reached = WINDOW as u64 / 700 + 1;
             assert!(
@@ -806,6 +804,42 @@ fn a_session_closed_three_times_pays_for_its_links_once() {
         let paid = [&takes.last_offers, &takes.last_looks, &takes.stays_counted]
             .map(|count| count.load(Ordering::Relaxed));
         assert_eq!(paid, [usize::from(driven), 0, 1], "driven {driven}");
+    }
+}
+
+/// A token its session found the stream ended under is its session's to tell still: the close counts
+/// it lost once and says so once. The CONTROL is the put before it, lost and counted as it is
+/// refused. Turned red by a refused declaration counted as it is refused and again as the close lets
+/// go of it (`send_told` in `replay`).
+#[cfg(all(feature = "link-facts", feature = "liveliness"))]
+#[test]
+fn a_token_an_ended_stream_refused_is_counted_lost_once() {
+    for (driven, puts) in [(false, 0), (true, 0), (false, 1), (true, 1)] {
+        warnings::keep();
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        let (router, engine) = dialled(&sim, 4_000);
+        if driven {
+            engine.driven_by_program();
+        }
+        let before = engine.messages_lost_on_the_books();
+        leave_stream_beside(STAND_IN_AT, Leaves::Reset);
+        for n in 0..puts {
+            let _ = put(&engine, n, 700, &blocking());
+        }
+        engine
+            .declare_entity_on_wire(
+                "demo/close/token",
+                WireKey::literal(),
+                None,
+                ListenerAsk::token(()),
+            )
+            .expect("a session refuses no token");
+        let (told, _) = closed_and_told(&sim, &engine);
+        let counted = engine.messages_lost_on_the_books() - before;
+        let of = format!("driven {driven}, {puts} puts: counted {counted}, told {told:?}");
+        assert_eq!(tokens_told(&router), 0, "CONTROL: {of}");
+        assert_eq!(counted, u64::from(puts) + 1, "{of}");
+        assert_eq!(said_left(&told).0, 1, "{of}");
     }
 }
 

@@ -1054,15 +1054,17 @@ fn a_document_refused_tells_the_sink_where_and_over_what() {
     unset();
 }
 
-/// A config's document whose file is not there is told of, and the call's cause has the system's
-/// number, which its code, one for any failure of the system's, has not. Turned red by a refusal with
-/// no record or no number.
+/// A config's document whose file is not there, or holds nothing, is told of, and the call's cause is
+/// the file's: with the system's number where the system did not read it, which its code, one for any
+/// failure of the system's, has not, and with none for an empty one, a document of no place to name.
+/// Turned red by a refusal with no record or no number, or by an empty file refused as a document at
+/// line 1.
 #[cfg(all(feature = "config-document", feature = "call-cause"))]
 #[test]
-fn a_document_whose_file_is_not_there_tells_the_systems_number() {
+fn a_document_whose_file_is_not_there_or_is_empty_tells_so() {
     use wz_capi_pico::config_policy::zext_config_apply_file;
     use wz_capi_pico::link_cause::ZEXT_CAUSE_FILE;
-    use wz_capi_pico::result::Z_ERR_SYSTEM_GENERIC;
+    use wz_capi_pico::result::{Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_SYSTEM_GENERIC};
     use wz_capi_pico::{
         z_config_default, z_config_drop, z_config_loan_mut, z_config_move, z_owned_config_t,
     };
@@ -1072,25 +1074,31 @@ fn a_document_whose_file_is_not_there_tells_the_systems_number() {
     set(kept);
     assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_WARN), Z_OK);
     let files = scratch::Scratch::new("document-file-told");
-    let path = files.absent("node.json5");
-    // SAFETY: a fresh config, live for its calls and dropped once, and a path of the call.
-    let code = unsafe {
-        let mut cfg: z_owned_config_t = std::mem::zeroed();
-        assert_eq!(z_config_default(&mut cfg), Z_OK);
-        let code = zext_config_apply_file(z_config_loan_mut(&mut cfg), path.as_ptr());
-        z_config_drop(z_config_move(&mut cfg));
-        code
+    let applied = |path: &std::ffi::CStr| {
+        // SAFETY: a fresh config, live for its calls and dropped once, and a path of the call.
+        unsafe {
+            let mut cfg: z_owned_config_t = std::mem::zeroed();
+            assert_eq!(z_config_default(&mut cfg), Z_OK);
+            let code = zext_config_apply_file(z_config_loan_mut(&mut cfg), path.as_ptr());
+            z_config_drop(z_config_move(&mut cfg));
+            code
+        }
     };
-    assert_eq!(code, Z_ERR_SYSTEM_GENERIC);
+    let absent = files.absent("node.json5");
+    assert_eq!(applied(&absent), Z_ERR_SYSTEM_GENERIC);
     let (kind, native) = cause();
     assert_eq!(kind, ZEXT_CAUSE_FILE);
     assert_ne!(native, 0);
+    let empty = files.file("empty.json5", "");
+    assert_eq!(applied(&empty), Z_ERR_CONFIG_INVALID_VALUE);
+    assert_eq!(cause(), (ZEXT_CAUSE_FILE, 0));
     assert_eq!(
         kept.messages("session"),
-        [(
-            ZEXT_LOG_LEVEL_WARN,
-            format!("the document's file cannot be read (native {native})")
-        )]
+        [
+            format!("the document's file cannot be read (native {native})"),
+            "the document's file is empty".to_owned(),
+        ]
+        .map(|told| (ZEXT_LOG_LEVEL_WARN, told))
     );
     unset();
 }
