@@ -29,7 +29,7 @@ use hashbrown::HashMap;
 
 #[cfg(feature = "routing-peer")]
 use wz_codecs::wireexpr::WireexprOwned;
-use wz_session_core::judged::JudgedFacts;
+use wz_session_core::judged::{JudgedFacts, JudgedKind};
 #[cfg(feature = "routing-peer")]
 use wz_session_core::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant};
 use wz_session_core::wireexpr_resolve::MappingSpaces;
@@ -83,6 +83,10 @@ pub fn resolve_governed_keyexpr_in<
     // An Interest carries its keyexpr in the body zenoh writes only when the mode is not Final
     // (`zenoh-codec network/interest.rs:69-73`), so a Final Interest holds no key, and is
     // ungoverned at the action arm, the same place zenoh leaves it unfiltered.
+    let spaces = match facts.kind() {
+        JudgedKind::Push(_) | JudgedKind::Request(_) | JudgedKind::Response(_) => spaces,
+        _ => spaces.in_declarations(),
+    };
     facts.key()?.resolve_in(spaces)
 }
 

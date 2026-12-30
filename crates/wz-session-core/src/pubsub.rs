@@ -2848,7 +2848,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         let pattern: Option<&str> = match body.keyexpr.as_option() {
             Some(w) => match resolve_wireexpr_into_over(
                 &w.body,
-                naming.spaces(keys),
+                naming.spaces(keys).in_declarations(),
                 subs.own_space().as_ref(),
                 out,
             ) {
@@ -2911,7 +2911,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         let pattern: Option<&str> = match body.keyexpr.as_option() {
             Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_viewed_over(
                 &w.body,
-                naming.spaces(keys).from_sender(sender),
+                naming.spaces(keys).in_declarations().from_sender(sender),
                 subs.own_space().as_ref(),
                 out,
             ) {
@@ -4174,7 +4174,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         let key = match body.keyexpr.as_option() {
             Some(wire) => match crate::wireexpr_resolve::resolve_wireexpr_viewed_over(
                 &wire.body,
-                naming.spaces(keys).from_sender(sender),
+                naming.spaces(keys).in_declarations().from_sender(sender),
                 subs.own_space().as_ref(),
                 out,
             ) {
@@ -4254,7 +4254,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         let pattern = match body.keyexpr.as_option() {
             Some(wire) => match crate::wireexpr_resolve::resolve_wireexpr_viewed_over(
                 &wire.body,
-                naming.spaces(keys).from_sender(sender),
+                naming.spaces(keys).in_declarations().from_sender(sender),
                 subs.own_space().as_ref(),
                 out,
             ) {
@@ -4890,7 +4890,7 @@ impl<P: Storage> SubscriberPeer<P> {
         } else {
             None
         };
-        let spaces = self.mapping_spaces_over(keys, own);
+        let spaces = self.mapping_spaces_over(keys, own).in_declarations();
         #[cfg(feature = "shared-key-ids")]
         let spaces = spaces.or_shared(subs.key_ids_beside());
         spaces
@@ -6415,7 +6415,7 @@ impl<P: Storage> SubscriberPeer<P> {
         let key = match body.keyexpr.as_option() {
             Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_viewed_over(
                 &w.body,
-                naming.spaces(keys).from_sender(sender),
+                naming.spaces(keys).in_declarations().from_sender(sender),
                 subs.own_space().as_ref(),
                 out,
             ) {

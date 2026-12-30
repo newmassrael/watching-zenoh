@@ -604,7 +604,13 @@ pub enum DictionaryRead {
     /// Those of this node's space (`M=0`): it names the dictionary's keys by those ids and no other key
     /// by any of them, whatever the peer numbers its own.
     Ours,
-    /// Those of the peer's space (`M=1`) too, as the peer holds the same dictionary.
+    /// Those, and those of the peer's space (`M=1`) in what it declares and asks for alone
+    /// (`MappingSpaces::in_declarations`): the deployment vouches that the peer holds the dictionary,
+    /// over a link that may lose the declaration of a number. A node of the dictionary that never
+    /// announces it names the key of a message as this node declared its own, which over such a link is
+    /// whole (`LinkKeys::goes_whole`), so a number there is one of the peer's own.
+    Said,
+    /// Those of the peer's space too, as the peer holds the same dictionary.
     Every,
 }
 
@@ -3096,6 +3102,17 @@ impl<'r, 'a, 'f> LentDeclare<'r, 'a, 'f> {
             _ => return None,
         };
         Some(crate::wireexpr_resolve::ViewedParts::of(&keyexpr.body))
+    }
+
+    /// The key of the subscriber it declares, where its peer named it whole.
+    #[cfg(feature = "shared-key-ids")]
+    pub fn subscriber_spelt_out(self) -> Option<&'f str> {
+        use wz_codecs::declare::DeclareViewVariant as V;
+        let V::CodecZenohDeclSubscriber(decl) = &self.declare.body else {
+            return None;
+        };
+        let parts = crate::wireexpr_resolve::ViewedParts::of(&decl.keyexpr.body);
+        parts.suffix.filter(|_| parts.id == 0)
     }
 
     /// Whether it declares or undeclares a token, which moves no row of a peer's subscribers or

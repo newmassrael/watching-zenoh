@@ -665,7 +665,7 @@ impl<
             relay_answer_for_client(
                 self.declare_form(),
                 declare,
-                state.key_spaces(),
+                state.key_spaces().in_declarations(),
                 interest.src_interest_id,
             )
         });
