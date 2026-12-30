@@ -436,6 +436,78 @@ fn a_droppable_put_behind_a_held_frame_is_dropped_within_its_wait_and_counted() 
     });
 }
 
+/// Droppable gets that each leave by their own deadline spend one wait for the room of a full group
+/// between them: each waits what the one before it left of it, and once it is over the next get and the
+/// next droppable put are dropped at once. Turned red by a group's wait each get counts from its own
+/// begin (`Session::ask_left_us`).
+#[cfg(all(
+    feature = "multicast-send-hold",
+    feature = "query",
+    wz_drop_marks,
+    wz_face_places,
+    wz_request_waits
+))]
+#[test]
+fn droppable_gets_that_leave_by_their_deadlines_wait_for_a_full_group_once() {
+    use wz_capi_port::{GetOf, GetOrder, Refusal, ReplyCallback};
+    use wz_session_core::query_options::QueryOptions;
+    use wz_session_core::reply_sink::ReplyRef;
+
+    /// Within one wait, and longer than half of it.
+    const SHORT_MS: u32 = 15;
+    let short_us = u64::from(SHORT_MS) * 1_000;
+    each_seed(|seed| {
+        let (sim, member) = open_holding(seed);
+        // One that hears the gets: a group that holds no member is asked nothing.
+        let host = std::net::IpAddr::from([10, 0, 0, 9]);
+        let hearer = open_member_under(
+            &sim,
+            host,
+            0xb2,
+            |_| {},
+            |policy| {
+                policy
+                    .select_multicast_send_hold(MulticastSendHold::On)
+                    .expect("a build carrying multicast-send-hold admits it on");
+            },
+        );
+        let _handed = [&member, &hearer].map(|member| sim.beside(member));
+        sim.turns_to_rest();
+        sim.fill_group(GROUP_AT);
+        let took = put_with(&sim, &member, CongestionControl::Drop);
+        assert_eq!(took, 0, "CONTROL: the group's link holds the put's frame");
+        for (get, due_us) in [short_us, DROP_WAIT - short_us, 0].into_iter().enumerate() {
+            let mut opts = QueryOptions::get().with_congestion_control(CongestionControl::Drop);
+            opts.timeout_ms = SHORT_MS;
+            opts.allowed_destination = Locality::Remote;
+            let from_us = sim.clock().now_us();
+            let issued = member.issue_get(
+                &GetOrder::plain(
+                    "demo/group/asked",
+                    &WireKey::literal(),
+                    GetOf::Query(opts.ask()),
+                ),
+                None,
+                ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+            );
+            assert_eq!(
+                issued,
+                Err(Refusal::Unavailable),
+                "seed {seed:#x}: get {get}"
+            );
+            let took_us = sim.clock().now_us() - from_us;
+            // The rest is counted in whole milliseconds, and looked at once in one.
+            assert!(
+                took_us.abs_diff(due_us) <= 1_000 && (due_us != 0 || took_us == 0),
+                "seed {seed:#x}: get {get} held for {took_us} us of {due_us}"
+            );
+        }
+        let took = dropped_with(&sim, &member, CongestionControl::Drop);
+        assert_eq!(took, 0, "seed {seed:#x}: a put at once too");
+        SessionDrive::close(&*member);
+    });
+}
+
 /// Under the policy off, in every build, a put on a full socket waits inside its send until the
 /// socket takes its frame, droppable or not, as zenoh-pico's group send blocks on its socket:
 /// nothing is held and nothing is dropped. The socket has room again five times a droppable put's

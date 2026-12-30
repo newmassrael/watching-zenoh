@@ -9,6 +9,8 @@ use wz_host_test_support::stall::until;
 use wz_runtime_coop::group_transport::{GroupInterface, GroupTransport};
 use wz_runtime_coop::udp_link::DatagramSocket;
 use wz_runtime_posix::group::GroupSockets;
+#[cfg(feature = "host-multicast")]
+use wz_runtime_posix::group::MulticastSocket;
 use wz_runtime_posix::host;
 
 /// An address of the scope an organization keeps to itself, which no other test here joins.
@@ -44,4 +46,32 @@ fn a_datagram_one_member_sends_reaches_another_with_the_senders_own_port() {
         a_port,
         "the source names the member that sent it"
     );
+}
+
+/// A member asked to join its group again on the adapter it joined it on is told that it is one
+/// already, which is no refusal of the group, and a socket is told by its number the adapter it
+/// leaves by. CONTROL: an address no adapter holds is refused as no member's. Turned red by a system
+/// that says it by another code (`MulticastSocket::is_member_already`).
+#[cfg(feature = "host-multicast")]
+#[test]
+fn a_member_that_joins_again_is_told_it_is_one() {
+    let loopback = GroupInterface::V4(Ipv4Addr::LOCALHOST);
+    let socket =
+        host::UdpSocket::bind_shared(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))).expect("a port");
+    let join = |on| MulticastSocket::join_group(&socket, GROUP.into(), on);
+    join(loopback).expect("a first join");
+    let again = join(loopback).expect_err("a member already");
+    assert!(
+        <host::UdpSocket as MulticastSocket>::is_member_already(&again),
+        "{again:?}"
+    );
+    let elsewhere = join(GroupInterface::V4(Ipv4Addr::new(192, 0, 2, 1))).expect_err("no adapter");
+    assert!(
+        !<host::UdpSocket as MulticastSocket>::is_member_already(&elsewhere),
+        "{elsewhere:?}"
+    );
+    let number = MulticastSocket::number(&socket).expect("a host's socket");
+    // SAFETY: `socket` is open for the call.
+    unsafe { <host::UdpSocket as MulticastSocket>::leave_by(number, loopback) }
+        .expect("the adapter it leaves by");
 }

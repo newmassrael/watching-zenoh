@@ -1143,10 +1143,20 @@ pub enum PeerSaid {
         again: bool,
     },
     /// Its Open, by the `initial_sn` it announced, which seeded the receive gates; read by the gap
-    /// that may be the peer's first frame since (`SessionLinkActions::first_frame_since_open`).
+    /// that may be the peer's first frame since (`SessionLinkActions::first_frame_since_open`), and
+    /// by a frame that comes late (`SessionLinkActions::brings_late_keys`).
     Open {
         /// The number the peer's first frame is to carry.
         initial_sn: u64,
+    },
+    /// The declaration by which it last took a key back of its number, on a link that may bring a
+    /// frame late, by the reliable frame that carried it: what an older frame declares may be a key
+    /// it took back (`SessionLinkActions::brings_late_keys`).
+    TookKeyBack {
+        /// The sequence number of the frame.
+        sn: u64,
+        /// The priority of its channel.
+        priority: Priority,
     },
 }
 
@@ -12372,6 +12382,51 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     }
 
+    /// Whether a key declared in the reliable frame of `head`, which the gate found older than one it
+    /// admitted, may be news: the link may bring a frame late, and the peer took no key back since it
+    /// sent this one. Its message is read for that alone, for a value may have come before the
+    /// declaration of the number it names its key by, and nothing says that key again. A frame the peer
+    /// sent before its Open, or before it last took a key back, declares what may stand no more.
+    ///
+    /// A session with a namespace reads none: a key is stripped as the record that brings it is lent.
+    #[cfg(feature = "codec-frame")]
+    #[cold]
+    pub(crate) fn brings_late_keys(
+        &self,
+        peer: &crate::peer_row::PeerCommon<R::Word>,
+        head: crate::peer_row::RxHead,
+    ) -> bool {
+        if !head.reliable || self.link.brings_each_once() {
+            return false;
+        }
+        #[cfg(feature = "routing-namespace")]
+        if self.with_facts(|facts| facts.namespace_ingress.is_some()) {
+            return false;
+        }
+        let gates = peer.gates();
+        let since = match self.with_facts(|facts| facts.handshake.peer_said) {
+            PeerSaid::Open { initial_sn } => {
+                crate::sn::decrement(gates.ring(), crate::sn::from_wire(initial_sn))
+            }
+            PeerSaid::TookKeyBack { sn, priority } if priority == head.priority => {
+                crate::sn::from_wire(sn)
+            }
+            _ => return false,
+        };
+        gates.follows(head.priority, since, crate::sn::from_wire(head.sn))
+    }
+
+    /// The peer took a key back of its number in the reliable frame `sn` of `priority`
+    /// ([`Self::brings_late_keys`]). Nothing on a link that brings each message once.
+    #[cold]
+    pub fn note_key_taken_back(&self, sn: u64, priority: Priority) {
+        if !self.link.brings_each_once() {
+            self.with_facts(|facts| {
+                facts.handshake.peer_said = PeerSaid::TookKeyBack { sn, priority };
+            });
+        }
+    }
+
     /// [`Self::admit_rx_frame_sn`] with the gate's whole verdict: the same
     /// conduit and the same baseline move, and a forward jump of the sequence
     /// number reported as [`crate::sn::RxAdmit::Gap`] instead of folded into a
@@ -20380,24 +20435,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// What paces the asks of the peer of this link for what the link may have lost of its
-    /// declarations ([`Self::ask_declarations`], [`Self::ask_key`]), the link made again as
-    /// `dialled` or the role of its peer says: a session dials a lost link of its own again, and so
-    /// do a client and a router the links they dialled
-    /// (`zenoh/src/net/runtime/orchestrator.rs` @
-    /// `pub(super) fn closed_session(session: &RuntimeSession) {`,
-    /// `vendor/zenoh-pico/src/transport/unicast/lease.c` @
-    /// `f._fut_fn = _z_client_reopen_task_fn;`). A peer that dialled this session is taken for one
-    /// that does not, as zenoh-pico's is.
+    /// declarations ([`Self::ask_declarations`], [`Self::ask_key`]).
     #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
     #[cold]
     #[inline(never)]
-    pub fn reask_pace(&self, dialled: bool) -> crate::reask::Pace {
+    pub fn reask_pace(&self) -> crate::reask::Pace {
         crate::reask::Pace::of_link(
             self.keepalive_interval_ms(),
             self.adopted_lease_ms(),
             self.params.limits.declaration_sync_final_timeout_ms() as u64,
         )
-        .reopening(dialled || matches!(self.peer_whatami_wire(), Some(0 | 2)))
     }
 
     /// Whether the peer of this link is asked for what it declares, where the link may have

@@ -1317,14 +1317,6 @@ DEFERRED: dict[str, dict[str, str]] = {
             "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
             "with no `module::name` path to import"
         ),
-        # `link-capacity` lets an address state how many links it holds. What it gates in public is
-        # METHODS under a simple cfg (`LinkBook::taken_on`, `LinkLease::taken_on`,
-        # `SessionLinkActions::state_taken_on`), the field `OuterLayer::max_links` and variants:
-        # the types are in every build that has the admission or the statement, so every path stays.
-        "link-capacity": (
-            "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
-            "a variant or a field, with no `module::name` path to import"
-        ),
         # `carries-zenoh-session-rules` gates the rows the session's close keeps for their keys
         # (`closed-entity-key`): the tables' methods that read and let go of them, and variants.
         "carries-zenoh-session-rules": (

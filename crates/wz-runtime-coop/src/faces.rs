@@ -5383,12 +5383,20 @@ impl<
 
     /// Count one more link of the port in `row` refused for the count of links its endpoint states:
     /// how many were since the session listened on it, where the log is to be told
-    /// ([`Doublings::count`]).
-    #[cfg(feature = "link-capacity")]
+    /// (`Doublings::count`), and never in a build whose endpoints state no count.
+    #[cfg(feature = "listen")]
     pub fn count_full(&mut self, row: usize) -> Option<u32> {
-        match self.ports.edit().rows().get_mut(row)? {
-            PortRow::Held(listening) => listening.full.count(),
-            _ => None,
+        #[cfg(feature = "link-capacity")]
+        {
+            match self.ports.edit().rows().get_mut(row)? {
+                PortRow::Held(listening) => listening.full.count(),
+                _ => None,
+            }
+        }
+        #[cfg(not(feature = "link-capacity"))]
+        {
+            let _ = row;
+            None
         }
     }
 
