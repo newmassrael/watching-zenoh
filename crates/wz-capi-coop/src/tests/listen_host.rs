@@ -796,7 +796,8 @@ fn a_move_made_as_a_read_gathers_its_wait_leaves_the_gets_answered() {
 /// Every hold of the session's lock leaves, as it lets go, the session's own due in its word, which
 /// the read task reads with no take of the lock: a resting listener's word names a time to come, and
 /// the one hold that owes the bookkeeping leaves it to be looked at at once. Both sides' leases are
-/// long, so nothing reaches the listener between the two readings. CONTROL: the resting word owes
+/// long and the peer's last word, a put sent behind all it owed the listener, was heard, so nothing
+/// reaches the listener between the two readings. CONTROL: the resting word owes
 /// nothing now. Turned red by a hold whose drop leaves the word as it stood (`CoreGuard`'s drop),
 /// and the CONTROL by a word no hold writes, which stays to be looked at from the open.
 #[test]
@@ -805,6 +806,20 @@ fn each_hold_leaves_the_sessions_next_due_for_the_read_task() {
         config.idle_wait_ms = 60_000;
         config.lease_ms = 60_000;
     });
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
+        )
+        .expect("the listener declares the subscriber");
     let peer = Stepped::new(open_with(
         client_config()
             .with(|config| CoopConfig {
@@ -815,6 +830,9 @@ fn each_hold_leaves_the_sessions_next_due_for_the_read_task() {
             .dial(vec![endpoint]),
     ));
     until("the client's face", || listener.faces_up() == 1);
+    until_known(&peer);
+    put(&peer);
+    until("the put heard", || heard.load(Ordering::SeqCst) == 1);
     until("the listener's face found quiet", || {
         listener.quiet_faces() == 1
     });
@@ -1487,11 +1505,24 @@ fn two_faces_are_processed_in_parallel() {
         ];
         // The pass that reads the first put is held in the seat until the other read waits for
         // the seat, and owes both faces a turn.
+        let passes = || listener.takes.passes_ended.load(Ordering::SeqCst);
         listener.takes.owes_every_face.store(true, Ordering::SeqCst);
         listener
             .takes
             .holds_input_passes
             .store(true, Ordering::SeqCst);
+        // A face found quiet may have input on its way still. A read that claimed one for it before
+        // the hold stood would read the put with it, its callback begun outside the seat: the put is
+        // made once a pass begun behind the hold ended, the one under way at the hold being the
+        // first, or is held, and the other read, which claims nothing then, waits for the seat.
+        let from = passes();
+        until_reporting("a pass begun behind the hold", &sides, || {
+            listener.wake_reads();
+            passes() >= from + 2 || listener.takes.input_pass_held.load(Ordering::SeqCst)
+        });
+        until_reporting("no read stepping a face", &sides, || {
+            listener.reads_waiting_for_the_seat() == 1
+        });
         put(&peers[0]);
         until_reporting("the first put's pass held in the seat", &sides, || {
             listener.takes.input_pass_held.load(Ordering::SeqCst)
