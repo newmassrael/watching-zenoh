@@ -210,9 +210,24 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
     /// [`Wrote::NoRoom`] too while the face holds no wire. `ended` is set where a stream refused it
     /// with its sends ended ([`ended_stream`]): nothing more is told over it, and its receive ends it.
     /// A change `owed` still then is no loss of the link's (`LinkTx::owes_still`).
-    // Out of line: a change and the end of a transfer are sent by this one body.
+    // Out of line: the end of a transfer and what a peer is told as it asks are sent by this one body.
     #[inline(never)]
     fn send<Abi: EngineCallbacks>(
+        &self,
+        wire: &super::FaceLink<'_, C, L, Abi>,
+        change: Option<&Delta<'_>>,
+        key: Option<&KeyBeside<'_>>,
+        push_id: PushId,
+        owed: bool,
+        ended: &mut bool,
+    ) -> Wrote {
+        self.send_here(wire, change, key, push_id, owed, ended)
+    }
+
+    /// [`Self::send`] in its caller's frame, for a change told as it is made: the deepest send of a
+    /// declaration stands on it.
+    #[inline(always)]
+    fn send_here<Abi: EngineCallbacks>(
         &self,
         wire: &super::FaceLink<'_, C, L, Abi>,
         change: Option<&Delta<'_>>,
@@ -5285,7 +5300,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             return self.as_asked(|tell, peer| tell_asked(tell, change, peer, read));
         }
         let _ = read;
-        self.reach.send(
+        self.reach.send_here(
             self.wire,
             Some(change),
             key,
