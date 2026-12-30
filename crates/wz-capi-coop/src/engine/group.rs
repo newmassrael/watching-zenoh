@@ -3351,8 +3351,8 @@ impl<K: ?Sized + DynSink, C: ClockSource> GroupTx<K, C> {
     }
 
     /// How the group is named the key `keyexpr`, which the session's tables name as `names`: by the
-    /// list its nodes share where the session names its keys so (`group-key-form`) and every member
-    /// has shown that it holds it, in full for an entry of the list otherwise, and else as `told` says (`GroupDeclarations::names`).
+    /// list its nodes share or in full where the session names its keys so (`group-key-form`,
+    /// `GroupList::name`), and else as `told` says (`GroupDeclarations::names`).
     #[inline]
     fn names<'k>(
         &self,
@@ -3386,13 +3386,11 @@ impl<K: ?Sized + DynSink, C: ClockSource> GroupTx<K, C> {
             .unwrap_or(named)
     }
 
-    /// Whether `id` is one of the list the group is named its keys by: no declaration of it is told
-    /// the group, whose members hold it or are named its key in full.
+    /// The list the group is named its keys by, where the session names them so: it is told no key
+    /// expression then, whose number no send names (`GroupList::name`).
     #[cfg(feature = "group-key-form")]
-    fn names_by(&self, id: wz_session_core::wire_id::ExprId) -> bool {
-        (self.facts().list.as_ref())
-            .and_then(GroupList::naming)
-            .is_some_and(|ids| ids.reserves(id))
+    fn naming(&self) -> Option<&wz_session_core::shared_key_ids::KeyIds> {
+        self.facts().list.as_ref()?.naming()
     }
 }
 
@@ -4630,9 +4628,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> StageReplies<'_, K, C> {
             }
         }
         #[cfg(feature = "group-key-form")]
-        let list = (self.0.facts().list.as_ref()).and_then(GroupList::naming);
+        let list = self.0.naming();
         #[cfg(feature = "group-key-form")]
-        if list.is_some_and(|ids| reply.declares_entry(ids)) {
+        if list.is_some() && reply.declares_keyexpr() {
             self.1.set(Ok(()));
             return ReplyOffer::Taken;
         }
@@ -7010,7 +7008,7 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
     let mut ahead = None;
     let declaration = match *change {
         #[cfg(feature = "group-key-form")]
-        Delta::Keyexpr(id, _) | Delta::KeyexprGone(id) if push.names_by(id) => return true,
+        Delta::Keyexpr(..) | Delta::KeyexprGone(_) if push.naming().is_some() => return true,
         Delta::Keyexpr(id, keyexpr) if told.declares_keyexprs() => {
             let Some(mapping_id) = core::num::NonZero::new(id) else {
                 return true;

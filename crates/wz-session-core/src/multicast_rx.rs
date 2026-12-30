@@ -624,7 +624,7 @@ where
                     #[cfg(feature = "group-key-form")]
                     if matches!(met.outcome, JoinOutcome::Admitted | JoinOutcome::Refreshed)
                         && dispatcher
-                            .get(on_event.hold())
+                            .exclusive(on_event.hold())
                             .hear_list(src, crate::multicast_join::join_list(&view))
                     {
                         on_event.event(IterationEvent::MulticastKeysInFull);

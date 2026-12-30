@@ -1081,10 +1081,11 @@ impl GroupList {
         self.forms.names.then_some(&self.ids)
     }
 
-    /// How the session names `key` to the group by the list, `None` for a key it names as a group of
-    /// no list is named it. `told` is how the session's tables name it, an id and what follows it:
-    /// one of the list's alone is the key's, as the session declares no other under it. In full where
-    /// not every member of the group `holds` the list, as the group is told no declaration of an entry.
+    /// How the session names `key` to the group, `None` where it names no key by the list. `told` is
+    /// how the session's tables name it, an id and what follows it: one of the list's alone is the
+    /// key's, as the session declares no other under it. In full where not every member of the group
+    /// `holds` the list, and where no entry names the key: the group is told no declaration of a
+    /// number, as a member that joined since it, or that lost it, would not know the number.
     pub fn name<'k>(
         &self,
         key: &'k str,
@@ -1093,20 +1094,19 @@ impl GroupList {
     ) -> Option<crate::declare_form::GroupKey<'k>> {
         let ids = self.naming()?;
         let (id, rest) = told;
-        let by_entry = id != 0 && ids.reserves(id);
-        match (holds, by_entry, rest) {
-            (true, true, None) => Some(crate::declare_form::GroupKey {
+        let by_list = match rest {
+            _ if !holds => None,
+            None if id != 0 && ids.reserves(id) => Some(crate::declare_form::GroupKey {
                 mapping_id: id,
                 suffix: None,
             }),
-            (true, ..) => ids.group_key(key),
-            (false, true, _) => Some(crate::declare_form::GroupKey::literal(key)),
-            (false, false, _) => None,
-        }
+            _ => ids.group_key(key),
+        };
+        Some(by_list.unwrap_or(crate::declare_form::GroupKey::literal(key)))
     }
 
-    /// `named` as the group is named it by the list, `None` for a key it names as a group of no list is
-    /// named it. In full where not every member `holds` the list, as [`Self::name`] says.
+    /// `named` as the group is named it, by the list or in full as [`Self::name`] says: `None` where
+    /// the session names no key by the list.
     pub fn renamed<'k>(
         &self,
         named: crate::named_key::NamedKey<'k>,
@@ -1114,12 +1114,9 @@ impl GroupList {
     ) -> Option<crate::named_key::NamedKey<'k>> {
         let text = named.text();
         let ids = self.naming()?;
-        if !holds {
-            return (ids.reserves(named.wire().id()))
-                .then(|| crate::named_key::NamedKey::literal(text))
-                .flatten();
-        }
-        let key = ids.group_key(text)?;
+        let Some(key) = ids.group_key(text).filter(|_| holds) else {
+            return crate::named_key::NamedKey::literal(text);
+        };
         let of_entry = text.len().checked_sub(key.suffix.map_or(0, str::len))?;
         crate::named_key::NamedKey::under(
             text,
@@ -3337,8 +3334,8 @@ mod resolve_tests {
     }
 
     /// How a session names a key to a group by its list: by the entry, by the entry it lies below and
-    /// the rest, and by an entry's number its own tables gave, a key of no entry and a number of its
-    /// own left to the group's other rule. One that reads a list and names nothing by it says no
+    /// the rest, and by an entry's number its own tables gave, and in full a key of no entry, a number
+    /// of the session's own for it said to nobody. One that reads a list and names nothing by it says no
     /// digest and names no key. Turned red by a number of the session's own said as the list's
     /// (`KeyIds::reserves`), or by a digest said by a session that names keys whole.
     #[cfg(feature = "group-key-form")]
@@ -3368,8 +3365,9 @@ mod resolve_tests {
         assert_eq!(list.name("lab/rig/alpha", whole), by(41, None));
         assert_eq!(list.name("lab/rig/gamma", whole), by(40, Some("/gamma")));
         assert_eq!(list.name("lab/rig/alpha", (41, None)), by(41, None));
-        assert_eq!(list.name("lab/other", whole), None);
-        assert_eq!(list.name("lab/other", (7, None)), None, "its own number");
+        let full = Some(GroupKey::literal("lab/other"));
+        assert_eq!(list.name("lab/other", whole), full);
+        assert_eq!(list.name("lab/other", (7, None)), full, "its own number");
         assert_eq!(held.said(), dictionary().digest());
 
         let renamed = |key| held.renamed(NamedKey::literal(key).expect("a key"), true);
@@ -3379,7 +3377,7 @@ mod resolve_tests {
         let below = renamed("lab/rig/gamma").expect("a key below an entry");
         assert_eq!(below.text(), "lab/rig/gamma");
         assert_eq!(Some(GroupKey::from(below.wire())), by(40, Some("/gamma")));
-        assert!(renamed("lab/other").is_none());
+        assert_eq!(renamed("lab/other"), NamedKey::literal("lab/other"));
 
         let reads = GroupList::new(dictionary(), forms(false));
         assert_eq!(reads.said(), None);
@@ -3387,10 +3385,9 @@ mod resolve_tests {
         assert!(reads.is(dictionary().digest().expect("a digest")));
     }
 
-    /// How the same session names a key while a member has not shown that it holds the list: the key of
-    /// an entry's number in full, with what follows the number or without, as the group is told no
-    /// declaration of an entry, and any other key as a group of no list is named it. Turned red by an
-    /// entry's number said still, or by a key of a number of the session's own said in full.
+    /// How the same session names a key while a member has not shown that it holds the list: in full,
+    /// by whatever its own tables name it. Turned red by an entry's number said still, or by a number of
+    /// the session's own.
     #[cfg(feature = "group-key-form")]
     #[test]
     fn a_group_with_a_member_of_no_list_is_named_an_entry_in_full() {
@@ -3408,8 +3405,8 @@ mod resolve_tests {
         assert_eq!(named("lab/rig/alpha", (41, None)), full("lab/rig/alpha"));
         let below = named("lab/rig/gamma", (40, Some("/gamma")));
         assert_eq!(below, full("lab/rig/gamma"));
-        assert_eq!(named("lab/rig/alpha", (0, Some("lab/rig/alpha"))), None);
-        assert_eq!(named("lab/other", (7, None)), None, "its own number");
+        assert_eq!(named("lab/rig/alpha", (0, None)), full("lab/rig/alpha"));
+        assert_eq!(named("lab/other", (7, None)), full("lab/other"));
 
         let under = |key: &'static str, id, literal| {
             let id = MappedId::new(id).expect("an id");
@@ -3419,7 +3416,8 @@ mod resolve_tests {
         let renamed = list.renamed(entry, false).expect("an entry's number");
         assert_eq!(renamed.wire().id(), 0);
         assert_eq!(renamed.text(), "lab/rig/gamma");
-        assert!(list.renamed(under("lab/other", 7, "lab"), false).is_none());
+        let own = list.renamed(under("lab/other", 7, "lab"), false);
+        assert_eq!(own, NamedKey::literal("lab/other"));
     }
 
     /// A session names its groups' keys by a list only where it holds one, refused by a word that

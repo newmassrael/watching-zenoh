@@ -243,6 +243,13 @@ pub struct GroupNaming {
     /// The first instant the group is named one by number, 0 before the session's first step: a
     /// member that stood before is met by its next JOIN.
     from_ms: u64,
+    /// How the group was last told of in the log, and how many times it went from the one to the other.
+    #[cfg(feature = "log")]
+    told: Option<bool>,
+    #[cfg(feature = "log")]
+    changes: u32,
+    /// How many times a member said another list than the session's.
+    others: crate::diag::Doublings,
 }
 
 impl GroupNaming {
@@ -271,6 +278,11 @@ impl GroupNaming {
             moved: AtomicBool::new(false),
             all: false,
             from_ms: 0,
+            #[cfg(feature = "log")]
+            told: None,
+            #[cfg(feature = "log")]
+            changes: 0,
+            others: crate::diag::Doublings::new(),
         }
     }
 
@@ -290,6 +302,34 @@ impl GroupNaming {
             self.all = all();
         }
         self.all && now_ms >= self.from_ms
+    }
+
+    /// A member said another list than the session's: how many times one did, itself among them, where
+    /// the log is to be told.
+    pub fn other_said(&mut self) -> Option<u32> {
+        self.others.count()
+    }
+
+    /// Whether the log is to be told that the group, which has a member, is named `by_number` or in
+    /// full from the step at `now_ms` on: how many times that changed, itself among them. Nothing while
+    /// it opens. The first, second, fourth and each doubling of the changes there and back are told,
+    /// both of each, so a group whose members come and go does not fill the log.
+    pub fn tells(&mut self, by_number: bool, now_ms: u64) -> Option<u32> {
+        #[cfg(feature = "log")]
+        {
+            if self.told == Some(by_number) || now_ms < self.from_ms {
+                return None;
+            }
+            self.told = Some(by_number);
+            self.changes = self.changes.saturating_add(1);
+            let there_and_back = self.changes.div_ceil(2);
+            there_and_back.is_power_of_two().then_some(self.changes)
+        }
+        #[cfg(not(feature = "log"))]
+        {
+            let _ = (by_number, now_ms);
+            None
+        }
     }
 }
 
@@ -442,6 +482,24 @@ mod tests {
         assert!(!naming.step(272, 200, unasked));
         naming.moved();
         assert!(naming.step(273, 200, || true));
+    }
+
+    /// The log is told how a group is named once its opening is over, and of a change at the first two
+    /// there and back, the fourth and each doubling, both of each. Turned red by a line for each change,
+    /// or by one while the group opens.
+    #[cfg(feature = "log")]
+    #[test]
+    fn the_log_is_told_of_a_groups_naming_at_each_doubling() {
+        let mut naming = GroupNaming::new();
+        naming.step(1, 100, || false);
+        assert_eq!(naming.tells(false, 100), None, "opening");
+        assert_eq!(naming.tells(false, 101), Some(1));
+        assert_eq!(naming.tells(false, 102), None, "no change");
+        let told = (2..=20).filter(|nth| naming.tells(nth % 2 == 0, 103).is_some());
+        assert_eq!(
+            told.collect::<alloc::vec::Vec<u32>>(),
+            [2, 3, 4, 7, 8, 15, 16]
+        );
     }
 
     /// What a member's messages show, by the message: a number of the list, on any message that names a
@@ -766,6 +824,7 @@ mod walk {
                         moved: AtomicBool::new(self.moved),
                         all: self.all,
                         from_ms: self.from,
+                        ..GroupNaming::new()
                     };
                     let met = || self.nodes.iter().filter(|node| node.met);
                     let opening = if keeps(Rule::Opening) { 2 } else { 0 };
