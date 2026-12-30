@@ -1333,6 +1333,17 @@ mod after_a_loss {
     mod asked_again;
     #[cfg(all(feature = "liveliness", feature = "interest-answer"))]
     mod last_word;
+    #[cfg(all(
+        feature = "shared-key-ids",
+        feature = "push",
+        feature = "declare",
+        feature = "query",
+        feature = "queryable",
+        feature = "liveliness",
+        feature = "liveliness-get",
+        feature = "connectivity"
+    ))]
+    mod lost_number;
 
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::sync::atomic::{AtomicUsize, Ordering};

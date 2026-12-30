@@ -1645,6 +1645,19 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         self.response().map(|response| response.request_id)
     }
 
+    /// The key of the Response this record lends as the parts it was sent with, whichever way the
+    /// Response is handed: as its view or as what it says ([`EventSink::takes_asks`]). `None` when
+    /// the record is of another kind.
+    #[cfg(feature = "codec-response")]
+    pub fn response_key(&self) -> Option<crate::wireexpr_resolve::ViewedParts<'f>> {
+        #[cfg(wz_asked_replies)]
+        if let Some(ask) = self.reply_ask() {
+            return Some(ask.key());
+        }
+        self.response()
+            .map(|response| crate::wireexpr_resolve::ViewedParts::of(&response.keyexpr.body))
+    }
+
     /// Whether this record is a Response whose body is an error, as a node's telling of a query's
     /// timeout is. False in a build that reads no Response off the wire (`rx-response`).
     #[cfg(feature = "codec-response")]
@@ -3053,6 +3066,36 @@ impl<'r, 'a, 'f> LentDeclare<'r, 'a, 'f> {
             self.declare.body,
             V::CodecZenohDeclKexpr(_) | V::CodecZenohUndeclKexpr(_)
         )
+    }
+
+    /// The number it declares a key under (`true`) or takes one back of, `None` for any other
+    /// declaration and for a number no key is declared under.
+    pub fn numbered_key(self) -> Option<(crate::wire_id::ExprId, bool)> {
+        use wz_codecs::declare::DeclareViewVariant as V;
+        let (id, declares) = match &self.declare.body {
+            V::CodecZenohDeclKexpr(decl) => (decl.id, true),
+            V::CodecZenohUndeclKexpr(undecl) => (undecl.id, false),
+            _ => return None,
+        };
+        Some((crate::wire_id::ExprId::try_from(id).ok()?, declares))
+    }
+
+    /// The parts the subscriber, the queryable or the token it declares names its key by, `None` for
+    /// any other declaration.
+    #[cfg(any(
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-push"
+    ))]
+    pub fn declared_parts(self) -> Option<crate::wireexpr_resolve::ViewedParts<'f>> {
+        use wz_codecs::declare::DeclareViewVariant as V;
+        let keyexpr = match &self.declare.body {
+            V::CodecZenohDeclSubscriber(decl) => &decl.keyexpr,
+            V::CodecZenohDeclQueryable(decl) => &decl.keyexpr,
+            V::CodecZenohDeclToken(decl) => &decl.keyexpr,
+            _ => return None,
+        };
+        Some(crate::wireexpr_resolve::ViewedParts::of(&keyexpr.body))
     }
 
     /// Whether it declares or undeclares a token, which moves no row of a peer's subscribers or
