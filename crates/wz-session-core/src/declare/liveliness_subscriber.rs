@@ -747,14 +747,6 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
             .set_aside(keys, TOKEN, id, crate::wire_id::entity_sender(id));
     }
 
-    /// Hold the token `id` of a group's member as one whose name its node gave to another at another
-    /// address: it ends with the address it was said at, or with an answer that leaves it out.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub fn spend(&mut self, id: u64) {
-        let (table, keys) = self.parts();
-        table.0.spend(keys, id);
-    }
-
     /// Hold the token `id` of a group's member under `now`, the name its node gives it now, which no row
     /// is held under.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
