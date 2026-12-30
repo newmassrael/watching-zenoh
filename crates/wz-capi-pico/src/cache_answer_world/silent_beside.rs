@@ -301,6 +301,8 @@ enum Puts {
     OwnLater,
     /// A third node's, their caches full.
     Elsewhere,
+    /// As above, one value of the first lost on its way a while after the subscriber came.
+    ElsewhereLosing,
     /// A third node's, declared well after the subscriber.
     ElsewhereLater,
 }
@@ -321,10 +323,12 @@ unsafe fn wrong_beside(
         _ => PLAY_MS,
     };
     const LIMIT_MS: u64 = 3_000;
-    let kept = matches!(whose, Puts::OwnKept | Puts::Elsewhere);
+    let loses = whose == Puts::ElsewhereLosing;
+    let kept = matches!(whose, Puts::OwnKept | Puts::Elsewhere) || loses;
     // The first value put once the subscriber came.
     let first = if kept { 3 * CACHED } else { 1 };
     let puts = first + (play_ms / every_ms) as usize;
+    let lost_on_the_way = loses.then_some(first + CACHED);
     let world = World::moving(STEP_MS);
     crate::redial_world::policies_next_open(
         &world,
@@ -338,7 +342,7 @@ unsafe fn wrong_beside(
         world: Arc::clone(&world),
         heard: Mutex::default(),
     });
-    let elsewhere = matches!(whose, Puts::Elsewhere | Puts::ElsewhereLater);
+    let elsewhere = matches!(whose, Puts::Elsewhere | Puts::ElsewhereLater) || loses;
     let later = matches!(whose, Puts::OwnLater | Puts::ElsewhereLater);
     let third = elsewhere.then(|| {
         world.peer_next_open();
@@ -467,6 +471,9 @@ unsafe fn wrong_beside(
         }
         for (at, put_at) in put_at.iter_mut().enumerate() {
             put_at.push(world.now_ms());
+            if at == 0 && lost_on_the_way == Some(nth) {
+                world.lose_batch(0);
+            }
             // One the other node's link has no room for is told so, and is no value to hear.
             if put_on(&publishers[at], 10_000 * at + nth, bytes) != Z_OK {
                 refused[at].push(nth);
@@ -508,10 +515,18 @@ unsafe fn wrong_beside(
             "{asked:?}, {whose:?}, numbered {numbered}: {asks} asked, the slow cache's {slow:?}"
         ));
     }
+    if let Some(lost) = lost_on_the_way {
+        let brought = heard[0].iter().find(|(nth, _)| *nth == lost);
+        let next_ms = put_at[0][lost];
+        assert!(
+            brought.is_none_or(|(_, at_ms)| *at_ms >= next_ms),
+            "CONTROL: it was lost, and the next value showed it: {brought:?}, {next_ms}"
+        );
+    }
     for (at, heard) in heard[..2].iter().enumerate() {
         let numbers: Vec<usize> = heard.iter().map(|(nth, _)| *nth).collect();
         // One elsewhere is asked once it put the first after the subscriber came.
-        let asked_at = first + usize::from(whose == Puts::Elsewhere);
+        let asked_at = first + usize::from(kept && elsewhere);
         let lost = (asked_at.saturating_sub(CACHED).max(1)..=puts)
             .filter(|nth| !numbers.contains(nth) && !refused[at].contains(nth));
         let lost: Vec<usize> = lost.collect();
@@ -598,5 +613,27 @@ fn no_other_value_waits_for_a_slow_cache_nor_is_an_endless_one_asked_on_and_on()
             }
         }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Nor does what a lost value of a third node's publisher holds back, which that node's cache brings: the
+/// value after it shows it lost, and no other node is asked for it, be it one that is slow, silent or
+/// stands. Turned red by a hole asked for of every node (`ask_recovery`).
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
+#[test]
+fn a_lost_value_is_waited_for_from_its_publishers_node_alone() {
+    const SOON_MS: u64 = 500;
+    let others = [
+        Asked::Drips(Some(20)),
+        Asked::Drips(None),
+        Asked::Keeps,
+        Asked::StandsFor(5_000),
+    ];
+    let wrong: Vec<String> = others
+        .into_iter()
+        .map(|asked| (asked, Puts::ElsewhereLosing, 1_000, 100, SOON_MS))
+        // SAFETY: the handles are of that frame, over sessions of its world's.
+        .flat_map(|scene| unsafe { wrong_beside(scene, true) })
+        .collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

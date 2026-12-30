@@ -4377,6 +4377,57 @@ fn a_hole_found_with_no_node_to_ask_is_asked_of_the_next() {
     assert_eq!(*misses.lock().unwrap(), [1]);
 }
 
+/// What asks for the cache of one publisher is asked of its node alone where a link reaches it, as no other
+/// node's cache holds any of it and one may be slow to say so, and of every link where the node lies behind
+/// another: for a hole, for the history of a first live sample, and for that of one whose get was cut. The
+/// answer of the last of them is waited for, and nothing is told missed. Turned red by one asked of every
+/// node at once, by one asked of a node no link reaches and of nobody after (`ask_recovery`), or by what is
+/// held going on at the end of the get that reached nobody.
+#[test]
+fn a_publishers_cache_is_asked_of_its_node_and_of_every_link_where_none_reaches_it() {
+    let node = SessionZid::new(&[0x02]).unwrap();
+    let key = crate::advanced_ke::recovery_get_ke("demo/data", &publisher_hex(), 7);
+    for (why, linked) in ["a hole", "a first sample", "a cut history"]
+        .into_iter()
+        .flat_map(|why| [(why, true), (why, false)])
+    {
+        let script = Script::new(1);
+        let hole = why == "a hole";
+        let (_subscriber, delivered, misses) = told_of_room(&script);
+        script.end_leg(0, 0);
+        if !linked {
+            script.behind.lock().unwrap().push(node);
+        }
+        let mut live = script.callback(0);
+        if hole {
+            live(&sample(3, 13).record());
+        } else {
+            script.telling.store(true, Ordering::SeqCst);
+        }
+        live(&sample(5, 15).record());
+        if why == "a cut history" {
+            script.cut_leg(script.get_count() - 1, 0);
+            script.came.fetch_add(1, Ordering::SeqCst);
+            tell_room(&script, false);
+        }
+        let whom: &[_] = if linked {
+            &[Some(node)]
+        } else {
+            &[Some(node), None]
+        };
+        let asked: Vec<_> = whom.iter().map(|to| (key.clone(), *to)).collect();
+        let from = script.get_count().saturating_sub(asked.len());
+        assert_eq!(script.asked_of(from), asked, "{why}, linked {linked}");
+        let before: &[u8] = if hole { &[13] } else { &[] };
+        assert_eq!(*delivered.lock().unwrap(), before, "{why}, linked {linked}");
+        script.reply(script.get_count() - 1, 0, &reply(4, 14));
+        script.end_leg(script.get_count() - 1, 0);
+        let whole = [before, &[14, 15]].concat();
+        assert_eq!(*delivered.lock().unwrap(), whole, "{why}, linked {linked}");
+        assert!(misses.lock().unwrap().is_empty());
+    }
+}
+
 /// A get sent as its last node's link ends goes to nobody, or is refused by that link, though the
 /// session has not read that it ended: a hole's and every publisher's history are asked again of the node
 /// that comes. Turned red by a get no link took taken for one that was answered (`Asked::Nobody`).
