@@ -316,7 +316,13 @@ pub struct RawReplyCallback {
 /// answers an error for is told it was refused whatever became of the row the engine had begun.
 /// The engine writes it under its own lock, so the reads and writes are never concurrent with one
 /// another; it is atomic because the drop that tells it runs on any thread.
-pub struct ToldState(core::sync::atomic::AtomicU8);
+///
+/// Beside it, whether an owner's get was handed an error ([`Self::heard`]), in a place of its own: the
+/// call that hands it writes it, under no lock, and may run as the get's time ends it.
+pub struct ToldState {
+    made: core::sync::atomic::AtomicU8,
+    erred: core::sync::atomic::AtomicBool,
+}
 
 /// [`ToldState`]: no engine took the get.
 const UNACCEPTED: u8 = 0xfe;
@@ -332,15 +338,28 @@ impl Default for ToldState {
 impl ToldState {
     /// A get no engine took yet.
     pub const fn new() -> Self {
-        Self(core::sync::atomic::AtomicU8::new(UNACCEPTED))
+        Self {
+            made: core::sync::atomic::AtomicU8::new(UNACCEPTED),
+            erred: core::sync::atomic::AtomicBool::new(false),
+        }
     }
 
     fn read(&self) -> u8 {
-        self.0.load(core::sync::atomic::Ordering::Acquire)
+        self.made.load(core::sync::atomic::Ordering::Acquire)
     }
 
     fn write(&self, state: u8) {
-        self.0.store(state, core::sync::atomic::Ordering::Release);
+        self.made
+            .store(state, core::sync::atomic::Ordering::Release);
+    }
+
+    /// `reply` is handed to an owner's get: an error says that its answerer has more to give than it
+    /// did, so the get's answer is not whole ([`GetOutcome::Holed`]).
+    pub fn heard(&self, reply: &ReplyRef<'_>) {
+        if reply.kind == wz_session_core::reply_sink::ReplyKind::Err {
+            self.erred
+                .store(true, core::sync::atomic::Ordering::Release);
+        }
     }
 
     /// The engine took the get: one not taken is taken; any other is as it was.
@@ -366,12 +385,18 @@ impl ToldState {
     /// The end told at the callback's drop: the end noted, or the refusal; a get taken and let go
     /// of with no end is told closed, as upstream's close lets go of the gets it still holds; one
     /// no engine took, and noted no end of, is refused, as the call that let it go answers an
-    /// error.
+    /// error. One that ended answered with an error among its replies is told that
+    /// ([`Self::heard`]).
     pub fn told(&self) -> GetOutcome {
         match self.read() {
             UNACCEPTED => GetOutcome::Refused,
             ACCEPTED => GetOutcome::Closed,
-            state => GetOutcome::of(state).unwrap_or(GetOutcome::Closed),
+            state => match GetOutcome::of(state).unwrap_or(GetOutcome::Closed) {
+                GetOutcome::Answered if self.erred.load(core::sync::atomic::Ordering::Acquire) => {
+                    GetOutcome::Holed
+                }
+                end => end,
+            },
         }
     }
 }
@@ -414,8 +439,9 @@ pub enum GetOutcome {
     /// ([`crate::SessionApi::node_after`]).
     Unasked = 6,
     /// Every leg of it is over with its Final, and a message of a node it asked was lost on a datagram
-    /// link or in a group before that: what it was handed may not be all there is, and every node of it
-    /// that answers stands yet.
+    /// link or in a group before that, or, to an owner of gets ([`MadeReply::of_owner`]), a node answered
+    /// an error, which a program reads itself: what it was handed may not be all there is, and every
+    /// node of it that answers stands yet.
     Holed = 7,
 }
 
@@ -608,7 +634,10 @@ impl ReplyCallback {
             Self::C(c) => unsafe { (c.plain.marshal)(c.plain.call, c.plain.context, reply) },
             Self::Shared(shared) => (shared.call)(reply),
             // SAFETY: `Self::of_owner`'s contract, as the raw form's.
-            Self::Owned(owned) => unsafe { (owned.call)(owned.context, reply) },
+            Self::Owned(owned) => unsafe {
+                owned.state.heard(reply);
+                (owned.call)(owned.context, reply)
+            },
         }
     }
 }
@@ -1170,6 +1199,47 @@ mod tests {
             11,
             "the owner's end, with its tag"
         );
+    }
+
+    /// An owner's get handed an error and answered is told that its answer is not whole, and one its
+    /// time, a lost link or its session's close ends is told that. Turned red by an error not noted
+    /// (`ReplyCallback::call`), or by one told over another end (`ToldState::told`).
+    #[test]
+    fn an_owners_get_handed_an_error_is_told_its_answer_is_not_whole() {
+        unsafe fn told(context: *mut c_void, _tag: u64, end: GetOutcome) {
+            (*(context as *const Counts))
+                .calls
+                .store(end as usize, Ordering::SeqCst);
+        }
+        let err = ReplyRef::new(
+            7,
+            "",
+            wz_session_core::reply_sink::ReplyKind::Err,
+            b"no more of it",
+        );
+        let answered = Some(GetOutcome::Answered);
+        for (replies, noted, want) in [
+            (&[&NO_REPLY][..], answered, GetOutcome::Answered),
+            (&[&NO_REPLY, &err], answered, GetOutcome::Holed),
+            (&[&err, &NO_REPLY], answered, GetOutcome::Holed),
+            (&[&err], Some(GetOutcome::TimedOut), GetOutcome::TimedOut),
+            (&[&err], Some(GetOutcome::Cut), GetOutcome::Cut),
+            (&[&err], None, GetOutcome::Closed),
+        ] {
+            let counts = Counts::default();
+            let context = &counts as *const Counts as *mut c_void;
+            // SAFETY: `counts` outlives the callback, and its counters may be touched from anywhere.
+            let owned = unsafe { ReplyCallback::of_owner(ignore_reply, context, 1, told) };
+            owned.accept();
+            for reply in replies {
+                owned.call(reply);
+            }
+            if let Some(end) = noted {
+                owned.note_end(end);
+            }
+            drop(owned);
+            assert_eq!(counts.calls.load(Ordering::SeqCst), want as usize);
+        }
     }
 
     /// An owner's get calls its functions with its context, the one an engine holds a column by;

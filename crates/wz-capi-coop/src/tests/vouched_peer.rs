@@ -791,7 +791,8 @@ fn the_peer_of_a_new_link_is_declared_the_entry_again() {
 
 /// A query a vouched peer asks by the dictionary's id, alone or with a rest, is asked of the key it
 /// names, and its reply names the key by the same id and rest; one asked by the whole key is replied
-/// to so, and over datagrams each is. Once the peer declares another key under an id of the
+/// to so. Over datagrams the id may be one whose declaration was lost, so a query by it is asked of
+/// nobody. Once the peer declares another key under an id of the
 /// dictionary a query it asks by an id it did not declare is asked of nobody, and the reply to one by
 /// the whole key names it whole. Turned red by a request of a silent peer read with no dictionary
 /// (`LinkKeys::reads_by_ids`), or by a reply that mirrors an id of such a peer's own
@@ -838,11 +839,7 @@ fn a_vouched_peers_query_is_read_and_answered_by_the_dictionary() {
                         mark,
                     ],
                 ),
-                (false, Over::Datagrams) => {
-                    let whole = KEYS.map(|key| (0, Some(key.to_owned()), true));
-                    (&KEYS[..], whole.to_vec())
-                }
-                (true, _) => (&KEYS[2..], vec![mark]),
+                (false, Over::Datagrams) | (true, _) => (&KEYS[2..], vec![mark]),
             };
             let what = format!("a {role:?} over {over:?}, apart: {apart} (seed {seed:#x})");
             assert_eq!(*asked.lock().unwrap(), heard, "{what}");
@@ -889,7 +886,8 @@ fn heard_of(
 /// own, so from there on an id it did not declare names no key, and the link's log says so once,
 /// however many it declares. The dictionary's own key declared under its id says nothing of the
 /// kind, nor does a key declared under an id outside the dictionary, which a node of it gives the
-/// keys it does not hold. Turned red by a declaration not weighed (`LinkKeys::hear_key_declared`), by
+/// keys it does not hold. Over datagrams a put by an id it did not declare may follow a declaration
+/// that was lost, and is heard on no key. Turned red by a declaration not weighed (`LinkKeys::hear_key_declared`), by
 /// one weighed by its id alone (`KeyIds::names_another`), or by a face whose tables are not told
 /// (`ControlParts::read_key_declared`).
 #[test]
@@ -915,7 +913,9 @@ fn a_vouched_peer_is_read_by_the_dictionary_until_it_declares_another_key_under_
                 let what =
                     format!("a {role:?} over {over:?} that declared {declared:?} ({seed:#x})");
                 let (told, heard) = heard_of(seed, over, role, declared);
-                assert_eq!(heard, expected, "{what}");
+                let by_datagram = over == Over::Datagrams && !declared.iter().any(|of| of.0 == 41);
+                let unread = usize::from(by_datagram && expected[0] == DICTIONARYS);
+                assert_eq!(heard, expected[unread..], "{what}");
                 // A put by an id that names no key is a line of its own, which is not counted.
                 let told = told.iter().filter(|line| line.contains("a key of its own"));
                 assert_eq!(told.count(), lines, "{what}");
@@ -1279,32 +1279,40 @@ const KINDS: [&str; 8] = [
     "interest",
 ];
 
+/// Those of [`KINDS`] that declare, or ask for declarations.
+const DECLARING: [&str; 5] = [
+    "subscriber",
+    "queryable",
+    "token of a get",
+    "token",
+    "interest",
+];
+
 /// An id of the session's own space is the session's own word for its key, so a message of any kind
 /// that names one of the dictionary's by it is read on that key whatever the peer is: one that
 /// announced no dictionary, before and after it declares another key under an id of it, one of the
 /// same dictionary and one of another. An id of the peer's space is read in the dictionary only
-/// where the peer is taken to hold it. Turned red by a link that reads no id once its peer numbers
+/// where the peer is taken to hold it; where that is taken of a peer that announced none, over
+/// datagrams, it is in what declares or asks for declarations alone, as the declaration of the id a
+/// value names may be lost. Turned red by a link that reads no id once its peer numbers
 /// its own keys (`LinkKeys::dictionary_read`), or by one that reads the peer's then too
 /// (`PeerHalf::reads_dictionary`).
 #[test]
 fn an_id_of_the_sessions_own_space_is_read_whatever_its_peer_numbers() {
     let another = || KeyIds::new([(41, "lab/else"), (7, "lab/rig")]).expect("a valid dictionary");
     each_seed(|seed| {
-        for (holds, apart, reads_theirs) in [
-            (None, false, true),
-            (None, true, false),
-            (Some(dictionary()), false, true),
-            (Some(another()), false, false),
+        for (holds, apart, theirs) in [
+            (None, false, &DECLARING[..]),
+            (None, true, &[]),
+            (Some(dictionary()), false, &KINDS),
+            (Some(another()), false, &[]),
         ] {
             for ours in [true, false] {
                 let heard = heard_by_number(seed, holds.clone(), apart, ours);
-                let read = match (ours || reads_theirs, answers_interests()) {
-                    (true, true) => &KINDS[..],
-                    (true, false) => &KINDS[..KINDS.len() - 1],
-                    (false, _) => &[],
-                };
+                let read = if ours { &KINDS[..] } else { theirs };
                 let expected: Vec<_> = read
                     .iter()
+                    .filter(|kind| answers_interests() || **kind != "interest")
                     .map(|kind| (*kind, KEYS[0].to_owned()))
                     .collect();
                 let what = format!("apart: {apart}, ours: {ours} (seed {seed:#x})");
