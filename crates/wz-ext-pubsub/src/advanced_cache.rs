@@ -49,7 +49,13 @@
 #[cfg(any(test, feature = "cache-heap"))]
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
+#[cfg(feature = "owed-answers")]
+use core::cell::Cell;
+#[cfg(feature = "owed-answers")]
+use core::num::NonZeroU32;
 use wz_session_core::query_sink::AnswerParts;
+#[cfg(feature = "owed-answers")]
+use wz_session_core::query_sink::AnswersAfter;
 
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::qos::{CongestionControl, Priority};
@@ -166,6 +172,8 @@ pub(crate) mod records;
 use core::ptr::NonNull;
 
 pub use memory::{lent_span_bytes, CacheIn, CacheMemory, CacheMemoryAt, Overflow};
+#[cfg(feature = "owed-answers")]
+use records::Chain;
 use records::{CacheTable, Record, RecordQueue, Reserved};
 use wz_session_core::byte_run::ReplyRun;
 #[cfg(feature = "owed-answers")]
@@ -287,22 +295,36 @@ impl HeldSamples for QueuedSamples<'_> {
 
 #[cfg(feature = "owed-answers")]
 impl QueuedSamples<'_> {
-    /// Call `each` with the samples kept past the `first` oldest, oldest first, until it answers
-    /// `false`.
-    fn each_from(&self, first: u32, each: &mut dyn FnMut(&Answered<'_>) -> bool) {
-        let mut before = first;
-        self.queue.each_while(self.table, &mut |record| {
-            if before > 0 {
-                before -= 1;
-                return true;
-            }
+    /// The record of the sample kept past the `first` oldest.
+    fn nth(&self, first: u32) -> Option<NonZeroU32> {
+        let mut at = self.queue.first(self.table);
+        for _ in 0..first {
+            at = Chain::next(self.table.area(), at?);
+        }
+        at
+    }
+
+    /// Call `each` with the samples kept from the record `from` on, oldest first, each beside the
+    /// record after its own, until it answers `false`.
+    fn each_from(
+        &self,
+        from: Option<NonZeroU32>,
+        each: &mut dyn FnMut(&Answered<'_>, Option<NonZeroU32>) -> bool,
+    ) {
+        let area = self.table.area();
+        let mut at = from;
+        while let Some(id) = at {
+            at = Chain::next(area, id);
             // SAFETY: as `Self::for_each_held`'s.
-            let kept = unsafe { Answered::at(record) };
-            each(&Answered {
+            let kept = unsafe { Answered::at(records::at(area, id)) };
+            let sample = Answered {
                 keyexpr: self.keyexpr,
                 ..kept
-            })
-        });
+            };
+            if !each(&sample, at) {
+                return;
+            }
+        }
     }
 }
 
@@ -857,7 +879,9 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
             skip -= 1;
             return;
         }
-        warn_refused(send_sample(s, out, replies_config));
+        with_reply(s, replies_config, &mut |parts| {
+            warn_refused(out.send(parts))
+        });
     });
 }
 
@@ -918,7 +942,7 @@ fn send_span<F: TimeFilter>(
 ) -> bool {
     let mut stopped = false;
     out.goes_on(stops);
-    ring.each_from(span.next, &mut |s| {
+    ring.each_from(ring.nth(span.next), &mut |s, next| {
         if span.next >= span.end {
             return false;
         }
@@ -926,7 +950,19 @@ fn send_span<F: TimeFilter>(
             if skip > 0 {
                 skip -= 1;
             } else {
-                let sent = send_sample(s, out, replies_config);
+                let after = After {
+                    ring,
+                    asked,
+                    next,
+                    left: span.end - span.next - 1,
+                    replies_config,
+                    went: Cell::new(0),
+                };
+                let mut sent = Ok(());
+                with_reply(s, replies_config, &mut |parts| {
+                    sent = out.send(parts.before(&after));
+                });
+                skip = after.went.get();
                 if stops && sent == Err(ReplyError::NoRoom) {
                     stopped = true;
                     return false;
@@ -939,6 +975,42 @@ fn send_span<F: TimeFilter>(
     });
     out.goes_on(false);
     stopped
+}
+
+/// The answers of a span after the one it is at, which leave with that one where they may
+/// ([`AnswersAfter`]).
+#[cfg(feature = "owed-answers")]
+struct After<'r, F: TimeFilter> {
+    ring: &'r QueuedSamples<'r>,
+    asked: &'r Asked<F>,
+    /// The record after the one the span is at, and how many are left of the span from it on.
+    next: Option<NonZeroU32>,
+    left: u32,
+    replies_config: RepliesConfig,
+    /// How many of them left with it.
+    went: Cell<usize>,
+}
+
+#[cfg(feature = "owed-answers")]
+impl<F: TimeFilter> AnswersAfter for After<'_, F> {
+    fn each(&self, each: &mut dyn FnMut(&AnswerParts<'_>) -> bool) {
+        let mut left = self.left;
+        self.ring.each_from(self.next, &mut |s, _| {
+            if left == 0 {
+                return false;
+            }
+            left -= 1;
+            let mut on = true;
+            if self.asked.holds(s) {
+                with_reply(s, self.replies_config, &mut |parts| on = each(&parts));
+            }
+            on
+        });
+    }
+
+    fn went(&self, count: usize) {
+        self.went.set(count);
+    }
 }
 
 /// What a query asks of a cache's samples: the ranges of its `_sn` and its `_time`, each `None` for no
@@ -1004,12 +1076,12 @@ fn warn_refused(sent: Result<(), ReplyError>) {
     }
 }
 
-/// Reply the sample `s` with the QoS of `replies_config`.
-fn send_sample(
+/// Call `hand` once, with the reply of the sample `s` with the QoS of `replies_config`.
+fn with_reply(
     s: &Answered<'_>,
-    out: &mut dyn ReplyOut,
     replies_config: RepliesConfig,
-) -> Result<(), ReplyError> {
+    hand: &mut dyn FnMut(AnswerParts<'_>),
+) {
     // Both arms carry the sample's source_info (the inner-body ext id 0x01)
     // so a recovery subscriber re-keys / reorders it. The emission is gated
     // `reply-source-info` at the codec (default OFF = the recovery reply is
@@ -1050,8 +1122,8 @@ fn send_sample(
     // either way, for a sink that cannot stage one.
     #[cfg(feature = "transport-shm")]
     let meta = meta.with_shared(s.shared);
-    match sample.kind {
-        SampleKind::Put => out.send(AnswerParts::keyed_meta_run(
+    let parts = match sample.kind {
+        SampleKind::Put => AnswerParts::keyed_meta_run(
             s.keyexpr,
             ReplyRun::of(sample.payload),
             meta.with_encoding_run(sample.encoding.map(|(packed_id, schema)| ReplyEncoding {
@@ -1059,9 +1131,10 @@ fn send_sample(
                 schema: schema.map(ReplyRun::of),
             }))
             .with_attachment(sample.attachment),
-        )),
-        SampleKind::Del => out.send(AnswerParts::keyed_del_meta(s.keyexpr, meta)),
-    }
+        ),
+        SampleKind::Del => AnswerParts::keyed_del_meta(s.keyexpr, meta),
+    };
+    hand(parts);
 }
 
 /// Whether `held` lies in a query's `_sn` range and its `_time` range, each `None` for no filter, and

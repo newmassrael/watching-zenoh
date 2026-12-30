@@ -249,6 +249,8 @@ use wz_session_core::declare::remote::KeyRule;
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 #[cfg(feature = "listen")]
 use wz_session_core::diag::Doublings;
+#[cfg(any(feature = "publish-target", feature = "query"))]
+use wz_session_core::diag::SharedDoublings;
 #[cfg(all(feature = "shared-key-ids", feature = "group"))]
 use wz_session_core::driver_loop::{DictionaryRead, KeyTableReading};
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
@@ -2464,6 +2466,38 @@ pub enum PathTaskRefused {
     TooMany,
 }
 
+/// The refusal as the log tells it.
+#[cfg(feature = "link-settings")]
+impl core::fmt::Display for PathTaskRefused {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Unsupported => "the build runs no such task",
+            Self::OneReader => "the session has one reader, and a receive task would be another",
+            Self::TooMany => "they are more than a session runs",
+        })
+    }
+}
+
+/// Say in the log that the open refuses the config's statement of a link, or of a node, for
+/// `refused`: the code answers for the whole config.
+#[cfg(feature = "link-settings")]
+#[cold]
+#[inline(never)]
+fn tell_statement_refused(
+    stated: wz_session_core::link_settings::StatedFor,
+    refused: &wz_session_core::link_settings::LinkSettingsRefused,
+) {
+    use wz_session_core::link_settings::StatedFor;
+    match stated {
+        StatedFor::Endpoint(at) => wz_session_core::diag_warn!(
+            "what the config states for the link of {at} is refused: {refused}"
+        ),
+        StatedFor::Node(_) => wz_session_core::diag_warn!(
+            "what the config states for the links to a node is refused: {refused}"
+        ),
+    }
+}
+
 /// Whether a session whose policy is `policy` runs every task the paths of `statements` ask.
 #[cfg(feature = "link-settings")]
 fn admit_path_tasks(
@@ -2842,7 +2876,10 @@ pub(crate) fn admit_config(
     #[cfg(feature = "link-settings")]
     link_settings
         .admit_under(|at| outer_layer_of(config, policy, groups, at))
-        .map_err(|(_, refused)| OpenError::LinkSettings(refused))?;
+        .map_err(|(stated, refused)| {
+            tell_statement_refused(stated, &refused);
+            OpenError::LinkSettings(refused)
+        })?;
     // A session that routes sends its own writes by its routing tables, which read no link's rule.
     #[cfg(all(feature = "link-write-filter", feature = "router"))]
     if config.whatami == WhatAmI::Router && link_settings.write_filters().next().is_some() {
@@ -2851,7 +2888,12 @@ pub(crate) fn admit_config(
         ));
     }
     #[cfg(feature = "link-settings")]
-    admit_path_tasks(link_settings, policy).map_err(OpenError::PathTasks)?;
+    admit_path_tasks(link_settings, policy).map_err(|refused| {
+        wz_session_core::diag_warn!(
+            "the tasks the config asks for its links are refused: {refused}"
+        );
+        OpenError::PathTasks(refused)
+    })?;
     #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
     if config.namespace.is_some() && key_ids.holds_dictionary() {
         return Err(OpenError::NamespaceKeyIds);
@@ -3580,14 +3622,6 @@ pub struct Session<
     /// [`Self::transport_stats`], where a link's session charges its own.
     #[cfg(feature = "transport-stats")]
     unsent_drops: AtomicU64,
-    /// The messages dropped on receive because their first fragment found no buffer in the
-    /// session's pool of chain buffers (a best-effort message, or a reliable one on a link that
-    /// keeps no datagram to read on from), or because their fragments took them past the longest
-    /// message the session rejoins: counted by the session and not by the face, so a drop
-    /// is still read after the face that made it is gone. Charged to the transport's received
-    /// drops in [`Self::transport_stats`].
-    #[cfg(feature = "transport-stats")]
-    reassembly_drops: AtomicU64,
     /// What the session's reader owes a link it found no room on, past the Finals the rows hold:
     /// the replies its callbacks made there and the Finals of the Requests refused for want of a
     /// row (`owed`).
@@ -3655,6 +3689,13 @@ pub struct Session<
     /// The puts a write filter held back because no peer declared what it counts, which the
     /// caller is answered `Z_OK` for and which reach no link (`Self::count_held_back`).
     held_back_puts: core::sync::atomic::AtomicUsize,
+    /// The writes addressed to a node no link reached, as the log tells of them
+    /// (`Self::count_unreached`).
+    #[cfg(feature = "publish-target")]
+    unreached_puts: SharedDoublings,
+    /// The gets that had no node to ask, as the log tells of them (`Self::count_unasked`).
+    #[cfg(feature = "query")]
+    unasked_gets: SharedDoublings,
     /// Whether a publisher of the session was gated by its history once (`link-history-gate`):
     /// a queryable's callback is matched against the gated publishers, under the session's lock,
     /// only from then on.
@@ -9856,21 +9897,28 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     face_stats: Option<face_stats::FaceStats>,
     /// The unicast links of the session that went since it opened, each departure of a link that
     /// came up counted, saturating: what a program reads of the session as a whole
-    /// (`SessionLinkCounts::links_lost`), counted whether or not a watcher of the faces is set.
-    #[cfg(feature = "link-facts")]
+    /// (`SessionCounts::links_lost`), counted whether or not a watcher of the faces is set.
+    #[cfg(feature = "session-counts")]
     links_lost: u64,
+    /// The messages the session received whole or in part and let go of, saturating
+    /// (`SessionCounts::messages_dropped` and `unread_key_dropped`, and the transport's received drops in
+    /// [`Session::transport_stats`]): each counted once, by [`dropped::count`] alone, by the session
+    /// and not by the face, so a drop is still read after the face that made it is gone.
+    #[cfg(any(feature = "session-counts", feature = "transport-stats"))]
+    received_dropped: u64,
     /// The messages of the session's links and groups that were let go of for naming their key by a
-    /// number the session could not read, saturating (`SessionLinkCounts::unread_key_lost`).
-    #[cfg(feature = "link-facts")]
-    unread_key_lost: u64,
+    /// number the session could not read, saturating (`SessionCounts::unread_key_dropped`): of
+    /// [`Self::received_dropped`].
+    #[cfg(feature = "session-counts")]
+    unread_key_dropped: u64,
     /// What the joins of the groups had counted when their ends were read or they were let go of
     /// at the close (`session-counts`), so the session's totals never fall when one ends.
     #[cfg(all(feature = "session-counts", feature = "group"))]
     retired_group_totals: wz_runtime_coop::faces::LinkTotals,
-    /// Of those, the links whose peer the session had begun to tell its declarations
-    /// ([`UpFacts::declared_to`]), saturating (`SessionLinkCounts::declared_links_lost`).
-    #[cfg(feature = "link-loss-detail")]
-    declared_links_lost: u32,
+    /// Of [`Self::links_lost`], the links whose peer the session had begun to tell its declarations
+    /// ([`UpFacts::declared_to`]), saturating (`SessionCounts::declared_links_lost`).
+    #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
+    declared_links_lost: u64,
     /// The periodic jobs the program started on the session ([`wz_capi_port::Tickers::start_ticker`]).
     #[cfg(feature = "ticker")]
     tickers: Tickers,
@@ -10266,7 +10314,7 @@ struct UpFacts {
     /// made ready, or there was none to send and the telling ended. Between the link's coming up and
     /// its replay's first turn it did not (`Replays::tell_owed`); a session whose router speaks on
     /// its faces hands it the face as the link comes up, which is then.
-    #[cfg(feature = "link-loss-detail")]
+    #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
     declared_to: bool,
     /// The link's generation, which the queries it carries are answered under: how an answer
     /// finds its link without a lend of it.
@@ -10386,7 +10434,7 @@ impl UpFacts {
             peer_hat: actions.meets_as_peer_hat(&peer),
             #[cfg(all(feature = "link-facts", feature = "listen"))]
             accepted: actions.link_accepted(),
-            #[cfg(feature = "link-loss-detail")]
+            #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
             declared_to: false,
             #[cfg(feature = "queryable")]
             generation,
@@ -10835,27 +10883,20 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
     }
 }
 
-/// What a session counted since its open, as the port says it: the transport counters of
-/// `totals` under upstream's names (`commons/zenoh-stats/src/stats.rs` @ `fn init_stats`), each
-/// direction's network messages over every medium, and what the links lost.
-#[cfg(feature = "session-counts")]
-fn session_counts_of(
-    totals: &wz_runtime_coop::faces::LinkTotals,
-    links_lost: u64,
-) -> wz_capi_port::SessionCounts {
+/// The transport counters of `stats` in `counts` under upstream's names
+/// (`commons/zenoh-stats/src/stats.rs` @ `fn init_stats`), each direction's network messages over
+/// every medium.
+#[cfg(all(feature = "session-counts", feature = "transport-stats"))]
+fn write_transport_counts(
+    counts: &mut wz_capi_port::SessionCounts,
+    stats: &wz_session_core::stats::TransportStatsReport,
+) {
     let wide = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
-    let wz_session_core::stats::TransportStatsReport { tx, rx } = &totals.stats;
-    wz_capi_port::SessionCounts {
-        tx_bytes: wide(tx.bytes),
-        rx_bytes: wide(rx.bytes),
-        tx_n_msgs: wide(tx.n_msgs_total()),
-        rx_n_msgs: wide(rx.n_msgs_total()),
-        tx_n_dropped: wide(tx.n_dropped),
-        rx_n_dropped: wide(rx.n_dropped),
-        messages_lost: totals.lost_messages,
-        frames_lost: totals.lost_frames,
-        links_lost,
-    }
+    let wz_session_core::stats::TransportStatsReport { tx, rx } = stats;
+    counts.tx_bytes = wide(tx.bytes);
+    counts.rx_bytes = wide(rx.bytes);
+    counts.tx_n_msgs = wide(tx.n_msgs_total());
+    counts.rx_n_msgs = wide(rx.n_msgs_total());
 }
 
 /// The session's half of a link of the stack `L` ([`LinkSession`]).
@@ -13063,6 +13104,20 @@ fn refuses(outcome: &Result<usize, Declined>) -> bool {
     matches!(outcome, Err(why) if *why != Declined::Cancelled)
 }
 
+/// Whether the payload and the attachment of the reply `parts` describe are within `most`, the
+/// session's `MAX_REPLY_PAYLOAD_BYTES`.
+#[cfg(feature = "queryable")]
+fn reply_within(
+    most: wz_session_core::limit_binding::Quota,
+    parts: &ReplyParts<'_>,
+) -> Result<(), ReplyError> {
+    let (payload, attachment) = parts.bounded_lengths();
+    if !most.admits(payload) || !most.admits(attachment) {
+        return Err(ReplyError::PayloadTooLarge);
+    }
+    Ok(())
+}
+
 /// Refuse the get `get` names under the hold of the session whose application half is `app`:
 /// the call that asked it answers an error, so its callback hands nothing and is told it was
 /// refused, whatever end a delivery that retires its row notes after (`get::refuse`).
@@ -13748,6 +13803,34 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, Abi: En
 #[inline(never)]
 fn walk_ended(refusal: Option<TransportRefusal>) -> OpenError {
     refusal.map_or(OpenError::NoEndpoint, OpenError::from)
+}
+
+/// Say in the log that the session ends by itself, for `why`: a program that was answered its open
+/// before the links came is told of it by nothing else than the refusals of its later calls. Once a
+/// session, as it ends once.
+#[cold]
+#[inline(never)]
+fn tell_ended(why: &OpenError) {
+    if !wz_session_core::diag::Doublings::TELLS {
+        return;
+    }
+    match why {
+        OpenError::Unreachable(at) | OpenError::Listen(at) | OpenError::Group(at)
+            if !matches!(at.why, Refusal::LinkLost) =>
+        {
+            wz_session_core::diag_warn!(
+                "the session closes, as no link came of its endpoints; the last was {}: {}",
+                at.endpoint,
+                at.told()
+            );
+        }
+        OpenError::PartialConnectivity(_) => wz_session_core::diag_warn!(
+            "the session closes, as no link came of an endpoint it is told to reach"
+        ),
+        _ => {
+            wz_session_core::diag_warn!("the session closes: its link ended, and it opens no other")
+        }
+    }
 }
 
 /// The refusal of an open whose dial role's walk ended the session, `why`: partial connectivity
@@ -16620,7 +16703,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
         ends.1.tell_end(ends.0, cause);
         // Counted lost as it stops being counted among the links up. A link the program's close
         // ended is no loss.
-        #[cfg(feature = "link-facts")]
+        #[cfg(feature = "session-counts")]
         if !self.engine.released {
             self.count_link_lost(at);
         }
@@ -16812,7 +16895,7 @@ trait FaceLinks<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     /// (`link-loss-detail`), among those whose peer the session had begun to tell its declarations
     /// where it had (`UpFacts::declared_to`): a link that joined the face is told none of its own,
     /// so the face's telling answers for it.
-    #[cfg(feature = "link-facts")]
+    #[cfg(feature = "session-counts")]
     fn count_link_lost(&mut self, at: usize);
 
     /// The face at `at`, whose handshake completed, holds its link up, its peer as the link said:
@@ -17028,7 +17111,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     told::RowAt::Link(at).seat(),
                 );
             }
-            #[cfg(feature = "link-facts")]
+            #[cfg(feature = "session-counts")]
             self.count_link_lost(face_at);
             return;
         }
@@ -17046,7 +17129,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(all(feature = "connectivity", wz_face_joins))]
     fn own_link_left(&mut self, at: usize, cause: wz_session_core::link::LinkCause) {
-        #[cfg(feature = "link-facts")]
+        #[cfg(feature = "session-counts")]
         self.count_link_lost(at);
         if !self.faces_watched() {
             return;
@@ -17072,7 +17155,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         watchers.went(&mut place.told.links, told, told::RowAt::Link(at).seat());
     }
 
-    #[cfg(feature = "link-facts")]
+    #[cfg(feature = "session-counts")]
     fn count_link_lost(&mut self, at: usize) {
         #[cfg(feature = "link-loss-detail")]
         {
@@ -17084,7 +17167,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.engine.declared_links_lost = self
                 .engine
                 .declared_links_lost
-                .saturating_add(u32::from(declared_to));
+                .saturating_add(u64::from(declared_to));
         }
         #[cfg(not(feature = "link-loss-detail"))]
         let _ = at;
@@ -17094,7 +17177,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn note_link_lost(&mut self, at: usize, told: wz_session_core::link::LinkCause) {
         // A link that came up and went; one that never came up was no link of the session's, and one
         // a read saw end was counted there (`Ending::end_closed_facts`).
-        #[cfg(feature = "link-facts")]
+        #[cfg(feature = "session-counts")]
         if self
             .faces
             .face(at)
@@ -19306,14 +19389,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .filter(|stats| stats.registry)
                     .map(|_| face_stats::FaceStats::new()),
             );
-            #[cfg(feature = "link-facts")]
+            #[cfg(feature = "session-counts")]
             left_empty(addr_of_mut!((*at).engine.links_lost));
-            #[cfg(feature = "link-facts")]
-            left_empty(addr_of_mut!((*at).engine.unread_key_lost));
+            #[cfg(any(feature = "session-counts", feature = "transport-stats"))]
+            left_empty(addr_of_mut!((*at).engine.received_dropped));
+            #[cfg(feature = "session-counts")]
+            left_empty(addr_of_mut!((*at).engine.unread_key_dropped));
             #[cfg(all(feature = "session-counts", feature = "group"))]
             addr_of_mut!((*at).engine.retired_group_totals)
                 .write(wz_runtime_coop::faces::LinkTotals::default());
-            #[cfg(feature = "link-loss-detail")]
+            #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
             left_empty(addr_of_mut!((*at).engine.declared_links_lost));
             #[cfg(all(feature = "session-close-ingress", feature = "router"))]
             addr_of_mut!((*at).engine.other_nodes).write(held_nodes::OtherNodes::NONE);
@@ -19461,13 +19546,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             retired_groups: _,
                         #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
                             face_stats: _,
-                        #[cfg(feature = "link-facts")]
+                        #[cfg(feature = "session-counts")]
                             links_lost: _,
-                        #[cfg(feature = "link-facts")]
-                            unread_key_lost: _,
+                        #[cfg(any(feature = "session-counts", feature = "transport-stats"))]
+                            received_dropped: _,
+                        #[cfg(feature = "session-counts")]
+                            unread_key_dropped: _,
                         #[cfg(all(feature = "session-counts", feature = "group"))]
                             retired_group_totals: _,
-                        #[cfg(feature = "link-loss-detail")]
+                        #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
                             declared_links_lost: _,
                         #[cfg(all(feature = "session-close-ingress", feature = "router"))]
                             other_nodes: _,
@@ -19932,9 +20019,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).handed_limits).write(handed_limits);
             #[cfg(feature = "transport-stats")]
             addr_of_mut!((*at).unsent_drops).write(AtomicU64::new(0));
-            #[cfg(feature = "transport-stats")]
-            addr_of_mut!((*at).reassembly_drops).write(AtomicU64::new(0));
             addr_of_mut!((*at).held_back_puts).write(core::sync::atomic::AtomicUsize::new(0));
+            #[cfg(feature = "publish-target")]
+            addr_of_mut!((*at).unreached_puts).write(SharedDoublings::new());
+            #[cfg(feature = "query")]
+            addr_of_mut!((*at).unasked_gets).write(SharedDoublings::new());
             #[cfg(feature = "link-history-gate")]
             addr_of_mut!((*at).gated_once).write(core::sync::atomic::AtomicBool::new(false));
             addr_of_mut!((*at).releases).write(RowReleases::new());
@@ -20173,9 +20262,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     handed_limits: _,
                 #[cfg(feature = "transport-stats")]
                     unsent_drops: _,
-                #[cfg(feature = "transport-stats")]
-                    reassembly_drops: _,
                 held_back_puts: _,
+                #[cfg(feature = "publish-target")]
+                    unreached_puts: _,
+                #[cfg(feature = "query")]
+                    unasked_gets: _,
                 #[cfg(feature = "link-history-gate")]
                     gated_once: _,
                 releases: _,
@@ -20912,6 +21003,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(
         test,
         feature = "std",
+        feature = "session-counts",
         feature = "link-loss-detail",
         feature = "listen"
     ))]
@@ -20931,6 +21023,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(
         test,
         feature = "std",
+        feature = "session-counts",
         feature = "link-loss-detail",
         feature = "listen"
     ))]
@@ -22558,9 +22651,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// joined, summed, and in
     /// `tx.n_dropped`, where a link's session charges the messages it dropped for congestion,
     /// the droppable publishes this engine dropped before they reached a link (one each,
-    /// whatever the number of links), and in `rx.n_dropped` the messages dropped for want of a
-    /// chain buffer in the session's pool or past the longest the session rejoins, whichever face
-    /// dropped them. A link's counters leave
+    /// whatever the number of links), and in `rx.n_dropped` the messages the session received and
+    /// let go of, whichever face they came by. A link's counters leave
     /// with it, as a tokio session's
     /// leave with that session; a closed session reports the engine's drops alone.
     #[cfg(feature = "transport-stats")]
@@ -22581,11 +22673,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .tx
             .n_dropped
             .saturating_add(usize::try_from(unsent).unwrap_or(usize::MAX));
-        let rejoined = self.reassembly_drops.load(Ordering::Relaxed);
+        let received = self.lock_called().0.engine.received_dropped;
         report.rx.n_dropped = report
             .rx
             .n_dropped
-            .saturating_add(usize::try_from(rejoined).unwrap_or(usize::MAX));
+            .saturating_add(usize::try_from(received).unwrap_or(usize::MAX));
         report
     }
 
@@ -25594,6 +25686,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // what the issue ended it hands out itself, with no lock held, once what the legs hold is let
         // go of.
         let ended = &core::cell::Cell::new(None);
+        // Whether the callback is told that the session's links are still to be opened.
+        let told_ahead = core::cell::Cell::new(false);
         let issued = 'legs: {
             // One leg for each face whose link is up, when the destination admits a peer, and for a
             // query one to the session's own queryables, when it admits the session, the build has
@@ -25773,6 +25867,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(not(feature = "local-queryable"))]
                 let asks_own = false;
                 let ahead = remote && self.tells_links_ahead(core);
+                told_ahead.set(ahead);
                 // A query on a session its program drives while no link of it is up, which asks
                 // none of the session's own, asks nobody and is counted, read in this hold
                 // (`Self::write_unlinked`): over with no row, unless its callback is owed the word
@@ -26773,8 +26868,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         self.end_gets(ended.get());
         match issued {
+            // One whose links are still ahead was told so by its callback.
+            Ok(0) if !told_ahead.get() => {
+                self.count_unasked();
+                Ok(0)
+            }
             Err(Declined::Unavailable) => Err(self.refused_by_links(Declined::Unavailable)),
             issued => issued,
+        }
+    }
+
+    /// Count a get that ended with no node asked and tell the log at the first and at each doubling of
+    /// the count: its call is `Z_OK` and its callback hears its end alone, as zenoh-pico's do. A note
+    /// and not a warning: a get of a session no node is linked to yet is no fault of its program.
+    #[cfg(feature = "query")]
+    #[cold]
+    #[inline(never)]
+    fn count_unasked(&self) {
+        if let Some(so_far) = self.unasked_gets.count() {
+            wz_session_core::diag_info!("get: it had no node to ask; {so_far} so far");
         }
     }
 
@@ -26896,17 +27008,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             waits: core::cell::Cell::new(false),
             #[cfg(wz_replies_wait)]
             spent: core::cell::Cell::new(false),
+            #[cfg(wz_replies_together)]
+            most: core::cell::Cell::new(None),
+            #[cfg(wz_replies_paced)]
+            turn: core::cell::Cell::new(None),
+            #[cfg(wz_replies_paced)]
+            sent: core::cell::Cell::new(0),
         };
         // The place the query came by, kept in its row as it arrived and read off it for the
         // reply: a reply goes there while the place holds the session the query came on, and is
         // refused and counted once it holds another, whose peer never asked it. All of it is read
         // off the reply, which this frame holds under its send as it is.
         let made = &reply;
-        let mut place = |core: &EngineState<L, C, Abi>| match Self::reply_fits(core, made.parts) {
-            Ok(()) => Some(made.answer.at),
-            Err(refusal) => {
-                made.went.set(Some(Err(refusal)));
-                None
+        let mut place = |core: &EngineState<L, C, Abi>| {
+            #[cfg(wz_replies_together)]
+            made.most
+                .set(Some(core.engine.limits.max_reply_payload_bytes()));
+            // The turns of a paced session, of an answer whose maker comes back for the rest: one none
+            // of which is left to the reply is refused as one the socket had no room for.
+            #[cfg(wz_replies_paced)]
+            let turn = made
+                .answer
+                .goes_on
+                .then(|| core.replies_left(made.answer.at))
+                .flatten();
+            #[cfg(wz_replies_paced)]
+            made.turn.set(turn);
+            let fits = Self::reply_fits(core, made.parts);
+            #[cfg(wz_replies_paced)]
+            let fits = fits.and(match turn {
+                Some(0) => Err(ReplyError::NoRoom),
+                _ => Ok(()),
+            });
+            match fits {
+                Ok(()) => Some(made.answer.at),
+                Err(refusal) => {
+                    made.went.set(Some(Err(refusal)));
+                    None
+                }
             }
         };
         let stale = self.write_at_query_place(generation, &OwnMsg::Reply(&reply), &mut place);
@@ -26920,6 +27059,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.plane.note_stale();
         }
         let told = reply.told();
+        // One that waits for its turn was offered to no socket, so it neither ends the turn nor is lost.
+        #[cfg(wz_replies_paced)]
+        match reply.turn.get() {
+            Some(0) if told == Err(ReplyError::NoRoom) => return told,
+            Some(_) if stale == Some(false) => {
+                let sent = told.is_ok().then_some(reply.sent.get());
+                if let Some(mut core) = self.live() {
+                    core.0.replies_told(answer.at, sent);
+                }
+            }
+            _ => {}
+        }
         // One refused with no link to send it on, the session closed or in its program's own call,
         // or another link in its place, is lost on none.
         #[cfg(all(wz_owes_answers, feature = "link-facts"))]
@@ -27012,12 +27163,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `MAX_REPLY_PAYLOAD_BYTES`.
     #[cfg(feature = "queryable")]
     fn reply_fits(core: &EngineState<L, C, Abi>, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
-        let (payload, attachment) = parts.bounded_lengths();
-        let most = core.engine.limits.max_reply_payload_bytes();
-        if !most.admits(payload) || !most.admits(attachment) {
-            return Err(ReplyError::PayloadTooLarge);
-        }
-        Ok(())
+        reply_within(core.engine.limits.max_reply_payload_bytes(), parts)
     }
 
     /// One reply to the session's own get, answered to its pending entry, which is the registry's:
@@ -27396,8 +27542,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if awaited == Awaited::OverShort {
             self.give_up_answer(row);
         }
+        // Read before the table of what waits is held, under which nothing of the session is.
+        #[cfg(wz_replies_paced)]
+        let in_turn = awaited == Awaited::Room && self.waits_its_turn(row);
+        #[cfg(all(wz_owes_answers, not(wz_replies_paced)))]
+        let in_turn = false;
         #[cfg(wz_owes_answers)]
-        let waits = |row| self.answers(row) && (awaited != Awaited::Room || self.ask_room(row));
+        let waits =
+            |row| self.answers(row) && (awaited != Awaited::Room || in_turn || self.ask_room(row));
         // Each reply waited for its link's room in its call, so no more comes after it.
         #[cfg(not(wz_owes_answers))]
         let waits = |row| self.answers(row) && awaited != Awaited::Room;
@@ -27408,6 +27560,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // SAFETY: the caller's.
         let kept = unsafe { self.answered.keep(node, row, waits) };
+        #[cfg(wz_replies_paced)]
+        if in_turn {
+            self.wake_turn(row);
+        }
         // One kept past the table's queries is no longer known by its own.
         #[cfg(wz_owes_answers)]
         if awaited == Awaited::Room && kept != Ok(true) {
@@ -28060,7 +28216,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             let reply =
                 wz_session_core::declare::liveliness_get::token_reply(interest_id, walk.key());
-            let call = core.hand().admit_known_token(
+            let admitted = core.hand().admit_known_token(
                 get,
                 walk.at(),
                 &reply,
@@ -28068,7 +28224,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 &mut None,
             );
             drop(held);
-            if let Some(call) = call {
+            if let Some(call) = admitted.call() {
                 self.call_get(pinned::GetHand::Reply(&reply, call));
             }
             #[cfg(all(test, feature = "std"))]
@@ -31023,10 +31179,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "task-deadlines")]
             let _ = self.stop_reader(None);
         }
-        #[cfg(feature = "group")]
-        if self.joins_groups {
-            self.write_group_rows();
-        }
+        let _last = self.write_rows_left();
         // Whether the close may wait for a reader or for a close before it: one from inside a call of
         // the session's, or by the thread that sits in the reader's seat, may be what they wait for.
         #[cfg(feature = "threads")]
@@ -31163,7 +31316,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ))]
         self.let_go_of_watches(joins);
         #[cfg(any(feature = "listen", feature = "group"))]
-        let read_us = self.drain_links();
+        let read_us = self.drain_links(_last);
         // Its one link's own end drains its close, with the session held: no row beside it keeps a
         // reader that waits for the session.
         #[cfg(not(any(feature = "listen", feature = "group")))]
@@ -31278,10 +31431,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// writes what they owe under the session's lock, the last one ending them, and the wait between
     /// two turns is made with nothing held. A full link to another session of the thread is not waited
     /// for, since that one reads only as the program steps it: it is left owing (`LeftToSteps`), and
-    /// the session stands with it (`direct::Session::let_go_links`). How long, in microseconds, the
+    /// the session stands with it (`direct::Session::let_go_links`). Nor is one the `last`
+    /// writes waited for as long as the close waits for a room. How long, in microseconds, the
     /// links left owing and those whose peers are still to be read out are given for it.
     #[cfg(any(feature = "listen", feature = "group"))]
-    fn drain_links(&self) -> u64 {
+    fn drain_links(&self, last: direct::last_writes::LastWrites) -> u64 {
         #[cfg(all(wz_peer_progress, wz_runtime_link_owes))]
         self.tell_silences();
         let mut sleep = sleep_us;
@@ -31300,9 +31454,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 core.engine.transport.links.close_turn(
                     &core.faces,
                     now,
-                    // The room of a session its program drives comes of the program's own calls
-                    // after this one: its close offers each link what it holds once.
-                    (!self.program_drives()).then_some(on),
+                    on,
+                    // The room of a link the program carries comes of the program's own calls after
+                    // this one, where its steps drive the session: its close offers it what it holds
+                    // once.
+                    |at, by_the_program| {
+                        (by_the_program && self.program_drives())
+                            || (last == direct::last_writes::LastWrites::Spent
+                                && self.is_owed_at(at))
+                    },
                     #[cfg(wz_reads_out_beside)]
                     &LeftToSteps(&self.reading_out),
                     #[cfg(not(wz_reads_out_beside))]
@@ -31910,10 +32070,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The session's [`SessionApi::silence_ms`]: its keep-alive interval while it is in a group with
-    /// a member, whose datagrams alone may be lost with nobody told.
+    /// The session's [`SessionApi::silence_ms`]: a second, or its keep-alive interval where that is
+    /// less, while it is in a group with a member, whose datagrams alone may be lost with nobody told.
     #[cfg(all(feature = "advanced", feature = "query", feature = "group"))]
     pub(crate) fn silence_ms(&self) -> u32 {
+        /// Longer than an answer that comes is silent between two of its samples.
+        const ANSWERS_BETWEEN_MS: u64 = 1_000;
         self.live().map_or(0, |held| {
             let core = &held.0;
             let meets = groups_of(&core.faces)
@@ -31923,7 +32085,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return 0;
             }
             let config = &core.engine.config;
-            u32::try_from(config.keep_alive.interval_ms(config.lease_ms)).unwrap_or(u32::MAX)
+            let interval_ms = config.keep_alive.interval_ms(config.lease_ms);
+            interval_ms.min(ANSWERS_BETWEEN_MS) as u32
         })
     }
 
@@ -32406,7 +32569,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // engine's lock as every task of the path is.
         #[cfg(feature = "link-dispatch")]
         let facts = wz_capi_port::LinkFacts {
-            dispatch_lost: path.and_then(|path| self.dispatch_lost_of(path)),
+            dispatch_dropped: path.and_then(|path| self.dispatch_dropped_of(path)),
             ..facts
         };
         #[cfg(not(feature = "link-dispatch"))]
@@ -32428,17 +32591,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !routed {
                 core.count_faces(&self.direct, &mut counts);
             }
-            core.count_session(&mut counts);
+            #[cfg(feature = "group")]
+            core.count_groups(&mut counts);
         });
         if stands.is_none() {
             return wz_capi_port::SessionLinkCounts::default();
         }
-        // The paths' dispatch lanes, read past the engine's lock as every task of a path is.
-        #[cfg(feature = "link-dispatch")]
-        let counts = wz_capi_port::SessionLinkCounts {
-            dispatch_lost: self.dispatch_lost(),
-            ..counts
-        };
         counts
     }
 
@@ -32451,54 +32609,82 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         counts
     }
 
-    /// The session's [`SessionApi::endpoint_facts`], in one hold of the session.
+    /// The session's [`SessionApi::endpoint_facts`], in one hold of the session. One that ended by
+    /// itself answers too until its program closes it, no endpoint up: why none came to a link is
+    /// what the program would know, and nothing else keeps it.
     #[cfg(feature = "call-cause")]
     pub(crate) fn endpoint_facts(
         &self,
         slot: LinkSlot,
     ) -> Result<Option<wz_capi_port::EndpointFacts>, Declined> {
-        self.read_live(|core| {
+        if let Some(facts) = self.read_live(|core| {
             core.engine
                 .endpoint_facts(slot, |kind| holds_endpoint(core, kind))
-        })
-        .ok_or(Declined::Closed)
+        }) {
+            return Ok(facts);
+        }
+        if !Session::is_closed(self) || self.closing.load(Ordering::Acquire) {
+            return Err(Declined::Closed);
+        }
+        let core = self.lock_called();
+        if core.0.engine.ended_by.is_none() {
+            return Err(Declined::Closed);
+        }
+        Ok(core
+            .0
+            .engine
+            .endpoint_facts(slot, |_| false)
+            .map(|facts| wz_capi_port::EndpointFacts { up: false, ..facts }))
     }
 
     /// The session's [`SessionApi::session_counts`]: what it counted since its open, `None` once
     /// it closed. Its links' totals, those up and those let go of
     /// (`LinkSupervisor::link_totals`), and its groups', those joined and those whose joins
     /// ended (`EngineHalf::retired_group_totals`), are read under the session's lock, the one a
-    /// link or a join is let go of under, so one that goes meanwhile is counted once; to them
-    /// are added the drops the engine counts itself, as [`Self::transport_stats`] adds them.
+    /// link or a join is let go of under, so one that goes meanwhile is counted once. What the
+    /// dispatch lanes let go of is read past that lock, as every task of a path is. What the build
+    /// keeps no count of is said so (`SessionCounts::NONE_KEPT`): the transport counters without
+    /// `transport-stats`, the links told the declarations without `link-loss-detail`.
     #[cfg(feature = "session-counts")]
     pub fn session_counts(&self) -> Option<wz_capi_port::SessionCounts> {
-        let (mut totals, links_lost) = {
-            let core = self.live()?;
-            let links = core.0.engine.transport.links.link_totals(&core.0.faces);
-            #[cfg(feature = "group")]
-            let links = {
-                let mut totals = links;
-                totals.absorb(&core.0.engine.retired_group_totals);
-                for group in groups_of(&core.0.faces).joins() {
-                    totals.absorb(&group.totals());
-                }
-                totals
-            };
-            (links, core.0.engine.links_lost)
+        let core = self.live()?;
+        let engine = &core.0.engine;
+        let totals = engine.transport.links.link_totals(&core.0.faces);
+        #[cfg(feature = "group")]
+        let totals = {
+            let mut totals = totals;
+            totals.absorb(&engine.retired_group_totals);
+            for group in groups_of(&core.0.faces).joins() {
+                totals.absorb(&group.totals());
+            }
+            totals
         };
-        let unsent = self.unsent_drops.load(Ordering::Relaxed);
-        totals.stats.tx.n_dropped = totals
-            .stats
-            .tx
-            .n_dropped
-            .saturating_add(usize::try_from(unsent).unwrap_or(usize::MAX));
-        let rejoined = self.reassembly_drops.load(Ordering::Relaxed);
-        totals.stats.rx.n_dropped = totals
-            .stats
-            .rx
-            .n_dropped
-            .saturating_add(usize::try_from(rejoined).unwrap_or(usize::MAX));
-        Some(session_counts_of(&totals, links_lost))
+        let counts = wz_capi_port::SessionCounts {
+            links_lost: engine.links_lost,
+            #[cfg(feature = "link-loss-detail")]
+            declared_links_lost: engine.declared_links_lost,
+            messages_lost: totals.lost_messages,
+            frames_lost: totals.lost_frames,
+            messages_dropped: engine
+                .received_dropped
+                .saturating_sub(engine.unread_key_dropped),
+            unread_key_dropped: engine.unread_key_dropped,
+            ..wz_capi_port::SessionCounts::NONE_KEPT
+        };
+        #[cfg(feature = "transport-stats")]
+        let counts = {
+            let mut counts = counts;
+            write_transport_counts(&mut counts, &totals.stats);
+            counts
+        };
+        drop(core);
+        Some(wz_capi_port::SessionCounts {
+            #[cfg(feature = "link-dispatch")]
+            dispatch_dropped: self.dispatch_dropped(),
+            #[cfg(not(feature = "link-dispatch"))]
+            dispatch_dropped: 0,
+            ..counts
+        })
     }
 
     /// What the link whose row names `said` (`FaceLinkRow::said`) said of itself as it came up,
@@ -34718,7 +34904,7 @@ mod up_facts_tests {
             peer_hat: None,
             #[cfg(all(feature = "link-facts", feature = "listen"))]
             accepted: false,
-            #[cfg(feature = "link-loss-detail")]
+            #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
             declared_to: false,
             #[cfg(feature = "queryable")]
             generation: 0,

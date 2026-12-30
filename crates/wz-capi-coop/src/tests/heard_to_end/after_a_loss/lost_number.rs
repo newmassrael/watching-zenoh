@@ -429,17 +429,19 @@ fn passes(sim: &Sim, engine: &IpEngine, ms: u64) {
 }
 
 /// Each message let go of for a number nobody said the key of is counted once, whatever its kind and
-/// however often the number is named, whether or not anything of the session would have heard it; it is
-/// no message the session lost on its way out, and the link's end takes nothing of the count. The
+/// however often the number is named, whether or not anything of the session would have heard it, and
+/// in no other count of what the session let go of; it is no message the session lost on its way out,
+/// and the link's end takes nothing of the count. The
 /// CONTROL is the number once its key is said, which counts nothing. Turned red by a message let go of
 /// past the one place that counts it (`Session::number_unread`), or by a count of the link's.
-#[cfg(feature = "link-facts")]
+#[cfg(feature = "session-counts")]
 #[test]
 fn each_message_of_a_number_nobody_said_is_counted_once() {
     use wz_capi_port::SessionApi;
     let counts = |engine: &IpEngine| {
-        let counts = SessionApi::session_link_counts(engine);
-        (counts.unread_key_lost, counts.messages_lost_since_open)
+        let counts = SessionApi::session_counts(engine).expect("the session is open");
+        assert_eq!(counts.messages_dropped, 0, "{counts:?}");
+        (counts.unread_key_dropped, counts.messages_lost)
     };
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -556,6 +558,62 @@ fn a_silent_peer_is_asked_a_few_times_and_keeps_its_link() {
             says(&sim, &engine, &peer, by_number("push"));
             assert_eq!(taken(&heard), [(KEY.to_owned(), 1)], "{what}");
             warnings::take();
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
+/// A number first named while the peer is asked for what it declares is asked for beside that ask, with
+/// no clock moved, and others named with it are not: one ask, made again once the wait for the first is
+/// over. The key heard from the peer meanwhile has the next value handed. Turned red by an ask for a
+/// number that waits for the end of the other (`Reask::unread`), and by one for each message.
+#[test]
+fn a_number_first_named_beside_another_ask_is_asked_for_at_once() {
+    each_seed(|seed| {
+        for (gap, says_key) in [
+            (ReliableGapReconnect::Off, true),
+            (ReliableGapReconnect::Off, false),
+            (ReliableGapReconnect::UntilDeclarationsSynced, true),
+            (ReliableGapReconnect::UntilDeclarationsSynced, false),
+        ] {
+            let what = format!("{gap:?}, says {says_key} (seed {seed:#x})");
+            let sim = Sim::new(seed);
+            let (engine, peer) = dialled_a_silent(&sim, gap, WhatAmI::Peer);
+            let heard = hears(&engine);
+            sim.rest(&engine);
+            let asks = || peer.seen(|seen| seen.interest_ids.len());
+            let before = asks();
+            if gap == ReliableGapReconnect::Off {
+                // A declaration by a number nobody said the key of has all of them asked for.
+                says(&sim, &engine, &peer, by_number("token"));
+            } else {
+                peer.send(Command::SkipReliable);
+                peer.push("beside/key", b"\x09");
+                sim.rest(&engine);
+                for _ in 0..ROUTER_LEASE_MS / 250 {
+                    if asks() == before {
+                        passes(&sim, &engine, 250);
+                    }
+                }
+            }
+            assert_eq!(asks(), before + 1, "CONTROL: asked for all, {what}");
+            for number in [NUMBER, NUMBER + 1, NUMBER, NUMBER + 2] {
+                peer.send(Command::PushById(number, None, b"\x01"));
+                sim.rest(&engine);
+            }
+            assert_eq!(asked(&peer, NUMBER), 1, "{what}");
+            assert_eq!(asks(), before + 2, "no other, {what}");
+            assert_eq!(taken(&heard), [], "CONTROL: {what}");
+            if says_key {
+                peer.send(Command::DeclareKeyexpr(NUMBER, KEY));
+                says(&sim, &engine, &peer, by_number("push"));
+                assert_eq!(taken(&heard), [(KEY.to_owned(), 1)], "{what}");
+            } else {
+                passes(&sim, &engine, ANSWER_MS + 250);
+                says(&sim, &engine, &peer, by_number("push"));
+                assert_eq!(asked(&peer, NUMBER), 2, "{what}");
+            }
+            assert_eq!(engine.faces_up(), 1, "{what}");
             SessionDrive::close(&*engine);
         }
     });

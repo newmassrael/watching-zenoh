@@ -269,20 +269,27 @@ pub trait MessageCount {
     #[cfg(feature = "link-loss-count")]
     fn count_lost(&self);
 
-    /// `lifetime-counts` — the link's transport counters. Required, so no link is left out of
-    /// the session's totals by a provided zero.
-    #[cfg(feature = "lifetime-counts")]
+    /// `lifetime-counts` — the link's transport counters, in a build whose links keep them
+    /// (`transport-stats` of `wz-session-core`). Required, so no link is left out of the session's
+    /// totals by a provided zero.
+    #[cfg(wz_link_stats)]
     fn stats(&self) -> wz_session_core::stats::TransportStatsReport;
 
     /// `lifetime-counts` — what the link counted so far, its loss and its counters read at once.
     #[cfg(feature = "lifetime-counts")]
     fn totals(&self) -> LinkTotals {
-        LinkTotals::of(self.loss(), self.stats())
+        let lost = LinkTotals::lost(self.loss());
+        #[cfg(wz_link_stats)]
+        let lost = LinkTotals {
+            stats: self.stats(),
+            ..lost
+        };
+        lost
     }
 }
 
 /// What a link counted over its life, kept past it (`lifetime-counts`): what the session handed
-/// it that it did not carry, and its transport counters. Summed over a session's links, those up
+/// it that it did not carry, and its transport counters where the build keeps them. Summed over a session's links, those up
 /// and those let go of, it is what the session counted since its open, which no link's life ends.
 #[cfg(feature = "lifetime-counts")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -293,17 +300,19 @@ pub struct LinkTotals {
     /// life's count added as it ends.
     pub lost_messages: u64,
     /// The transport counters (`commons/zenoh-stats/src/stats.rs` @ `fn init_stats`).
+    #[cfg(wz_link_stats)]
     pub stats: wz_session_core::stats::TransportStatsReport,
 }
 
 #[cfg(feature = "lifetime-counts")]
 impl LinkTotals {
-    /// What one link counted: its loss and its transport counters, read at once.
-    pub fn of(loss: LinkLoss, stats: wz_session_core::stats::TransportStatsReport) -> Self {
+    /// What one link lost, with no transport counter read.
+    pub fn lost(loss: LinkLoss) -> Self {
         Self {
             lost_frames: loss.frames,
             lost_messages: loss.messages_this_life,
-            stats,
+            #[cfg(wz_link_stats)]
+            stats: wz_session_core::stats::TransportStatsReport::default(),
         }
     }
 
@@ -311,6 +320,7 @@ impl LinkTotals {
     pub fn absorb(&mut self, other: &Self) {
         self.lost_frames = self.lost_frames.saturating_add(other.lost_frames);
         self.lost_messages = self.lost_messages.saturating_add(other.lost_messages);
+        #[cfg(wz_link_stats)]
         self.stats.absorb(&other.stats);
     }
 }
@@ -374,7 +384,7 @@ pub trait LinkCounts {
         false
     }
 
-    /// `lifetime-counts` — what the link counted so far (its loss and its transport counters),
+    /// `lifetime-counts` — what the link counted so far ([`LinkTotals`]),
     /// `None` where it could not be read: provided as that, for a record that keeps no count.
     #[cfg(feature = "lifetime-counts")]
     fn link_totals(&self) -> Option<LinkTotals> {
@@ -574,6 +584,17 @@ pub trait FaceWire: FaceSession {
 
     /// What a wait for room on the link waits on, when its stack gives one.
     fn room_wait(&self) -> Option<WaitOn>;
+
+    /// Whether the link lies on a transport of the program's, whose room comes of the program's own
+    /// calls. Its stack may name the wait for its input alone: a datagram link names none for room it
+    /// does not wait for.
+    fn by_the_program(&self) -> bool {
+        let waits = [self.input_wait(), self.room_wait()];
+        waits
+            .into_iter()
+            .flatten()
+            .any(|on| matches!(on, WaitOn::AppLink(_)))
+    }
 
     /// How long until the link is to be stepped whatever input comes
     /// ([`SessionDatagramLink::step_due_ms`]): what bounds a wait on its input. The provided form
@@ -6724,15 +6745,17 @@ impl<
     /// (`FaceSite::leave_while`). A link whose stack runs timers of its own (QUIC's) bounds the
     /// wait by the next of them, which its next turn runs. The turn that finds no link owing ends
     /// every link ([`Self::finish_end`]), but for one `leaves` names, which it does not wait for: the
-    /// link is left owing, and its session's caller gives it its further turns. With no `on` the
-    /// caller makes no wait: a link that owes still, and `leaves` does not name, is ended by this
-    /// turn as by one past its due, what it owes counted lost.
+    /// link is left owing, and its session's caller gives it its further turns. One `once` names, of
+    /// its place and whether it is the program's ([`FaceWire::by_the_program`]), is offered what it
+    /// holds once: where it owes still, and `leaves` does not name it, it is ended by this turn as by one
+    /// past its due, what it owes counted lost.
     #[inline(never)]
     pub fn close_turn<P: FacePlaces<K, N>>(
         &self,
         faces: &P,
         now: u64,
-        mut on: Option<&mut OwingWaits>,
+        on: &mut OwingWaits,
+        once: impl Fn(usize, bool) -> bool,
         leaves: &impl LeavesOwing,
     ) -> DrainTurn {
         // Its one link's own end drains the close.
@@ -6745,14 +6768,15 @@ impl<
         let mut read_by = 0;
         #[cfg(wz_link_steps)]
         let mut step_us = None::<u64>;
-        for wire in faces.placed().filter_map(|(_, place)| place.link.wire()) {
+        let placed = faces.placed();
+        for (at, wire) in placed.filter_map(|(at, place)| Some((at, place.link.wire()?))) {
             match wire.close_turn(now) {
                 CloseTurn::Owes { due_us } if leaves.leaves(&wire) => read_by = read_by.max(due_us),
                 CloseTurn::Owes { due_us } => {
-                    let Some(on) = on.as_deref_mut() else {
+                    if once(at, wire.by_the_program()) {
                         let _ = wire.close_turn(u64::MAX);
                         continue;
-                    };
+                    }
                     first_due = first_due.min(due_us);
                     // A link no wait is made on is looked at again at the next tick.
                     if let Some(wait) = wire.room_wait().map(LinkWait::room) {
@@ -7584,8 +7608,13 @@ mod tests {
         fn end<W: LinkWaits>(&mut self, drain: CloseDrain<'_, W>, now_us: impl Fn() -> u64) -> u64 {
             self.links.tell_end(&mut self.table);
             let read_by = drain_closes(drain, |clock, on| {
-                self.links
-                    .close_turn(&self.table, clock.at(now_us()), Some(on), &WaitsForEach)
+                self.links.close_turn(
+                    &self.table,
+                    clock.at(now_us()),
+                    on,
+                    |_, _| false,
+                    &WaitsForEach,
+                )
             });
             for at in 0..FacePlaces::<F>::places(&self.table) {
                 if let Some(face) = FacePlaces::<F>::face_mut(&mut self.table, at) {
@@ -8780,6 +8809,7 @@ mod tests {
     /// (`crate::dial::begin`).
     #[test]
     fn a_dial_begins_at_an_address_or_refuses_a_name_it_cannot_reach() {
+        use wz_session_core::link::{LinkCause, LinkCauseKind};
         use wz_session_core::transport_refusal::DialRefused;
 
         let (_, v4) = loopbacks();
@@ -8795,10 +8825,10 @@ mod tests {
         assert_eq!(*hosts.dialled.borrow(), vec![v4]);
 
         let nowhere = Hosts::new(&[]);
-        assert_eq!(
-            named_dial(&nowhere).err(),
-            Some(Refusal::Link(LinkOpenError::Refused))
-        );
+        // The refusal alone in a build that tells no cause (`LinkOpenError::told_by`).
+        let not_found =
+            LinkOpenError::Refused.told_by(|| LinkCause::new(LinkCauseKind::NameNotFound, 0));
+        assert_eq!(named_dial(&nowhere).err(), Some(Refusal::Link(not_found)));
         assert!(nowhere.dialled.borrow().is_empty());
 
         let hosts = Hosts::new(&[(v4, Says::UnderWay)]);
@@ -10928,7 +10958,7 @@ mod tests {
             self.fetch_add(1, Ordering::SeqCst);
         }
 
-        #[cfg(feature = "lifetime-counts")]
+        #[cfg(wz_link_stats)]
         fn stats(&self) -> wz_session_core::stats::TransportStatsReport {
             counted_totals(u64::from(self.load(Ordering::SeqCst))).stats
         }
@@ -13542,15 +13572,18 @@ mod tests {
     }
 
     /// What a test's link that counted `counted` reads as its totals: as many frames lost, twice
-    /// as many messages, and as many bytes sent.
+    /// as many messages, and as many bytes sent where its transport counters are kept.
     #[cfg(feature = "lifetime-counts")]
     fn counted_totals(counted: u64) -> LinkTotals {
-        let mut stats = wz_session_core::stats::TransportStatsReport::default();
-        stats.tx.bytes = usize::try_from(counted).unwrap_or(usize::MAX);
         LinkTotals {
             lost_frames: counted,
             lost_messages: counted * 2,
-            stats,
+            #[cfg(wz_link_stats)]
+            stats: {
+                let mut stats = wz_session_core::stats::TransportStatsReport::default();
+                stats.tx.bytes = usize::try_from(counted).unwrap_or(usize::MAX);
+                stats
+            },
         }
     }
 

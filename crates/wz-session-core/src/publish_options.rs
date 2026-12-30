@@ -579,6 +579,23 @@ impl<'a> PublishOptions<'a> {
         }
     }
 
+    /// Whether the publish is refused for the report of its sends it states, by an engine that
+    /// reports none of it, whether or not its legs are `noted`: a report its caller asked refuses it,
+    /// and one the publish goes on without does not (`LinkReport::goes_without`).
+    #[inline]
+    pub fn report_refused(&self, noted: bool) -> bool {
+        #[cfg(feature = "link-report")]
+        {
+            self.link_report
+                .is_some_and(|report| !report.goes_without(noted))
+        }
+        #[cfg(not(feature = "link-report"))]
+        {
+            let _ = (self, noted);
+            false
+        }
+    }
+
     /// Pin the reliability hint.
     pub fn with_reliability(mut self, reliability: Reliability) -> Self {
         self.reliability = reliability;

@@ -2048,15 +2048,23 @@ impl OpenRefused {
     /// [`Self::code`] as `z_open` answers it, the endpoint that names no interface told beside it:
     /// its code says a link did not open, and the open leaves no session to ask which.
     fn answered(self) -> ZResult {
-        #[cfg(all(unix, feature = "link-udp", feature = "call-cause"))]
-        if let Self::NoInterface(slot) = self {
+        #[cfg(feature = "call-cause")]
+        {
             use crate::call_cause::{because, Why};
             use wz_session_core::link::LinkCauseKind;
             use wz_session_core::link_restriction::LinkSlot;
+            let slot = match self {
+                #[cfg(all(unix, feature = "link-udp"))]
+                Self::NoInterface(slot) => slot,
+                // The one group the session's keys name.
+                Self::UnpinnedGroup => LinkSlot::group(0),
+                _ => return self.code(),
+            };
             let mut why = Why::of(LinkCauseKind::Endpoint);
             why.slot = slot.map(LinkSlot::get);
-            return because(self.code(), why);
+            because(self.code(), why)
         }
+        #[cfg(not(feature = "call-cause"))]
         self.code()
     }
 }
@@ -2341,6 +2349,11 @@ fn read_asked<'cfg>(
     // zenoh-pico's listen has no link for it.
     if policy.multicast_link_requires_iface() && open.link == Some(UdpLink::UnpinnedGroup) {
         cold_path();
+        let shown = wz_session_core::endpoint::ShownEndpoint(open.listen.unwrap_or_default());
+        wz_session_core::diag_warn!(
+            "z_open: the endpoint {shown} is refused: a group to listen on names its interface \
+             (iface)"
+        );
         return Err(OpenRefused::UnpinnedGroup);
     }
     // A build without the multicast transport has no link for a group.
@@ -9929,7 +9942,7 @@ mod coop_open_refusal_tests {
                     Why {
                         kind: cause.kind,
                         native: cause.native,
-                        links_lost: 0,
+                        links_failed: 0,
                         slot: at.slot().map(|slot| slot.get()),
                     },
                     "{open:?}"

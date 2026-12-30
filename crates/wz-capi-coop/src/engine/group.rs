@@ -2584,16 +2584,6 @@ impl<
             .saturating_add(u64::try_from(dropped).unwrap_or(u64::MAX))
     }
 
-    /// What of [`Self::messages_lost_this_life`] the session has not kept beside its links yet: nothing
-    /// once the join's end was read, which keeps them (`LinkSupervisor::retire_lost`).
-    #[cfg(feature = "link-facts")]
-    pub(super) fn messages_unretired(&self) -> u64 {
-        if self.finished().is_none() {
-            return 0;
-        }
-        self.messages_lost_this_life()
-    }
-
     /// Count one message for the group that the session dropped before it reached the group's send
     /// part, among those the group's link told it it dropped.
     #[cfg(all(feature = "link-facts", any(wz_behind_waiters, wz_face_writes)))]
@@ -2659,16 +2649,19 @@ impl<
         self.ended_totals()
     }
 
-    /// What this join of the group counted, whatever its state: its transport counters, as the
-    /// session's transport counters sum them (`Session::transport_stats`), and what its link lost
-    /// in the join's life. Read as its end is read, for the session to retire, before a join of
+    /// What this join of the group counted, whatever its state: what its link lost in the join's
+    /// life, and its transport counters where the build keeps them, as the session's transport
+    /// counters sum them (`Session::transport_stats`). Read as its end is read, for the session to retire, before a join of
     /// the group again places fresh counters in the group's row.
     #[cfg(feature = "session-counts")]
     pub(super) fn ended_totals(&self) -> wz_runtime_coop::faces::LinkTotals {
         wz_runtime_coop::faces::LinkTotals {
-            lost_frames: self.link_loss().frames,
-            lost_messages: self.messages_lost_this_life(),
+            #[cfg(feature = "transport-stats")]
             stats: self.stats_report(),
+            ..wz_runtime_coop::faces::LinkTotals::lost(wz_runtime_coop::faces::LinkLoss {
+                messages_this_life: self.messages_lost_this_life(),
+                ..self.link_loss()
+            })
         }
     }
 
@@ -3498,19 +3491,20 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let form = wz_session_core::policy::ErrForm::of(&self.actions.params.policy);
         while let Some(first) = finals.nth(0) {
             let fit = if self.judges_each() {
-                super::owed_finals::Together::NONE
+                Together::NONE
             } else {
                 finals.together(form, |bytes| self.holds_together(bytes))
             };
-            if fit.ends == 0 {
+            if fit.messages == 0 {
                 if !self.send_end(&first) {
                     return false;
                 }
                 finals.let_go(1);
                 continue;
             }
-            let write =
-                |out: &mut wz_session_core::tx_buf::Layout<'_>| finals.write(fit.ends, form, out);
+            let write = |out: &mut wz_session_core::tx_buf::Layout<'_>| {
+                finals.write(fit.messages, form, out)
+            };
             let ends = OutboundMessage::response_final(
                 first.qos(),
                 true,
@@ -3520,13 +3514,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             if reply_offer(self.write(&ends, RoomAsk::Tries)) == ReplyOffer::Refused {
                 return false;
             }
-            finals.let_go(fit.ends);
+            finals.let_go(fit.messages);
         }
         finals.is_empty()
     }
 
     /// Whether the egress rules of a governed group judge each message sent, so none shares another's.
-    #[cfg(wz_owes_answers)]
+    #[cfg(any(wz_owes_answers, wz_replies_together))]
     fn judges_each(&self) -> bool {
         #[cfg(feature = "access-acl-multicast")]
         return self.judges_egress();
@@ -4406,6 +4400,54 @@ fn put_facts<'f>(
     )
 }
 
+/// The messages one frame of a group takes together, and the bytes they are written as.
+#[cfg(any(wz_owes_answers, wz_replies_together))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Together {
+    pub(super) messages: usize,
+    pub(super) bytes: usize,
+}
+
+#[cfg(any(wz_owes_answers, wz_replies_together))]
+impl Together {
+    /// None: the first leaves in datagrams of its own.
+    pub(super) const NONE: Self = Self {
+        messages: 0,
+        bytes: 0,
+    };
+
+    /// Take one more message, of `bytes`, where the frame `holds` as many as it is written in with
+    /// those taken: whether it did.
+    pub(super) fn takes(&mut self, bytes: usize, holds: &impl Fn(usize) -> bool) -> bool {
+        let bytes = self.bytes.saturating_add(bytes);
+        let takes = holds(bytes);
+        if takes {
+            self.messages = self.messages.wrapping_add(1);
+            self.bytes = bytes;
+        }
+        takes
+    }
+}
+
+/// The reply of `answer`, one its maker sends after that of `parts`, where it goes as that one goes:
+/// under its key, with its QoS, and stamped by nobody.
+#[cfg(wz_replies_together)]
+fn reply_after<'p>(
+    parts: &ReplyParts<'p>,
+    answer: &'p wz_session_core::query_sink::AnswerParts<'p>,
+) -> Option<ReplyParts<'p>> {
+    let alike = answer.key.is_none_or(|key| key == parts.keyexpr)
+        && answer.qos == Some(parts.qos)
+        && !answer.wants_stamp();
+    alike.then_some(ReplyParts {
+        kind: wz_session_core::reply_stage::PartsKind::Reply {
+            answer,
+            stamp: None,
+        },
+        ..*parts
+    })
+}
+
 /// Whether the group had room for a message whose send came to `sent`, or will have none for it
 /// however often it is sent.
 fn found_room(sent: PushOutcome) -> bool {
@@ -4602,6 +4644,90 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         );
         sink.send_reply_parts(parts);
         sink.queue().1.get()
+    }
+
+    /// Send the reply `parts` with as many of those its maker sends after it
+    /// (`AnswerParts::after`) as one datagram holds beside it, each of which `admits`, `most` with it, in
+    /// one message offered once, and answer how many went: a socket is charged for each datagram it
+    /// holds, and a member's is read no faster for an answer in many. `None`, with nothing sent, for a reply that leaves alone
+    /// ([`Self::reply`]): one that is to leave at once, one no other rides with, and one its writer
+    /// refuses with those.
+    #[cfg(wz_replies_together)]
+    #[inline(never)]
+    pub(super) fn replies(
+        &self,
+        parts: &ReplyParts<'_>,
+        most: usize,
+        admits: &dyn Fn(&ReplyParts<'_>) -> bool,
+    ) -> Option<Result<usize, ReplyError>> {
+        use wz_session_core::lent_response::ResponseWriter;
+        use wz_session_core::tx_buf::Layout;
+        let wz_session_core::reply_stage::PartsKind::Reply { answer, .. } = parts.kind else {
+            return None;
+        };
+        let after = answer.after?;
+        if parts.qos.is_express() || self.judges_each() {
+            return None;
+        }
+        #[cfg(feature = "group-key-form")]
+        let list = (self.facts().list.as_ref()).and_then(GroupList::naming);
+        let encoded = |parts: &ReplyParts<'_>, out: &mut Layout<'_>| {
+            #[cfg(feature = "group-key-form")]
+            let writer = match list {
+                Some(ids) => wz_session_core::multicast_tx::multicast_reply_writer(parts, ids),
+                None => ResponseWriter::new(parts).ok(),
+            };
+            #[cfg(not(feature = "group-key-form"))]
+            let writer = ResponseWriter::new(parts).ok();
+            // Refused as a field past its bound is: the reply is not one the wire carries.
+            writer
+                .ok_or(sce_forge_runtime::codec::CodecError::LengthOutOfRange)?
+                .write_wire(out)
+        };
+        let mut fit = Together::NONE;
+        let mut rides = |parts: &ReplyParts<'_>| {
+            let mut out = Layout::count();
+            fit.messages < most
+                && encoded(parts, &mut out).is_ok()
+                && fit.takes(out.counted(), &|bytes| self.holds_together(bytes))
+        };
+        if !rides(parts) {
+            return None;
+        }
+        after.each(&mut |answer| {
+            reply_after(parts, answer).is_some_and(|next| admits(&next) && rides(&next))
+        });
+        let behind = fit.messages.checked_sub(1).filter(|behind| *behind > 0)?;
+        let write = |out: &mut Layout<'_>| {
+            encoded(parts, out)?;
+            let mut left = behind;
+            let mut wrote = Ok(());
+            after.each(&mut |answer| {
+                let Some(next) = reply_after(parts, answer).filter(|_| left > 0) else {
+                    return false;
+                };
+                left = left.saturating_sub(1);
+                wrote = encoded(&next, out);
+                wrote.is_ok()
+            });
+            wrote
+        };
+        let sent = wz_session_core::multicast_tx::multicast_tx_reply_written(
+            parts,
+            || fit.bytes,
+            &write,
+            |message| self.send(message, RoomAsk::Tries),
+        );
+        match reply_offer(sent) {
+            ReplyOffer::Unwritten => return None,
+            ReplyOffer::Refused => self.count_reply_drop(),
+            _ => {}
+        }
+        if sent == PushOutcome::Pushed {
+            after.went(behind);
+            return Some(Ok(fit.messages));
+        }
+        Some(Err(ReplyError::NoRoom))
     }
 
     /// Send the Final of the query `rid`, of `qos`, at once, as a reply is: dropped and counted where
@@ -5767,24 +5893,41 @@ impl<
         }
     }
 
-    /// Whether what no node said again by the end of its lease ends now
-    /// (`MulticastDispatcher::takes_overdue`). Under the session's lock.
+    /// Whether a node had till now to say again what it declares, and, where one had, whether the
+    /// group is to be asked now as well (`MulticastDispatcher::takes_overdue`). Under the session's
+    /// lock.
     #[cfg(feature = "liveliness")]
-    pub(super) fn takes_overdue(&self) -> bool {
-        self.member_table().is_some_and(MemberTable::takes_overdue)
+    pub(super) fn takes_overdue(&self) -> Option<bool> {
+        self.member_table()?.takes_overdue()
     }
 
-    /// The tag of the first member past the one tagged `after` whose node is still waited for to say
-    /// what it declares, and ends what it does not (`MulticastDispatcher::next_waited`). Under the
-    /// session's lock.
+    /// The tag of the first member past the one tagged `after` whose node did not answer in the time
+    /// it had, and whether what it said under no name of its own ends
+    /// (`MulticastDispatcher::next_overdue`). Under the session's lock.
     #[cfg(feature = "liveliness")]
     #[cold]
-    pub(super) fn next_waited(&self, after: u64) -> Option<u64> {
+    pub(super) fn next_overdue(&self, after: u64) -> Option<(u64, bool)> {
         // A tag is its row counted from one, so the row past it is the tag itself.
-        member_tag(
-            self.member_table()?
-                .next_waited(usize::try_from(after).ok()?)?,
-        )
+        let past = usize::try_from(after).ok()?;
+        let (row, ends) = self.member_table()?.next_overdue(past)?;
+        Some((member_tag(row)?, ends))
+    }
+
+    /// Whether the member the JOIN heard last admitted goes on in the life it was let go of in
+    /// (`MulticastDispatcher::goes_on`). Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn goes_on(&self) -> bool {
+        self.member_table().is_some_and(MemberTable::goes_on)
+    }
+
+    /// Whether the member tagged `sender` may have gone on where it is read as one that began again
+    /// (`MulticastDispatcher::doubted_at`). Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    #[cold]
+    pub(super) fn is_doubted(&self, sender: u64) -> bool {
+        member_row(sender)
+            .zip(self.member_table())
+            .is_some_and(|(row, table)| table.doubted_at(row))
     }
 
     /// Whether what the member whose records are handed under the tag `sender` says in answer to an
@@ -6771,12 +6914,13 @@ impl<
         }
     }
 
-    /// Have the walk of the step [`Self::walk_begins`] began wait once in the group's receive
+    /// Have the walk of the step [`Self::walk_begins`] began wait once in the group's receive, and
+    /// read all the group holds after it where it `drains` it
     /// (`wz_session_core::group_step::GroupStep::waits_once`).
-    pub(super) fn waits_once(&mut self) {
+    pub(super) fn waits_once(&mut self, drains: bool) {
         // SAFETY: as `Self::place_mut`.
         if let Some(step) = unsafe { self.row.place.as_mut() }.step.as_mut() {
-            step.waits_once();
+            step.waits_once(drains);
         }
     }
 

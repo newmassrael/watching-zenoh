@@ -385,7 +385,7 @@ pub(super) fn transfer<
     let Some(face) = core.engine.transport.links.face_mut(&mut core.faces, at) else {
         return TurnEnd::Kept;
     };
-    #[cfg(feature = "link-loss-detail")]
+    #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
     face.facts.declare_to();
     let replay = &mut face.replay;
     replay.next = next;

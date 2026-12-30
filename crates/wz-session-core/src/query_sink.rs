@@ -432,6 +432,22 @@ pub struct AnswerParts<'a> {
     /// A QoS of this answer's own, which overrides the query's; `None` inherits it.
     #[cfg(feature = "storage-profile")]
     pub qos: Option<crate::sample::QosLevel>,
+    /// The answers its maker sends after it, which a place that sends several in one message may send
+    /// with it; `None` for one whose maker names none.
+    #[cfg(feature = "replay-cache")]
+    pub after: Option<&'a dyn AnswersAfter>,
+}
+
+/// The answers the maker of one sends after it, in their order ([`AnswerParts::after`]): what a group,
+/// whose every message is a datagram each member's socket is charged for whole, fills a datagram with.
+#[cfg(feature = "replay-cache")]
+pub trait AnswersAfter {
+    /// Call `each` with them, the next first, until it answers `false`.
+    fn each(&self, each: &mut dyn FnMut(&AnswerParts<'_>) -> bool);
+
+    /// The first `count` of them left with the answer they come after, so their maker sends them no
+    /// more.
+    fn went(&self, count: usize);
 }
 
 impl<'a> AnswerParts<'a> {
@@ -450,7 +466,16 @@ impl<'a> AnswerParts<'a> {
             source_info: None,
             #[cfg(feature = "storage-profile")]
             qos: None,
+            #[cfg(feature = "replay-cache")]
+            after: None,
         }
+    }
+
+    /// These parts, after which their maker sends the answers of `after`.
+    #[cfg(feature = "replay-cache")]
+    pub const fn before(mut self, after: &'a dyn AnswersAfter) -> Self {
+        self.after = Some(after);
+        self
     }
 
     /// The answer of these parts under the query's own key, sent as named: what a test states of a
