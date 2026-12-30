@@ -412,7 +412,7 @@ mod tests {
 
     /// A config whose `group-key-form` is `shared` opens only with a dictionary, and is refused by the
     /// one code of a `shared` form with none, whether its links' form is `shared` too, and whether it
-    /// states other key ids or nothing of them. The CONTROLs are the same config under `whole`, and
+    /// states other key ids, nothing of them, or a dictionary of no entry. The CONTROLs are the same config under `whole`, and
     /// with a dictionary. Turned red by an open that names its groups' keys whole though told of a list
     /// (`shared_key_ids::check_groups`), or that answers a form of its groups as one the build lacks
     /// (`form_refused`).
@@ -440,6 +440,11 @@ mod tests {
             assert_eq!(admit_none(&policy), opens, "{links:?} {form:?}");
             let judged = admit_at_open(&state, &policy, &limits).map(|_| ());
             assert_eq!(judged, opens, "{links:?} {form:?}");
+            let none: [(u16, &str); 0] = [];
+            let mut empty = ConfigState::default();
+            empty.beside_mut().key_ids.ids = Some(KeyIds::new(none).expect("valid"));
+            let judged = admit_at_open(&empty, &policy, &limits).map(|_| ());
+            assert_eq!(judged, opens, "no entry, {links:?} {form:?}");
         }
         state.beside_mut().key_ids.ids = Some(KeyIds::new([(40, "lab/rig")]).expect("valid"));
         for (links, form, _) in forms {
