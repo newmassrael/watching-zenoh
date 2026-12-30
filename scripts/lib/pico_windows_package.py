@@ -22,6 +22,7 @@ width of Windows: x64 and x86.
     pico_windows_package.py --type-check-release
     pico_windows_package.py --type-check-shipped PLATFORM
     pico_windows_package.py --dll-check-release [--plans DIR]
+    pico_windows_package.py --dll-check-shipped x64|x86
     pico_windows_package.py --dll-repro ID [ID ...] [--arch x64|x86]
     pico_windows_package.py --compare-builds A B
     pico_windows_package.py --check [--notes DIR]
@@ -120,6 +121,9 @@ native libraries a Linux host cannot compile for Windows (`UNBUILT_LINKS`, Mbed 
 are stood in for and their symbols left unresolved, so what is read is the DLL less their objects,
 which the Windows package job reads. Layer C1pd runs it. One verdict line each; exit 1 when any
 failed.
+
+`--dll-check-shipped x64|x86` is the same check of the profile that ships alone, for one width, with no
+switch arm: what a landing that can break that link waits for (`land_compiles.py`, `WINDOWS_LINK`).
 
 `--dll-repro ID [ID ...] [--arch x64|x86]` builds the link `--dll-check-release` makes of each
 registered profile for each width `--arch` names (both when it names none) twice, each from
@@ -6282,7 +6286,14 @@ def dll_check_link(plan: dict, features: list[str], target: str, target_root: pa
     return reported_link(report, LIBRARY, f"{where} build"), place, made[-1]
 
 
-def dll_check(profiles: list[str], arches: list[str], plans: pathlib.Path | None = None) -> int:
+def shipped_dll_check(width: str) -> tuple[list[str], list[str]]:
+    """What `--dll-check-shipped` links, as `dll_check` takes it: the profile that ships, for `width`."""
+    if width not in RELEASE_DLL_CHECK_ARCHES:
+        raise Refusal(f"--dll-check-shipped takes one of {', '.join(RELEASE_DLL_CHECK_ARCHES)}, not {width!r}")
+    return [SHIPPED_PROFILE], [width]
+
+
+def dll_check(profiles: list[str], arches: list[str], plans: pathlib.Path | None = None, *, arms: bool = True) -> int:
     """`--dll-check-release`: each link `dll_check_commands` composes of each registered profile
     of `profiles` for each width of `arches`, on any host the target's standard library is
     installed on, the DLL and its import library held to `linked_findings` under the packaging rule
@@ -6296,7 +6307,7 @@ def dll_check(profiles: list[str], arches: list[str], plans: pathlib.Path | None
     of another check, is not linked, and says so; one that does not resolve with no row is a
     failure. Each link has its verdict line, an arm's with the seconds its link took; 1 when any
     failed. With `plans`, each host profile's links are held to its plan there (`<ID>.json`, `ordered_link`) and
-    what it places is said. A link that fails is refused (exit 2). The profile is resolved as `build` resolves it, and an environment
+    what it places is said. Without `arms` no switch arm is linked. A link that fails is refused (exit 2). The profile is resolved as `build` resolves it, and an environment
     that states a limit or a policy is refused as there. Each link of a host profile is a build
     the input digest is held to: one that leaves out a file the link's units or build scripts name
     is a failure of that link (`input_record`)."""
@@ -6363,7 +6374,7 @@ def dll_check(profiles: list[str], arches: list[str], plans: pathlib.Path | None
                     print(f"  pico-dll-check: {finding}", file=sys.stderr)
                 failed += bool(found)
                 say(f"pico-dll-check: {name} {arch} {where}: {'FAIL' if found else 'OK'}")
-        if arch not in SWITCH_ARM_ARCHES:
+        if not arms or arch not in SWITCH_ARM_ARCHES:
             continue
         off = wz_config.header_off_switches(decl, platform)
         for name in profiles:
@@ -12278,6 +12289,13 @@ def selftest() -> int:
     expect("the DLL check links every host profile for every width a package is made for",
            release_dll_checks() == (list(RELEASE_PROFILES), ["x64", "x86"])
            and set(RELEASE_DLL_CHECK_ARCHES) == set(ARCHES) and RELEASE_FORMS == ("single",))
+    try:
+        told = str(shipped_dll_check("arm"))
+    except Refusal as err:
+        told = str(err)
+    expect("a landing's link is the shipped profile's alone, for the width it names, and another word is refused",
+           [shipped_dll_check(width) for width in RELEASE_DLL_CHECK_ARCHES]
+           == [([SHIPPED_PROFILE], ["x64"]), ([SHIPPED_PROFILE], ["x86"])] and "not 'arm'" in told)
     expect("an x86 image (PE32) is read as an x64 one is",
            library_findings(pe_with_tables(system, ["z_open"], pe32=True)) == []
            and pe_imports(pe_with_tables(["bcrypt.dll"], [], pe32=True)) == ["bcrypt.dll"])
@@ -14481,6 +14499,8 @@ def main(argv: list[str]) -> int:
             return type_check([SHIPPED_PROFILE], [], list(RELEASE_FORMS), argv[2])
         if len(argv) in (2, 4) and argv[1] == "--dll-check-release" and argv[2:3] in ([], [PLANS_OPTION]):
             return dll_check(*release_dll_checks(), pathlib.Path(argv[3]).resolve() if len(argv) == 4 else None)
+        if len(argv) == 3 and argv[1] == "--dll-check-shipped":
+            return dll_check(*shipped_dll_check(argv[2]), arms=False)
         if len(argv) >= 3 and argv[1] == "--dll-repro":
             return dll_repro(*dll_repro_selection(argv[2:]))
         if len(argv) == 4 and argv[1] == "--compare-builds":
