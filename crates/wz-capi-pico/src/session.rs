@@ -9497,7 +9497,7 @@ fn open_refusal_why(refused: &wz_capi_coop::OpenError) -> Option<crate::call_cau
         OpenError::NoEndpoint => Some(Why::of(LinkCauseKind::Endpoint)),
         #[cfg(windows)]
         OpenError::NoWait { code } => Some(Why::with_native(
-            LinkCauseKind::Other,
+            LinkCauseKind::NoSocket,
             i32::from_ne_bytes(code.to_ne_bytes()),
         )),
         _ => None,
@@ -10156,8 +10156,9 @@ mod coop_open_refusal_tests {
         );
     }
 
-    /// Waits the host made none of answer a refusal of the system's. Turned red by the refusal
-    /// left to the arm of every other one, a failed transport.
+    /// Waits the host made none of answer a refusal of the system's, told as the host's that gave no
+    /// port with the system's number. Turned red by the refusal left to the arm of every other one, a
+    /// failed transport, or told of a cause unknown.
     #[cfg(windows)]
     #[test]
     fn waits_the_host_made_none_of_are_a_refusal_of_the_system() {
@@ -10165,6 +10166,13 @@ mod coop_open_refusal_tests {
             coop_open_refusal(&OpenError::NoWait { code: 1450 }),
             crate::result::Z_ERR_SYSTEM_GENERIC
         );
+        #[cfg(feature = "call-cause")]
+        {
+            use wz_session_core::link::LinkCauseKind;
+            let why = super::open_refusal_why(&OpenError::NoWait { code: 1450 });
+            let why = why.expect("the host's refusal says why");
+            assert_eq!((why.kind, why.native), (LinkCauseKind::NoSocket, 1450));
+        }
     }
 
     /// A heap with no room for a link's shared handle answers pico's out of memory. Turned red by
