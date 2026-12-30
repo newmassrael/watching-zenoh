@@ -1002,6 +1002,18 @@ fn tell_given_up(src: SocketAddr) {
     );
 }
 
+/// [`MulticastDispatcher::join_due_ms`] of a table of the debt `owes`, the pause after its last ask over
+/// at `paused_ms` and the group's lease `lease_ms`.
+#[inline]
+fn join_due_ms(owes: &JoinDebt, paused_ms: u64, lease_ms: u64) -> u64 {
+    if owes.is(JoinDebt::NONE) {
+        let beat_ms = lease_ms / NodeDebt::PAUSE_OF_LEASE;
+        owes.again.due_ms(paused_ms, beat_ms)
+    } else {
+        owes.leaves_ms()
+    }
+}
+
 /// The first instant after an ask made at `now_ms` a JOIN counts towards the next.
 fn pause_after(now_ms: u64, config: &MulticastConfig) -> u64 {
     crate::dues::deadline_after(now_ms, config.lease_ms / NodeDebt::PAUSE_OF_LEASE)
@@ -1022,6 +1034,106 @@ pub const JOIN_APART_MS: u64 = 100;
 /// node: past this many with no rest between them, one more is answered as one met again.
 const JOIN_SOON_MOST: u8 = 128;
 
+/// How what a node said in a life or at an address that is over goes on being asked for, each
+/// datagram of the ask and of the answer being one the group may lose: at beats of the group's lease
+/// ([`NodeDebt::PAUSE_OF_LEASE`] of them), none of which a JOIN of the node is waited for, up to
+/// that life's end or a lease after the address's, whichever node it is of. One that did not answer by
+/// then declares none of it any more.
+struct AskAgain(AtomicU8);
+
+impl AskAgain {
+    /// The bits of how many beats are left, 0 where nothing is asked for.
+    const LEFT: u8 = 0xf;
+    /// Beside them: the JOIN ahead of the first ask has yet to leave.
+    const FIRST: u8 = 1 << 4;
+    /// The JOIN of a beat left, and the host has yet to ask behind it.
+    const ASKS: u8 = 1 << 5;
+    /// The last beat is over, and the host has yet to let go of what was asked for.
+    const OVER: u8 = 1 << 6;
+    /// Beside it: the host was told so.
+    const TOLD: u8 = 1 << 7;
+
+    const fn none() -> Self {
+        Self(AtomicU8::new(0))
+    }
+
+    fn holds(&self) -> u8 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn left(&self) -> u8 {
+        self.holds() & Self::LEFT
+    }
+
+    /// Ask for up to `beats` of them, or as many as are left of another node's.
+    fn asks(&self, beats: u8) {
+        let left = self.left().max(beats.min(Self::LEFT));
+        self.0.store(Self::FIRST | left, Ordering::Relaxed);
+    }
+
+    /// Nothing is asked for any more.
+    fn ends(&self) {
+        self.0.store(0, Ordering::Relaxed);
+    }
+
+    /// Whether `word` stood, which it does no more.
+    fn takes(&self, word: u8) -> bool {
+        let held = self.holds();
+        self.0.store(held & !word, Ordering::Relaxed);
+        held & word != 0
+    }
+
+    /// Whether the host is told to ask, or that the last beat is over, which it is told once.
+    fn tells(&self) -> bool {
+        let held = self.holds();
+        let told = match held & (Self::OVER | Self::TOLD) {
+            0 => held & !Self::ASKS,
+            Self::OVER => (held & !Self::ASKS) | Self::TOLD,
+            // One the host left where it was: it keeps no token.
+            _ => held & !(Self::ASKS | Self::OVER | Self::TOLD),
+        };
+        if told != held {
+            self.0.store(told, Ordering::Relaxed);
+        }
+        held & Self::ASKS != 0 || told & Self::TOLD != 0
+    }
+
+    /// How many beats the next ask is away: the second follows soon, as one lost datagram is what it
+    /// is for, and each after it later.
+    fn apart(left: u8) -> u8 {
+        if left > 1 && left % 2 == 1 {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// When the JOIN of the next leaves, `paused_ms` being one beat of `beat_ms` after the last ask:
+    /// `u64::MAX` for none.
+    fn due_ms(&self, paused_ms: u64, beat_ms: u64) -> u64 {
+        match self.left() {
+            0 => u64::MAX,
+            left => paused_ms.saturating_add(u64::from(Self::apart(left) - 1) * beat_ms),
+        }
+    }
+
+    /// A JOIN left at `now_ms`, `due_ms` being [`Self::due_ms`]: whether an ask goes behind it.
+    fn joined(&mut self, now_ms: u64, due_ms: u64) -> bool {
+        let held = *self.0.get_mut();
+        let left = held & Self::LEFT;
+        if held & Self::FIRST != 0 {
+            *self.0.get_mut() = held & !Self::FIRST;
+            return true;
+        }
+        if now_ms < due_ms {
+            return false;
+        }
+        let left = left.saturating_sub(Self::apart(left));
+        *self.0.get_mut() = left | if left == 0 { Self::OVER } else { Self::ASKS };
+        left != 0
+    }
+}
+
 /// The JOIN a session owes the members it met since its last left: one debt, however many they are.
 /// One never met before is answered at once, whenever the last answer left: its first ask ends
 /// with no answer where the members it would ask are not known to it yet. One met again, at an
@@ -1034,6 +1146,8 @@ struct JoinDebt {
     apart_ms: u8,
     /// How many more JOINs answer members never met before at once ([`JOIN_SOON_MOST`]).
     soon_left: u8,
+    /// The asks one is owed ahead of that a node has yet to answer.
+    again: AskAgain,
     /// [`JOIN_AGAIN_MS`] after the last JOIN that answered; 0 before that.
     from_ms: u64,
     /// Until when a member that stood as this session joined answers the JOIN it opened with
@@ -1062,6 +1176,7 @@ impl JoinDebt {
             owes: AtomicU8::new(Self::NONE),
             apart_ms: Self::AGAIN_MS,
             soon_left: JOIN_SOON_MOST,
+            again: AskAgain::none(),
             from_ms: 0,
             opening_ms: 0,
         }
@@ -1140,8 +1255,9 @@ impl JoinDebt {
 
     /// Owe one ahead of an ask no JOIN of a member calls for, where none is owed: as far from the last
     /// that answered as those of members met again are, so however many addresses end, together or one
-    /// after another, the asks for them are as few.
-    fn owe_ahead_of_ask(&self) {
+    /// after another, the asks for them are as few. Asked again up to the `beats` of its lease's end.
+    fn owe_ahead_of_ask(&self, beats: u8) {
+        self.again.asks(beats);
         if self.is(Self::NONE) {
             self.owes
                 .store(Self::LATER | Self::UNTOLD, Ordering::Relaxed);
@@ -1738,7 +1854,10 @@ impl<'t, const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow> TableRef<'t, M
         // other reference to it is a shared one that writes nothing but cells, and the debt's one
         // such is its atomic word; the rest of it is written through `Self::exclusive` alone, which
         // borrows this handle mutably.
-        unsafe { &(*self.at.as_ptr()).owes_join }.leaves_ms()
+        unsafe {
+            let at = self.at.as_ptr();
+            join_due_ms(&(*at).owes_join, (*at).asks_from_ms, (*at).config.lease_ms)
+        }
     }
 
     /// The table, exclusively, while `_held` says its lock is: what a change of its rows is made
@@ -3069,6 +3188,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 }
                 let asks = counts && debt.asks();
                 let began_again = opened_anew && !judges_rejoin;
+                // What its old life said ends with that life's lease at the latest.
+                let life_ends_ms = peer.rx.lapse_due_ms().filter(|_| began_again);
                 if began_again {
                     debt.began_again();
                 }
@@ -3083,6 +3204,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 }
                 if opened_anew {
                     self.owes_join.owe(now_ms, true);
+                }
+                if let Some(ends_ms) = life_ends_ms {
+                    let beat_ms = (self.config.lease_ms / NodeDebt::PAUSE_OF_LEASE).max(1);
+                    let beats = ends_ms.saturating_sub(now_ms) / beat_ms;
+                    let beats = beats.clamp(1, NodeDebt::PAUSE_OF_LEASE) as u8;
+                    self.owes_join.owe_ahead_of_ask(beats);
                 }
                 let Some(peer) = self.peers.get_mut(idx) else {
                     return JoinMet {
@@ -3412,7 +3539,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// Whether the last ask is answered by every member it waits for, and its end is not told: the
     /// host tells it ([`Self::note_ask_ended`]).
     pub fn ends_ask(&self) -> bool {
-        self.asking() && !self.peers.iter().any(|peer| peer.debt.waits())
+        self.asking() && !self.waits()
     }
 
     /// The group was told the end of the last ask.
@@ -3445,15 +3572,54 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// When the JOIN the session owes the group leaves, on its step's clock: 0 at once, `u64::MAX`
-    /// where it owes none.
+    /// where it owes none, and is to ask no node again.
     pub fn join_due_ms(&self) -> u64 {
-        self.owes_join.leaves_ms()
+        join_due_ms(&self.owes_join, self.asks_from_ms, self.config.lease_ms)
     }
 
     /// The session's JOIN left by `now_ms`, and whether to every member met by now (`to_all`), or
     /// one was met since that may not have heard it.
     pub fn note_joined(&mut self, now_ms: u64, to_all: bool) {
+        let beat_ms = self.config.lease_ms / NodeDebt::PAUSE_OF_LEASE;
+        let due_ms = self.owes_join.again.due_ms(self.asks_from_ms, beat_ms);
         self.owes_join.left(now_ms, to_all);
+        if self.owes_join.again.left() == 0 {
+            return;
+        }
+        if !self.waits() {
+            self.owes_join.again.ends();
+        } else if self.owes_join.again.joined(now_ms, due_ms) {
+            self.asks_from_ms = pause_after(now_ms, &self.config);
+        }
+    }
+
+    /// Whether a node that stands is still waited for to say what it declares.
+    fn waits(&self) -> bool {
+        self.peers.iter().any(|peer| peer.debt.waits())
+    }
+
+    /// Whether the group is to be asked again now, behind a JOIN that left, or what was asked for let
+    /// go of ([`Self::takes_overdue`]): told once.
+    pub fn takes_ask(&self) -> bool {
+        self.owes_join.again.tells()
+    }
+
+    /// Whether the nodes asked for what they said in a life or at an address that is over had till now
+    /// to answer: what each that did not ([`Self::next_waited`]) is held to say under no name of its
+    /// own ends. Told once.
+    pub fn takes_overdue(&self) -> bool {
+        self.owes_join.again.takes(AskAgain::OVER)
+    }
+
+    /// Whether a node is asked again by the lease, and not at its JOINs alone.
+    pub fn asks_by_lease(&self) -> bool {
+        self.owes_join.again.left() != 0
+    }
+
+    /// The first row from `row` on of a node still waited for to say what it declares.
+    pub fn next_waited(&self, row: usize) -> Option<usize> {
+        let mut rows = self.peers.iter().enumerate().skip(row);
+        rows.find_map(|(at, peer)| (peer.stands() && self.debt_of(peer).waits()).then_some(at))
     }
 
     /// The link had no room for the JOIN [`Self::take_owed_join`] owed: it is owed still, to the
@@ -3496,7 +3662,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// declares no more. `unsaid` is whether its node said a token at another address it stands at
     /// that it did not at this one, asked for only of a member met beside one.
     pub fn note_answered(&self, row: usize, unsaid: impl FnOnce() -> bool) -> bool {
-        self.debt_at(row).is_some_and(|debt| debt.answered(unsaid))
+        let whole = self.debt_at(row).is_some_and(|debt| debt.answered(unsaid));
+        if whole && self.asks_by_lease() && !self.waits() {
+            self.owes_join.again.ends();
+        }
+        whole
     }
 
     /// The member at row `row` declared something by the number of a key this node did not hear it
@@ -3519,7 +3689,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     pub fn note_handed_on(&self, row: usize) {
         if let Some(debt) = self.debt_at(row) {
             debt.handed_on();
-            self.owes_join.owe_ahead_of_ask();
+            self.owes_join
+                .owe_ahead_of_ask(NodeDebt::PAUSE_OF_LEASE as u8);
         }
     }
 
@@ -7614,6 +7785,69 @@ mod tests {
         d.note_tokens_answered(second);
         assert!(d.note_answered(second, || false), "it is paid");
         assert_eq!(owed(&d), (false, false));
+    }
+
+    /// What a node said at an address that ended is asked for again by the lease where no answer ends it,
+    /// each ask behind a JOIN of its own, and is over a lease after the first; one answered is asked no
+    /// more. Of a life begun again at its address it is over with the lease of the life before. The
+    /// CONTROLs are no ask between two of them, and the end told once. Turned red by an ask made once
+    /// (`AskAgain::joined`), or by one that goes on once answered (`MulticastDispatcher::note_answered`).
+    #[test]
+    fn what_no_answer_ends_is_asked_again_by_the_lease_and_ends_with_it() {
+        const LEASE_MS: u64 = 8_000;
+        let asked_at = |begins_again: bool, answers_at: Option<usize>| {
+            let mut d = running_dispatcher::<2>(LEASE_MS);
+            let terms = |next_sn_reliable| JoinBaseline {
+                next_sn_reliable,
+                lease_ms: LEASE_MS,
+                ..sn0()
+            };
+            let met = d.ingest_join(ZID_A, SRC_A, terms(0), 0);
+            assert_eq!(met, JoinOutcome::Admitted);
+            d.note_joined(0, true);
+            let from = if begins_again {
+                let head = frame_head(true, 0);
+                let _ = d.admit_member_head(SRC_A, head, 0);
+                let met = d.ingest_join(ZID_A, SRC_A, terms(0), 5_000);
+                assert_eq!(met, JoinOutcome::Refreshed);
+                assert!(d.began_anew());
+                5_000
+            } else {
+                d.note_handed_on(0);
+                0
+            };
+            let mut asks = Vec::new();
+            for now_ms in from..from + 2 * LEASE_MS {
+                if now_ms >= d.join_due_ms() {
+                    d.note_joined(now_ms, true);
+                    let first = asks.is_empty();
+                    let told = d.takes_ask();
+                    if d.takes_overdue() {
+                        assert!(told && !d.takes_ask(), "CONTROL: told once");
+                        return (asks, Some(now_ms - from));
+                    }
+                    assert_eq!(told, !first, "the first goes behind the JOIN it is owed");
+                    d.note_asked(1, 1);
+                    asks.push(now_ms - from);
+                    if answers_at == Some(asks.len()) {
+                        d.note_tokens_answered(0);
+                        assert!(d.note_answered(0, || false));
+                    }
+                }
+            }
+            (asks, None)
+        };
+        let (asks, over) = asked_at(false, None);
+        let first = *asks.first().expect("it is asked");
+        assert!(first <= JOIN_APART_MS, "{first}");
+        let apart: Vec<_> = asks.iter().map(|at| at - first).collect();
+        assert_eq!(apart, [0, 1_000, 3_000, 5_000, 7_000]);
+        assert_eq!(over, Some(first + LEASE_MS));
+        assert_eq!(asked_at(false, Some(2)).0.len(), 2);
+        assert_eq!(asked_at(false, Some(2)).1, None, "answered");
+        let (asks, over) = asked_at(true, None);
+        assert_eq!(asks.len(), 3, "{asks:?}");
+        assert!(over.is_some_and(|over| over <= 3_100), "{over:?}");
     }
 
     /// A full table hears a node at the address it was met at last, the one it was heard from least
