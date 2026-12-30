@@ -3101,24 +3101,25 @@ mod tests {
     static BOUND_TX: ByteCells<34, 1> = ByteCells::new();
 
     /// A slot dial of a stream, plain or secure, waits for its connection no longer than its
-    /// dialler gave a link to open (`Bind::hold_dials_to`), refused then and its buffers back,
-    /// and has no bound where it was given none. Turned red by `IpStack::bind_initiator_in_for`
-    /// waiting for the stream with another bound than the one it was told (`made_within`).
+    /// dialler gave a link to open (`Bind::hold_dials_to`), refused then for the time run out and
+    /// its buffers back, and has no bound where it was given none. Turned red by
+    /// `IpStack::bind_initiator_in_for` waiting for the stream with another bound than the one it
+    /// was told (`made_within`), or one refused with another cause.
     #[cfg(feature = "session-slot")]
     #[test]
     fn a_slot_dial_is_held_to_the_time_its_dialler_gives() {
+        use wz_session_core::link::{LinkCause, LinkCauseKind};
+        // Told by its kind, in a build that keeps one (`call-cause`).
+        let run_out = LinkOpenError::Refused.told_by(|| LinkCause::new(LinkCauseKind::Timeout, 0));
         let waited = || SILENT_WAITED_US.swap(0, core::sync::atomic::Ordering::Relaxed);
         let mut stack =
             IpStack::<Datagrams, SilentDial>::new(NODE, &BOUND_RX, &BOUND_TX, SilentDial)
                 .with_tls(SilentDial);
-        assert!(matches!(
-            stack.bind(Locator::tcp(ROUTER)),
-            Err(LinkOpenError::Refused)
-        ));
+        assert_eq!(stack.bind(Locator::tcp(ROUTER)).err(), Some(run_out));
         assert_eq!(waited(), u64::MAX, "told nothing: no bound");
         stack.hold_dials_to(2_500);
         for to in [Locator::tcp(ROUTER), Locator::tls(ROUTER)] {
-            assert!(matches!(stack.bind(to), Err(LinkOpenError::Refused)));
+            assert_eq!(stack.bind(to).err(), Some(run_out));
             assert_eq!(waited(), 2_500_000);
         }
         assert_eq!((BOUND_RX.in_use(), BOUND_TX.in_use()), (0, 0));
