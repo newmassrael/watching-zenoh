@@ -1836,7 +1836,10 @@ impl World {
         feature = "query",
         feature = "replay-cache",
         feature = "local-queryable",
-        feature = "local-subscriber"
+        feature = "local-subscriber",
+        feature = "keep-alive-after-send",
+        feature = "face-send-places",
+        feature = "publication-targets"
     ))]
     pub(crate) fn steps_again(&self, node: &Node) {
         self.state().stepped.push(Stepped {
