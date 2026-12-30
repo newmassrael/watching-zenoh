@@ -3924,7 +3924,12 @@ impl Doors {
             );
             assert!(
                 said.counts.tx_bytes > 0,
-                "the dialling session sent its open"
+                "the dialling session sent its open, or its build keeps no such count"
+            );
+            assert_eq!(
+                (said.counts.links_lost, said.counts.messages_dropped),
+                (0, 0),
+                "the dialling session lost no link and let go of nothing"
             );
         }
         #[cfg(feature = "session-state")]

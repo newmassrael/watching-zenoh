@@ -40,13 +40,17 @@ const BANDS_SHARE_RING: &str = "DEP_WZ_SESSION_CORE_BANDS_SHARE_RING";
 /// the tests of a write of several records ask.
 const MANY_RECORDS: &str = "DEP_WZ_SESSION_CORE_MANY_RECORDS";
 
+/// Whether a link's session keeps the transport counters, as the session core's build script says it
+/// (its `transport-stats`): with `lifetime-counts` it is the cfg `wz_link_stats`, under which the
+/// totals of a session's links sum them too. Any crate of the graph can have them kept, so no feature
+/// here says it.
+const TRANSPORT_STATS: &str = "DEP_WZ_SESSION_CORE_TRANSPORT_STATS";
+
 /// The features of this crate an item an engine implements or writes is under, and the metadata
 /// key each is stated as.
-const IMPLEMENTED_ITEMS: [(&str, &str); 4] = [
+const IMPLEMENTED_ITEMS: [(&str, &str); 3] = [
     // `FaceSession::message_reading`, `WireParts::Count` and `MessageCount::reading`.
     ("CARGO_FEATURE_RESOURCE_SNAPSHOT", "resource_snapshot"),
-    // `MessageCount::stats`.
-    ("CARGO_FEATURE_LIFETIME_COUNTS", "lifetime_counts"),
     // `TransportState::peer_links`.
     ("CARGO_FEATURE_TRANSPORT_MULTILINK", "transport_multilink"),
     // `TransportState::shm`.
@@ -61,6 +65,16 @@ fn main() {
     }
     let heap_waits = set("CARGO_FEATURE_ALLOC") && !set("CARGO_FEATURE_SESSION_SLOT");
     println!("cargo:heap_waits={}", u8::from(heap_waits));
+    // `MessageCount::stats`, which an engine that places links writes where this says so
+    // (`link_stats`).
+    println!("cargo:rustc-check-cfg=cfg(wz_link_stats)");
+    println!("cargo:rerun-if-env-changed={TRANSPORT_STATS}");
+    let link_stats = set("CARGO_FEATURE_LIFETIME_COUNTS")
+        && std::env::var(TRANSPORT_STATS).is_ok_and(|kept| kept == "1");
+    if link_stats {
+        println!("cargo:rustc-cfg=wz_link_stats");
+    }
+    println!("cargo:link_stats={}", u8::from(link_stats));
     // A stream link's promise of room (`room-promises`) is the heap form's alone. Its count lies
     // in a word of the row that holds the link (`TransportState::place_wire`'s `PumpPlace`), so
     // a dependent that places links reads whether to lend one as the key `room_promises`.

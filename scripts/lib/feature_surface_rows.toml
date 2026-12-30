@@ -1054,6 +1054,7 @@
 "off_axis wz-ext-pubsub ext-pubsub-sample-miss-detection" = ""
 "off_axis wz-ext-pubsub group-events" = ""
 "off_axis wz-ext-pubsub group-membership" = ""
+"off_axis wz-ext-pubsub history-counts" = ""
 "off_axis wz-ext-pubsub host-sync" = ""
 "off_axis wz-ext-pubsub link-history-gate" = ""
 "off_axis wz-ext-pubsub owed-answers" = ""
@@ -1254,10 +1255,10 @@
 "off_axis wz-runtime-coop growing-chains" = ""
 "off_axis wz-runtime-coop held-sessions" = ""
 
-# `lifetime-counts` joins: each link's transport counters and losses (`faces::LinkTotals`,
-# `MessageCount::stats`) and the supervisor's totals of its links, kept past each link it lets go
-# of (`LinkSupervisor::link_totals`), selected by `wz-capi-coop`'s `session-counts`, which is
-# where a consumer reaches it.
+# `lifetime-counts` joins: each link's losses, and its transport counters where the build keeps
+# them (`faces::LinkTotals`, `MessageCount::stats`), and the supervisor's totals of its links, kept
+# past each link it lets go of (`LinkSupervisor::link_totals`), selected by `wz-capi-coop`'s
+# `session-counts`, which is where a consumer reaches it.
 "off_axis wz-runtime-coop lifetime-counts" = ""
 
 # `link-expiry` joins: the close of a link when the certificate chain its peer presented

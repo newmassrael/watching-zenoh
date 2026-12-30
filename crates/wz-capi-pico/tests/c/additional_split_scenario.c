@@ -199,8 +199,8 @@ int main(int argc, char **argv) {
     CHECK(needed.major == core_version.major && needed.minor <= core_version.minor,
           "the doors need %u.%u and the core is %u.%u", (unsigned)needed.major, (unsigned)needed.minor,
           (unsigned)core_version.major, (unsigned)core_version.minor);
-    CHECK(zext_interface_major_1() == ZEXT_INTERFACE_MAJOR, "the major version's function answers %u",
-          (unsigned)zext_interface_major_1());
+    CHECK(zext_interface_major_2() == ZEXT_INTERFACE_MAJOR, "the major version's function answers %u",
+          (unsigned)zext_interface_major_2());
 
     z_view_keyexpr_t ke;
     z_view_keyexpr_from_str(&ke, KEY);

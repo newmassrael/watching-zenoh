@@ -349,6 +349,13 @@ impl PicoPlaces {
                 // same arena.
                 let memory =
                     unsafe { CacheMemory::make_in(self.cache_place, self.cache_late, spare) };
+                // SAFETY: the memory was made just above, and the session's value stands while the
+                // places do, which drop both.
+                #[cfg(feature = "session-counts")]
+                unsafe {
+                    let counts = NonNull::from(self.value.as_ref().history());
+                    memory.as_ref().count_in(counts);
+                }
                 self.cache = Some(memory);
                 memory
             }
@@ -360,6 +367,21 @@ impl PicoPlaces {
 
 impl AbiPlaces for PicoPlaces {
     const ROWS: &'static [PlaceRow] = &ROWS;
+
+    /// What the session's advanced publishers' caches lost; a build of none lost nothing.
+    #[cfg(feature = "session-counts")]
+    fn write_counts(&self, counts: &mut wz_capi_port::SessionCounts) {
+        #[cfg(feature = "advanced")]
+        let (dropped, not_kept) = {
+            // SAFETY: the session's value stands while the places do.
+            let history = unsafe { self.value.as_ref() }.history();
+            (history.dropped(), history.not_kept())
+        };
+        #[cfg(not(feature = "advanced"))]
+        let (dropped, not_kept) = (0, 0);
+        counts.history_dropped = dropped;
+        counts.history_not_kept = not_kept;
+    }
 
     /// The last place of an entity's object still standing, taken off the places held standing,
     /// retired by its owner's body and given back ([`crate::object_slot::retire_orphan`]).
@@ -424,17 +446,18 @@ impl AbiPlaces for PicoPlaces {
 
 impl Drop for PicoPlaces {
     fn drop(&mut self) {
-        // The value and the caches' memory: every cache went with its publisher before the places.
-        // SAFETY: the value made at its place with these places (`AbiPlaces::laid`), dropped once,
-        // here; nothing reaches it once the session's state went.
-        unsafe {
-            core::ptr::drop_in_place(self.value.as_ptr());
-        }
+        // The caches' memory, which may count in the value, then the value: every cache went with its
+        // publisher before the places.
         #[cfg(feature = "advanced")]
         if let Some(memory) = self.cache.take() {
             // SAFETY: the memory made at its place (`Self::cache_memory`), dropped once, here;
             // nothing reaches it once the session's engine went.
             unsafe { core::ptr::drop_in_place(memory.as_ptr()) };
+        }
+        // SAFETY: the value made at its place with these places (`AbiPlaces::laid`), dropped once,
+        // here; nothing reaches it once the session's state went.
+        unsafe {
+            core::ptr::drop_in_place(self.value.as_ptr());
         }
     }
 }

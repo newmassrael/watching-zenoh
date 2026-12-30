@@ -148,12 +148,12 @@ mod os_host {
     /// The sessions the `dtls/` links beside the host's sockets open over its UDP sockets, each
     /// made of the key its endpoint states in `tls`, a dial bound on every interface of the peer's
     /// family, its handshake's flights timed on `clock`: what `with_dtls` wraps links with.
-    /// `None` when the library refused a key.
+    /// `Err`, as the log is told it, when the library refused a key.
     #[cfg(feature = "link-dtls")]
     pub(crate) fn dtls<C>(
         tls: &wz_platform::tls_material::SessionTls,
         clock: &C,
-    ) -> Option<HostDtls<C>>
+    ) -> Result<HostDtls<C>, impl core::fmt::Display>
     where
         C: wz_capi_coop::ClockSource + Clone + 'static,
     {
@@ -163,7 +163,6 @@ mod os_host {
             tls,
             clock.clone(),
         )
-        .ok()
     }
 
     /// The groups `G` joins with the `reth/` groups beside them, joined on the host's raw packet

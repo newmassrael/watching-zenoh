@@ -344,7 +344,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             };
             last = Some(at);
-            self.hand_gone_token(held, &news, at);
+            self.hand_unsaid_token(held, &news, at);
         }
     }
 
@@ -365,15 +365,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             }
             core.matching.wrote();
-            self.hand_gone_token(held, &news, at);
+            self.hand_unsaid_token(held, &news, at);
         }
     }
 
-    /// Hand the `Delete` `news` tells of, of a token let go of under `held` with no word of its node
-    /// over the link of the face at `at`: nothing of one on a key another link still says it over.
+    /// Hand the liveliness subscribers the tokens of the group's member tagged `member`, of the face at
+    /// `at`, that its loss told gone, as ones that are there again: it goes on in the life it said them
+    /// in, and did not answer what became of them in the time it had.
+    #[cfg(all(feature = "liveliness", feature = "group"))]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn hand_let_go_tokens(&self, at: usize, member: u64) {
+        let mut news = TokenNews::default();
+        while let Some(mut held) = self.live() {
+            let core = &mut held.0;
+            news.read_after(tables(&core.app).last_entity_id());
+            let Some(place) = core.faces.get_mut(at) else {
+                return;
+            };
+            let Some(told) = place.row.peer.tokens_mut().take_let_go(member, &mut news) else {
+                return;
+            };
+            core.matching.wrote();
+            if told {
+                self.hand_unsaid_token(held, &news, at);
+            }
+        }
+    }
+
+    /// Hand `news` of a token that went, or is there again, under `held` with no word of its node
+    /// over the link of the face at `at`: nothing of one on a key another link says it over.
     #[cfg(feature = "liveliness")]
     #[inline]
-    fn hand_gone_token(&self, mut held: LiveCore<'_, L, C, Abi>, news: &TokenNews, at: usize) {
+    fn hand_unsaid_token(&self, mut held: LiveCore<'_, L, C, Abi>, news: &TokenNews, at: usize) {
         let core = &mut held.0;
         #[cfg(feature = "liveliness-by-key")]
         let holders = core.news_holders(news, at);
@@ -439,10 +463,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let walk = if missed {
             Walk::TokenMissed(sample, &mut fan)
         } else {
-            Walk::Token(sample, Some(&mut fan))
+            Walk::Token(sample, Some(&mut fan), news.answers())
         };
         #[cfg(not(feature = "advanced"))]
-        let walk = Walk::Token(sample, Some(&mut fan));
+        let walk = Walk::Token(sample, Some(&mut fan), news.answers());
         self.pin_and_call(held, walk, past_close);
     }
 
@@ -479,7 +503,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(held) = self.live() else {
             return;
         };
-        self.pin_and_call(held, Walk::Token(sample, Some(&mut fan)), false);
+        self.pin_and_call(held, Walk::Token(sample, Some(&mut fan), false), false);
     }
 
     /// Hand the tokens the session already knows to the liveliness subscriber `handle` names, the
@@ -619,9 +643,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_hands_samples)]
             Walk::Sample(_, fan) => PinReach::Fan(fan),
             #[cfg(feature = "liveliness")]
-            Walk::Token(_, Some(fan)) => PinReach::Fan(fan),
+            Walk::Token(_, Some(fan), _) => PinReach::Fan(fan),
             #[cfg(feature = "liveliness")]
-            Walk::Token(_, None) => return true,
+            Walk::Token(_, None, _) => return true,
             #[cfg(all(feature = "liveliness", feature = "advanced"))]
             Walk::TokenMissed(_, fan) => PinReach::Fan(fan),
             #[cfg(feature = "liveliness")]
@@ -752,15 +776,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                     #[cfg(feature = "liveliness")]
                     Listener::Tokens(row) => match (open, &*walk) {
-                        (true, &Walk::Token(sample, _)) => {
-                            self.tell_token(row, entity.retired(), sample);
+                        (true, &Walk::Token(sample, _, stood)) => {
+                            self.tell_token(row, entity.retired(), sample, stood);
                         }
                         #[cfg(feature = "advanced")]
                         (true, &Walk::TokenMissed(sample, _)) => {
                             self.tell_missed_token(row, entity.retired(), sample);
                         }
                         (true, Walk::History(history)) => {
-                            self.tell_token(row, entity.retired(), history.sample());
+                            self.tell_token(row, entity.retired(), history.sample(), true);
                         }
                         _ => {}
                     },
@@ -1116,11 +1140,13 @@ pub(super) enum Walk<#[cfg(wz_walks_records)] 'w, #[cfg(wz_walks_records)] 'r> {
         &'w mut wz_session_core::session_tables::PinnedFanOut<'r>,
     ),
     /// A token's news, for the liveliness subscribers a fan reaches, or, with none, for the rows
-    /// its pinner named alone (a routed token's).
+    /// its pinner named alone (a routed token's); and whether it answers an Interest for the tokens
+    /// that stand.
     #[cfg(feature = "liveliness")]
     Token(
         wz_session_core::declare::liveliness_sample::LivelinessSample<'w>,
         Option<&'w mut PinnedFanOut<'r>>,
+        bool,
     ),
     /// A token the session has no row for, for the columns alone of the liveliness subscribers a
     /// fan reaches.

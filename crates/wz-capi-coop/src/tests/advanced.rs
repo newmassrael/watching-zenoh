@@ -564,13 +564,15 @@ fn a_node_that_left_a_history_owing_is_named_and_asked_again_by_its_next_link() 
 }
 
 /// What a history brought before its one link was lost goes on, and the history is counted as one that
-/// came short: at once where the session has no way to another node, and else once the get would have
-/// waited no more on its last answer, as the next node may be asked over. Of publishers that number their
+/// came short: at once where the session has no way to another node, by a client whose session ends
+/// with its link before that end is told, and else once the get would have waited no more on its last
+/// answer, as the next node may be asked over. Of publishers that number their
 /// samples and of ones that do not, asked by the subscriber's get alone and by its own of a late
 /// publisher too, whose end is one more, in a peer and in a client. The CONTROL is the time before: what is
 /// ordered by time is held, and nothing is counted. Turned red by a wait whose instant the second get's end
 /// takes away with nothing to walk the subscriber after (`GetRoom::left`), which holds what came for
-/// good, or by a history cut from its node that is counted by none (`State::history_cut`).
+/// good, by a history cut from its node that is counted by none (`State::history_cut`), or by a
+/// session whose columns no walk reaches once a step ended it (`Session::walk_hold`).
 #[cfg(all(
     feature = "advanced",
     feature = "std",
@@ -587,9 +589,6 @@ fn what_a_history_brought_goes_on_and_is_counted_once_the_last_link_is_lost() {
             {
                 // A client that dials no lost link again ends with it (`tests::ended_session`).
                 for redials in [true, false] {
-                    if whatami == WhatAmI::Client && !redials {
-                        continue;
-                    }
                     let lost = AtomicU64::new(0);
                     let mut core = SubscriberCore::vacant();
                     // SAFETY: both places outlive the session, whose close lets go of the column that
@@ -606,6 +605,7 @@ fn what_a_history_brought_goes_on_and_is_counted_once_the_last_link_is_lost() {
                         numbered,
                         detects,
                         redials,
+                        keeps: false,
                     };
                     cut.run(&Sim::new(seed), lent, &what, &|| {
                         lost.load(Ordering::SeqCst)
@@ -613,6 +613,66 @@ fn what_a_history_brought_goes_on_and_is_counted_once_the_last_link_is_lost() {
                 }
             }
         }
+    });
+}
+
+/// What a history brought goes on, and the history is counted, once its get ends on a session the loss
+/// of its one link ended before: a queryable of the session itself keeps the get's query past that
+/// loss and lets go of it after. The CONTROL is the time before, in which what waits for the get's end
+/// is held. Turned red by a get's end past the session's that tells its columns nothing after
+/// (`Session::hand_ended_gets`).
+#[cfg(all(
+    feature = "advanced",
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "local-queryable"
+))]
+#[test]
+fn what_a_history_brought_goes_on_once_its_get_ends_after_its_session() {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    each_seed(|seed| {
+        for (numbered, detects) in [(true, true), (true, false), (false, true), (false, false)] {
+            let lost = AtomicU64::new(0);
+            let mut core = SubscriberCore::vacant();
+            // SAFETY: both places outlive the session, whose close lets go of the column that holds
+            // the subscriber's part, and neither takes anything back.
+            let lent = unsafe {
+                LentCore::new((&mut core).into(), |_| {}, core::ptr::null_mut())
+                    .counting_losses_in((&lost).into())
+            };
+            let what = format!("{seed:#x}: numbered {numbered}, detects {detects}");
+            let cut = Cut {
+                whatami: wz_session_core::WhatAmI::Client,
+                numbered,
+                detects,
+                redials: false,
+                keeps: true,
+            };
+            cut.run(&Sim::new(seed), lent, &what, &|| {
+                lost.load(Ordering::SeqCst)
+            });
+        }
+    });
+}
+
+/// A session closed answers that no node came since it was last asked, as one that reaches none does,
+/// whatever came before: a machine told that one came asks of it, and one still walked as the session
+/// closes would ask for good. The CONTROL is the node the open session came to. Turned red by a
+/// closed session that answers that one came (`Session::awaits_node_after`).
+#[cfg(all(feature = "advanced", feature = "query"))]
+#[test]
+fn no_node_comes_to_a_closed_session() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        assert!(!engine.awaits_node_after(0, None), "CONTROL: {seed:#x}");
+        wz_capi_port::SessionDrive::close(&*engine);
+        assert!(
+            engine.awaits_node_after(engine.nodes_came(), None),
+            "{seed:#x}"
+        );
     });
 }
 
@@ -628,6 +688,8 @@ struct Cut {
     numbered: bool,
     detects: bool,
     redials: bool,
+    /// Whether a queryable of the session keeps the query of each get, let go of past the loss.
+    keeps: bool,
 }
 
 #[cfg(all(
@@ -672,11 +734,21 @@ impl Cut {
         // The clock reads past its first instant, by which nothing is due.
         sim.advance_ms(1);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config().with(|config| crate::CoopConfig {
+        let config = sim.config().with(|config| crate::CoopConfig {
             whatami: self.whatami,
             redial_ms: core::num::NonZeroU64::new(50).filter(|_| self.redials),
             ..config
-        }));
+        });
+        #[cfg(feature = "local-queryable")]
+        let engine = if self.keeps {
+            sim.open_delivering_on(super::sim::SESSION_HOST, config)
+        } else {
+            sim.open_ip(config)
+        };
+        #[cfg(not(feature = "local-queryable"))]
+        let engine = sim.open_ip(config);
+        #[cfg(feature = "local-queryable")]
+        let kept = self.keeps.then(|| keeping_all(&engine));
         router.send(Command::Silence);
         sim.reads_until(&engine, "the router to fall silent", || {
             router.seen(|s| s.settled)
@@ -732,28 +804,96 @@ impl Cut {
         self.answers(&router);
         sim.rest(&engine);
         assert_eq!(lost(), 0, "CONTROL: {what}: it is being answered");
+        #[cfg(feature = "connectivity")]
+        let at_the_end = {
+            use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
+            let handed = Arc::new(Mutex::new(None));
+            let (into, delivered) = (handed.clone(), delivered.clone());
+            wz_capi_port::SessionApi::watch_faces(
+                &*engine,
+                FaceEventSink::of_arc(Arc::new(move |kind: FaceEventKind, _: &FaceSnapshot| {
+                    if kind.of_face() && !kind.is_arrival() {
+                        *into.lock().unwrap() = Some(delivered.lock().unwrap().clone());
+                    }
+                })),
+            )
+            .expect("an open session watches its faces");
+            handed
+        };
         router.send(Command::Close);
         drop(router);
         sim.reads_until(&engine, "the link to be lost", || {
             engine.peer_identities().is_empty()
         });
-        sim.rest(&engine);
+        let ended = wz_capi_port::SessionDrive::is_closed(&*engine);
+        // A session that ended takes no step.
+        let rest = || {
+            if !ended {
+                sim.rest(&engine);
+            }
+        };
+        #[cfg(feature = "connectivity")]
+        if ended && !self.keeps {
+            assert_eq!(
+                *at_the_end.lock().unwrap(),
+                Some(vec![1, 2, 3]),
+                "{what}: before the link's end is told"
+            );
+        }
+        rest();
         let so_far = || (delivered.lock().unwrap().clone(), lost());
+        #[cfg(feature = "local-queryable")]
+        if let Some(kept) = kept {
+            assert_eq!(so_far(), (vec![], 0), "CONTROL: {what}: its gets stand");
+            for query in core::mem::take(&mut *kept.lock().unwrap()) {
+                engine.release_query(query);
+            }
+        }
         if self.redials {
             sim.advance_ms(Self::WAITS_MS - 1);
-            sim.rest(&engine);
+            rest();
             // The numbers put in order what a node to come may bring yet, whoever is not asked alone.
             let goes_on = self.numbered && !self.detects;
             let held = if goes_on { vec![1, 2, 3] } else { Vec::new() };
             assert_eq!(so_far(), (held, 0), "CONTROL: {what}: a node may come");
             sim.advance_ms(1);
-            sim.rest(&engine);
+            rest();
         }
         assert_eq!(so_far(), (vec![1, 2, 3], 1), "{what}");
         sim.advance_ms(4 * Self::WAITS_MS);
-        sim.rest(&engine);
+        rest();
         assert_eq!(so_far(), (vec![1, 2, 3], 1), "{what}: once");
     }
+}
+
+/// A queryable where the caches of `demo/data` answer that keeps each query it is handed in what is
+/// returned.
+#[cfg(all(
+    feature = "advanced",
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "local-queryable"
+))]
+fn keeping_all(engine: &EngineHold<IpEngine>) -> Arc<Mutex<Vec<wz_capi_port::QueryRow>>> {
+    use wz_session_core::locality::Locality;
+    let kept: Arc<Mutex<Vec<_>>> = Arc::default();
+    let into = kept.clone();
+    let session = EngineHold::downgrade(engine);
+    let keep = wz_capi_port::QueryableSink::shared(move |_, row, _| {
+        let engine = session.upgrade().expect("the session stands");
+        let row = engine.keep_query(row).expect("room to keep the query");
+        into.lock().unwrap().extend(row);
+    });
+    engine
+        .declare_entity_on_wire(
+            "demo/data/@adv/**",
+            wz_capi_port::WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::queryable(Locality::Any, false, false, keep),
+        )
+        .expect("the session declares the queryable");
+    kept
 }
 
 /// A publisher that appears late and that the subscriber cannot name, its token's zid being no
@@ -1093,6 +1233,146 @@ fn a_members_lost_answer_is_asked_for_again_once_it_falls_silent() {
             SessionDrive::close(&**member);
         }
     });
+}
+
+/// The subscriber of a group whose network loses a datagram in a hundred, and hands another on behind
+/// the next, hears every value once and in order, and each soon after it was put: what the answer to
+/// its history lost, or a live value did, is asked for again a second after the last word of it, not
+/// once the get's time is over. Turned red by a history with a hole that is left to a get out beside
+/// it, whose answer is lost (`State::takes_end`), or by a hole asked for after the get's own time
+/// (`Session::silence_ms`).
+#[cfg(all(
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[test]
+fn a_lossy_groups_subscriber_hears_each_value_soon_after_it_was_put() {
+    use super::group_stack::{member_config, Fate, Network, Turns, GROUP};
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    use wz_capi_port::{ListenerAsk, PeerLists, SessionDrive, WireKey};
+    use wz_ext_pubsub::advanced_cache::{CacheConfig, CacheStore, SampleBody};
+    use wz_ext_pubsub::advanced_contract::AdvancedContract;
+    use wz_ext_pubsub::advanced_ke::publisher_adv_ke;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::sample::{SampleKind, SourceInfo, TimestampHint};
+    const VALUES: u32 = 300;
+    const EVERY_MS: u64 = 10;
+    /// The longest a value comes after it was put: under a third of a get's time.
+    const SOON_MS: u64 = 3_000;
+    for seed in 60u64..76 {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        network.keeps.store(true, SeqCst);
+        let members = [1u8, 2, 3, 4].map(|id| {
+            turns
+                .open(&network, id, member_config(id, GROUP))
+                .expect("the member joins")
+        });
+        turns.until("each member to list the others", || {
+            members.iter().all(|m| m.group_member_zids().len() == 3)
+        });
+        let mut state = seed ^ 0x5eed;
+        *network.fate.lock().unwrap() = Some(Box::new(move || {
+            match wz_host_test_support::seeds::splitmix(&mut state) % 100 {
+                0 => Fate::Lost,
+                1 => Fate::Late,
+                _ => Fate::Carried,
+            }
+        }));
+        let mut node = String::new();
+        AdvancedContract::default().write_zid(&[1; 4], &mut node);
+        let cache = publisher_adv_ke("demo/data", &node, "7", None);
+        let store = CacheStore::new(CacheConfig {
+            max_samples: VALUES as usize,
+            ..CacheConfig::default()
+        });
+        let answers = store.query_handler(|| 0);
+        let answers = crate::tests::answering(&members[0], move |query, out| answers(query, out));
+        for ask in [
+            ListenerAsk::queryable(Locality::Remote, false, false, answers),
+            ListenerAsk::token(()),
+        ] {
+            members[0]
+                .declare_entity_on_wire(&cache, WireKey::literal(), None, ask)
+                .expect("the publisher declares its cache and its token");
+        }
+        turns.for_ms(500);
+        let clock = Arc::new(AtomicU64::new(0));
+        let heard: Arc<Mutex<Vec<(u64, u32)>>> = Arc::default();
+        let missed = Arc::new(AtomicU64::new(0));
+        let (at, into, lost) = (clock.clone(), heard.clone(), missed.clone());
+        let options = AdvancedSubscriberOptions::default()
+            .with_recovery(RecoveryConfig::new().with_heartbeat())
+            .with_history(HistoryConfig::new().detect_late_publishers());
+        let _subscriber = EngineSubscriber::declare_with_miss_listener(
+            &members[1],
+            "demo/data",
+            options,
+            move |sample| {
+                let number = sample
+                    .with_view(|view| u32::from_le_bytes(view.payload[..4].try_into().unwrap()));
+                into.lock().unwrap().push((at.load(SeqCst), number));
+            },
+            move |miss| {
+                lost.fetch_add(u64::from(miss.nb()), SeqCst);
+            },
+        )
+        .expect("the subscriber declares on the cooperative engine");
+        turns.for_ms(200);
+        let options = PublishOptions::put().with_locality(Locality::Remote);
+        let beats = |number: u32| {
+            let beat = number.to_le_bytes();
+            let _ = members[0].publish_on_wire_all(&cache, &WireKey::literal(), &beat, &options);
+        };
+        let starts = turns.now_us() / 1_000;
+        let passes = |ms: u64| {
+            for _ in 0..ms / 5 {
+                clock.store(turns.now_us() / 1_000 - starts, SeqCst);
+                turns.turn();
+            }
+        };
+        let mut put_at = Vec::new();
+        for number in 0..VALUES {
+            let source = SourceInfo::new(&[1; 4], 7, number);
+            let mut payload = [0u8; 100];
+            payload[..4].copy_from_slice(&number.to_le_bytes());
+            store.retain(
+                SampleBody::of("demo/data", &payload, SampleKind::Put),
+                Some(source.view()),
+                &TimestampHint::new(100 + u64::from(number), &[1; 4]).unwrap(),
+            );
+            put_at.push(turns.now_us() / 1_000 - starts);
+            let options = options.clone().with_source_info(source);
+            members[0]
+                .publish_on_wire_all("demo/data", &WireKey::literal(), &payload, &options)
+                .expect("a put the group carries");
+            if number % 20 == 0 {
+                beats(number);
+            }
+            passes(EVERY_MS);
+        }
+        for _ in 0..2 * SOON_MS / 200 {
+            beats(VALUES - 1);
+            passes(200);
+        }
+        let heard = heard.lock().unwrap();
+        let numbers: Vec<u32> = heard.iter().map(|&(_, number)| number).collect();
+        assert_eq!(numbers, (0..VALUES).collect::<Vec<_>>(), "seed {seed}");
+        assert_eq!(missed.load(SeqCst), 0, "seed {seed}");
+        let latest = heard
+            .iter()
+            .map(|&(at, number)| at.saturating_sub(put_at[number as usize]))
+            .max();
+        assert!(latest < Some(SOON_MS), "seed {seed}: {latest:?} ms late");
+        for member in &members {
+            SessionDrive::close(&**member);
+        }
+    }
 }
 
 /// A build without the advanced plane keeps no column for a subscriber's machine, so the host's

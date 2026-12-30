@@ -235,18 +235,18 @@ pub mod ext_interface {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct zext_session_facts_t {
         pub struct_size: usize,
+        pub querier_max_pending_queries: usize,
+        pub replay_depth_max: usize,
         pub closed: bool,
         pub replay_reply_shape: zext_replay_shape_kind_t,
         pub replay_serve_holds_sends: bool,
         pub replay_live_before_answer: zext_replay_live_t,
         pub targeted_query: bool,
-        pub reserved: [u8; 3],
-        pub querier_max_pending_queries: usize,
-        pub replay_depth_max: usize,
-        pub outbound_key_canon: bool,
         pub targeted_publication: bool,
+        pub entity_link_restriction: bool,
+        pub publisher_admission_retry: bool,
         pub link_peer_carried: bool,
-        pub reserved_tail: [u8; 5],
+        pub reserved_tail: [u8; 7],
     }
 
     /// What the core says of the process's runtime (`zext_runtime_facts_t`).
@@ -322,7 +322,7 @@ pub mod ext_interface {
         extern "C" {
             pub fn zext_interface_version(out: *mut zext_interface_version_t)
                 -> crate::result::ZResult;
-            pub fn zext_interface_major_1() -> u16;
+            pub fn zext_interface_major_2() -> u16;
             #[cfg(any(
                 feature = "query",
                 all(
@@ -1041,13 +1041,6 @@ pub mod get {
             pub fn z_closure_reply_move(
                 closure: *mut z_owned_closure_reply_t,
             ) -> *mut z_moved_closure_reply_t;
-            pub fn z_get(
-                session: *const super::session::z_loaned_session_t,
-                keyexpr: *const super::abi::z_loaned_keyexpr_t,
-                parameters: *const core::ffi::c_char,
-                callback: *mut z_moved_closure_reply_t,
-                options: *mut z_get_options_t,
-            ) -> crate::result::ZResult;
             pub fn z_get_options_default(options: *mut z_get_options_t);
             pub fn z_reply_is_ok(reply: *const z_loaned_reply_t) -> bool;
             pub fn z_reply_ok(
@@ -1060,6 +1053,11 @@ pub mod get {
 /// The get of the core addressed to one node (`crate::get_end`).
 #[cfg(feature = "replay-cache")]
 pub mod get_end {
+    /// How a get ended (`zext_get_end_t`).
+    pub type zext_get_end_t = u8;
+    /// Its deadline passed first.
+    pub const ZEXT_GET_TIMED_OUT: zext_get_end_t = 1;
+
     /// A set of the session's links (pico-side `zext_link_set_t`).
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -1068,13 +1066,14 @@ pub mod get_end {
     }
 
     /// `zext_get`'s options (`zext_get_options_t`), which the replay subscriber sizes, fills
-    /// with `zext_get_options_default` and names its publisher's node in.
+    /// with `zext_get_options_default` and names its publisher's node and where it hears its end in.
     #[repr(C)]
     pub struct zext_get_options_t {
         pub struct_size: usize,
         pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
         pub links: zext_link_set_t,
-        pub ended: Option<unsafe extern "C" fn(end: u8, context: *mut core::ffi::c_void)>,
+        pub ended:
+            Option<unsafe extern "C" fn(end: zext_get_end_t, context: *mut core::ffi::c_void)>,
         pub destination: *const super::zid::z_id_t,
         pub fallback: u8,
         pub reserved: [u8; 7],

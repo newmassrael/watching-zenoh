@@ -33,8 +33,8 @@ extern "C" {
  * library and no other.
  *
  * ZEXT_ABI_MAJOR names the library's file where its package gives no
- * product version: <name>-1.dll on Windows, the SONAME lib<name>.so.1
- * elsewhere; a Windows package that gives one names the DLL by it instead
+ * product version: <name>-<major>.dll on Windows, the SONAME
+ * lib<name>.so.<major> elsewhere; a Windows package that gives one names the DLL by it instead
  * (<name>-<major>.dll, before 1.0 <name>-0_<minor>.dll), and this major
  * stays the check of compatibility. It moves only when a function or a
  * struct changes in a way a program built against the previous major

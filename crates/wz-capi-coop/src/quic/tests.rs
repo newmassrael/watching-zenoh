@@ -531,6 +531,33 @@ fn a_pem_that_makes_nothing_is_refused_by_which_pem_and_why() {
     ));
 }
 
+/// The PEM of a refused material that is at fault is told apart, and none of a material that is not:
+/// roots that hold no certificate only for a caller that refuses them, a chain and a key by the one
+/// of the two that holds nothing, and a key that is another chain's as no pair of it. Turned red by
+/// `RustlsTls::pair_fault` answering another part than the one refused, or by `RustlsTls::roots_fault`
+/// taking no word of its caller's.
+#[test]
+fn the_pem_at_fault_is_told_apart_from_the_rest() {
+    use crate::tls::PemFault;
+
+    let (ours, other) = (pem(), pem());
+    let key = |bytes: &[u8]| bytes.to_vec().into();
+    let roots = |pem: &[u8], refuses| RustlsTls::roots_fault(pem, refuses).map(|(at, _)| at);
+    let pair = |chain: &[u8], own: &[u8]| RustlsTls::pair_fault(chain, &key(own)).map(|(at, _)| at);
+    const TEXT: &[u8] = b"a note, and no PEM";
+    assert_eq!(roots(&ours.root, true), None, "CONTROL");
+    assert_eq!(roots(TEXT, true), Some(PemFault::NoCertificate));
+    assert_eq!(roots(TEXT, false), None);
+    assert_eq!(
+        roots(&cut(&ours.root), false),
+        Some(PemFault::NoCertificate)
+    );
+    assert_eq!(pair(&ours.chain, &ours.key), None, "CONTROL");
+    assert_eq!(pair(TEXT, &ours.key), Some(PemFault::NoCertificate));
+    assert_eq!(pair(&ours.chain, TEXT), Some(PemFault::NoKey));
+    assert_eq!(pair(&ours.chain, &other.key), Some(PemFault::NotAPair));
+}
+
 /// Made for links that read their material where each is made, a dial whose half the material
 /// cannot make, or one told its files were not read, leaves the value with its listener and no
 /// dial; a listener's half that cannot be made still refuses the value; the whole material makes

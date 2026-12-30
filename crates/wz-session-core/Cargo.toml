@@ -1384,6 +1384,11 @@ e2e-supervision = ["dep:sce-rust-runtime"]
 # pulls the SCE runtime and nothing else.
 replay-cache = ["dep:sce-rust-runtime"]
 
+# history-counts (what the caches of a session's advanced publishers lost) — the samples a cache let go
+# of for want of room and those it never kept, counted for the session over every arena its caches lie
+# in, those let go of among them (`cache_arena::HistoryCounts`). Off, an arena counts for the log alone.
+history-counts = []
+
 # transfer-endpoint (a message larger than a sample, moved by a transfer protocol) — the three
 # machines of the procedure (`sources/session/transfer_{peer,sending,receiving}.scxml`): one
 # receiver of a message being sent, the message over all of its receivers, and a place a message
@@ -2103,6 +2108,13 @@ link-loss-count = []
 # more; off by default, named by the engines that tell a program the detail of a link's loss (the
 # pico ABI's `link-loss-detail`).
 link-loss-detail = ["link-loss-count"]
+# `received-loss-count`: what a session is told of the frames it did not read, as each loss is seen: the
+# numbers a peer's or a group member's channel jumped over (`driver_loop::IterationEvent::FramesMissed`),
+# and each frame of a node its group's table turned away (`IterationEvent::FrameTurnedAway`). Nothing is
+# asked of a frame that is the next on its channel. zenoh-pico's session tells nobody of either: off by
+# default, named by the engines that tell a program what its session counted (the pico ABI's
+# `session-counts`).
+received-loss-count = []
 
 # `link-end-names`: a link's end may be a name (`link::LinkEnd::Named`: a socket path, a vsock
 # address, a pipe, a device), which a face's record keeps beside its row, in place
@@ -2539,6 +2551,7 @@ liveliness-by-key = "upstream: zenoh's tables tell a key's end only where no reg
 quic-tuning-keys = "upstream: zenoh's quic links read three keys of their endpoint's config (`io/zenoh-link-commons/src/quic/utils.rs` @ `pub const QUIC_INITIAL_MTU: &str = \"initial_mtu\";`)"
 reader-never-waits = "use: A session whose peer speaks and never reads can be given a bound on how long that may last, apart from the lease."
 replay-cache = "use: A subscriber that arrives late asks each publisher for what it last sent, and takes that and the live samples in one order."
+history-counts = "use: A program reads how many samples its publishers' caches could not keep for a subscriber that asks later, without reading a log."
 told-group-faces = "use: A session whose groups lie beside its links tells each group its declarations and their ends as it tells each link, and knows which of them holds one."
 told-rows = "use: A peer whose link has no room as a declaration is made or ends is told it once there is room, and only what it was told is taken back from it."
 group-link-once = "use: A program that hears a node on a link and in a group gets each value that node sends both ways once."
@@ -2547,6 +2560,7 @@ group-key-form = "use: Nodes that hold one list of keys name each key of a messa
 carries-group-key-form = "use: Nodes that hold one list of keys name each key of a message to their group by its number, so a datagram of the group carries more messages."
 link-write-filter = "use: A session with a slow link beside a fast one keeps the slow one free of writes its peer did not ask for, and sends every write on a link whose peer declares nothing."
 link-capacity = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
+received-loss-count = "use: A program that misses values reads whether their frames never arrived or came from a node its group had no room for."
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made

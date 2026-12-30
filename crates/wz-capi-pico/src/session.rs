@@ -63,9 +63,6 @@ use crate::option_defaults::{defaults, write_defaults, Defaults};
 // The list of the groups the config's rows join, the one value of the open the heap holds here.
 #[cfg(feature = "session-groups")]
 use crate::prelude::*;
-// The read-task doors' refusal, which only the multi-threaded arm has.
-#[cfg(feature = "multi-thread")]
-use crate::result::Z_ERR_SYSTEM_GENERIC;
 use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
     Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
@@ -2051,15 +2048,23 @@ impl OpenRefused {
     /// [`Self::code`] as `z_open` answers it, the endpoint that names no interface told beside it:
     /// its code says a link did not open, and the open leaves no session to ask which.
     fn answered(self) -> ZResult {
-        #[cfg(all(unix, feature = "link-udp", feature = "call-cause"))]
-        if let Self::NoInterface(slot) = self {
+        #[cfg(feature = "call-cause")]
+        {
             use crate::call_cause::{because, Why};
             use wz_session_core::link::LinkCauseKind;
             use wz_session_core::link_restriction::LinkSlot;
+            let slot = match self {
+                #[cfg(all(unix, feature = "link-udp"))]
+                Self::NoInterface(slot) => slot,
+                // The one group the session's keys name.
+                Self::UnpinnedGroup => LinkSlot::group(0),
+                _ => return self.code(),
+            };
             let mut why = Why::of(LinkCauseKind::Endpoint);
             why.slot = slot.map(LinkSlot::get);
-            return because(self.code(), why);
+            because(self.code(), why)
         }
+        #[cfg(not(feature = "call-cause"))]
         self.code()
     }
 }
@@ -2344,6 +2349,11 @@ fn read_asked<'cfg>(
     // zenoh-pico's listen has no link for it.
     if policy.multicast_link_requires_iface() && open.link == Some(UdpLink::UnpinnedGroup) {
         cold_path();
+        let shown = wz_session_core::endpoint::ShownEndpoint(open.listen.unwrap_or_default());
+        wz_session_core::diag_warn!(
+            "z_open: the endpoint {shown} is refused: a group to listen on names its interface \
+             (iface)"
+        );
         return Err(OpenRefused::UnpinnedGroup);
     }
     // A build without the multicast transport has no link for a group.
@@ -8556,8 +8566,16 @@ unsafe fn state_open<'a, 't: 'a, 'r: 't, 'cfg: 't>(
     // The TLS of the `quic/` links, of the material the config's keys name for its `tls/` links:
     // material that cannot make it fails the open, as a `tls/` link's does.
     #[cfg(feature = "transport-link-quic")]
-    let quic = wz_capi_coop::quic::quic_tls_of_session(&reading.tls)
-        .map_err(|_| crate::result::Z_EINVAL)?;
+    let quic = wz_capi_coop::quic::quic_tls_of_session(&reading.tls).map_err(|refused| {
+        crate::tls_config::tell_refused_material::<wz_capi_coop::tls::RustlsTls>(
+            cfg,
+            reading.open,
+            reading.endpoints,
+            reading.tls.session.refuse_empty_roots,
+            false,
+        );
+        material_refused(refused)
+    })?;
     // Where the arena and its rows come from is the build's (`PRESET_OPEN`), over the stack of
     // links the config chose, or over both, whose cells hold a link of either.
     #[cfg(feature = "app-transport")]
@@ -8652,7 +8670,17 @@ unsafe fn state_open<'a, 't: 'a, 'r: 't, 'cfg: 't>(
     {
         Ok(clocked) => clocked,
         // Material that cannot make a link's channel, refused as its keys' malformed value is.
-        Err(code) => return Err(code),
+        Err(code) => {
+            #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+            crate::tls_config::tell_refused_material::<wz_capi_coop::tls::DefaultChannel>(
+                cfg,
+                reading.open,
+                reading.endpoints,
+                reading.tls.session.refuse_empty_roots,
+                true,
+            );
+            return Err(code);
+        }
     };
     // A session the application drives only begins its dial: its steps complete the handshake.
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
@@ -9055,9 +9083,14 @@ impl Drop for HostChannels {
     }
 }
 
-/// The code of an open whose TLS material makes no channel, `refused` told in the library's log: the
-/// code is every such refusal's, so the log alone says which of the config's keys is at fault.
-#[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+/// The code of an open whose TLS material makes no channel, `refused` told in the library's log as the
+/// library says it: the code is every such refusal's. Which of the config's keys is at fault is told
+/// where the config is read (`crate::tls_config::tell_refused_material`).
+#[cfg(any(
+    feature = "tls-mbedtls",
+    feature = "transport-link-tls",
+    feature = "transport-link-quic"
+))]
 #[cold]
 #[inline(never)]
 fn material_refused(refused: impl core::fmt::Display) -> ZResult {
@@ -9122,14 +9155,11 @@ impl LinkSources<'_> {
         // is let go of where it lies.
         #[cfg(feature = "link-dtls")]
         {
-            let Some(dtls) = crate::coop_host::dtls(self.tls, clock) else {
+            let dtls = crate::coop_host::dtls(self.tls, clock).map_err(|refused| {
                 // SAFETY: written whole above, reached by nothing else, and read by nothing after.
-                #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
-                unsafe {
-                    (*core::ptr::addr_of_mut!((*at).tls)).assume_init_drop()
-                };
-                return Err(crate::result::Z_EINVAL);
-            };
+                unsafe { (*core::ptr::addr_of_mut!((*at).tls)).assume_init_drop() };
+                material_refused(refused)
+            })?;
             // SAFETY: a field of the caller's place.
             unsafe { core::ptr::addr_of_mut!((*at).dtls).write(core::mem::MaybeUninit::new(dtls)) };
         }
@@ -9932,7 +9962,7 @@ mod coop_open_refusal_tests {
                     Why {
                         kind: cause.kind,
                         native: cause.native,
-                        links_lost: 0,
+                        links_failed: 0,
                         slot: at.slot().map(|slot| slot.get()),
                     },
                     "{open:?}"
@@ -10596,9 +10626,9 @@ unsafe fn tell_start_options(door: &str, options: *const c_void) {
 /// `_Z_ERR_INVALID` and changes nothing, as pico's does from its executor's
 /// thread. Made while another thread stops the task, it starts it anew once the
 /// stop has ended, as pico's waits for its executor; a build with
-/// `task-deadlines` answers `ZEXT_ERR_READ_TASK_RUNS` instead. A system that gives no thread answers `_Z_ERR_SYSTEM_GENERIC`, as
-/// pico's task creation does where `pthread_create` refuses, and the task is
-/// not running. A closed session answers `_Z_ERR_SESSION_CLOSED`, as its other
+/// `task-deadlines` answers `ZEXT_ERR_READ_TASK_RUNS` instead. A system that gives no thread
+/// answers `_Z_ERR_SYSTEM_TASK_FAILED`, as `z_task_init` does on every host
+/// (`crate::os::answers`), and the task is not running. A closed session answers `_Z_ERR_SESSION_CLOSED`, as its other
 /// doors do (cell `zp_start_read_task 1 live-empty`). The task of a session whose open returned before its links
 /// (`link-activation` `at-first-run`) opens them on its own thread, and the
 /// start does not wait for them: a refusal of them closes the session.
@@ -10651,7 +10681,8 @@ pub(crate) unsafe fn start_prepared(zs: *const z_loaned_session_t) -> ZResult {
     Z_OK
 }
 
-/// The code a start of the read task answers with, as zenoh-pico's start answers it.
+/// The code a start of the read task answers with: zenoh-pico's start's, and for a thread the system
+/// did not give the one code every host answers (`crate::os::answers`).
 #[cfg(feature = "multi-thread")]
 fn read_task_start_code(started: Result<(), ReadTaskStartRefused>) -> ZResult {
     match started {
@@ -10659,11 +10690,10 @@ fn read_task_start_code(started: Result<(), ReadTaskStartRefused>) -> ZResult {
         Err(ReadTaskStartRefused::CalledFromReadTask) => Z_EINVAL,
         Err(ReadTaskStartRefused::Closed) => Z_ERR_SESSION_CLOSED,
         #[cfg(not(feature = "call-cause"))]
-        Err(ReadTaskStartRefused::NoThread) => Z_ERR_SYSTEM_GENERIC,
-        // A code the system's other refusals are answered with too.
+        Err(ReadTaskStartRefused::NoThread) => crate::os::answers::NO_THREAD,
         #[cfg(feature = "call-cause")]
         Err(ReadTaskStartRefused::NoThread) => crate::call_cause::because(
-            Z_ERR_SYSTEM_GENERIC,
+            crate::os::answers::NO_THREAD,
             crate::call_cause::Why::of(wz_session_core::link::LinkCauseKind::NoThread),
         ),
         Err(ReadTaskStartRefused::NoRoom) => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
@@ -12473,12 +12503,12 @@ mod build_numbers {
 mod read_task_start_codes {
     use super::*;
 
-    /// Each answer of a start of the read task is the code zenoh-pico's start answers: a start
-    /// made from the task's own thread `_Z_ERR_INVALID`, and a system that gave no thread
-    /// `_Z_ERR_SYSTEM_GENERIC`
-    /// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_SYSTEM_GENERIC = -80,`),
-    /// which is what `pthread_create`'s refusal becomes there, and a heap with no room for the
-    /// thread's record its out of memory.
+    /// Each answer of a start of the read task by zenoh-pico's own numbers: a start made from the
+    /// task's own thread `_Z_ERR_INVALID`, a system that gave no thread
+    /// `_Z_ERR_SYSTEM_TASK_FAILED`
+    /// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_SYSTEM_TASK_FAILED = -79,`),
+    /// as `z_task_init` answers it, and a heap with no room for the thread's record its out of
+    /// memory. Turned red by a refusal answered as another.
     #[test]
     fn each_answer_of_a_start_is_picos_code() {
         assert_eq!(read_task_start_code(Ok(())), Z_OK);
@@ -12488,7 +12518,7 @@ mod read_task_start_codes {
         );
         assert_eq!(
             read_task_start_code(Err(ReadTaskStartRefused::NoThread)),
-            -80
+            -79
         );
         assert_eq!(read_task_start_code(Err(ReadTaskStartRefused::Closed)), -73);
         assert_eq!(read_task_start_code(Err(ReadTaskStartRefused::NoRoom)), -78);
@@ -12504,15 +12534,15 @@ mod read_task_start_codes {
         );
     }
 
-    /// A start that got no thread is told apart from the system's other refusals, which its code is
-    /// answered for too. Turned red by a start whose cause is not said beside its code.
+    /// A start that got no thread says so to a program that asks the cause of its last call. Turned
+    /// red by a start whose cause is not said beside its code.
     #[cfg(feature = "call-cause")]
     #[test]
     fn a_start_that_got_no_thread_says_so() {
         let code =
             crate::ffi::guarded(|| read_task_start_code(Err(ReadTaskStartRefused::NoThread)));
         let told = crate::call_cause::last();
-        assert_eq!((code, told.result), (-80, -80));
+        assert_eq!((code, told.result), (-79, -79));
         assert_eq!(
             told.why.kind,
             wz_session_core::link::LinkCauseKind::NoThread

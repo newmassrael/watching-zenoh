@@ -674,7 +674,10 @@ fn lost_messages_of_a_group_member_are_its_group_links() {
         let (row, _, facts) = SessionApi::face_link_facts_at(&*first, 0).expect("the member's row");
         assert!(row.is_multicast, "CONTROL: the row is the member's");
         assert_eq!(facts.role, LinkRole::Group);
-        assert_eq!(facts.lost_frames, None, "no member's frames are counted");
+        assert_eq!(
+            facts.frames_lost_this_life, None,
+            "no member's frames are counted"
+        );
         assert_eq!(
             facts.messages_lost_this_life,
             Some(0),
@@ -686,18 +689,8 @@ fn lost_messages_of_a_group_member_are_its_group_links() {
         );
         assert_eq!(
             SessionApi::session_link_counts(&*first),
-            wz_capi_port::SessionLinkCounts {
-                links_lost: 0,
-                dispatch_lost: if cfg!(feature = "link-dispatch") {
-                    0
-                } else {
-                    wz_capi_port::SessionLinkCounts::UNREAD
-                },
-                unread_key_lost: 0,
-                messages_lost_since_open: 0,
-                ..wz_capi_port::SessionLinkCounts::default()
-            },
-            "the group's link counted by the session"
+            wz_capi_port::SessionLinkCounts::default(),
+            "the group's link is no unicast link, and lost none"
         );
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);
@@ -2328,6 +2321,112 @@ fn a_close_leaves_the_group_through_its_rows_send_place() {
     assert_eq!(closes(), 1, "the Close left once the place was let go of");
 }
 
+/// How many Closes `member` sent on the group.
+#[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
+fn closes_of(network: &Network, member: u8) -> usize {
+    use wz_session_core::wire_const::T_MID_CLOSE;
+    (network.datagrams.lock().unwrap().iter())
+        .filter(|(from, datagram)| {
+            *from == member && (datagram.first()).is_some_and(|head| head & 0x1f == T_MID_CLOSE)
+        })
+        .count()
+}
+
+/// A member whose beacon falls due no more while a test runs, so no step of its own owes a send.
+#[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
+fn quiet_member(network: &Arc<Network>) -> EngineHold<Engine> {
+    let mut config = member_config(1, GROUP);
+    config.groups[0].profile.lease_ms = 180_000;
+    config.groups[0].profile.join_interval_ms = 60_000;
+    open_member(network, 1, config).expect("the member joins")
+}
+
+/// A close that comes while the program's read is in a step of the group, which began before the
+/// close and owed no send, and while another thread sends on the group: the read leaves the group,
+/// waiting for that sender's hold of the row's send place, and its Close is on the group once the
+/// sender lets go of it. The close is made whole between the step's reading of what it owes and
+/// its take of the session's lock (`Takes::group_step_begun`), and the sender's hold begins once the
+/// close marked the session (`Takes::close_marked`), as one a put began before that mark keeps.
+/// CONTROL: no Close before the hold is let go of. Turned red by a step that ends the session at a
+/// stop it did not take the place for (`Session::step_group`).
+#[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
+#[test]
+fn a_close_beside_a_step_and_a_sender_of_the_group_is_said_on_it() {
+    use std::sync::mpsc::channel;
+
+    let network = Arc::new(Network::default());
+    let member = quiet_member(&network);
+    let engine: &Engine = &member;
+    let (stepping, in_the_step) = channel::<()>();
+    let (released, closed) = channel::<()>();
+    let (marked, close_marked) = channel::<()>();
+    let (holds, held) = channel::<()>();
+    engine.takes.group_step_begun.set(Box::new(move || {
+        stepping.send(()).expect("the test waits for the step");
+        closed.recv().expect("the close let go of the session");
+    }));
+    engine.takes.close_marked.set(Box::new(move |_| {
+        marked.send(()).expect("the sender waits for the mark");
+        held.recv().expect("the sender holds the place");
+    }));
+    engine.takes.close_window.set(Box::new(move |_| {
+        released.send(()).expect("the step waits for the close");
+    }));
+    std::thread::scope(|threads| {
+        let reader = threads.spawn(|| SessionDrive::read(engine, false));
+        in_the_step.recv().expect("the read steps the group");
+        let looks = engine.takes.group_looks.load(Ordering::Relaxed);
+        let closer = threads.spawn(|| SessionDrive::close(engine));
+        close_marked.recv().expect("the close marks the session");
+        engine
+            .holding_the_group_place(|| {
+                holds.send(()).expect("the close waits for the hold");
+                // The witness that the step ended: the look after it waits for the place.
+                until("the read to look at the group's life", || {
+                    engine.takes.group_looks.load(Ordering::Relaxed) > looks
+                });
+                assert_eq!(closes_of(&network, 1), 0, "CONTROL: the place is held");
+            })
+            .expect("the group's row holds its send part");
+        assert!(reader.join().is_ok(), "the read returns");
+        assert!(closer.join().is_ok(), "the close returns");
+    });
+    assert_eq!(closes_of(&network, 1), 1, "the member said its Close");
+}
+
+/// A close that finds the program's read in the reader's seat, which ends with no step of the group
+/// after it, as a read of another row does: the read leaves the group as it closes the rows, so its
+/// Close is on the group. The close is made whole while the reader sits
+/// (`Session::sit_as_reader`). CONTROL: no Close while it sits. Turned red by a walk that closes
+/// the group's row and leaves the group to the engine's drop (`Session::close_row`).
+#[cfg(all(
+    feature = "threads",
+    feature = "std",
+    feature = "listen",
+    feature = "connectivity",
+    not(wz_one_lock)
+))]
+#[test]
+fn a_close_beside_a_reader_that_steps_no_group_after_it_is_said_on_it() {
+    use std::sync::mpsc::channel;
+
+    let network = Arc::new(Network::default());
+    let member = quiet_member(&network);
+    let engine: &Engine = &member;
+    std::thread::scope(|threads| {
+        engine.sit_as_reader(|| {
+            let (released, closed) = channel::<()>();
+            engine.takes.close_window.set(Box::new(move |_| {
+                released.send(()).expect("the reader waits for the close");
+            }));
+            threads.spawn(|| SessionDrive::close(engine));
+            closed.recv().expect("the close let go of the session");
+            assert_eq!(closes_of(&network, 1), 0, "CONTROL: the reader sits");
+        });
+    });
+    assert_eq!(closes_of(&network, 1), 1, "the member said its Close");
+}
+
 /// A member whose session tells its peers nothing of a close leaves its group with no Close on
 /// it, as zenoh-pico's close of a group writes nothing, and one whose session tells them leaves it
 /// with one Close (CONTROL): only the queue's tell (`close-tells-peers`) differs between them. Turned
@@ -2363,7 +2462,7 @@ fn a_member_that_tells_its_peers_nothing_leaves_its_group_with_no_close() {
 }
 
 /// A member dropped with no close leaves its group as a close does, with one Close, which its
-/// row's step whose stop is asked writes (`Session::leave_group_row`). CONTROL: no Close before
+/// row's step that stops the session writes (`Session::leave_group_row`). CONTROL: no Close before
 /// the drop. No read task runs, so only the drop steps the row. Turned red by a drop that lets the
 /// group go with no leave (`Session::leave_group_rows` not called at the drop), or a leave that
 /// sends nothing.
@@ -3182,6 +3281,7 @@ fn what_a_group_counted_stays_in_the_session_counts_across_a_join_again() {
             heard.lock().unwrap().len() >= 3
         });
         let before = counts(&second);
+        #[cfg(feature = "transport-stats")]
         assert!(
             before.rx_n_msgs >= 3 && before.rx_bytes > 0,
             "the first's puts were received on the group and counted: {before:?}"
@@ -3194,12 +3294,24 @@ fn what_a_group_counted_stays_in_the_session_counts_across_a_join_again() {
         );
         members_know_each_other(&turns, &first, &second);
         let again = counts(&second);
+        #[cfg(feature = "transport-stats")]
         assert!(
             again.rx_bytes > before.rx_bytes && again.rx_n_msgs >= before.rx_n_msgs,
             "the join replaced kept its counts, and the new join counted on: {again:?} after \
              {before:?}"
         );
-        assert_eq!(again.links_lost, 0, "a group's join is no unicast link");
+        for counts in [&before, &again] {
+            assert_eq!(
+                (
+                    counts.links_lost,
+                    counts.messages_lost,
+                    counts.messages_dropped,
+                    counts.unread_key_dropped
+                ),
+                (0, 0, 0, 0),
+                "a group's join is no unicast link, and none was lost: {counts:?}"
+            );
+        }
 
         SessionDrive::close(&*second);
         assert_eq!(
@@ -6339,6 +6451,9 @@ mod alive {
     /// (`MulticastDispatcher::asks_returned`): an eighth of the lease of [`member_config`].
     const BEAT_MS: u64 = 1_300;
 
+    /// Shorter than that: a member that did not answer an ask is not asked again by then.
+    const WITHIN_BEAT_MS: u64 = 1_000;
+
     /// Hand the first member what `member` answers its Interest `id` with, a frame each from the
     /// number `next` on: `tokens`, and the end of the answer. The ask for tokens made right ahead of
     /// it, where there is one, is answered first, and with them. The number of the frame after.
@@ -6453,7 +6568,7 @@ mod alive {
             let other = fx::stamped(fx::declare(fx::decl_subscriber(6, 0, Some("demo/b"))));
             let other = encode_frame_with_declare(0, other, true);
             hand_in(&network, 1, MEMBER, &other);
-            turns.for_ms(BEAT_MS);
+            turns.for_ms(WITHIN_BEAT_MS);
             assert_eq!(asked().len(), 1, "CONTROL: nothing is asked yet");
             hand_in(&network, 1, MEMBER, &beacon(MEMBER));
             answer(&network, MEMBER, asked()[0], 0, &[]);
@@ -6516,18 +6631,18 @@ mod alive {
         });
     }
 
-    /// A member met by a JOIN that says it had sent something is asked once for its tokens, by the
-    /// key of the session's liveliness subscriber: at that JOIN where it came after the session, and
-    /// at its third where it may have stood before it, as it is then asked again for all. What one
-    /// that came later answers is told, and what one that may have stood does is no news to a
-    /// subscriber that asked for no history; one that answers none is asked for them no more at any
-    /// of its JOINs.
+    /// A member met by a JOIN that says it had sent something is asked for its tokens, by the key of
+    /// the session's liveliness subscriber: at that JOIN where it came after the session, and with
+    /// the next ask by the lease where it may have stood before it, as it is then asked again for all.
+    /// What one that came later answers is told, and what one that may have stood does is no news to a
+    /// subscriber that asked for no history; one that answered is asked for them no more, and one that
+    /// answers none with each ask by the lease, four in it and then one a lease.
     /// The CONTROL is a member met by a JOIN of the first number, as zenoh-pico's and this crate's
     /// are, which is asked for none. Turned red by a JOIN met with no look at its number
-    /// (`MulticastDispatcher::meet_join_seated`), or by tokens asked for with each ask
-    /// (`NodeDebt::owes_tokens`). Run under each seed of `SEEDS`.
+    /// (`MulticastDispatcher::meet_join_seated`), or by tokens asked for but once
+    /// (`NodeDebt::asked_in_vain`). Run under each seed of `SEEDS`.
     #[test]
-    fn a_member_met_past_its_first_number_is_asked_for_its_tokens_once() {
+    fn a_member_met_past_its_first_number_is_asked_for_its_tokens_until_it_answers() {
         use LivelinessSampleKind::Put;
         const FIRST: u8 = 8;
         const MEMBER: u8 = 9;
@@ -6558,16 +6673,23 @@ mod alive {
                     turns.for_ms(PAST_LEASE_MS);
                 }
                 let mut next = sent;
+                let mut answered = false;
                 for join in 1..=24 {
                     let before = of_tokens().len();
                     hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next));
                     turns.for_ms(BEAT_MS);
-                    let at = if late { 1 } else { 2 };
-                    let expected = usize::from(sent != 0 && join == at);
+                    // 1/8, 3/8, 5/8 and 7/8 of the lease after it was met, and a lease apart from there on.
+                    let by_the_lease = [1, 3, 5, 7, 15, 23].contains(&join);
+                    let expected = if sent == 0 || answered {
+                        0
+                    } else {
+                        usize::from(late && join == 1) + usize::from(by_the_lease)
+                    };
                     assert_eq!(of_tokens().len() - before, expected, "JOIN {join}, {case}");
                     if answers && expected != 0 {
+                        answered = true;
                         let ask = *asked().last().unwrap();
-                        assert_eq!(of_tokens(), [ask - 1], "{case}");
+                        assert_eq!(of_tokens().last(), Some(&(ask - 1)), "{case}");
                         let after = answer(&network, MEMBER, ask, next.into(), &[(4, SHARED)]);
                         next = u8::try_from(after).unwrap();
                     }
@@ -6771,7 +6893,7 @@ mod alive {
                 turns.until("the ask of what it declares", || {
                     asks_of(&network, 1, true).len() > before
                 });
-                turns.for_ms(BEAT_MS);
+                turns.for_ms(WITHIN_BEAT_MS);
                 let asked = token_asks_of(&network, 1);
                 assert_eq!(asked, [], "its tokens: it may say them");
                 assert_eq!(taken(&heard), [], "CONTROL: within its lease, {answers}");
@@ -6852,46 +6974,43 @@ mod alive {
         });
     }
 
-    /// A member that answers no ask, as one of zenoh's rules answers none, is asked six times, at
-    /// JOINs of its own further apart each time up to a lease of them, and then no more while it
-    /// stands: the ask is ended, and one line of the log says so. The CONTROL is the log with no
-    /// line at the JOIN before. Turned red by asks without end, or by an end told at each JOIN
-    /// (`MulticastDispatcher::meet_join_seated`). Run under each seed of `SEEDS`.
+    /// A member that answers no ask, as one of zenoh's rules answers none, is asked four times in the
+    /// lease after it was met and a lease apart from there on, for as long as it stands, each ask
+    /// ended as the next is made. The CONTROL is the member that is heard no more, after whose lease
+    /// nothing is asked. Turned red by asks that end while it stands (`AskAgain::APART`), or that go
+    /// on past it (`MulticastDispatcher::note_joined`). Run under each seed of `SEEDS`.
     #[test]
-    fn a_member_that_answers_no_ask_is_asked_no_more_and_told_of_once() {
-        use crate::tests::warnings;
+    fn a_member_that_answers_no_ask_is_asked_for_as_long_as_it_stands() {
         const MEMBER: u8 = 9;
+        const STEP_MS: usize = 50;
+        /// An eighth of the lease of [`member_config`].
+        const EIGHTH_MS: usize = 1_250;
         each_seed(|seed| {
-            warnings::keep();
-            drop(warnings::take());
             let turns = Turns::new(seed);
             let network = Arc::new(Network::default());
             let session = turns
                 .open(&network, 1, member_config(1, GROUP))
                 .expect("the member joins");
-            let asked = || asks_of(&network, 1, true).len();
-            let given_up = || {
-                let mut told = warnings::take();
-                told.retain(|line| line.starts_with("group member "));
-                told.len()
-            };
-            turns.until("the ask as the session joins", || asked() == 1);
-            // The JOIN it is met by is counted the second, being the one ahead of its answer.
+            let asked = || asks_of(&network, 1, true);
+            turns.until("the ask as the session joins", || asked().len() == 1);
+            // The eighths of the lease after it was met at which it was asked.
             let mut asked_at = Vec::new();
-            for join in 2..=80 {
-                let before = asked();
-                hand_in(&network, 1, MEMBER, &beacon(MEMBER));
-                turns.for_ms(BEAT_MS);
-                asked_at.extend((asked() > before).then_some(join));
-                let expected = usize::from(join == 23);
-                assert_eq!(given_up(), expected, "JOIN {join}, seed {seed:#x}");
+            for at in (0..80 * EIGHTH_MS).step_by(STEP_MS) {
+                if at % (2 * EIGHTH_MS) == 0 {
+                    hand_in(&network, 1, MEMBER, &beacon(MEMBER));
+                }
+                let before = asked().len();
+                turns.for_ms(STEP_MS as u64);
+                asked_at.extend((asked().len() > before).then_some((at + STEP_MS) / EIGHTH_MS));
             }
-            assert_eq!(asked_at, [3, 7, 11, 15, 19], "seed {seed:#x}");
-            assert_eq!(
-                asks_of(&network, 1, false).last(),
-                asks_of(&network, 1, true).last(),
-                "the last ask is ended"
-            );
+            let by_the_lease = [1, 3, 5, 7, 15, 23, 31, 39, 47, 55, 63, 71, 79];
+            assert_eq!(asked_at, by_the_lease, "seed {seed:#x}");
+            let asks = asked();
+            assert_eq!(asks_of(&network, 1, false), asks[..asks.len() - 1], "ended");
+            turns.for_ms(8 * EIGHTH_MS as u64);
+            let asks = asked().len();
+            turns.for_ms(24 * EIGHTH_MS as u64);
+            assert_eq!(asked().len(), asks, "CONTROL: none stands");
             SessionDrive::close(&*session);
         });
     }
@@ -7096,7 +7215,6 @@ mod alive {
                     hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next.get()));
                 }
             };
-            beats(2);
             turns.until("the ask for the answer with a hole", || asked().len() == 2);
             let ends = |id: u64| {
                 let end = fx::stamped(fx::declare_envelope_decl_final_with_interest(id));
@@ -7106,17 +7224,14 @@ mod alive {
             };
             // The end of the first ask's answer ends none of the second's.
             ends(asked()[0]);
-            beats(4);
             turns.until("the ask past another's end", || asked().len() == 3);
-            // Its tokens are asked for once until it ends its answer to an ask, which this one is.
-            let of_tokens = || token_asks_of(&network, 1);
-            assert_eq!(of_tokens(), [asked()[0] - 1, asked()[1] - 1]);
             answer(asked()[2], &[0]);
             ends(asked()[2]);
-            while asked().len() == 3 {
-                beats(1);
-            }
-            assert_eq!(of_tokens().last(), Some(&(asked()[3] - 1)));
+            turns.until("the ask past an answer to no token's", || {
+                asked().len() == 4
+            });
+            let with_each: Vec<_> = asked().iter().map(|ask| ask - 1).collect();
+            assert_eq!(token_asks_of(&network, 1), with_each, "its tokens too");
             answer(asked()[3], &[0, 1, 2, 3]);
             turns.until("the token that was lost", || {
                 !heard.lock().unwrap().is_empty()
@@ -12858,8 +12973,10 @@ mod member_interest {
         let network = Arc::new(Network::default());
         let mut config: crate::tests::Stated = member_config(1, GROUP);
         config.groups[0].declarations = GroupDeclarations::Entities;
-        // No beacon of the session's own falls inside what the test reads.
+        // No beacon of the session's own falls inside what the test reads, nor an ask by its lease of
+        // the member that answers it none.
         config.groups[0].profile.join_interval_ms = 600_000;
+        config.groups[0].profile.lease_ms = 2_400_000;
         let session = open_member(&network, 1, config).expect("the member joins");
         let _asked = subscribe(&session, "demo/answer/a");
         let joins = |since: usize| {

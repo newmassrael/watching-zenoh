@@ -306,6 +306,66 @@ fn members_that_open_together_say_no_join_for_each_ask() {
     });
 }
 
+/// A session says one JOIN for the first of a node, none for the next, and none for each ask of a node
+/// that answers none, which it asks on and on; and members that open together say what they do as they
+/// open and none for asking one another again. The groups' own beats lie past what the test reads. The
+/// CONTROLs are the asks. Turned red by a JOIN ahead of an ask by the lease (`GroupStep::own_sends`,
+/// `MulticastDispatcher::note_ask_due`). Run under each seed of `SEEDS`.
+#[test]
+fn an_ask_made_again_takes_no_join_ahead() {
+    const WINDOW_MS: u64 = 1_000;
+    const COUNT: u8 = 8;
+    each_seed(|seed| {
+        for lease_ms in [1_000, 4_000, 10_000] {
+            let turns = Turns::new(seed);
+            let opens = |network: &Arc<Network>, member| {
+                let mut config = member_config(member, GROUP);
+                config.groups[0].profile.join_interval_ms = 600_000;
+                config.groups[0].profile.lease_ms = lease_ms;
+                turns.open(network, member, config).expect("it joins")
+            };
+            let network = Arc::new(Network::default());
+            let session = opens(&network, 1);
+            turns.for_ms(3 * WINDOW_MS);
+            let mut joins = Vec::new();
+            for _ in 0..4 * lease_ms / WINDOW_MS {
+                let before = network.beacons_of(1);
+                hand_in(&network, 1, STOCK, &beacon(STOCK));
+                turns.for_ms(WINDOW_MS);
+                joins.push(network.beacons_of(1) - before);
+            }
+            let mut expected = vec![0; joins.len()];
+            expected[0] = 1;
+            assert_eq!(joins, expected, "a lease of {lease_ms} ms");
+            let asks = asks_of(&network, 1);
+            assert!(asks > 5, "CONTROL: {asks} asks, a lease of {lease_ms} ms");
+            SessionDrive::close(&*session);
+
+            let network = Arc::new(Network::default());
+            network.keeps.store(true, Ordering::SeqCst);
+            let members: Vec<_> = (1..=COUNT).map(|nth| opens(&network, nth)).collect();
+            let joins = || (1..=COUNT).map(|member| network.beacons_of(member));
+            turns.for_ms(WINDOW_MS);
+            let opened: Vec<usize> = joins().collect();
+            let most = (1..=usize::from(COUNT)).rev();
+            assert!(
+                opened.iter().zip(most).all(|(joins, most)| *joins <= most),
+                "as they open: {opened:?}, a lease of {lease_ms} ms"
+            );
+            turns.for_ms(3 * lease_ms);
+            let later: Vec<usize> = joins().collect();
+            assert_eq!(later, opened, "at rest, a lease of {lease_ms} ms");
+            let asks: Vec<usize> = (1..=COUNT)
+                .map(|member| asks_of(&network, member))
+                .collect();
+            assert!(asks[0] > 1, "CONTROL: {asks:?}, a lease of {lease_ms} ms");
+            for session in &members {
+                SessionDrive::close(&**session);
+            }
+        }
+    });
+}
+
 /// What a get heard: the kind and the payload of each reply, and whether it ended.
 #[cfg(all(feature = "query", feature = "queryable"))]
 type Heard = Arc<Mutex<(Vec<(wz_session_core::reply_sink::ReplyKind, Vec<u8>)>, bool)>>;
@@ -1415,7 +1475,8 @@ fn a_token_whose_datagram_is_lost_is_told_at_the_next_join() {
 /// tells a subscriber that asked for no history nothing of the token that stood, however late the
 /// member answers, and each token declared since once. Where one of these was lost before that
 /// answer, both it and the one that stood are told, once: the answer names the two alike, and
-/// zenoh-pico tells either so of every token it did not know. The group is asked no more for the loss.
+/// zenoh-pico tells either so of every token it did not know. The group is asked once more for the
+/// loss, at the member's next JOIN.
 /// The CONTROL is the member that lost nothing. Turned red by a loss that leaves the answer a
 /// history's (`NodeDebt::lost`), or by an answer that is news with nothing lost (`NodeDebt::news`). Run
 /// under each seed of `SEEDS`.
@@ -1474,7 +1535,7 @@ fn what_stood_is_told_late_where_its_member_lost_something_alone() {
             }
         }
         assert!(
-            asks[1] <= asks[0],
+            asks[1] <= asks[0] + 1,
             "asks with nothing lost, and with: {asks:?}"
         );
     });
@@ -1798,6 +1859,9 @@ struct Refusing {
     wz_owes_answers
 ))]
 impl Refusing {
+    /// The longest payload of a reply of the second.
+    const REPLY: usize = 64;
+
     fn of(seed: u64) -> Self {
         use wz_capi_port::{PeerLists, QblId, QueryRow, QueryableSink, SubscriberSink};
         use wz_session_core::limit_binding::Quota;
@@ -1812,8 +1876,10 @@ impl Refusing {
         let first = turns
             .open(&network, 1, member_config(1, GROUP))
             .expect("the first joins");
-        let limits =
-            super::entity_tables::lowered(|l| l.select_max_pending_finals(Quota::at_most(1)));
+        let limits = super::entity_tables::lowered(|l| {
+            l.select_max_pending_finals(Quota::at_most(1))?;
+            l.select_max_reply_payload_bytes(Quota::at_most(Self::REPLY))
+        });
         let config = member_config(2, GROUP).under(limits);
         let second = turns.open(&network, 2, config).expect("the second joins");
         let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
@@ -2020,6 +2086,233 @@ fn every_query_refused_while_the_groups_socket_is_full_ends_once_it_has_room() {
             carried * 8 <= PAST,
             "{carried} datagrams for {PAST} ends, seed {seed:#x}"
         );
+        group.close();
+    });
+}
+
+/// The replies the maker of one says come after it.
+#[cfg(all(wz_replies_together, feature = "push", wz_owes_answers))]
+struct Next<'a> {
+    answers: Vec<wz_session_core::query_sink::AnswerParts<'a>>,
+    went: std::cell::Cell<usize>,
+}
+
+#[cfg(all(wz_replies_together, feature = "push", wz_owes_answers))]
+impl wz_session_core::query_sink::AnswersAfter for Next<'_> {
+    fn each(&self, each: &mut dyn FnMut(&wz_session_core::query_sink::AnswerParts<'_>) -> bool) {
+        let _ = self.answers.iter().all(each);
+    }
+
+    fn went(&self, count: usize) {
+        self.went.set(count);
+    }
+}
+
+/// A reply to a member's query leaves in one datagram with those its maker sends after it, up to the
+/// first that does not go as it goes: of another key, of another QoS, to be stamped by the node, or
+/// longer than the session lets a reply be. One that is to leave at once leaves alone, as does each
+/// where the datagram holds no other, and one a full socket refuses takes none with it. The CONTROL is a
+/// reply whose maker names none. Turned red by one that rides under the first's key or QoS as its own
+/// was, by one past the bound sent, and by a count of others than those that left
+/// (`GroupTx::replies`).
+#[cfg(all(wz_replies_together, feature = "push", wz_owes_answers))]
+#[test]
+fn the_replies_after_one_leave_with_it_as_far_as_they_go_as_it_goes() {
+    use wz_session_core::query_sink::{AnswerParts, QueryAnswer, ReplyError, ReplyFrom, ReplyMeta};
+    use wz_session_core::sample::QosLevel;
+
+    const KEY: &str = "demo/group/0";
+    let long = [7; Refusing::REPLY + 1];
+    let urgent = QosLevel::from_parts(
+        wz_session_core::qos::Priority::RealTime,
+        wz_session_core::qos::CongestionControl::Drop,
+        false,
+    );
+    let express = QosLevel::from_parts(
+        wz_session_core::qos::Priority::Data,
+        wz_session_core::qos::CongestionControl::Drop,
+        true,
+    );
+    fn of<'a>(key: &'a str, payload: &'a [u8], qos: QosLevel) -> AnswerParts<'a> {
+        AnswerParts::keyed_meta(key, payload, ReplyMeta::new().with_qos(Some(qos)))
+    }
+    let alike = of(KEY, b"next", QosLevel::DEFAULT);
+    let apart = [
+        of("demo/group/other", b"next", QosLevel::DEFAULT),
+        of(KEY, b"next", urgent),
+        of(KEY, b"next", QosLevel::DEFAULT).of_program(),
+        of(KEY, &long, QosLevel::DEFAULT),
+    ];
+    let mut cases = vec![
+        (alike, Vec::new(), 0),
+        (alike, vec![alike; 3], 3),
+        (
+            of(KEY, b"next", express),
+            vec![of(KEY, b"next", express)],
+            0,
+        ),
+    ];
+    for one in apart {
+        cases.push((alike, vec![one, alike], 0));
+        cases.push((alike, vec![alike, one, alike], 1));
+    }
+    each_seed(|seed| {
+        let group = Refusing::of(seed);
+        let row = group.kept.lock().unwrap()[0];
+        let says = |first: AnswerParts<'_>, after: &Next<'_>| {
+            let answer = first.before(after);
+            let from = ReplyFrom::default();
+            (group.second).reply_query(row, KEY, &QueryAnswer::Sample(&answer), from)
+        };
+        let replies = |sent: usize| -> Vec<usize> {
+            let said = group.said_past(sent);
+            let of = |said: &Vec<_>| {
+                let reply = |of: &&NetworkMessage| matches!(of, NetworkMessage::Response(_));
+                said.iter().filter(reply).count()
+            };
+            said.iter().map(of).filter(|count| *count > 0).collect()
+        };
+        for (at, (first, answers, with)) in cases.iter().enumerate() {
+            let after = Next {
+                answers: answers.clone(),
+                went: std::cell::Cell::new(0),
+            };
+            let sent = group.sent();
+            assert_eq!(says(*first, &after), Ok(()), "case {at}, seed {seed:#x}");
+            assert_eq!(
+                (after.went.get(), replies(sent)),
+                (*with, vec![1 + with]),
+                "case {at}, seed {seed:#x}"
+            );
+        }
+
+        // As many as the datagram holds, and the rest are left to their maker.
+        let many = Next {
+            answers: vec![of(KEY, &long[1..], QosLevel::DEFAULT); 4_096],
+            went: std::cell::Cell::new(0),
+        };
+        let sent = group.sent();
+        assert_eq!(says(alike, &many), Ok(()));
+        let went = many.went.get();
+        assert!(went > 1 && went < 4_096, "{went} beside it, seed {seed:#x}");
+        assert_eq!(replies(sent), [1 + went], "seed {seed:#x}");
+
+        group.network.full.lock().unwrap().push(2);
+        let after = Next {
+            answers: vec![alike; 3],
+            went: std::cell::Cell::new(0),
+        };
+        let refused = (0..64).any(|_| {
+            after.went.set(0);
+            says(alike, &after) == Err(ReplyError::NoRoom)
+        });
+        assert!(refused && after.went.get() == 0, "seed {seed:#x}");
+        group.close();
+    });
+}
+
+/// A maker that comes back for the rest of its answer to a member is sent, by a session that tells its
+/// declarations at a pace, one burst in each interval, those that leave together counted one by one: past
+/// it a reply is refused though the socket has room, and the maker runs as the next turn comes, with no
+/// other thing due, and not before. A refusal of the socket's ends the turn too, and its maker runs at each
+/// after it until the socket takes the reply. The CONTROLs are a maker that does not come back, no reply of
+/// which a pace holds, and the same answer with no pace, which one datagram takes whole. Turned red by a
+/// turn that counts a datagram for one (`GroupTx::replies`), by a maker not told of its turn
+/// (`Session::waits_its_turn`), by a group whose step is not due for it (`Session::wait_for_turn`), and
+/// by one that runs before it (`Session::go_on_in_turn`).
+#[cfg(all(wz_replies_paced, feature = "push"))]
+#[test]
+fn an_answer_to_a_group_goes_on_in_the_turns_of_a_paced_session() {
+    use std::ffi::c_void;
+    use wz_capi_port::{AfterAnswer, Awaited};
+    use wz_session_core::query_sink::{AnswerParts, QueryAnswer, ReplyError, ReplyFrom, ReplyMeta};
+    use wz_session_core::replay_pacing::ReplayPacing;
+    use wz_session_core::sample::QosLevel;
+
+    const KEY: &str = "demo/group/0";
+    const BURST: usize = 3;
+    const INTERVAL_MS: u64 = 4 * TURN_MS;
+    if !ReplayPacing::REACHABLE {
+        return;
+    }
+    unsafe extern "C" fn count(context: *mut c_void) {
+        // SAFETY: the count of the test, which outlives its session.
+        let runs = unsafe { &*context.cast::<Cell<usize>>() };
+        runs.set(runs.get() + 1);
+    }
+    let reply = || {
+        let meta = ReplyMeta::new().with_qos(Some(QosLevel::DEFAULT));
+        AnswerParts::keyed_meta(KEY, b"next", meta)
+    };
+    each_seed(|seed| {
+        let runs = Cell::new(0_usize);
+        let context = std::ptr::from_ref(&runs).cast_mut().cast();
+        let node = AfterAnswer::awaiting(count, context, Awaited::Room);
+        let group = Refusing::of(seed);
+        let row = group.kept.lock().unwrap()[0];
+        // The reply and four after it: what it was answered, and how many left.
+        let says = |goes_on: bool| {
+            let after = Next {
+                answers: vec![reply(); 4],
+                went: Cell::new(0),
+            };
+            let answer = reply().before(&after);
+            let from = ReplyFrom {
+                goes_on,
+                ..ReplyFrom::default()
+            };
+            let answer = QueryAnswer::Sample(&answer);
+            let told = group.second.reply_query(row, KEY, &answer, from);
+            told.map(|()| 1 + after.went.get())
+        };
+        let waits = || {
+            // SAFETY: the node and its count outlive the session, closed below.
+            unsafe {
+                group
+                    .second
+                    .after_answer(row, std::ptr::NonNull::from(&node))
+            }
+        };
+        assert_eq!(says(true), Ok(5), "CONTROL: no pace, seed {seed:#x}");
+
+        let pace = ReplayPacing::new(BURST, INTERVAL_MS);
+        group.second.set_replay_pacing(pace).expect("a pace");
+        assert_eq!(says(true), Ok(BURST), "seed {seed:#x}");
+        assert_eq!(says(true), Err(ReplyError::NoRoom), "seed {seed:#x}");
+        assert_eq!(says(false), Ok(5), "CONTROL: none comes back");
+        for turn in 1..=3 {
+            assert_eq!(waits(), Ok(()), "turn {turn}, seed {seed:#x}");
+            group.turns.for_ms(INTERVAL_MS - 2 * TURN_MS);
+            assert_eq!(runs.get(), turn - 1, "not before, seed {seed:#x}");
+            group.turns.for_ms(3 * TURN_MS);
+            assert_eq!(runs.get(), turn, "as it came, seed {seed:#x}");
+            assert_eq!(says(true), Ok(BURST), "turn {turn}, seed {seed:#x}");
+        }
+
+        group.turns.for_ms(2 * INTERVAL_MS);
+        runs.set(0);
+        group.network.full.lock().unwrap().push(2);
+        let refused = (0..64).any(|_| {
+            let refused = says(true).is_err();
+            if !refused {
+                group.turns.for_ms(INTERVAL_MS);
+            }
+            refused
+        });
+        assert!(refused, "a full socket refuses one, seed {seed:#x}");
+        for turn in 1..=2 {
+            assert_eq!(waits(), Ok(()));
+            group.turns.for_ms(2 * INTERVAL_MS);
+            assert_eq!(runs.get(), turn, "each turn, seed {seed:#x}");
+            assert_eq!(says(true), Err(ReplyError::NoRoom), "full still");
+        }
+        assert_eq!(waits(), Ok(()));
+        group.takes_again();
+        group.turns.for_ms(2 * INTERVAL_MS);
+        // The one refused is made again alone, and those after it are of the same turn.
+        let took = [says(true), says(true), says(true)];
+        let turn = [Ok(1), Ok(BURST - 1), Err(ReplyError::NoRoom)];
+        assert_eq!((runs.get(), took), (3, turn), "seed {seed:#x}");
         group.close();
     });
 }

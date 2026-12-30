@@ -3982,6 +3982,69 @@ fn a_refused_reply_made_again_once_there_is_room_leaves_the_answer_whole() {
     }
 }
 
+/// A query read while an answer over its link is yet to be gone on with is answered behind that answer:
+/// from the refusal of a reply for want of room, past the send of another thread that found the room and
+/// has not run what goes on with the answer, until that run returned. The CONTROL is the end of the
+/// other query, which nothing holds once the answer went on. Turned red by a Request handed as soon as
+/// nobody waits for the room any more, whose Final leaves before the rest of the answer.
+#[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+#[test]
+fn a_query_behind_an_answer_that_is_to_go_on_is_answered_behind_it() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use wz_capi_port::{AfterAnswer, Awaited};
+    unsafe extern "C" fn count(context: *mut core::ffi::c_void) {
+        // SAFETY: the counter of the test, which outlives its session.
+        unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+    }
+    each_seed(|seed| {
+        let ran = AtomicUsize::new(0);
+        let context = core::ptr::from_ref(&ran).cast_mut().cast();
+        let node = AfterAnswer::awaiting(count, context, Awaited::Room);
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xf5),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/behind/**", move |engine, _, row| {
+            let row = engine.keep_query(row).expect("room to keep the query");
+            *slot.lock().unwrap() = row;
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(5, "demo/behind/a"));
+        sim.steps_until(&engine, 0, "the callback to keep the query", || {
+            kept.lock().unwrap().is_some()
+        });
+        sim.rest(&engine);
+        let row = kept.lock().unwrap().take().expect("the kept query");
+        // SAFETY: the node outlives the session, which runs it for the wait below.
+        let waits = unsafe { engine.after_answer(row, core::ptr::NonNull::from(&node)) };
+        assert_eq!(waits, Ok(()));
+        assert!(engine.take_room_asked(row), "CONTROL: asked");
+        router.send(Command::Query(6, "demo/nobody"));
+        sim.rest(&engine);
+        assert_eq!(ran.load(Ordering::SeqCst), 0, "CONTROL: not run yet");
+        assert_eq!(heard_of(&router, 6), (0, 0, 0), "seed {seed:#x}");
+        engine.run_answered(None);
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
+        reply_kept(&engine, row, "demo/behind/a", b"one").expect("a link with room");
+        engine.release_query(row);
+        sim.rest(&engine);
+        assert_eq!(heard_of(&router, 5), (1, 0, 1), "seed {seed:#x}");
+        assert_eq!(heard_of(&router, 6), (0, 0, 1), "seed {seed:#x}");
+        let ids = router.seen(|s| s.answer_ids.clone());
+        assert_eq!(ids, [5, 5, 6], "seed {seed:#x}");
+    });
+}
+
 /// How many replies and Errs and Finals of the query `rid` the router heard.
 #[cfg(any(
     wz_owes_answers,
@@ -6619,7 +6682,7 @@ fn a_query_kept_past_its_session_holds_none_of_it() {
         );
         assert_eq!(
             refused,
-            Err(ReplyError::NoRoom),
+            Err(ReplyError::SessionClosed),
             "a closed session tells of the reply it does not send"
         );
         assert_eq!(

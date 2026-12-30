@@ -735,7 +735,7 @@ fn lose_the_first_of_two(sim: &Sim) -> (HandedSession, HandedSession, String) {
 /// the first went, one at each end. Turned red by a link counted where its face goes on
 /// over another (`own_link_left`), or the last joined link counted both as a joined link and as
 /// the face's (`joined_link_lost`, `lose_face_link`).
-#[cfg(feature = "link-facts")]
+#[cfg(feature = "session-counts")]
 #[test]
 fn links_lost_count_a_joined_faces_links_once_each() {
     use wz_capi_port::SessionApi;
@@ -743,7 +743,10 @@ fn links_lost_count_a_joined_faces_links_once_each() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, client, endpoint) = lose_the_first_of_two(&sim);
-        let lost = |side: &HandedSession| SessionApi::session_link_counts(&**side).links_lost;
+        let counts = |side: &HandedSession| {
+            SessionApi::session_counts(&**side).expect("an open session reads its counts")
+        };
+        let lost = |side: &HandedSession| counts(side).links_lost;
         assert_eq!(
             (lost(&listener), lost(&client)),
             (1, 1),
@@ -751,7 +754,7 @@ fn links_lost_count_a_joined_faces_links_once_each() {
         );
         #[cfg(feature = "link-loss-detail")]
         assert_eq!(
-            SessionApi::session_link_counts(&*listener).declared_links_lost,
+            counts(&listener).declared_links_lost,
             1,
             "seed {seed:#x}: of a face whose peer was told"
         );
@@ -761,7 +764,7 @@ fn links_lost_count_a_joined_faces_links_once_each() {
         assert_eq!(lost(&listener), 2, "seed {seed:#x}: the second link once");
         #[cfg(feature = "link-loss-detail")]
         assert_eq!(
-            SessionApi::session_link_counts(&*listener).declared_links_lost,
+            counts(&listener).declared_links_lost,
             2,
             "seed {seed:#x}: the second too"
         );

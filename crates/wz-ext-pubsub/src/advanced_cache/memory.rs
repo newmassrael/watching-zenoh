@@ -29,6 +29,8 @@ use core::cell::UnsafeCell;
 use core::ptr::NonNull;
 
 use wz_heap::tlsf::GRANULE;
+#[cfg(feature = "history-counts")]
+use wz_session_core::cache_arena::HistoryCounts;
 use wz_session_core::cache_arena::{table_bytes, CacheLate};
 use wz_session_core::held_place::SparePlaces;
 use wz_session_core::publish_options::PublishError;
@@ -197,6 +199,17 @@ impl CacheMemory {
     /// of, or for a memory of none.
     pub(super) fn with_table<R>(&self, with: impl FnOnce(&mut CacheTable) -> R) -> Option<R> {
         self.table.lock_called().as_mut().map(with)
+    }
+
+    /// `history-counts` — Count in `counts` too what the memory's caches lose from here on: the
+    /// samples let go of for want of room below their cache's depth, and those sent and never kept.
+    ///
+    /// # Safety
+    /// The counts stand where they are until [`Self::let_go`] returns or the memory is dropped.
+    #[cfg(feature = "history-counts")]
+    pub unsafe fn count_in(&self, counts: NonNull<HistoryCounts>) {
+        // SAFETY: the caller's: the arena goes with either.
+        self.with_table(|table| unsafe { table.count_in(counts) });
     }
 
     /// A cache of `config`'s depth (one sample at least) declared in the memory, doing `overflow`

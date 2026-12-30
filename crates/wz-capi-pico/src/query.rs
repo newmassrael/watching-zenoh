@@ -118,10 +118,11 @@ impl Route {
     /// `_z_n_msg_make_reply_ok_put(&z_msg, &zn->_local_zid,`). A querier reads it back as the
     /// reply's replier (`z_reply_replier_id`). Upstream zenoh's own queryable names its entity id
     /// there instead (`zenoh/src/api/queryable.rs` @ `eid: self.eid,`); the pico ABI answers as
-    /// the library it stands in for. A session gone answers nothing.
+    /// the library it stands in for. A session gone since the door asked for it sends nothing, and the
+    /// reply is told so.
     fn reply(&self, query_key: &str, answer: &QueryAnswer<'_>) -> Result<(), ReplyError> {
         let Some(engine) = self.session.upgrade() else {
-            return Ok(());
+            return Err(ReplyError::SessionClosed);
         };
         let zid = wz_capi_port::SessionApi::session_zid(&*engine);
         wz_capi_port::SessionApi::reply_query(
@@ -237,6 +238,8 @@ fn reply_code(staged: Result<(), wz_session_core::query_sink::ReplyError>) -> ZR
         // No call of the query runs on this thread and no keep of it is held: a loaned query
         // answered from another thread, or after its callback returned.
         Err(wz_session_core::query_sink::ReplyError::NoQuery) => crate::result::Z_ERR_GENERIC,
+        // The session's close came first: answered as every call on a closed session is.
+        Err(wz_session_core::query_sink::ReplyError::SessionClosed) => Z_ERR_SESSION_CLOSED,
         Err(_) => Z_ERR_TRANSPORT_TX_FAILED,
     }
 }
@@ -1875,6 +1878,11 @@ pub(crate) mod tests {
         assert_eq!(
             reply_code(Err(ReplyError::NoQuery)),
             crate::result::Z_ERR_GENERIC
+        );
+        assert_eq!(
+            reply_code(Err(ReplyError::SessionClosed)),
+            Z_ERR_SESSION_CLOSED,
+            "a reply the session's close overtook"
         );
         assert_eq!(reply_code(Ok(())), Z_OK);
     }
@@ -3605,6 +3613,15 @@ mod kept_query_tests {
                 core::slice::from_raw_parts(parameters._start, parameters._len),
                 PARAMETERS.to_bytes(),
                 "the copy reads its own parameters"
+            );
+
+            // As a door comes to it that read the session open before the close took its row.
+            let marshal = query_marshal(query).expect("the copy's marshal");
+            let parts = wz_session_core::query_sink::AnswerParts::keyed("demo/kept/q", b"late");
+            assert_eq!(
+                marshal.reply(&(&parts).into()),
+                Z_ERR_SESSION_CLOSED,
+                "a reply past the door's look at the session is told of the close"
             );
 
             let mut late = payload(c"late");

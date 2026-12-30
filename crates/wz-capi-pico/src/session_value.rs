@@ -6,7 +6,8 @@
 //! the entity holds, having no reach of the session's handle: the times the session gives, which
 //! its advanced publishers and a publisher that timestamps its writes take them from, and the lock
 //! its publishers' settings are read and changed under where a publisher keeps a record of them
-//! (`crate::publisher_record`).
+//! (`crate::publisher_record`), and what its publishers' caches lost, counted where a build tells it
+//! (`crate::session_counts`).
 
 use core::ptr::NonNull;
 
@@ -21,6 +22,10 @@ pub(crate) struct SessionValue {
     /// Held while a publisher's word and its record are read or changed together.
     #[cfg(wz_publisher_record)]
     settings: wz_platform::sync::Lock<()>,
+    /// What the caches of the session's advanced publishers lost, in the session's memory or a
+    /// program's, those undeclared since among them.
+    #[cfg(all(feature = "session-counts", feature = "advanced"))]
+    history: wz_session_core::cache_arena::HistoryCounts,
 }
 
 impl SessionValue {
@@ -31,6 +36,8 @@ impl SessionValue {
             time: SessionTime::new(),
             #[cfg(wz_publisher_record)]
             settings: wz_platform::sync::Lock::new(()),
+            #[cfg(all(feature = "session-counts", feature = "advanced"))]
+            history: wz_session_core::cache_arena::HistoryCounts::new(),
         }
     }
 
@@ -60,6 +67,12 @@ impl SessionValue {
     #[cfg(wz_publisher_record)]
     pub(crate) fn settings(&self) -> &wz_platform::sync::Lock<()> {
         &self.settings
+    }
+
+    /// What the caches of the session's advanced publishers lost since it opened.
+    #[cfg(all(feature = "session-counts", feature = "advanced"))]
+    pub(crate) fn history(&self) -> &wz_session_core::cache_arena::HistoryCounts {
+        &self.history
     }
 
     /// The times the session gives.

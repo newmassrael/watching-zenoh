@@ -1723,11 +1723,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`), so a line is
     /// written at the first and at each doubling of the count: a filter that stays closed is seen,
     /// and a publisher that keeps writing does not flood the log. A note and not a warning: a
-    /// filter holds a write back whenever no subscriber is declared, which is its work.
+    /// filter holds a write back whenever no subscriber is declared, which is its work. One the close
+    /// overtook is told the close (`FanoutError::SessionClosed`): the word read may be one the close
+    /// wrote as it took the peers' declarations out.
     // Out of line and cold: a put let through takes none of it.
     #[cold]
     #[inline(never)]
     pub(in crate::engine) fn count_held_back(&self, filter: Option<FilterId>) -> FilteredPut {
+        if self.is_closing() {
+            return FilteredPut::Sent(Err(FanoutError::SessionClosed));
+        }
         let so_far = self
             .held_back_puts
             .fetch_add(1, Ordering::Relaxed)
@@ -2150,7 +2155,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if wait.took() || self.put_went_before() {
                     return false;
                 }
-                let lost = self.none_stands(|_, _| true);
+                let lost = self.closed_meanwhile() || self.none_stands(|_, _| true);
                 #[cfg(all(feature = "replay-cache", wz_owes_answers))]
                 if !lost {
                     self.none_took();
@@ -3355,18 +3360,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether a put that came to `error` lost its links to the session's close: no link took it, and
     /// it is one on a closed session, which it is told (`FanoutError::SessionClosed`) whichever of
-    /// the two its legs found gone. The close marks the session before it ends a link. A session
-    /// that ended with its last link was closed by nobody, and a put in it is one its link lost.
-    #[cfg(any(wz_puts_let_go, wz_dial_alone))]
+    /// the two its legs found gone.
+    #[cfg(any(wz_puts_let_go, all(wz_dial_alone, not(wz_one_link))))]
     #[cold]
     fn closed_under(&self, error: FanoutError) -> bool {
-        error == FanoutError::LinkLost && self.is_closing() && self.shut() == Some(Shut::Closed)
+        error == FanoutError::LinkLost && self.closed_meanwhile()
     }
 
     /// Whether nothing of a put became a peer's since every face of `reached`, those the take that
     /// decided it found up, lost the link it found before any took the put: `sent`, what the put
     /// came to, names no failure, or that loss on a session closed since (`Self::closed_under`), and
-    /// no link told its `wait` it took it. The put is then made again
+    /// no link told its `wait` it took it; or the session was closed since. The put is then made again
     /// (`Answer::Again`), so that what it is answered, or sent on, is what a put begun after the loss
     /// is: its caller cannot tell which came first. One that waited on the links it lost can, and is
     /// told its failure (`SendWait::lost`). This is the one other reading of a link lost between a
@@ -3387,8 +3391,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if wait.took() {
             return false;
         }
-        let lost = !reached.is_empty()
-            && self.none_stands(|at, face| direct::SessionRow::reached_by(face, reached, at));
+        // The close ends a link's sends before the face's word tells the link lost.
+        let lost = self.closed_meanwhile()
+            || !reached.is_empty()
+                && self.none_stands(|at, face| direct::SessionRow::reached_by(face, reached, at));
         #[cfg(all(feature = "replay-cache", wz_owes_answers))]
         if !lost {
             self.none_took();
@@ -7277,10 +7283,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             && row_of(filter).and_then(|row| {
                 way(row).or_else(|| self.judged_first(row, false).then(|| way(row)).flatten())
             }) == Some(PutWay::HeldBack);
-        if held {
-            self.count_held_back(Some(filter));
-        }
-        held
+        held && matches!(self.count_held_back(Some(filter)), FilteredPut::Suppressed)
     }
 
     /// The session's [`SessionApi::publish_filtered`]: the put named and handed to the one body

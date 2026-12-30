@@ -106,11 +106,13 @@ use crate::ext_interface::{
 };
 use crate::ffi::{catch, guard_val, guarded};
 use crate::get::{
-    z_closure_reply, z_closure_reply_move, z_get, z_get_options_default, z_get_options_t,
+    z_closure_reply, z_closure_reply_move, z_get_options_default, z_get_options_t,
     z_loaned_reply_t, z_owned_closure_reply_t, z_reply_is_ok, z_reply_ok,
     Z_CONSOLIDATION_MODE_NONE, Z_QUERY_TARGET_ALL,
 };
-use crate::get_end::{zext_get, zext_get_options_default, zext_get_options_t};
+use crate::get_end::{
+    zext_get, zext_get_end_t, zext_get_options_default, zext_get_options_t, ZEXT_GET_TIMED_OUT,
+};
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::pubsub::{
@@ -309,19 +311,8 @@ pub struct zext_replay_subscriber_counts_t {
     pub held: u64,
     /// Publishers not taken because every row was in use.
     pub table_full: u64,
-    /// Rounds abandoned: the sum of the four counts at the end of the struct.
+    /// Rounds abandoned: the sum of the four counts after it.
     pub abandoned: u64,
-    /// Under `segmented`, frames given up with a piece missing.
-    pub frames_given_up: u64,
-    /// Under `segmented`, payloads that joined nothing: not a piece, a wrong CRC, no place.
-    pub unjoined_pieces: u64,
-    /// Declarations of the publishers' queryables the session's watch lost
-    /// (`ZEXT_DECLARATION_LOST`): when not zero, the rounds may miss a publisher that appeared, or
-    /// wait on one that went, until the peers' declarations were read from the start again, which the
-    /// subscriber does by itself as it hears of the loss, or at a later event or
-    /// `zext_replay_subscriber_poll` where the session holds as many listeners as it admits. Since revision
-    /// @abi-revision(replay-declarations-lost), so a struct of an older program ends before it.
-    pub declarations_lost: u64,
     /// Of `abandoned`, the rounds no reply came to within the progress deadline. Since revision
     /// @abi-revision(replay-abandoned-by-cause), as the three after it.
     pub abandoned_no_progress: u64,
@@ -331,17 +322,37 @@ pub struct zext_replay_subscriber_counts_t {
     pub abandoned_hold_full: u64,
     /// Of `abandoned`, the rounds whose queries all ended, one of them answered with an error.
     pub abandoned_query_failed: u64,
+    /// Under `segmented`, frames given up with a piece missing.
+    pub frames_given_up: u64,
+    /// Under `segmented`, payloads that joined nothing: not a piece, a wrong CRC, no place.
+    pub unjoined_pieces: u64,
+    /// Declarations of the publishers' queryables the session's watch lost
+    /// (`ZEXT_DECLARATION_LOST`): when not zero, the rounds may miss a publisher that appeared, or
+    /// wait on one that went, until the peers' declarations were read from the start again, which the
+    /// subscriber does by itself as it hears of the loss, or at a later event or
+    /// `zext_replay_subscriber_poll` where the session holds as many listeners as it admits. Since revision
+    /// @abi-revision(replay-declarations-lost).
+    pub declarations_lost: u64,
 }
 
-// The C header's layout, with no padding, on every target.
+// The C header's layout, with no padding, on every target: `reserved_size` fills the size's 8 bytes
+// where a word is 4, so each count lies at one offset on both widths.
 const _: () = {
     use core::mem::{offset_of, size_of};
     assert!(offset_of!(zext_replay_subscriber_counts_t, late_replies) == 8);
-    assert!(offset_of!(zext_replay_subscriber_counts_t, declarations_lost) == 80);
-    assert!(offset_of!(zext_replay_subscriber_counts_t, abandoned_no_progress) == 88);
-    assert!(offset_of!(zext_replay_subscriber_counts_t, abandoned_round_time) == 96);
-    assert!(offset_of!(zext_replay_subscriber_counts_t, abandoned_hold_full) == 104);
-    assert!(offset_of!(zext_replay_subscriber_counts_t, abandoned_query_failed) == 112);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, unknown_replies) == 16);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, duplicates) == 24);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, stale) == 32);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, held) == 40);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, table_full) == 48);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, abandoned) == 56);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, abandoned_no_progress) == 64);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, abandoned_round_time) == 72);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, abandoned_hold_full) == 80);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, abandoned_query_failed) == 88);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, frames_given_up) == 96);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, unjoined_pieces) == 104);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, declarations_lost) == 112);
     assert!(size_of::<zext_replay_subscriber_counts_t>() == 120);
 };
 
@@ -358,20 +369,21 @@ impl Default for zext_replay_subscriber_counts_t {
             held: 0,
             table_full: 0,
             abandoned: 0,
-            frames_given_up: 0,
-            unjoined_pieces: 0,
-            declarations_lost: 0,
             abandoned_no_progress: 0,
             abandoned_round_time: 0,
             abandoned_hold_full: 0,
             abandoned_query_failed: 0,
+            frames_given_up: 0,
+            unjoined_pieces: 0,
+            declarations_lost: 0,
         }
     }
 }
 
-// SAFETY: `#[repr(C)]`, `struct_size` first.
+// SAFETY: `#[repr(C)]`, `struct_size` first. The whole struct: a shorter one is of a program that
+// reads other counts where the causes lie.
 unsafe impl SizedOut for zext_replay_subscriber_counts_t {
-    const BASE: usize = core::mem::offset_of!(Self, declarations_lost);
+    const BASE: usize = core::mem::size_of::<Self>();
 }
 
 /// An owned subscriber: the handle in its one word, null for the gravestone.
@@ -719,6 +731,17 @@ impl Shared {
         }
     }
 
+    /// The query of row `slot` came to its own deadline; what its round held is handed on.
+    fn timed_out(&self, slot: usize) {
+        let mut guard = locked(&self.state);
+        let state = &mut *guard;
+        let now = state.clock.now();
+        if let Some(round) = state.round.as_mut() {
+            round.timed_out(slot, now);
+            state.release(now);
+        }
+    }
+
     /// The query `request` of row `slot` ended; the next publisher to ask, if one waits.
     fn query_ended(&self, slot: usize, request: u64) -> Option<Ask> {
         let mut guard = locked(&self.state);
@@ -925,36 +948,27 @@ unsafe fn ask(shared: &Arc<Shared>, ask: Ask) {
     options.target = Z_QUERY_TARGET_ALL;
     options.consolidation.mode = Z_CONSOLIDATION_MODE_NONE;
     options.timeout_ms = shared.get_timeout_ms;
-    let targeted = session_facts(&shared.session).is_ok_and(|facts| facts.targeted_query);
+    let peer = z_id_t { id: ask.zid };
+    let mut ext: zext_get_options_t = core::mem::zeroed();
+    ext.struct_size = core::mem::size_of::<zext_get_options_t>();
+    zext_get_options_default(&mut ext);
+    ext.ended = Some(on_reply_end);
+    // A session that addresses no get to one node asks every node.
+    if session_facts(&shared.session).is_ok_and(|facts| facts.targeted_query) {
+        ext.destination = &peer;
+    }
     // The callback is consumed on every path: a get refused or never sent runs its drop, which
     // ends the query.
-    let _ = if targeted {
-        let peer = z_id_t { id: ask.zid };
-        let mut ext: zext_get_options_t = core::mem::zeroed();
-        ext.struct_size = core::mem::size_of::<zext_get_options_t>();
-        zext_get_options_default(&mut ext);
-        ext.destination = &peer;
-        crate::ffi::aside(|| {
-            zext_get(
-                &shared.session,
-                z_view_keyexpr_loan(&view),
-                core::ptr::null(),
-                z_closure_reply_move(&mut callback),
-                &mut options,
-                &ext,
-            )
-        })
-    } else {
-        crate::ffi::aside(|| {
-            z_get(
-                &shared.session,
-                z_view_keyexpr_loan(&view),
-                core::ptr::null(),
-                z_closure_reply_move(&mut callback),
-                &mut options,
-            )
-        })
-    };
+    let _ = crate::ffi::aside(|| {
+        zext_get(
+            &shared.session,
+            z_view_keyexpr_loan(&view),
+            core::ptr::null(),
+            z_closure_reply_move(&mut callback),
+            &mut options,
+            &ext,
+        )
+    });
 }
 
 /// A get's reply: a sample of the publisher's ring, or the error that says no whole answer comes.
@@ -972,6 +986,15 @@ unsafe extern "C" fn on_reply(reply: *mut z_loaned_reply_t, context: *mut c_void
             .shared
             .reply(reply_context.slot, reply_context.request, payload);
     });
+}
+
+/// How a get ended, told before it is over: at its own deadline, which is the round's, and the round
+/// ends by its time; the error reply before it, whose words a publisher may answer too, says less.
+unsafe extern "C" fn on_reply_end(end: zext_get_end_t, context: *mut c_void) {
+    let reply_context = &*context.cast_const().cast::<ReplyContext>();
+    if end == ZEXT_GET_TIMED_OUT {
+        let _ = catch(|| reply_context.shared.timed_out(reply_context.slot));
+    }
 }
 
 /// A get is over: tell the round, and ask the publisher that waited for its room.
@@ -1445,13 +1468,13 @@ pub unsafe extern "C" fn zext_replay_subscriber_get_counts(
             held: counts.held,
             table_full: counts.table_full,
             abandoned: counts.abandoned(),
-            frames_given_up: state.joiner.as_ref().map_or(0, PieceJoiner::abandoned),
-            unjoined_pieces: state.joiner.as_ref().map_or(0, PieceJoiner::unjoined),
-            declarations_lost: state.dropped.declarations_lost,
             abandoned_no_progress: counts.abandoned_no_progress,
             abandoned_round_time: counts.abandoned_round_time,
             abandoned_hold_full: counts.abandoned_hold_full,
             abandoned_query_failed: counts.abandoned_query_failed,
+            frames_given_up: state.joiner.as_ref().map_or(0, PieceJoiner::abandoned),
+            unjoined_pieces: state.joiner.as_ref().map_or(0, PieceJoiner::unjoined),
+            declarations_lost: state.dropped.declarations_lost,
         });
         Z_OK
     })
@@ -1640,13 +1663,21 @@ mod tests {
         );
     }
 
-    /// A program compiled before `declarations_lost` was added states a struct that ends where
-    /// it begins, and is served. Turned red by a base that counts a field added later.
-    #[cfg(target_pointer_width = "64")]
+    /// The struct of a program that has no count of a cause, 88 bytes, holds other counts where the
+    /// causes lie: it is refused, untouched, and not written up to its size. Turned red by a base that
+    /// ends short of the struct.
     #[test]
-    fn an_older_counts_struct_ends_before_the_declarations_lost() {
-        assert_eq!(<zext_replay_subscriber_counts_t as SizedOut>::BASE, 80);
-        assert_eq!(core::mem::size_of::<zext_replay_subscriber_counts_t>(), 120);
+    fn a_counts_struct_with_no_causes_is_refused_untouched() {
+        let mut out = zext_replay_subscriber_counts_t {
+            struct_size: 88,
+            frames_given_up: 7,
+            ..zext_replay_subscriber_counts_t::default()
+        };
+        let before = out;
+        // SAFETY: `out` is a live struct longer than it states; no subscriber is named.
+        let read = unsafe { zext_replay_subscriber_get_counts(core::ptr::null(), &mut out) };
+        assert_eq!(read, Z_EINVAL);
+        assert_eq!(out, before);
     }
 
     /// What the watch's events mean to the subscriber: a queryable on its key appearing, any

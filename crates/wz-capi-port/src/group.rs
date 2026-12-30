@@ -86,8 +86,8 @@ pub enum GroupDeclarations {
     /// the key it was declared to the peers by, retracted naming its own key. And what the
     /// session asks: the members' keyexprs once, when the group comes up, and the members'
     /// subscribers or queryables for each write filter, whose matching status counts them. No
-    /// answer holds a put back on the group, whose members' declarations may be lost unseen, where
-    /// zenoh-pico's does. zenoh-pico with `Z_FEATURE_MULTICAST_DECLARATIONS`
+    /// answer holds a put back on the group, as its members' declarations may be lost unseen.
+    /// zenoh-pico's with `Z_FEATURE_MULTICAST_DECLARATIONS`
     /// (`vendor/zenoh-pico/src/session/keyexpr.c` @ `#if Z_FEATURE_MULTICAST_DECLARATIONS == 0`,
     /// `vendor/zenoh-pico/src/api/api.c` @ `session->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE ||`).
     #[cfg(feature = "group-dialects")]

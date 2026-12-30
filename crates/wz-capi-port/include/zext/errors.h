@@ -56,7 +56,9 @@
  * ZEXT_ERR_SYSTEM_GENERIC for z_mutex_try_lock of a mutex already held, for
  * a z_condvar_wait or z_condvar_wait_until the system failed (Z_ETIMEDOUT is
  * the deadline), and for a refused z_task_join or z_task_detach;
- * ZEXT_ERR_SYSTEM_TASK_FAILED for a z_task_init the system gave no thread.
+ * ZEXT_ERR_SYSTEM_TASK_FAILED for a thread the system did not give, whichever
+ * function asked for it: z_task_init, zp_start_read_task, a z_open that starts
+ * the read task, and each function of this header that starts a task.
  * On Windows the attr of z_task_init is not read: zenoh-pico's z_task_attr_t
  * is a void * there, with no place for a stack size, and a task takes the
  * stack the program's own executable states.

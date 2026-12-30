@@ -396,7 +396,7 @@ fn every_function_the_view_imports_has_the_core_s_signature() {
     same_fn!(keyexpr::z_view_keyexpr_loan(_));
     same_fn!(keyexpr::z_view_string_loan(_));
     same_fn!(ext_interface::zext_interface_version(_));
-    same_fn!(ext_interface::zext_interface_major_1());
+    same_fn!(ext_interface::zext_interface_major_2());
     same_fn!(ext_interface::zext_interface_bytes_view(_, _, _));
     same_fn!(ext_interface::zext_interface_runtime_facts(_));
     same_fn!(ext_interface::zext_interface_run_in_callback(_, _));
@@ -445,7 +445,6 @@ fn every_function_the_replay_doors_import_has_the_core_s_signature() {
     same_fn!(ext_interface::zext_interface_tell_subscriber_first(_));
     same_fn!(get::z_closure_reply(_, _, _, _));
     same_fn!(get::z_closure_reply_move(_));
-    same_fn!(get::z_get(_, _, _, _, _));
     same_fn!(get::z_get_options_default(_));
     same_fn!(get::z_reply_is_ok(_));
     same_fn!(get::z_reply_ok(_));
@@ -838,16 +837,16 @@ fn every_value_the_doors_allocate_has_the_core_s_layout() {
         view::ext_interface::zext_session_facts_t,
         crate::ext_interface::zext_session_facts_t;
         struct_size,
+        querier_max_pending_queries,
+        replay_depth_max,
         closed,
         replay_reply_shape,
         replay_serve_holds_sends,
         replay_live_before_answer,
         targeted_query,
-        reserved,
-        querier_max_pending_queries,
-        replay_depth_max,
-        outbound_key_canon,
         targeted_publication,
+        entity_link_restriction,
+        publisher_admission_retry,
         link_peer_carried,
         reserved_tail,
     );
@@ -1107,6 +1106,10 @@ fn every_constant_the_replay_doors_read_is_the_core_s() {
         crate::get::Z_QUERY_TARGET_ALL
     );
     assert_eq!(
+        view::get_end::ZEXT_GET_TIMED_OUT,
+        crate::get_end::ZEXT_GET_TIMED_OUT
+    );
+    assert_eq!(
         view::decl_watch::ZEXT_DECLARATION_DECLARED,
         crate::decl_watch::ZEXT_DECLARATION_DECLARED
     );
@@ -1133,6 +1136,6 @@ fn every_constant_the_replay_doors_read_is_the_core_s() {
 #[test]
 fn the_view_s_import_of_the_major_version_reaches_the_core() {
     // SAFETY: an import of a function that takes nothing and reads a constant.
-    let imported = unsafe { view::ext_interface::zext_interface_major_1() };
-    assert_eq!(imported, crate::ext_interface::zext_interface_major_1());
+    let imported = unsafe { view::ext_interface::zext_interface_major_2() };
+    assert_eq!(imported, crate::ext_interface::zext_interface_major_2());
 }

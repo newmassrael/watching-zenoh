@@ -2525,7 +2525,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         feature = "liveliness"
                     ))]
                     if let (Some(entities), Some(interest)) = (by_number.get(), record.interest()) {
-                        entities.answer(&number_sink, interest);
+                        // Zenoh's node drops an ask for the key of a number.
+                        if interest.interest_id < wz_session_core::reask::key_ask(0) {
+                            entities.answer(&number_sink, interest);
+                        }
                         return;
                     }
                     #[cfg(any(

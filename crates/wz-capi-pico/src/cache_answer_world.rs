@@ -8,6 +8,8 @@
 use core::ffi::{c_void, CStr};
 use std::sync::{Arc, Mutex};
 
+use wz_session_core::policy::SessionPolicy;
+
 use crate::advanced::{
     ze_advanced_publisher_loan, ze_advanced_publisher_move, ze_advanced_publisher_options_default,
     ze_advanced_publisher_options_t, ze_advanced_publisher_put,
@@ -36,7 +38,7 @@ use crate::replay_publisher::{
     zext_replay_publisher_move, zext_replay_publisher_new, zext_replay_publisher_record,
     zext_replay_publisher_serve, zext_replay_publisher_storage_size, zext_replay_shape_t,
 };
-use crate::result::Z_OK;
+use crate::result::{Z_ERR_TRANSPORT_TX_FAILED, Z_OK};
 use crate::sim_world::{Node, World};
 use crate::{
     z_bytes_copy_from_buf, z_bytes_move, z_bytes_to_slice, z_closure_reply, z_closure_reply_move,
@@ -47,6 +49,7 @@ use crate::{
 };
 
 mod past_time;
+mod unanswered;
 
 const KEY: &CStr = c"demo/cache/one";
 /// The samples a cache keeps, more than its link takes and a session holds for it, and the bytes of
@@ -802,8 +805,9 @@ unsafe fn fill_by_puts(node: &Node, key: &CStr) {
 }
 
 /// What a subscriber heard of a node whose link took nothing as it asked for every publisher's history,
-/// and what it had heard by the time that link took what it is sent again.
-unsafe fn asked_on_a_full_link(asked: Asked) -> (usize, Vec<Vec<u8>>) {
+/// what it had heard by the time that link took what it is sent again, and whether the sample put after
+/// ([`Then::Puts`]) went.
+unsafe fn asked_on_a_full_link(asked: Asked) -> (usize, Vec<Vec<u8>>, bool) {
     /// Past the lease, by which the loss of a link its peer does not tell is read, and short of the time
     /// of a get.
     const MOST_MS: u64 = 9_000;
@@ -847,7 +851,7 @@ unsafe fn asked_on_a_full_link(asked: Asked) -> (usize, Vec<Vec<u8>>) {
     let count = || heard.lock().expect("no test failed in it").len();
     let before = count();
     let from_ms = world.now_ms();
-    let expected = EACH + usize::from(matches!(asked.then, Then::Puts(_)));
+    let mut went = false;
     match asked.then {
         Then::Reads | Then::Puts(_) => {
             world.read_again();
@@ -855,7 +859,14 @@ unsafe fn asked_on_a_full_link(asked: Asked) -> (usize, Vec<Vec<u8>>) {
                 for _ in 0..after {
                     world.turn();
                 }
-                put_on(&publisher, EACH, BYTES);
+                went = match put_on(&publisher, EACH, BYTES) {
+                    Z_OK => true,
+                    // A put that may be dropped, behind an answer that waits for the room of the link.
+                    Z_ERR_TRANSPORT_TX_FAILED if !SessionPolicy::from_build().tx_held_wait() => {
+                        false
+                    }
+                    told => panic!("{asked:?}: the sample put after: {told}"),
+                };
             }
             nodes.push(far);
         }
@@ -868,7 +879,7 @@ unsafe fn asked_on_a_full_link(asked: Asked) -> (usize, Vec<Vec<u8>>) {
             nodes.push(again);
         }
     }
-    while count() < expected && world.now_ms() - from_ms < MOST_MS {
+    while count() < EACH + usize::from(went) && world.now_ms() - from_ms < MOST_MS {
         world.turn();
     }
     // What would come twice comes by the time the world rests.
@@ -881,28 +892,38 @@ unsafe fn asked_on_a_full_link(asked: Asked) -> (usize, Vec<Vec<u8>>) {
     }
     nodes.push(here);
     world.end(nodes);
-    (before, heard)
+    (before, heard, went)
 }
 
-/// Run each of `runs` and have it hear the whole history of the node, in order and once.
+/// Run each of `runs` and have it hear the whole history of the node, in order and once, and behind it
+/// the sample put after, where its put said that went: one refused is in the node's cache alone, and
+/// comes with the history or not at all.
 fn each_hears_the_whole(runs: impl IntoIterator<Item = Asked>) {
     let mut wrong = Vec::new();
+    let (mut puts, mut gone) = (0, 0);
     for asked in runs {
         // SAFETY: the handles are of that frame, over sessions of its world's.
-        let (before, heard) = unsafe { asked_on_a_full_link(asked) };
+        let (before, heard, went) = unsafe { asked_on_a_full_link(asked) };
         assert!(
             before == 0 || asked.fill == Fill::Open,
             "CONTROL: {asked:?}: {before} came while the link took nothing"
         );
-        let expected = EACH + usize::from(matches!(asked.then, Then::Puts(_)));
-        let is_whole = heard.len() == expected
+        let is_put = matches!(asked.then, Then::Puts(_));
+        puts += usize::from(is_put);
+        gone += usize::from(went);
+        let due = EACH + usize::from(went)..=EACH + usize::from(is_put);
+        let is_whole = due.contains(&heard.len())
             && (heard.iter().enumerate()).all(|(at, sample)| *sample == sample_of(at, BYTES));
         if !is_whole {
-            let counts: Vec<_> = heard.iter().map(|sample| sample[0] ^ 0x5c).collect();
-            wrong.push(format!("{asked:?}: heard {counts:?}"));
+            let counts: Vec<_> = heard.iter().map(|sample| sample[0]).collect();
+            wrong.push(format!("{asked:?}, went {went}: heard {counts:?}"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(
+        puts == 0 || 2 * gone > puts,
+        "CONTROL: {gone} of {puts} went"
+    );
 }
 
 /// The runs of a link that carries `fill`: the application's own drive first, of a node alone and beside

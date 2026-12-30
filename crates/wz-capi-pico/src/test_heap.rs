@@ -3,7 +3,7 @@
 
 //! The allocator of this crate's unit tests: the system's, counting the allocations of a thread
 //! that asks ([`allocations`]) and refusing every allocation of a thread that asks
-//! ([`refused`]), as a full heap would. One for the whole test binary, which has one allocator;
+//! ([`refused`]), as a full heap would, or one of them ([`refused_at`]). One for the whole test binary, which has one allocator;
 //! every other test runs through it uncounted and unrefused.
 
 extern crate std;
@@ -16,6 +16,20 @@ std::thread_local! {
     static COUNTING: Cell<Option<usize>> = const { Cell::new(None) };
     /// Whether every allocation this thread asks for is refused.
     static REFUSING: Cell<bool> = const { Cell::new(false) };
+    /// The allocations this thread is still given before one is refused, while it asks for that.
+    #[cfg(all(feature = "e2e-supervision", feature = "multi-thread"))]
+    static GIVEN_BEFORE_ONE_REFUSED: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// `run`'s answer, the one allocation the calling thread asks for after `given` others refused
+/// and every other given, and whether `run` asked for that many: a caller that counts `given` up
+/// from 0 until it was not reached has met each allocation of `run` refused alone.
+#[cfg(all(feature = "e2e-supervision", feature = "multi-thread"))]
+pub(crate) fn refused_at<R>(given: usize, run: impl FnOnce() -> R) -> (R, bool) {
+    GIVEN_BEFORE_ONE_REFUSED.with(|left| left.set(Some(given)));
+    let answer = run();
+    let reached = GIVEN_BEFORE_ONE_REFUSED.with(Cell::take).is_none();
+    (answer, reached)
 }
 
 /// Every allocation of the calling thread while `run` runs, counted: read by the kept query's
@@ -61,6 +75,23 @@ unsafe impl GlobalAlloc for TestHeap {
             }
         });
         if REFUSING.try_with(Cell::get).unwrap_or(false) {
+            return core::ptr::null_mut();
+        }
+        #[cfg(all(feature = "e2e-supervision", feature = "multi-thread"))]
+        if GIVEN_BEFORE_ONE_REFUSED
+            .try_with(|left| match left.get() {
+                Some(0) => {
+                    left.set(None);
+                    true
+                }
+                Some(given) => {
+                    left.set(Some(given - 1));
+                    false
+                }
+                None => false,
+            })
+            .unwrap_or(false)
+        {
             return core::ptr::null_mut();
         }
         // SAFETY: the caller's.

@@ -233,24 +233,34 @@ fn page_entries(start: usize, end: usize) -> Vec<u64> {
         .collect()
 }
 
-/// The bytes of each page of `[start, end)` the process holds as its own that are not zero, by page
-/// index, the pages it does not hold left out: what was written where, a byte written zero aside.
-/// Read byte by byte as volatile, as a thread of the session may write a page while it is read.
+/// The bytes of each page of `[start, end)` the process holds as its own, by page index, the pages
+/// it does not hold left out. The system copies them (`/proc/self/mem`): a thread of the session may
+/// write a page meanwhile, and a load of this thread's would be a data race with it, also where the
+/// threads were seen to wait ([`at_rest`]), which orders nothing between them and this one.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
-fn written_bytes(start: usize, end: usize) -> Vec<(usize, usize)> {
+fn held_bytes(start: usize, end: usize) -> impl Iterator<Item = (usize, Vec<u8>)> {
+    use std::os::unix::fs::FileExt;
+    let memory = std::fs::File::open("/proc/self/mem").expect("the process's memory");
     present_pages(start, end)
         .into_iter()
         .enumerate()
         .filter(|(_, held)| *held)
-        .map(|(page, _)| {
+        .map(move |(page, _)| {
             let first = start + page * PAGE;
-            let written = (first..(first + PAGE).min(end))
-                // SAFETY: the page is mapped readable and present (`present_pages`), and a byte is
-                // read whole.
-                .filter(|&at| unsafe { std::ptr::read_volatile(at as *const u8) } != 0)
-                .count();
-            (page, written)
+            let mut bytes = vec![0_u8; PAGE.min(end - first)];
+            memory
+                .read_exact_at(&mut bytes, first as u64)
+                .expect("a page held is read");
+            (page, bytes)
         })
+}
+
+/// The bytes of each page of `[start, end)` the process holds as its own that are not zero, by page
+/// index, the pages it does not hold left out: what was written where, a byte written zero aside.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+fn written_bytes(start: usize, end: usize) -> Vec<(usize, usize)> {
+    held_bytes(start, end)
+        .map(|(page, bytes)| (page, bytes.iter().filter(|byte| **byte != 0).count()))
         .collect()
 }
 
@@ -273,17 +283,9 @@ fn nonzero_spans(bytes: &[u8], gap: usize) -> Vec<(usize, usize)> {
 /// too large to read whole its writes lie, to be read against its layout.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 fn written_spans(start: usize, end: usize, gap: usize) -> Vec<(usize, usize)> {
-    present_pages(start, end)
-        .into_iter()
-        .enumerate()
-        .filter(|(_, held)| *held)
-        .flat_map(|(page, _)| {
+    held_bytes(start, end)
+        .flat_map(|(page, bytes)| {
             let first = page * PAGE;
-            let bytes: Vec<u8> = (start + first..(start + first + PAGE).min(end))
-                // SAFETY: the page is mapped readable and present (`present_pages`), and a byte is
-                // read whole.
-                .map(|at| unsafe { std::ptr::read_volatile(at as *const u8) })
-                .collect();
             nonzero_spans(&bytes, gap)
                 .into_iter()
                 .map(move |(low, high)| (first + low, first + high))
@@ -581,8 +583,7 @@ struct Opened {
 }
 
 /// Open a session of the config `made` makes and start its read task, reading the process's
-/// mappings around each step. No byte of the session's memory is read: its tasks write there from
-/// here on.
+/// mappings around each step. No byte of the session's memory is read.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 unsafe fn open_read(made: impl FnOnce() -> z_owned_config_t) -> Opened {
     let bare = mappings();
@@ -616,8 +617,7 @@ unsafe fn open_read(made: impl FnOnce() -> z_owned_config_t) -> Opened {
     }
 }
 
-/// [`open_read`], and print what the open wrote once the session is at rest: of a measurement alone,
-/// as the bytes are read while the session's tasks may write them.
+/// [`open_read`], and print what the open wrote once the session is at rest.
 ///
 /// # Safety
 /// As [`open_read`].
@@ -1848,8 +1848,8 @@ fn assert_told(said: &str) {
 }
 
 /// An open whose session's block fits the addresses left and whose read task's stack does not is
-/// refused as zenoh-pico's is, whose task creation fails
-/// (`vendor/zenoh-pico/src/system/unix/system.c` @ `return _Z_ERR_SYSTEM_GENERIC;`), the log telling
+/// refused as zenoh-pico's is, whose task creation fails, by the one code of a thread not given
+/// ([`each_function_that_starts_a_task_answers_one_code_for_no_thread`]), the log telling
 /// that it was the thread; it keeps no address, and the next open with addresses left is answered.
 /// Turned red by a refusal with no record, or by one that keeps the block or a part of it.
 #[cfg(all(
@@ -1883,7 +1883,7 @@ fn an_open_whose_read_task_gets_no_thread_says_so_and_keeps_nothing() {
     let (refused, _) = open_listener(7450);
     let after = mapped_bytes();
     bound_addresses(None);
-    assert_eq!(refused, wz_capi_pico::result::Z_ERR_SYSTEM_GENERIC);
+    assert_eq!(refused, wz_capi_pico::result::Z_ERR_SYSTEM_TASK_FAILED);
     assert_eq!(after, before, "the refused open keeps no address");
     #[cfg(feature = "log-sink")]
     assert_told("the system gave no thread for the session's read task");
@@ -1892,6 +1892,138 @@ fn an_open_whose_read_task_gets_no_thread_says_so_and_keeps_nothing() {
     // SAFETY: the session is this test's, open, and closed once.
     unsafe { close(session) };
     joined.close();
+}
+
+/// Every function that starts a task answers the same code where the host gives no thread for it,
+/// and starts the task once the host does: the program's own task, the read task by its start and
+/// by the start of a session left prepared, and the stream supervisor's. The process is bounded to
+/// fewer addresses than a thread's stack takes. Turned red by any of them answered by another's
+/// code, or by one that keeps a refused task as running.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "multi-thread",
+    feature = "query",
+    feature = "queryable"
+))]
+#[test]
+fn each_function_that_starts_a_task_answers_one_code_for_no_thread() {
+    use wz_capi_pico::result::ZResult;
+    use wz_capi_pico::sync::{z_owned_task_t, z_task_init, z_task_join, z_task_move};
+    let _program = crate::programs::admit();
+    // A process of the test's own, which alone the bound is set for.
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(each_function_that_starts_a_task_answers_one_code_for_no_thread),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    extern "C" fn returns(_: *mut std::ffi::c_void) -> *mut std::ffi::c_void {
+        std::ptr::null_mut()
+    }
+    let _alone = alone();
+    // SAFETY (every unsafe call of this test): the handles are this frame's, made and used on this
+    // thread, and what a supervisor is lent outlives it.
+    let mut session = unsafe { open(config(c"peer", Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:7450")) };
+    #[cfg(feature = "open-declared")]
+    let mut prepared = unsafe {
+        use wz_capi_pico::open_declared::{
+            zext_open, zext_open_options_default, zext_open_options_t, ZEXT_OPEN_START_LATER,
+        };
+        let mut cfg = config(c"peer", Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:7451");
+        let mut ext: zext_open_options_t = std::mem::zeroed();
+        ext.struct_size = std::mem::size_of::<zext_open_options_t>();
+        zext_open_options_default(&mut ext);
+        ext.start = ZEXT_OPEN_START_LATER;
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        assert_eq!(
+            zext_open(
+                &mut session,
+                z_config_move(&mut cfg),
+                std::ptr::null(),
+                &ext
+            ),
+            Z_OK
+        );
+        session
+    };
+    #[cfg(feature = "e2e-supervision")]
+    let mut slots: [wz_capi_pico::stream_supervision::zext_stream_slot_t; 1] =
+        unsafe { std::mem::zeroed() };
+    #[cfg(feature = "e2e-supervision")]
+    let mut values = [0u8; 8];
+    #[cfg(feature = "e2e-supervision")]
+    let mut supervisor = unsafe {
+        let mut made = std::mem::zeroed();
+        assert_eq!(
+            wz_capi_pico::stream_supervision::zext_stream_supervisor_new(
+                &mut made,
+                slots.as_mut_ptr(),
+                slots.len(),
+                values.as_mut_ptr(),
+                values.len(),
+                0,
+                std::ptr::null(),
+            ),
+            Z_OK
+        );
+        made
+    };
+    let mut task: z_owned_task_t = unsafe { std::mem::zeroed() };
+    let mut program = || unsafe {
+        z_task_init(
+            &mut task,
+            std::ptr::null_mut(),
+            Some(returns),
+            std::ptr::null_mut(),
+        )
+    };
+    let mut read =
+        || unsafe { zp_start_read_task(z_session_loan_mut(&mut session), std::ptr::null()) };
+    #[cfg(feature = "e2e-supervision")]
+    let polls = || unsafe {
+        use wz_capi_pico::stream_supervision::{
+            zext_stream_supervisor_loan, zext_stream_supervisor_start_task,
+        };
+        zext_stream_supervisor_start_task(zext_stream_supervisor_loan(&supervisor), 1000)
+    };
+
+    // A few pages more than the process holds, below the stack of a thread.
+    bound_addresses(Some(mapped_bytes() + (1 << 20)));
+    let mut refused: Vec<(&str, ZResult)> = Vec::with_capacity(8);
+    refused.push(("z_task_init", program()));
+    refused.push(("zp_start_read_task", read()));
+    #[cfg(feature = "open-declared")]
+    refused.push(("zext_session_start", unsafe {
+        wz_capi_pico::open_declared::zext_session_start(wz_capi_pico::z_session_loan(&prepared))
+    }));
+    #[cfg(feature = "e2e-supervision")]
+    refused.push(("zext_stream_supervisor_start_task", polls()));
+    bound_addresses(None);
+    for (function, code) in refused {
+        assert_eq!(code, -79, "{function}");
+    }
+
+    assert_eq!(program(), Z_OK);
+    assert_eq!(read(), Z_OK);
+    #[cfg(feature = "e2e-supervision")]
+    assert_eq!(polls(), Z_OK);
+    unsafe {
+        #[cfg(feature = "open-declared")]
+        {
+            read_task(&mut prepared);
+            close(prepared);
+        }
+        #[cfg(feature = "e2e-supervision")]
+        wz_capi_pico::stream_supervision::zext_stream_supervisor_drop(
+            wz_capi_pico::stream_supervision::zext_stream_supervisor_move(&mut supervisor),
+        );
+        assert_eq!(z_task_join(z_task_move(&mut task)), Z_OK);
+        close(session);
+    }
 }
 
 /// An open the process has no addresses left for is refused for want of memory and told of in the

@@ -46,8 +46,9 @@ typedef uint8_t zext_link_event_t;
 /* Why something failed: one table for a link that ended (zext_link_cause_t),
  * an endpoint that came to no link and a call that failed. 0 to 63 and 255 are
  * told of links and endpoints, 64 to 127 of calls. A later library may tell a
- * kind this header does not name; a program reads such a kind as
- * ZEXT_LINK_CAUSE_OTHER. */
+ * kind this header does not name: one below 64 is a cause of a link or an
+ * endpoint, one of 64 to 127 a cause of a call, and a program treats either as
+ * it treats ZEXT_LINK_CAUSE_OTHER. */
 typedef uint8_t zext_cause_kind_t;
 /* The name the kind of a link's cause had first. */
 typedef zext_cause_kind_t zext_link_cause_kind_t;
@@ -67,7 +68,7 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
 #define ZEXT_LINK_CAUSE_CLOSED_HERE ((zext_link_cause_kind_t)7) /* the session
                     closed it in order, or gave up waiting for that close to
                     end */
-/* 8 to 18 and 64 to 72, since revision @abi-revision(call-cause). Told in
+/* 8 to 20 and 64 to 74, since revision @abi-revision(call-cause). Told in
  * builds with call-cause: without it a link's end is told as _CLOSED_BY_PEER
  * or _OTHER, as before. */
 #define ZEXT_LINK_CAUSE_OVERREAD ((zext_cause_kind_t)8) /* the program's
@@ -81,7 +82,7 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
 #define ZEXT_LINK_CAUSE_BROKEN_STATE ((zext_cause_kind_t)10) /* the library
                     found its own record of the link in disagreement and ended
                     the link: a defect of the library, no act of the peer's */
-/* 11 to 17: why an endpoint came to no link; _REFUSED, _TIMEOUT and
+/* 11 to 17, 19 and 20: why an endpoint came to no link; _REFUSED, _TIMEOUT and
  * _UNREACHABLE are told of one too, _TIMEOUT where nothing answered the dial or
  * its handshake in time. */
 #define ZEXT_LINK_CAUSE_NAME_NOT_FOUND ((zext_cause_kind_t)11) /* the host name
@@ -127,7 +128,16 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
                     does not read, one longer than its room, one or a priority
                     the session did not agree to, or a missing number of the
                     reliable channel. native: 0 */
-/* 64 to 72: causes of a call; no link ends for one of them. An endpoint comes to
+#define ZEXT_LINK_CAUSE_ANSWER_LOST ((zext_cause_kind_t)19) /* an endpoint: the
+                    peer opened, and its last answer to the handshake did not
+                    come: what came in its place is sent only once a session
+                    stands. The same peer answers another dial anew */
+#define ZEXT_LINK_CAUSE_OLD_SESSION ((zext_cause_kind_t)20) /* an endpoint: over
+                    udp/ or dtls/, the peer still held a session of a node that
+                    is gone and had this node's address, and passed over the
+                    dial. The dial ended that session: the same peer answers
+                    another one anew */
+/* 64 to 74: causes of a call; no link ends for one of them. An endpoint comes to
  * no link for _NO_ENTROPY, and one added to a session that stood for
  * _ENTITY_LIMIT, the session holding as many links as it may, or _WRONG_STATE,
  * the session closed. */
@@ -159,6 +169,16 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
                     given to open the session, or a link of an endpoint, with:
                     the source the program supplied refused
                     (zext_config_set_entropy), or the system's did */
+#define ZEXT_CAUSE_CONFIG ((zext_cause_kind_t)73) /* what the program stated, in
+                    its config, the config's document or the options of a call,
+                    is none this build or this open takes; the log says which.
+                    native: the line of the document where its reader found it,
+                    1 the first; 0 where it names none */
+#define ZEXT_CAUSE_FILE ((zext_cause_kind_t)74) /* a file the program named, a
+                    config's document or a certificate or key of a secure link,
+                    could not be read, or is an empty one; the log says of which
+                    key. native: the system's own number for it; 0 where the
+                    file was read */
 #define ZEXT_LINK_CAUSE_OTHER ((zext_link_cause_kind_t)255) /* another
                                                       failure: see native */
 

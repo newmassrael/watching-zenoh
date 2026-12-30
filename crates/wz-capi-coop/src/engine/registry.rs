@@ -482,6 +482,7 @@ fn admit_to<Abi: EngineCallbacks>(
         ReplyAdmitted::Passed(call) => ReplyAdmitted::Passed(call.map(GetCall::<Abi>::new)),
         ReplyAdmitted::Held => ReplyAdmitted::Held,
         ReplyAdmitted::Dropped => ReplyAdmitted::Dropped,
+        ReplyAdmitted::Lost => ReplyAdmitted::Lost,
     }
 }
 
@@ -560,17 +561,19 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
     /// names (the tables' key gate, then the get's row the id carries, compared whole by the
     /// admission), under the get's standing, the face's leg, its gate and its consolidation
     /// (`SessionTables::admit_reply`): the call begun on the get's row for a reply let through, to
-    /// make once the session is let go of. A reply held back, dropped, or of a face the get's row
-    /// holds no leg of begins none.
+    /// make once the session is let go of. A reply held back, dropped, lost, or of a face the get's
+    /// row holds no leg of begins none, which its answer says.
     pub(super) fn admit(
         &mut self,
         #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
         #[cfg(wz_leaves_answers)] taken: &mut Option<Reserved<Abi>>,
-    ) -> Option<GetCall<Abi>> {
+    ) -> wz_session_core::session_tables::ReplyAdmitted<GetCall<Abi>> {
         // Every leg to a peer carries its get's one id: the handle is read off it, and the
         // tables' key gate, the row and the face's leg are read by the one admission.
-        let get = wz_session_core::session_tables::get_of_request(reply.rid)?;
+        let Some(get) = wz_session_core::session_tables::get_of_request(reply.rid) else {
+            return wz_session_core::session_tables::ReplyAdmitted::Dropped;
+        };
         // A group's reply is admitted as from the member that sent it; a link's names none.
         #[cfg(wz_group_senders)]
         let member = sender.as_ref().map(SessionZid::as_slice);
@@ -586,7 +589,6 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
             #[cfg(wz_leaves_answers)]
             taken,
         )
-        .call()
     }
 }
 
@@ -2532,6 +2534,8 @@ fn lend_token<Abi: EngineCallbacks>(
     }
     // A peer's declarations of the initial interest are news to every row, as a live one is.
     let historical = wz_session_core::extbound::answers_current_interest(named);
+    // Those of the initial interest stood before the link did, as those of one asked again did.
+    room.news.answering(named.is_some());
     // What the link may have lost is news as it is said again, whatever asked for it.
     let historical = historical && !set.reask.iter().any(|reask| reask.names(named));
     #[cfg(feature = "group")]
@@ -4110,7 +4114,8 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         token: (usize, u64),
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
         #[cfg(wz_leaves_answers)] taken: &mut Option<Reserved<Abi>>,
-    ) -> Option<GetCall<Abi>> {
+    ) -> wz_session_core::session_tables::ReplyAdmitted<GetCall<Abi>> {
+        use wz_session_core::session_tables::ReplyAdmitted;
         let (at, _) = token;
         #[cfg(wz_counts_others)]
         let said = self.said_beside(get, token);
@@ -4125,7 +4130,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         #[cfg(wz_counts_others)]
         if let Some(told) = &told {
             if self.state.app.tables.was_told(get, reply.keyexpr, told) {
-                return None;
+                return ReplyAdmitted::Dropped;
             }
         }
         let admitted = admit_to(
@@ -4140,13 +4145,12 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         );
         #[cfg(wz_counts_others)]
         if let (Some(told), Some((_, _, true))) = (&told, &said) {
-            use wz_session_core::session_tables::ReplyAdmitted;
             // One that found no room was not handed: the answer over the other link is.
-            if !matches!(admitted, ReplyAdmitted::Dropped) {
+            if !matches!(admitted, ReplyAdmitted::Dropped | ReplyAdmitted::Lost) {
                 self.state.app.tables.keep_told(get, reply, told);
             }
         }
-        admitted.call()
+        admitted
     }
 
     /// The node of the token `token`, a place and the id of it there, answering the snapshot `get`
@@ -4199,7 +4203,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         at: HistoryCursor,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
         #[cfg(wz_leaves_answers)] taken: &mut Option<Reserved<Abi>>,
-    ) -> Option<GetCall<Abi>> {
+    ) -> wz_session_core::session_tables::ReplyAdmitted<GetCall<Abi>> {
         #[cfg(wz_own_snapshot)]
         if at.place & OWN_TOKENS != 0 {
             return self.admit_token(
