@@ -700,7 +700,7 @@ impl CacheRows {
         match self.queue.admit(table, body, self.overflow) {
             Ok(reserved) => Ok(CacheRoom(Some(reserved))),
             Err(_) if self.overflow == Overflow::EvictOldest => {
-                records::tell_unkept(table, &self.queue, body.payload.len());
+                records::tell_unkept(table, &self.queue, body, false);
                 Ok(CacheRoom::unreserved())
             }
             Err(refused) => Err(refused),

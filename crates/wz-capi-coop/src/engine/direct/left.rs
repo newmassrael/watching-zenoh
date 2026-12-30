@@ -32,12 +32,6 @@ use super::super::get::GetCall;
 use super::super::CallEnd;
 use super::*;
 
-/// How long a step of a link may have taken once a call of a get it made returns, for the step to go
-/// on: past it the step ends there, so the other links the thread reads each wait for one such call and
-/// not for those of a batch, however the replies lie in their frames.
-#[cfg(any(feature = "listen", feature = "group"))]
-const CALLS_US: u64 = 10_000;
-
 /// What a step of a link does of the answers it reads, beside the link's records: kept from one unit
 /// of its input to the next, and let go of as it ends (`Session::answers_ended`).
 pub(super) struct StepAnswers<Abi: EngineCallbacks> {

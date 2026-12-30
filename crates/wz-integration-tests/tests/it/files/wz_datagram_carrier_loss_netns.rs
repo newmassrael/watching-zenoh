@@ -29,8 +29,9 @@
 //!
 //! The two answer the loss apart. A group's membership is the interface's: it goes with
 //! it, and the joined socket hears nothing even of the one made in its place, so once the
-//! address is back there the link is lost and the group is joined again; until then there
-//! is nowhere to join. A dialled link's socket is bound to no interface:
+//! address is back there a half that is told no group to lay the link by, as here, loses it
+//! and the group is joined again; until then there is nowhere to join. A session's half is
+//! told its group and lays the link again (`GroupReceive::look_at_interface`). A dialled link's socket is bound to no interface:
 //! it sends again as soon as a route is back, so the refused datagram alone is lost, and
 //! a peer that stays away is the lease's to end.
 //!
@@ -49,7 +50,7 @@ use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{netns_privileged, NetnsPair};
 use wz_runtime_coop::datagram_loss::DatagramLoss;
 use wz_runtime_coop::group_transport::{
-    GroupHalves, GroupReceive, GroupRx, GroupSend, GroupTransport,
+    GroupHalves, GroupReceive, GroupRx, GroupSend, GroupTransport, InterfaceLook, LookedAt,
 };
 use wz_runtime_coop::udp_link::{DatagramSocket, UDP_RX_CAPACITY};
 use wz_runtime_posix::host::UdpSocket;
@@ -177,8 +178,14 @@ fn in_a_netns_a_group_link_waits_out_its_interface_and_is_lost_once_another_took
     // The write fails, which loses the datagram and has the interface asked for: it is on no
     // interface of the host, so there is nowhere to join and the link is kept.
     assert_eq!(watched.try_send_to_group(b"after"), GroupSend::Failed);
-    assert!(
-        joined.look_at_interface(None, true),
+    let look = InterfaceLook {
+        group: None,
+        refused: true,
+        lays_again: true,
+    };
+    assert_eq!(
+        joined.look_at_interface(look),
+        LookedAt::Away,
         "the interface is away"
     );
     assert!(
@@ -191,7 +198,11 @@ fn in_a_netns_a_group_link_waits_out_its_interface_and_is_lost_once_another_took
     // other member's, whose own link met no refused send, so nothing but its membership keeps it
     // silent.
     ns.reattach();
-    assert!(!joined.look_at_interface(None, true), "it is not away");
+    assert_eq!(
+        joined.look_at_interface(look),
+        LookedAt::Stands,
+        "it is not away, and no group was named to lay it by"
+    );
     assert!(
         !watched.carrier_up(),
         "a group link whose interface another took the place of must be lost"

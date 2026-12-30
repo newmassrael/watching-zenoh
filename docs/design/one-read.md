@@ -106,7 +106,7 @@ What the transport's table is asked beside the wait is three words, each read wi
   still owes. They are no due of the report's. One atomic read where nothing is owed.
 - `in_program_call` stays: a step made from inside a call into the program's transport is refused by
   it alone. The thread that asks is the one that would have written the word, so it needs no lock.
-- `take_sends_not_made` stays, the report's count: one atomic read, and a swap where it is not zero.
+- `take_sends_not_made` stays, the report's count, on the wake the session's links share: one swap.
 
 The last two take the table's lock today, 4 each a put. Their file is the transport lane's.
 

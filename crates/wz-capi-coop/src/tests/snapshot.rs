@@ -189,6 +189,114 @@ fn a_snapshot_lists_the_tokens_alive_and_ends_with_its_final() {
     });
 }
 
+/// Two peers answer a snapshot with many tokens each, and the program's one thread steps the session:
+/// a third node's value is heard within a round of the snapshot's calls, and the snapshot is told every
+/// token. Turned red by a step that reads its link on past a call that took long
+/// (`DirectSink::judge_step` beside `Session::hand_token`).
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "declare",
+    not(feature = "threads")
+))]
+#[test]
+fn a_third_nodes_value_is_heard_within_a_round_of_a_snapshots_calls() {
+    use core::net::{Ipv4Addr, SocketAddr};
+    use wz_capi_port::SubscriberSink;
+    use wz_session_core::sink::SampleRef;
+
+    const LASTS_MS: u64 = 12;
+    const TOKENS: [[&str; 8]; 2] = [
+        [
+            "demo/snap/a0",
+            "demo/snap/a1",
+            "demo/snap/a2",
+            "demo/snap/a3",
+            "demo/snap/a4",
+            "demo/snap/a5",
+            "demo/snap/a6",
+            "demo/snap/a7",
+        ],
+        [
+            "demo/snap/b0",
+            "demo/snap/b1",
+            "demo/snap/b2",
+            "demo/snap/b3",
+            "demo/snap/b4",
+            "demo/snap/b5",
+            "demo/snap/b6",
+            "demo/snap/b7",
+        ],
+    ];
+    const THIRD: &str = "demo/third";
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let hosts = [(3, 0xc1), (5, 0xc2), (7, 0xc3)]
+            .map(|(n, zid)| (SocketAddr::from((Ipv4Addr::new(10, 0, 0, n), 7447)), zid));
+        let peers = hosts.map(|(at, zid)| sim.tcp_stand_in(at, zid, CatchAll::None));
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    whatami: wz_session_core::WhatAmI::Peer,
+                    dial_set: crate::DialSet::Every,
+                    lease_ms: 60_000,
+                    ..config
+                })
+                .dial(hosts.map(|(at, _)| format!("tcp/{at}"))),
+        );
+        sim.steps_until(&engine, 0, "the links", || engine.faces_up() == 3);
+        let (heard, clock) = (Arc::new(Mutex::new(Vec::new())), sim.clock());
+        let into = heard.clone();
+        engine
+            .declare_entity_on_wire(
+                THIRD,
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    wz_session_core::locality::Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        into.lock().unwrap().push(clock.now_us());
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        for (peer, keys) in peers.iter().zip(TOKENS) {
+            for (id, key) in (10..).zip(keys) {
+                peer.send(Command::HoldToken(id, key));
+            }
+        }
+        sim.rest(&engine);
+
+        let clock = sim.clock();
+        let inside = move || clock.advance_ms(LASTS_MS);
+        let (issued, leg) =
+            ask_running(&engine, "demo/snap/*", GetOf::tokens(60_000), None, inside);
+        assert_eq!(issued, Ok(3));
+        let clock = sim.clock();
+        let ended = || leg.lock().unwrap().ended;
+        let mut puts = Vec::new();
+        let mut steps = 0;
+        while !ended() || heard.lock().unwrap().len() < puts.len() {
+            steps += 1;
+            assert!(steps < 20_000, "the snapshot ends and every value comes");
+            if heard.lock().unwrap().len() == puts.len() {
+                peers[2].send(Command::Push(THIRD, b"v"));
+                puts.push(clock.now_us());
+            }
+            sim.turn();
+            SessionDrive::step_once(&*engine, 0).expect("the session steps");
+        }
+        assert_eq!(keys(&leg), TOKENS.concat(), "every token is told once");
+        let heard = heard.lock().unwrap();
+        let late = heard.iter().zip(&puts).map(|(at, put)| at - put);
+        let worst = late.max().unwrap_or_default();
+        assert!(
+            worst <= 2 * LASTS_MS * 1_000,
+            "a value is {worst} us late beside the snapshot's calls"
+        );
+    });
+}
+
 /// A token taken while no liveliness subscriber stands is taken as no news and with no walk, and is
 /// in the answer of a snapshot asked after it all the same, beside one the session was never told
 /// of. The answer reaches the get while still none stands to hear a token: the tokens of an answer

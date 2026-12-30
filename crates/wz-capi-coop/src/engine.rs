@@ -765,10 +765,15 @@ use {
     wz_session_core::reply_sink::ReplyRef,
     wz_session_core::session_tables::EndedGets,
     wz_session_core::session_tables::{
-        request_of, EndsGets, GetBegun, GetFate, GetKind, GetsPicked, LegEnded, PendingGetAsk,
-        PendingGetHandle,
+        EndsGets, GetBegun, GetFate, GetKind, GetsPicked, LegEnded, PendingGetAsk, PendingGetHandle,
     },
 };
+// What is asked beside the links is asked under the id the get's row makes.
+#[cfg(all(
+    feature = "query",
+    any(feature = "local-queryable", feature = "router", feature = "group")
+))]
+use wz_session_core::session_tables::request_of;
 
 /// How a session holds the endpoints it dials ([`CoopConfig::dial_set`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -1319,6 +1324,10 @@ pub struct StepReport {
     /// How many writes were refused for want of a link since the last report
     /// ([`Session::write_unlinked`]).
     pub writes_not_sent: u32,
+    /// How many datagrams were lost since the last report, made off the thread that drives the
+    /// session on a link over the program's transport that does not hold them
+    /// ([`LinkWaits::take_sends_not_made`]).
+    pub sends_not_made: u32,
 }
 
 /// What a read the program made came to ([`Session::read_took`]), which zenoh-pico's read answers
@@ -4268,6 +4277,42 @@ pub(crate) fn hold_walk_with(hold: impl FnOnce() + 'static) {
 #[cfg(all(test, feature = "std", feature = "threads", feature = "udp-listen"))]
 fn walk_hold() -> Option<Box<dyn FnOnce()>> {
     WALK_HOLD.with(|held| held.borrow_mut().take())
+}
+
+/// What a session holds of the group it is in ([`Session::group_read`]).
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "group",
+    feature = "app-transport",
+    feature = "liveliness",
+    feature = "multicast-beside-unicast"
+))]
+#[derive(Default)]
+pub(crate) struct GroupRead {
+    /// The rows of the table of the group's members.
+    pub(crate) rows: Vec<wz_session_core::multicast_dispatch::RowRead>,
+    pub(crate) tokens: Vec<TokenRead>,
+    /// The word of the last ask, and how many members no row remembers left.
+    pub(crate) asked: (u8, u16),
+}
+
+/// A token of a group's member as [`GroupRead`] tells it.
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "group",
+    feature = "app-transport",
+    feature = "liveliness",
+    feature = "multicast-beside-unicast"
+))]
+pub(crate) struct TokenRead {
+    pub(crate) id: u64,
+    pub(crate) key: String,
+    /// Whether it stands, told and not taken back.
+    pub(crate) holds: bool,
+    /// Whether the member was asked for all it declares and has not said it again since.
+    pub(crate) unheard: bool,
 }
 
 /// How often the session's lock ([`Session::live`], and a droppable publish's try of it) and its
@@ -7780,6 +7825,9 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     #[cfg(not(feature = "liveliness"))]
     type LivelinessSubscriber = core::convert::Infallible;
     type Matching = ListenerRow<Abi::Matching>;
+    /// The session's clock counts microseconds.
+    #[cfg(feature = "advanced")]
+    const PATIENCE_TICKS: u64 = 1000;
     #[cfg(feature = "query")]
     type Reply = ReplySink<Abi>;
     #[cfg(not(feature = "query"))]
@@ -14919,6 +14967,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         if asked {
             if let Some(place) = self.faces.get_mut(at) {
                 use wz_session_core::declare::remote::DeclKind;
+                #[cfg(feature = "liveliness")]
+                if tokens.taken == 0 {
+                    place.row.peer.remote_mut().mark_entities_unheard();
+                    return true;
+                }
                 let mut asks = |kind, _key: Option<&str>| match kind {
                     #[cfg(feature = "liveliness")]
                     DeclKind::Token => {
@@ -15761,6 +15814,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
     #[cold]
     #[inline(never)]
     fn let_go_answers(&mut self) {
+        // Once a router speaks for the session, its peers are asked for what others attached to it
+        // ask for too, which no write filter says.
+        #[cfg(feature = "router")]
+        if !self.engine.speaks_on_faces() {
+            return;
+        }
         for at in 0..self.faces.places() {
             let Some(place) = self.faces.face(at) else {
                 continue;
@@ -17107,6 +17166,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 apart,
             )
         });
+        // A session that is a peer meets a router as one south of it, which tells it what it asks for
+        // (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`). A client's router
+        // retracts what it told past the Interest's end
+        // (`zenoh/src/net/routing/hat/broker/interests.rs` @ `fn unregister_interest(`).
+        place.row.tells_as_asked = self.engine.config.whatami == WhatAmI::Peer
+            && (place.facts.get())
+                .is_some_and(|facts| facts.whatami == Some(WhatAmI::Router.to_wire()));
         // The link has named its node here, so its node's statement is read over its endpoint's
         // whichever end made the link.
         #[cfg(feature = "link-write-filter")]
@@ -20644,6 +20710,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             next_due_ms,
             faces_up: faces_up.unwrap_or(0),
             writes_not_sent: self.take_writes_not_sent(),
+            sends_not_made: self.rooms.waits().take_sends_not_made(),
         })
     }
 
@@ -21315,6 +21382,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn subscriber_rows(&self) -> usize {
         tables(&self.lock().0.app).subscribers().len()
+    }
+
+    /// What the session holds of the one group it is in, and of the tokens its members declared: what
+    /// a walk over every way the group can go tells one state of it from another by. Read under the
+    /// lock.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group",
+        feature = "app-transport",
+        feature = "liveliness",
+        feature = "multicast-beside-unicast"
+    ))]
+    pub(crate) fn group_read(&self) -> GroupRead {
+        let held = self.lock();
+        let core = &held.0;
+        let mut read = GroupRead::default();
+        for (at, place) in core.faces.held_places() {
+            let group = group_at(&core.faces, at);
+            let Some(table) = group.and_then(|group| group.table_read()) else {
+                continue;
+            };
+            read.rows = table.rows_read().collect();
+            read.asked = table.asked_read();
+            let tokens = place.row.peer.tokens();
+            let held = tokens.iter().map(|(id, key)| TokenRead {
+                id,
+                key: key.to_owned(),
+                holds: tokens.holds(id, key, wz_session_core::wire_id::EntityId::MAX),
+                unheard: tokens.unheard(id),
+            });
+            read.tokens = held.collect();
+        }
+        read
     }
 
     /// `read` of the session's tables as they stand, whether or not the session is closed: what a
@@ -24342,7 +24443,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some((Ok(declared), refused_at_write)) => (declared, refused_at_write),
             Some((Err(why), _)) => {
                 cold_path();
-                return Err(why);
+                return Err(match why {
+                    DeclareRefusal::Key(Declined::ExceedsCapacity)
+                    | DeclareRefusal::Entity(Declined::ExceedsCapacity) => {
+                        self.refused_by_links(why)
+                    }
+                    why => why,
+                });
             }
             None => {
                 cold_path();
@@ -24358,10 +24465,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if refused_at_write {
             cold_path();
             self.undeclare_row(row);
+            let why = self.refused_by_links(Declined::ExceedsCapacity);
             return Err(if key_first {
-                DeclareRefusal::Key(Declined::ExceedsCapacity)
+                DeclareRefusal::Key(why)
             } else {
-                DeclareRefusal::Entity(Declined::ExceedsCapacity)
+                DeclareRefusal::Entity(why)
             });
         }
         #[cfg(feature = "router")]
@@ -25963,6 +26071,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if let Some(get) = cancelled {
                         self.cancel_get(get);
                     }
+                    // Taken, and over with no row to end it by: nobody was asked, and its callback,
+                    // still the issue's, is told what the call answers.
+                    if let (Ok(_), Some(by)) = (&answer, &by) {
+                        by.callback.note_end(wz_capi_port::GetOutcome::Answered);
+                    }
                     break 'legs answer;
                 }
                 None => {
@@ -26424,7 +26537,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             get_outcome(issued, unsent)
         };
         self.end_gets(ended.get());
-        issued
+        match issued {
+            Err(Declined::Unavailable) => Err(self.refused_by_links(Declined::Unavailable)),
+            issued => issued,
+        }
     }
 
     /// The faces a query that states a rule of its links is asked of (`entity-link-rules`): its
@@ -26498,7 +26614,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// a link holds the link's replies unless the record's `raised` says this turn of the answer
     /// holds them already, and sets it when this one raised the hold, which the turn's end lets go
     /// of ([`Self::answer`]).
+    // In line: the one body that stages a reply calls it (`query::ReplyTo`), under every reply's send.
     #[cfg(feature = "queryable")]
+    #[inline(always)]
     fn send_reply(&self, answer: &query::Answer, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
         #[cfg(feature = "app-transport")]
         if answer.in_transport {
@@ -28826,7 +28944,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // no history does.
             Some(_) => {
                 self.undeclare_row(DeclaredRow::of(handle));
-                Err(DeclareRefusal::Entity(Declined::ExceedsCapacity))
+                let why = self.refused_by_links(Declined::ExceedsCapacity);
+                Err(DeclareRefusal::Entity(why))
             }
             None => Err(DeclareRefusal::Entity(Declined::Closed)),
         }
@@ -30599,10 +30718,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // whole, as one refused under the lock does, its hold given back as a holder's is, which
         // retracts it where the decision told it unless another hold took it since. One that stood
         // keeps its other holders'.
-        let hold = held?;
+        let hold = match held {
+            Err(Declined::ExceedsCapacity) => {
+                return Err(self.refused_by_links(Declined::ExceedsCapacity));
+            }
+            held => held?,
+        };
         if refused_at_write || refused_again {
             hold.release(self);
-            return Err(Declined::ExceedsCapacity);
+            return Err(self.refused_by_links(Declined::ExceedsCapacity));
         }
         Ok(hold)
     }

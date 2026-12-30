@@ -255,7 +255,8 @@ pub struct AdvancedSubscriberOptions {
     /// `Final` that never arrives; the non-zero timeout lets the reply registry's
     /// deadline sweep fire the synthetic `Final` so `State::finish_recovery` /
     /// `State::finish_history` run (R311y89, review C3). Converted by
-    /// `recovery_query_timeout_ms`.
+    /// `recovery_query_timeout_ms`. An engine that counts it from a get's last answer hears one that
+    /// goes on coming whole, however long it takes.
     #[cfg(feature = "advanced-recovery")]
     pub query_timeout: Duration,
     /// The period of the gets that ask each source for what followed its last sample, given apart

@@ -950,102 +950,227 @@ fn next_datagram(sim: &Sim, socket: &mut super::sim::SimUdpSocket, what: &str) -
     read
 }
 
-/// A peer over datagrams, which have no end to read, is told why its link is refused whatever the
-/// session's `link-refusal` policy says: a Close of the link with the reason MAX_LINKS, written with
-/// the clock standing, for a link past the faces the session holds (`full`) and for a second link
-/// to a node it holds, as upstream writes one on every link it refuses
-/// (`io/zenoh-transport/src/unicast/manager.rs` @ `let _ = link.close(Some(reason)).await;`). The
-/// CONTROLs are the InitAck the second link to the node reads first, and the streams of the tests
-/// above, which read their end alone under `fin`. Turned red by a `fin` refusal that writes nothing
-/// on a datagram link (`refuse_link` of the session core, `refuse_with_reason`), or one that leaves
-/// the refused link held. Run under each seed of `SEEDS`.
-#[cfg(all(feature = "link-admission", feature = "std", feature = "udp-listen"))]
+/// What a peer over datagrams reads when the session refuses its link is the session's `link-refusal`
+/// policy too: under `close-with-reason` a Close of the link with the reason MAX_LINKS, written with
+/// the clock standing, for a link past the faces the session holds, for one past the links its
+/// address states and for a second link to a node it holds. Under `fin` a link past either count
+/// reads nothing, though datagrams have no end to read: a Close is what zenoh-pico's client stops
+/// at for good, where an answer that never came has it dial again
+/// (`vendor/zenoh-pico/src/net/session.c` @ `_Z_ERROR("Reopen failed, will not retry");`). The
+/// second link to a node held reads the Close there too: a node started again as itself waits for
+/// no more than its old link's end. Either way the refused link holds no place, and the datagram it
+/// was refused at, sent again as a network that carries one twice sends it, is judged anew and
+/// holds none either. The CONTROLs are the InitAcks the peers past the other two bounds read first.
+/// Turned red by a `fin` refusal for a count that writes on a datagram link (`refuse_link` of the
+/// session core, `close_unplaced`), one that is told neither for a node held nor under
+/// `close-with-reason`, or one that leaves the refused link held. Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "connectivity",
+    feature = "link-admission",
+    feature = "link-capacity",
+    feature = "push",
+    feature = "std",
+    feature = "udp-listen"
+))]
 #[test]
-fn a_link_refused_over_datagrams_reads_why_under_either_link_refusal() {
+fn a_link_refused_over_datagrams_reads_what_the_link_refusal_policy_says() {
     use super::sim::SimUdpSocket;
     use wz_runtime_coop::udp_link::DatagramSocket;
     use wz_session_core::policy::{LinkAdmission, LinkRefusal};
 
-    const INIT_SYN: [u8; 7] = [0x01, 0x09, 0x32, 0xc1, 0xc1, 0xc1, 0xc1];
     const REFUSED: [u8; 2] = [0x03, 0x04];
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Past {
+        Session,
+        Address,
+        Node,
+    }
     let cases = [LinkRefusal::CloseWithReason, LinkRefusal::Fin]
         .into_iter()
-        .flat_map(|value| [(value, true), (value, false)]);
+        .flat_map(|value| [Past::Session, Past::Address, Past::Node].map(|past| (value, past)));
     each_seed(|seed| {
-        for (value, full) in cases.clone() {
+        for (value, past) in cases.clone() {
+            let of = format!("{value:?}, past {past:?}");
             let sim = Sim::new(seed);
             let (listener, endpoint) = world_listener_under(
                 &sim,
                 SESSION_HOST,
                 |config| {
                     config.set_listen(vec![format!("udp/{SESSION_HOST}:0")]);
-                    if full {
-                        config.max_faces = 1;
+                    match past {
+                        Past::Session => config.max_faces = 1,
+                        Past::Address => config.hold_at_most(Some(1)),
+                        Past::Node => {}
                     }
                 },
                 |config| {
                     let mut policy = refusing(config, value);
-                    policy
-                        .select_link_admission(LinkAdmission::On)
-                        .expect("a build carrying link-admission admits it on");
+                    if past == Past::Node {
+                        policy
+                            .select_link_admission(LinkAdmission::On)
+                            .expect("a build carrying link-admission admits it on");
+                    }
                     policy
                 },
             );
             let listener = sim.hand(listener);
-            let _held = world_client(&sim, &endpoint, 3, 0xc1);
+            let _held = world_client(
+                &sim,
+                &endpoint,
+                3,
+                if past == Past::Node { 0xc1 } else { 0xc2 },
+            );
             sim.turns_until("the held node's face to be up", || listener.faces_up() == 1);
-            let at: SocketAddr = endpoint
-                .trim_start_matches("udp/")
-                .parse()
-                .expect("a udp endpoint names an address");
+            let at = udp_port(&endpoint);
             let mut second =
                 SimUdpSocket::bind(SocketAddr::new(host(4), 0)).expect("a socket of the test's");
-            second.send_to(at, &INIT_SYN).expect("the InitSyn goes");
-            if !full {
+            let mut said = INIT_SYN_DATAGRAM.to_vec();
+            second.send_to(at, &said).expect("the InitSyn goes");
+            if past != Past::Session {
                 let ack = next_datagram(&sim, &mut second, "CONTROL: the listener's InitAck");
-                // Behind the two bytes a stream gives its length, as the cookie is read.
-                let cookie = init_ack_cookie(&[&[0, 0], ack.as_slice()].concat())
-                    .expect("the InitAck carries a cookie")
-                    .to_vec();
-                let mut open_syn = vec![0x02, 0x90, 0x4e, 0x00];
-                open_syn.push(u8::try_from(cookie.len()).expect("a cookie below 0x80 bytes"));
-                open_syn.extend_from_slice(&cookie);
-                second.send_to(at, &open_syn).expect("the OpenSyn goes");
+                said = open_syn_datagram(&ack);
+                second.send_to(at, &said).expect("the OpenSyn goes");
             }
-            assert_eq!(
-                next_datagram(&sim, &mut second, "the refused peer to be told"),
-                REFUSED,
-                "{value:?}, full {full}: what the refused peer reads"
-            );
-            sim.turns_to_rest();
-            assert_eq!(
-                listener.faces_up(),
-                1,
-                "{value:?}, full {full}: the face it holds stands"
-            );
-            assert_eq!(
-                listener.links_held(),
-                1,
-                "{value:?}, full {full}: the refused link is gone"
-            );
-            assert!(
-                matches!(second.try_recv(&mut [0u8; 16]), Ok(None)),
-                "{value:?}, full {full}: the refusal is told once"
-            );
+            for sent in 0..3 {
+                if sent > 0 {
+                    second.send_to(at, &said).expect("the datagram goes again");
+                }
+                sim.turns_to_rest();
+                let mut read = Vec::new();
+                let mut buf = [0u8; 16];
+                while let Ok(Some(got)) = second.try_recv(&mut buf) {
+                    read.push(buf.get(..got.len).unwrap_or_default().to_vec());
+                }
+                let says = value == LinkRefusal::CloseWithReason || past == Past::Node;
+                // An OpenSyn sent again comes from an address the port holds no link of.
+                let told: &[[u8; 2]] = if says && (past == Past::Session || sent == 0) {
+                    &[REFUSED]
+                } else {
+                    &[]
+                };
+                assert_eq!(
+                    read, told,
+                    "{of}, sent again {sent} times: what the peer reads"
+                );
+                assert_eq!(listener.faces_up(), 1, "{of}: the face it holds stands");
+                assert_eq!(listener.links_held(), 1, "{of}: the refused link is gone");
+            }
         }
     });
 }
 
-/// A node that went without a Close, as a killed process does, and opens again at once from the same
-/// zid. Over datagrams nothing tells the listener that the old link went, so it refuses the new one
-/// until the old one's lease ends it, and the node, told why under `fin` too, dials again at its own
-/// pace: its open is done past that lease, the CONTROL that it was refused, and long before the
-/// time one dial's handshake is given. Over a stream, the CONTROL, the host ends the dead node's
-/// socket, the listener reads that end and lets go of the old link with it, and the open is done
-/// before the lease could end it. The node dials as a client and as a peer alike. Turned red by a
-/// refusal its peer reads nothing of (`refuse_link` of the session core), which the dial waits out
-/// to the end of its handshake's time, or by a dial that takes the refusal for the last word. Run
-/// under each seed of `SEEDS`.
+/// The InitSyn of a client whose zid is four bytes `c1`, as a datagram carries it.
+#[cfg(all(feature = "link-admission", feature = "udp-listen"))]
+const INIT_SYN_DATAGRAM: [u8; 7] = [0x01, 0x09, 0x32, 0xc1, 0xc1, 0xc1, 0xc1];
+
+/// The address a `udp/` endpoint names.
+#[cfg(all(feature = "link-admission", feature = "udp-listen"))]
+fn udp_port(endpoint: &str) -> SocketAddr {
+    endpoint
+        .trim_start_matches("udp/")
+        .parse()
+        .expect("a udp endpoint names an address")
+}
+
+/// The OpenSyn that answers the InitAck `ack`, each as a datagram carries it.
+#[cfg(all(feature = "link-admission", feature = "udp-listen"))]
+fn open_syn_datagram(ack: &[u8]) -> Vec<u8> {
+    // Behind the two bytes a stream gives its length, as both are read and written there.
+    open_syn(&[&[0, 0], ack].concat()).split_off(2)
+}
+
+/// A client of zenoh-pico over datagrams that a full listener refuses comes back once there is room.
+/// It gives each dial 10 s, dials again 1 s after one nothing answered, from a socket of its own, and
+/// stops for good at an answer that is no InitAck, whatever it says
+/// (`vendor/zenoh-pico/src/net/session.c` @ `_Z_DEBUG("Reopen failed, next try in 1s");` and the
+/// lines behind it). The listener holds one client and is `fin`, the default: the first dial reads
+/// nothing, that client goes during it, and the second is taken. The CONTROL is
+/// `close-with-reason`, where the first dial reads a Close and none follows. Turned red by a `fin`
+/// refusal that writes on a datagram link (`close_unplaced`), or one that keeps the refused link's
+/// place. Run under each seed of `SEEDS`.
+#[cfg(all(feature = "link-admission", feature = "std", feature = "udp-listen"))]
+#[test]
+fn a_pico_client_refused_over_datagrams_is_taken_once_there_is_room() {
+    use super::sim::SimUdpSocket;
+    use wz_runtime_coop::udp_link::DatagramSocket;
+    use wz_session_core::policy::LinkRefusal;
+
+    const DIAL_US: u64 = 10_000_000;
+    const REST_US: u64 = 1_000_000;
+    const DIALS: usize = 3;
+    // More than a listener takes to answer a dial with the clock standing.
+    const TURNS: usize = 64;
+    each_seed(|seed| {
+        for (value, taken_at) in [
+            (LinkRefusal::Fin, Some(1)),
+            (LinkRefusal::CloseWithReason, None),
+        ] {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = world_listener_under(
+                &sim,
+                SESSION_HOST,
+                |config| {
+                    config.set_listen(vec![format!("udp/{SESSION_HOST}:0")]);
+                    config.max_faces = 1;
+                },
+                |config| refusing(config, value),
+            );
+            let listener = sim.hand(listener);
+            let mut held = Some(world_client(&sim, &endpoint, 3, 0xc2));
+            sim.turns_until("the one face to be up", || listener.faces_up() == 1);
+            let (at, clock) = (udp_port(&endpoint), sim.clock());
+            let mut taken = None;
+            for dial in 0..DIALS {
+                let mut socket = SimUdpSocket::bind(SocketAddr::new(host(4), 0))
+                    .expect("a socket of the client");
+                socket
+                    .send_to(at, &INIT_SYN_DATAGRAM)
+                    .expect("the InitSyn goes");
+                let mut answer = None;
+                for _ in 0..TURNS {
+                    sim.turn();
+                    let mut buf = [0u8; 256];
+                    if let Ok(Some(got)) = socket.try_recv(&mut buf) {
+                        answer = buf.get(..got.len).map(<[u8]>::to_vec);
+                        break;
+                    }
+                }
+                match answer {
+                    // The A flag beside the message's id: an InitAck.
+                    Some(ack) if ack.first().is_some_and(|head| head & 0x3f == 0x21) => {
+                        let syn = open_syn_datagram(&ack);
+                        socket.send_to(at, &syn).expect("the OpenSyn goes");
+                        sim.turns_until("the client's face to be up", || listener.faces_up() == 1);
+                        taken = Some(dial);
+                        break;
+                    }
+                    Some(_) => break,
+                    None => {
+                        // The one client goes while this dial waits for its answer.
+                        drop(held.take());
+                        clock.advance_us(DIAL_US);
+                        sim.turns_to_rest();
+                        clock.advance_us(REST_US);
+                    }
+                }
+            }
+            assert_eq!(taken, taken_at, "{value:?}: the dial that was taken");
+            assert_eq!(held.is_none(), taken.is_some(), "{value:?}: room was made");
+        }
+    });
+}
+
+/// A node a listener refuses dials again until it is taken, whatever it read of the refusal. Over
+/// datagrams nothing tells the listener that a node went without a Close, as a killed process does,
+/// so until that link's lease ends it the listener refuses the same node opened again, whose link it
+/// holds, and any other where it holds no more (`full`). Told why, the refused node dials
+/// again; told nothing, as one past the count is under `fin`, it gives each dial a turn of its
+/// handshake's time and dials again as that ends (`FIRST_ASK_US` of the link's life). Under either
+/// its open is done past that lease and long before the time it was given. Over a stream, the
+/// CONTROL, the host ends the dead node's socket, the listener reads that end and lets go of the old
+/// link with it, and the open is done before the lease could end it. The node dials as a client and
+/// as a peer alike. Turned red by a refused link that keeps the listener's place, or a dial that
+/// takes a refusal, or the silence of one, for the last word. Run under each seed of `SEEDS`.
 #[cfg(all(feature = "link-admission", feature = "udp-listen"))]
 #[test]
 fn a_node_refused_beside_its_old_link_dials_again_and_waits_out_no_handshake() {
@@ -1054,62 +1179,69 @@ fn a_node_refused_beside_its_old_link_dials_again_and_waits_out_no_handshake() {
 
     const LEASE_MS: u64 = 2_000;
     const HANDSHAKE_MS: u64 = 20_000;
-    let runs = ["udp", "tcp"]
-        .into_iter()
-        .flat_map(|scheme| [(scheme, WhatAmI::Client), (scheme, WhatAmI::Peer)]);
+    let runs = [
+        ("udp", LinkRefusal::CloseWithReason, LEASE_MS..HANDSHAKE_MS),
+        ("udp", LinkRefusal::Fin, LEASE_MS..HANDSHAKE_MS),
+        ("tcp", LinkRefusal::Fin, 0..LEASE_MS),
+    ];
     each_seed(|seed| {
-        for (scheme, whatami) in runs.clone() {
-            let sim = Sim::new(seed);
-            let (listener, endpoint) = world_listener_under(
-                &sim,
-                SESSION_HOST,
-                |config| config.set_listen(vec![format!("{scheme}/{SESSION_HOST}:0")]),
-                |config| {
-                    let mut policy = refusing(config, LinkRefusal::Fin);
-                    policy
-                        .select_link_admission(LinkAdmission::On)
-                        .expect("a build carrying link-admission admits it on");
-                    policy
-                },
-            );
-            let listener = sim.hand(listener);
-            let node = || {
-                client_config()
-                    .with(|config| CoopConfig {
-                        whatami,
-                        zid: config_zid(0xc1),
-                        lease_ms: LEASE_MS,
-                        open_timeout_ms: HANDSHAKE_MS,
-                        persistence: OpenPersistence {
-                            connect: OpenRetry::Endless,
-                            ..config.persistence
-                        },
-                        ..config
-                    })
-                    .dial(vec![endpoint.clone()])
-            };
-            // Nothing is written at its end: the network alone says what it says of a process that went.
-            let held = sim.open_handed(host(3), node().telling(false));
-            sim.turns_until("the held node's face to be up", || listener.faces_up() == 1);
-            drop(held);
-            sim.spend_idle_waits();
-            let from_us = sim.clock().now_us();
-            let again = sim.open_handed(host(4), node());
-            let took_ms = sim.clock().now_us().saturating_sub(from_us) / 1_000;
-            assert_eq!(
-                again.faces_up(),
-                1,
-                "{scheme} as {whatami:?}: the open is done"
-            );
-            let due = if scheme == "udp" {
-                LEASE_MS..HANDSHAKE_MS
-            } else {
-                0..LEASE_MS
-            };
-            assert!(
-                due.contains(&took_ms),
-                "{scheme} as {whatami:?}: the open took {took_ms} ms, due in {due:?}"
-            );
+        for (scheme, value, due) in runs.clone() {
+            for (whatami, full) in [
+                (WhatAmI::Client, false),
+                (WhatAmI::Client, true),
+                (WhatAmI::Peer, false),
+                (WhatAmI::Peer, true),
+            ] {
+                let of = format!("{scheme} under {value:?} as {whatami:?}, full {full}");
+                let sim = Sim::new(seed);
+                let (listener, endpoint) = world_listener_under(
+                    &sim,
+                    SESSION_HOST,
+                    |config| {
+                        config.set_listen(vec![format!("{scheme}/{SESSION_HOST}:0")]);
+                        if full {
+                            config.max_faces = 1;
+                        }
+                    },
+                    |config| {
+                        let mut policy = refusing(config, value);
+                        policy
+                            .select_link_admission(LinkAdmission::On)
+                            .expect("a build carrying link-admission admits it on");
+                        policy
+                    },
+                );
+                let listener = sim.hand(listener);
+                let node = |zid| {
+                    client_config()
+                        .with(|config| CoopConfig {
+                            whatami,
+                            zid: config_zid(zid),
+                            lease_ms: LEASE_MS,
+                            open_timeout_ms: HANDSHAKE_MS,
+                            persistence: OpenPersistence {
+                                connect: OpenRetry::Endless,
+                                ..config.persistence
+                            },
+                            ..config
+                        })
+                        .dial(vec![endpoint.clone()])
+                };
+                // Nothing is written at its end: the network alone says what it says of a process
+                // that went.
+                let held = sim.open_handed(host(3), node(0xc1).telling(false));
+                sim.turns_until("the held node's face to be up", || listener.faces_up() == 1);
+                drop(held);
+                sim.spend_idle_waits();
+                let from_us = sim.clock().now_us();
+                let again = sim.open_handed(host(4), node(if full { 0xc2 } else { 0xc1 }));
+                let took_ms = sim.clock().now_us().saturating_sub(from_us) / 1_000;
+                assert_eq!(again.faces_up(), 1, "{of}: the open is done");
+                assert!(
+                    due.contains(&took_ms),
+                    "{of}: the open took {took_ms} ms, due in {due:?}"
+                );
+            }
         }
     });
 }

@@ -462,6 +462,13 @@ pub trait DatagramSocket: Sized {
         None
     }
 
+    /// Whether what the calling thread sends waits for a step of the program's
+    /// (`StreamSocket::left_to_step`): `None`, the provided answer, for a socket any thread sends on.
+    #[cfg(feature = "app-link")]
+    fn left_to_step(&self) -> Option<bool> {
+        None
+    }
+
     /// Whether `error`, from a receive, says the link over the socket ended, and why: what
     /// [`SessionDatagramLink::lost`] tells the session. A socket of the platform's has no
     /// connection to lose, so it answers no and its peer's silence is the lease's to judge; a
@@ -615,6 +622,14 @@ pub trait DatagramSocket: Sized {
     /// timer.
     #[cfg(feature = "dtls")]
     fn keeps_timer(&self) -> bool {
+        false
+    }
+
+    /// Whether a read began a timer [`Self::step_due_ms`] names since this was last asked: a wait
+    /// made before it knows none of it, so the port over the socket is asked again where a link's
+    /// read began one (`UdpPort::pump`). The provided answer is a socket with no timer.
+    #[cfg(feature = "dtls")]
+    fn began_timer(&self) -> bool {
         false
     }
 
@@ -2338,7 +2353,7 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
     /// whether the read left what the socket may still hold: it stopped for no room, or the socket
     /// was another reader's.
     fn pump(&self, reader: Option<u32>) -> Result<bool, S::Error> {
-        self.try_with_reads(|reads| -> Result<bool, S::Error> {
+        let pumped = self.try_with_reads(|reads| -> Result<bool, S::Error> {
             let mut next = None;
             if S::LENT_CAPACITY.is_some() {
                 // A socket that lends each datagram where it queued it has no copying receive:
@@ -2372,8 +2387,14 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
                 self.sort(got, reads, &mut next, reader);
             }
             Ok(true)
-        })
-        .unwrap_or(Ok(true))
+        });
+        // A timer the socket's layer began in a link's read is in no wait the port was asked for,
+        // and no wait on the socket finds what began it: the port is asked again, as for a source.
+        #[cfg(feature = "dtls")]
+        if self.socket.began_timer() && reader.is_some() {
+            self.fresh.store(true, Ordering::Release);
+        }
+        pumped.unwrap_or(Ok(true))
     }
 
     /// Whether the port can hold one more datagram: a slot for its bytes, which `next` holds from

@@ -2372,6 +2372,25 @@ mod tests {
             SessionStacks::Both
         );
 
+        // A group's port of 0 is the program's stack's to give where the group rides the program's
+        // transport, and names no link where it is stated onto the sockets.
+        #[cfg(all(feature = "peer", feature = "multicast-transport"))]
+        {
+            let unnamed = c"udp/224.0.0.224:0#iface=lo";
+            let mut cfg = ConfigState::default();
+            assert_eq!(
+                cfg.insert(Z_CONFIG_LISTEN_KEY, unnamed.to_str().unwrap()),
+                Z_OK
+            );
+            handed(&mut cfg);
+            assert_eq!(read(&cfg), Ok(()));
+            assert_eq!(state(&mut cfg, unnamed, &system), Z_OK);
+            assert_eq!(
+                read(&cfg),
+                Err(OpenRefused::Endpoint(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN))
+            );
+        }
+
         // A group a client joins off its connect locators is the first of its alternatives, so the
         // stack of the locator after it is none of the session's.
         let mut cfg = ConfigState::default();

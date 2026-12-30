@@ -464,6 +464,21 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.tx_held_back())
     }
 
+    #[cfg(feature = "app-link")]
+    fn is_stepped(&self) -> bool {
+        on_flow!(self, flow => flow.is_stepped())
+    }
+
+    #[cfg(feature = "app-link")]
+    fn left_to_step(&self) -> bool {
+        on_flow!(self, flow => flow.left_to_step())
+    }
+
+    #[cfg(feature = "app-link")]
+    fn step_writes(&self) {
+        on_flow!(self, flow => flow.step_writes())
+    }
+
     // Out of line: the session's establishment is its one caller.
     #[inline(never)]
     fn set_lease(&self, lease_ms: u64) {

@@ -6,19 +6,22 @@
 //! no more (`zenoh/src/net/routing/dispatcher/local_resources.rs` @
 //! `pub(crate) fn remove_simple_resource_interest(&mut self, simple_interest: InterestId) {`), so a
 //! row kept past it would have its key match until the link ends. What the peer said unasked, and
-//! what answers an Interest that is held still, stands until its own retraction.
+//! what answers an Interest that is held still, stands until its own retraction. A router says
+//! nothing unasked to a session that is a peer, whether it names the Interest it says it for or none:
+//! what no Interest of the session's asks for is let go of there.
 //!
 //! The stand-in answers no Interest on its own (`Command::MuteInterests`): each test says what it
 //! declares, under which id, and in answer to which Interest.
 
-use wz_capi_port::{FilterId, FilterPlane, WireKey};
+use wz_capi_port::{FilterId, FilterPlane, FilteredPut, WireKey};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::network_message::NetworkMessage;
+use wz_session_core::WhatAmI;
 use wz_session_core_test_support as fx;
 
-use super::sim::{IpEngine, Sim, StandIn};
-use super::Command;
+use super::sim::{IpEngine, Sim, StandIn, STAND_IN_AT};
+use super::{CatchAll, Command, DoorPut};
 use crate::EngineHold;
 
 /// The seed every test here runs on: the session's and the stand-in's entropy.
@@ -46,10 +49,20 @@ struct World {
 }
 
 impl World {
+    /// A client of a router.
     fn new() -> Self {
+        Self::between((WhatAmI::Client, WhatAmI::Router))
+    }
+
+    /// A session that is `own`, linked to a node that announces itself as `far`.
+    fn between((own, far): (WhatAmI, WhatAmI)) -> Self {
         let sim = Sim::new(SEED);
-        let router = sim.stream_stand_in();
-        let engine = sim.open_ip(sim.stream_config());
+        let router =
+            sim.tcp_stand_in_announcing(STAND_IN_AT, super::ROUTER_ZID, far, CatchAll::None);
+        let engine = sim.open_ip(sim.stream_config().with(|config| crate::CoopConfig {
+            whatami: own,
+            ..config
+        }));
         router.send(Command::MuteInterests);
         sim.rest(&engine);
         Self {
@@ -247,6 +260,131 @@ fn an_answer_to_an_interest_that_ended_is_no_declaration() {
         assert!(!world.holds(plane), "{plane:?}");
         world.says(plane, 5, KEY, None);
         assert!(world.holds(plane), "CONTROL {plane:?}: said unasked");
+    }
+}
+
+/// The roles of a session and of the node it meets where that node says what it declares unasked, or
+/// retracts what it said past the end of the Interest it said it for.
+const RETRACTS: [(WhatAmI, WhatAmI); 3] = [
+    (WhatAmI::Peer, WhatAmI::Peer),
+    (WhatAmI::Client, WhatAmI::Router),
+    (WhatAmI::Client, WhatAmI::Peer),
+];
+/// Those where it does neither.
+const LETS_GO: (WhatAmI, WhatAmI) = (WhatAmI::Peer, WhatAmI::Router);
+
+/// What a router said for an Interest of a peer's goes with that Interest, whether it stood as the
+/// Interest was asked, and names it, or came after, and names none: a later filter on the key has no
+/// match, holds its puts back once the router ended its answer, and hears the entity again as it
+/// comes again. On either plane. The CONTROL is the match while the Interest is held. Turned red by a
+/// row that names no Interest kept until a retraction no router sends (`registry::hold_as_asked`).
+#[test]
+fn what_a_router_said_for_a_peers_interest_goes_with_it() {
+    for &plane in PLANES {
+        for names_it in [true, false] {
+            let world = World::between(LETS_GO);
+            let (filter, interest) = world.filter(plane, KEY, false);
+            world.says(plane, 2, KEY, names_it.then_some(interest));
+            assert!(world.matches(filter), "CONTROL {plane:?}, {names_it}");
+            world.end(filter);
+
+            let (again, interest) = world.filter(plane, KEY, false);
+            world.tells(fx::declare_envelope_decl_final_with_interest(interest));
+            assert!(!world.matches(again), "{plane:?}, {names_it}");
+            if plane == FilterPlane::Subscribers {
+                let put = world.engine.put_bare(again, b"x");
+                assert_eq!(put, FilteredPut::Suppressed);
+            }
+            world.says(plane, 3, KEY, None);
+            assert!(world.matches(again), "{plane:?}: it came again");
+            world.retracts(plane, 3);
+            assert!(!world.matches(again), "{plane:?}: and went");
+        }
+    }
+}
+
+/// What a router said while two Interests of a peer's asked for it stands with the one left, whichever
+/// ends first, and goes with the last; its retraction after that moves nothing. Turned red by an end
+/// that takes what another Interest asks for, or that leaves it for a retraction.
+#[test]
+fn what_a_router_said_for_two_interests_goes_with_the_last() {
+    for &plane in PLANES {
+        for wide_first in [false, true] {
+            for names_it in [true, false] {
+                let world = World::between(LETS_GO);
+                let (narrow, interest) = world.filter(plane, KEY, false);
+                let (wide, _) = world.filter(plane, WIDE, false);
+                world.says(plane, 2, KEY, names_it.then_some(interest));
+                let (first, last) = if wide_first {
+                    (wide, narrow)
+                } else {
+                    (narrow, wide)
+                };
+                world.end(first);
+                let of = (plane, wide_first, names_it);
+                assert!(world.matches(last), "{of:?}: the other asks for it");
+                world.end(last);
+                assert!(!world.holds(plane), "{of:?}: none does");
+                world.retracts(plane, 2);
+                assert!(!world.holds(plane), "{of:?}");
+            }
+        }
+    }
+}
+
+/// What a node said unasked stands past the end of every Interest where the node retracts it still:
+/// a peer's to a peer, a router's to a client and a peer's to a client. Turned red by an Interest's
+/// end that lets go of it whatever the two nodes are (`FaceRow::tells_as_asked`).
+#[test]
+fn what_a_node_retracts_past_the_interest_stands_until_then() {
+    for roles in RETRACTS {
+        for &plane in PLANES {
+            let world = World::between(roles);
+            let (filter, _) = world.filter(plane, KEY, false);
+            world.says(plane, 2, KEY, None);
+            assert!(world.matches(filter), "CONTROL {roles:?}, {plane:?}");
+            world.end(filter);
+            assert!(world.holds(plane), "{roles:?}, {plane:?}");
+            world.retracts(plane, 2);
+            assert!(!world.holds(plane), "{roles:?}, {plane:?}");
+        }
+    }
+}
+
+/// What a router said before it read the end of a peer's Interest, and the peer reads after it sent
+/// that end, is held by none: the router let go of it as it read the end. The CONTROL is the same of
+/// nodes that retract it. Turned red by such a row bound with no Interest left to end it.
+#[cfg(not(feature = "router"))]
+#[test]
+fn what_a_router_said_as_the_interest_ended_is_not_held() {
+    for roles in RETRACTS.into_iter().chain([LETS_GO]) {
+        for &plane in PLANES {
+            let world = World::between(roles);
+            let (filter, _) = world.filter(plane, KEY, false);
+            world.end(filter);
+            world.says(plane, 2, KEY, None);
+            let holds = world.holds(plane);
+            assert_eq!(holds, roles != LETS_GO, "{roles:?}, {plane:?}");
+        }
+    }
+}
+
+/// zenoh reads a peer's Interest as asking no aggregated answer
+/// (`zenoh/src/net/routing/dispatcher/interests.rs` @
+/// `"Ignoring aggregate interest option from peer (unsupported)"`), so what a router says on a key
+/// such an Interest meets stands with it, and goes with it. Turned red by an aggregated Interest of a
+/// peer's read as asking for its own key alone, which drops what the router says it.
+#[test]
+fn a_peers_aggregated_interest_asks_a_router_for_each_key_it_meets() {
+    for &plane in PLANES {
+        for names_it in [true, false] {
+            let world = World::between(LETS_GO);
+            let (wide, interest) = world.filter(plane, WIDE, true);
+            world.says(plane, 2, KEY, names_it.then_some(interest));
+            assert!(world.matches(wide), "{plane:?}, {names_it}");
+            world.end(wide);
+            assert!(!world.holds(plane), "{plane:?}, {names_it}");
+        }
     }
 }
 

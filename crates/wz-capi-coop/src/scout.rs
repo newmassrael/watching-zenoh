@@ -19,13 +19,17 @@ use alloc::vec::Vec;
 #[cfg(feature = "scout-survey")]
 use core::cell::Cell;
 use core::ffi::c_int;
+use core::net::{IpAddr, SocketAddr};
 
 use wz_capi_port::ScoutAsk;
 use wz_runtime_coop::udp_link::unspecified_like;
 use wz_runtime_coop::ClockSource;
-use wz_runtime_posix::group::MulticastSocket;
-use wz_runtime_posix::interfaces::MulticastInterface;
+use wz_runtime_posix::group::{CallFailure, MulticastSocket};
+use wz_runtime_posix::interfaces::{IfaceResolveError, MulticastInterface};
+use wz_runtime_posix::multicast::{MulticastError, PlanError};
 use wz_runtime_posix::scouting::{ReadableAmong, ScoutMembers};
+use wz_session_core::group_locator::IFACE_AUTO;
+use wz_session_core::link::{LinkCause, LinkCauseKind};
 use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::scouting_host::held_hello::HeldHello;
@@ -39,6 +43,7 @@ use wz_session_core::scouting_host::window::ScoutIo;
 use wz_session_core::scouting_host::window::ScoutWindow;
 #[cfg(feature = "scout-survey")]
 use wz_session_core::scouting_host::{SCOUT_INITIAL_PERIOD_MS, SCOUT_MAX_PERIOD_MS};
+use wz_session_core::transport_refusal::LinkOpenError;
 
 pub use crate::scout_port::AskSockets;
 pub use wz_session_core::scouting_host::{
@@ -103,8 +108,8 @@ impl<S: ReadableAmong, C: ClockSource> SurveyIo for HostIo<'_, S, C> {
 /// this call's frame and read by the one stepped scout (`crate::scout_port`), which a session's
 /// lookup steps too.
 ///
-/// A socket that cannot be bound is a smaller window. Whether one opened: a window with none asked
-/// nobody. `ask.zid` is the asker the Scout names, `None` for none; a configured zid that is not
+/// A socket that cannot be bound is a smaller window. A window with none asked nobody, and answers
+/// why ([`not_asked`]). `ask.zid` is the asker the Scout names, `None` for none; a configured zid that is not
 /// one is the ABI's to refuse before it scouts.
 pub fn scout_window<S, C: ClockSource>(
     clock: &C,
@@ -113,7 +118,7 @@ pub fn scout_window<S, C: ClockSource>(
     bytes: &mut [u8],
     longest: usize,
     on_hello: impl FnMut(HeldHello<'_>, &mut [u8]),
-) -> bool
+) -> Result<(), LinkOpenError>
 where
     S: MulticastSocket + ReadableAmong + Send + 'static,
     S::Entry: Send,
@@ -136,14 +141,48 @@ where
 /// its send (`zenoh/src/net/runtime/orchestrator.rs` @
 /// `if let Err(err) = socket.send_multicast(wbuf.as_slice(), *mcast_addr).await {`). The window,
 /// the survey and a session's lookup each open their sockets here, so the three ask by one rule.
+/// `why` is written what kept the last one that did not open from opening.
 fn members_by<S: MulticastSocket + ReadableAmong>(
     ask: &ScoutAsk,
     sockets: &AskSockets<'_>,
+    why: &mut LinkOpenError,
 ) -> ScoutMembers<S> {
     let rule = wz_runtime_posix::interfaces::InterfaceRule::of(ask.multicast_interfaces);
-    members_walked(ask, sockets, |v6, each| {
+    let walk = |v6, each: &mut dyn FnMut(MulticastInterface)| {
         wz_runtime_posix::interfaces::walk_interfaces(rule, v6, each)
+    };
+    members_walked(ask, sockets, walk, why)
+}
+
+/// Why a scout of `group` asks by no socket for `refused`, as a program is told it. An interface
+/// that is absent, down or without an address of the group's family is one nobody is reached by
+/// now, and may come; a call of the socket is told by the host's number, and so is a list of the
+/// interfaces that could not be read, which a host with no descriptor left has none to read by:
+/// a socket is asked of it, whose refusal says why. An address of the other family than the
+/// group's is the locator's fault.
+#[cold]
+#[inline(never)]
+fn not_asked<S: MulticastSocket>(
+    group: IpAddr,
+    refused: MulticastError<S::Error>,
+) -> LinkOpenError {
+    let call = match refused {
+        MulticastError::Plan(why) if why.lasts() => return LinkOpenError::Unsupported,
+        MulticastError::Plan(PlanError::Iface(IfaceResolveError::Undetermined)) => {
+            S::bind(&(), SocketAddr::new(unspecified_like(group), 0)).err()
+        }
+        MulticastError::Plan(_) => return nobody_reached(),
+        MulticastError::Socket(call) => Some(call),
+    };
+    LinkOpenError::Exhausted.told_by(|| {
+        call.and_then(|call| call.code())
+            .map_or(LinkCause::UNSTATED, LinkCause::of_os_error)
     })
+}
+
+/// The refusal of a scout the host has no interface for.
+fn nobody_reached() -> LinkOpenError {
+    LinkOpenError::Refused.told_by(|| LinkCause::new(LinkCauseKind::Unreachable, 0))
 }
 
 /// [`members_by`] over the walk `walk` makes of the host's interfaces, told whether the group is an
@@ -153,21 +192,30 @@ fn members_walked<S: MulticastSocket + ReadableAmong>(
     ask: &ScoutAsk,
     sockets: &AskSockets<'_>,
     walk: impl FnOnce(bool, &mut dyn FnMut(MulticastInterface)) -> bool,
+    why: &mut LinkOpenError,
 ) -> ScoutMembers<S> {
     let group = ask.group;
     let mut members = ScoutMembers::<S>::empty();
+    *why = nobody_reached();
     let mut found = false;
-    let mut ask_by = |interface| {
+    let mut ask_by = |interface: Result<MulticastInterface, PlanError>| {
         found = true;
-        members.open_asker(group, ask.port, interface);
+        let opened = interface
+            .map_err(MulticastError::Plan)
+            .and_then(|interface| members.open_asker(group, ask.port, interface));
+        *why = match opened {
+            // One that opened is the window's, but where it will not take its options.
+            Ok(()) => LinkOpenError::Exhausted.told_by(|| LinkCause::UNSTATED),
+            Err(refused) => not_asked::<S>(group, refused),
+        };
     };
     let asks_anyhow = match sockets.interface {
         Some(text) => {
-            each_named_interface(text, group.is_ipv6(), &mut ask_by);
+            each_named_interface(text, sockets.of_locator, group.is_ipv6(), &mut ask_by);
             false
         }
         None => {
-            let walked = walk(group.is_ipv6(), &mut ask_by);
+            let walked = walk(group.is_ipv6(), &mut |interface| ask_by(Ok(interface)));
             asks_by_the_wildcard(walked.then_some(found), ask.wildcard)
         }
     };
@@ -176,7 +224,9 @@ fn members_walked<S: MulticastSocket + ReadableAmong>(
             index: 0,
             address: unspecified_like(group),
         };
-        members.open_asker(group, ask.port, systems);
+        if let Err(refused) = members.open_asker(group, ask.port, systems) {
+            *why = not_asked::<S>(group, refused);
+        }
     }
     let mut members = members.opened(group, ask.port, ask.on_group);
     members.keep_askers(|socket| takes_options(socket, sockets));
@@ -219,7 +269,7 @@ pub fn survey<S: MulticastSocket + ReadableAmong, C: ClockSource>(
     buffer: &mut [u8],
     on_hello: impl FnMut(&ScoutedHello) -> bool,
 ) {
-    let members = members_by::<S>(&ask, &sockets);
+    let members = members_by::<S>(&ask, &sockets, &mut LinkOpenError::Refused);
     survey_over(&mut HostIo { members, clock }, ask, buffer, on_hello);
 }
 
@@ -238,7 +288,7 @@ pub fn survey_until<S: MulticastSocket + ReadableAmong, C: ClockSource>(
     on_hello: impl FnMut(&ScoutedHello) -> bool,
     stop: &dyn Fn() -> bool,
 ) {
-    let members = members_by::<S>(&ask, &sockets);
+    let members = members_by::<S>(&ask, &sockets, &mut LinkOpenError::Refused);
     let mut askers = alloc::vec::Vec::new();
     members.each_asking_from(|at| askers.push(at));
     asking_from(&askers);
@@ -256,7 +306,7 @@ pub const STOP_LOOK_MS: u32 = 100;
 #[cfg(any(feature = "scout-answer", all(test, feature = "scout-survey", unix)))]
 pub(crate) fn named(text: &str, v6: bool) -> Vec<MulticastInterface> {
     let mut named = Vec::new();
-    each_named_interface(text, v6, &mut |interface| named.push(interface));
+    each_named_interface(text, false, v6, &mut |interface| named.extend(interface));
     named
 }
 
@@ -265,17 +315,55 @@ pub(crate) fn named(text: &str, v6: bool) -> Vec<MulticastInterface> {
 /// for its first address of the family, or with `wz-runtime-posix`'s `interface-by-address` an
 /// address of the family, as zenoh reads the key (`zenoh/src/net/runtime/orchestrator.rs` @
 /// `.filter_map(|name| match name.trim().parse::<IpAddr>() {`). One that names no interface of the
-/// host names none, with a warning, as zenoh's names none. Read one item at a time, with nothing
-/// collected: `str::trim`'s Unicode tables would be linked for a key that is ASCII text.
-fn each_named_interface(text: &str, v6: bool, each: &mut dyn FnMut(MulticastInterface)) {
+/// host names none, with a warning, as zenoh's names none, and `each` is handed why. Read one item
+/// at a time, with nothing collected: `str::trim`'s Unicode tables would be linked for a key that is
+/// ASCII text.
+///
+/// Where the text is a locator's (`of_locator`), the word `auto` is the interface a group of the
+/// locator is joined on ([`groups_interface`]), and with none it is a name no interface has.
+fn each_named_interface(
+    text: &str,
+    of_locator: bool,
+    v6: bool,
+    each: &mut dyn FnMut(Result<MulticastInterface, PlanError>),
+) {
     for name in wz_session_core::locator_grammar::split_byte(text, b',') {
         let name = name.trim_ascii();
-        match wz_runtime_posix::multicast::named_interface(name, v6) {
-            Some(interface) => each(interface),
-            None => wz_session_core::diag_warn!("scout: no interface {name} to ask by"),
+        let mut copied = [0u8; LONGEST_INTERFACE_NAME];
+        let chosen = if of_locator && name == IFACE_AUTO {
+            groups_interface(v6, &mut copied)
+        } else {
+            None
+        };
+        let name = chosen.unwrap_or(name);
+        let named = wz_runtime_posix::multicast::named_interface(name, v6);
+        if named.is_err() {
+            wz_session_core::diag_warn!("scout: no interface {name} to ask by");
         }
+        each(named);
     }
 }
+
+/// The name of the interface a group of the family `v6` names is joined on where its locator says
+/// `#iface=auto`, by the one rule that chooses it (`interfaces::name_group_interface`): `None`
+/// where the host has none, or one is called `auto`. Copied out of the walk that chose it, which
+/// holds the host's list on the stack, so that the walk that reads the interface is not run inside it.
+#[inline(never)]
+fn groups_interface(v6: bool, copied: &mut [u8; LONGEST_INTERFACE_NAME]) -> Option<&str> {
+    let mut len = 0;
+    wz_runtime_posix::interfaces::name_group_interface(IFACE_AUTO, v6, &mut |name| {
+        if let Some(into) = copied.get_mut(..name.len()) {
+            into.copy_from_slice(name.as_bytes());
+            len = name.len();
+        }
+    });
+    let name = copied.get(..len).filter(|name| !name.is_empty())?;
+    core::str::from_utf8(name).ok()
+}
+
+/// The bytes the longest name an interface is chosen by takes: a Windows adapter's, a GUID in its
+/// braces, past the 15 of a POSIX host's.
+const LONGEST_INTERFACE_NAME: usize = 38;
 
 /// Whether `socket` took the hop limit and the loopback `sockets` states.
 fn takes_options<S: MulticastSocket>(socket: &S, sockets: &AskSockets<'_>) -> bool {
@@ -472,9 +560,13 @@ where
     S: MulticastSocket + ReadableAmong + Send + 'static,
     S::Entry: Send,
 {
-    fn open(ask: &ScoutAsk, sockets: &AskSockets<'_>) -> Option<Self> {
-        let members = members_by::<S>(ask, sockets);
-        (!members.is_empty()).then_some(Self(members))
+    fn open(ask: &ScoutAsk, sockets: &AskSockets<'_>) -> Result<Self, LinkOpenError> {
+        let mut why = LinkOpenError::Refused;
+        let members = members_by::<S>(ask, sockets, &mut why);
+        if members.is_empty() {
+            return Err(why);
+        }
+        Ok(Self(members))
     }
 
     fn send(&mut self, scout: &[u8]) -> bool {
@@ -509,6 +601,7 @@ pub fn sockets_of<'a>(
 ) -> AskSockets<'a> {
     AskSockets {
         interface: scouting.interface.as_deref(),
+        of_locator: false,
         ttl: scouting.ttl,
         loopback: policy.multicast_loopback(),
     }

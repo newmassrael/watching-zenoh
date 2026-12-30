@@ -865,6 +865,22 @@ impl<P: Storage> FinalHolds<P> {
         }
     }
 
+    /// Of the replies refused of the queries of link `generation`, which ended, those no link counted
+    /// lost: none can be made again, whether its query's Final left or its program keeps it still, so
+    /// each is said here, once ([`Self::refused_said`]).
+    #[cfg(feature = "link-loss-count")]
+    pub fn refused_lost_with(&mut self, generation: u64) -> u32 {
+        let mut lost = 0u32;
+        for refused in self.refused_replies.iter_mut() {
+            let row = self.holds.get(usize::from(refused.row));
+            if row.is_some_and(|row| row.generation == generation_key(generation)) {
+                lost = lost.saturating_add(refused.unsaid.count_ones());
+                refused.unsaid = 0;
+            }
+        }
+        lost
+    }
+
     /// A reply to the query of `rid` on link `generation`, of print `print`, went: where it is one
     /// refused before ([`Self::refuse_reply`]), it is missing no more, and the query is whole again
     /// once none is. Another leaves the query as it is, each refused one still to be made.

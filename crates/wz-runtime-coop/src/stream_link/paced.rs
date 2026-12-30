@@ -250,7 +250,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// Write the kept frames due by the time told, in the order they were handed: the first one
     /// not due yet, or that the socket has no room for, stops the walk, and every frame behind it
     /// waits for it, as a writer's queue keeps its order.
-    fn write_due(&self, peer: &DatagramPeer) {
+    pub(super) fn write_due(&self, peer: &DatagramPeer) {
         let told_us = peer.paced.told_us.get();
         while let Some(first) = peer.paced.front() {
             let mut pacer = peer.paced.pacer.get();

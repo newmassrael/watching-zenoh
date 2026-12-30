@@ -107,7 +107,7 @@ fn say(error: bool, via: core::fmt::Arguments<'_>, what: Dropped, so_far: u32) {
 }
 
 /// Say in the log which nodes left owing an answer the gets of an owner's own that run out of their
-/// time by `now_us`, asked for replies on any key: an advanced subscriber's, of what the publishers
+/// time by `now_us` and wait on for no answer that came since, asked for replies on any key: an advanced subscriber's, of what the publishers
 /// hold. A line for each face that owes one its Final, read before the get ends, as the subscriber is
 /// told no more than that it did. A node behind a router is named by the router. A node that comes by
 /// a new link after that is asked again (`SessionApi::node_after`), and the program is told of nothing
@@ -132,6 +132,7 @@ pub(super) fn tell_unanswered<
             && row.deadline() <= now_us
             && row.gate().is_none()
             && row.owner().is_some_and(|owner| !owner.is_querier())
+            && core.app.tables.waits_on(row, now_us).is_none()
     });
     for (_, row) in late {
         let mut from = 0;

@@ -1986,9 +1986,12 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             if let Answers::Interest(interest, kind, id) = answers {
                 core::hint::cold_path();
                 let link = super::link_sets::face_link(set);
+                let aggregates = !set.tells_as_asked;
                 (set.peer.remote_mut()).mark_answer(kind, id, &|key| {
-                    app.tables.asks_peers_for(Some(interest), kind, key, link)
+                    (app.tables).asks_peers_for(Some(interest), kind, key, link, aggregates)
                 });
+            } else if set.tells_as_asked && hold_as_asked(app, set, declare, &others) {
+                came = came | DeclareCame::MOVED;
             }
             miss_number(set, declare, came);
             // The end of a face's answer to a write filter's Interest: from here on the filter holds
@@ -2205,7 +2208,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
     pub(super) fn let_go_answers(&mut self, face: HeldFace) {
         let mut went = false;
         self.with_face(face, false, |app, _, set, _, others| {
-            went = app.let_go_answers_among(&mut set.peer, &others);
+            went = app.let_go_answers_among(&mut set.peer, &others, !set.tells_as_asked);
         });
         if went {
             self.matching.wrote();
@@ -2223,7 +2226,8 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
 #[cfg(feature = "declare")]
 enum Answers {
     /// Nothing the session asks for by a write filter's Interest, or an entity the peer said unasked
-    /// too: it stands until the peer's own retraction.
+    /// too: it stands until the peer's own retraction, but of a peer that tells as it is asked
+    /// ([`hold_as_asked`]).
     Nothing,
     /// The Interest of a write filter, with entity `.2` of kind `.1`.
     Interest(
@@ -2281,6 +2285,38 @@ fn answer_of<Abi: EngineCallbacks>(
         return Answers::Nothing;
     }
     Answers::Interest(interest, kind, id)
+}
+
+/// What the peer of the face `set` is of, one that tells a declaration only where an Interest of the
+/// session's asks for it (`FaceRow::tells_as_asked`), said by `record`: a subscriber or a queryable
+/// it names no Interest with stands with the write filters that ask for it, as an answer to one does.
+/// One that none asks for came past the end of its Interest, which the peer read after it said this
+/// and let go of it by, so it goes at once; a build that routes asks by the router's ids too, which
+/// are not told of here. Whether anything went.
+#[cfg(feature = "declare")]
+#[cold]
+#[inline(never)]
+fn hold_as_asked<Abi: EngineCallbacks>(
+    app: &mut App<Abi>,
+    set: &mut FaceRow,
+    record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
+    others: &OtherFaces<'_>,
+) -> bool {
+    use wz_session_core::declare::remote::{declared_id, DeclKind};
+    let declare = record.view();
+    let kind = DeclKind::named_by(&declare.body).filter(|&kind| kind != DeclKind::Token);
+    let Some((kind, id)) = kind.zip(declared_id(declare).filter(|&id| id != 0)) else {
+        return false;
+    };
+    let link = super::link_sets::face_link(set);
+    let unasked = core::cell::Cell::new(false);
+    set.peer.remote_mut().mark_answer(kind, id, &|key| {
+        unasked.set(!app.tables.asks_peers_for(None, kind, key, link, false));
+        true
+    });
+    !cfg!(feature = "router")
+        && unasked.get()
+        && app.let_go_answers_among(&mut set.peer, others, false)
 }
 
 /// Tell the ask of the face `set` is of, where one is under way, that its peer declared `record`: one
@@ -4119,7 +4155,6 @@ pub(super) fn next_known_token<'a, Abi: EngineCallbacks>(
         let mut after = last.after.filter(|_| place == last.place);
         let tokens = set.peer.tokens();
         while let Some((token, key)) = tokens.next_known_token(&known.pattern, known.given, after) {
-            #[cfg(wz_counts_others)]
             if !tokens.said_alone(token) && read_before(faces, known, (place, token), key) {
                 after = Some(token);
                 continue;
@@ -4155,6 +4190,14 @@ fn read_before(
     false
 }
 
+/// See the form of a build that adds faces: a session of its dial role's face alone reads each token
+/// at one place, and none before it.
+#[cfg(all(feature = "liveliness", not(wz_counts_others)))]
+#[inline(always)]
+fn read_before(_: &impl FaceSets, _: KnownTokens<'_>, _: (usize, u64), _: &str) -> bool {
+    false
+}
+
 /// The first face from the place `from` on, and there past its tag, whose peer is the node that
 /// declared `token` too, a place and the id its rows hold it under: its place, its set and the id its
 /// rows hold the token under ([`FaceSets::token_beside`]).
@@ -4177,24 +4220,82 @@ fn next_beside(
     }
 }
 
-/// Whether the node of the member tagged `sender` of the group whose face is at place `at` says a
-/// token at another address it stands at that it did not say at that member's.
+/// Whether the node of the member tagged `sender` of the group whose face is at place `at` is held to
+/// say a token it did not say at that member's address.
 #[cfg(all(feature = "group", feature = "liveliness", wz_counts_others))]
 #[cold]
 #[inline(never)]
 pub(super) fn leaves_unsaid<Rec: RowParts>(faces: &FaceTable<Rec>, at: usize, sender: u64) -> bool {
-    use wz_session_core::wire_id::{entity_sender, sender_entity_id, EntityId};
+    use wz_session_core::declare::remote::NAMELESS;
+    use wz_session_core::wire_id::{entity_sender, sender_entity_id};
     let Some((place, node)) = faces.get(at).zip(Rec::node_at(faces, at, sender)) else {
         return false;
     };
+    let named = sender_entity_id(sender, 0)..sender_entity_id(sender, NAMELESS);
+    let mut tokens = place.row.peer.tokens().iter();
+    tokens.any(|(id, _)| {
+        !named.contains(&id) && Rec::node_at(faces, at, entity_sender(id)).as_ref() == Some(&node)
+    })
+}
+
+/// Hold the token the Declare `record` names under the name it gives it, where a member of the group
+/// whose face is at place `at` sent it, by an id nothing is held under, and its node is held to say a
+/// token on the key it names, by another id or at another address it stands at: a token is its node's
+/// and its key's, and an id is a name of it at one address. One held by that id at another address on
+/// another key is held there as one whose name is spent (`TableViewMut::spend`). Whether `record`
+/// takes back a token by such an id and no key says which.
+// Out of line: a token comes by a name of its own, and is taken back by it.
+#[cfg(all(feature = "group", feature = "liveliness", wz_counts_others))]
+#[cold]
+#[inline(never)]
+pub(super) fn name_token<Abi: EngineCallbacks, Rec: RowParts>(
+    app: &mut App<Abi>,
+    faces: &mut FaceTable<Rec>,
+    at: usize,
+    record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
+) -> bool {
+    use wz_session_core::declare::remote::{named_token, named_token_key};
+    use wz_session_core::wire_id::{entity_sender, sender_entity_id};
+    use wz_session_core::wireexpr_resolve::ComposeRoom;
+    let (sender, declare) = (record.sender(), record.view());
+    let (Some(place), Some(node)) = (faces.get(at), Rec::node_at(faces, at, sender)) else {
+        return false;
+    };
+    let Some((id, taken_back)) = named_token(declare) else {
+        return false;
+    };
+    let mut frame = Default::default();
+    let composed = app.room.buffer(&mut frame);
+    let spaces = place.row.peer.subscribers();
+    let spaces = spaces
+        .mapping_spaces_of(record, &app.tables)
+        .from_sender(sender);
+    let now = sender_entity_id(sender, id);
     let tokens = place.row.peer.tokens();
-    let unsaid = tokens.iter().any(|(id, key)| {
-        entity_sender(id) != sender
-            && tokens.holds(id, key, EntityId::MAX)
-            && !tokens.holds(sender_entity_id(sender, id), key, EntityId::MAX)
-            && Rec::node_at(faces, at, entity_sender(id)).is_some_and(|held| held == node)
-    });
-    unsaid
+    let says = |held: u64| Rec::node_at(faces, at, entity_sender(held)).as_ref() == Some(&node);
+    let mut held = tokens.iter();
+    let Some(key) = named_token_key(declare, spaces, composed) else {
+        return taken_back && held.any(|(held, _)| says(held));
+    };
+    // By the same id at another address first, as a node that opens its transport anew says it.
+    let alike = |held: u64| sender_entity_id(0, held) == sender_entity_id(0, id);
+    let found = held
+        .filter(|&(held, on)| on == key && says(held))
+        .filter(|&(held, _)| taken_back || entity_sender(held) != sender)
+        .map(|(held, _)| held)
+        .min_by_key(|&held| !alike(held));
+    let other = |&(held, on): &(u64, &str)| !taken_back && alike(held) && on != key && says(held);
+    let spent = tokens.iter().find(other).map(|(held, _)| held);
+    if let Some(place) = faces.get_mut(at) {
+        let mut tokens = place.row.peer.tokens_mut();
+        if let Some(found) = found {
+            tokens.rename(found, now);
+        }
+        if let Some(spent) = spent {
+            tokens.spend(spent);
+        }
+    }
+    false
 }
 
 /// The id and the key of the next of the session's own tokens, from the row `row` of `app`'s tables

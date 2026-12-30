@@ -321,10 +321,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // failed.
     //
     // A datagram socket takes each datagram whole at its send, so a datagram link's ring owes
-    // nothing. One that keeps a datagram for its socket's room owes that.
+    // nothing. One that keeps a datagram for its socket's room owes that, and one left what the
+    // program's next step writes owes it.
     pub(crate) fn owes_write(&self) -> bool {
         #[cfg(feature = "app-link")]
-        if self.tx.keeps_for_room() {
+        if self.tx.keeps_for_room() || self.tx.keeps_for_step() {
             return true;
         }
         self.owes_its_end() || (!self.framing().opening() && self.owes())
@@ -464,11 +465,27 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         wait: RoomWait,
     ) -> (RoomAnswer, Option<TxLent>) {
         let wait_us = wait.wait_us();
+        let now = self.room_now(lend, lane);
+        if now.0.room != LinkRoom::Congested || wait_us == 0 || (lend && !self.owes()) {
+            return now;
+        }
+        self.room_waited(lend, lane, wait_us)
+    }
+
+    /// The room of [`Self::room_for`] that the first ask did not find, waited for within `wait_us`,
+    /// more than zero.
+    // Out of line: the wait and the asks of it would lie on the frame of each send that finds room.
+    #[cold]
+    #[inline(never)]
+    fn room_waited(&self, lend: bool, lane: TxLane, wait_us: u64) -> (RoomAnswer, Option<TxLent>) {
         let mut waited_us = 0u64;
         loop {
-            let (answer, lent) = self.room_now(lend, lane);
             let left_us = wait_us.saturating_sub(waited_us);
-            if answer.room != LinkRoom::Congested || left_us == 0 || (lend && !self.owes()) {
+            let took_us = self.wait_writable_ahead(left_us);
+            waited_us = waited_us.saturating_add(took_us.max(SERVICE_WAIT_US).min(left_us));
+            let (answer, lent) = self.room_now(lend, lane);
+            if answer.room != LinkRoom::Congested || waited_us >= wait_us || (lend && !self.owes())
+            {
                 // The send that waited is one its link failed, however the link ended.
                 #[cfg(wz_waits_in_call)]
                 if waited_us > 0 && self.unwritable() {
@@ -480,8 +497,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 };
                 return (answer, lent);
             }
-            let took_us = self.wait_writable_ahead(left_us);
-            waited_us = waited_us.saturating_add(took_us.max(SERVICE_WAIT_US).min(left_us));
         }
     }
 

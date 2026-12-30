@@ -163,6 +163,14 @@ impl SessionLinks for NoLinks {
         crate::group_transport::GroupsApart::ByNothing
     }
 
+    fn choose_group_interface(
+        &self,
+        group: &mut wz_session_core::group_locator::UdpGroup,
+        #[cfg(feature = "link-settings")] _: wz_session_core::link_settings::LinkCarrier,
+    ) -> bool {
+        crate::session_drive::listen_row_tests::names_beside(group)
+    }
+
     fn waits(&self) -> NoWaits {
         NoWaits
     }
@@ -631,6 +639,13 @@ fn a_listener_leaves_a_connection_queued_while_its_table_is_full() {
 #[test]
 fn the_stack_beside_is_handed_an_endpoint_and_its_row() {
     crate::session_drive::listen_row_tests::the_stack_beside_is_handed_the_row(&stack().0);
+}
+
+/// An interface a group's endpoint leaves open is named by the stack beside. Turned red by links
+/// that name none.
+#[test]
+fn the_stack_beside_names_a_groups_interface() {
+    crate::session_drive::listen_row_tests::the_stack_beside_names_the_interface(&stack().0);
 }
 
 /// A listener of no rows takes no connection. Turned red by a listener that takes one its table

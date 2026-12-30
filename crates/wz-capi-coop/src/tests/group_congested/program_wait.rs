@@ -105,6 +105,12 @@ fn put_by(
 
 impl Member {
     fn of(seed: u64) -> Self {
+        Self::over(seed, None)
+    }
+
+    /// A member whose session the calling thread steps where `thread` reads its word, and the library
+    /// drives otherwise.
+    fn over(seed: u64, thread: Option<fn() -> usize>) -> Self {
         let sim = Sim::new(seed);
         // A wait nothing ends spends the world's clock, as a host's does.
         sim.spend_idle_waits();
@@ -114,7 +120,7 @@ impl Member {
             took: Mutex::default(),
         });
         let transport =
-            AppTransport::over_port(AppLinkTable::new(), Port(Arc::clone(&stack)), None);
+            AppTransport::over_port(AppLinkTable::new(), Port(Arc::clone(&stack)), thread);
         let mut config = member_config(1, GROUP);
         config.tx_queue = TxQueueConf {
             wait_before_drop_us: DROP_WAIT,
@@ -125,9 +131,16 @@ impl Member {
         config.groups[0].profile.lease_ms = 180_000;
         config.groups[0].profile.join_interval_ms = 60_000;
         let policy = crate::engine::resolve_policy(&config);
-        let links: Links = app_links(SessionTransport::new(transport.clone(), &config.limits));
+        let session = SessionTransport::new(transport.clone(), &config.limits);
+        let links: Links = app_links(match thread {
+            Some(word) => session.driven_on(word()),
+            None => session,
+        });
         let engine = Engine::open_stated_under(links, sim.clock(), sim.entropy(), config, policy)
             .expect("the member joins");
+        if thread.is_some() {
+            engine.driven_by_program();
+        }
         Self {
             sim,
             stack,
@@ -188,9 +201,7 @@ impl Member {
         took.iter()
             .skip(from)
             .filter_map(|bytes| match parse_inbound(bytes) {
-                Ok(InboundFrame::Frame { sn, .. } | InboundFrame::Fragment { sn, .. }) => {
-                    Some(u64::from(sn))
-                }
+                Ok(InboundFrame::Frame { sn, .. } | InboundFrame::Fragment { sn, .. }) => Some(sn),
                 _ => None,
             })
             .collect()
@@ -497,6 +508,59 @@ fn a_callback_of_the_reader_waits_for_no_room_on_the_programs_full_group() {
             #[cfg(feature = "link-facts")]
             assert_eq!(member.lost() - lost, 2, "{case}: each counted once");
             SessionDrive::close(&*member.engine);
+        });
+    }
+}
+
+/// Puts another thread makes on the group of a session its program steps leave in the next step, one
+/// or three between two steps, whether or not that step reads a datagram of the group first: in their
+/// order, in one datagram. CONTROL: the stack took none before the step, and the step read what came.
+/// Turned red by a step that sends nothing of the group's (`Session::write_left`), and by a put that
+/// leaves the batch as it is written (`TxRoute::leaves_to_step`), whose second is refused.
+#[cfg(feature = "listen")]
+#[test]
+fn puts_of_another_thread_on_a_stepped_sessions_group_leave_in_the_next_step() {
+    use crate::tests::app_step::{elsewhere, this_thread};
+    for (congestion, _, _) in CLASSES {
+        each_seed(|seed| {
+            let member = Member::over(seed, Some(this_thread));
+            let step = || {
+                let _ = member.engine.step_reported(0).expect("the member steps");
+            };
+            step();
+            let link = member.stack.link.lock().unwrap().expect("the group joined");
+            for round in 0..12_u8 {
+                let (reads, many) = (round % 2 == 1, if round < 6 { 1 } else { 3 });
+                let case = format!("{congestion:?}, round {round}");
+                if reads {
+                    let came = member
+                        .transport
+                        .received(link, &[0], Some("udp/192.0.2.7:7446"));
+                    assert_eq!(came, Ok(()), "{case}");
+                }
+                let took = || member.stack.took.lock().unwrap().len();
+                let before = took();
+                let marks: Vec<[u8; 9]> = (0..many).map(|nth| [0x90 | nth; 9]).collect();
+                for mark in &marks {
+                    let sent = elsewhere(|| put_by(&member.engine, mark, congestion));
+                    assert_eq!(sent, Ok(0), "{case}");
+                }
+                assert_eq!(took(), before, "CONTROL: {case}");
+                step();
+                assert!(!member.transport.marked(link), "CONTROL: {case}: read");
+                assert_eq!(took(), before + 1, "{case}");
+                let sent = member.stack.took.lock().unwrap()[before].clone();
+                let heard: Vec<&[u8]> = sent
+                    .windows(9)
+                    .filter(|bytes| bytes[0] & 0xf0 == 0x90 && bytes.iter().all(|b| *b == bytes[0]))
+                    .collect();
+                let whole: Vec<&[u8]> = marks.iter().map(|mark| &mark[..]).collect();
+                assert_eq!(heard, whole, "{case}");
+            }
+            #[cfg(feature = "link-facts")]
+            assert_eq!(member.lost(), 0, "{congestion:?}");
+            SessionDrive::close(&*member.engine);
+            member.transport.end_drive(this_thread());
         });
     }
 }

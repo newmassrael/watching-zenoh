@@ -408,6 +408,7 @@ impl RowCallbacks for Calls {
     type Told = crate::session_tables::told::Untold;
     type GetLegs = crate::get_legs::OwedLegs<1, 2>;
     type Published<Row> = Unpublished;
+    const PATIENCE_TICKS: u64 = 10;
 }
 
 type Tables = std::boxed::Box<SessionTables<Calls, Built>>;
@@ -3888,7 +3889,8 @@ fn a_filter_asks_the_peers_for_what_its_interest_names() {
     let quiet = declare("quiet/*", None);
     let id = |filter| tables.write_filters().get(filter).unwrap().named.spent();
     let ids = [plain, aggregated].map(|filter| id(filter).unwrap());
-    let asks = |interest, kind, key| tables.asks_peers_for(interest, kind, key, FaceLink::UNNAMED);
+    let asks =
+        |interest, kind, key| tables.asks_peers_for(interest, kind, key, FaceLink::UNNAMED, true);
     for interest in [None, Some(ids[0])] {
         assert!(asks(interest, Subscriber, "demo/a"));
         assert!(!asks(interest, Queryable, "demo/a"));
@@ -3897,12 +3899,15 @@ fn a_filter_asks_the_peers_for_what_its_interest_names() {
     assert!(asks(Some(ids[1]), Subscriber, "agg/*"));
     assert!(!asks(Some(ids[1]), Subscriber, "agg/a"));
     assert!(!asks(Some(ids[1]), Subscriber, "demo/a"));
+    let apart = |key| tables.asks_peers_for(None, Subscriber, key, FaceLink::UNNAMED, false);
+    assert!(apart("agg/a"), "of a peer that aggregates no answer");
+    assert!(!apart("other/a"));
     assert!(!asks(None, Subscriber, "quiet/a"));
     assert!(ids.iter().all(|&id| tables.asks_under(id)));
     assert!(id(quiet).is_none_or(|id| !tables.asks_under(id)));
     let _ = tables.undeclare(DeclaredRow::of(plain), None, Going::Told, false);
     assert!(!tables.asks_under(ids[0]));
-    assert!(!tables.asks_peers_for(None, Subscriber, "demo/a", FaceLink::UNNAMED));
+    assert!(!tables.asks_peers_for(None, Subscriber, "demo/a", FaceLink::UNNAMED, true));
 }
 
 #[test]
@@ -5076,6 +5081,77 @@ fn retiring_the_earliest_get_never_loses_the_next_due() {
     );
     tables.time_out_gets(100);
     assert_eq!(end(&tables), Some(GetFate::TimedOut));
+}
+
+/// The gets of a subscriber's column are each over once nothing came for it, nor for one asked before
+/// it, for as long as its owner waits, however late that is: the end of the one ahead starts the time
+/// of the one behind. One asked before a get that is answered ends at its deadline all the same, as
+/// does a program's own, answered or not. Turned red by a deadline that stands whatever comes, by one
+/// that moves for every answer of the session, or for a get of no column.
+#[cfg(feature = "storage-profile")]
+#[test]
+fn a_columns_get_waits_on_the_last_answer_and_a_programs_ends_at_its_deadline() {
+    use crate::get_legs::LegOwes;
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    let mut tables = keys_open(of_build::<Calls>());
+    let place = 7u32;
+    let column = Some(GetsOwner::of_column(&place, 100));
+    let mut ask = |owner| {
+        let get = tables
+            .reserve_get(&PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::Latest,
+                deadline: 1_000,
+            })
+            .unwrap()
+            .fill(
+                1,
+                false,
+                owner,
+                &[],
+                #[cfg(feature = "pubsub-ts-stack")]
+                None,
+            )
+            .0
+            .handle;
+        assert!(tables.owe_leg(get, ASKED_AT, LegOwes::Final));
+        get
+    };
+    let (silent, own, answered, behind) = (ask(column), ask(None), ask(column), ask(column));
+    let hear = |tables: &mut Tables, get, at, payload: &[u8]| {
+        tables.time_out_gets(at);
+        let reply = ReplyRef::new(0, "a", ReplyKind::Put, payload);
+        let _ = tables.admit_reply(get, GetKind::Query, ASKED_AT, &reply);
+    };
+    let fates = |tables: &Tables| {
+        [silent, own, answered, behind]
+            .map(|get| (tables.kept_pending_get(get)).map_or(GetFate::Closed, |row| row.fate()))
+    };
+    use GetFate::{Answered, Standing, TimedOut};
+    hear(&mut tables, own, 500, b"own");
+    hear(&mut tables, answered, 600, b"one");
+    tables.time_out_gets(999);
+    assert_eq!(fates(&tables), [Standing; 4], "CONTROL: none is due");
+    tables.time_out_gets(1_000);
+    assert_eq!(fates(&tables), [TimedOut, TimedOut, Standing, Standing]);
+    assert_eq!(
+        tables.next_get_deadline(),
+        Some(1_600),
+        "from the last answer"
+    );
+    hear(&mut tables, answered, 1_550, b"two");
+    assert_eq!(tables.answer_leg(answered, ASKED_AT), Some(LegEnded::Over));
+    tables.time_out_gets(1_600);
+    assert_eq!(fates(&tables), [TimedOut, TimedOut, Answered, Standing]);
+    tables.time_out_gets(2_549);
+    assert_eq!(fates(&tables)[3], Standing, "CONTROL: its time runs still");
+    tables.time_out_gets(2_550);
+    assert_eq!(
+        fates(&tables)[3],
+        TimedOut,
+        "nothing came for as long as it waits"
+    );
 }
 
 /// A get owes each leg asked of it and ends answered at the last Final, not before: its end read
