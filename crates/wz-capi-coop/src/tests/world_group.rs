@@ -267,13 +267,17 @@ pub(super) struct WorldGroups {
 }
 
 impl WorldGroups {
-    /// Groups joined on `host`, by whatever name of an interface, waited on beside the links.
-    const fn on(host: IpAddr) -> Self {
-        Self {
+    /// Groups joined on `host`, by whatever name of an interface and waited on beside the links, but for
+    /// what `tune` states. The one place a test's groups are made, so a test names what it is about and
+    /// what is added here is no test's to state.
+    fn on(host: IpAddr, tune: impl FnOnce(&mut Self)) -> Self {
+        let mut groups = Self {
             host,
             lan: None,
             waits: false,
-        }
+        };
+        tune(&mut groups);
+        groups
     }
 }
 
@@ -377,7 +381,7 @@ pub(super) fn open_member_under(
     tune: impl FnOnce(&mut crate::tests::Stated),
     select: impl FnOnce(&mut SessionPolicy),
 ) -> EngineHold<MemberEngine> {
-    open_member_on(sim, WorldGroups::on(host), id, tune, select)
+    open_member_on(sim, WorldGroups::on(host, |_| {}), id, tune, select)
 }
 
 /// [`open_member_under`], the session holding `key_ids`.
@@ -390,7 +394,14 @@ pub(super) fn open_member_holding(
     select: impl FnOnce(&mut SessionPolicy),
     key_ids: crate::OpenKeyIds,
 ) -> EngineHold<MemberEngine> {
-    open_member_by(sim, WorldGroups::on(host), id, tune, select, key_ids)
+    open_member_by(
+        sim,
+        WorldGroups::on(host, |_| {}),
+        id,
+        tune,
+        select,
+        key_ids,
+    )
 }
 
 /// [`open_member_under`], its group joined by `groups`.
@@ -529,10 +540,7 @@ fn a_member_asks_for_its_interfaces_name_at_each_beacon() {
         let sim = Sim::new(seed);
         let open = |endpoint: &str, id| {
             let lan: &'static Lan = Box::leak(Box::default());
-            let groups = WorldGroups {
-                lan: Some(lan),
-                ..WorldGroups::on(SESSION_HOST)
-            };
+            let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
             let named = |config: &mut crate::tests::Stated| {
                 config.groups[0].endpoint = endpoint.to_owned();
             };
@@ -597,10 +605,7 @@ fn a_group_left_to_the_host_keeps_the_interface_it_was_first_joined_on() {
         let sim = Sim::new(seed);
         let lan: &'static Lan = Box::leak(Box::default());
         lan.list(&["lan1", "lan2"]);
-        let groups = WorldGroups {
-            lan: Some(lan),
-            ..WorldGroups::on(SESSION_HOST)
-        };
+        let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
         let member = open_member_on(&sim, groups, 0xb4, left_to_the_host, |_| {});
         let turns = |wanted: usize| {
             for _ in 0..wanted {
@@ -668,10 +673,7 @@ fn a_group_on_an_interface_called_auto_stays_on_it() {
         let sim = Sim::new(seed);
         let lan: &'static Lan = Box::leak(Box::default());
         lan.list(&["lan1", "auto"]);
-        let groups = WorldGroups {
-            lan: Some(lan),
-            ..WorldGroups::on(SESSION_HOST)
-        };
+        let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
         let member = open_member_on(&sim, groups, 0xb5, left_to_the_host, |_| {});
         assert_eq!(SessionDrive::step_once(&*member, 0), Ok(()), "{seed:#x}");
         assert!(member.has_transport(), "CONTROL: joined ({seed:#x})");
@@ -718,10 +720,7 @@ fn a_group_left_to_the_host_waits_for_its_first_interface() {
         sim.waits_block();
         let lan: &'static Lan = Box::leak(Box::default());
         lan.list(&[]);
-        let groups = WorldGroups {
-            lan: Some(lan),
-            ..WorldGroups::on(SESSION_HOST)
-        };
+        let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
         let member = open_member_on(
             &sim,
             groups,
@@ -791,10 +790,7 @@ fn a_refused_send_keeps_the_member_in_its_group_until_its_interface_is_back() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let lan: &'static Lan = Box::leak(Box::default());
-        let groups = WorldGroups {
-            lan: Some(lan),
-            ..WorldGroups::on(SESSION_HOST)
-        };
+        let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
         let unnamed = |config: &mut crate::tests::Stated| {
             config.groups[0].endpoint = "udp/239.7.7.7:7447".to_owned();
         };
@@ -844,10 +840,7 @@ fn a_refused_send_keeps_the_member_in_its_group_until_its_interface_is_back() {
         drop(member);
 
         let lan: &'static Lan = Box::leak(Box::default());
-        let groups = WorldGroups {
-            lan: Some(lan),
-            ..WorldGroups::on(SESSION_HOST)
-        };
+        let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
         let member = open_member_on(&sim, groups, 0xb5, unnamed, |_| {});
         let turn = |ms| {
             sim.advance_ms(ms);
@@ -919,10 +912,7 @@ fn a_group_joined_again_on_a_socket_of_the_same_number_is_held_anew() {
             number: NUMBER,
             ..Lan::default()
         }));
-        let groups = WorldGroups {
-            lan: Some(lan),
-            ..WorldGroups::on(SESSION_HOST)
-        };
+        let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
         let member = open_member_on(
             &sim,
             groups,
@@ -1014,10 +1004,7 @@ fn an_owner_woken_for_a_given_group_turns_it_in_that_turn() {
             number: 77,
             ..Lan::default()
         }));
-        let groups = WorldGroups {
-            host: SESSION_HOST,
-            lan: Some(lan),
-        };
+        let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
         let member = open_member_on(
             &sim,
             groups,
@@ -1098,10 +1085,7 @@ fn a_governed_groups_link_is_joined_again_and_not_laid_again() {
         for (govern, joins) in [(GovernMulticast::Off, 1), (GovernMulticast::On, 2)] {
             let sim = Sim::new(seed);
             let lan: &'static Lan = Box::leak(Box::default());
-            let groups = WorldGroups {
-                lan: Some(lan),
-                ..WorldGroups::on(SESSION_HOST)
-            };
+            let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
             let member = open_member_on(
                 &sim,
                 groups,
@@ -1154,10 +1138,7 @@ fn a_link_laid_again_keeps_the_members_session_and_its_peers() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let lan: &'static Lan = Box::leak(Box::default());
-        let groups = WorldGroups {
-            lan: Some(lan),
-            ..WorldGroups::on(SESSION_HOST)
-        };
+        let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
         let member = open_member_on(&sim, groups, 0xb6, |_| {}, |_| {});
         let other = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
         let peer = open_member(&sim, other, 0xa1, |_| {});
@@ -1253,10 +1234,7 @@ fn an_interface_that_returns_within_the_lease_has_nobody_told_that_a_member_is_g
         for ends in [false, true] {
             let sim = Sim::new(seed);
             let lan: &'static Lan = Box::leak(Box::default());
-            let groups = WorldGroups {
-                host: SESSION_HOST,
-                lan: Some(lan),
-            };
+            let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
             let member = open_member_on(&sim, groups, 0xb6, |_| {}, |_| {});
             let other = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
             let peer = open_member(&sim, other, 0xa1, |_| {});
@@ -1334,10 +1312,7 @@ fn a_member_in_its_group_again_on_its_own_sockets_tells_it_at_once() {
         let sent = [false, true].map(|returned| {
             let sim = Sim::new(seed);
             let lan: &'static Lan = Box::leak(Box::default());
-            let groups = WorldGroups {
-                host: SESSION_HOST,
-                lan: Some(lan),
-            };
+            let groups = WorldGroups::on(SESSION_HOST, |groups| groups.lan = Some(lan));
             // The word the host refuses is said between two beacons.
             let unnamed = |config: &mut crate::tests::Stated| {
                 config.groups[0].endpoint = "udp/239.7.7.7:7447".to_owned();
@@ -1558,16 +1533,13 @@ fn a_step_of_a_group_ends_with_the_callbacks_it_made() {
                     let ran = Ran(sim.clock(), Arc::default());
                     let other = open_member_on(
                         &sim,
-                        WorldGroups::on(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))),
+                        WorldGroups::on(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)), |_| {}),
                         0xc5,
                         |config| config.max_faces = 0,
                         |_| {},
                     );
                     let _other_turned = sim.beside(&other);
-                    let groups = WorldGroups {
-                        waits,
-                        ..WorldGroups::on(SESSION_HOST)
-                    };
+                    let groups = WorldGroups::on(SESSION_HOST, |groups| groups.waits = waits);
                     let own =
                         open_member_on(&sim, groups, 0xa1, |config| config.max_faces = 0, |_| {});
                     match of {
@@ -1687,16 +1659,13 @@ fn a_step_that_waited_in_a_groups_receive_reads_the_burst_it_found() {
             let sim = Sim::new(seed);
             let other = open_member_on(
                 &sim,
-                WorldGroups::on(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))),
+                WorldGroups::on(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)), |_| {}),
                 0xc5,
                 |config| config.max_faces = 0,
                 |_| {},
             );
             let _other_turned = sim.beside(&other);
-            let groups = WorldGroups {
-                waits,
-                ..WorldGroups::on(SESSION_HOST)
-            };
+            let groups = WorldGroups::on(SESSION_HOST, |groups| groups.waits = waits);
             let own = open_member_on(&sim, groups, 0xa1, |config| config.max_faces = 0, |_| {});
             let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
             let into = heard.clone();
