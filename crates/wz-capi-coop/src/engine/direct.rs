@@ -21525,8 +21525,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ends = hand.calls.asks() && self.step_ends(&hand.calls, hand.read_us);
             }
         }
-        // SAFETY: the row holds its link's records, which the hand was made of, exactly while the
-        // pump is written in its place.
+        // SAFETY: the hand was made of the link's records the row holds.
+        unsafe { Self::end_left(read, left) };
+        ends
+    }
+
+    /// The end of the hand of the record `left` names (`Self::hand_left`): what the walk that goes on
+    /// finds behind it.
+    ///
+    /// # Safety
+    ///
+    /// `read`'s row holds its link's records.
+    // Out of line: the unit read behind the record is made once the record is handed, and lies under
+    // none of the program's callbacks.
+    #[cfg(feature = "queryable")]
+    #[inline(never)]
+    unsafe fn end_left(read: &mut RowRead<L, C, Abi>, left: &mut WalkStop) {
+        // SAFETY: the row holds its link's records, by the caller, exactly while the pump is written
+        // in its place.
         let pump = unsafe { LinkRx::link_mut(&mut read.rx_mut().held) };
         let held = left
             .unit
@@ -21542,7 +21558,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         }
-        ends
     }
 
     /// Hand the Requests the reader kept for `face`'s link, `over` or not (`DirectSink::hand_kept`),
