@@ -27749,7 +27749,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the call that ends it alone. What waits for the room to go on with an answer runs at either,
     /// once its link was looked at again. Called with nothing of the session held.
     #[cfg(feature = "replay-cache")]
-    fn run_answered(&self, query: Option<wz_capi_port::QueryRow>) {
+    pub(crate) fn run_answered(&self, query: Option<wz_capi_port::QueryRow>) {
         self.run_waiting(query, true);
     }
 
@@ -27797,6 +27797,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 looked: &|faces| self.puts_looked(faces),
                 ask: &|faces, at_once| self.ask_puts(faces, at_once),
                 leave: &|faces, sender| self.leave_puts(faces, sender),
+                went_on: &|| self.wake_kept(),
             },
             #[cfg(wz_owes_answers)]
             &wz_capi_port::LinkAsk {

@@ -909,6 +909,7 @@ fn read_query<R: HeldSamples + ?Sized, F: TimeFilter>(
     let asked = Asked::<F> {
         sn: sn_range,
         time: time_range,
+        since: (params.since).map_or(0, |value| value.parse().unwrap_or(0)),
     };
 
     // `_max`: keep the newest `m` (the ring tail), still replied oldest-first. The ring is walked
@@ -1013,15 +1014,16 @@ impl<F: TimeFilter> AnswersAfter for After<'_, F> {
 }
 
 /// What a query asks of a cache's samples: the ranges of its `_sn` and its `_time`, each `None` for no
-/// filter.
+/// filter, and the earliest time it asks for, zero for every sample.
 struct Asked<F: TimeFilter> {
     sn: Option<(Option<u32>, Option<u32>)>,
     time: Option<F::Range>,
+    since: u64,
 }
 
 impl<F: TimeFilter> Asked<F> {
     fn holds(&self, s: &Answered<'_>) -> bool {
-        held_matches::<F>(&s.sample, self.sn, self.time.as_ref())
+        held_matches::<F>(&s.sample, self.sn, self.time.as_ref(), self.since)
     }
 }
 
@@ -1135,7 +1137,8 @@ fn with_reply(
     hand(parts);
 }
 
-/// Whether `held` lies in a query's `_sn` range and its `_time` range, each `None` for no filter.
+/// Whether `held` lies in a query's `_sn` range and its `_time` range, each `None` for no filter, and
+/// was put no earlier than `since`, zero for no bound.
 // Out of line: an answer's count and its replies read each sample through this one body, and
 // each closure that calls it is reached through a vtable whose shim would lay the test again.
 #[inline(never)]
@@ -1143,14 +1146,15 @@ fn held_matches<F: TimeFilter>(
     held: &SampleRef<'_>,
     sn_range: Option<(Option<u32>, Option<u32>)>,
     time_range: Option<&F::Range>,
+    since: u64,
 ) -> bool {
     sample_matches_sn(held.source_info.map(SourceRef::sn), sn_range)
-        && held.timestamp.map_or(time_range.is_none(), |(time, _)| {
-            time_range.is_none_or(|range| F::contains(range, time))
+        && (held.timestamp).map_or(time_range.is_none() && since == 0, |(time, _)| {
+            time >= since && time_range.is_none_or(|range| F::contains(range, time))
         })
 }
 
-/// The values of `_sn`, `_max` and `_time` a cache answers by, each the first occurrence of
+/// The values of `_sn`, `_max`, `_time` and `_since` a cache answers by, each the first occurrence of
 /// its key in the raw parameter bytes a query carries (`_sn=10..20;_max=5;_anyke`), read in one
 /// walk of the list as zenoh-pico's handler reads its three
 /// (`vendor/zenoh-pico/src/collections/advanced_cache.c` @
@@ -1170,6 +1174,7 @@ fn cache_params(params: Option<&[u8]>) -> CacheParams<'_> {
             "_sn" => &mut found.sn,
             "_max" => &mut found.max,
             "_time" => &mut found.time,
+            wz_session_core::selector_params::SINCE_PARAM => &mut found.since,
             _ => continue,
         };
         if slot.is_none() {
@@ -1185,6 +1190,7 @@ struct CacheParams<'a> {
     sn: Option<&'a str>,
     max: Option<&'a str>,
     time: Option<&'a str>,
+    since: Option<&'a str>,
 }
 
 /// Parse an `_sn` range string into inclusive `(lo, hi)` bounds, mirroring

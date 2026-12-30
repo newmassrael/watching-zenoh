@@ -1577,6 +1577,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if self.group.is_some() {
             return false;
         }
+        // The run that goes on with an answer took the mark of its room before it sends the rest.
+        #[cfg(feature = "replay-cache")]
+        if self.engine.answered.goes_on(self.row.generation()) {
+            return true;
+        }
         self.row.words.owes.word().requests_wait()
     }
 
@@ -21241,7 +21246,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // (`SessionLinkActions::settle_blocking_expiry`), which its service raises.
             asked: let_in || pump_of(slot).is_some_and(|pump| pump.owes_out_of_band()),
             #[cfg(wz_owes_answers)]
-            hands_kept: !after.requests_wait() && debts.keeps_requests(),
+            hands_kept: debts.keeps_requests()
+                && !after.requests_wait()
+                && !self.goes_on_before(face),
         }
     }
 
@@ -21303,7 +21310,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(not(any(feature = "listen", feature = "group")))]
                 let (now_us, begins) = (pass.now_us(), false);
                 self.owed_until(face, read, now_us, begins)
-            } else if debts.keeps_requests() && !waits_end {
+            } else if debts.keeps_requests() && !waits_end && !self.goes_on_before(face) {
                 pass.now_us()
             } else {
                 u64::MAX
@@ -26679,6 +26686,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.answered.narrow(left_by, reached, &|at| {
             self.direct.get(at).map_or(0, |face| face.generation())
         })
+    }
+
+    /// Whether an answer over `face`'s link is to be gone on with before the Requests kept behind it are
+    /// handed (`answered::Answered::goes_on`).
+    #[cfg(wz_owes_answers)]
+    #[inline(always)]
+    fn goes_on_before(&self, face: &DirectFace<L, C, Abi>) -> bool {
+        #[cfg(feature = "replay-cache")]
+        return self.answered.goes_on(face.generation());
+        #[cfg(not(feature = "replay-cache"))]
+        {
+            let _ = face;
+            false
+        }
+    }
+
+    /// Take the ask for the room of the link the query `row` names came by, as the send of another thread
+    /// takes it that found room there, and make no run of what it was asked for yet.
+    #[cfg(all(test, feature = "replay-cache", wz_owes_answers))]
+    pub(crate) fn take_room_asked(&self, row: wz_capi_port::QueryRow) -> bool {
+        self.face_answered(row)
+            .is_some_and(|face| self.answers_owed.take_room(&face.words.owes))
+    }
+
+    /// Have the reader of each link whose Requests wait look at them again, a run that went on with an
+    /// answer having returned.
+    #[cfg(all(feature = "replay-cache", wz_owes_answers))]
+    pub(super) fn wake_kept(&self) {
+        for (at, face) in self.direct.slots().enumerate() {
+            let kept = u32::try_from(at).is_ok_and(|at| self.request_kept_at(at));
+            if let Some(face) = face.filter(|_| kept) {
+                self.wake_face(face);
+            }
+        }
     }
 
     /// Whether a Request of the link at `place` waits for its dispatch behind what the link is owed.
