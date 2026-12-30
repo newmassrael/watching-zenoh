@@ -13205,6 +13205,13 @@
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 transport-batching" = ""
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 transport-stats" = ""
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 tx-lend-only" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::a_put_refused_past_its_wait_is_left_to_the_sender_that_counts_it:40be3531" = "wz-session-core|hook|session_actions::bundle_tests::room_ask::a_put_refused_past_its_wait_is_left_to_the_sender_that_counts_it|"
+"wz-session-core:session_actions::bundle_tests::room_ask::a_put_refused_past_its_wait_is_left_to_the_sender_that_counts_it:40be3531 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::a_put_refused_past_its_wait_is_left_to_the_sender_that_counts_it:40be3531 link-loss-count" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::a_put_refused_past_its_wait_is_left_to_the_sender_that_counts_it:40be3531 link-settings" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::a_put_refused_past_its_wait_is_left_to_the_sender_that_counts_it:40be3531 pubsub-qos" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::a_put_refused_past_its_wait_is_left_to_the_sender_that_counts_it:40be3531 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::a_put_refused_past_its_wait_is_left_to_the_sender_that_counts_it:40be3531 transport-fragmentation" = ""
 
 # An answer to an Interest names its key by the dictionary's id as its link's form says, in the build
 # of the answer made in a namespace.
