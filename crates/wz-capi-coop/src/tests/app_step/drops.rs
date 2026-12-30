@@ -4,7 +4,8 @@
 //! What a put of a session its program drives answers, and what its links count, where the
 //! program's stack of a link is full: a put that may be dropped answers as it does in a session the
 //! library drives, sent where a link took it and dropped where none did, and each link that did not
-//! take it counts it. The clock stands still, so a put that waited would end no test here.
+//! take it counts it. The clock stands still under a session its program drives, so a put that waited
+//! would end no test here.
 
 use wz_capi_port::FanoutError;
 use wz_session_core::policy::HeldPublishDrop;
@@ -333,8 +334,11 @@ fn a_put_beside_a_full_group_is_counted_there_as_on_a_full_link() {
                 })
                 .joining(vec![join()])
                 .listen([AT]);
-            // A wait of the session's nothing ends spends the world's clock, as a host's does.
-            sim.spend_idle_waits();
+            // A wait for room on a full link ends as its looks find the time gone: the program's
+            // transport waits on the host's clock and not on the world's.
+            if way != Way::Stepped {
+                sim.move_clock_as_read();
+            }
             let word: fn() -> usize = this_thread;
             let program = (way == Way::Stepped).then_some(word);
             let policy = SessionPolicy::defaults();
