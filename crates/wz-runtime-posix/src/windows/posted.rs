@@ -570,16 +570,20 @@ impl Slot {
     /// The port the socket's completions go to: its session's, or the owner's port it was moved
     /// to.
     fn port(&self) -> Option<&Port> {
+        self.away_port().or_else(|| self.home())
+    }
+
+    /// The owner's port the socket was moved to, which stands whether the socket does.
+    fn away_port(&self) -> Option<&'static Port> {
         #[cfg(feature = "owner-ports")]
         {
-            let away = self.away.load(Ordering::Acquire);
-            if !away.is_null() {
-                // SAFETY: an owner's port is made once and kept for the process's life
-                // ([`OWNERS`]).
-                return Some(unsafe { &*away });
-            }
+            // SAFETY: an owner's port is made once and kept for the process's life ([`OWNERS`]).
+            unsafe { self.away.load(Ordering::Acquire).as_ref() }
         }
-        self.home()
+        #[cfg(not(feature = "owner-ports"))]
+        {
+            None
+        }
     }
 
     /// Whether `port` is the port the socket's completions go to now ([`Self::port`]), read by
@@ -985,13 +989,37 @@ fn find_in(slots: &Vacant, socket: usize) -> Option<&'static Slot> {
     runs().find_map(|run| run.holding(slots, socket))
 }
 
-/// The slot `socket` holds, where a session's port associated it and its value has not gone. A
-/// process that made no run is read with no lock.
+/// The slot `socket` holds, where a session's port associated it and its value has not gone.
 fn find(socket: usize) -> Option<&'static Slot> {
+    find_with(socket, Some)
+}
+
+/// What `read` answers of the slot `socket` holds, with [`SLOTS`]' lock held: the socket holds the
+/// slot, and its count of the run's port, for as long as `read` runs. A process that made no run is
+/// read with no lock.
+fn find_with<R>(socket: usize, read: impl FnOnce(&'static Slot) -> Option<R>) -> Option<R> {
     if RUNS.load(Ordering::Acquire).is_null() {
         return None;
     }
-    find_in(&SLOTS.lock(), socket)
+    let slots = SLOTS.lock();
+    find_in(&slots, socket).and_then(read)
+}
+
+/// The slot of a send `socket` left standing, and its session's port, held: `None` where none
+/// stands. A wait for room names the socket by its value alone, which another thread may close
+/// meanwhile and the system give to another session's socket, so it holds the port itself. The
+/// count is taken where the slot is found, with the lock held that a socket leaves its slot under
+/// before it gives its own count back ([`Posted::end`]).
+fn standing_send(socket: usize) -> Option<(&'static Slot, HeldPort)> {
+    find_with(socket, |slot| {
+        if !slot.room_told() {
+            return None;
+        }
+        let home = NonNull::new(slot.run().port.load(Ordering::Acquire))?;
+        // SAFETY: the run's port is named by `Shared::as_ptr` ([`HeldPort::keep_slots`]), and the
+        // socket that holds the slot keeps a count of it, given back only once it left the slot.
+        Some((slot, HeldPort(unsafe { Shared::another_of(home) })))
+    })
 }
 
 /// The protocol of `socket` as its type tells it: a datagram socket's UDP, a stream's TCP; `None`
@@ -1371,8 +1399,8 @@ impl Posted {
     /// the write that follows answers. `None`, and no wait, where none stands: the stack's room
     /// is the caller's to look for.
     pub(crate) fn wait_room(socket: ws::SOCKET, timeout_us: u64) -> Option<bool> {
-        let slot = find(socket).filter(|slot| slot.room_told())?;
-        let port = slot.port()?;
+        let (slot, home) = standing_send(socket)?;
+        let port: &Port = slot.away_port().unwrap_or(&home);
         let room = |_: &Ready| !slot.room_told() || slot.done_in(Op::Write);
         port.wait_for(timeout_us, room);
         Some(port.with_state(|state| room(state)))
@@ -2837,6 +2865,87 @@ mod tests {
             assert!(find(socket).is_none(), "let go of, no look finds it");
             close(socket);
         }
+    }
+
+    /// Have `slot`'s socket read as one whose send stands, or whose standing send completed and
+    /// landed, with no operation of the system's: nothing of the send is the system's to write.
+    fn feign_send(port: &Port, slot: &Slot, completed: bool) {
+        slot.fresh(Op::Write);
+        if completed {
+            // SAFETY: nothing stands of the send, so the structure is the test's to write.
+            unsafe { (*slot.structure(Op::Write)).Internal = 0 };
+            port.with_state(|_| slot.set(SENT, true));
+        }
+        slot.sending.store(SEND, Ordering::Release);
+    }
+
+    /// A wait for a socket's room gives back the count of the port it took on each way out: none
+    /// taken where no port holds the socket or no send of it stands, and one given back once its
+    /// time passed and once the send completed. CONTROL: the waits and the socket hold the port
+    /// before. Turned red by a way out that keeps the count, or gives back one it did not take.
+    #[test]
+    fn a_wait_for_room_gives_its_count_back_on_every_way_out() {
+        let (port, posted, socket) = held_datagram_socket();
+        let slot = posted.slot().expect("held");
+        assert_eq!(
+            Shared::holders(&port.0),
+            2,
+            "CONTROL: the waits, the socket"
+        );
+        let (outside, _) = bound_datagram_socket();
+        assert_eq!(Posted::wait_room(outside, 0), None, "no port holds it");
+        close(outside);
+        assert_eq!(Posted::wait_room(socket, 0), None, "no send stands");
+        assert_eq!(Shared::holders(&port.0), 2, "none taken");
+        feign_send(&port, slot, false);
+        assert_eq!(Posted::wait_room(socket, 0), Some(false), "its time passed");
+        assert_eq!(Shared::holders(&port.0), 2, "given back at the time");
+        feign_send(&port, slot, true);
+        assert_eq!(
+            Posted::wait_room(socket, 0),
+            Some(true),
+            "the send completed"
+        );
+        assert_eq!(Shared::holders(&port.0), 2, "given back at the completion");
+        assert!(posted.end(), "nothing stands");
+        close(socket);
+        assert_eq!(Shared::holders(&port.0), 1, "the waits alone");
+    }
+
+    /// A wait for a socket's room holds the port it sleeps on past the socket's end and its
+    /// session's close: the port stands, and answers the wait, until the wait lets go of it. Turned
+    /// red by a wait that reads the port through the slot and takes no count of it, or an end that
+    /// gives back more than the socket's own.
+    #[test]
+    fn a_wait_for_room_holds_the_port_past_the_sockets_end_and_the_close() {
+        let (port, posted, socket) = held_datagram_socket();
+        let slot = posted.slot().expect("held");
+        feign_send(&port, slot, false);
+        let (found, held) = standing_send(socket).expect("a send stands");
+        assert!(ptr::eq(found, slot), "the socket's slot");
+        assert_eq!(
+            Shared::holders(&port.0),
+            3,
+            "the waits, the socket and the wait for room"
+        );
+        feign_send(&port, slot, true);
+        assert!(posted.end(), "the send ended");
+        assert_eq!(Shared::holders(&port.0), 2, "the socket's given back");
+        assert!(
+            standing_send(socket).is_none(),
+            "found by its value no more"
+        );
+        close(socket);
+        drop(port);
+        assert_eq!(Shared::holders(&held.0), 1, "the wait for room alone");
+        assert!(
+            ptr::eq(slot.run().port.load(Ordering::Acquire), &*held),
+            "the run is still the port's"
+        );
+        assert!(
+            held.with_state(|_| !slot.room_told()),
+            "read through the port, no send stands any longer"
+        );
     }
 
     /// Once a session's waits kept their slots, holding its sockets, posting, completing, reading,
