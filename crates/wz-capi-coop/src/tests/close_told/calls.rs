@@ -444,6 +444,7 @@ fn made_beside_its_close<L: CoopLinks + 'static>(
 }
 
 /// `call` as its door makes it.
+#[cfg(feature = "lease-beside-read")]
 fn by_door<L: CoopLinks + 'static>(
     engine: &Session<L, SetClock>,
     call: Call,
