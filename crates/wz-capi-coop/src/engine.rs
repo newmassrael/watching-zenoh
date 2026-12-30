@@ -13894,6 +13894,8 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
         holds.arena_at,
         holds.engine_rows,
         table_rows::FIRST_PREPARED,
+        #[cfg(feature = "advanced")]
+        crate::arena::PlacesMeet::of(holds.places, kinds),
     );
     // Each hold keeps its refusal in the plan, the first one kept, so the plan is asked once,
     // after them all, and answers what the first refused hold would have.

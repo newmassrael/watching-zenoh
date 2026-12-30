@@ -42,12 +42,12 @@ const CACHE: PlaceRow = PlaceRow::session_cache(CacheMemory::HEAD);
 #[cfg(feature = "advanced")]
 const OBJECTS: [PlaceRow; 2] = [
     PlaceRow::row_of(
-        EntityKind::AdvancedPublisher,
-        crate::object_slot::object_place(EntityKind::AdvancedPublisher),
-    ),
-    PlaceRow::row_of(
         EntityKind::AdvancedSubscriber,
         crate::object_slot::object_place(EntityKind::AdvancedSubscriber),
+    ),
+    PlaceRow::row_of(
+        EntityKind::AdvancedPublisher,
+        crate::object_slot::object_place(EntityKind::AdvancedPublisher),
     ),
 ];
 #[cfg(not(feature = "advanced"))]
@@ -58,8 +58,8 @@ const OBJECTS: [PlaceRow; 0] = [];
 /// of a plane the build leaves out, takes none of the session's memory.
 #[cfg(feature = "advanced")]
 const ROWS: [PlaceRow; 5] = {
-    let [publishers, subscribers] = OBJECTS;
-    [HANDLE, VALUE, publishers, subscribers, CACHE]
+    let [subscribers, publishers] = OBJECTS;
+    [HANDLE, VALUE, subscribers, publishers, CACHE]
 };
 #[cfg(not(feature = "advanced"))]
 const ROWS: [PlaceRow; 2] = [HANDLE, VALUE];
@@ -142,22 +142,33 @@ impl PicoPlaces {
     /// or the row holds none.
     #[cfg(any(feature = "advanced", test))]
     fn claim(&mut self, row: usize) -> Option<NonNull<u8>> {
-        let buffer = self.tables.get_mut(row)?.claim()?;
+        let table = self.tables.get(row)?;
+        let buffer = table.claim()?;
         let (base, _) = buffer.raw();
         // The claim is held by the place from here and ended by `give_back`, not by the
         // buffer's drop.
         core::mem::forget(buffer);
-        NonNull::new(base)
+        Self::lent_at(row, table, NonNull::new(base)?)
+    }
+
+    /// The place of `row` lent for the buffer of `table` at `at`, and the buffer whose place is at
+    /// `at`: the one at the table's other end where the row is lent down ([`PlacesPer::lent_down`]).
+    fn lent_at(row: usize, table: &Table, at: NonNull<u8>) -> Option<NonNull<u8>> {
+        if OBJECTS.get(row)?.per.lent_down() {
+            table.turned(at)
+        } else {
+            Some(at)
+        }
     }
 
     /// Give back `at`, a place of `row` this claimant gives up with this call, what it kept
     /// there let go of; `false`, changing nothing, for a place these places did not lend.
     fn give_back(&mut self, row: usize, at: NonNull<u8>) -> bool {
-        let Some(table) = self.tables.get_mut(row) else {
+        let Some(table) = self.tables.get(row) else {
             return false;
         };
         // SAFETY: the claimant gives the place up with this call, so nothing uses its bytes after.
-        unsafe { table.release_at(at) }
+        Self::lent_at(row, table, at).is_some_and(|at| unsafe { table.release_at(at) })
     }
 
     /// A place for the object of one of the session's entities of `kind`: `None` when as many as
@@ -188,7 +199,11 @@ impl PicoPlaces {
     #[cfg(feature = "advanced")]
     fn commit_lent(&mut self, row: usize, kind: EntityKind, at: NonNull<u8>) -> bool {
         use crate::object_slot::{object_place, SUBSCRIBER_PLACE};
-        let Some(first) = self.tables.get(row).and_then(Table::first) else {
+        let Some(first) = self
+            .tables
+            .get(row)
+            .and_then(|table| Self::lent_at(row, table, table.first()?))
+        else {
             return false;
         };
         // SAFETY: each table is the one the open said its count of, its places reached under the
@@ -197,7 +212,7 @@ impl PicoPlaces {
             match kind {
                 EntityKind::AdvancedPublisher => {
                     self.publishers_late
-                        .reach(first, at, object_place(kind).size())
+                        .reach_down(first, at, object_place(kind).size())
                 }
                 // Its memory is told of the place once the session's lock is let go of.
                 EntityKind::AdvancedSubscriber if self.caches_borrow() => true,

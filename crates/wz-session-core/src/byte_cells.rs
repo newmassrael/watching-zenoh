@@ -884,31 +884,25 @@ pub(crate) unsafe fn lay_record(at: NonNull<u8>, size: usize, count: usize) -> b
 }
 
 /// Write at `record` the shape of a table of `count` cells of `size` bytes over zeroed memory
-/// whose links lie from `links` and whose cells follow them ([`LentByteCells::links_bytes`]), its
-/// list and its links already zero, every cell free: what [`lay_record`] writes in a span laid
+/// whose links lie from `links` and whose cells lie from `cells`, its list and its links already zero, every cell free: what [`lay_record`] writes in a span laid
 /// whole, with none of its tests, for a table whose plan laid its record apart from its links and
 /// its cells ([`crate::bounded::Laid`]).
 ///
 /// # Safety
-/// The [`LentByteCells::RECORD_BYTES`] from `record` and the [`LentByteCells::links_bytes`]
-/// and `count * size` after them from `links` are valid for writes, this table's alone and zero,
-/// in one allocation, `links` within a `u32` past `record`, both aligned to sixteen; `count`
-/// is at most [`MOST_CELLS`], as a plan lays a table out.
-pub(crate) unsafe fn write_shape(record: NonNull<u8>, links: NonNull<u8>, size: u32, count: u32) {
-    let cells = links
-        .as_ptr()
-        .wrapping_add(LentByteCells::links_bytes(count as usize));
-    // SAFETY: the caller's, which are `shape_zeroed`'s; the cells follow the links in the span the
-    // caller lends, so their place is not null.
-    unsafe {
-        CellClass::<Cell<bool>>::shape_zeroed(
-            record,
-            links,
-            NonNull::new_unchecked(cells),
-            size,
-            count,
-        )
-    };
+/// The [`LentByteCells::RECORD_BYTES`] from `record`, the [`LentByteCells::links_bytes`] from `links`
+/// and the `count * size` from `cells` are valid for writes, this table's alone and zero, apart from
+/// each other in one allocation, `links` and `cells` within a `u32` past `record`, `record` and
+/// `cells` aligned to sixteen and `links` to a link; `count` is at most [`MOST_CELLS`], as a plan
+/// lays a table out.
+pub(crate) unsafe fn write_shape(
+    record: NonNull<u8>,
+    links: NonNull<u8>,
+    cells: NonNull<u8>,
+    size: u32,
+    count: u32,
+) {
+    // SAFETY: the caller's, which are `shape_zeroed`'s.
+    unsafe { CellClass::<Cell<bool>>::shape_zeroed(record, links, cells, size, count) };
 }
 
 impl LentByteCells {
@@ -1017,6 +1011,17 @@ impl<F: CellFlag> LentByteCells<F> {
     /// none.
     pub fn first(&self) -> Option<NonNull<u8>> {
         self.class.first()
+    }
+
+    /// The buffer as far from the table's last as the one at `at` is from its first: what a table lent
+    /// from its last buffer down hands out for the one it claimed, and gives back for the one handed in
+    /// ([`crate::bounded::Laid::byte_cells_before_links_of`]). Turned twice, a place is itself, so a
+    /// place no buffer starts at is turned to another none starts at. `None` for a table of none.
+    pub fn turned(&self, at: NonNull<u8>) -> Option<NonNull<u8>> {
+        let first = self.first()?.as_ptr();
+        let last = self.capacity().wrapping_sub(1).wrapping_mul(self.size());
+        let past = (at.as_ptr() as usize).wrapping_sub(first as usize);
+        NonNull::new(first.wrapping_add(last.wrapping_sub(past)))
     }
 
     /// Whether a buffer of the table is free now, taking nothing.
