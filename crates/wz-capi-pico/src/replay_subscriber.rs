@@ -333,10 +333,19 @@ pub struct zext_replay_subscriber_counts_t {
     pub abandoned_query_failed: u64,
 }
 
-// The C header's layout, with no padding, on every target.
+// The C header's layout, with no padding, on every target: `reserved_size` fills the size's 8 bytes
+// where a word is 4, so each count lies at one offset on both widths.
 const _: () = {
     use core::mem::{offset_of, size_of};
     assert!(offset_of!(zext_replay_subscriber_counts_t, late_replies) == 8);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, unknown_replies) == 16);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, duplicates) == 24);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, stale) == 32);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, held) == 40);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, table_full) == 48);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, abandoned) == 56);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, frames_given_up) == 64);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, unjoined_pieces) == 72);
     assert!(offset_of!(zext_replay_subscriber_counts_t, declarations_lost) == 80);
     assert!(offset_of!(zext_replay_subscriber_counts_t, abandoned_no_progress) == 88);
     assert!(offset_of!(zext_replay_subscriber_counts_t, abandoned_round_time) == 96);
