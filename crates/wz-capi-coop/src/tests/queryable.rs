@@ -5807,14 +5807,14 @@ fn lost_on_links(engine: &super::sim::IpEngine) -> u64 {
 }
 
 /// Each message that may not be dropped, its wait for room spent on a link whose reader owes an
-/// answer still, is refused as one the link had no room for and counted lost there, one after
-/// another. The CONTROLS are the answer, owed throughout, and the wait, each message's own, or the
+/// answer still, is refused as one the link had no room for, one after another, and lost on no link:
+/// it is its caller's still. The CONTROLS are the answer, owed throughout, and the wait, each message's own, or the
 /// first's alone where a peer that takes nothing is waited for once (`Session::progress_left_us`). Turned red
 /// by a last pass that passes over the link for what it owes (`Session::passes_over`), which leaves
-/// the message unsent and answers it sent.
+/// the message unsent and answers it sent, or by a refusal counted lost.
 #[cfg(all(wz_owes_answers, feature = "push"))]
 #[test]
-fn each_message_spent_behind_an_answer_owed_is_refused_and_counted() {
+fn each_message_spent_behind_an_answer_owed_is_refused_its_caller() {
     for message in BesideAnAnswer::BLOCKING {
         each_seed(|seed| {
             let (sim, router, _, engine) =
@@ -5829,7 +5829,7 @@ fn each_message_spent_behind_an_answer_owed_is_refused_and_counted() {
                 assert_eq!(took_us > 100_000, waits, "CONTROL: {at}");
                 assert_eq!(answer, Err(wz_capi_port::FanoutError::Expired), "{at}");
                 #[cfg(feature = "link-facts")]
-                assert_eq!(lost_on_links(&engine), made, "{at}");
+                assert_eq!(lost_on_links(&engine), 0, "{at}");
             }
             assert_eq!(engine.answers_expired(), 0, "CONTROL: owed, seed {seed:#x}");
         });
@@ -5837,9 +5837,9 @@ fn each_message_spent_behind_an_answer_owed_is_refused_and_counted() {
 }
 
 /// Puts made while another put waits behind an answer their link owes, as those of several threads
-/// are, are each refused, and each counted lost, once the wait is spent. The CONTROL is that they
+/// are, are each refused, and lost on no link, once the wait is spent. The CONTROL is that they
 /// stood in the wait of the first, which ends last. Turned red as
-/// [`each_message_spent_behind_an_answer_owed_is_refused_and_counted`] is.
+/// [`each_message_spent_behind_an_answer_owed_is_refused_its_caller`] is.
 #[cfg(all(
     wz_owes_answers,
     wz_behind_waiters,
@@ -5847,7 +5847,7 @@ fn each_message_spent_behind_an_answer_owed_is_refused_and_counted() {
     not(any(wz_one_lock, wz_send_lock))
 ))]
 #[test]
-fn puts_that_wait_at_once_behind_an_answer_owed_are_each_refused_and_counted() {
+fn puts_that_wait_at_once_behind_an_answer_owed_are_each_refused() {
     each_seed(|seed| {
         let (sim, router, _, engine) =
             owing_a_full_stack_beside(seed, None, None, Some(BEFORE_THE_ANSWER_US));
@@ -5866,14 +5866,14 @@ fn puts_that_wait_at_once_behind_an_answer_owed_are_each_refused_and_counted() {
         let each = ["second", "third", "first"].map(refused);
         assert_eq!(*told.borrow(), each, "seed {seed:#x}");
         #[cfg(feature = "link-facts")]
-        assert_eq!(lost_on_links(&engine), 3, "seed {seed:#x}");
+        assert_eq!(lost_on_links(&engine), 0, "seed {seed:#x}");
         assert_eq!(engine.answers_expired(), 0, "CONTROL: owed, seed {seed:#x}");
     });
 }
 
 /// A put that may be dropped, its wait spent on a link that owes an answer and on which no send
 /// waits, is dropped there and counted lost. Turned red as
-/// [`each_message_spent_behind_an_answer_owed_is_refused_and_counted`] is.
+/// [`each_message_spent_behind_an_answer_owed_is_refused_its_caller`] is.
 #[cfg(all(wz_owes_answers, feature = "push", feature = "link-facts"))]
 #[test]
 fn a_droppable_put_spent_behind_an_answer_owed_is_counted_lost() {
@@ -5891,7 +5891,7 @@ fn a_droppable_put_spent_behind_an_answer_owed_is_counted_lost() {
 
 /// A message that may not be dropped, which one link took and another, that owes an answer, had no
 /// room for within its wait, is answered as taken in part, and counted lost on that link alone.
-/// Turned red as [`each_message_spent_behind_an_answer_owed_is_refused_and_counted`] is.
+/// Turned red as [`each_message_spent_behind_an_answer_owed_is_refused_its_caller`] is.
 #[cfg(all(wz_owes_answers, feature = "push", feature = "listen"))]
 #[test]
 fn a_message_one_link_took_and_one_that_owes_an_answer_did_not_is_taken_in_part() {
@@ -5961,7 +5961,7 @@ fn a_put_spent_behind_an_answer_owed_is_reported_dropped_there() {
 /// A get whose request had its wait spent on a link that owes an answer is refused where no link took
 /// it, and where another did ends once that one's peer answered, its callback told by one error that
 /// it was not asked of every peer; the request is counted lost either way. Turned red as
-/// [`each_message_spent_behind_an_answer_owed_is_refused_and_counted`] is: the get ends with nothing
+/// [`each_message_spent_behind_an_answer_owed_is_refused_its_caller`] is: the get ends with nothing
 /// said of the peer left out.
 #[cfg(all(wz_owes_answers, feature = "query", feature = "listen"))]
 #[test]
