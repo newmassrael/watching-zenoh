@@ -5271,11 +5271,12 @@ fn a_reply_whose_link_is_lost_in_its_wait_is_refused_whatever_its_session_says_o
 
 /// A program with no read task steps its session and puts from one thread: a blocking put made
 /// while its link is owed a query's answers writes them itself and follows them, where the link has
-/// room at once and where it has it only later in the put's wait. CONTROL: the link owed its
-/// answers when the put was made. Turned red by a put that sleeps until the session's reader has
+/// room at once and where it has it only later in the put's wait. In a build of one thread, where no
+/// send stands behind a wait, the put leaves as its link has room and the program's next read writes
+/// them, waiting for nothing. CONTROL: the link owed its answers when the put was made. Turned red by a put that sleeps until the session's reader has
 /// written them (`Session::unread_debts`), which is this thread: it leaves once its whole wait is
 /// spent, and ahead of them.
-#[cfg(all(wz_owes_answers, wz_behind_waiters, feature = "push"))]
+#[cfg(all(wz_owes_answers, feature = "push"))]
 #[test]
 fn a_put_of_the_thread_that_reads_writes_the_answers_it_waits_behind() {
     a_put_behind_owed_answers(|_, put| put());
@@ -5301,7 +5302,7 @@ fn a_put_between_the_turns_of_a_driven_read_writes_the_answers_it_waits_behind()
 
 /// The body of [`a_put_of_the_thread_that_reads_writes_the_answers_it_waits_behind`], its put made
 /// inside `around`.
-#[cfg(all(wz_owes_answers, wz_behind_waiters, feature = "push"))]
+#[cfg(all(wz_owes_answers, feature = "push"))]
 fn a_put_behind_owed_answers(around: fn(&EngineHold<super::sim::IpEngine>, &mut dyn FnMut())) {
     use wz_session_core::session_init_params::TxQueueConf;
     /// The put's whole wait for room, well inside the session's lease.
@@ -5373,9 +5374,16 @@ fn a_put_behind_owed_answers(around: fn(&EngineHold<super::sim::IpEngine>, &mut 
                 took_us <= later_us + LOOKS_US,
                 "the put took {took_us} us, its link's room back at {later_us} (seed {seed:#x})"
             );
+            // With one thread no send stands behind another's wait: the program's next read writes them.
+            #[cfg(not(wz_behind_waiters))]
+            {
+                let put_us = clock.now_us();
+                SessionDrive::step_once(&*engine, 0).expect("the session steps");
+                assert_eq!(clock.now_us(), put_us, "the read waits for nothing");
+            }
             assert!(
                 !engine.owes_answers_room(),
-                "the answers left before the put (seed {seed:#x})"
+                "the answers left before the put, or with the next read (seed {seed:#x})"
             );
             sim.rest(&engine);
             assert_eq!(

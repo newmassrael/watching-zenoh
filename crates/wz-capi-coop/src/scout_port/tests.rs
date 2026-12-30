@@ -45,12 +45,13 @@ fn now_ms() -> u64 {
 struct Held;
 
 impl LookupSockets for Held {
-    fn open(_ask: &ScoutAsk, _sockets: &AskSockets<'_>) -> Option<Self> {
+    fn open(_ask: &ScoutAsk, _sockets: &AskSockets<'_>) -> Result<Self, LinkOpenError> {
         NOW_US.with(|now| now.set(now.get() + OPEN_TAKES_US.with(Cell::get)));
-        OPENS.with(Cell::get).then(|| {
+        let opened = OPENS.with(Cell::get).then(|| {
             LIVE.with(|live| live.set(live.get() + 1));
             Self
-        })
+        });
+        opened.ok_or(LinkOpenError::NoMemory)
     }
 
     fn send(&mut self, _scout: &[u8]) -> bool {
@@ -134,8 +135,8 @@ fn answer_at(at_ms: u64, zid: u8) {
 }
 
 /// A scout of the whole `budget_ms` over the test's sockets, each datagram read into the first 64 of
-/// its bytes, `on_node` told the zid of each Hello handed over: whether a socket opened.
-fn scout_telling(budget_ms: u64, mut on_node: impl FnMut(u8)) -> bool {
+/// its bytes, `on_node` told the zid of each Hello handed over: why no socket opened, where none did.
+fn scout_telling(budget_ms: u64, mut on_node: impl FnMut(u8)) -> Result<(), LinkOpenError> {
     let ask = ScoutAsk::under(
         (IpAddr::V4(Ipv4Addr::new(224, 0, 0, 224)), 7446),
         0b011,
@@ -145,6 +146,7 @@ fn scout_telling(budget_ms: u64, mut on_node: impl FnMut(u8)) -> bool {
     );
     let sockets = AskSockets {
         interface: None,
+        of_locator: false,
         ttl: None,
         loopback: MulticastLoopback::OsDefault,
     };
@@ -179,7 +181,8 @@ fn a_scout_hands_each_hello_over_as_it_arrives() {
         answer_at(at_ms, zid);
     }
     let mut told = Vec::new();
-    assert!(scout_telling(20, |zid| told.push((now_ms(), zid))));
+    let ran = scout_telling(20, |zid| told.push((now_ms(), zid)));
+    assert_eq!(ran, Ok(()));
     assert_eq!(told, [(4, 0x11), (10, 0x22), (12, 0x11)]);
     assert!(now_ms() >= 20, "ran to its budget: {} ms", now_ms());
 }
@@ -195,7 +198,7 @@ fn a_scout_tells_of_every_node_that_answers_at_once() {
         answer_at(4, zid);
     }
     let mut told = Vec::new();
-    assert!(scout_telling(20, |zid| told.push(zid)));
+    assert_eq!(scout_telling(20, |zid| told.push(zid)), Ok(()));
     assert_eq!(told, (1..=NODES).collect::<Vec<u8>>());
 }
 
@@ -209,10 +212,11 @@ fn a_slow_callback_loses_no_hello_that_was_waiting() {
         answer_at(4, zid);
     }
     let mut told = Vec::new();
-    assert!(scout_telling(20, |zid| {
+    let ran = scout_telling(20, |zid| {
         told.push(zid);
         NOW_US.with(|now| now.set(now.get() + 100_000));
-    }));
+    });
+    assert_eq!(ran, Ok(()));
     assert_eq!(told, [0x11, 0x22, 0x33]);
     assert!(now_ms() < 310, "and no wait after it: {} ms", now_ms());
 }
@@ -231,7 +235,7 @@ fn a_hello_longer_than_the_bytes_is_passed_over() {
     ARRIVING.with(|arriving| arriving.borrow_mut().push_back((4, hello)));
     answer_at(4, 0x22);
     let mut told = Vec::new();
-    assert!(scout_telling(20, |zid| told.push(zid)));
+    assert_eq!(scout_telling(20, |zid| told.push(zid)), Ok(()));
     assert_eq!(told, [0x22]);
 }
 
@@ -257,15 +261,18 @@ fn a_scout_reads_what_arrives_while_it_waits_to_the_end_of_its_budget() {
     assert_eq!(LIVE.with(Cell::get), 0, "the socket is let go of");
 }
 
-/// A scout whose sockets do not open finds nobody at once: nothing sent, nothing waited for. The
-/// CONTROL is the same scout with a socket, which waits. Turned red by a scout that waits out its
-/// budget with no socket, or sends with none.
+/// A scout whose sockets do not open finds nobody at once and answers why they did not: nothing
+/// sent, nothing waited for. The CONTROL is the same scout with a socket, which waits. Turned red by
+/// a scout that waits out its budget with no socket, sends with none, or answers another reason.
 #[test]
 fn a_scout_whose_sockets_do_not_open_finds_nobody_at_once() {
     reset();
     OPENS.with(|opens| opens.set(false));
     answer_at(4, 0x11);
-    assert_eq!(scout(20), 0);
+    assert_eq!(
+        scout_telling(20, |zid| panic!("{zid} answered nobody")),
+        Err(LinkOpenError::NoMemory)
+    );
     assert_eq!((SENT.with(Cell::get), WAITS.with(Cell::get)), (0, 0));
     assert_eq!(NOW_US.with(Cell::get), 0, "no time passed");
 

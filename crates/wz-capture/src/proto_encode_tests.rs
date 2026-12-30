@@ -711,7 +711,6 @@ fn a_value_that_is_not_a_plain_number_is_refused_not_guessed() {
         r#"{"a":"0x10"}"#,
         r#"{"a":0x10}"#,
         r#"{"a":+1}"#,
-        r#"{"a":01}"#,
         r#"{"a":" 1"}"#,
         r#"{"a":"1.0"}"#,
         r#"{"a":"1e3"}"#,
@@ -732,6 +731,11 @@ fn a_value_that_is_not_a_plain_number_is_refused_not_guessed() {
 #[test]
 fn a_string_of_digits_may_carry_a_sign_and_leading_zeros_where_a_number_may_not() {
     let schema = m(P3, "int32 a = 1; uint64 b = 2;");
+    // As a number it is no JSON, and is refused at the number.
+    assert!(matches!(
+        run("M", &schema, r#"{"a":01}"#),
+        Err(EncodeError::Syntax { offset: 5, .. })
+    ));
     assert_eq!(enc("M", &schema, r#"{"a":"+7"}"#), "0807");
     assert_eq!(enc("M", &schema, r#"{"a":"007"}"#), "0807");
     assert_eq!(

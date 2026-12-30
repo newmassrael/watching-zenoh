@@ -2487,6 +2487,14 @@ impl AppLinkTable {
         self.link(handle).is_some_and(|link| link.driven)
     }
 
+    /// Whether what the thread whose word is `thread` sends on `handle` waits for a step of the
+    /// program's, which drives the link's session on another; `None` of a link any thread calls the
+    /// program for.
+    pub fn left_to_step(&self, handle: LinkHandle, thread: usize) -> Option<bool> {
+        let link = self.link(handle).filter(|link| link.driven)?;
+        Some(!link.may_be_called_on(thread))
+    }
+
     /// The sessions the thread whose word is `thread` drove are over with that thread gone: any
     /// thread may make what the program is still owed for the links they let go of.
     pub(crate) fn end_drive(&mut self, thread: usize) {
@@ -7116,7 +7124,8 @@ mod tests {
     /// of a session driven on one thread are that thread's, those of a link beside it driven on
     /// another are that other's, and those of a link the library drives any thread's; a link
     /// accepted on a driven listener is driven as it is, before its session takes it too. A link
-    /// taken into a row a driven one left is the library's again.
+    /// taken into a row a driven one left is the library's again. What a thread may not call the
+    /// program with waits for a step (`HeldTable::left_to_step`), and nothing of the library's does.
     #[test]
     fn each_link_is_called_for_on_its_own_sessions_thread() {
         let mut alone = Alone::new();
@@ -7145,6 +7154,11 @@ mod tests {
                     SendGate::NotHere
                 },
                 "{link} on {thread}"
+            );
+            assert_eq!(
+                table.left_to_step(link, thread),
+                (link != library).then_some(!goes),
+                "what {thread} sends on {link}"
             );
             if let SendGate::Go(ticket) = gate {
                 assert!(table.is_calling(link, thread));

@@ -29,12 +29,13 @@ use wz_runtime_coop::group_transport::{
 };
 use wz_runtime_coop::udp_link::UDP_RX_CAPACITY;
 use wz_runtime_posix::group::MulticastSocket;
+use wz_runtime_posix::interfaces;
 #[cfg(feature = "multicast-beside-unicast")]
 use wz_runtime_posix::multicast::links_read_their_own;
 use wz_runtime_posix::multicast::{
-    bind_link, HostGroupTransport, IfaceRule, Loopback, MulticastError, SocketConfig,
+    bind_link, HostGroupTransport, Loopback, MulticastError, SocketConfig,
 };
-use wz_session_core::group_locator::{GroupLocator, UdpGroup};
+use wz_session_core::group_locator::{GroupLocator, UdpGroup, IFACE_AUTO};
 #[cfg(feature = "multicast-loopback")]
 use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::policy::{MulticastLinkRequiresIface, SessionPolicy};
@@ -140,6 +141,25 @@ impl<S: MulticastSocket + 'static, L: RxBytes> GroupJoiner<L> for HostGroups<S> 
         )
     }
 
+    /// The first interface of the host, as it lists them, that carries multicast, is no loopback and
+    /// takes a join of the group by its name (`interfaces::name_group_interface`): the interface an
+    /// `#iface=` that writes that name joins it on.
+    fn choose_interface(&self, group: &mut UdpGroup) -> bool {
+        let mut named = false;
+        let v6 = group.group().is_ipv6();
+        interfaces::name_group_interface(IFACE_AUTO, v6, &mut |name| {
+            named = group.name_iface(name);
+            if !named && wz_session_core::diag::Doublings::TELLS {
+                crate::host_refusal::tell(
+                    format_args!("group {}", group.endpoint()),
+                    "its interface cannot be named",
+                    format_args!("the endpoint has no room for {name} in place of {IFACE_AUTO}"),
+                );
+            }
+        });
+        named
+    }
+
     // Each group's reader is handed the datagrams of its group on its interface alone, by the
     // host or by the arrival the host tells of each.
     #[cfg(feature = "multicast-beside-unicast")]
@@ -202,16 +222,7 @@ fn join<S: MulticastSocket + 'static, L: RxBytes>(
 /// What the two sockets of `group`'s link are made by: every key its endpoint states, the loopback
 /// `loopback`, and whether a link whose endpoint chose no interface is refused.
 fn config_of(group: &UdpGroup, link_requires_iface: bool, loopback: Loopback) -> SocketConfig<'_> {
-    SocketConfig {
-        iface: group.iface(),
-        #[cfg(feature = "multicast-locator-keys")]
-        sends: group.sends(),
-        extra_joins: group.joins(),
-        loopback,
-        link_requires_iface: link_requires_iface || !UNPINNED_LINKS,
-        // No door hands a host group a rule yet, so every word of `#iface=` is a name.
-        iface_rule: IfaceRule::NONE,
-    }
+    SocketConfig::of_group(group, link_requires_iface || !UNPINNED_LINKS, loopback)
 }
 
 /// The refusal of a join of `group` the host answered with `e`, told: one no join of it again
@@ -292,6 +303,36 @@ mod tests {
             wz_session_core::group_locator::PairRule::OF_THE_BUILD,
         )
         .expect("a group endpoint")
+    }
+
+    /// A group that leaves its interface to the host is named the host's one fit interface, ahead of
+    /// which its loopback lies, and one whose endpoint has no room for the name is left as it was.
+    /// Turned red by a joiner that names none, or that reads the family of another group's.
+    #[test]
+    #[ignore = "builds a network of its own (Layer M runs it)"]
+    fn a_group_left_to_the_host_is_named_its_fit_interface() {
+        if enter_network(
+            "multicast-loopback",
+            &libtest_name!(a_group_left_to_the_host_is_named_its_fit_interface),
+            &[],
+        ) == NetworkRun::RanInChild
+        {
+            return;
+        }
+        let choose = |endpoint: &str| {
+            let mut group = read(endpoint);
+            let group = group.udp_mut().expect("a UDP group");
+            let named =
+                <HostGroups<host::UdpSocket> as GroupJoiner>::choose_interface(&groups(), group);
+            (named, std::string::String::from(group.endpoint()))
+        };
+        for head in ["udp/239.1.2.3:7447#iface=", "udp/[ff05::7]:7447#iface="] {
+            let left = std::format!("{head}auto");
+            assert_eq!(choose(&left), (true, std::format!("{head}wzhost0")));
+            let longest = wz_session_core::caps::MAX_GROUP_ENDPOINT_LEN;
+            let full = std::format!("{left};x={}", "e".repeat(longest - left.len() - 3));
+            assert_eq!(choose(&full), (false, full));
+        }
     }
 
     /// A buffer the session lent holds a burst of the group's batch, as the arena lays one out, and

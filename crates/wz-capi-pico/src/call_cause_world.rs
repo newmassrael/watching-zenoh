@@ -15,6 +15,8 @@ use wz_session_core::link_restriction::LinkSlot;
 
 use crate::abi::{z_loaned_keyexpr_t, z_owned_keyexpr_t};
 use crate::call_cause::{last, Failure, Why};
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
+use crate::ffi::SendPtr;
 use crate::keyexpr::{
     z_declare_keyexpr, z_keyexpr_drop, z_keyexpr_from_str, z_keyexpr_move, z_undeclare_keyexpr,
 };
@@ -39,16 +41,22 @@ use crate::pubsub::{
 use crate::pubsub::{z_publisher_loan, z_publisher_put};
 use crate::querier::{z_declare_querier, z_owned_querier_t, z_querier_drop, z_querier_move};
 use crate::query::{
-    z_closure_query, z_closure_query_move, z_declare_queryable, z_owned_closure_query_t,
-    z_owned_queryable_t, z_queryable_drop, z_queryable_move,
+    z_closure_query, z_closure_query_move, z_declare_queryable, z_loaned_query_t,
+    z_owned_closure_query_t, z_owned_query_t, z_owned_queryable_t, z_query_clone, z_query_drop,
+    z_query_loan, z_query_move, z_query_reply, z_queryable_drop, z_queryable_move,
 };
 use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY,
     Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
+use crate::session::{zp_batch_flush, zp_batch_start};
 use crate::sim_world::{Fault, World};
 #[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
-use crate::{z_bytes_copy_from_buf, z_bytes_drop};
+use crate::{
+    liveliness::z_liveliness_get,
+    querier::{z_querier_get, z_querier_loan},
+    z_bytes_copy_from_buf, z_bytes_drop,
+};
 use crate::{
     z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move,
     z_declare_subscriber, z_loaned_session_t, z_owned_bytes_t, z_owned_closure_sample_t,
@@ -91,6 +99,29 @@ enum Declared {
 }
 
 impl Declared {
+    /// Undeclare it, declared on `zs`: what the call answered.
+    #[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
+    unsafe fn undeclare(mut self, zs: *const z_loaned_session_t) -> ZResult {
+        match &mut self {
+            Declared::Keyexpr(key) => z_undeclare_keyexpr(zs, z_keyexpr_move(key)),
+            Declared::Publisher(publisher) => {
+                crate::pubsub::z_undeclare_publisher(z_publisher_move(publisher))
+            }
+            Declared::Querier(querier) => {
+                crate::querier::z_undeclare_querier(z_querier_move(querier))
+            }
+            Declared::Subscriber(subscriber) => {
+                z_undeclare_subscriber(z_subscriber_move(subscriber))
+            }
+            Declared::Queryable(queryable) => {
+                crate::query::z_undeclare_queryable(z_queryable_move(queryable))
+            }
+            Declared::Token(token) => {
+                crate::liveliness::z_liveliness_undeclare_token(z_liveliness_token_move(token))
+            }
+        }
+    }
+
     /// Let go of it, declared on `zs`.
     unsafe fn let_go(mut self, zs: *const z_loaned_session_t) {
         match &mut self {
@@ -665,4 +696,381 @@ fn a_put_after_its_link_was_reset_tells_the_reset() {
         }
         world.end([client, listening]);
     }
+}
+
+/// A call that has a message to send over the one link of its session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sends {
+    /// The declaration of an entity.
+    Declares(Kind),
+    /// Its undeclaration.
+    Undeclares(Kind),
+    /// A get.
+    Get,
+    /// A querier's get.
+    QuerierGet,
+    /// A get of the tokens.
+    LivelinessGet,
+    /// The flush of a batch that holds a put.
+    Flush,
+}
+
+/// A call whose message is the first over a link the network reset, before the session read the
+/// link's end, tells the reset and its number, as a put does: every kind's declaration and
+/// undeclaration, the gets, and the flush of a batch. The declarations made after it, before the
+/// session read the link's end and once it has, tell the same end. The CONTROL is the same call
+/// made before the reset, which the link takes. Turned red by a refusal that is told as another
+/// failure with no number, or by one that says nothing of an end already told.
+#[test]
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
+fn a_call_that_meets_its_links_reset_tells_the_reset() {
+    let undeclares = [
+        Kind::Keyexpr,
+        Kind::Subscriber,
+        Kind::LivelinessSubscriber,
+        Kind::Queryable,
+        Kind::Token,
+    ];
+    let calls = KINDS
+        .map(Sends::Declares)
+        .into_iter()
+        .chain(undeclares.map(Sends::Undeclares))
+        .chain([
+            Sends::Get,
+            Sends::QuerierGet,
+            Sends::LivelinessGet,
+            Sends::Flush,
+        ]);
+    let mut untold = Vec::new();
+    for call in calls {
+        let world = World::new();
+        let listening = world.listening();
+        let client = world.dialling();
+        world.turns_to_rest();
+        // SAFETY: a session of the world's; every value is this frame's until the call takes it.
+        let make = |of: Option<Declared>, on: &str| unsafe {
+            let zs = z_session_loan(client.place());
+            match (call, of) {
+                (Sends::Declares(kind), _) => declare(kind, zs, on).0,
+                (Sends::Undeclares(_), Some(made)) => made.undeclare(zs),
+                (Sends::Flush, _) => zp_batch_flush(zs),
+                (_, of) => {
+                    let mut closure: z_owned_closure_reply_t = zeroed();
+                    assert_eq!(z_closure_reply(&mut closure, None, None, null_mut()), Z_OK);
+                    let closure = z_closure_reply_move(&mut closure);
+                    match (call, of) {
+                        (Sends::QuerierGet, Some(Declared::Querier(asks))) => {
+                            let asks = z_querier_loan(&asks);
+                            z_querier_get(asks, c"".as_ptr(), closure, null_mut())
+                        }
+                        (Sends::LivelinessGet, _) => {
+                            z_liveliness_get(zs, &key(on), closure, null_mut())
+                        }
+                        _ => z_get(zs, &key(on), c"".as_ptr(), closure, null_mut()),
+                    }
+                }
+            }
+        };
+        // SAFETY: as above.
+        let held = |on: &str| match call {
+            Sends::Undeclares(_) | Sends::QuerierGet => {
+                let kind = match call {
+                    Sends::Undeclares(kind) => kind,
+                    _ => Kind::Querier,
+                };
+                let (code, made) = unsafe { declare(kind, z_session_loan(client.place()), on) };
+                assert_eq!(code, Z_OK);
+                Some(made)
+            }
+            Sends::Flush => {
+                // SAFETY: as above; the put takes its payload.
+                unsafe {
+                    let zs = z_session_loan(client.place());
+                    let mut payload = one_byte();
+                    assert_eq!(zp_batch_start(zs), Z_OK);
+                    let put = z_put(zs, &key(on), z_bytes_move(&mut payload), null());
+                    assert_eq!(put, Z_OK);
+                }
+                None
+            }
+            _ => None,
+        };
+        // A querier's get goes out only where a queryable answers its key.
+        let serves = (call == Sends::QuerierGet).then(|| {
+            // SAFETY: a session of the world's.
+            let zs = unsafe { z_session_loan(listening.place()) };
+            let (code, made) = unsafe { declare(Kind::Queryable, zs, "demo/**") };
+            assert_eq!(code, Z_OK);
+            (zs, made)
+        });
+        let first = held("demo/first");
+        world.turns_to_rest();
+        assert_eq!(make(first, "demo/first"), Z_OK, "CONTROL: {call:?}");
+        let second = held("demo/second");
+        world.turns_to_rest();
+        world.refuse_dials();
+        world.fault(&client, Fault::Reset);
+        let before = fail_for_a_key();
+        let code = make(second, "demo/second");
+        let told = Failure {
+            serial: before.serial.wrapping_add(1),
+            result: code,
+            why: Why {
+                kind: LinkCauseKind::Reset,
+                native: 104,
+                links_lost: 1,
+                slot: LinkSlot::dial(0).map(LinkSlot::get),
+            },
+        };
+        if code == Z_OK || last() != told {
+            untold.push((call, None, code, last().why));
+        }
+        for read in [false, true] {
+            if read {
+                world.turns_to_rest();
+            }
+            for kind in KINDS {
+                // SAFETY: as above; a refused declaration makes nothing to let go of.
+                let code = unsafe { declare(kind, z_session_loan(client.place()), "demo/after").0 };
+                if code == Z_OK || last().why != told.why {
+                    untold.push((call, Some((kind, read)), code, last().why));
+                }
+            }
+        }
+        if let Some((zs, made)) = serves {
+            // SAFETY: declared above on `zs`, which stands.
+            unsafe { made.let_go(zs) };
+        }
+        world.end([client, listening]);
+    }
+    assert_eq!(untold, []);
+}
+
+/// A key longer than the session holds is told as one, of every declaration and of every get that
+/// states it. The CONTROL is the longest key the session holds, which each takes. Turned red by a
+/// long key told as a failure of a cause unknown.
+#[test]
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
+fn a_key_past_what_the_session_holds_tells_its_length() {
+    /// The longest key a session of this build holds.
+    const MOST: usize = 256;
+    let world = World::new();
+    let listening = world.listening();
+    let client = world.dialling();
+    world.turns_to_rest();
+    let mut untold = Vec::new();
+    let calls = KINDS.map(Some).into_iter().chain([None]);
+    for (call, tokens) in calls.flat_map(|call| [(call, false), (call, true)]) {
+        if call.is_some() && tokens {
+            continue;
+        }
+        // SAFETY: a session of the world's; every value is this frame's until the call takes it.
+        let make = |bytes: usize| unsafe {
+            let zs = z_session_loan(client.place());
+            let text = "k".repeat(bytes);
+            if let Some(kind) = call {
+                let (code, made) = declare(kind, zs, &text);
+                if code == Z_OK {
+                    made.let_go(zs);
+                }
+                return code;
+            }
+            let mut closure: z_owned_closure_reply_t = zeroed();
+            assert_eq!(z_closure_reply(&mut closure, None, None, null_mut()), Z_OK);
+            let closure = z_closure_reply_move(&mut closure);
+            if tokens {
+                z_liveliness_get(zs, &key(&text), closure, null_mut())
+            } else {
+                z_get(zs, &key(&text), c"".as_ptr(), closure, null_mut())
+            }
+        };
+        assert_eq!(make(MOST), Z_OK, "CONTROL: {call:?}, tokens {tokens}");
+        world.turns_to_rest();
+        let before = fail_for_a_key();
+        let code = make(MOST + 1);
+        let told = next(before, Z_ERR_SYSTEM_OUT_OF_MEMORY, LinkCauseKind::TooLong);
+        if last() != told {
+            untold.push((call, tokens, code, last().why));
+        }
+    }
+    world.end([client, listening]);
+    assert_eq!(untold, []);
+}
+
+/// The flush of a batch over a link whose peer reads nothing, spent waiting for its room, tells the
+/// want of room. The CONTROL is the flushes the link took before. Turned red by a flush told as a
+/// failure of a cause unknown.
+#[test]
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
+fn a_flush_a_full_link_refuses_tells_the_room() {
+    /// More flushes than a link of any test build holds unsent.
+    const FILL_AT_MOST: usize = 5_000;
+    /// How far the world's time moves at each look.
+    const STEP_MS: u64 = 100;
+    let world = World::moving(STEP_MS);
+    let listening = world.listening();
+    let client = world.dialling();
+    world.turns_to_rest();
+    world.stop_reading(&listening, 1);
+    let before = fail_for_a_key();
+    // SAFETY: a session of the world's; each payload is the put's.
+    let (code, taken) = unsafe {
+        let zs = z_session_loan(client.place());
+        let mut taken = 0;
+        loop {
+            assert_eq!(zp_batch_start(zs), Z_OK);
+            let mut payload: z_owned_bytes_t = zeroed();
+            let bytes = [b'x'; 1000];
+            let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
+            assert_eq!(copied, Z_OK);
+            let put = z_put(zs, &key("demo/full"), z_bytes_move(&mut payload), null());
+            assert_eq!(put, Z_OK, "after {taken} taken");
+            let code = zp_batch_flush(zs);
+            if code != Z_OK {
+                break (code, taken);
+            }
+            taken += 1;
+            assert!(taken < FILL_AT_MOST, "the link fills");
+        }
+    };
+    assert!(taken > 0, "CONTROL: a flush the link takes");
+    assert_eq!(code, Z_ERR_TRANSPORT_TX_FAILED);
+    assert_eq!(last(), next(before, code, LinkCauseKind::SendRoom));
+    world.read_again();
+    world.end([client, listening]);
+}
+
+/// Keep the query the callback is lent at `context`.
+unsafe extern "C" fn keep_query(query: *const z_loaned_query_t, context: *mut c_void) {
+    assert_eq!(z_query_clone(&mut *context.cast(), query), Z_OK);
+}
+
+/// What becomes of the link a query came by before the reply to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Query {
+    /// The network reset it, its end not read yet.
+    Reset,
+    /// The network reset it, and the session read its end.
+    ResetRead,
+    /// Its peer reads nothing.
+    Full,
+    /// Its session was closed.
+    Closed,
+    /// The reply is made inside the session's own send on it.
+    InSend,
+}
+
+/// A reply its query's link did not take tells why: the link's end, the want of room of one that
+/// stands, or the state of a session closed or in its own transport's send. The CONTROL is the reply
+/// made before. Turned red by a refused reply told as a failure of a cause unknown.
+#[test]
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
+fn a_reply_its_link_refuses_tells_why() {
+    /// More replies than a link of any test build holds unsent.
+    const FILL_AT_MOST: usize = 5_000;
+    /// How far the world's time moves at each look.
+    const STEP_MS: u64 = 100;
+    let slot = LinkSlot::listener(0).map(LinkSlot::get);
+    let link = |kind, native| Why {
+        kind,
+        native,
+        links_lost: 1,
+        slot,
+    };
+    let state = Why::of(LinkCauseKind::WrongState);
+    let mut told = Vec::new();
+    for (meets, why) in [
+        (Query::Reset, link(LinkCauseKind::Reset, 104)),
+        (Query::ResetRead, link(LinkCauseKind::Reset, 104)),
+        (Query::Full, link(LinkCauseKind::SendRoom, 0)),
+        (Query::Closed, state),
+        (Query::InSend, state),
+    ] {
+        let world = World::moving(STEP_MS);
+        let mut serving = world.listening();
+        let asking = world.dialling();
+        // SAFETY: sessions of the world's; every value is this frame's, which outlives the callback.
+        unsafe {
+            let zs = z_session_loan(serving.place());
+            let mut kept: z_owned_query_t = zeroed();
+            let mut closure: z_owned_closure_query_t = zeroed();
+            let at = (&raw mut kept).cast();
+            assert_eq!(
+                z_closure_query(&mut closure, Some(keep_query), None, at),
+                Z_OK
+            );
+            let mut queryable: z_owned_queryable_t = zeroed();
+            let answers = z_closure_query_move(&mut closure);
+            let on = key("demo/reply");
+            assert_eq!(
+                z_declare_queryable(zs, &mut queryable, &on, answers, null()),
+                Z_OK
+            );
+            world.turns_to_rest();
+            let mut closure: z_owned_closure_reply_t = zeroed();
+            assert_eq!(z_closure_reply(&mut closure, None, None, null_mut()), Z_OK);
+            let closure = z_closure_reply_move(&mut closure);
+            let far = z_session_loan(asking.place());
+            assert_eq!(z_get(far, &on, c"".as_ptr(), closure, null_mut()), Z_OK);
+            world.turns_until("the query", || {
+                crate::query::z_internal_query_check(&raw const kept)
+            });
+            let query = SendPtr(z_query_loan(&raw const kept).cast_mut().cast());
+            let reply = move || {
+                let query = query;
+                let mut payload: z_owned_bytes_t = zeroed();
+                let bytes = [b'x'; 1000];
+                let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
+                assert_eq!(copied, Z_OK);
+                let on = key("demo/reply");
+                z_query_reply(query.0.cast(), &on, z_bytes_move(&mut payload), null())
+            };
+            assert_eq!(reply(), Z_OK, "CONTROL: {meets:?}");
+            world.turns_to_rest();
+            world.refuse_dials();
+            let answered = match meets {
+                Query::Reset | Query::ResetRead => {
+                    world.fault(&serving, Fault::Reset);
+                    if meets == Query::ResetRead {
+                        world.turns_to_rest();
+                    }
+                    (reply(), last().why)
+                }
+                Query::Full => {
+                    world.stop_reading(&asking, 0);
+                    let refused = (0..FILL_AT_MOST)
+                        .map(|_| reply())
+                        .find(|code| *code != Z_OK);
+                    (refused.expect("the link fills"), last().why)
+                }
+                Query::Closed => {
+                    assert_eq!(world.close(&mut serving), Z_OK);
+                    (reply(), last().why)
+                }
+                Query::InSend => {
+                    let inside = std::sync::Arc::new(std::sync::Mutex::new(None));
+                    let into = std::sync::Arc::clone(&inside);
+                    world.call_inside_next_send(&serving, move || {
+                        *into.lock().unwrap() = Some((reply(), last().why));
+                    });
+                    assert_eq!(reply(), Z_OK, "the reply the send is of");
+                    let made = inside.lock().unwrap().take();
+                    made.expect("the send was made")
+                }
+            };
+            let code = if meets == Query::Closed {
+                Z_ERR_SESSION_CLOSED
+            } else {
+                Z_ERR_TRANSPORT_TX_FAILED
+            };
+            if answered != (code, why) {
+                told.push((meets, answered));
+            }
+            world.read_again();
+            z_query_drop(z_query_move(&mut kept));
+            z_queryable_drop(z_queryable_move(&mut queryable));
+        }
+        world.end([asking, serving]);
+    }
+    assert_eq!(told, []);
 }

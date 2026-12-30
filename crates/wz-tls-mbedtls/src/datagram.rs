@@ -133,6 +133,10 @@ struct Below<S: DatagramSocket, C, const HELD: usize, F: FarEnd> {
     /// Whether a read of the socket found it holding nothing since this was last cleared: what
     /// tells a call that the session read every datagram the socket held (`DtlsSocket::turn`).
     drained: Cell<bool>,
+    /// Whether a read of a port placed a peer's handshake, whose timer runs from then on, since
+    /// this was last asked (`DtlsPort::began_timer`). Kept here and not in `PortMemory`, which it
+    /// would make longer: it lies beside `drained`, in room no other field takes.
+    began: Cell<bool>,
     /// The socket's failure the last call met, for the error the session reports as its
     /// transport's.
     failed: Cell<Option<S::Error>>,
@@ -153,6 +157,7 @@ impl<S: DatagramSocket, C, const HELD: usize, F: FarEnd> Below<S, C, HELD, F> {
                 len: 0,
             }),
             drained: Cell::new(false),
+            began: Cell::new(false),
             failed: Cell::new(None),
         }
     }
@@ -1045,6 +1050,7 @@ where
             asked_ms: asked_ms?,
             heard_ms: now,
         });
+        self.memory.below.began.set(true);
         None
     }
 }
@@ -1350,6 +1356,11 @@ where
 
     fn keeps_timer(&self) -> bool {
         true
+    }
+
+    fn began_timer(&self) -> bool {
+        let _turn = self.memory.below.turns.take();
+        self.memory.below.began.take()
     }
 
     // The link over `peer` closed: its open session's end is told to the peer (close_notify) and
@@ -2315,6 +2326,34 @@ mod tests {
         assert_eq!(port.try_recv(&mut buf), Ok(None), "the port's flight");
         assert_eq!(port.sessions(), 1);
         dial
+    }
+
+    /// A port tells once that a read placed a peer's handshake, whose timer runs from then on, and
+    /// not of the hello it answered with a cookie request, nor of that handshake's end. Turned red
+    /// by a port that notes none (`DtlsPort::take`), or tells it again (`DtlsPort::began_timer`).
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
+    fn a_port_tells_once_that_a_handshake_began_its_timer() {
+        let _library = library();
+        let (client, server, _to_client, _to_server) = pair();
+        let wall = client.time.clone();
+        let mut port = port(server, wall.clone());
+        let psk = Psk::new(&KEY, b"wz-node").unwrap();
+        let dial = DtlsSocket::begin_dial(client, SERVER, &psk, wall).unwrap();
+        let mut buf = [0u8; 2048];
+        assert_eq!(port.try_recv(&mut buf), Ok(None), "the cookie request");
+        assert!(!port.began_timer(), "a cookie request holds nothing");
+        assert_eq!(dial.sealed(), Ok(false), "the hello again, with its cookie");
+        assert_eq!(port.try_recv(&mut buf), Ok(None), "the port's flight");
+        assert!(port.step_due_ms().is_some(), "CONTROL: its timer runs");
+        assert!(port.began_timer());
+        assert!(!port.began_timer(), "told once");
+        let dial = stepped(&mut port, dial);
+        assert!(!port.began_timer(), "a handshake's end begins none");
+        assert!(!dial.began_timer(), "a dial tells of none");
     }
 
     /// A port whose flight the network lost names the time its timer falls due, sends nothing

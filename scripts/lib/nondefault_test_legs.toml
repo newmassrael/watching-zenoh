@@ -2238,6 +2238,33 @@
 "wz-capi-coop:tests::app_step::datagrams:::d2b020ab link-facts" = ""
 "wz-capi-coop:tests::app_step::datagrams:::d2b020ab udp-listen" = ""
 
+# What a thread that does not drive the session sends, which leaves in the drive thread's next step
+# (`tests::app_step::elsewhere::`), of every kind a session sends: in a build of one thread and in
+# one of threads, where the losses are counted.
+"wz-capi-coop:tests::app_step::elsewhere:::428742a5" = "wz-capi-coop|hook|tests::app_step::elsewhere::|"
+"wz-capi-coop:tests::app_step::elsewhere:::428742a5 -default" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::428742a5 app-transport" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::428742a5 declare" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::428742a5 link-facts" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::428742a5 listen" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::428742a5 liveliness" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::428742a5 push" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::428742a5 query" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::428742a5 queryable" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::428742a5 std" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e" = "wz-capi-coop|hook|tests::app_step::elsewhere::|"
+"wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e -default" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e app-transport" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e declare" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e link-facts" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e listen" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e liveliness" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e push" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e query" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e queryable" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e std" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e threads" = ""
+
 # What a session lays out, and when a link takes its memory, where its links take their buffers of
 # their pipeline (`link-pipeline`) and one thread steps it: `tests::arena` and `tests::arena_supply`.
 "wz-capi-coop:tests::arena:5b89fa93" = "wz-capi-coop|hook|tests::arena|"
@@ -3548,6 +3575,18 @@
 "wz-capi-coop:tests::group_congested::owed:::0a42eddb tx-fragment-credit" = ""
 "wz-capi-coop:tests::group_congested::owed:::0a42eddb tx-held-wait" = ""
 
+# The same answer cut in a build that holds liveliness, whose session asks the members nothing again
+# as it declares what the answer left out, on one thread. NOT YET MEASURED.
+"wz-capi-coop:tests::group_congested::owed:::6a6e6738" = "wz-capi-coop|hook|tests::group_congested::owed::|"
+"wz-capi-coop:tests::group_congested::owed:::6a6e6738 -default" = ""
+"wz-capi-coop:tests::group_congested::owed:::6a6e6738 app-transport" = ""
+"wz-capi-coop:tests::group_congested::owed:::6a6e6738 group" = ""
+"wz-capi-coop:tests::group_congested::owed:::6a6e6738 liveliness" = ""
+"wz-capi-coop:tests::group_congested::owed:::6a6e6738 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_congested::owed:::6a6e6738 multicast-send-hold" = ""
+"wz-capi-coop:tests::group_congested::owed:::6a6e6738 push" = ""
+"wz-capi-coop:tests::group_congested::owed:::6a6e6738 std" = ""
+
 # A droppable put behind one that waits for a full group's room with the group's place held, on two
 # threads, searched (`model`): 8 s.
 "wz-capi-coop:tests::group_congested::turns:::8b62d60a" = "wz-capi-coop|hook|tests::group_congested::turns::|"
@@ -3645,6 +3684,18 @@
 "wz-capi-coop:tests::group_rules:::9822528a liveliness-get" = ""
 "wz-capi-coop:tests::group_rules:::9822528a query" = ""
 "wz-capi-coop:tests::group_rules:::9822528a queryable" = ""
+
+# Members that open anew again and again at a session that keeps no ask to answer later (no
+# `interest-answer`), which says a JOIN ahead of each answer. NOT YET MEASURED.
+"wz-capi-coop:tests::group_start::members_that_open_anew:6a6e6738" = "wz-capi-coop|hook|tests::group_start::members_that_open_anew|"
+"wz-capi-coop:tests::group_start::members_that_open_anew:6a6e6738 -default" = ""
+"wz-capi-coop:tests::group_start::members_that_open_anew:6a6e6738 app-transport" = ""
+"wz-capi-coop:tests::group_start::members_that_open_anew:6a6e6738 group" = ""
+"wz-capi-coop:tests::group_start::members_that_open_anew:6a6e6738 liveliness" = ""
+"wz-capi-coop:tests::group_start::members_that_open_anew:6a6e6738 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_start::members_that_open_anew:6a6e6738 multicast-send-hold" = ""
+"wz-capi-coop:tests::group_start::members_that_open_anew:6a6e6738 push" = ""
+"wz-capi-coop:tests::group_start::members_that_open_anew:6a6e6738 std" = ""
 
 # The levels a session's links announce in place of its own (`handshake-offer`) and the axes each
 # face's handshake settled (`negotiated-axes`), read at both ends of a link of the simulated world.
@@ -4076,6 +4127,17 @@
 "wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:88ce564a query" = ""
 "wz-capi-coop:tests::listen::a_link_past_the_count_its_address_states_never_comes_up:88ce564a queryable" = ""
 
+# A link of datagrams refused past each of the bounds that refuse one: the links an address states
+# (`link-capacity`) among them.
+"wz-capi-coop:tests::listen::a_link_refused_over_datagrams_reads_what_the_link_refusal_policy_says:c770dcb9" = "wz-capi-coop|hook|tests::listen::a_link_refused_over_datagrams_reads_what_the_link_refusal_policy_says|"
+"wz-capi-coop:tests::listen::a_link_refused_over_datagrams_reads_what_the_link_refusal_policy_says:c770dcb9 connectivity" = ""
+"wz-capi-coop:tests::listen::a_link_refused_over_datagrams_reads_what_the_link_refusal_policy_says:c770dcb9 link-admission" = ""
+"wz-capi-coop:tests::listen::a_link_refused_over_datagrams_reads_what_the_link_refusal_policy_says:c770dcb9 link-capacity" = ""
+"wz-capi-coop:tests::listen::a_link_refused_over_datagrams_reads_what_the_link_refusal_policy_says:c770dcb9 push" = ""
+"wz-capi-coop:tests::listen::a_link_refused_over_datagrams_reads_what_the_link_refusal_policy_says:c770dcb9 query" = ""
+"wz-capi-coop:tests::listen::a_link_refused_over_datagrams_reads_what_the_link_refusal_policy_says:c770dcb9 queryable" = ""
+"wz-capi-coop:tests::listen::a_link_refused_over_datagrams_reads_what_the_link_refusal_policy_says:c770dcb9 udp-listen" = ""
+
 # The listener on a `udp/` port read as a team under the concurrent-reads policy (`read-team`,
 # its owners a driver turns, `driven-reader`, on faces the session takes and joins,
 # `connectivity` and `transport-multilink`): each client's put is heard at once, though the
@@ -4348,6 +4410,11 @@
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 query" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 queryable" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::d6b26028 std" = ""
+
+# What a get's report says of the one link of a session that takes no other (no `listen`), whose
+# request waits by a plan's write: the legs above that report hold `listen`. NOT YET MEASURED.
+"wz-capi-coop:tests::lost_in_a_wait::a_waiting_gets_report:434cc4d3" = "wz-capi-coop|hook|tests::lost_in_a_wait::a_waiting_gets_report|"
+"wz-capi-coop:tests::lost_in_a_wait::a_waiting_gets_report:434cc4d3 link-report" = ""
 
 # The same in a build whose reads are a team's (`read-team`): what a link's read kept of the
 # peer's naming is forgotten once a second link joined the face, though it went again.
@@ -5879,6 +5946,14 @@
 "wz-capi-coop:tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open:201e91e7 listen" = ""
 "wz-capi-coop:tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open:201e91e7 lookup-walk" = ""
 "wz-capi-coop:tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open:201e91e7 scout-datagram" = ""
+
+# The simulated world's groups in a build whose rules may govern one: a governed group is joined
+# again where another device took its interface's place, and its link is not laid again.
+"wz-capi-coop:tests::world_group:::526fd415" = "wz-capi-coop|hook|tests::world_group::|"
+"wz-capi-coop:tests::world_group:::526fd415 access-acl-multicast" = ""
+"wz-capi-coop:tests::world_group:::526fd415 group" = ""
+"wz-capi-coop:tests::world_group:::526fd415 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::world_group:::526fd415 udp-listen" = ""
 
 # The session's clock and word over a time base the program supplies (`time_base::tests::`,
 # 3, compiled with `time-base`): the clock reads the program's time, the word is the session's
@@ -13063,6 +13138,19 @@
 "wz-session-core:session_actions::bundle_tests::unicast_transport:::c0e34ace session-unicast" = ""
 "wz-session-core:session_actions::bundle_tests::unicast_transport:::c0e34ace storage-profile" = ""
 "wz-session-core:session_actions::bundle_tests::unicast_transport:::c0e34ace transport-lowlatency" = ""
+
+# A link refused past the count of its address (`link-capacity`) beside one refused for the node it
+# reaches: what each writes under either `link-refusal` (`policy-selection`).
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_link_the_node_refuses_is_closed_under_the_hold_of_the_drivers_sends:afec411f" = "wz-session-core|hook|session_actions::bundle_tests::unicast_transport::a_link_the_node_refuses_is_closed_under_the_hold_of_the_drivers_sends|"
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_link_the_node_refuses_is_closed_under_the_hold_of_the_drivers_sends:afec411f codec-close" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_link_the_node_refuses_is_closed_under_the_hold_of_the_drivers_sends:afec411f codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_link_the_node_refuses_is_closed_under_the_hold_of_the_drivers_sends:afec411f codec-keep-alive" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_link_the_node_refuses_is_closed_under_the_hold_of_the_drivers_sends:afec411f link-admission" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_link_the_node_refuses_is_closed_under_the_hold_of_the_drivers_sends:afec411f link-capacity" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_link_the_node_refuses_is_closed_under_the_hold_of_the_drivers_sends:afec411f policy-selection" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_link_the_node_refuses_is_closed_under_the_hold_of_the_drivers_sends:afec411f rx-in-place" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_link_the_node_refuses_is_closed_under_the_hold_of_the_drivers_sends:afec411f session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_link_the_node_refuses_is_closed_under_the_hold_of_the_drivers_sends:afec411f storage-profile" = ""
 
 # The same build with the link admission: a peer's `MaxLinks` Close before the establishment
 # reports the link refused on a link that carries a lease of its node's admission, and is any

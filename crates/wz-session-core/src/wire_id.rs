@@ -159,8 +159,10 @@ pub const fn request_row(rid: RequestId) -> usize {
 ///
 /// One count for the session: a query is asked of every link under one id, so the narrowest link
 /// sizes it, and the size stays after that link is lost, as an answer may still come to a query
-/// asked before. An id is given again only after every other one of the size was, so a late answer
-/// names a later query only that many queries on.
+/// asked before. An id is given again only after every other one of the size was, and none while an
+/// answer to a query it was given to may still come (`crate::session_tables`, `abandoned`). A group
+/// is asked under the id the row makes, as a member that never sends its Final would else hold a
+/// narrow one for as long as the group is joined.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NarrowRequests {
     /// The highest id a link's agreed size takes; 0 while no link agreed on one under 32 bits.
@@ -190,8 +192,8 @@ impl NarrowRequests {
         self.mask != 0
     }
 
-    /// The id after the last one given, of those that name no pending get as `taken` says; `None`
-    /// once each names one.
+    /// The id after the last one given, of those `taken` does not say are kept back, by a pending
+    /// get or by an answer still to come; `None` once each is.
     pub fn next(&mut self, taken: impl Fn(RequestId) -> bool) -> Option<u16> {
         (0..=self.mask).find_map(|_| {
             self.last = self.last.wrapping_add(1) & self.mask;

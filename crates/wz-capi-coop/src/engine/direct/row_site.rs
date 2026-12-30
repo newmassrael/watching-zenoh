@@ -267,6 +267,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Take what a face's send place is taken after, to send through it ([`PlaceTurn`]).
     #[cfg(any(
         feature = "group",
+        feature = "app-transport",
         wz_owes_answers,
         all(wz_keeps_between, not(wz_place_waits))
     ))]
@@ -288,7 +289,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ))
     }
 
-    #[cfg(any(wz_owes_answers, wz_keeps_between, feature = "group"))]
+    #[cfg(any(
+        wz_owes_answers,
+        wz_keeps_between,
+        feature = "group",
+        feature = "app-transport"
+    ))]
     fn turn_of<'s>(
         &'s self,
         #[cfg(wz_send_lock)] send: Option<SendHeld<'s>>,

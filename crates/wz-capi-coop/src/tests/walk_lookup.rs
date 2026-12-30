@@ -13,6 +13,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use wz_capi_port::{ScoutAsk, SessionDrive};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::policy::{MulticastLoopback, SessionPolicy};
+use wz_session_core::transport_refusal::LinkOpenError;
 
 use super::redial_heap::counted;
 use super::sim::{turn_beside, SetClock, Sim, SimEngine, SimUdpSocket, STAND_IN_AT};
@@ -56,6 +57,7 @@ fn looking_as(sim: &Sim, after_loss: bool, names_session: bool) -> crate::tests:
                 ),
                 sockets: LookSockets {
                     interface: None,
+                    of_locator: false,
                     ttl: None,
                     loopback: MulticastLoopback::OsDefault,
                 },
@@ -238,7 +240,7 @@ struct Opening<const TAKES_MS: u64, const SENDS: bool, const KEEPS: bool>(LookSo
 impl<const TAKES_MS: u64, const SENDS: bool, const KEEPS: bool> LookupSockets
     for Opening<TAKES_MS, SENDS, KEEPS>
 {
-    fn open(ask: &ScoutAsk, sockets: &AskSockets<'_>) -> Option<Self> {
+    fn open(ask: &ScoutAsk, sockets: &AskSockets<'_>) -> Result<Self, LinkOpenError> {
         SPENT.with(|clock| {
             if let Some(clock) = &*clock.borrow() {
                 clock.advance_ms(TAKES_MS);

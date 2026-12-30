@@ -67,7 +67,7 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
 #define ZEXT_LINK_CAUSE_CLOSED_HERE ((zext_link_cause_kind_t)7) /* the session
                     closed it in order, or gave up waiting for that close to
                     end */
-/* 8 to 18 and 64 to 70, since revision @abi-revision(call-cause). Told in
+/* 8 to 18 and 64 to 71, since revision @abi-revision(call-cause). Told in
  * builds with call-cause: without it a link's end is told as _CLOSED_BY_PEER
  * or _OTHER, as before. */
 #define ZEXT_LINK_CAUSE_OVERREAD ((zext_cause_kind_t)8) /* the program's
@@ -95,9 +95,16 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
 #define ZEXT_LINK_CAUSE_PEER_FULL ((zext_cause_kind_t)13) /* the peer closed
                     the handshake and said why: it holds as many sessions or
                     links as it may. A listener whose link-refusal policy is
-                    fin, the default, says nothing where its link has an end to
-                    read, as over tcp/ and tls/: its refusal is told here as
-                    _CLOSED_BY_PEER, or as _RESET */
+                    fin, the default, says nothing: its refusal is told here as
+                    the link's end, _CLOSED_BY_PEER or _RESET, and over udp/,
+                    whose links have no end to read, as _TIMEOUT, once the time
+                    of the handshake is spent. The one it says over udp/ and
+                    dtls/ is of a second link of a node it holds already.
+                    close-with-reason says each, at a cost to a client of
+                    zenoh-pico: one that lost its link and dials again reads
+                    the reason as a cause to stop, and dials no more when there
+                    is room; where nothing says why it dials again until it is
+                    taken */
 #define ZEXT_LINK_CAUSE_PEER_REFUSED ((zext_cause_kind_t)14) /* the peer closed
                     the handshake for another reason, a version it does not
                     speak among them. native: the reason its Close named */
@@ -117,7 +124,7 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
                     does not read, one longer than its room, one or a priority
                     the session did not agree to, or a missing number of the
                     reliable channel. native: 0 */
-/* 64 to 70: causes of a call; no link ends for one of them. An endpoint added
+/* 64 to 71: causes of a call; no link ends for one of them. An endpoint added
  * to a session that stood comes to no link for _ENTITY_LIMIT, the session
  * holding as many links as it may, or _WRONG_STATE, the session closed. */
 #define ZEXT_CAUSE_NO_MEMORY ((zext_cause_kind_t)64) /* the system or the
@@ -138,6 +145,8 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
 #define ZEXT_CAUSE_NO_THREAD ((zext_cause_kind_t)70) /* the system gave no
                     thread for a task of the session's: a z_open that made its
                     session and not that thread opens nothing */
+#define ZEXT_CAUSE_TOO_LONG ((zext_cause_kind_t)71) /* a key the call states is
+                    longer than the session holds */
 #define ZEXT_LINK_CAUSE_OTHER ((zext_link_cause_kind_t)255) /* another
                                                       failure: see native */
 
@@ -207,8 +216,9 @@ typedef uint8_t zext_link_address_family_t;
  * program's stack gave it. A datagram that no open group link keeps (another
  * group, another text, a link not open yet or closing) is dropped and the call
  * answers Z_OK. A #iface= value in a locator on a program's transport is the
- * program's to interpret: the session passes it on unread, and compares it
- * with the interface a datagram is handed with where both name one. A socket
+ * program's to interpret, auto among them: the session passes it on unread, and
+ * compares it with the interface a datagram is handed with where both name one.
+ * A socket
  * layer whose receive gives no destination can still hand one: a socket of
  * each group link bound to the group's own address receives that group's
  * datagrams alone, so the program hands that link's group as each datagram's

@@ -1012,10 +1012,9 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # and what it still gates is the choice of the storage policy, under compound
                 # attributes alone (`all(alloc, not(..))` and `any(not(alloc), ..)`).
                 "bounded-heapless",
-                # `test-doors` opens the doors only the tests of the crates over this one go
-                # through: its one public item, `SessionTables::plan_moves_at`, is behind
-                # `any(test, test-doors)`.
-                "test-doors",
+                # `test-doors` LEFT this list: `multicast_dispatch::RowRead`, what a test reads a
+                # row of a group's table as, is behind the bare feature in a public module, which
+                # `submodule_probes` reads.
                 # R3291 -- `bounded-heapless` LEFT this list by the R2686 route.
                 # It was here because every public item it gated sat behind
                 # `any(test, doc, not(feature = ..))` (the closure-taking

@@ -726,7 +726,9 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// answer is over, or its link is gone. While one waits for its room no clock ends what the link is
     /// owed, however long its peer takes nothing: its lease alone does. A node that puts what its program held
     /// back for the answer ([`AfterAnswer::putting`](crate::AfterAnswer::putting)) runs again for a put
-    /// a link had no room for, once it has. Refused, it runs nothing for that query
+    /// a link had no room for, once it has. One that waits for its turn alone
+    /// ([`Awaited::Turn`](crate::Awaited::Turn)) is run for no end of any answer, on this thread before
+    /// this returns where the turn is free. Refused, it runs nothing for that query
     /// ([`AfterRefused`](crate::AfterRefused)); an engine that keeps no such table answers each as
     /// over, the provided answer.
     ///

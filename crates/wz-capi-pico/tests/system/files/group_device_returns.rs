@@ -88,6 +88,32 @@ unsafe fn key() -> z_view_keyexpr_t {
     view
 }
 
+/// The config of a peer in the group `endpoint` names that states `policies`, each a policy and its
+/// value.
+unsafe fn config_of(endpoint: &CStr, policies: &[(&CStr, &CStr)]) -> z_owned_config_t {
+    let mut cfg: z_owned_config_t = std::mem::zeroed();
+    assert_eq!(z_config_default(&mut cfg), Z_OK);
+    for (at, value) in [
+        (Z_CONFIG_MODE_KEY, c"peer"),
+        (Z_CONFIG_LISTEN_KEY, endpoint),
+    ] {
+        let stated = zp_config_insert(z_config_loan_mut(&mut cfg), at, value.as_ptr());
+        assert_eq!(stated, Z_OK, "{value:?}");
+    }
+    #[cfg(feature = "config-policy")]
+    for (policy, value) in policies {
+        let stated = wz_capi_pico::config_policy::zext_config_set_policy(
+            z_config_loan_mut(&mut cfg),
+            policy.as_ptr(),
+            value.as_ptr(),
+        );
+        assert_eq!(stated, Z_OK, "the build's domain holds {policy:?}");
+    }
+    #[cfg(not(feature = "config-policy"))]
+    assert!(policies.is_empty(), "a build whose config states none");
+    cfg
+}
+
 /// A peer in the group `endpoint` names, and what it hears on [`KEY`].
 struct Member {
     session: z_owned_session_t,
@@ -111,29 +137,16 @@ impl Member {
 
     /// [`Self::of`], its links read `beside` each other or not ([`READS_BESIDE`]).
     fn reading(endpoint: &CStr, beside: bool) -> Self {
+        let on = [(c"concurrent-reads", c"on")];
+        Self::stating(endpoint, if beside { &on } else { &[] })
+    }
+
+    /// [`Self::of`], its config stating `policies`, each a policy and its value.
+    fn stating(endpoint: &CStr, policies: &[(&CStr, &CStr)]) -> Self {
         // SAFETY: every value is made here and handed on by move, and what the closure is lent
         // outlives the subscriber (`Drop`).
         unsafe {
-            let mut cfg: z_owned_config_t = std::mem::zeroed();
-            assert_eq!(z_config_default(&mut cfg), Z_OK);
-            for (at, value) in [
-                (Z_CONFIG_MODE_KEY, c"peer"),
-                (Z_CONFIG_LISTEN_KEY, endpoint),
-            ] {
-                let stated = zp_config_insert(z_config_loan_mut(&mut cfg), at, value.as_ptr());
-                assert_eq!(stated, Z_OK, "{value:?}");
-            }
-            #[cfg(all(feature = "config-policy", feature = "concurrent-reads"))]
-            if beside {
-                let stated = wz_capi_pico::config_policy::zext_config_set_policy(
-                    z_config_loan_mut(&mut cfg),
-                    c"concurrent-reads".as_ptr(),
-                    c"on".as_ptr(),
-                );
-                assert_eq!(stated, Z_OK, "the build's domain holds it");
-            }
-            #[cfg(not(all(feature = "config-policy", feature = "concurrent-reads")))]
-            assert!(!beside, "a build that reads one link at a time");
+            let mut cfg = config_of(endpoint, policies);
             let mut session: z_owned_session_t = std::mem::zeroed();
             assert_eq!(
                 z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
@@ -384,7 +397,7 @@ fn a_member_follows_its_devices_name_to_another_device() {
 /// two that were there, and they hear it. No send of theirs is refused, so nothing but the name
 /// says it. Turned red by a member that does not ask for the name again at its beacon
 /// (`GroupPump::look_at_interface`), or that asks for the address alone
-/// (`wz_runtime_posix::interfaces::name_moved`).
+/// (`wz_runtime_posix::interfaces::standing`).
 #[test]
 #[ignore = "builds a network of its own (Layer M runs it)"]
 fn a_member_follows_its_devices_name_past_a_device_that_stays() {
@@ -543,33 +556,89 @@ fn a_device_down_for_a_while_takes_no_member_from_its_group() {
         (c"udp/239.255.77.86:7447#iface=wzmove0", "10.251.39.1/24"),
         (c"udp/[ff05::4d56]:7447#iface=wzmove0", "fd00:77:89::1/64"),
     ] {
-        for &beside in READS_BESIDE {
-            device("wzmove0", &[address]);
-            let pair = [
-                Member::reading(endpoint, beside),
-                Member::reading(endpoint, beside),
-            ];
-            let names = [c"demo/alive/first", c"demo/alive/second"];
-            let alive = [
-                Alive::of(&pair[0], names[0], names[1]),
-                Alive::of(&pair[1], names[1], names[0]),
-            ];
-            hear_each_other(&pair, c"before", "on the device as it was");
-            stall::until("each member to be told of the other", || {
-                alive.iter().all(|alive| alive.told().0 > 0)
-            });
-            ip("link set wzmove0 down");
-            meet_the_absence(&pair);
-            ip("link set wzmove0 up");
-            if address.contains(':') {
-                hold("wzmove0", address);
-            }
-            hear_each_other(&pair, c"after", "on the device up again");
-            for alive in &alive {
-                assert_eq!(alive.told().1, 0, "{endpoint:?}: a member told gone");
-            }
-            drop((alive, pair));
-            ip("link del wzmove0");
+        keeps_its_members(
+            endpoint,
+            address,
+            || ip("link set wzmove0 down"),
+            || {
+                ip("link set wzmove0 up");
+                if address.contains(':') {
+                    hold("wzmove0", address);
+                }
+            },
+        );
+    }
+}
+
+/// Two members of the group `endpoint` names on `wzmove0`, which holds `address`, each saying it
+/// lives, hear each other again once `comes` brought back what `goes` took, and neither was told
+/// meanwhile that the other is gone.
+#[cfg(feature = "liveliness")]
+fn keeps_its_members(endpoint: &CStr, address: &str, goes: impl Fn(), comes: impl Fn()) {
+    for &beside in READS_BESIDE {
+        device("wzmove0", &[address]);
+        let pair = [
+            Member::reading(endpoint, beside),
+            Member::reading(endpoint, beside),
+        ];
+        let names = [c"demo/alive/first", c"demo/alive/second"];
+        let alive = [
+            Alive::of(&pair[0], names[0], names[1]),
+            Alive::of(&pair[1], names[1], names[0]),
+        ];
+        hear_each_other(&pair, c"before", "on the device as it was");
+        stall::until("each member to be told of the other", || {
+            alive.iter().all(|alive| alive.told().0 > 0)
+        });
+        goes();
+        meet_the_absence(&pair);
+        comes();
+        hear_each_other(&pair, c"after", "once the device is back");
+        for alive in &alive {
+            assert_eq!(alive.told().1, 0, "{endpoint:?}: a member told gone");
+        }
+        drop((alive, pair));
+        ip("link del wzmove0");
+    }
+}
+
+/// A device deleted and made again under its name, with the address it had or another, takes no
+/// member from its group either: the group's link is laid on it beneath the session, which knows
+/// its peer and the peer's tokens all along. Turned red by a link that ends where another device
+/// took its own's place (`GroupReceive::look_at_interface`), whose session tells its own watchers
+/// the peer gone and then there again.
+#[cfg(feature = "liveliness")]
+#[test]
+#[ignore = "builds a network of its own (Layer M runs it)"]
+fn a_device_made_again_takes_no_member_from_its_group() {
+    let _program = crate::programs::admit();
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_device_made_again_takes_no_member_from_its_group),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    for (endpoint, address, other) in [
+        (
+            c"udp/239.255.77.87:7447#iface=wzmove0",
+            "10.251.40.1/24",
+            "10.251.40.2/24",
+        ),
+        (
+            c"udp/[ff05::4d57]:7447#iface=wzmove0",
+            "fd00:77:8a::1/64",
+            "fd00:77:8a::2/64",
+        ),
+    ] {
+        for then in [address, other] {
+            keeps_its_members(
+                endpoint,
+                address,
+                || ip("link del wzmove0"),
+                || device("wzmove0", &[then]),
+            );
         }
     }
 }
@@ -577,25 +646,38 @@ fn a_device_down_for_a_while_takes_no_member_from_its_group() {
 /// The far ends of the links `session` holds, as `z_link_dst` names them.
 #[cfg(feature = "connectivity")]
 fn far_ends(session: &z_owned_session_t) -> Vec<String> {
+    link_ends(session).into_iter().map(|[_, far]| far).collect()
+}
+
+/// The near end and the far one of each link `session` holds, as `z_link_src` and `z_link_dst`
+/// name them.
+#[cfg(feature = "connectivity")]
+fn link_ends(session: &z_owned_session_t) -> Vec<[String; 2]> {
     use wz_capi_pico::connectivity::{
-        z_closure_link, z_closure_link_move, z_info_links, z_link_dst, z_loaned_link_t,
+        z_closure_link, z_closure_link_move, z_info_links, z_link_dst, z_link_src, z_loaned_link_t,
     };
     use wz_capi_pico::{
         z_owned_string_t, z_string_data, z_string_drop, z_string_len, z_string_loan, z_string_move,
     };
     unsafe extern "C" fn on_link(link: *mut z_loaned_link_t, context: *mut c_void) {
-        let mut out: z_owned_string_t = std::mem::zeroed();
-        assert_eq!(z_link_dst(link, &mut out), Z_OK);
-        let string = z_string_loan(&out);
-        let (data, len) = (z_string_data(string), z_string_len(string));
-        let bytes = std::slice::from_raw_parts(data.cast::<u8>(), len).to_vec();
-        z_string_drop(z_string_move(&mut out));
-        let ends = &*context.cast_const().cast::<Mutex<Vec<String>>>();
+        let text = |read: unsafe extern "C" fn(
+            *const z_loaned_link_t,
+            *mut z_owned_string_t,
+        ) -> ZResult| {
+            let mut out: z_owned_string_t = std::mem::zeroed();
+            assert_eq!(read(link, &mut out), Z_OK);
+            let string = z_string_loan(&out);
+            let (data, len) = (z_string_data(string), z_string_len(string));
+            let bytes = std::slice::from_raw_parts(data.cast::<u8>(), len).to_vec();
+            z_string_drop(z_string_move(&mut out));
+            String::from_utf8(bytes).expect("a locator of UTF-8")
+        };
+        let ends = &*context.cast_const().cast::<Mutex<Vec<[String; 2]>>>();
         ends.lock()
             .unwrap()
-            .push(String::from_utf8(bytes).expect("a locator of UTF-8"));
+            .push([text(z_link_src), text(z_link_dst)]);
     }
-    let ends: Mutex<Vec<String>> = Mutex::default();
+    let ends: Mutex<Vec<[String; 2]>> = Mutex::default();
     // SAFETY: a local closure whose context outlives the walk, which consumes it.
     unsafe {
         let mut each = std::mem::zeroed();
@@ -619,7 +701,7 @@ fn far_ends(session: &z_owned_session_t) -> Vec<String> {
 /// A group on a device that stays while its IPv6 address goes for another: each member is known to
 /// the other by the address the device holds now. The kernel refuses no send from the one it lost,
 /// so the members hear each other all along. Turned red by a member that does not ask for the
-/// address again at its beacon (`wz_runtime_posix::interfaces::name_moved`).
+/// address again at its beacon (`wz_runtime_posix::interfaces::standing`).
 #[cfg(feature = "connectivity")]
 #[test]
 #[ignore = "builds a network of its own (Layer M runs it)"]
@@ -647,4 +729,180 @@ fn a_member_sends_from_the_ipv6_address_its_device_holds_now() {
     ip("addr del fd00:77:87::1/64 dev wzmove0");
     known_by("[fd00:77:87::2]");
     hear_each_other(&pair, c"after", "from the address the device holds now");
+}
+
+/// A group left to the host: the endpoint of the member that leaves it, that of the one that names
+/// the device it is joined on, and the addresses of the devices there are.
+#[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+struct Left {
+    endpoint: &'static CStr,
+    by_name: &'static CStr,
+    /// The address of a device without a carrier, of one that is down, of one that carries no
+    /// multicast, of the first that is fit, and of the one behind it.
+    addresses: [&'static str; 5],
+    /// One of the other family, which the group is not carried on.
+    other_family: &'static str,
+}
+
+/// A member whose endpoint leaves the group's device to the host (`#iface=auto`) is in the group on
+/// the first device that is up with a carrier, carries multicast, is no loopback and holds an
+/// address of the group's family, as the host lists them: it hears and is heard by a member that names that
+/// device, and its link names it too. The session opens under `listen-in-background`
+/// whichever device there is, so an open that answers tells nothing of it. Turned red by a word read
+/// as the name of a device the host has not, and by a device taken that is not fit or is behind.
+#[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+#[test]
+#[ignore = "builds a network of its own (Layer M runs it)"]
+fn a_group_left_to_the_host_is_joined_on_its_first_fit_device() {
+    let _program = crate::programs::admit();
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_group_left_to_the_host_is_joined_on_its_first_fit_device),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    // The network's own, ahead of the test's.
+    ip("link del wzhost0");
+    for left in [
+        Left {
+            endpoint: c"udp/239.255.77.87:7447#iface=auto",
+            by_name: c"udp/239.255.77.87:7447#iface=wzauto4",
+            addresses: [
+                "10.251.40.6/32",
+                "10.251.40.1/32",
+                "10.251.40.2/32",
+                "10.251.40.4/32",
+                "10.251.40.5/32",
+            ],
+            other_family: "fd00:77:90::3/128",
+        },
+        Left {
+            endpoint: c"udp/[ff05::4d57]:7447#iface=auto",
+            by_name: c"udp/[ff05::4d57]:7447#iface=wzauto4",
+            addresses: [
+                "fd00:77:90::6/128",
+                "fd00:77:90::1/128",
+                "fd00:77:90::2/128",
+                "fd00:77:90::4/128",
+                "fd00:77:90::5/128",
+            ],
+            other_family: "10.251.40.3/32",
+        },
+    ] {
+        let [unplugged, down, silent, fit, behind] = left.addresses;
+        let names = [
+            "wzauto0", "wzauto1", "wzauto2", "wzauto3", "wzauto4", "wzauto5",
+        ];
+        for (name, address) in
+            names
+                .iter()
+                .zip([unplugged, down, silent, left.other_family, fit, behind])
+        {
+            device(name, &[address]);
+        }
+        ip("link set wzauto0 carrier off");
+        stall::until("the device to be without a carrier", || {
+            told("link", "wzauto0").contains("NO-CARRIER")
+        });
+        ip("link set wzauto1 down");
+        ip("link set wzauto2 multicast off");
+        let pair = [
+            Member::stating(left.endpoint, &[(c"listen-in-background", c"on")]),
+            Member::of(left.by_name),
+        ];
+        hear_each_other(&pair, c"auto", "on the first fit device");
+        #[cfg(feature = "connectivity")]
+        for [near, _] in link_ends(&pair[0].session) {
+            assert!(near.ends_with("#iface=wzauto4"), "{near}");
+        }
+        drop(pair);
+        for name in names {
+            ip(&format!("link del {name}"));
+        }
+    }
+}
+
+/// A member whose endpoint leaves the group's device to the host waits for the first fit device
+/// under `listen-in-background` where there is none, as one waits for the device its endpoint names,
+/// and stays on it: gone and back it is that device the group is on again, though another came
+/// meanwhile. A device called `auto` is the one the word names. The CONTROL is the open without the
+/// policy, which answers where there is no fit device what it answers of a name no device has.
+/// Turned red by a device chosen at the open alone, by one chosen anew at each join, and by the word
+/// read ahead of a device's name.
+#[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+#[test]
+#[ignore = "builds a network of its own (Layer M runs it)"]
+fn a_group_left_to_the_host_waits_for_a_fit_device_and_stays_on_it() {
+    let _program = crate::programs::admit();
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_group_left_to_the_host_waits_for_a_fit_device_and_stays_on_it),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    // The network's own, which is fit.
+    ip("link del wzhost0");
+    let behind = &[(c"listen-in-background", c"on")];
+    let left = c"udp/239.255.77.88:7447#iface=auto";
+    let refused = open_answer(left);
+    assert_ne!(refused, Z_OK, "no device is fit");
+    assert_eq!(
+        refused,
+        open_answer(c"udp/239.255.77.88:7447#iface=wzauto1")
+    );
+
+    let waiting = Member::stating(left, behind);
+    device("wzauto1", &["10.251.41.1/24"]);
+    let pair = [waiting, Member::of(c"udp/239.255.77.88:7447#iface=wzauto1")];
+    hear_each_other(&pair, c"came", "on the first device that came");
+    ip("link del wzauto1");
+    meet_the_absence(&pair);
+    device("wzauto2", &["10.251.42.1/24"]);
+    device("wzauto1", &["10.251.41.2/24"]);
+    hear_each_other(&pair, c"back", "on the device they were on");
+    drop(pair);
+
+    device("auto", &["10.251.43.1/24"]);
+    let member = Member::stating(left, behind);
+    stall::until(
+        "the member to be in the group on the device called so",
+        || is_joined("auto", "239.255.77.88"),
+    );
+    assert!(!is_joined("wzauto2", "239.255.77.88"), "CONTROL");
+    drop(member);
+}
+
+/// What the open of a peer in the group `endpoint` names answers where nothing goes on without it
+/// (`listen-in-background` off).
+#[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+fn open_answer(endpoint: &CStr) -> ZResult {
+    // SAFETY: every value is made here and handed on by move, and the drop of a session no open
+    // made is none.
+    unsafe {
+        let mut cfg = config_of(endpoint, &[(c"listen-in-background", c"off")]);
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        let answer = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
+        z_session_drop(z_session_move(&mut session));
+        answer
+    }
+}
+
+/// Whether the device `name` is in the group of address `group`, as the host tells it.
+#[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+fn is_joined(name: &str, group: &str) -> bool {
+    told("maddr", name).contains(group)
+}
+
+/// What the host tells of the device `name` as `object`: its link, or the groups it is in.
+#[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+fn told(object: &str, name: &str) -> String {
+    let told = Command::new("ip")
+        .args([object, "show", "dev", name])
+        .output()
+        .expect("run ip");
+    String::from_utf8_lossy(&told.stdout).into_owned()
 }

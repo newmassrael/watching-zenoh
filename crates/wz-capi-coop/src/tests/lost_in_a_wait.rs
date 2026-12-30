@@ -450,6 +450,55 @@ fn a_get_whose_deadline_passes_in_its_wait_is_told_by_its_callback_alone() {
     });
 }
 
+/// The report of a get whose request waited for the session's one link names that link by what ended
+/// the wait: cut off where the peer left or the session closed in it. Turned red by an entry left
+/// as the decision noted it where no write comes back to the link, as no wait of a closed session
+/// does (`ReportedLegs::left_waiting`).
+#[cfg(all(
+    feature = "query",
+    feature = "link-report",
+    feature = "threads",
+    not(wz_in_place)
+))]
+#[test]
+fn a_waiting_gets_report_names_its_one_link_by_what_ended_the_wait() {
+    use wz_session_core::link_report::LinkOutcome;
+    each_seed(|seed| {
+        for closes in [false, true] {
+            let sim = Sim::new(seed);
+            let (_router, engine) = session_of(&sim, Session::Client, SendWithoutLink::Refuse);
+            let ended = if closes {
+                sim.withhold_room(STAND_IN_AT);
+                let closed_at = Rc::new(Cell::new(None));
+                let (mark, clock) = (Rc::clone(&closed_at), sim.clock());
+                let session = EngineHold::downgrade(&engine);
+                sim.beside_withheld_room(move || {
+                    let engine = session.upgrade().expect("the test holds the session");
+                    mark.set(Some(clock.now_us()));
+                    wz_capi_port::SessionDrive::close(&*engine);
+                });
+                closed_at
+            } else {
+                leaves_in_the_next_wait(&sim, &engine, Leaves::Reset)
+            };
+            let noted = (0..FILL)
+                .find_map(|_| {
+                    let report = crate::tests::Reported::with_room(2);
+                    let options = super::get::remote_get().with_link_report(&report);
+                    let _ = super::get::ask(&engine, KEY, &options, None);
+                    ended.get().map(|_| report.entries())
+                })
+                .expect("CONTROL: a request waits for the link");
+            let outcomes: Vec<LinkOutcome> = noted.iter().map(|entry| entry.2).collect();
+            assert_eq!(
+                outcomes,
+                [LinkOutcome::Aborted],
+                "seed {seed:#x}, closes: {closes}"
+            );
+        }
+    });
+}
+
 /// A put that failed on the client's one link, whose peer left as `leaves` says, names that link and
 /// what ended it, whether the put met the end or came after one that did; and one answered as sent
 /// names none.
@@ -531,6 +580,46 @@ fn a_put_made_as_the_link_had_ended_is_answered_as_one_made_after() {
     }
     let wrong = wrong.into_inner();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A client's call whose message is the first over a link its peer reset, before the session read the
+/// end, tells the reset, and a declaration made next, refused for the same link, tells it too. Turned
+/// red by a call that notes no link, or by a next one that waits for the read to say why.
+#[cfg(all(feature = "call-cause", feature = "query"))]
+#[test]
+fn the_calls_after_a_links_reset_tell_it_before_the_session_reads_it() {
+    use wz_capi_port::SessionApi as _;
+    use wz_session_core::link::LinkCauseKind;
+    let kind =
+        || wz_session_core::write_failure::take().map(|noted| (noted.links, noted.cause.kind));
+    let reset = Some((1, LinkCauseKind::Reset));
+    each_seed(|seed| {
+        for asks in [false, true] {
+            let sim = Sim::new(seed);
+            let (router, engine) = session_of(&sim, Session::Client, SendWithoutLink::Refuse);
+            router.freeze();
+            leave_stream_beside(STAND_IN_AT, Leaves::Reset);
+            wz_session_core::write_failure::forget();
+            let refused = if asks {
+                let options = super::get::remote_get();
+                super::get::ask(&engine, KEY, &options, None).0.is_err()
+            } else {
+                engine.acquire_keyexpr("demo/first").is_err()
+            };
+            assert!(refused, "asks {asks}, seed {seed:#x}");
+            assert_eq!(kind(), reset, "asks {asks}, seed {seed:#x}");
+            if engine.declaration_unlinked() {
+                engine.note_refusing_links();
+            } else {
+                assert!(
+                    asks,
+                    "a declaration its link refused leaves none to tell the next"
+                );
+                assert!(engine.acquire_keyexpr("demo/next").is_err());
+            }
+            assert_eq!(kind(), reset, "the next, asks {asks}, seed {seed:#x}");
+        }
+    });
 }
 
 /// Every way a peer leaves.

@@ -595,24 +595,42 @@ fn a_put_a_window_holds_when_its_link_drops_is_lost_with_the_link() {
 
 /// Every message the client's link took and its stream did not is counted lost once as the link
 /// ends, whatever its put was answered and wherever the link held it: in the batch a window holds
-/// open, or in a frame handed over that the stream had no room for. The peer hears none of them.
-/// The CONTROL is a put answered as sent that is not counted while the link stands. Turned red by a
-/// link that ends with frames it has not written and counts none of their messages
-/// (`LinkTx::count_unwritten`).
-#[cfg(feature = "session-counts")]
+/// open, or in a frame handed over that the stream had no room for, which the session counts among
+/// its frames too. The peer hears none of them. The puts stop at the first refused, whose wait is
+/// within the lease, so the link ends by its stream's end and not by its silence. The CONTROL is a
+/// put answered as sent that is not counted while the link stands. Turned red by a link that ends
+/// with frames it has not written and counts none of them (`LinkTx::count_unwritten`).
+#[cfg(feature = "link-facts")]
 #[test]
 fn what_a_full_link_held_as_it_ended_is_counted_lost() {
     use wz_capi_port::BatchStep;
     /// More puts than the link holds frames of.
     const PUTS: u64 = 8;
+    // The messages the client's face lost over every life of its link.
     let lost = |side: &IpEngine| {
+        let (_, _, facts) = side.face_link_facts_at(0).expect("the client's link is up");
+        let of_link = facts.messages_lost_every_life.expect("the face counts");
+        #[cfg(feature = "session-counts")]
+        assert_eq!(
+            wz_capi_port::SessionApi::session_counts(side)
+                .expect("an open session reads its counts")
+                .messages_lost,
+            of_link,
+            "one count, asked at two places"
+        );
+        of_link
+    };
+    // The frames of every link of the session, whose own count goes with it.
+    #[cfg(feature = "session-counts")]
+    let frames = |side: &IpEngine| {
         wz_capi_port::SessionApi::session_counts(side)
             .expect("an open session reads its counts")
-            .messages_lost
+            .frames_lost
     };
     for window in [false, true] {
         for bytes in [8, 300] {
             each_seed(|seed| {
+                let case = format!("seed {seed:#x}: window {window}, {bytes} bytes");
                 let (sim, (listener, heard), (client, _), at) = linked(seed);
                 let before = lost(&client);
                 if window {
@@ -620,13 +638,14 @@ fn what_a_full_link_held_as_it_ended_is_counted_lost() {
                 }
                 sim.withhold_room(LISTENER_AT);
                 let sent = (0..PUTS)
-                    .filter(|_| put(&client, &vec![0x5a; bytes]).is_ok())
+                    .take_while(|_| put(&client, &vec![0x5a; bytes]).is_ok())
                     .count() as u64;
-                let refused = lost(&client) - before;
-                assert!(
-                    sent > 0 && refused < PUTS,
-                    "CONTROL: seed {seed:#x}: {sent} sent, {refused} counted lost"
-                );
+                let refused = u64::from(sent < PUTS);
+                let standing = lost(&client);
+                #[cfg(feature = "session-counts")]
+                let frames_standing = frames(&client);
+                assert!(sent > 0, "CONTROL: {case}: none taken");
+                assert_eq!(standing - before, refused, "CONTROL: {case}: {sent} sent");
                 sim.end_stream_at(at);
                 sim.turns_until("the client to dial its link again", || {
                     sim.dialled(DIALLER_HOST, LISTENER_AT).made == 2
@@ -637,15 +656,226 @@ fn what_a_full_link_held_as_it_ended_is_counted_lost() {
                     let _ = client.batch_all(BatchStep::Stop);
                 }
                 sim.turns_to_rest();
-                assert!(heard_of(&heard).is_empty(), "CONTROL: seed {seed:#x}");
-                assert_eq!(
-                    lost(&client) - before,
-                    PUTS,
-                    "seed {seed:#x}: window {window}, {bytes} bytes: {sent} sent, {refused} refused"
+                assert!(heard_of(&heard).is_empty(), "CONTROL: {case}");
+                let ended = lost(&client);
+                assert_eq!(ended - before, sent + refused, "{case}: {sent} sent");
+                #[cfg(feature = "session-counts")]
+                assert!(
+                    window || frames(&client) > frames_standing,
+                    "{case}: the frame held is counted"
                 );
             });
         }
     }
+}
+
+/// Every reply the client made to a query whose peer reads nothing is counted lost once, over the
+/// lives of its face, by the time the link that ended comes up again: those it was told went, which
+/// the session or the link held, and those it was refused, whose program can make them no more. So
+/// it is whether the query ended behind them or the program keeps it past the link, and what it lets
+/// go of then counts nothing again. The CONTROL is a reply of each kind, and that no refused one is
+/// counted while the link stands and may still take it. Turned red by a refused reply that waits for
+/// its query's Final to leave (`FinalHolds::refused_lost_with`), by one no Final's walk counts, or by
+/// one counted at both.
+#[cfg(all(wz_owes_answers, feature = "query", feature = "link-facts"))]
+#[test]
+fn the_replies_refused_on_a_link_that_ends_are_counted_lost_once() {
+    use super::queryable::{declare, reply_own};
+    /// More replies than the session and the link hold.
+    const REPLIES: u8 = 64;
+    const ASKED: &str = "demo/ask/x";
+    let lost = |side: &IpEngine| {
+        messages_lost(side)
+            .and_then(|(_, every_life)| every_life)
+            .expect("the client's link is up")
+    };
+    for keeps in [false, true] {
+        each_seed(|seed| {
+            let case = format!("seed {seed:#x}, kept {keeps}");
+            let (sim, (listener, _), (client, _), at) = linked(seed);
+            let told = Arc::new(Mutex::new((Vec::new(), None)));
+            let into = told.clone();
+            declare(client.holder(), ASKED, move |engine, query, row| {
+                let kept = keeps
+                    .then(|| engine.keep_query(row).expect("room to keep the query"))
+                    .flatten();
+                let made: Vec<_> = (0..REPLIES)
+                    .map(|number| reply_own(engine, query, row, &[number; 100]).is_ok())
+                    .collect();
+                *into.lock().unwrap() = (made, kept);
+            });
+            sim.turns_to_rest();
+            let before = lost(&client);
+            sim.withhold_room(LISTENER_AT);
+            let mut ask = wz_session_core::query_options::QueryOptions::get();
+            ask.timeout_ms = 60_000;
+            let wire = WireKey::literal();
+            let order =
+                wz_capi_port::GetOrder::plain(ASKED, &wire, wz_capi_port::GetOf::Query(ask.ask()));
+            let reply = wz_capi_port::ReplyCallback::shared(|_| ());
+            listener
+                .issue_get(&order, None, reply)
+                .expect("a get the link carries");
+            sim.turns_until("the callback to return", || {
+                !told.lock().unwrap().0.is_empty()
+            });
+            let (made, kept) = core::mem::take(&mut *told.lock().unwrap());
+            let went = made.iter().filter(|went| **went).count();
+            assert!(went > 0 && went < made.len(), "CONTROL: {case}: {went}");
+            assert!(
+                lost(&client) - before < u64::from(REPLIES),
+                "CONTROL: {case}: some may be made again"
+            );
+            sim.end_stream_at(at);
+            sim.turns_until("the client to dial its link again", || {
+                sim.dialled(DIALLER_HOST, LISTENER_AT).made == 2
+            });
+            sim.give_room(LISTENER_AT);
+            sim.turns_until("the link to come up again", || both_up(&listener, &client));
+            sim.turns_to_rest();
+            let ended = lost(&client) - before;
+            if let Some(row) = kept {
+                client.release_query(row);
+                sim.turns_to_rest();
+            }
+            let let_go = lost(&client) - before;
+            // The Final of an answer whose link stood as it ended is one message more.
+            let all = u64::from(REPLIES) + u64::from(!keeps);
+            assert_eq!(ended, all, "{case}: {went} went");
+            assert_eq!(let_go, all, "{case}: nothing twice");
+        });
+    }
+}
+
+/// The replies a program was refused on several queries it had kept, outside every callback, are each
+/// counted lost once as the link ends, whether it let go of the queries before, whose Finals then wait
+/// behind one another for the link's room, or after. The CONTROL is a refused reply of each query.
+/// Turned red by the count of the one query whose Final came to its turn
+/// (`FinalHolds::refused_lost_with`).
+#[cfg(all(wz_owes_answers, feature = "query", feature = "link-facts"))]
+#[test]
+fn the_replies_refused_of_several_kept_queries_are_counted_lost_once() {
+    use super::queryable::{declare, reply_kept};
+    const REPLIES: u8 = 64;
+    const ASKS: usize = 3;
+    const ASKED: &str = "demo/ask/x";
+    let lost = |side: &IpEngine| {
+        messages_lost(side)
+            .and_then(|(_, every_life)| every_life)
+            .expect("the client's link is up")
+    };
+    for lets_go_first in [false, true] {
+        each_seed(|seed| {
+            let case = format!("seed {seed:#x}, let go first {lets_go_first}");
+            let (sim, (listener, _), (client, _), at) = linked(seed);
+            let rows = Arc::new(Mutex::new(Vec::new()));
+            let into = rows.clone();
+            declare(client.holder(), ASKED, move |engine, _query, row| {
+                let kept = engine.keep_query(row).expect("room to keep the query");
+                into.lock().unwrap().extend(kept);
+            });
+            sim.turns_to_rest();
+            for _ in 0..ASKS {
+                let mut ask = wz_session_core::query_options::QueryOptions::get();
+                ask.timeout_ms = 60_000;
+                let wire = WireKey::literal();
+                let of = wz_capi_port::GetOf::Query(ask.ask());
+                let order = wz_capi_port::GetOrder::plain(ASKED, &wire, of);
+                listener
+                    .issue_get(&order, None, wz_capi_port::ReplyCallback::shared(|_| ()))
+                    .expect("a get the link carries");
+            }
+            sim.turns_until("each query to be kept", || {
+                rows.lock().unwrap().len() == ASKS
+            });
+            let rows = core::mem::take(&mut *rows.lock().unwrap());
+            sim.turns_to_rest();
+            let before = lost(&client);
+            sim.withhold_room(LISTENER_AT);
+            for row in &rows {
+                let went = (0..REPLIES)
+                    .filter(|number| reply_kept(&client, *row, ASKED, &[*number; 100]).is_ok())
+                    .count();
+                assert!(went < usize::from(REPLIES), "CONTROL: {case}: {went}");
+            }
+            if lets_go_first {
+                rows.iter().for_each(|row| client.release_query(*row));
+            }
+            sim.end_stream_at(at);
+            sim.turns_until("the client to dial its link again", || {
+                sim.dialled(DIALLER_HOST, LISTENER_AT).made == 2
+            });
+            sim.give_room(LISTENER_AT);
+            sim.turns_until("the link to come up again", || both_up(&listener, &client));
+            sim.turns_to_rest();
+            let ended = lost(&client) - before;
+            if !lets_go_first {
+                rows.iter().for_each(|row| client.release_query(*row));
+                sim.turns_to_rest();
+            }
+            let let_go = lost(&client) - before;
+            // The Final of each let go of while the link stood is one message more.
+            let each = u64::from(REPLIES) + u64::from(lets_go_first);
+            let all = each * ASKS as u64;
+            assert_eq!((ended, let_go), (all, all), "{case}");
+        });
+    }
+}
+
+/// A declaration the client's link took and its stream did not is counted lost once as the link ends,
+/// and its peer hears it all the same: the link dialled again tells it anew. The CONTROL is that none
+/// is counted while the link stands. Turned red by a link that ends with frames it has not written and
+/// counts none of them (`LinkTx::count_unwritten`).
+#[cfg(feature = "link-facts")]
+#[test]
+fn a_declaration_a_full_link_held_is_counted_lost_and_told_again() {
+    const LATE: &str = "demo/late";
+    let lost = |side: &IpEngine| {
+        messages_lost(side)
+            .and_then(|(_, every_life)| every_life)
+            .expect("the client's link is up")
+    };
+    each_seed(|seed| {
+        let (sim, (listener, _), (client, _), at) = linked(seed);
+        let before = lost(&client);
+        sim.withhold_room(LISTENER_AT);
+        let heard = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+        let into = heard.clone();
+        client
+            .declare_entity_on_wire(
+                LATE,
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push(sample.payload.to_vec());
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        assert_eq!(lost(&client), before, "CONTROL: seed {seed:#x}");
+        sim.end_stream_at(at);
+        sim.turns_until("the client to dial its link again", || {
+            sim.dialled(DIALLER_HOST, LISTENER_AT).made == 2
+        });
+        sim.give_room(LISTENER_AT);
+        sim.turns_until("the link to come up again", || both_up(&listener, &client));
+        sim.turns_to_rest();
+        assert_eq!(lost(&client) - before, 1, "seed {seed:#x}");
+        listener
+            .publish_on_wire_all(
+                LATE,
+                &WireKey::literal(),
+                b"late",
+                &PublishOptions::put().with_locality(Locality::Remote),
+            )
+            .expect("a put the link carries");
+        sim.turns_until("the client to hear the put", || {
+            !heard_of(&heard).is_empty()
+        });
+        assert_eq!(heard_of(&heard), [b"late"], "seed {seed:#x}");
+    });
 }
 
 /// What `side` says of its one link: the messages it lost in its current life, and over every

@@ -217,12 +217,7 @@ pub(crate) fn life_refusal(engine: &crate::session::Engine) -> ZResult {
     let life = engine.life();
     #[cfg(feature = "app-transport")]
     if life.is_in_program_call() {
-        #[cfg(feature = "call-cause")]
-        crate::call_cause::because(
-            Z_ERR_TRANSPORT_TX_FAILED,
-            crate::call_cause::Why::of(wz_session_core::link::LinkCauseKind::WrongState),
-        );
-        return Z_ERR_TRANSPORT_TX_FAILED;
+        return crate::session::refused_in_call();
     }
     if life.is_closed() {
         Z_ERR_SESSION_CLOSED
@@ -8482,9 +8477,11 @@ mod tests {
     /// A put through a publisher reads no row of its session beside the send's own take: its QoS
     /// and the packed id of its encoding are the handle's, so neither a put with options nor a bare
     /// one asks the engine for its filter's row, nor does one whose declared encoding has a schema
-    /// where its filter holds the put back: the body is made for a put that is sent. Turned red by
-    /// a put that reads its facts from the row, or that is filled before its filter is asked. The
-    /// CONTROL, a schema read for a put that is sent, is `crate::publication`'s
+    /// where its filter holds the put back: the body is made for a put that is sent. The session has
+    /// no read task: a filter's first put that finds the session held is judged by its send alone,
+    /// and has its body made (`wz_capi_coop::Session::holds_back`). Turned red by a put that reads
+    /// its facts from the row, or that is filled before its filter is asked. The CONTROL, a schema
+    /// read for a put that is sent, is `crate::publication`'s
     /// `a_declared_schema_is_read_once_for_each_put`.
     #[cfg(feature = "peer")]
     #[test]
@@ -8500,10 +8497,10 @@ mod tests {
             z_encoding_set_schema_from_substr, z_owned_encoding_t,
         };
         use crate::session::{
-            listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
+            listening_unread_on_loopback, z_session_drop, z_session_loan, z_session_move,
         };
 
-        let mut session = listening_on_loopback();
+        let mut session = listening_unread_on_loopback();
         // SAFETY: the session is live and owned by this frame.
         let loaned_session = unsafe { z_session_loan(&session) };
         // Declared with the encoding `text/plain`, and with a schema when `schema` says, on `key`.

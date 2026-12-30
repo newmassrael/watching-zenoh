@@ -55,7 +55,14 @@ pub(crate) use code_at as refusal_code;
 #[inline(never)]
 pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
     use crate::call_cause::{because, Why};
-    because(code_at(refusal, door), Why::of(kind_at(refusal, door)))
+    use wz_session_core::link::LinkCauseKind;
+    let kind = kind_at(refusal, door);
+    // One a link refused is told as the engine noted that link.
+    let links = wz_session_core::write_failure::take().filter(|_| kind == LinkCauseKind::Other);
+    because(
+        code_at(refusal, door),
+        links.map_or(Why::of(kind), Why::of_links),
+    )
 }
 
 /// Why the engine refused a call at `door`, apart from every other cause the door answers the same
@@ -76,10 +83,10 @@ fn kind_at(refusal: Refusal, door: Door) -> wz_session_core::link::LinkCauseKind
         Refusal::TableFull | Refusal::NoEntityId => LinkCauseKind::EntityLimit,
         Refusal::NoRoom => LinkCauseKind::NoMemory,
         Refusal::Closed | Refusal::NotStarted => LinkCauseKind::WrongState,
-        Refusal::KeyTooLong
-        | Refusal::ExceedsCapacity
-        | Refusal::Unavailable
-        | Refusal::GroupsPastBound => LinkCauseKind::Other,
+        Refusal::KeyTooLong => LinkCauseKind::TooLong,
+        Refusal::ExceedsCapacity | Refusal::Unavailable | Refusal::GroupsPastBound => {
+            LinkCauseKind::Other
+        }
         Refusal::NotBuilt
         | Refusal::NotHonoured(_)
         | Refusal::KeyHoldsFull
@@ -262,7 +269,7 @@ mod tests {
             assert_eq!(told(Refusal::TableFull, door), LinkCauseKind::EntityLimit);
             assert_eq!(told(Refusal::NoRoom, door), LinkCauseKind::NoMemory);
             assert_eq!(told(Refusal::Closed, door), LinkCauseKind::WrongState);
-            assert_eq!(told(Refusal::KeyTooLong, door), LinkCauseKind::Other);
+            assert_eq!(told(Refusal::KeyTooLong, door), LinkCauseKind::TooLong);
             assert_eq!(told(Refusal::KeyHoldsFull, door), LinkCauseKind::Unstated);
         }
         let code = guarded(|| {

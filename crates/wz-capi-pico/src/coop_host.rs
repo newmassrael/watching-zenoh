@@ -447,15 +447,15 @@ mod scouting {
     /// The group is asked from a socket of its family, IPv4 or IPv6, as the window binds it. The
     /// window is `budget_ms` of `clock`: the host's, or the time base the scout's config names.
     /// Each datagram is read into the first `longest` of `bytes`, the caller's, and the Hello it
-    /// carries handed to `on_hello` with the bytes past it. Whether the window had a socket to ask
-    /// from.
+    /// carries handed to `on_hello` with the bytes past it. Why the window had no socket to ask
+    /// from, where it had none.
     pub(crate) fn scout_window<C: wz_capi_coop::ClockSource>(
         clock: &C,
         ask: ScoutAsk,
         bytes: &mut [u8],
         longest: usize,
         on_hello: impl FnMut(HeldHello<'_>, &mut [u8]),
-    ) -> bool {
+    ) -> Result<(), wz_session_core::transport_refusal::LinkOpenError> {
         wz_capi_coop::scout_datagram::scout_window::<Datagram, _>(
             clock, ask, bytes, longest, on_hello,
         )

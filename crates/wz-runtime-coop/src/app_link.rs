@@ -129,7 +129,7 @@ use wait_turns as wait;
 /// (`wz_session_core::app_transport`).
 #[cfg(any(unix, windows))]
 mod wait_parked {
-    use crate::atomic::{AtomicBool, AtomicU32, Ordering};
+    use crate::atomic::{AtomicU32, Ordering};
     use crate::kept::Shared;
     use crate::session_drive::WakePlace;
     use core::alloc::Layout;
@@ -251,24 +251,31 @@ mod wait_parked {
         }
     }
 
-    /// The count of the wakes a link has had and its waiters ([`Gate`]), whether the stack's wake
-    /// was woken since a wait last took it, the wake of another stack's that each of these wakes
-    /// as well ([`Waits::wake_beside`]), and whether that wake was written since the wait over it
-    /// last ended ([`Waits::beside_waited`]).
+    /// In [`LinkWake::marks`], that the stack's wake was woken since a wait last took it.
+    const WOKEN: u32 = 1;
+    /// In [`LinkWake::marks`], that the wake beside was written since the wait over it last ended
+    /// ([`Waits::beside_waited`]).
+    const BESIDE_WRITTEN: u32 = 2;
+    /// One datagram a link lost, above the two marks.
+    const NOT_MADE: u32 = 4;
+
+    /// The count of the wakes a link has had and its waiters ([`Gate`]), the wake of another
+    /// stack's that each of these wakes as well ([`Waits::wake_beside`]), and one word of the two
+    /// wakes' marks and, above them, of the datagrams the links lost since they were last asked:
+    /// here as the wake is what every link of a session, and the session, hold in common. Each
+    /// change of the word is a read and a write in one, so none undoes another's.
     struct LinkWake {
         gate: Gate,
-        woken: AtomicBool,
+        marks: AtomicU32,
         beside: Mutex<Option<Waker>, RawLock>,
-        beside_written: AtomicBool,
     }
 
     impl LinkWake {
         fn new() -> Self {
             Self {
                 gate: Gate::new(),
-                woken: AtomicBool::new(false),
+                marks: AtomicU32::new(0),
                 beside: Mutex::const_new(RawLock::new(), None),
-                beside_written: AtomicBool::new(false),
             }
         }
 
@@ -283,10 +290,13 @@ mod wait_parked {
         /// With no waiter counted and the wake beside
         /// written or none named, no lock is taken.
         fn wake(&self) {
-            // A swap, not a compare: one left out still publishes what its caller marked before
-            // it to the wait's own swap in `Waits::beside_waited`. Made before the lock, so a
-            // wake that finds the wake beside written takes none.
-            if self.gate.wake() & BESIDE == 0 || self.beside_written.swap(true, Ordering::AcqRel) {
+            if self.gate.wake() & BESIDE == 0 {
+                return;
+            }
+            // Written whether it stands or not: one left out still publishes what its caller marked
+            // before it to the wait's own write in `Waits::beside_waited`. Made before the lock, so
+            // a wake that finds the wake beside written takes none.
+            if self.marks.fetch_or(BESIDE_WRITTEN, Ordering::AcqRel) & BESIDE_WRITTEN != 0 {
                 return;
             }
             if let Some(beside) = self.beside.lock().as_ref() {
@@ -345,7 +355,7 @@ mod wait_parked {
         // SAFETY: the waker's count holds the wake for this call.
         let wake = unsafe { wake_at(word).as_ref() };
         if word.addr() & STACK_BIT != 0 {
-            wake.woken.store(true, Ordering::Release);
+            wake.marks.fetch_or(WOKEN, Ordering::Release);
         }
         wake.wake();
     }
@@ -500,8 +510,9 @@ mod wait_parked {
 
         /// Whether the stack's wake was woken since a wait last took it; taking it makes it quiet.
         pub(super) fn take_woken(&self) -> bool {
-            self.lent()
-                .is_some_and(|(_, wake)| wake.woken.swap(false, Ordering::AcqRel))
+            self.lent().is_some_and(|(_, wake)| {
+                wake.marks.fetch_and(!WOKEN, Ordering::AcqRel) & WOKEN != 0
+            })
         }
 
         /// Wait for the stack's wake, for at most `within_ms` of the host's time: `false` once that
@@ -540,15 +551,35 @@ mod wait_parked {
         /// finds; lowered after the look, it would be lost.
         pub(super) fn beside_waited(&self) {
             if let Some((_, wake)) = self.lent() {
-                wake.beside_written.swap(false, Ordering::AcqRel);
+                wake.marks.fetch_and(!BESIDE_WRITTEN, Ordering::AcqRel);
             }
+        }
+
+        /// Count a datagram a link of these lost.
+        #[cold]
+        pub(super) fn count_not_made(&self) {
+            if let Some((_, wake)) = self.lent() {
+                wake.marks.fetch_add(NOT_MADE, Ordering::Relaxed);
+            }
+        }
+
+        /// The datagrams lost since the last take, counted anew from here.
+        pub(super) fn take_not_made(&self) -> u32 {
+            self.lent().map_or(0, |(_, wake)| {
+                // A program that lost none pays a read: the word is written by every wake.
+                if wake.marks.load(Ordering::Relaxed) < NOT_MADE {
+                    return 0;
+                }
+                let marks = WOKEN | BESIDE_WRITTEN;
+                wake.marks.fetch_and(marks, Ordering::Relaxed) / NOT_MADE
+            })
         }
 
         /// Whether the wake beside these is marked written.
         #[cfg(all(test, feature = "model", feature = "link-settings"))]
         pub(super) fn beside_marked(&self) -> bool {
             self.lent()
-                .is_some_and(|(_, wake)| wake.beside_written.load(Ordering::SeqCst))
+                .is_some_and(|(_, wake)| wake.marks.load(Ordering::SeqCst) & BESIDE_WRITTEN != 0)
         }
 
         /// Wait up to `timeout_ms` while `look` answers that what it looks for is pending, handing
@@ -782,37 +813,75 @@ mod wait_parked {
 mod wait_turns {
     use core::task::Waker;
 
+    use crate::atomic::{AtomicU32, Ordering};
+    use crate::kept::Shared;
+
     /// How many times a wait looks at the table before it returns to the engine's loop.
     const TURNS: u32 = 1 << 12;
 
-    /// The waits of one link on an image, which has no thread to park: nothing to hold.
+    /// The waits of the links on an image, which has no thread to park: no wake, and the datagrams
+    /// the links lost since they were last asked, in the place the session lends a wake.
     #[derive(Clone)]
-    pub(super) struct Waits;
+    pub(super) struct Waits {
+        not_made: Option<Shared<AtomicU32>>,
+    }
 
     impl Waits {
-        /// The waits of a new link: nothing to make.
+        /// The waits of new links, which count nothing until a place is lent them.
         pub(super) const fn new() -> Self {
-            Self
+            Self { not_made: None }
         }
 
-        /// No place: an image's waits make no wake.
-        pub(super) const LAYOUT: core::alloc::Layout = core::alloc::Layout::new::<()>();
+        /// The place the count takes ([`Self::lend`]).
+        pub(super) const LAYOUT: core::alloc::Layout = Shared::<AtomicU32>::layout();
 
-        /// The waits of new links: nothing to make.
+        /// The waits of new links, with a count of the heap.
         #[cfg(test)]
-        pub(super) const fn heap() -> Self {
-            Self
+        pub(super) fn heap() -> Self {
+            let mut waits = Self::new();
+            if waits.lend_heap().is_err() {
+                alloc::alloc::handle_alloc_error(Self::LAYOUT);
+            }
+            waits
         }
 
-        /// Nothing to make: an image's waits park on no wake.
+        /// Make the count in `place`. Waits that have one keep it, and leave the place as it was.
         ///
         /// # Safety
-        /// None: the place is not written.
-        pub(super) unsafe fn lend(&mut self, _place: crate::session_drive::WakePlace) {}
+        /// `place.at` is aligned and valid for writes of [`Self::LAYOUT`], and used by nothing
+        /// else while a count of its memory is held.
+        pub(super) unsafe fn lend(&mut self, place: crate::session_drive::WakePlace) {
+            if self.not_made.is_none() {
+                // SAFETY: the caller's.
+                let count = unsafe { Shared::placed(place.at, AtomicU32::new(0), &place.memory) };
+                self.not_made = Some(count);
+            }
+        }
 
-        /// Nothing to make, of the heap or anywhere: an image's waits park on no wake.
+        /// Make the count of the heap, as [`Self::lend`] makes it in a place: `Err` with the bytes
+        /// it takes when the heap has no room for it.
         pub(super) fn lend_heap(&mut self) -> Result<(), usize> {
+            if self.not_made.is_none() {
+                let count =
+                    Shared::try_boxed(AtomicU32::new(0)).map_err(|_| Self::LAYOUT.size())?;
+                self.not_made = Some(count);
+            }
             Ok(())
+        }
+
+        /// Count a datagram a link of these lost.
+        #[cold]
+        pub(super) fn count_not_made(&self) {
+            if let Some(not_made) = self.not_made.as_ref() {
+                not_made.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        /// The datagrams lost since the last take, counted anew from here.
+        pub(super) fn take_not_made(&self) -> u32 {
+            self.not_made
+                .as_ref()
+                .map_or(0, |not_made| not_made.swap(0, Ordering::Relaxed))
         }
 
         /// Nothing to count: an image's wait is bounded by its turns, never by a clock.
@@ -1094,6 +1163,12 @@ impl Held {
         }
     }
 
+    /// Whether what the calling thread sends waits for the program's next step
+    /// ([`AppTransport::left_to_step`]).
+    fn left_to_step(&self) -> Option<bool> {
+        self.transport.left_to_step(self.handle)
+    }
+
     /// Whether the program still carries the link: neither closing nor closed.
     fn carries(&self) -> bool {
         self.transport
@@ -1144,15 +1219,15 @@ impl Held {
 
     /// Offer the program one datagram, whole or not at all, as [`Self::send_once`] does, the `waker`
     /// woken as the link takes a send again where it does not now. A datagram offered from a thread
-    /// that may not call the program is not sent and is counted on the transport
-    /// ([`AppTransport::count_send_not_made`]), never dropped unseen.
+    /// that may not call the program is not sent and is counted for the link's session
+    /// ([`LinkWaits::take_sends_not_made`]), never dropped unseen.
     fn offer_datagram(&self, datagram: &[u8], waker: Option<&core::task::Waker>) -> Sent {
         if datagram.is_empty() {
             return Sent::Took(0);
         }
         let sent = self.transport.send_by(self.handle, datagram, waker);
         if sent == Sent::NotHere {
-            self.transport.count_send_not_made();
+            self.waits.count_not_made();
         }
         sent
     }
@@ -1176,35 +1251,31 @@ impl Held {
         whole(datagram, self.send_once(datagram)?)
     }
 
-    /// [`Self::send_whole`], made again each time the program has room until it takes the datagram.
-    /// Ended while it waits, the link answers the next offer with its end. Behind another thread's
-    /// call out on the link it waits its turn too, for up to `turn_us`.
-    fn send_held(&self, datagram: &[u8], turn_us: u32) -> Result<(), AppLinkError> {
-        loop {
-            let mut sent = self.offer_datagram(datagram, None);
-            if sent == Sent::Behind {
-                sent = self.send_in_turn(datagram, turn_us);
-            }
-            if sent != Sent::NotNow {
-                return whole(datagram, self.taken(sent)?);
-            }
-            self.wait_for(DATAGRAM_ROOM_WAIT_MS, Awaited::Writable);
+    /// [`Self::send_whole`] by a sender that waits, for up to `wait_us` in all: until the program
+    /// has room for the datagram, and for its turn behind another thread's call out on the link.
+    /// Dropped once the time ran out. Ended while it waits, the link answers the next offer with its
+    /// end.
+    fn send_held(&self, datagram: &[u8], wait_us: u32) -> Result<(), AppLinkError> {
+        let mut sent = self.offer_datagram(datagram, None);
+        if Turn::may_come(sent) {
+            sent = self.send_in_turn(datagram, wait_us);
         }
+        whole(datagram, self.taken(sent)?)
     }
 
-    /// Offer `datagram` again as each call another thread has out on the link returns, for up to
-    /// `turn_us` in all: what the last offer came to, [`Sent::Behind`] where the time ran out. The
-    /// time is bounded because two threads, each inside a call on the link the other sends on,
-    /// would wait for one another for ever.
+    /// Offer `datagram` again as each call another thread has out on the link returns and as the
+    /// program has room, for up to `wait_us` in all: what the last offer came to. The time is
+    /// bounded because a program may never say that it has room, and because two threads, each
+    /// inside a call on the link the other sends on, would wait for one another for ever.
     #[cold]
     #[inline(never)]
-    fn send_in_turn(&self, datagram: &[u8], turn_us: u32) -> Sent {
+    fn send_in_turn(&self, datagram: &[u8], wait_us: u32) -> Sent {
         let mut turn = Turn {
             held: self,
             datagram,
             sent: Sent::Behind,
         };
-        let wait_ms = u64::from(turn_us).div_ceil(1_000);
+        let wait_ms = u64::from(wait_us).div_ceil(1_000);
         self.waits
             .wait_while(looked(&self.transport, self.handle, wait_ms), &mut turn);
         turn.sent
@@ -1277,8 +1348,8 @@ fn whole(datagram: &[u8], taken: usize) -> Result<(), AppLinkError> {
     }
 }
 
-/// A datagram offered each time it may be its sender's turn on the link
-/// ([`Held::send_in_turn`]).
+/// A datagram offered each time it may be its sender's turn on the link, or the program may have
+/// room for it ([`Held::send_in_turn`]).
 struct Turn<'a> {
     held: &'a Held,
     datagram: &'a [u8],
@@ -1286,10 +1357,17 @@ struct Turn<'a> {
     sent: Sent,
 }
 
+impl Turn<'_> {
+    /// Whether an offer that came to `sent` may be taken as it is made again.
+    fn may_come(sent: Sent) -> bool {
+        matches!(sent, Sent::Behind | Sent::NotNow)
+    }
+}
+
 impl Look for Turn<'_> {
     fn pending(&mut self, waker: Option<&core::task::Waker>) -> bool {
         self.sent = self.held.offer_datagram(self.datagram, waker);
-        self.sent == Sent::Behind
+        Self::may_come(self.sent)
     }
 }
 
@@ -1602,6 +1680,10 @@ impl LinkWaits for AppWaits {
         self.transport.with(|_| write());
     }
 
+    fn take_sends_not_made(&self) -> u32 {
+        self.wake.take_not_made()
+    }
+
     // On the wake alone and the host's time, however the session's clock stands.
     fn wait_wake(&self, _wake: WaitOn, within_us: u64) -> bool {
         self.wake.wait_woken(within_us.div_ceil(1_000))
@@ -1680,6 +1762,10 @@ impl StreamSocket for AppStreamSocket {
 
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
         self.held.room_within(timeout_us)
+    }
+
+    fn left_to_step(&self) -> Option<bool> {
+        self.held.left_to_step()
     }
 
     fn try_read_by(
@@ -1958,6 +2044,10 @@ impl DatagramSocket for AppDatagramSocket {
         self.held.send_kept(bytes)
     }
 
+    fn left_to_step(&self) -> Option<bool> {
+        self.held.left_to_step()
+    }
+
     fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
         self.held.room_within(timeout_us)
     }
@@ -2214,9 +2304,9 @@ pub struct AppGroupSocket {
     /// The program drives the session, so the socket waits for no room ([`looked`]).
     looks: bool,
     /// How long the next send may wait, in microseconds, as its sender said when it asked for
-    /// room: behind another thread's call on the link for that long at most, and then until the
-    /// program takes its datagram, as zenoh-pico's group send blocks on its socket. 0 for one that
-    /// waits for neither, as a send nobody asked room for (a JOIN, a keep-alive) does not.
+    /// room: behind another thread's call on the link and for the program to take its datagram, both
+    /// in that one time. 0 for one that waits for neither, as a send nobody asked room for (a JOIN, a
+    /// keep-alive) does not.
     waits_us: AtomicU32,
 }
 
@@ -2245,10 +2335,6 @@ impl AppGroupSocket {
         wait_us != 0
     }
 }
-
-/// How long one wait of a blocking send of a datagram for the program's room lasts before it is made
-/// again.
-const DATAGRAM_ROOM_WAIT_MS: u64 = 1_000;
 
 impl DatagramSocket for AppGroupSocket {
     type Error = AppLinkError;
@@ -2298,9 +2384,8 @@ impl DatagramSocket for AppGroupSocket {
         }
     }
 
-    #[cfg(wz_room_promises)]
-    fn hold_next_send(&self) {
-        self.next_waits(DATAGRAM_ROOM_WAIT_MS.saturating_mul(1_000));
+    fn left_to_step(&self) -> Option<bool> {
+        self.held.left_to_step()
     }
 
     fn wait_readable(&self, _timeout_ms: c_int) {}
@@ -3988,9 +4073,10 @@ mod tests {
 
     /// The socket a group's link sends by refuses at once a datagram the program has no room for
     /// where its sender asked for no wait, or asked for one before the send before it. One whose
-    /// link keeps what is refused waits in the ask alone, for as long as it was given. Turned red by
-    /// a send that waits for a sender who may not, or a wait asked once that holds for the send
-    /// after it. The wait itself is
+    /// link keeps what is refused waits in the ask alone, for as long as it was given. One whose
+    /// sender waits is refused once the time it was given ran out, the program silent. Turned red by
+    /// a send that waits for a sender who may not, a wait asked once that holds for the send
+    /// after it, or a send that goes on with its wait past the time (`Held::send_held`). The wait itself is
     /// `searches::a_groups_socket_waits_in_its_send_until_the_program_takes_the_datagram`.
     #[test]
     fn a_groups_socket_refuses_at_once_a_sender_that_may_not_wait() {
@@ -4017,6 +4103,16 @@ mod tests {
         assert_eq!(
             socket.send_to(UNNAMED, b"at once"),
             Err(AppLinkError::WouldBlock)
+        );
+        assert_eq!(
+            socket.wait_to_send(2_000),
+            (true, 0),
+            "the send is the wait"
+        );
+        assert_eq!(
+            socket.send_to(UNNAMED, b"spent"),
+            Err(AppLinkError::WouldBlock),
+            "its wait ran out"
         );
         assert_eq!(script.sent.lock().unwrap().as_slice(), b"waited");
 
@@ -7154,33 +7250,33 @@ mod tests {
         fn a_datagram_off_the_drive_thread_is_refused_for_its_link_to_keep() {
             check(|| {
                 let (script, transport) = bindable();
-                let socket = AppDatagramSocket::dial(
-                    &driven(&transport, 64),
-                    &AppWaits::new(transport.clone()),
-                    PEER,
-                )
-                .expect("the program answers up");
+                let waits = AppWaits::new(transport.clone());
+                let socket = AppDatagramSocket::dial(&driven(&transport, 64), &waits, PEER)
+                    .expect("the program answers up");
                 let sent = scope(|threads| threads.spawn(|| socket.send_to(PEER, b"x")).join());
                 assert_eq!(sent, Err(AppLinkError::WouldBlock));
                 assert!(script.sent.lock().unwrap().is_empty());
-                assert_eq!(transport.take_sends_not_made(), 0, "its link keeps it");
+                assert_eq!(waits.take_sends_not_made(), 0, "its link keeps it");
                 assert_eq!(socket.send_to(PEER, b"y"), Ok(()));
                 assert_eq!(script.sent.lock().unwrap().as_slice(), b"y");
             });
         }
 
         /// A group's datagram sent off the drive thread is counted where the group's link does not
-        /// keep it, and not where it does, the drive thread's next step sending it there. CONTROL:
+        /// keep it, for the session the link is of and no other over the transport, and not where it
+        /// does, the drive thread's next step sending it there. CONTROL:
         /// the drive thread's own is sent and not counted. Turned red by a count of what the link
         /// keeps.
         #[test]
         fn a_group_datagram_off_the_drive_thread_is_counted_where_it_is_lost() {
             check(|| {
                 let (script, transport) = bindable();
+                let waits = AppWaits::new(transport.clone());
+                let beside = AppWaits::new(transport.clone());
                 let held = Arc::new(
                     link_up(
                         &driven(&transport, 64),
-                        &AppWaits::new(transport.clone()),
+                        &waits,
                         AppLinkKind::Datagram,
                         Locator::udp(PEER),
                     )
@@ -7192,12 +7288,13 @@ mod tests {
                         scope(|threads| threads.spawn(|| socket.send_to(UNNAMED, b"x")).join());
                     assert_eq!(off, Err(AppLinkError::WouldBlock));
                     assert!(script.sent.lock().unwrap().is_empty());
-                    assert_eq!(transport.take_sends_not_made(), counted, "keeps {keeps}");
+                    assert_eq!(beside.take_sends_not_made(), 0, "another session's");
+                    assert_eq!(waits.take_sends_not_made(), counted, "keeps {keeps}");
                 }
                 let socket = AppGroupSocket::new(held, false);
                 assert_eq!(socket.send_to(UNNAMED, b"y"), Ok(()));
                 assert_eq!(script.sent.lock().unwrap().as_slice(), b"y");
-                assert_eq!(transport.take_sends_not_made(), 0, "CONTROL");
+                assert_eq!(waits.take_sends_not_made(), 0, "CONTROL");
             });
         }
     }

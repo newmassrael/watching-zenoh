@@ -584,8 +584,10 @@ pub struct SocketOps {
     /// which a program's transport alone may say.
     #[cfg(feature = "app-link")]
     room_is_asked: bool,
-    #[cfg(all(wz_room_promises, feature = "app-link"))]
-    hold_next_send: unsafe fn(&SocketPlace),
+    /// Whether what the calling thread sends waits for a step of the program's
+    /// (`StreamSocket::left_to_step`), of a stream's socket and a datagram's.
+    #[cfg(feature = "app-link")]
+    left_to_step: unsafe fn(&SocketPlace) -> Option<bool>,
     /// Whether the socket's stack has IPv6 (`DatagramSocket::IPV6`).
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     ipv6: bool,
@@ -817,8 +819,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             lend_recv: no_lend,
             #[cfg(feature = "app-link")]
             room_is_asked: false,
-            #[cfg(all(wz_room_promises, feature = "app-link"))]
-            hold_next_send: no_next_send,
+            #[cfg(feature = "app-link")]
+            left_to_step: stream_left_to_step::<S>,
         }
     };
 }
@@ -980,8 +982,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             },
             #[cfg(feature = "app-link")]
             room_is_asked: S::ROOM_IS_ASKED,
-            #[cfg(all(wz_room_promises, feature = "app-link"))]
-            hold_next_send: datagram_hold_next_send::<S>,
+            #[cfg(feature = "app-link")]
+            left_to_step: datagram_left_to_step::<S>,
         }
     };
 }
@@ -1110,8 +1112,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         lend_recv: no_lend,
         #[cfg(feature = "app-link")]
         room_is_asked: false,
-        #[cfg(all(wz_room_promises, feature = "app-link"))]
-        hold_next_send: no_next_send,
+        #[cfg(feature = "app-link")]
+        left_to_step: no_step,
     };
 }
 
@@ -1547,14 +1549,6 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         self.with_table(|table| table.room_is_asked)
     }
 
-    /// Have a datagram socket hold the send that follows until it takes it
-    /// (`DatagramSocket::hold_next_send`).
-    #[cfg(all(wz_room_promises, feature = "app-link"))]
-    pub fn hold_next_send(&self) {
-        // SAFETY: as in `Self::wait_readable`.
-        self.with_table(|table| unsafe { (table.hold_next_send)(self.place()) });
-    }
-
     /// Have the stream answer room only while it can take `bytes` more
     /// (`StreamSocket::set_send_low_water`); a socket of another flow keeps nothing.
     pub fn set_send_low_water(&self, bytes: usize) {
@@ -1740,6 +1734,14 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     pub fn room_wait(&self) -> Option<WaitOn> {
         // SAFETY: as in `Self::wait_readable`.
         self.with_table(|table| unsafe { (table.room_wait)(self.place()) })
+    }
+
+    /// Whether what the calling thread sends waits for a step of the program's
+    /// (`StreamSocket::left_to_step`).
+    #[cfg(feature = "app-link")]
+    pub fn left_to_step(&self) -> Option<bool> {
+        // SAFETY: as in `Self::wait_readable`.
+        self.with_table(|table| unsafe { (table.left_to_step)(self.place()) })
     }
 
     /// The address a datagram socket is bound to; `None` for a stream, whose ends say it.
@@ -2051,6 +2053,12 @@ unsafe fn no_holds_unread(_: &SocketPlace) -> bool {
 unsafe fn stream_room_wait<S: StreamSocket>(place: &SocketPlace) -> Option<WaitOn> {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.room_wait()
+}
+
+#[cfg(feature = "app-link")]
+unsafe fn stream_left_to_step<S: StreamSocket>(place: &SocketPlace) -> Option<bool> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.left_to_step()
 }
 
 unsafe fn stream_write<S: StreamSocket>(
@@ -2585,6 +2593,12 @@ unsafe fn datagram_sealed<S: DatagramSocket>(place: &SocketPlace) -> Result<bool
         })
 }
 
+#[cfg(feature = "app-link")]
+unsafe fn datagram_left_to_step<S: DatagramSocket>(place: &SocketPlace) -> Option<bool> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.left_to_step()
+}
+
 unsafe fn datagram_holds_datagram<S: DatagramSocket>(place: &SocketPlace) -> bool {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.holds_datagram()
@@ -2606,12 +2620,6 @@ unsafe fn datagram_may_hold_unread<S: DatagramSocket>(place: &SocketPlace, starv
 unsafe fn datagram_behind_another<S: DatagramSocket>(place: &SocketPlace) -> bool {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.behind_another()
-}
-
-#[cfg(all(wz_room_promises, feature = "app-link"))]
-unsafe fn datagram_hold_next_send<S: DatagramSocket>(place: &SocketPlace) {
-    // SAFETY: the caller's contract.
-    unsafe { socket::<S>(place) }.hold_next_send();
 }
 
 #[cfg(feature = "udp-listen")]
@@ -2671,6 +2679,12 @@ unsafe fn no_send_apart(_: &SocketPlace, _: &[u8]) -> Result<bool, SocketFault> 
 // tables, and a line's in a build whose links keep a timer.
 #[cfg(any(feature = "quic", all(wz_link_steps, feature = "serial")))]
 unsafe fn no_ms(_: &SocketPlace) -> Option<u64> {
+    None
+}
+
+// No program steps a serial line.
+#[cfg(all(feature = "app-link", feature = "serial"))]
+unsafe fn no_step(_: &SocketPlace) -> Option<bool> {
     None
 }
 
@@ -2787,9 +2801,6 @@ unsafe fn no_answer(_: &SocketPlace) -> bool {
 unsafe fn no_unread_answer(_: &SocketPlace, _: bool) -> bool {
     false
 }
-
-#[cfg(all(wz_room_promises, feature = "app-link"))]
-unsafe fn no_next_send(_: &SocketPlace) {}
 
 #[cfg(feature = "udp-listen")]
 unsafe fn no_wake_on_input(_: &SocketPlace, _: &core::task::Waker) {}

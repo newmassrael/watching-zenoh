@@ -92,7 +92,7 @@ pub enum PlaceOffer {
 }
 
 /// Whether a place of the build may give up a datagram its link let go for want of room
-/// ([`PlaceOffer::NoRoom`]): a group's send place does (`RouteGroup::gives_up_room`), which a build
+/// ([`PlaceOffer::NoRoom`]): a group's send place does (`RouteGroup::gives_up`), which a build
 /// that sends to no group has none of.
 const ROOM_LET_GO: bool = cfg!(feature = "session-multicast");
 
@@ -105,7 +105,7 @@ impl PlaceOffer {
     }
 
     /// Whether the place gave up a datagram its link let go for want of room ([`Self::NoRoom`]):
-    /// only a group's route gives one up (`RouteGroup::gives_up_room`), so in a build that sends to
+    /// only a group's route gives one up (`RouteGroup::gives_up`), so in a build that sends to
     /// no group this is the constant `false`.
     #[inline(always)]
     const fn let_go_for_room(self) -> bool {
@@ -1445,6 +1445,12 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
         state.send_unframed(&mut io, datagram)
     }
 
+    /// Whether the place holds a batch open for the messages after it.
+    #[cfg(all(feature = "app-link", wz_bands_share_ring))]
+    pub(crate) fn holds_batch(&self) -> bool {
+        self.state.len != 0
+    }
+
     /// Whether the batch window is open.
     pub fn windowed(&self) -> bool {
         self.state.windowed()
@@ -2090,14 +2096,19 @@ impl PlaceState {
         });
         match self.write_message(io, 0, head, body) {
             Ok(written) => {
-                let _ = sns.mint(lane.priority, lane.reliable);
                 self.len = written;
                 self.head = head;
                 self.open = true;
                 self.opened(message.rides);
                 #[cfg(any(not(wz_ring_place), test))]
                 io.lend.began();
-                Ok(self.written(io, message, ride.in_window, || may_wait))
+                let sent = self.written(io, message, ride.in_window, || may_wait);
+                // The frame of a probe the socket had no room for spends no number: its sender
+                // offers the message again, and the peer is shown no gap for each try.
+                if !(KEEPS && sent == PushOutcome::Congested && deadline.made().is_probe()) {
+                    let _ = sns.mint(lane.priority, lane.reliable);
+                }
+                Ok(sent)
             }
             // The chain's first fragment is written in the bytes the frame was claimed, where they
             // hold a whole batch, so it asks its link for none of its own. Bytes that end before
@@ -2185,8 +2196,11 @@ impl PlaceState {
             WholeFrame::NoRoom(_) => Break(Ok(PushOutcome::Congested)),
             WholeFrame::Refused(error) => Break(Ok(PushOutcome::Refused(error))),
             WholeFrame::Handed { offered, len } => {
-                let _ = sns.mint(lane.priority, lane.reliable);
                 let given_up = self.handed_whole(io, lane, rides, offered, len);
+                // As a claimed frame of a probe spends none (`Self::push_within`).
+                if !(given_up && deadline.is_probe()) {
+                    let _ = sns.mint(lane.priority, lane.reliable);
+                }
                 Break(Ok(self.pushed(io, given_up)))
             }
         }
@@ -2648,14 +2662,7 @@ impl PlaceState {
                 #[cfg(feature = "tx-kept-chain")]
                 Reserved::NoRoom(_) if KEEPS && deadline.keeps_chain() => {
                     plan.back_to(&span);
-                    self.kept = Some(KeptChain {
-                        sender: deadline.sender(),
-                        lane,
-                        plan,
-                        #[cfg(wz_chain_to_end)]
-                        to_end: deadline.goes_to_end(),
-                    });
-                    return Ok(PushOutcome::Congested);
+                    return Ok(self.keep_chain(lane, plan, deadline));
                 }
                 // A probe waited for nothing, so its cut is not the message's expiry: the
                 // message is its caller's, whose own wait for room bounds it, as is one of
@@ -2718,6 +2725,12 @@ impl PlaceState {
             // the peer. A chain none of which left is the caller's, as one that found no room for
             // its first is.
             let given_up = self.send_batch(io, may_wait, 1);
+            // Kept from there for a sender that comes back, as one with no room before it is written.
+            #[cfg(feature = "tx-kept-chain")]
+            if given_up && KEEPS && !span.first && deadline.keeps_chain() {
+                plan.back_to(&span);
+                return Ok(self.keep_chain(lane, plan, deadline));
+            }
             if given_up {
                 #[cfg(feature = "link-loss-detail")]
                 if !span.first && !probing {
@@ -2764,6 +2777,25 @@ impl PlaceState {
             self.broken &= !sns.channel(lane.priority, lane.reliable);
         }
         Ok(self.pushed(io, false))
+    }
+
+    /// Keep the rest of a chain on `lane`, `plan` at the fragment that found no room, for the
+    /// sender `deadline` names: what its push answers.
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+    fn keep_chain(
+        &mut self,
+        lane: Lane,
+        plan: crate::frame_encode::FragmentPlan,
+        deadline: &PushDeadline,
+    ) -> PushOutcome {
+        self.kept = Some(KeptChain {
+            sender: deadline.sender(),
+            lane,
+            plan,
+            #[cfg(wz_chain_to_end)]
+            to_end: deadline.goes_to_end(),
+        });
+        PushOutcome::Congested
     }
 
     /// The plan of a chain begun on `lane` now, led where the channel's last one was cut
@@ -5239,6 +5271,67 @@ mod tests {
         socket.room.set(1);
         assert!(!place.offer_held(&socket), "CONTROL: it left");
         assert_eq!(told(&place), Some(crate::sn::from_wire(0)));
+    }
+
+    /// A probe the socket has no room for, on a place that keeps nothing, leaves no trace: its frame
+    /// spends no number, and the chain of a sender that names itself is kept from the fragment
+    /// given up, so what its sender offers again is what an unbroken send leaves. The CONTROL is a
+    /// frame of a message that may not wait, whose number is spent. Turned red by a number taken
+    /// for a probe's frame given up (`PlaceState::push_within`), or by a chain cut there whose
+    /// sender comes back (`PlaceState::chain`).
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+    #[test]
+    fn a_probe_the_socket_has_no_room_for_leaves_whole_when_it_is_offered_again() {
+        let conf = waits(0);
+        for (bytes, room) in [(&b"a"[..], 0), (LONG, 0), (LONG, 1), (LONG, 2)] {
+            let probe = || PushDeadline::probe(false, &conf).of_sender(7);
+            let unbroken = Socket::with_room(64);
+            let mut reference = place(24, false);
+            assert_eq!(
+                push_by(
+                    &mut reference,
+                    &unbroken,
+                    message(true, false),
+                    bytes,
+                    probe()
+                ),
+                Ok(PushOutcome::Pushed),
+                "CONTROL"
+            );
+            let socket = Socket::with_room(room);
+            let mut place = place(24, false);
+            for _ in 0..2 {
+                assert_eq!(
+                    push_by(&mut place, &socket, message(true, false), bytes, probe()),
+                    Ok(PushOutcome::Congested)
+                );
+                assert_eq!(socket.seen().len(), room);
+                assert_eq!(
+                    place.next_sn(Priority::DEFAULT, true),
+                    crate::sn::from_wire(room as u64),
+                    "nothing the socket refused is numbered"
+                );
+            }
+            socket.room.set(64);
+            assert_eq!(
+                push_by(&mut place, &socket, message(true, false), bytes, probe()),
+                Ok(PushOutcome::Pushed)
+            );
+            assert_eq!(socket.seen(), unbroken.seen(), "room for {room}");
+        }
+        let socket = Socket::with_room(0);
+        let mut place = place(24, false);
+        let spent = PushDeadline::spent(true, &conf);
+        assert_eq!(
+            push_by(&mut place, &socket, message(true, true), b"a", spent),
+            Ok(PushOutcome::Congested),
+            "CONTROL"
+        );
+        assert_eq!(
+            place.next_sn(Priority::DEFAULT, true),
+            crate::sn::from_wire(1),
+            "CONTROL"
+        );
     }
 
     /// A blocking chain whose fragment past its first finds no room is kept for the sender that

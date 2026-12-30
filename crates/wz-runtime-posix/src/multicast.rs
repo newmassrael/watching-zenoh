@@ -49,10 +49,10 @@ use wz_runtime_coop::udp_link::{Destination, Received};
 use wz_session_core::address_text::read_ip_addr;
 #[cfg(feature = "host-multicast")]
 use wz_session_core::byte_cells::ByteBuf;
-#[cfg(feature = "host-multicast")]
-use wz_session_core::group_locator::sent_by_own;
 #[cfg(feature = "multicast-locator-keys")]
 use wz_session_core::group_locator::SendKeys;
+#[cfg(feature = "host-multicast")]
+use wz_session_core::group_locator::{sent_by_own, UdpGroup};
 use wz_session_core::text_out::AddrText;
 
 #[cfg(feature = "host-multicast")]
@@ -61,8 +61,12 @@ use crate::group::Arrival;
 use crate::group::GROUP_RX_SLOTS;
 use crate::group::{CallFailure, CallText, MulticastSocket};
 use crate::interfaces::{self, IfaceResolveError, Kept, MulticastInterface};
+wz_runtime_coop::with_heap_link_seams! {
 #[cfg(feature = "host-multicast")]
 use crate::interfaces::{LaidOn, Standing};
+#[cfg(feature = "host-multicast")]
+use wz_runtime_coop::group_transport::{InterfaceLook, LookedAt};
+}
 
 /// Whether a same-host member of a group observes what a socket sends, as the
 /// `multicast-loopback` policy states it. `OsDefault` sets nothing, which is what upstream does,
@@ -102,6 +106,24 @@ pub struct SocketConfig<'a> {
     /// The word of `#iface=` that names a rule rather than an interface, and the rule; none in a
     /// build without `interface-rule`, where every word is a name.
     pub iface_rule: IfaceRule<'a>,
+}
+
+#[cfg(feature = "host-multicast")]
+impl<'a> SocketConfig<'a> {
+    /// What a group's endpoint states of its sockets, under `loopback` and the policy that a link
+    /// names its interface.
+    pub fn of_group(group: &'a UdpGroup, link_requires_iface: bool, loopback: Loopback) -> Self {
+        Self {
+            iface: group.iface(),
+            #[cfg(feature = "multicast-locator-keys")]
+            sends: group.sends(),
+            extra_joins: group.joins(),
+            loopback,
+            link_requires_iface,
+            // No door hands a host group a rule yet, so every word of `#iface=` is a name.
+            iface_rule: IfaceRule::NONE,
+        }
+    }
 }
 
 /// One step of an interface rule (`IfaceRule`): the first step that finds an interface on the
@@ -391,28 +413,25 @@ fn iface_selector(iface: &str, v6: bool) -> Result<MulticastInterface, PlanError
         return held_by_one(address, v6);
     }
     match interfaces::interface_named(iface, v6).map_err(PlanError::Iface)? {
-        // An IPv6 socket names its interface by the index alone, and 0 would be the system's choice.
-        Some(MulticastInterface { index: 0, .. }) if v6 => {
-            Err(PlanError::Iface(IfaceResolveError::NotFound))
-        }
-        Some(interface) => Ok(interface),
+        Some(interface) if interface.pins(v6) => Ok(interface),
+        Some(_) => Err(PlanError::Iface(IfaceResolveError::NotFound)),
         None => Err(PlanError::IfaceHoldsNoAddress),
     }
 }
 
 /// The interface `iface` names a scouting window asks a group of the family `v6` names by, as an
 /// `#iface=` names a link's; with `interface-by-address` the unspecified address is the system's
-/// choice, as zenoh asks by one its config states. None where it names no interface of the host
+/// choice, as zenoh asks by one its config states. Why not, where it names no interface of the host
 /// that holds an address of the family.
 #[cfg(feature = "host-multicast")]
-pub fn named_interface(iface: &str, v6: bool) -> Option<MulticastInterface> {
+pub fn named_interface(iface: &str, v6: bool) -> Result<MulticastInterface, PlanError> {
     #[cfg(feature = "interface-by-address")]
     if let Some(address) = read_ip_addr(iface.as_bytes()) {
         if address.is_unspecified() && address.is_ipv6() == v6 {
-            return Some(MulticastInterface { index: 0, address });
+            return Ok(MulticastInterface { index: 0, address });
         }
     }
-    iface_selector(iface, v6).ok()
+    iface_selector(iface, v6)
 }
 
 /// The hop limit `#ttl=` states, refused above what a datagram's header can carry.
@@ -753,11 +772,12 @@ pub struct LinkSockets<S> {
     /// The datagrams the joined socket's reader keeps, by where they were sent.
     #[cfg(feature = "host-multicast")]
     pub destinations: Destinations,
-    /// What the link stands on; none for one that stands on no interface.
+    /// What the link stands on, which its receive half is told.
     #[cfg(feature = "host-multicast")]
-    pub stands: Option<Stands>,
+    pub stands: StandsOn,
 }
 
+wz_runtime_coop::with_heap_link_seams! {
 /// What a link was laid on: what the host is asked of again while the link runs
 /// ([`HostGroupReceive::stand_on`]).
 #[cfg(feature = "host-multicast")]
@@ -766,6 +786,9 @@ pub struct Stands {
     /// The index of the interface the link was laid on, 0 where the host gave none.
     index: u32,
     laid: Laid,
+    /// Whether the host's other members observe what the link sends, as its session states it and
+    /// no locator does: what the link is laid again under.
+    loopback: Loopback,
 }
 
 /// By what a link's interface was chosen ([`Stands`]).
@@ -826,7 +849,11 @@ impl Stands {
                 (index, laid)
             }
         };
-        Some(Self { index, laid })
+        Some(Self {
+            index,
+            laid,
+            loopback: cfg.loopback,
+        })
     }
 
     /// Whether `iface` names an interface by an address of it.
@@ -874,6 +901,30 @@ impl Stands {
     const fn asked_at_a_beacon(self) -> bool {
         cfg!(target_os = "linux") && matches!(self.laid, Laid::Name | Laid::NameAndAddress(_))
     }
+}
+
+/// What a link stands on, as the half that receives holds it: none for one that stands on no
+/// interface.
+#[cfg(feature = "host-multicast")]
+pub type StandsOn = Option<Stands>;
+
+/// What a link of `plan` as `cfg` states it stands on.
+#[cfg(feature = "host-multicast")]
+fn stands_on(plan: &Plan<'_>, cfg: &SocketConfig<'_>) -> StandsOn {
+    Stands::of(plan, cfg)
+}
+}
+
+wz_runtime_coop::without_heap_link_seams! {
+/// What a link stands on, in a build that makes no half that receives: nothing asks for it.
+#[cfg(feature = "host-multicast")]
+pub type StandsOn = PhantomData<()>;
+
+/// See the heap profile's form.
+#[cfg(feature = "host-multicast")]
+fn stands_on(_plan: &Plan<'_>, _cfg: &SocketConfig<'_>) -> StandsOn {
+    PhantomData
+}
 }
 
 /// What a joined socket is asked to tell of each datagram it reads.
@@ -1183,7 +1234,7 @@ fn lay_link_told<S: MulticastSocket>(
         #[cfg(feature = "host-multicast")]
         destinations,
         #[cfg(feature = "host-multicast")]
-        stands: Stands::of(&plan, cfg),
+        stands: stands_on(&plan, cfg),
     })
 }
 
@@ -1464,25 +1515,55 @@ pub struct HostGroupTransport<S: MulticastSocket, L: RxBytes = ByteBuf> {
 /// (`io/zenoh-transport/src/multicast/link.rs` @ `tracing::debug!("TX task failed: {}", e);`).
 #[cfg(feature = "host-multicast")]
 #[derive(Clone)]
-struct Carrier(Arc<AtomicBool>);
+struct Carrier(Arc<Shared>);
+
+/// What a group's two halves share ([`Carrier`]).
+#[cfg(feature = "host-multicast")]
+struct Shared {
+    /// Whether the link carries.
+    up: AtomicBool,
+    /// The number of the group's send socket.
+    sender: SenderNumber,
+}
+
+wz_runtime_coop::with_heap_link_seams! {
+/// The number of a group's send socket, which one opened in its place is put under
+/// ([`MulticastSocket::take_number`]); below 0 on a host that puts none, as no descriptor is.
+#[cfg(feature = "host-multicast")]
+type SenderNumber = c_int;
+}
+
+wz_runtime_coop::without_heap_link_seams! {
+/// See the heap profile's form: a build that makes no half that receives opens none again.
+#[cfg(feature = "host-multicast")]
+type SenderNumber = PhantomData<()>;
+}
 
 #[cfg(feature = "host-multicast")]
 impl Carrier {
     // Made where the two halves are, in the heap profile alone.
     wz_runtime_coop::with_heap_link_seams! {
-        /// The carrier of a group just joined.
-        fn up() -> Self {
-            Self(Arc::new(AtomicBool::new(true)))
+        /// The carrier of a group just joined, sent to by the socket of the number `sender`.
+        fn up(sender: Option<c_int>) -> Self {
+            Self(Arc::new(Shared {
+                up: AtomicBool::new(true),
+                sender: sender.unwrap_or(-1),
+            }))
+        }
+
+        /// The number of the group's send socket ([`SenderNumber`]).
+        fn sender(&self) -> Option<c_int> {
+            Some(self.0.sender).filter(|&number| number >= 0)
         }
     }
 
     // Relaxed: the state orders nothing else; a step that reads it a step late ends the group then.
     fn is_up(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.0.up.load(Ordering::Relaxed)
     }
 
     fn fail(&self) {
-        self.0.store(false, Ordering::Relaxed);
+        self.0.up.store(false, Ordering::Relaxed);
     }
 }
 
@@ -1523,7 +1604,7 @@ pub struct HostGroupReceive<S: MulticastSocket, L: RxBytes = ByteBuf> {
     /// The receive timeout last set on the joined socket, in milliseconds.
     armed_ms: Option<c_int>,
     /// What the link was laid on, which the host is asked of again.
-    stands: Option<Stands>,
+    stands: StandsOn,
 }
 
 /// A datagram a group's receive half read, where it lies in the half's buffer: its length and
@@ -2104,6 +2185,17 @@ wz_runtime_coop::with_heap_link_seams! {
         }
     }
 
+    /// Have the joined socket `read` drop what `own`, the group's send socket, sent, in the kernel
+    /// where it takes a filter, so the reader is never woken by them; the receive still drops what
+    /// reaches it. Whether a receive of the socket waits.
+    fn waits_apart_from<S: MulticastSocket>(read: &S, own: SocketAddr) -> bool {
+        #[cfg(feature = "group-own-source-filter")]
+        read.drop_sent_by(own);
+        #[cfg(not(feature = "group-own-source-filter"))]
+        let _ = own;
+        S::CAN_SET_RECEIVE_TIMEOUT && read.make_receive_wait()
+    }
+
     impl<S: MulticastSocket + 'static, L: RxBytes> HostGroupTransport<S, L> {
         /// The group `group` (its address and port) as a session's joiner hands it, its two halves
         /// apart: the transport sends from `write`, and the half reads `read`, the two sockets
@@ -2125,12 +2217,8 @@ wz_runtime_coop::with_heap_link_seams! {
             destinations: Destinations,
         ) -> wz_runtime_coop::group_transport::GroupHalves<Self> {
             let own = write.local();
-            // Dropped in the kernel where it takes a filter, so the reader is never woken by them;
-            // the receive still drops what reaches it.
-            #[cfg(feature = "group-own-source-filter")]
-            read.drop_sent_by(own);
-            let waits = S::CAN_SET_RECEIVE_TIMEOUT && read.make_receive_wait();
-            let carrier = Carrier::up();
+            let waits = waits_apart_from(&read, own);
+            let carrier = Carrier::up(write.number());
             wz_runtime_coop::group_transport::GroupHalves {
                 receive: HostGroupReceive::of(
                     read,
@@ -2186,8 +2274,37 @@ wz_runtime_coop::with_heap_link_seams! {
 
         /// The half as that of a link laid on `stands` ([`LinkSockets::stands`]), which the host is
         /// asked of again while the link runs.
-        pub fn stand_on(&mut self, stands: Option<Stands>) {
+        pub fn stand_on(&mut self, stands: StandsOn) {
             self.stands = stands;
+        }
+
+        /// Lay the link of `group` again on the interface a join now stands on, under what it was
+        /// laid under: both of its sockets opened as the join opens them (`bind_link`) and put in the
+        /// places of the old, which are closed, so the link's sender and whoever waits on the half
+        /// go on by the numbers they hold. The address the link sends from now; `None` where the host
+        /// refused a socket, which leaves the half to be let go of.
+        #[cold]
+        #[inline(never)]
+        fn lay_again(&mut self, group: &UdpGroup, loopback: Loopback) -> Option<SocketAddr> {
+            let sender = self.carrier.sender()?;
+            let read = self.read.as_ref()?;
+            let number = read.number()?;
+            // The locator is the one the policy of an interface named let be laid.
+            let cfg = SocketConfig::of_group(group, false, loopback);
+            let link = bind_link::<S>(group.group().ip(), read.local().port(), &cfg).ok()?;
+            let own = link.write.local();
+            let waits = waits_apart_from(&link.read, own);
+            // SAFETY: the half holds its joined socket open here, and the send socket is the link's,
+            // which its session keeps for as long as it asks this half.
+            if !unsafe { link.write.take_number(sender) && link.read.take_number(number) } {
+                return None;
+            }
+            self.own = own;
+            self.keeping.destinations = link.destinations;
+            self.waits = waits;
+            self.armed_ms = None;
+            self.stands = link.stands;
+            Some(own)
         }
     }
 
@@ -2289,16 +2406,22 @@ wz_runtime_coop::with_heap_link_seams! {
             !self.carrier.is_up()
         }
 
-        fn look_at_interface(&mut self, iface: Option<&str>, refused: bool) -> bool {
-            let Some(stands) = (self.stands).filter(|on| refused || on.asked_at_a_beacon()) else {
-                return false;
+        fn look_at_interface(&mut self, look: InterfaceLook<'_>) -> LookedAt {
+            let asked = |on: &Stands| look.refused || on.asked_at_a_beacon();
+            let Some(stands) = self.stands.filter(asked) else {
+                return LookedAt::Stands;
             };
+            let iface = look.group.and_then(UdpGroup::iface);
             match stands.now(iface, self.own.ip()) {
-                Standing::Here => false,
-                Standing::Away => true,
+                Standing::Here => LookedAt::Stands,
+                Standing::Away => LookedAt::Away,
                 Standing::Moved => {
-                    self.carrier.fail();
-                    false
+                    let group = look.group.filter(|_| look.lays_again);
+                    let laid = group.and_then(|group| self.lay_again(group, stands.loopback));
+                    if laid.is_none() {
+                        self.carrier.fail();
+                    }
+                    laid.map_or(LookedAt::Stands, LookedAt::LaidAgain)
                 }
             }
         }
@@ -2865,7 +2988,11 @@ mod tests {
                 Err(PlanError::Iface(IfaceResolveError::NotFound)),
                 "{address}"
             );
-            assert_eq!(named_interface(address, v6), None, "{address}");
+            assert_eq!(
+                named_interface(address, v6),
+                iface_selector(address, v6),
+                "{address}"
+            );
         }
     }
 
@@ -2885,8 +3012,11 @@ mod tests {
         let named = iface_selector(name, false).expect("the loopback is up");
         assert_eq!(named.address, IpAddr::V4(Ipv4Addr::LOCALHOST));
         assert_eq!(called(named), GroupInterface::V4(Ipv4Addr::LOCALHOST));
-        assert_eq!(named_interface(name, false), Some(named));
-        assert_eq!(named_interface("wz-no-such-interface", false), None);
+        assert_eq!(named_interface(name, false), Ok(named));
+        assert_eq!(
+            named_interface("wz-no-such-interface", false),
+            Err(PlanError::Iface(IfaceResolveError::NotFound))
+        );
     }
 
     /// An `#iface=` address literal is the selector of its own family and refused for the other,
@@ -3301,6 +3431,7 @@ mod tests {
             up,
             running: up,
             multicast,
+            loopback: name == "lo",
             address: Some(address.parse().expect("an address")),
         };
         let table = InterfaceTable::from_rows(alloc::vec![
@@ -3660,7 +3791,7 @@ mod tests {
         let mut holders = [0u32; 1];
         interfaces::interface_indices_of_address(IpAddr::V6(Ipv6Addr::LOCALHOST), &mut holders)
             .expect("the host's interfaces");
-        let by = |index, address| Some(MulticastInterface { index, address });
+        let by = |index, address| Ok(MulticastInterface { index, address });
         assert_eq!(
             named_interface("::1", true),
             by(holders[0], IpAddr::V6(Ipv6Addr::LOCALHOST))
@@ -3673,8 +3804,12 @@ mod tests {
             named_interface("127.0.0.1", false),
             by(0, IpAddr::V4(Ipv4Addr::LOCALHOST))
         );
-        for (address, v6) in [("127.0.0.1", true), ("::1", false), ("2001:db8::1", true)] {
-            assert_eq!(named_interface(address, v6), None, "{address}");
+        for (address, v6, why) in [
+            ("127.0.0.1", true, PlanError::IfaceFamily),
+            ("::1", false, PlanError::IfaceFamily),
+            ("2001:db8::1", true, PlanError::IfaceHolders(0)),
+        ] {
+            assert_eq!(named_interface(address, v6), Err(why), "{address}");
         }
     }
 
@@ -4742,7 +4877,7 @@ mod tests {
                 write.local(),
                 (GroupRx::<Vec<u8>>::lent_or_own(None, || alloc::vec![0; 64]), 1),
                 Destinations::unjudged(),
-                Carrier::up(),
+                Carrier::up(None),
                 false,
             );
             let waits = crate::net::PosixWaits;
@@ -4808,7 +4943,7 @@ mod tests {
                 write.local(),
                 (GroupRx::<Vec<u8>>::lent_or_own(None, || alloc::vec![0; 64]), 1),
                 Destinations::unjudged(),
-                Carrier::up(),
+                Carrier::up(None),
                 false,
             );
             let waits = crate::net::PosixWaits;
@@ -5153,7 +5288,7 @@ mod tests {
                     slots,
                 ),
                 Destinations::unjudged(),
-                Carrier::up(),
+                Carrier::up(None),
                 false,
             );
             member.send_to(to, b"m1").expect("sent");
