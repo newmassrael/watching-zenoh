@@ -5167,7 +5167,17 @@ fn a_columns_get_waits_on_the_last_answer_and_a_programs_ends_at_its_deadline() 
         Some(1_600),
         "from the last answer"
     );
-    hear(&mut tables, answered, 1_550, b"two");
+    // Of an answer in parts, each is one: from the face asked, and no other.
+    tables.time_out_gets(1_550);
+    tables.hear_part(answered, GetKind::Query, ASKED_AT + 1, None, 1_560);
+    tables.hear_part(answered, GetKind::Query, ASKED_AT, None, 1_550);
+    tables.time_out_gets(1_600);
+    assert_eq!(fates(&tables)[2..], [Standing; 2], "its answer comes");
+    assert_eq!(
+        tables.next_get_deadline(),
+        Some(2_550),
+        "from its last part"
+    );
     assert_eq!(tables.answer_leg(answered, ASKED_AT), Some(LegEnded::Over));
     tables.time_out_gets(1_600);
     assert_eq!(fates(&tables), [TimedOut, TimedOut, Answered, Standing]);

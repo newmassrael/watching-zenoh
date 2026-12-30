@@ -5003,8 +5003,8 @@ where
             ));
         }
         // What a message no buffer was found for answers is not read, so it is lost as one unheard.
-        let lost = match rejoined.overlong {
-            Some(answered) => Some(crate::driver_loop::IterationEvent::AnswerOverlong(answered)),
+        let told = match rejoined.told() {
+            Some(told) => Some(told),
             None if crate::session_tables::MAY_TELL_CUT
                 && channel.0
                 && rejoined.rejoin == Rejoin::NoBuffer =>
@@ -5013,12 +5013,12 @@ where
             }
             None => None,
         };
-        if let Some(lost) = lost {
+        if let Some(told) = told {
             // Named first: no record of the message was handed, which names its member.
             if let Some(member) = source {
                 sink.event(crate::driver_loop::IterationEvent::MulticastSource(member));
             }
-            sink.event(lost);
+            sink.event(told);
         }
         if let Some(dropped) = dropped {
             sink.event(crate::driver_loop::IterationEvent::ReassemblyDropped(
@@ -9145,6 +9145,8 @@ mod tests {
             payloads: Vec<(bool, u64, usize)>,
             drops: Vec<ReassemblyDropReason>,
             overlong: Vec<crate::network_message::Answered>,
+            /// The members whose answers came in part, and what each answers.
+            coming: Vec<(Option<SessionZid>, crate::network_message::Answered)>,
             /// The members whose answers may have been lost, and the last one named.
             missed: Vec<Option<SessionZid>>,
             named: Option<SessionZid>,
@@ -9159,6 +9161,9 @@ mod tests {
                     }) => self.payloads.push((*reliable, *sn, 0)),
                     IterationEvent::ReassemblyDropped(reason) => self.drops.push(reason),
                     IterationEvent::AnswerOverlong(answered) => self.overlong.push(answered),
+                    IterationEvent::AnswerComes(answered) => {
+                        self.coming.push((self.named, answered))
+                    }
                     IterationEvent::AnswersMissed(_) => self.missed.push(self.named),
                     IterationEvent::MulticastSource(member) => self.named = Some(member),
                     _ => {}
@@ -9258,8 +9263,9 @@ mod tests {
             assert_eq!(claims_left(&chains), 4);
         }
 
-        /// A member's reply past the group's bound names the request it answers, ahead of the drop, as
-        /// a link's does, and the member first, whose answer a get of one node waits for. The CONTROL is
+        /// A member's reply names the request it answers with its first part, and past the group's bound
+        /// ahead of the drop, as a link's does, and the member first, whose answer a get of one node
+        /// waits for. The CONTROL is
         /// its Push past the bound, which names none. Turned red by a member's drop that hands nothing
         /// of what it answered, or not whose it was (`MemberChains::hand`).
         #[cfg(all(feature = "alloc", feature = "codec-response"))]
@@ -9288,7 +9294,9 @@ mod tests {
             }
             assert_eq!(cap.drops, [ReassemblyDropReason::CapacityOverflow; 2]);
             let told = usize::from(crate::session_tables::MAY_TELL_CUT);
-            assert_eq!(cap.overlong[..], [Answered::Request(300)][..told]);
+            let request = Answered::Request(300);
+            assert_eq!(cap.coming[..], [(Some(ZID_B), request)][..told]);
+            assert_eq!(cap.overlong[..], [request][..told]);
             assert_eq!(cap.named, [ZID_B].into_iter().take(told).next());
         }
 

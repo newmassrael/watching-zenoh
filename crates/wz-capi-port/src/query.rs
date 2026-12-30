@@ -431,15 +431,15 @@ pub enum GetOutcome {
     /// engine had begun for it ([`ReplyCallback::refuse`]).
     Refused = 4,
     /// No leg of it is left, and one went without its Final: its link ended or never took the
-    /// request, or a reply of it was lost. What it was handed may not be all there is.
+    /// request. What it was handed may not be all there is.
     Cut = 5,
     /// As [`Self::Cut`], a node not having been asked: its link did not take the request. To an owner
     /// that asks again ([`crate::GetsOwner::asks_again`]) a node whose link had no room for it is
     /// told so once there is some, and is one the engine came to reach since
     /// ([`crate::SessionApi::node_after`]).
     Unasked = 6,
-    /// Every leg of it is over with its Final, and a message of a node it asked was lost on a datagram
-    /// link or in a group before that, or, to an owner of gets ([`MadeReply::of_owner`]), a node answered
+    /// Every leg of it is over with its Final, and a reply of it was lost before that, or a message of a
+    /// node it asked was, on a datagram link or in a group, or, to an owner of gets ([`MadeReply::of_owner`]), a node answered
     /// an error, which a program reads itself: what it was handed may not be all there is, and every
     /// node of it that answers stands yet.
     Holed = 7,

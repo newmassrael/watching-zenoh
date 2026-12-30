@@ -1245,6 +1245,7 @@ fn passed_over(event: &IterationEvent<'_, '_>) -> bool {
             | IterationEvent::MulticastPeerReturned
             | IterationEvent::MulticastPeerBeganAnew(_)
             | IterationEvent::AnswerOverlong(_)
+            | IterationEvent::AnswerComes(_)
     )
 }
 
@@ -2167,11 +2168,42 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cold]
     #[inline(never)]
     fn answer_lost(&mut self, answered: wz_session_core::network_message::Answered) {
-        use wz_session_core::network_message::Answered;
-        use wz_session_core::session_tables::GetKind;
         // What was taken to hand it by is another answer's to take.
         #[cfg(wz_leaves_answers)]
         self.let_go_answer();
+        self.of_answered(answered, |tables, get, answers, at, member| {
+            tables.lose_reply(get, answers, at, member);
+        });
+    }
+
+    /// A part of a reply to the get `answered` names came, and is not its last: a subscriber's own get
+    /// waits on from it.
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    #[cold]
+    #[inline(never)]
+    fn answer_comes(&mut self, answered: wz_session_core::network_message::Answered) {
+        let read_us = self.read_us;
+        self.of_answered(answered, |tables, get, answers, at, member| {
+            tables.hear_part(get, answers, at, member, read_us);
+        });
+    }
+
+    /// Run `with` over the tables of the get `answered` names, if any, with what it is, the place of
+    /// this face and the member of a group there that answers.
+    #[cfg(feature = "query")]
+    fn of_answered(
+        &mut self,
+        answered: wz_session_core::network_message::Answered,
+        with: impl FnOnce(
+            &mut super::CoopTables<Abi>,
+            wz_session_core::session_tables::PendingGetHandle,
+            wz_session_core::session_tables::GetKind,
+            usize,
+            Option<&[u8]>,
+        ),
+    ) {
+        use wz_session_core::network_message::Answered;
+        use wz_session_core::session_tables::GetKind;
         let at = self.records.face.at();
         #[cfg(wz_group_senders)]
         let sender = self.sender();
@@ -2201,7 +2233,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(not(wz_group_senders))]
             let member = None;
             if let Some(get) = get {
-                tables.lose_reply(get, answers, at, member);
+                with(tables, get, answers, at, member);
             }
         });
     }
@@ -4120,6 +4152,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "query")]
         if let IterationEvent::AnswerOverlong(answered) = event {
             self.answer_lost(answered);
+            return;
+        }
+        #[cfg(all(feature = "advanced", feature = "query"))]
+        if let IterationEvent::AnswerComes(answered) = event {
+            self.answer_comes(answered);
             return;
         }
         if let IterationEvent::AnswersMissed(sender) = event {
