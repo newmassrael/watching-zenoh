@@ -1230,7 +1230,17 @@ macro_rules! impl_handle_ownership7 {
 
 pub(crate) use impl_handle_ownership7;
 
-#[cfg(not(feature = "call-cause"))]
+// Of the builds with a type whose drop undeclares it (a drop row of [`retire_doors`]).
+#[cfg(all(
+    not(feature = "call-cause"),
+    any(
+        test,
+        feature = "connectivity",
+        feature = "liveliness",
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    )
+))]
 pub(crate) use crate::abi::obj_drop as entity_drop;
 
 /// [`obj_drop`] of an entity, whose undeclaration may be refused: the drop answers nothing, so the
@@ -1238,7 +1248,16 @@ pub(crate) use crate::abi::obj_drop as entity_drop;
 ///
 /// # Safety
 /// As [`obj_drop`]'s.
-#[cfg(feature = "call-cause")]
+#[cfg(all(
+    feature = "call-cause",
+    any(
+        test,
+        feature = "connectivity",
+        feature = "liveliness",
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    )
+))]
 #[inline(always)]
 pub(crate) unsafe fn entity_drop(obj: *mut u8, facts: TypeFacts) {
     // SAFETY: the caller's.
