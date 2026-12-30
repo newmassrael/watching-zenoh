@@ -106,11 +106,13 @@ use crate::ext_interface::{
 };
 use crate::ffi::{catch, guard_val, guarded};
 use crate::get::{
-    z_closure_reply, z_closure_reply_move, z_get, z_get_options_default, z_get_options_t,
+    z_closure_reply, z_closure_reply_move, z_get_options_default, z_get_options_t,
     z_loaned_reply_t, z_owned_closure_reply_t, z_reply_is_ok, z_reply_ok,
     Z_CONSOLIDATION_MODE_NONE, Z_QUERY_TARGET_ALL,
 };
-use crate::get_end::{zext_get, zext_get_options_default, zext_get_options_t};
+use crate::get_end::{
+    zext_get, zext_get_end_t, zext_get_options_default, zext_get_options_t, ZEXT_GET_TIMED_OUT,
+};
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::pubsub::{
@@ -729,6 +731,17 @@ impl Shared {
         }
     }
 
+    /// The query of row `slot` came to its own deadline; what its round held is handed on.
+    fn timed_out(&self, slot: usize) {
+        let mut guard = locked(&self.state);
+        let state = &mut *guard;
+        let now = state.clock.now();
+        if let Some(round) = state.round.as_mut() {
+            round.timed_out(slot, now);
+            state.release(now);
+        }
+    }
+
     /// The query `request` of row `slot` ended; the next publisher to ask, if one waits.
     fn query_ended(&self, slot: usize, request: u64) -> Option<Ask> {
         let mut guard = locked(&self.state);
@@ -935,36 +948,27 @@ unsafe fn ask(shared: &Arc<Shared>, ask: Ask) {
     options.target = Z_QUERY_TARGET_ALL;
     options.consolidation.mode = Z_CONSOLIDATION_MODE_NONE;
     options.timeout_ms = shared.get_timeout_ms;
-    let targeted = session_facts(&shared.session).is_ok_and(|facts| facts.targeted_query);
+    let peer = z_id_t { id: ask.zid };
+    let mut ext: zext_get_options_t = core::mem::zeroed();
+    ext.struct_size = core::mem::size_of::<zext_get_options_t>();
+    zext_get_options_default(&mut ext);
+    ext.ended = Some(on_reply_end);
+    // A session that addresses no get to one node asks every node.
+    if session_facts(&shared.session).is_ok_and(|facts| facts.targeted_query) {
+        ext.destination = &peer;
+    }
     // The callback is consumed on every path: a get refused or never sent runs its drop, which
     // ends the query.
-    let _ = if targeted {
-        let peer = z_id_t { id: ask.zid };
-        let mut ext: zext_get_options_t = core::mem::zeroed();
-        ext.struct_size = core::mem::size_of::<zext_get_options_t>();
-        zext_get_options_default(&mut ext);
-        ext.destination = &peer;
-        crate::ffi::aside(|| {
-            zext_get(
-                &shared.session,
-                z_view_keyexpr_loan(&view),
-                core::ptr::null(),
-                z_closure_reply_move(&mut callback),
-                &mut options,
-                &ext,
-            )
-        })
-    } else {
-        crate::ffi::aside(|| {
-            z_get(
-                &shared.session,
-                z_view_keyexpr_loan(&view),
-                core::ptr::null(),
-                z_closure_reply_move(&mut callback),
-                &mut options,
-            )
-        })
-    };
+    let _ = crate::ffi::aside(|| {
+        zext_get(
+            &shared.session,
+            z_view_keyexpr_loan(&view),
+            core::ptr::null(),
+            z_closure_reply_move(&mut callback),
+            &mut options,
+            &ext,
+        )
+    });
 }
 
 /// A get's reply: a sample of the publisher's ring, or the error that says no whole answer comes.
@@ -982,6 +986,15 @@ unsafe extern "C" fn on_reply(reply: *mut z_loaned_reply_t, context: *mut c_void
             .shared
             .reply(reply_context.slot, reply_context.request, payload);
     });
+}
+
+/// How a get ended, told before it is over: at its own deadline, which is the round's, and the round
+/// ends by its time; the error reply before it, whose words a publisher may answer too, says less.
+unsafe extern "C" fn on_reply_end(end: zext_get_end_t, context: *mut c_void) {
+    let reply_context = &*context.cast_const().cast::<ReplyContext>();
+    if end == ZEXT_GET_TIMED_OUT {
+        let _ = catch(|| reply_context.shared.timed_out(reply_context.slot));
+    }
 }
 
 /// A get is over: tell the round, and ask the publisher that waited for its room.
