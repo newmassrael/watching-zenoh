@@ -591,6 +591,21 @@ impl Turns {
         }
     }
 
+    /// Have a send that waits at rest for room spend its wait of the clock (`Sim::spend_idle_waits`).
+    #[cfg(all(
+        feature = "interest-answer",
+        feature = "link-facts",
+        feature = "liveliness",
+        feature = "multicast-beside-unicast",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        wz_owes_answers
+    ))]
+    pub(super) fn spend_idle_waits(&self) {
+        self.sim.spend_idle_waits();
+    }
+
     /// Open a session of `config` over `links`, stepped by each turn from here.
     #[cfg(any(
         feature = "interceptors",
