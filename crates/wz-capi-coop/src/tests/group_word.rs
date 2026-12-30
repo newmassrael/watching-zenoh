@@ -149,8 +149,6 @@ struct Group {
     puts: [usize; 2],
     alive: [bool; 2],
     now_ms: u64,
-    /// When the event that goes on began.
-    from_ms: u64,
     /// Since when a token on each key is held of a node under no name it gave.
     unnamed: [Option<u64>; 2],
     trace: Vec<String>,
@@ -195,7 +193,6 @@ impl Group {
             puts: [0; 2],
             alive: [false; 2],
             now_ms: 0,
-            from_ms: 0,
             unnamed: [None; 2],
             trace: Vec::new(),
             verbose: false,
@@ -345,7 +342,6 @@ impl Group {
     fn does(&mut self, does: Does) -> Result<(), String> {
         self.trace.push(format!("{does:?}"));
         self.turns.passes(1_300);
-        self.from_ms = self.now_ms;
         self.now_ms += EVENT_MS;
         let mut own = [0; 2];
         match does {
@@ -379,9 +375,14 @@ impl Group {
             }
             Does::JoinsLate(node, ago) => {
                 self.nodes[node].knows = true;
-                if self.nodes[node].unheard {
+                let late = &mut self.nodes[node];
+                if late.unheard {
                     // It states less than the node was heard to send, as another life of it does.
-                    self.nodes[node].let_go.clear();
+                    late.let_go.clear();
+                } else if late.next - ago < late.stated {
+                    // Behind one sent after it: what another life said is over, and the node stands.
+                    late.before = late.heard.clone();
+                    late.untold = true;
                 }
                 self.joins(node, ago);
             }
@@ -524,7 +525,8 @@ impl Group {
         }
         for (at, node) in self.nodes.iter().enumerate() {
             let stands = node.at.is_some_and(|here| self.whose[here] == Some(at));
-            let untold = |t: &&(u64, usize)| node.heard.contains(&t.0) && !self.alive[t.1];
+            let named = |id: &u64| node.heard.contains(id) && !node.before.contains(id);
+            let untold = |t: &&(u64, usize)| named(&t.0) && !self.alive[t.1];
             if stands && !node.unheard && node.tokens.iter().any(|t| untold(&t)) {
                 return Err("heard and not told".to_owned());
             }
@@ -630,12 +632,9 @@ impl Group {
                 let holds = |node: &Node| {
                     node.at.is_some() && !node.unheard && node.tokens.iter().any(|t| t.1 == key)
                 };
-                // One the event itself left without a name had all of it to be named in.
-                let since = self.unnamed[key].unwrap_or(self.from_ms);
-                let over = self.now_ms - since >= ANSWERS_IN_MS - EVENT_MS;
                 let heard = |at: usize| {
                     let node = &self.nodes[at];
-                    let ends = |id: &u64| over && node.before.contains(id);
+                    let ends = |id: &u64| node.before.contains(id);
                     let heard =
                         |t: &(u64, usize)| t.1 == key && node.heard.contains(&t.0) && !ends(&t.0);
                     node.at.is_some_and(|here| self.whose[here] == Some(at))
