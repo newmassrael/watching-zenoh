@@ -94,6 +94,14 @@ pub enum HostTlsError<E, M = Infallible> {
     Material(M),
 }
 
+impl<E: wz_runtime_coop::tls_stream::ChannelError, M> HostTlsError<E, M> {
+    /// Whether the library refused for want of memory, its arena's own included, and not over the
+    /// material: the same config may open once there is room.
+    pub fn is_out_of_memory(&self) -> bool {
+        matches!(self, Self::Tls(refused) if refused.link_open() == LinkOpenError::Exhausted)
+    }
+}
+
 impl<E: Debug, M: Display> Display for HostTlsError<E, M> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
