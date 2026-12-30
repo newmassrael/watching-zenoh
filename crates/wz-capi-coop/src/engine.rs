@@ -7164,7 +7164,10 @@ impl<W: LinkWaits> LinkRooms<W> {
 
     /// Sleep a look at most, or until rung: a send's wait for a slot or a buffer nothing names a
     /// wait for, which another send that waits may hold until it leaves the lines.
-    #[cfg(wz_behind_waiters)]
+    #[cfg(all(
+        wz_behind_waiters,
+        any(wz_keeps_puts, all(feature = "group", feature = "query"))
+    ))]
     pub(crate) fn sleep_a_look(&self, left_us: u64) {
         let _ = self.sleep(
             None,
