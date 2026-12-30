@@ -36,7 +36,11 @@ use crate::erased_socket::{
     AnySide, Carry, DatagramSide, ErasedSocket, HoldsSocket, PlacedSockets, SocketFault,
 };
 use crate::link_storage::{RxRegion, TxRegion};
+#[cfg(any(test, wz_readers_wait))]
+use crate::look_gate::LookGate;
 use crate::read_right::ReadRight;
+#[cfg(any(test, wz_readers_wait))]
+use crate::session_drive::WalkedBy;
 use crate::session_drive::{AfterUnit, HeldUnit, LinkProto, PostedRead};
 use crate::udp_link::{
     datagram_of, ends_fit, power_of_two_within, DatagramSocket, OnDatagram, Received,
@@ -52,6 +56,10 @@ pub struct DatagramPeer {
     /// the peer ([`DatagramSocket::CONNECTS`]); an accepting link's socket is never connected,
     /// whatever its type, so it judges every source it takes.
     dialled: bool,
+    /// Whether a walk whose reader waits on the socket next looks behind the datagram it took
+    /// ([`StreamFlow::looks_behind`]).
+    #[cfg(any(test, wz_readers_wait))]
+    looks: Cell<BehindGate>,
     /// The longest this link may wait for a datagram when its session has nothing due sooner, in
     /// milliseconds: never below [`SERVICE_WAIT_MS`], the default and the tick the loop has always
     /// slept. The image raises it ([`StreamFlow::with_idle_wait_ms`]) only when this link is the
@@ -64,6 +72,14 @@ pub struct DatagramPeer {
     #[cfg(feature = "fragment-pacing")]
     pub(super) paced: super::paced::Paced,
 }
+
+/// How a link of datagrams looks behind the one it took, where its reader's next wait would tell the
+/// same: at every one while there are more, and at one in eight while each comes alone. A look
+/// that finds none is one call of the stack's, and a burst after datagrams that came alone is
+/// read with a wait for each of seven at most, so few doublings bring the first near to nothing and
+/// more would make the second longer.
+#[cfg(any(test, wz_readers_wait))]
+type BehindGate = LookGate<u8, 3>;
 
 /// The tick a datagram link waits for a datagram ([`SERVICE_WAIT_MS`]), as its idle wait. A
 /// build whose tick is naught does not compile, so the arm that takes the least tick is never met.
@@ -86,6 +102,8 @@ impl DatagramPeer {
                 None => PeerBinding::accepting(),
             },
             dialled: peer.is_some(),
+            #[cfg(any(test, wz_readers_wait))]
+            looks: Cell::default(),
             idle_wait_ms: TICK_MS,
             armed_wait_ms: Cell::new(SERVICE_WAIT_MS),
             #[cfg(feature = "fragment-pacing")]
@@ -620,6 +638,24 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // A socket that cannot be armed waits the tick whatever the budget says, and an image
         // that has not raised the idle wait asked for the tick.
         self.datagram_socket().can_set_receive_timeout() && peer.idle_wait_ms > TICK_MS
+    }
+
+    /// Whether the reader `by` finds the input behind the datagram just let go of at its next wait as
+    /// well as here, and the gate that says which of the two is asked: none for a reader that says it
+    /// waits on nothing, nor for a link whose socket is not its own, as a wait on one it shares with
+    /// a port ends for another link's input too, and another's read takes this one's off it. None
+    /// where a receive finds what no wait on the socket would: input off the stack already, or a
+    /// read posted into the link's buffer, which only a receive posts.
+    #[cfg(any(test, wz_readers_wait))]
+    pub(super) fn looks_behind(&self, by: WalkedBy) -> Option<&Cell<BehindGate>> {
+        let peer = self
+            .datagram()
+            .filter(|peer| by.waits_next() && peer.dialled)?;
+        let socket = self.datagram_socket();
+        let unknown = self.rx.behind.get() == Behind::PartMore
+            && !socket.completes_into_buffer()
+            && !socket.holds_datagram();
+        unknown.then_some(&peer.looks)
     }
 
     /// Whether a datagram waits for the next receive: one held ahead, one the socket took off the

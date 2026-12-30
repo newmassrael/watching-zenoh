@@ -4920,7 +4920,8 @@
 # What the seat of a read team leaves to the pool's owners, and what each end of an owned face
 # makes them do, the team turned by the simulated world (`tests::owned_faces`), in the team's
 # form whose owners a driver turns (`driven-reader`), with the periodic jobs one of them runs
-# (`ticker`) and the hold of every link's transmit an owner's callback keeps (`transmit-hold`).
+# (`ticker`), the hold of every link's transmit an owner's callback keeps (`transmit-hold`), and
+# a client of a `udp/` port (`udp-listen`).
 "wz-capi-coop:tests::owned_faces:::1e8d5006" = "wz-capi-coop|hook|tests::owned_faces::|"
 "wz-capi-coop:tests::owned_faces:::1e8d5006 driven-reader" = ""
 "wz-capi-coop:tests::owned_faces:::1e8d5006 listen" = ""
@@ -4929,6 +4930,7 @@
 "wz-capi-coop:tests::owned_faces:::1e8d5006 read-team" = ""
 "wz-capi-coop:tests::owned_faces:::1e8d5006 ticker" = ""
 "wz-capi-coop:tests::owned_faces:::1e8d5006 transmit-hold" = ""
+"wz-capi-coop:tests::owned_faces:::1e8d5006 udp-listen" = ""
 "wz-capi-coop:tests::owned_faces:::1e8d5006 wz-session-core/limits-zenoh" = ""
 
 # Whom an answer that waits for the room of a link another reader waits on wakes (`replay-cache`,
