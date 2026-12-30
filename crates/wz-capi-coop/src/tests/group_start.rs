@@ -1798,6 +1798,9 @@ struct Refusing {
     wz_owes_answers
 ))]
 impl Refusing {
+    /// The longest payload of a reply of the second.
+    const REPLY: usize = 64;
+
     fn of(seed: u64) -> Self {
         use wz_capi_port::{PeerLists, QblId, QueryRow, QueryableSink, SubscriberSink};
         use wz_session_core::limit_binding::Quota;
@@ -1812,8 +1815,10 @@ impl Refusing {
         let first = turns
             .open(&network, 1, member_config(1, GROUP))
             .expect("the first joins");
-        let limits =
-            super::entity_tables::lowered(|l| l.select_max_pending_finals(Quota::at_most(1)));
+        let limits = super::entity_tables::lowered(|l| {
+            l.select_max_pending_finals(Quota::at_most(1))?;
+            l.select_max_reply_payload_bytes(Quota::at_most(Self::REPLY))
+        });
         let config = member_config(2, GROUP).under(limits);
         let second = turns.open(&network, 2, config).expect("the second joins");
         let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
@@ -2020,6 +2025,127 @@ fn every_query_refused_while_the_groups_socket_is_full_ends_once_it_has_room() {
             carried * 8 <= PAST,
             "{carried} datagrams for {PAST} ends, seed {seed:#x}"
         );
+        group.close();
+    });
+}
+
+/// The replies the maker of one says come after it.
+#[cfg(all(wz_replies_together, feature = "push", wz_owes_answers))]
+struct Next<'a> {
+    answers: Vec<wz_session_core::query_sink::AnswerParts<'a>>,
+    went: std::cell::Cell<usize>,
+}
+
+#[cfg(all(wz_replies_together, feature = "push", wz_owes_answers))]
+impl wz_session_core::query_sink::AnswersAfter for Next<'_> {
+    fn each(&self, each: &mut dyn FnMut(&wz_session_core::query_sink::AnswerParts<'_>) -> bool) {
+        let _ = self.answers.iter().all(each);
+    }
+
+    fn went(&self, count: usize) {
+        self.went.set(count);
+    }
+}
+
+/// A reply to a member's query leaves in one datagram with those its maker sends after it, up to the
+/// first that does not go as it goes: of another key, of another QoS, to be stamped by the node, or
+/// longer than the session lets a reply be. One that is to leave at once leaves alone, as does each
+/// where the datagram holds no other, and one a full socket refuses takes none with it. The CONTROL is a
+/// reply whose maker names none. Turned red by one that rides under the first's key or QoS as its own
+/// was, by one past the bound sent, and by a count of others than those that left
+/// (`GroupTx::replies`).
+#[cfg(all(wz_replies_together, feature = "push", wz_owes_answers))]
+#[test]
+fn the_replies_after_one_leave_with_it_as_far_as_they_go_as_it_goes() {
+    use wz_session_core::query_sink::{AnswerParts, QueryAnswer, ReplyError, ReplyFrom, ReplyMeta};
+    use wz_session_core::sample::QosLevel;
+
+    const KEY: &str = "demo/group/0";
+    let long = [7; Refusing::REPLY + 1];
+    let urgent = QosLevel::from_parts(
+        wz_session_core::qos::Priority::RealTime,
+        wz_session_core::qos::CongestionControl::Drop,
+        false,
+    );
+    let express = QosLevel::from_parts(
+        wz_session_core::qos::Priority::Data,
+        wz_session_core::qos::CongestionControl::Drop,
+        true,
+    );
+    fn of<'a>(key: &'a str, payload: &'a [u8], qos: QosLevel) -> AnswerParts<'a> {
+        AnswerParts::keyed_meta(key, payload, ReplyMeta::new().with_qos(Some(qos)))
+    }
+    let alike = of(KEY, b"next", QosLevel::DEFAULT);
+    let apart = [
+        of("demo/group/other", b"next", QosLevel::DEFAULT),
+        of(KEY, b"next", urgent),
+        of(KEY, b"next", QosLevel::DEFAULT).of_program(),
+        of(KEY, &long, QosLevel::DEFAULT),
+    ];
+    let mut cases = vec![
+        (alike, Vec::new(), 0),
+        (alike, vec![alike; 3], 3),
+        (
+            of(KEY, b"next", express),
+            vec![of(KEY, b"next", express)],
+            0,
+        ),
+    ];
+    for one in apart {
+        cases.push((alike, vec![one, alike], 0));
+        cases.push((alike, vec![alike, one, alike], 1));
+    }
+    each_seed(|seed| {
+        let group = Refusing::of(seed);
+        let row = group.kept.lock().unwrap()[0];
+        let says = |first: AnswerParts<'_>, after: &Next<'_>| {
+            let answer = first.before(after);
+            let from = ReplyFrom::default();
+            (group.second).reply_query(row, KEY, &QueryAnswer::Sample(&answer), from)
+        };
+        let replies = |sent: usize| -> Vec<usize> {
+            let said = group.said_past(sent);
+            let of = |said: &Vec<_>| {
+                let reply = |of: &&NetworkMessage| matches!(of, NetworkMessage::Response(_));
+                said.iter().filter(reply).count()
+            };
+            said.iter().map(of).filter(|count| *count > 0).collect()
+        };
+        for (at, (first, answers, with)) in cases.iter().enumerate() {
+            let after = Next {
+                answers: answers.clone(),
+                went: std::cell::Cell::new(0),
+            };
+            let sent = group.sent();
+            assert_eq!(says(*first, &after), Ok(()), "case {at}, seed {seed:#x}");
+            assert_eq!(
+                (after.went.get(), replies(sent)),
+                (*with, vec![1 + with]),
+                "case {at}, seed {seed:#x}"
+            );
+        }
+
+        // As many as the datagram holds, and the rest are left to their maker.
+        let many = Next {
+            answers: vec![of(KEY, &long[1..], QosLevel::DEFAULT); 4_096],
+            went: std::cell::Cell::new(0),
+        };
+        let sent = group.sent();
+        assert_eq!(says(alike, &many), Ok(()));
+        let went = many.went.get();
+        assert!(went > 1 && went < 4_096, "{went} beside it, seed {seed:#x}");
+        assert_eq!(replies(sent), [1 + went], "seed {seed:#x}");
+
+        group.network.full.lock().unwrap().push(2);
+        let after = Next {
+            answers: vec![alike; 3],
+            went: std::cell::Cell::new(0),
+        };
+        let refused = (0..64).any(|_| {
+            after.went.set(0);
+            says(alike, &after) == Err(ReplyError::NoRoom)
+        });
+        assert!(refused && after.went.get() == 0, "seed {seed:#x}");
         group.close();
     });
 }

@@ -195,6 +195,14 @@ impl Scene {
     }
 }
 
+/// What a late member asks for, on which key, what it is told unasked then and what its answer tells.
+type Ask = (
+    InterestKinds,
+    Option<&'static str>,
+    &'static [Of],
+    &'static [Of],
+);
+
 fn entities() -> InterestKinds {
     InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES
 }
@@ -310,7 +318,7 @@ fn a_session_and_a_member_know_what_each_declared_whichever_joined_first() {
 fn a_late_member_is_told_the_kinds_it_did_not_ask_for() {
     use Of::{Queryable, Subscriber};
     let entities = entities();
-    let asks: [(InterestKinds, Option<&str>, &[Of], &[Of]); 6] = [
+    let asks: [Ask; 6] = [
         (InterestKinds::KEYEXPRS, None, &STANDS, &[]),
         (
             InterestKinds::SUBSCRIBERS,

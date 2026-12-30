@@ -35,7 +35,9 @@ pub(crate) enum Waited {
 }
 
 /// What a task whose thread the host did not give is answered, by `z_task_init` and by each door
-/// that starts a task of the library's in its place.
+/// that starts a task of the library's: the read task's (`zp_start_read_task`, an open or a
+/// `zext_session_start` that starts it, `zp_start_lease_task` where that starts one) and the
+/// stream supervisor's.
 pub(crate) const NO_THREAD: ZResult = Z_ERR_SYSTEM_TASK_FAILED;
 
 /// The answer of a call on a mutex or a condvar, and of a task's join and detach. A try of a mutex

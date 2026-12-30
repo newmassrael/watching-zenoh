@@ -672,10 +672,10 @@ const _: () = {
     );
     assert!(size_of::<Option<JoinFacts>>() == 56, "a join's facts");
     assert!(size_of::<RowCells>() == 56, "a group row's cells");
-    // Eight bytes of each of its 32 rows and 48 beside them say what a member's node declared and is
+    // Eight bytes of each of its 32 rows and 40 beside them say what a member's node declared and is
     // still to say again after a loss, and when it is asked: a group with no router holds no other
     // record of it, whatever kinds the build declares.
-    assert!(size_of::<MemberPlace>() == 6_552, "a group's member table");
+    assert!(size_of::<MemberPlace>() == 6_544, "a group's member table");
     assert!(size_of::<MemberRejoin>() == 32, "a group's member buffers");
     assert!(size_of::<Option<GroupPlan>>() == 332, "a group's plan");
 };
@@ -1210,8 +1210,9 @@ pub(super) struct RowCells {
     /// nothing that stands (`GroupFace::owe_ends`). Beside the place, the walk that members met
     /// since are owed behind this one ([`NEWCOMERS`]), and the kinds this one leaves out
     /// ([`LEAVES_OUT`]). Written under the row's send place or the
-    /// session's lock, let go of under both, and read without either as the row's due is made.
-    untold: crate::atomic::AtomicUsize,
+    /// session's lock, let go of under both, and read without either as the row's due is made. A place
+    /// counts rows of the session's tables ([`walk_place_past`]), so 32 bits hold it on every target.
+    untold: crate::atomic::AtomicU32,
     /// The id of the last Interest in what the members declared, asked as the session joined and as
     /// what a member declared is owed (`GroupFace::ask_returned`): `0`, which no Interest has, before the first.
     asked_returned: Cell<wz_session_core::wire_id::InterestId>,
@@ -1255,7 +1256,7 @@ impl RowCells {
             #[cfg(feature = "access-acl-multicast")]
             egress: core::cell::OnceCell::new(),
             owed: core::cell::UnsafeCell::new(None),
-            untold: crate::atomic::AtomicUsize::new(0),
+            untold: crate::atomic::AtomicU32::new(0),
             asked_returned: Cell::new(0),
             put_off: Cell::new(super::replay::PutOff::default()),
             #[cfg(all(test, feature = "app-transport", feature = "threads"))]
@@ -3497,19 +3498,20 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let form = wz_session_core::policy::ErrForm::of(&self.actions.params.policy);
         while let Some(first) = finals.nth(0) {
             let fit = if self.judges_each() {
-                super::owed_finals::Together::NONE
+                Together::NONE
             } else {
                 finals.together(form, |bytes| self.holds_together(bytes))
             };
-            if fit.ends == 0 {
+            if fit.messages == 0 {
                 if !self.send_end(&first) {
                     return false;
                 }
                 finals.let_go(1);
                 continue;
             }
-            let write =
-                |out: &mut wz_session_core::tx_buf::Layout<'_>| finals.write(fit.ends, form, out);
+            let write = |out: &mut wz_session_core::tx_buf::Layout<'_>| {
+                finals.write(fit.messages, form, out)
+            };
             let ends = OutboundMessage::response_final(
                 first.qos(),
                 true,
@@ -3519,13 +3521,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             if reply_offer(self.write(&ends, RoomAsk::Tries)) == ReplyOffer::Refused {
                 return false;
             }
-            finals.let_go(fit.ends);
+            finals.let_go(fit.messages);
         }
         finals.is_empty()
     }
 
     /// Whether the egress rules of a governed group judge each message sent, so none shares another's.
-    #[cfg(wz_owes_answers)]
+    #[cfg(any(wz_owes_answers, wz_replies_together))]
     fn judges_each(&self) -> bool {
         #[cfg(feature = "access-acl-multicast")]
         return self.judges_egress();
@@ -4405,6 +4407,54 @@ fn put_facts<'f>(
     )
 }
 
+/// The messages one frame of a group takes together, and the bytes they are written as.
+#[cfg(any(wz_owes_answers, wz_replies_together))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Together {
+    pub(super) messages: usize,
+    pub(super) bytes: usize,
+}
+
+#[cfg(any(wz_owes_answers, wz_replies_together))]
+impl Together {
+    /// None: the first leaves in datagrams of its own.
+    pub(super) const NONE: Self = Self {
+        messages: 0,
+        bytes: 0,
+    };
+
+    /// Take one more message, of `bytes`, where the frame `holds` as many as it is written in with
+    /// those taken: whether it did.
+    pub(super) fn takes(&mut self, bytes: usize, holds: &impl Fn(usize) -> bool) -> bool {
+        let bytes = self.bytes.saturating_add(bytes);
+        let takes = holds(bytes);
+        if takes {
+            self.messages = self.messages.wrapping_add(1);
+            self.bytes = bytes;
+        }
+        takes
+    }
+}
+
+/// The reply of `answer`, one its maker sends after that of `parts`, where it goes as that one goes:
+/// under its key, with its QoS, and stamped by nobody.
+#[cfg(wz_replies_together)]
+fn reply_after<'p>(
+    parts: &ReplyParts<'p>,
+    answer: &'p wz_session_core::query_sink::AnswerParts<'p>,
+) -> Option<ReplyParts<'p>> {
+    let alike = answer.key.is_none_or(|key| key == parts.keyexpr)
+        && answer.qos == Some(parts.qos)
+        && !answer.wants_stamp();
+    alike.then_some(ReplyParts {
+        kind: wz_session_core::reply_stage::PartsKind::Reply {
+            answer,
+            stamp: None,
+        },
+        ..*parts
+    })
+}
+
 /// Whether the group had room for a message whose send came to `sent`, or will have none for it
 /// however often it is sent.
 fn found_room(sent: PushOutcome) -> bool {
@@ -4505,7 +4555,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let owed = untold.load(Ordering::Relaxed);
         #[cfg(not(wz_told_at_once))]
         let owed = if owed == ENDS_ALONE { 0 } else { owed };
-        let past = from.saturating_add(1);
+        let past = walk_place_past(from);
         let owes = if owed & WALK_PLACE == 0 {
             past | DECLARATIONS_ALONE | (owed & NEWCOMERS)
         } else {
@@ -4601,6 +4651,88 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         );
         sink.send_reply_parts(parts);
         sink.queue().1.get()
+    }
+
+    /// Send the reply `parts` with as many of those its maker sends after it
+    /// (`AnswerParts::after`) as one datagram holds beside it, each of which `admits`, in one message
+    /// offered once: a socket is charged for each datagram it holds, and a member's is read no faster
+    /// for an answer in many. `None`, with nothing sent, for a reply that leaves alone
+    /// ([`Self::reply`]): one that is to leave at once, one no other rides with, and one its writer
+    /// refuses with those.
+    #[cfg(wz_replies_together)]
+    #[inline(never)]
+    pub(super) fn replies(
+        &self,
+        parts: &ReplyParts<'_>,
+        admits: &dyn Fn(&ReplyParts<'_>) -> bool,
+    ) -> Option<Result<(), ReplyError>> {
+        use wz_session_core::lent_response::ResponseWriter;
+        use wz_session_core::tx_buf::Layout;
+        let wz_session_core::reply_stage::PartsKind::Reply { answer, .. } = parts.kind else {
+            return None;
+        };
+        let after = answer.after?;
+        if parts.qos.is_express() || self.judges_each() {
+            return None;
+        }
+        #[cfg(feature = "group-key-form")]
+        let list = (self.facts().list.as_ref()).and_then(GroupList::naming);
+        let encoded = |parts: &ReplyParts<'_>, out: &mut Layout<'_>| {
+            #[cfg(feature = "group-key-form")]
+            let writer = match list {
+                Some(ids) => wz_session_core::multicast_tx::multicast_reply_writer(parts, ids),
+                None => ResponseWriter::new(parts).ok(),
+            };
+            #[cfg(not(feature = "group-key-form"))]
+            let writer = ResponseWriter::new(parts).ok();
+            // Refused as a field past its bound is: the reply is not one the wire carries.
+            writer
+                .ok_or(sce_forge_runtime::codec::CodecError::LengthOutOfRange)?
+                .write_wire(out)
+        };
+        let mut fit = Together::NONE;
+        let mut rides = |parts: &ReplyParts<'_>| {
+            let mut out = Layout::count();
+            encoded(parts, &mut out).is_ok()
+                && fit.takes(out.counted(), &|bytes| self.holds_together(bytes))
+        };
+        if !rides(parts) {
+            return None;
+        }
+        after.each(&mut |answer| {
+            reply_after(parts, answer).is_some_and(|next| admits(&next) && rides(&next))
+        });
+        let behind = fit.messages.checked_sub(1).filter(|behind| *behind > 0)?;
+        let write = |out: &mut Layout<'_>| {
+            encoded(parts, out)?;
+            let mut left = behind;
+            let mut wrote = Ok(());
+            after.each(&mut |answer| {
+                let Some(next) = reply_after(parts, answer).filter(|_| left > 0) else {
+                    return false;
+                };
+                left = left.saturating_sub(1);
+                wrote = encoded(&next, out);
+                wrote.is_ok()
+            });
+            wrote
+        };
+        let sent = wz_session_core::multicast_tx::multicast_tx_reply_written(
+            parts,
+            || fit.bytes,
+            &write,
+            |message| self.send(message, RoomAsk::Tries),
+        );
+        match reply_offer(sent) {
+            ReplyOffer::Unwritten => return None,
+            ReplyOffer::Refused => self.count_reply_drop(),
+            _ => {}
+        }
+        if sent == PushOutcome::Pushed {
+            after.went(behind);
+            return Some(Ok(()));
+        }
+        Some(Err(ReplyError::NoRoom))
     }
 
     /// Send the Final of the query `rid`, of `qos`, at once, as a reply is: dropped and counted where
@@ -6044,7 +6176,7 @@ impl<
                     return;
                 }
                 Some(kinds) => {
-                    let left_out = (usize::from(!kinds) << LEAVES_OUT_AT) & LEAVES_OUT;
+                    let left_out = (u32::from(!kinds) << LEAVES_OUT_AT) & LEAVES_OUT;
                     1 | DECLARATIONS_ALONE | left_out
                 }
             }
@@ -6052,7 +6184,7 @@ impl<
             owed
         };
         let marks = owed & (DECLARATIONS_ALONE | LEAVES_OUT);
-        let from = (owed & WALK_PLACE).saturating_sub(1);
+        let from = (owed & WALK_PLACE).saturating_sub(1) as usize;
         #[cfg(feature = "interest-answer")]
         let pace = self.slot.row().pace();
         #[cfg(feature = "interest-answer")]
@@ -6075,7 +6207,7 @@ impl<
         });
         let behind = owed & NEWCOMERS;
         untold.store(
-            stopped.map_or(0, |at| at.saturating_add(1) | marks) | behind,
+            stopped.map_or(0, |at| walk_place_past(at) | marks) | behind,
             Ordering::Release,
         );
     }
@@ -7094,38 +7226,43 @@ fn ask(
 /// The mark of a group owed the ends of rows that went alone (`RowCells::untold`): past every place
 /// of the walk of what stands, and with no mark that its members know the keys ([`KEYS_KNOWN`]).
 #[cfg(all(not(wz_told_at_once), feature = "interest-answer"))]
-const ENDS_ALONE: usize = !KEYS_KNOWN;
+const ENDS_ALONE: u32 = !KEYS_KNOWN;
 #[cfg(all(not(wz_told_at_once), not(feature = "interest-answer")))]
-const ENDS_ALONE: usize = usize::MAX;
+const ENDS_ALONE: u32 = u32::MAX;
 
 /// The mark on the place the walk of what stands goes on from (`RowCells::untold`) of a group owed
 /// the declarations alone, and nothing the session asks (`GroupTx::owe_declarations`): a bit past
 /// every place of that walk.
-const DECLARATIONS_ALONE: usize = 1 << (usize::BITS - 1);
+const DECLARATIONS_ALONE: u32 = 1 << (u32::BITS - 1);
 
 /// Beside it: the members met since the walk under way began are owed one of their own behind it
 /// (`GroupNotes::owe_newcomers`), which goes on from no place yet.
 #[cfg(feature = "interest-answer")]
-const NEWCOMERS: usize = 1 << (usize::BITS - 2);
+const NEWCOMERS: u32 = 1 << (u32::BITS - 2);
 #[cfg(not(feature = "interest-answer"))]
-const NEWCOMERS: usize = 0;
+const NEWCOMERS: u32 = 0;
 
 /// Beside those: the kinds that walk leaves out, the bits of `InterestKinds`, as each member it is
 /// for asked for them itself.
 #[cfg(feature = "interest-answer")]
-const LEAVES_OUT: usize = 0xf << LEAVES_OUT_AT;
+const LEAVES_OUT: u32 = 0xf << LEAVES_OUT_AT;
 #[cfg(not(feature = "interest-answer"))]
-const LEAVES_OUT: usize = 0;
+const LEAVES_OUT: u32 = 0;
 #[cfg(feature = "interest-answer")]
-const LEAVES_OUT_AT: u32 = usize::BITS - 6;
+const LEAVES_OUT_AT: u32 = u32::BITS - 6;
 
 /// The bit of those that says the key expressions are none of what the walk tells, so the members
 /// know the id of each key the group is told.
 #[cfg(feature = "interest-answer")]
-const KEYS_KNOWN: usize = (InterestKinds::KEYEXPRS.bits() as usize) << LEAVES_OUT_AT;
+const KEYS_KNOWN: u32 = (InterestKinds::KEYEXPRS.bits() as u32) << LEAVES_OUT_AT;
 
 /// The bits of the place such a walk goes on from, past one.
-const WALK_PLACE: usize = !(DECLARATIONS_ALONE | NEWCOMERS | LEAVES_OUT);
+const WALK_PLACE: u32 = !(DECLARATIONS_ALONE | NEWCOMERS | LEAVES_OUT);
+
+/// The place `at` past one, as the walk's word holds it beside its marks.
+fn walk_place_past(at: usize) -> u32 {
+    u32::try_from(at).map_or(WALK_PLACE, |at| at.saturating_add(1).min(WALK_PLACE))
+}
 
 /// Tell a group `change` as it is made ([`tell_group`], `GroupTx::tells`): one the group
 /// had no room for is owed it, told again by the walk of its row (`GroupTx::owe_telling`). An end is
