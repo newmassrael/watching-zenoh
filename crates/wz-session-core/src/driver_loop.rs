@@ -3105,11 +3105,6 @@ impl<'r, 'a, 'f> LentDeclare<'r, 'a, 'f> {
 
     /// The parts the subscriber, the queryable or the token it declares names its key by, `None` for
     /// any other declaration.
-    #[cfg(any(
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-push"
-    ))]
     pub fn declared_parts(self) -> Option<crate::wireexpr_resolve::ViewedParts<'f>> {
         use wz_codecs::declare::DeclareViewVariant as V;
         let keyexpr = match &self.declare.body {

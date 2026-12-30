@@ -740,7 +740,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
 
     /// Hold what `from` declared as `to` did from here on, two senders the ids of the rows name
     /// ([`crate::wire_id::entity_sender`]): a token under no name its node gave it, as those of `from`
-    /// end with it ([`Self::set_aside`]), but one its node took back, whose row stays; any other row
+    /// end with it ([`Self::set_aside`]), but one told gone, whose row stays; any other row
     /// under its id of `to`, or, where `to` declared
     /// another key by that id, one of the two under an id it declares nothing by, both marked as not
     /// said again, but one of a key `to` declared by that id itself, whose row stays. Whether any went over, which is then to be asked for. No key's reach
@@ -770,7 +770,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
                     continue;
                 };
                 if kind == DeclKind::Token {
-                    if !row.said.taken_back() {
+                    if !row.said.is_gone() {
                         self.set_aside(keys, kind, id, to);
                         handed = true;
                     }
@@ -1076,12 +1076,12 @@ impl<P: Storage> RemoteDeclPeer<P> {
         let before = rows
             .filter(|(at, row)| entity_sender(*at) == entity_sender(id) && row.said.unheard())
             .find_map(|(at, row)| (row.keyexpr.as_ref() == keyexpr).then_some(at));
+        let Some(before) = before.and_then(|at| self.unbind(keys, kind, at)) else {
+            return false;
+        };
         // SAFETY: as `declared_ref`'s.
         let mut rows =
             unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
-        let Some(before) = before.and_then(|at| rows.unbind(at)) else {
-            return false;
-        };
         if let Some(row) = rows.find_mut(id) {
             row.said = before.said.marked(false);
         }
@@ -1116,14 +1116,37 @@ impl<P: Storage> RemoteDeclPeer<P> {
         unheard: bool,
     ) {
         use crate::id_map::IdMap;
-        // SAFETY: as `declared_ref`'s.
-        let mut rows =
-            unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
-        if let Some(mut row) = rows.unbind(id).filter(|row| !row.said.taken_back()) {
+        let row = self.unbind(keys, kind, id);
+        if let Some(mut row) = row.filter(|row| !row.said.taken_back()) {
             row.said = row.said.marked(unheard);
+            count_token(kind, &row, true);
+            // SAFETY: as `declared_ref`'s.
+            let mut rows =
+                unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
             let kept = rows.bind(now, row).is_ok();
             debug_assert!(kept, "the row it left is free");
         }
+    }
+
+    /// The lowest of `ids` a token told gone with its member ([`RowSaid::LET_GO`]) is held under.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn least_let_go(
+        &self,
+        keys: &P::Keys,
+        ids: core::ops::RangeInclusive<u64>,
+    ) -> Option<u64> {
+        self.rows(keys, DeclKind::Token)
+            .into_entries()
+            .filter_map(|(id, row)| {
+                (row.said == RowSaid::LET_GO && ids.contains(&id)).then_some(id)
+            })
+            .min()
     }
 
     /// The lowest id of a row of `kind` marked unheard still.
@@ -1294,7 +1317,8 @@ pub(super) type DeclaredRows<'a, P> = PairedIds<'a, PeerDeclarations<P>, <P as S
 #[cfg(feature = "storage-profile")]
 #[inline]
 fn count_token<P: Storage>(kind: DeclKind, row: &PeerDeclaration<P>, more: bool) {
-    if matches!(kind, DeclKind::Token) {
+    // One let go of with its member says none.
+    if matches!(kind, DeclKind::Token) && row.said != RowSaid::LET_GO {
         if let Some(key) = crate::bounded::KeyBacking::held(&row.keyexpr) {
             key.count_token(more);
         }
@@ -1363,7 +1387,9 @@ impl<P: Storage> RemoteDeclPeer<P> {
         let mut rows =
             unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
         if let Some(row) = rows.find_mut(id) {
+            count_token(kind, row, false);
             row.said = said;
+            count_token(kind, row, true);
         }
     }
 
@@ -1680,6 +1706,11 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
         let (peer, keys) = self.parts();
         peer.mark_unheard(keys, asks);
     }
+
+    /// As above, of a build that reads no declaration: the peer is held as declaring nothing.
+    #[cfg(all(not(feature = "codec-declare"), feature = "storage-profile"))]
+    #[inline(always)]
+    pub fn mark_unheard(&mut self, _asks: &mut dyn FnMut(DeclKind, Option<&str>) -> bool) {}
 
     /// Whether what the peer declared of `kind` under `id` is held as said unasked: what it says in
     /// answer to an Interest under the same id is that declaration again.
@@ -2735,10 +2766,20 @@ impl RowSaid {
         self == Self::TAKEN_BACK
     }
 
-    /// The same, marked unheard as the peer is asked for all it declares, or not. A token its node
-    /// took back carries no mark: it was told gone, and its row stands for its own word alone.
+    /// Of a token told gone as a group's member that never took it back was let go of: its row stands
+    /// for the member to be met again in the life it said it in, and says nothing till then. Kept as
+    /// [`Self::TAKEN_BACK`] is, with no mark, past [`LAST_GIVEN`] too.
+    pub const LET_GO: Self = Self([u16::MAX, u16::MAX & !UNHEARD]);
+
+    /// Whether the token was told gone, whichever way: its row stands for no token that is alive.
+    pub fn is_gone(self) -> bool {
+        self.taken_back() || self == Self::LET_GO
+    }
+
+    /// The same, marked unheard as the peer is asked for all it declares, or not. A token told gone
+    /// carries no mark: its row stands for its own word alone.
     pub fn marked(self, unheard: bool) -> Self {
-        if self.taken_back() {
+        if self.is_gone() {
             return self;
         }
         let [which, read_at] = self.0;

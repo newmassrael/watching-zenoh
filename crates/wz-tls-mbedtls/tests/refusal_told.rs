@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex, Once, PoisonError};
 
 use log::{LevelFilter, Log, Metadata, Record};
 use rcgen::{
-    BasicConstraints, Certificate, CertificateParams, DnType, IsCa, KeyPair, KeyUsagePurpose,
-    PKCS_ECDSA_P256_SHA256, PKCS_ED25519,
+    BasicConstraints, Certificate, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa,
+    KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256, PKCS_ED25519,
 };
 use rustls::crypto::ring::sign::any_supported_type;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -27,9 +27,9 @@ use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use rustls::ServerConfig;
 
-use common::{library_sized, peer_details, NOW_UNIX};
+use common::{library_sized, peer_details, server_config, Authority, NOW_UNIX};
 use memory::{at, Network};
-use wz_runtime_coop::stream_link::StreamDial;
+use wz_runtime_coop::stream_link::{StreamDial, StreamSocket};
 use wz_session_core::diag::LINK_TARGET;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_tls_mbedtls::channel::Trust;
@@ -128,14 +128,19 @@ fn presenting(certs: &[&Holder], key: &KeyPair) -> Arc<ServerConfig> {
     )
 }
 
-/// What the log says of a dial, held to `root`, of a server that presents `certs` and proves
-/// `key`: the dial is refused in every case.
-fn told_of(root: &Holder, certs: &[&Holder], key: &KeyPair) -> Vec<String> {
+/// The process's logger is [`TOLD`].
+fn set_logger() {
     static LOGGER: Once = Once::new();
     LOGGER.call_once(|| {
         log::set_logger(&TOLD).expect("the process's one logger");
         log::set_max_level(LevelFilter::Warn);
     });
+}
+
+/// What the log says of a dial, held to `root`, of a server that presents `certs` and proves
+/// `key`: the dial is refused in every case.
+fn told_of(root: &Holder, certs: &[&Holder], key: &KeyPair) -> Vec<String> {
+    set_logger();
     TOLD.take();
     let pem = CString::new(root.cert.pem()).expect("PEM has no NUL");
     let roots = Box::leak(Box::new(
@@ -234,6 +239,50 @@ fn a_wrong_signature_and_a_peer_that_refuses_are_told_apart_from_an_unknown_algo
     assert_eq!(
         told_of(&root, &[&end], &end.key),
         ["tls handshake: the peer refused this end with alert 40"]
+    );
+}
+
+/// A peer that refuses this end's certificate once this end's half of a TLS 1.3 handshake is over,
+/// when the dial has returned a link, is told of with its alert, once however often the link is read
+/// after it. Turned red by an alert told only while the handshake runs, or at each read.
+#[test]
+fn a_peer_that_refuses_this_ends_certificate_after_the_dial_is_told_once() {
+    let _library = library_sized(256 << 10);
+    set_logger();
+    TOLD.take();
+    let (own, stranger) = (Authority::new(), Authority::new());
+    let served = own.issue(ExtendedKeyUsagePurpose::ServerAuth);
+    let client = own.issue(ExtendedKeyUsagePurpose::ClientAuth);
+    let roots: &'static Trust = Box::leak(Box::new(
+        Trust::roots(&own.root_pem(), Some(NOW_UNIX)).expect("the root"),
+    ));
+    let network = Network::new();
+    let served = network.serve(server_config(&served, Some(&stranger)));
+    let dial = TlsDial::chain(
+        network.dial(),
+        ChainTrust {
+            identity: Some(&*Box::leak(Box::new(client.identity()))),
+            roots: Some(roots),
+            mutual: true,
+            verify_name: false,
+        },
+    )
+    .with_budget(HandshakeBudget {
+        wait_ms: 100,
+        waits: 50,
+    });
+    let mut stream = dial
+        .dial(at(served.port))
+        .expect("this end's half of the handshake is over");
+    let mut buf = [0u8; 16];
+    for _ in 0..2 {
+        let read = network.until(|| stream.try_read(&mut buf).transpose());
+        assert!(matches!(read, Some(Ok(0) | Err(_)) | None), "{read:?}");
+    }
+    assert_eq!(
+        TOLD.take(),
+        ["tls: the peer refused this end with alert 51"],
+        "the two roots share a name, so the peer finds its own and the signature wrong"
     );
 }
 

@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What a session counted since its open (`wz_capi_port::SessionApi::session_counts`): the
-//! transport counters and the losses of every link it held, kept past each link's life. The two
+//! losses of every link it held and what it let go of, and the transport counters where the build
+//! keeps them, kept past each link's life. The two
 //! ends are the engine itself over a stream of the simulated world (`tests::sim`), a listener and
 //! clients that dial it one after another, under each seed of its list.
 
@@ -63,17 +64,59 @@ fn never_fell(earlier: &SessionCounts, later: &SessionCounts) -> bool {
             counts.rx_bytes,
             counts.tx_n_msgs,
             counts.rx_n_msgs,
-            counts.tx_n_dropped,
-            counts.rx_n_dropped,
+            counts.links_lost,
+            counts.declared_links_lost,
             counts.messages_lost,
             counts.frames_lost,
-            counts.links_lost,
+            counts.messages_dropped,
+            counts.dispatch_dropped,
+            counts.unread_key_dropped,
+            counts.frames_missed,
+            counts.frames_refused,
+            counts.history_dropped,
+            counts.history_not_kept,
         ]
     };
     each(earlier)
         .iter()
         .zip(each(later))
         .all(|(earlier, later)| *earlier <= later)
+}
+
+/// A build with no transport counters says so of each of them, and never that nothing was sent or
+/// received; nothing was lost nor let go of, and the counts that say so are kept in either build.
+/// Turned red by a count left at 0 where the build keeps none (`SessionCounts::NONE_KEPT`).
+fn read_as_kept(counts: &SessionCounts, case: &str) {
+    let transport = [
+        counts.tx_bytes,
+        counts.rx_bytes,
+        counts.tx_n_msgs,
+        counts.rx_n_msgs,
+    ];
+    if cfg!(feature = "transport-stats") {
+        assert!(
+            !transport.contains(&SessionCounts::UNREAD),
+            "{case}: {counts:?}"
+        );
+    } else {
+        assert_eq!(transport, [SessionCounts::UNREAD; 4], "{case}: {counts:?}");
+    }
+    assert_eq!(
+        [
+            counts.messages_lost,
+            counts.frames_lost,
+            counts.messages_dropped,
+            counts.dispatch_dropped,
+            counts.unread_key_dropped,
+        ],
+        [0; 5],
+        "{case}: {counts:?}"
+    );
+    assert_eq!(
+        counts.declared_links_lost == SessionCounts::UNREAD,
+        !cfg!(feature = "link-loss-detail"),
+        "{case}: {counts:?}"
+    );
 }
 
 /// The listener's counts keep what each client's link counted once the link went, while the
@@ -103,11 +146,14 @@ fn a_sessions_counts_keep_what_its_lost_links_counted() {
                 never_fell(&before, &up),
                 "seed {seed:#x}, life {life}: {before:?} then {up:?}"
             );
+            read_as_kept(&up, &format!("seed {seed:#x}, life {life}, up"));
+            #[cfg(feature = "transport-stats")]
             assert!(
                 up.rx_bytes > before.rx_bytes && up.tx_bytes > before.tx_bytes,
                 "seed {seed:#x}, life {life}: the link's handshake was read, written and counted"
             );
             assert_eq!(up.links_lost, life - 1, "seed {seed:#x}, life {life}");
+            #[cfg(feature = "transport-stats")]
             assert!(
                 listener.transport_stats().rx.bytes > 0,
                 "seed {seed:#x}, life {life}: the live report reads the link that is up"
@@ -122,10 +168,13 @@ fn a_sessions_counts_keep_what_its_lost_links_counted() {
                 "seed {seed:#x}, life {life}: {up:?} then {gone:?}"
             );
             assert_eq!(gone.links_lost, life, "seed {seed:#x}, life {life}");
+            read_as_kept(&gone, &format!("seed {seed:#x}, life {life}, gone"));
+            #[cfg(feature = "transport-stats")]
             assert!(
                 gone.rx_bytes > before.rx_bytes,
                 "seed {seed:#x}, life {life}: what the lost link received stays counted"
             );
+            #[cfg(feature = "transport-stats")]
             assert_eq!(
                 listener.transport_stats().rx.bytes,
                 0,

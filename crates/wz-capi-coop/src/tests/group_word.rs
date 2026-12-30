@@ -666,7 +666,7 @@ impl Group {
                     None => (next.min(1), row.stated.min(1)),
                 };
                 let whose = whose.map(|node| nodes[node]);
-                let debt = (row.taken, row.step, row.why, row.joins, row.tokens);
+                let debt = (row.taken, row.step, row.why, row.beats, row.tokens);
                 let debt = (debt, row.doubted);
                 (at.map(|at| ats[at]), whose, debt, ahead)
             })

@@ -10,13 +10,13 @@
 //! from different builds, so a program can ask the doors which interface they need: this door
 //! writes it and compares it with what the core answers (`zext_interface_version`). The same
 //! comparison is made by the system's loader for the major version, because this door calls the
-//! function named by it (`zext_interface_major_1`), so a library built apart is not loaded
+//! function named by it (`zext_interface_major_2`), so a library built apart is not loaded
 //! over a core of another major version at all.
 
 use core::mem::size_of;
 
 use crate::ext_interface::{
-    zext_interface_major_1, zext_interface_version, zext_interface_version_t, ZEXT_INTERFACE_MAJOR,
+    zext_interface_major_2, zext_interface_version, zext_interface_version_t, ZEXT_INTERFACE_MAJOR,
     ZEXT_INTERFACE_MINOR,
 };
 use crate::ffi::guarded;
@@ -59,7 +59,7 @@ pub unsafe extern "C" fn zext_additional_interface(out: *mut zext_interface_vers
             return code;
         }
         let needed = (ZEXT_INTERFACE_MAJOR, ZEXT_INTERFACE_MINOR);
-        if zext_interface_major_1() != ZEXT_INTERFACE_MAJOR
+        if zext_interface_major_2() != ZEXT_INTERFACE_MAJOR
             || !runs_on(needed, (answered.major, answered.minor))
         {
             return ZEXT_ERR_UNSUPPORTED;

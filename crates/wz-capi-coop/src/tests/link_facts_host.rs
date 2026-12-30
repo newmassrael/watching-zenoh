@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The frames a link did not write (`LinkFacts::lost_frames`), read by the program while the
+//! The frames a link did not write (`LinkFacts::frames_lost_this_life`), read by the program while the
 //! session's read task steps the link on a thread of its own: the read task beside the program's
 //! asks is the subject, which the simulated world, stepped on the test's thread, cannot hold. The
 //! two ends are the engine itself over loopback, a listener and a session that dials it, each
@@ -105,7 +105,7 @@ fn each_end_reads_its_links_lost_frames_while_the_link_is_stepped() {
     for _ in 0..200 {
         for side in [&listener, &client] {
             assert_eq!(
-                facts(side).map(|facts| facts.lost_frames),
+                facts(side).map(|facts| facts.frames_lost_this_life),
                 Some(Some(0)),
                 "read at every ask, none lost"
             );

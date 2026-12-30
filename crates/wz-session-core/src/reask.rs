@@ -27,7 +27,9 @@
 //! more, and then its numbers nobody said the key of are counted and no more: no link is closed for
 //! one, as that would cost every other key what this one lost, and a peer that dialled this session
 //! may dial no other. One number is asked for at a time, and the declaration its own message overtook
-//! settles the ask as an answer does (`SessionLinkActions::brings_late_keys`).
+//! settles the ask as an answer does (`SessionLinkActions::brings_late_keys`). The first ask waits for
+//! nothing: a number named while an ask for what the peer declares is out is asked for beside it, once
+//! ([`Turn::Beside`]), as an answer may never come to that one.
 //!
 //! Only the steps are here, with no clock, link or table of their own: a dispatch says what the read
 //! brought ([`Reask::gap`], [`Reask::hears`], [`Reask::unread`], [`Reask::said`]), and the look at the
@@ -163,6 +165,8 @@ pub enum Turn {
     Name(ExprId),
     /// The wait for the key of this number is over: [`Reask::named`].
     Named(ExprId),
+    /// Ask the peer for the key of this number beside the ask under way: [`Reask::asked_beside`].
+    Beside(ExprId),
 }
 
 /// How often in a row the links to one peer were closed for new ones ([`Turn::Reopen`]), kept in a
@@ -198,12 +202,38 @@ impl Reopened {
     }
 }
 
+/// When a step is due, on the session's clock, in the low 48 bits, some nine years of it, and the
+/// number to be asked for beside it over them, 0 for none: one word, as a row keeps no more.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Due(u64);
+
+impl Due {
+    const TIME: u64 = u64::MAX >> ExprId::BITS;
+
+    fn us(self) -> u64 {
+        self.0 & Self::TIME
+    }
+
+    fn set(&mut self, us: u64) {
+        self.0 = (self.0 & !Self::TIME) | us.min(Self::TIME);
+    }
+
+    fn beside(self) -> Option<ExprId> {
+        let [high, low, ..] = self.0.to_be_bytes();
+        Some(ExprId::from_be_bytes([high, low])).filter(|number| *number != 0)
+    }
+
+    fn set_beside(&mut self, number: ExprId) {
+        self.0 = self.us() | (u64::from(number) << Self::TIME.trailing_ones());
+    }
+}
+
 /// Where a face stands in asking its peer again for what it declares. Its empty value is
 /// a face whose link lost nothing. See the module.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Reask {
-    /// When the step is due, on the session's clock.
-    due_us: u64,
+    /// When the step is due, and the number to be asked for before it.
+    due: Due,
     /// The id of the last ask, 0 before the first.
     id: u32,
     /// How many asks in a row went unanswered.
@@ -235,6 +265,11 @@ impl Marks {
     const STOOD: Self = Self(64);
     /// A declaration was let go of with the number it named.
     const DECLARED: Self = Self(128);
+    /// While what the peer declares is asked for, which reads no [`Self::STOOD`]: a number was asked
+    /// for beside that.
+    const BESIDE: Self = Self::STOOD;
+    /// While a number is asked for, which reads no [`Self::HEARD`]: the one before it stood for no key.
+    const AFTER_NONE: Self = Self::HEARD;
 
     fn has(self, mark: Self) -> bool {
         self.0 & mark.0 != 0
@@ -242,6 +277,13 @@ impl Marks {
 
     fn set(&mut self, mark: Self) {
         self.0 |= mark.0;
+    }
+
+    fn put(&mut self, mark: Self, stands: bool) {
+        let _ = self.take(mark);
+        if stands {
+            self.set(mark);
+        }
     }
 
     /// Whether it stood; it stands no more.
@@ -266,7 +308,7 @@ impl Reask {
         match self.at {
             Step::Quiet | Step::Gapped | Step::Waits => {
                 self.at = Step::Gapped;
-                self.due_us = 0;
+                self.due.set(0);
                 false
             }
             Step::Asked | Step::Answered => {
@@ -315,32 +357,38 @@ impl Reask {
     }
 
     /// A message was let go of for its key's `number`, which the peer is not known to have said the
-    /// key of: the peer is asked for that key, at once. Not where a number is asked for by now or an
-    /// ask for what the peer declares is out, nor where the peer said that this one stands for none:
-    /// the next message to name it comes here again.
+    /// key of: the peer is asked for that key, at once, beside an ask for what the peer declares where
+    /// one is out. Not where a number is asked for by now, nor where the peer said that this one stands
+    /// for none, and after two in a row that did, not before a wait: the next message to name it comes
+    /// here again.
     pub fn unread(&mut self, number: ExprId) {
         let id = KEY_ASKS | u32::from(number);
         let none = self.marks.has(Marks::NONE);
         if self.marks.has(Marks::DEAF) || (none && id == self.id) {
             return;
         }
+        let stopped = self.at == Step::Stopped;
         match self.at {
             // After a number that stands for none, no sooner than the due time that left.
-            Step::Quiet if none => {}
-            Step::Quiet => self.due_us = 0,
-            Step::Stopped => {
-                self.marks.set(Marks::STOOD);
-                self.failed = 0;
-                if !none {
-                    self.due_us = 0;
-                }
-            }
+            Step::Quiet | Step::Stopped if none => {}
+            Step::Quiet | Step::Stopped => self.due.set(0),
             Step::Gapped | Step::Waits => {
                 self.marks.set(Marks::AGAIN);
-                self.due_us = 0;
+                self.due.set(0);
             }
-            _ => return,
+            Step::Asked | Step::Answered | Step::Sweeps | Step::Ends => {
+                if !self.marks.has(Marks::BESIDE) {
+                    self.marks.set(Marks::BESIDE);
+                    self.due.set_beside(number);
+                }
+                return;
+            }
+            Step::Reopens | Step::Names | Step::Named => return,
         }
+        self.due.set_beside(0);
+        self.failed = 0;
+        self.marks.put(Marks::STOOD, stopped);
+        self.marks.put(Marks::AFTER_NONE, none);
         let _ = self.marks.take(Marks::NONE);
         self.id = id;
         self.at = Step::Names;
@@ -353,7 +401,7 @@ impl Reask {
             matches!(self.at, Step::Names | Step::Named) && self.id == KEY_ASKS | u32::from(number);
         if asked {
             self.at = Step::Named;
-            self.due_us = 0;
+            self.due.set(0);
             match said {
                 Said::Key => {}
                 Said::Refused => self.marks.set(Marks::DEAF),
@@ -385,7 +433,15 @@ impl Reask {
     /// to come of it comes within the wait for an answer, the number's own declaration among it.
     pub fn asked_key(&mut self, now_us: u64, pace: &Pace) {
         self.at = Step::Named;
-        self.due_us = now_us.saturating_add(pace.named_us(self.failed));
+        self.due
+            .set(now_us.saturating_add(pace.named_us(self.failed)));
+    }
+
+    /// The link `took` the ask for the key of the number beside the one under way, or carries none; where
+    /// it had no room the next message to name one is asked for.
+    pub fn asked_beside(&mut self, took: bool) {
+        self.due.set_beside(0);
+        self.marks.put(Marks::BESIDE, took);
     }
 
     /// What the ask for the key of a number came to at `now_us`, the key `known` by now or not. One
@@ -398,7 +454,7 @@ impl Reask {
             self.failed = self.failed.saturating_add(1);
             if !pace.spent(self.failed) {
                 self.at = Step::Names;
-                self.due_us = now_us;
+                self.due.set(now_us);
                 return false;
             }
             self.marks.set(Marks::DEAF);
@@ -406,7 +462,9 @@ impl Reask {
         self.failed = 0;
         self.goes_on(now_us, pace);
         if none && matches!(self.at, Step::Quiet | Step::Stopped) {
-            self.due_us = now_us.saturating_add(pace.interval_us);
+            let in_a_row = self.marks.has(Marks::AFTER_NONE);
+            let wait_us = if in_a_row { pace.interval_us } else { 0 };
+            self.due.set(now_us.saturating_add(wait_us));
         }
         !settled
     }
@@ -428,7 +486,7 @@ impl Reask {
     /// Ask for what the peer declares at the next look.
     fn asks_now(&mut self) {
         self.at = Step::Waits;
-        self.due_us = 0;
+        self.due.set(0);
     }
 
     /// The links to the peer were closed `times` in a row for a new one, this one, before it.
@@ -444,19 +502,19 @@ impl Reask {
     pub fn hears(&mut self, named: Option<u64>, ends: bool, unnumbered: bool) -> bool {
         // The answer to an ask for a number ended: its key came with it or does not come.
         if ends && self.at == Step::Named && self.names(named) {
-            self.due_us = 0;
+            self.due.set(0);
         }
         if self.at != Step::Asked || !self.names(named) {
             return false;
         }
         if ends && self.marks.has(Marks::UNKNOWN) {
             self.at = Step::Ends;
-            self.due_us = 0;
+            self.due.set(0);
             return true;
         }
         if ends {
             self.at = Step::Answered;
-            self.due_us = 0;
+            self.due.set(0);
         } else if unnumbered {
             self.fail();
             self.failed = PAST_ALL;
@@ -477,13 +535,20 @@ impl Reask {
     /// When a look is to take the next step, none where nothing is asked.
     #[inline]
     pub fn due_us(&self) -> Option<u64> {
-        (!matches!(self.at, Step::Quiet | Step::Stopped)).then_some(self.due_us)
+        let due_us = match self.due.beside() {
+            Some(_) => 0,
+            None => self.due.us(),
+        };
+        (!matches!(self.at, Step::Quiet | Step::Stopped)).then_some(due_us)
     }
 
     /// The step due at `now_us`.
     pub fn turn(&mut self, now_us: u64, pace: &Pace) -> Turn {
         if self.due_us().is_none_or(|due_us| now_us < due_us) {
             return Turn::Idle;
+        }
+        if let Some(number) = self.due.beside() {
+            return Turn::Beside(number);
         }
         match self.at {
             Step::Quiet | Step::Stopped => Turn::Idle,
@@ -493,7 +558,7 @@ impl Reask {
             }
             Step::Waits => Turn::Ask,
             Step::Asked if self.marks.take(Marks::HEARD) => {
-                self.due_us = now_us.saturating_add(pace.answer_us);
+                self.due.set(now_us.saturating_add(pace.answer_us));
                 Turn::Idle
             }
             Step::Asked => {
@@ -516,8 +581,10 @@ impl Reask {
 
     /// The link took the ask `id` at `now_us`.
     pub fn asked(&mut self, id: u32, now_us: u64, pace: &Pace) {
+        let mut due = Due::default();
+        due.set(now_us.saturating_add(pace.answer_us));
         *self = Self {
-            due_us: now_us.saturating_add(pace.answer_us),
+            due,
             id,
             failed: self.failed,
             reopened: self.reopened,
@@ -542,13 +609,13 @@ impl Reask {
     pub fn swept(&mut self) {
         if self.at == Step::Sweeps {
             self.at = Step::Ends;
-            self.due_us = 0;
+            self.due.set(0);
         }
     }
 
     /// The link could not take the step due at `now_us`: it is taken again a little later.
     pub fn put_off(&mut self, now_us: u64) {
-        self.due_us = now_us.saturating_add(RETRY_US);
+        self.due.set(now_us.saturating_add(RETRY_US));
     }
 
     /// The ask is ended: the peer is asked again where it did not answer, or where the link lost a
@@ -563,7 +630,7 @@ impl Reask {
             }
             self.at = Step::Reopens;
             let wait_us = self.reopened.checked_sub(1).map_or(0, |n| pace.wait_us(n));
-            self.due_us = now_us.saturating_add(wait_us);
+            self.due.set(now_us.saturating_add(wait_us));
             return false;
         }
         if !self.marks.take(Marks::AGAIN) {
@@ -583,13 +650,14 @@ impl Reask {
         self.failed = self.failed.saturating_add(1);
         self.marks.set(Marks::AGAIN);
         self.at = Step::Ends;
-        self.due_us = 0;
+        self.due.set(0);
     }
 
     /// Ask after the wait the unanswered asks have come to.
     fn wait(&mut self, now_us: u64, pace: &Pace) {
         self.at = Step::Waits;
-        self.due_us = now_us.saturating_add(pace.wait_us(self.failed));
+        self.due
+            .set(now_us.saturating_add(pace.wait_us(self.failed)));
     }
 }
 
@@ -710,8 +778,9 @@ mod tests {
         assert_eq!(reask.turn(1, &pace()), Turn::Name(6), "the next one");
     }
 
-    /// A number the peer says stands for no key is asked for no more, and another one after the
-    /// first wait alone. Turned red by a face that asks for it again.
+    /// A number the peer says stands for no key is asked for no more, and another one at once; the one
+    /// after two such in a row waits. Turned red by a face that asks for it again, and by one that has
+    /// each message of two such numbers asked for.
     #[test]
     fn a_number_that_stands_for_no_key_is_asked_for_no_more() {
         let mut reask = asking_for_five(&pace());
@@ -722,7 +791,77 @@ mod tests {
         reask.unread(5);
         assert_eq!(reask.due_us(), None, "said once");
         reask.unread(6);
-        assert_eq!(reask.due_us(), Some(1 + INTERVAL_US));
+        assert_eq!(reask.turn(1, &pace()), Turn::Name(6));
+        reask.asked_key(1, &pace());
+        assert!(reask.said(6, Said::None));
+        assert_eq!(reask.turn(2, &pace()), Turn::Named(6));
+        assert!(!reask.named(false, 2, &pace()));
+        reask.unread(5);
+        assert_eq!(reask.due_us(), Some(2 + INTERVAL_US));
+        let now = 2 + INTERVAL_US;
+        assert_eq!(reask.turn(now, &pace()), Turn::Name(5));
+        reask.asked_key(now, &pace());
+        assert!(reask.said(5, Said::Key));
+        assert!(!reask.named(true, now, &pace()));
+        reask.unread(7);
+        assert_eq!(reask.turn(now, &pace()), Turn::Name(7), "in a row no more");
+    }
+
+    /// A number named while what the peer declares is asked for is asked for beside that, once whatever
+    /// names it or another meanwhile, and again where the link had no room; the ask it was made beside
+    /// goes on as it was, and after it the number is asked for as any. Turned red by a number that waits
+    /// for the other ask, and by one that ends or prolongs it.
+    #[test]
+    fn a_number_is_asked_for_beside_the_ask_under_way() {
+        let (mut reask, at) = asking(7);
+        let alone = reask;
+        reask.unread(5);
+        assert_eq!(reask.due_us(), Some(0));
+        assert_eq!(reask.turn(at + 1, &pace()), Turn::Beside(5));
+        reask.asked_beside(false);
+        assert_eq!(reask, alone, "no room");
+        reask.unread(ExprId::MAX);
+        assert_eq!(reask.turn(at + 1, &pace()), Turn::Beside(ExprId::MAX));
+        reask.asked_beside(true);
+        for number in [5, ExprId::MAX] {
+            reask.unread(number);
+        }
+        assert_eq!(reask.due_us(), alone.due_us());
+        assert!(reask.names(Some(7)), "its answer is news");
+        let mut answered = reask;
+        let now = at + ANSWER_US;
+        assert_eq!(reask.turn(now, &pace()), Turn::Unmark);
+        assert_eq!(reask.turn(now, &pace()), Turn::End(7));
+        assert!(!reask.ended(now, &pace()));
+        reask.unread(5);
+        assert_eq!(reask.turn(now, &pace()), Turn::Name(5));
+        reask.asked_key(now, &pace());
+        assert_eq!(reask.due_us(), Some(now + ANSWER_US), "the first wait");
+        assert!(!reask.named(true, now, &pace()));
+        assert_eq!(reask.due_us(), Some(now + INTERVAL_US), "asked again");
+
+        assert!(!answered.hears(Some(7), true, false));
+        assert_eq!(answered.turn(at, &pace()), Turn::Sweep);
+        answered.swept();
+        assert!(!answered.ended(at, &pace()));
+        answered.unread(5);
+        assert_eq!(answered.turn(at, &pace()), Turn::Name(5));
+        assert!(!answered.named(true, at, &pace()));
+        assert_eq!(answered.due_us(), None, "asked for all it declares");
+    }
+
+    /// A time and a number in one word are each read as set, the time held to what it has room for.
+    #[test]
+    fn a_due_time_and_a_number_share_a_word() {
+        let mut due = Due::default();
+        assert_eq!((due.us(), due.beside()), (0, None));
+        due.set(u64::MAX);
+        due.set_beside(ExprId::MAX);
+        assert_eq!((due.us(), due.beside()), (Due::TIME, Some(ExprId::MAX)));
+        due.set(9);
+        assert_eq!((due.us(), due.beside()), (9, Some(ExprId::MAX)));
+        due.set_beside(0);
+        assert_eq!(due, Due(9));
     }
 
     /// A peer that answers for no number is asked at growing waits until its asks are spent, and no

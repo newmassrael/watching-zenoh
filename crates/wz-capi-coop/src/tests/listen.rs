@@ -3364,8 +3364,7 @@ fn a_datagram_the_ended_socket_refused_ends_its_link_and_its_peer_dials_again() 
                 "CONTROL: the put met the end of its socket"
             );
             let since = sim.clock().now_us();
-            let counts = || wz_capi_port::SessionApi::session_link_counts(&*peer);
-            sim.turns_until("the link to end", || counts().links_lost == 1);
+            sim.turns_until("the link to end", || peer.faces_up() == 0);
             assert_eq!(
                 sim.clock().now_us(),
                 since,

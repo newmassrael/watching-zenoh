@@ -3357,7 +3357,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// it is one on a closed session, which it is told (`FanoutError::SessionClosed`) whichever of
     /// the two its legs found gone. The close marks the session before it ends a link. A session
     /// that ended with its last link was closed by nobody, and a put in it is one its link lost.
-    #[cfg(any(wz_puts_let_go, wz_dial_alone))]
+    #[cfg(any(wz_puts_let_go, all(wz_dial_alone, not(wz_one_link))))]
     #[cold]
     fn closed_under(&self, error: FanoutError) -> bool {
         error == FanoutError::LinkLost && self.is_closing() && self.shut() == Some(Shut::Closed)

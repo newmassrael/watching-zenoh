@@ -4962,9 +4962,12 @@ pub enum ReplyAdmitted<C> {
     Passed(Option<C>),
     /// Held back: by the get's consolidation for its end, or for the end of the call of it that runs.
     Held,
-    /// Not handed on: no standing get of the handle, a key its gate does not take, a reply
-    /// older than what its key holds, or one with no room to wait for the call of the get that runs.
+    /// Not handed on: no standing get of the handle, a key its gate does not take, or a reply
+    /// older than what its key holds.
     Dropped,
+    /// Not handed on, though its get stands and takes it: no room to wait for the call of the get
+    /// that runs. The get is told at its end ([`GetFate::Short`]).
+    Lost,
 }
 
 impl<C> ReplyAdmitted<C> {
@@ -4973,7 +4976,7 @@ impl<C> ReplyAdmitted<C> {
     pub fn call(self) -> Option<C> {
         match self {
             Self::Passed(call) => call,
-            Self::Held | Self::Dropped => None,
+            Self::Held | Self::Dropped | Self::Lost => None,
         }
     }
 }
@@ -9333,7 +9336,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                             Ok(()) => ReplyAdmitted::Held,
                             Err(_) => {
                                 row.cut(GetFate::Short);
-                                ReplyAdmitted::Dropped
+                                ReplyAdmitted::Lost
                             }
                         };
                     }

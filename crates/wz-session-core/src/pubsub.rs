@@ -592,6 +592,7 @@ enum Unasked {
     Every,
     /// The end of each, its declaration ahead of it: a plain Interest of its it ended may have told it
     /// any ([`Itself::Ended`]).
+    #[cfg(wz_owes_interest)]
     Ended,
 }
 
@@ -6456,7 +6457,7 @@ impl<P: Storage> SubscriberPeer<P> {
         if unkept {
             interests.count_unkept_future();
             interests.past_rows = true;
-            if body.su() && !open && matches!(interests.unasked, Unasked::None | Unasked::Ended) {
+            if body.su() && !open && interests.unasked != Unasked::Every {
                 interests.unasked = Unasked::Since;
             }
         }
@@ -6513,8 +6514,9 @@ impl<P: Storage> SubscriberPeer<P> {
             // Told as its link came up, whatever an answer told of it since.
             Unasked::Every if asked == Itself::No => Itself::Unasked,
             Unasked::Every => Itself::Asked,
+            #[cfg(wz_owes_interest)]
             Unasked::Ended if asked == Itself::No => Itself::Ended,
-            Unasked::None | Unasked::Since | Unasked::Ended => asked,
+            _ => asked,
         }
     }
 

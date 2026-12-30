@@ -4,7 +4,7 @@
 //! An answer the group's socket refuses part of, under the policy that keeps a datagram the socket
 //! refused (`multicast-send-hold`, on): what a member is answered is owed, never queued, and gone
 //! on with by a later walk from where it stopped, its `DeclareFinal` last, or, where the build goes
-//! on with none, declared to the group again; a Final a query owes stays in its query's row. Member
+//! on with none, declared to the group again; a Final a query owes stays in the group's row. Member
 //! 1's stack refuses datagrams as its [`Gate`] says, and no read task runs: the test reads the
 //! session itself, in every form of the engine's calls.
 
@@ -616,12 +616,11 @@ fn finals(network: &Network, since: usize) -> usize {
 }
 
 /// The Final a member's query is owed, which the session has no queryable for, finds the
-/// group's socket refusing a put the group keeps: it stays in its query's row, as a link's
-/// Final with no room does, nothing of it sent or counted as dropped, and leaves by the
-/// walk after the socket takes datagrams again, once. CONTROL: the Final is kept while the
-/// socket refuses. Turned red by a group's Final the records answer at once
-/// (`keep_final`), by one no walk sends again
-/// (`Session::write_owed`), or by one sent twice.
+/// group's socket refusing a put the group keeps: it stays in the group's row, among the ends the
+/// group owes, nothing of it sent or counted as dropped, and leaves by the walk after the
+/// socket takes datagrams again, once. CONTROL: the Final is kept while the socket refuses.
+/// Turned red by a refused Final the group lets go of (`GroupTx::send_finals`), by one no walk
+/// sends again (`Session::write_owed`), or by one sent twice.
 #[cfg(feature = "queryable")]
 #[test]
 fn a_final_the_socket_refuses_stays_in_its_row_and_leaves_on_a_later_walk() {
@@ -653,7 +652,7 @@ fn a_final_the_socket_refuses_stays_in_its_row_and_leaves_on_a_later_walk() {
     let mut datagram = beacon(ASKING);
     datagram.extend_from_slice(&encode_frame_with_request(0, request, true));
     hand_in(&network, 1, ASKING, &datagram);
-    read_until(&session, "the Final kept in its query's row", || {
+    read_until(&session, "the Final kept in its group's row", || {
         session.finals_left_unsent()
     });
     read_on(&session);
@@ -668,7 +667,7 @@ fn a_final_the_socket_refuses_stays_in_its_row_and_leaves_on_a_later_walk() {
     });
     read_on(&session);
     assert_eq!(finals(&network, since), 1, "the Final left once");
-    assert!(!session.finals_left_unsent(), "its row let go of");
+    assert!(!session.finals_left_unsent(), "nothing left owed");
     assert_eq!(session.group_drops(), drops, "the Final was not dropped");
     SessionDrive::close(&*session);
 }
