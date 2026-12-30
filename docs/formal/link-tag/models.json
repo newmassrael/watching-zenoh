@@ -9,7 +9,8 @@
         "Refuses": "TRUE",
         "LearnsFirst": "TRUE",
         "JudgesAnswer": "TRUE",
-        "OpenCarries": "TRUE"
+        "OpenCarries": "TRUE",
+        "BindsFirst": "TRUE"
       },
       "no_progress": "a message is judged in the step that hears it, so nothing is left to happen; an end that hears no Close is ended by its lease, which this model does not hold",
       "runs": [
@@ -34,16 +35,20 @@
           "expect": "holds"
         },
         {
+          "config": "LinkTag_first_unaware_any_cookie.cfg",
+          "expect": "holds"
+        },
+        {
           "config": "LinkTag_half_is_let_go.cfg",
           "expect": "violates",
           "invariant": "NothingLost",
           "against": "every Close carries a tag, one sent before the listener answered among them"
         },
         {
-          "config": "LinkTag_first_unaware_any_cookie.cfg",
+          "config": "LinkTag_any_cookie_as_off.cfg",
           "expect": "violates",
-          "invariant": "OwnHeard",
-          "against": "a listener that opens for whatever cookie tells an OpenSyn with no tag from that of its link"
+          "invariant": "SessionKept",
+          "against": "a listener that opens for whatever cookie is kept from a late Close by the tag"
         },
         {
           "config": "LinkTag_without_tags.cfg",
@@ -74,6 +79,12 @@
           "expect": "violates",
           "invariant": "OwnHeard",
           "without": "OpenCarries"
+        },
+        {
+          "config": "LinkTag_without_binding.cfg",
+          "expect": "violates",
+          "invariant": "OwnHeard",
+          "without": "BindsFirst"
         }
       ]
     }

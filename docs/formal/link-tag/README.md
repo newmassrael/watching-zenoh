@@ -20,9 +20,10 @@ others of `docs/formal` are.
 | File | What it is |
 |------|------------|
 | `LinkTag.tla` | The protocol: a node that dials, one try after another, the links its listener makes of them, and a network that keeps every message. Its head says what it keeps and what it takes as given. |
-| `LinkTag.cfg`, `LinkTag_any_cookie.cfg` | Both ends know the tag, the listener bound to its cookies or not. |
+| `LinkTag.cfg` | Both ends know the tag, and the listener opens a link by that link's cookie alone. |
+| `LinkTag_any_cookie.cfg`, `LinkTag_first_unaware_any_cookie.cfg` | The listener opens for an OpenSyn whatever cookie it echoes, and answers no tag. |
 | `LinkTag_first_unaware.cfg`, `LinkTag_second_unaware.cfg`, `LinkTag_listener_unaware.cfg` | One end, or one of the tries, knows no tag. |
-| `LinkTag_half_is_let_go.cfg`, `LinkTag_first_unaware_any_cookie.cfg` | Violate: the bounds of what is kept (section 3). |
+| `LinkTag_half_is_let_go.cfg`, `LinkTag_any_cookie_as_off.cfg` | Violate: the bounds of what is kept (section 3). |
 | `LinkTag_without_*.cfg` | One part taken out each; the table below. |
 | `models.json` | The manifest, in the format of SCE's `schemas/sce-formal-models.v1.schema.json`. |
 
@@ -35,6 +36,7 @@ others of `docs/formal` are.
 | `LearnsFirst` | a peer that knows no tag is heard as before | the Close of such a listener passed over (`OwnHeard`) |
 | `JudgesAnswer` | a try is answered by the answer to it | the second try linked to the first one's link, and ended by the Close of the other (`SessionKept`) |
 | `OpenCarries` | the listener learns of its peer by the message that opens the link | the link of a try that knew the tag opened by one that knows none, whose Close it passes over (`OwnHeard`) |
+| `BindsFirst` | the peer a listener answers a tag is the one whose OpenSyn opens the link | the link of a try that knows the tag opened by the OpenSyn of one that knew none, whose Close that try passes over (`OwnHeard`) |
 
 ## 3. What is not kept
 
@@ -42,8 +44,9 @@ others of `docs/formal` are.
   whether the peer reads one. Brought late, it lets a later try's half-open link go, and that try is
   made again; it ends no session that is up between two ends that know the tag.
 - A listener that takes an OpenSyn whatever cookie it echoes (`handshake-cookie` = `fixed` or
-  `unchecked`) cannot tell that of a try that knew no tag from its link's own. The two ends then
-  pass over each other's Close, and the session ends by the lease.
+  `unchecked`, whose cookie is no link's own) cannot tell that of a try that knew no tag from its
+  link's own, so it never learns that its peer carries the tag. It answers none, and its links are kept
+  as with the policy off: a late Close ends a later session, and no end passes over its own peer's.
 
 ## 4. A peer that does not know the extension
 

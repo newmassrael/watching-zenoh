@@ -13764,7 +13764,9 @@ Off, as zenoh and zenoh-pico, a Close ends the link of the address it came from,
 so a late one ends the session that stands there now. On, a node draws a tag
 for each such link it dials, the messages of its handshake and each Close carry
 it, and an end that knows its peer carries it passes over one with another tag
-or none. It acts between two sessions that both have it on. The tag is an
+or none. It acts between two sessions that both have it on, where the one that
+listens opens a link by that link's own cookie: one whose handshake-cookie is
+fixed or unchecked says no tag, and its links are as with it off. The tag is an
 extension a peer that does not know it reads past, zenoh, zenoh-pico and a
 session with it off among them: none of them ends a session for it, the InitSyn
 alone brings it to them, and with them each end reads a Close as with it off.

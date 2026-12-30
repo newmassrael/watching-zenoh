@@ -13,8 +13,8 @@
 //!
 //! The rule is the Verification Tag of SCTP (RFC 9260, 3.3.2, 8.5 and 8.5.1), with one tag for both
 //! ways. The node that dials draws 32 bits anew for each try and says them on its InitSyn. A listener
-//! that knows the tag says it back on its InitAck, and from there on both say it on what they send of
-//! the handshake and on the Close. An end that heard its peer say the tag takes no message of the
+//! that knows the tag, and opens a link by the cookie of that link alone, says it back on its InitAck,
+//! and from there on both say it on what they send of the handshake and on the Close. An end that heard its peer say the tag takes no message of the
 //! handshake and no Close but one that carries it; one that has not takes an untagged one as a peer
 //! that knows no tag sends it. `docs/formal/link-tag` holds the model of it, what each part keeps, and
 //! the two things the rule does not keep.
@@ -134,7 +134,8 @@ impl<W: WordCell> LinkTag<W> {
         self.put(tag.map_or(0, |tag| u64::from(tag.get())));
     }
 
-    /// The listener takes the InitSyn that said `tag`, and says it from its InitAck on.
+    /// The listener takes the InitSyn that said `tag`, and says it from its InitAck on: none for one
+    /// that would open the link by any cookie, which cannot learn who opened it.
     pub fn answers(&self, tag: Option<NonZeroU32>) {
         self.put(tag.map_or(0, |tag| u64::from(tag.get()) | Self::SAYS));
     }
