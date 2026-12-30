@@ -4527,11 +4527,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             place.row.peer.tokens().names(id)
         };
         let nameless = || names(wz_session_core::declare::remote::nameless(id));
-        let another = if taken_back {
-            id != 0
-        } else {
-            group.notes.stands_beside(sender) || nameless()
-        };
+        // One named by its key is held at one address of its node, which may take it back at another.
+        let another = (taken_back && id != 0)
+            || group.notes.stands_beside(sender)
+            || (!taken_back && nameless());
         if !another || names(id) {
             return false;
         }

@@ -36,7 +36,8 @@ const TAG_SHIFT: u32 = 32;
 
 /// Read `declare` as the member tagged `sender` declared it: the subscriber, queryable or token id
 /// it names put under the tag where the walk that read it holds it, and one that names no id to
-/// scope (a keyexpr's, which its readers scope; a retraction by key, whose id is 0) left as it is.
+/// scope (a keyexpr's, which its readers scope; an entity said by its key, whose id is 0, held under
+/// the tag by `MappingSpaces::sourced`) left as it is.
 pub(crate) fn scope(sender: u64, declare: &mut wz_codecs::declare::DeclareView<'_>) {
     use wz_codecs::declare::DeclareViewVariant as V;
     let id = match &mut declare.body {
