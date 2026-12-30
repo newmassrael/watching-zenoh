@@ -60,7 +60,7 @@
 
 #[cfg(not(wz_told_at_once))]
 use core::hint::cold_path;
-#[cfg(feature = "interest-answer")]
+#[cfg(any(feature = "interest-answer", wz_replies_paced))]
 use core::num::NonZeroU16;
 
 use wz_capi_port::EngineCallbacks;
@@ -592,7 +592,9 @@ pub(super) struct Replay {
     /// Not before this time, in milliseconds on the session's clock, does the next turn tell
     /// anything: `None` for one that waits on no time, which goes on as the link has room. With no
     /// replay under way, the end of the interval a paced session's answers to the peer's Interests
-    /// were last told in, which tells no more than `answers` (`Replays::answer_waits_until`).
+    /// were last told in, which tells no more than `answers` (`Replays::answer_waits_until`). At a
+    /// group's place, which no replay is under way at, the end of the interval its answers were last
+    /// told in (`Replays::replies_left`).
     next_turn_ms: Option<u64>,
     /// When the replay last told the peer a declaration, or began, in milliseconds on the
     /// session's clock: what a pace's no-progress bound on retrying refused turns counts from.
@@ -604,7 +606,7 @@ pub(super) struct Replay {
     initial_final: bool,
     /// What is left to the answers of the interval that ends at `next_turn_ms`, the last turn of the
     /// replay or an answer before them having told the rest. Read with no replay under way alone.
-    #[cfg(feature = "interest-answer")]
+    #[cfg(any(feature = "interest-answer", wz_replies_paced))]
     answers: AnswerTurn,
     /// The interest id the envelope of each declaration of the push carries while the link owes
     /// that `DeclareFinal`, settled once as the link came up (`Replays::start_link_replay`).
@@ -699,7 +701,7 @@ impl Default for Replay {
             last_progress_ms: 0,
             #[cfg(wz_initial_final)]
             initial_final: false,
-            #[cfg(feature = "interest-answer")]
+            #[cfg(any(feature = "interest-answer", wz_replies_paced))]
             answers: AnswerTurn::TO_COME,
             #[cfg(wz_initial_final)]
             push_id: PushId::NONE,
@@ -971,7 +973,7 @@ impl Replay {
     /// The peer was told declarations at `now_ms`, by the last turn of the replay or by an answer,
     /// which leave `left` to the answers for the rest of an interval of `pacing`: the one under way,
     /// or one that begins with them.
-    #[cfg(feature = "interest-answer")]
+    #[cfg(any(feature = "interest-answer", wz_replies_paced))]
     fn leaves_answers(&mut self, left: AnswerTurn, now_ms: u64, pacing: Option<ReplayPacing>) {
         // A replay begun since has turns of its own.
         if self.under_way {
@@ -983,9 +985,17 @@ impl Replay {
         self.answers = left;
     }
 
+    /// The end of the interval under way at `now_ms`, which the answers wait for: `None` where that
+    /// interval has something left for them, or none is.
+    #[cfg(any(feature = "interest-answer", wz_replies_paced))]
+    fn answers_wait_until(&self, now_ms: u64) -> Option<u64> {
+        self.next_turn_ms
+            .filter(|end_ms| now_ms < *end_ms && self.answers.spent())
+    }
+
     /// What the answers to the peer's Interests may tell at `now_ms`: what is left of the interval
     /// under way, or a turn of `pacing`.
-    #[cfg(feature = "interest-answer")]
+    #[cfg(any(feature = "interest-answer", wz_replies_paced))]
     fn answer_turn(&self, now_ms: u64, pacing: Option<ReplayPacing>) -> AnswerTurn {
         if !self.under_way && self.next_turn_ms.is_some_and(|end_ms| now_ms < end_ms) {
             self.answers
@@ -1263,6 +1273,22 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// Answers to the peer of the face at `at` left `left` of the turn [`Self::answer_turn`] gave.
     #[cfg(feature = "interest-answer")]
     fn answers_left(&mut self, at: usize, left: AnswerTurn);
+
+    /// How many replies more of an answer its maker goes on with may be sent the group at `at` now: what
+    /// the answers before it left of the pace's burst, or all of it. `None` where no pace holds them: the
+    /// session's replays are told at once, or a link stands at `at`, whose room its answers wait for.
+    #[cfg(wz_replies_paced)]
+    fn replies_left(&self, at: usize) -> Option<usize>;
+
+    /// `told` replies of the interval under way were sent the group at `at`, of which its answers had
+    /// [`Self::replies_left`]; `None` where its socket had no room for one, which ends that interval's.
+    #[cfg(wz_replies_paced)]
+    fn replies_told(&mut self, at: usize, told: Option<usize>);
+
+    /// When the answers to the group at `at` go on, in milliseconds on the session's clock: `None` where
+    /// they wait for no time.
+    #[cfg(wz_replies_paced)]
+    fn replies_wait_until(&self, at: usize) -> Option<u64>;
 
     /// Tell the peer of every link that is up the declaration of the entity `row` names ahead of
     /// what else the link's replay tells, so a message sent after this finds it told: a face the
@@ -2206,10 +2232,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.replay_pacing?;
         let replay = &self.faces.face(at)?.replay;
         if replay.finished() {
-            let now_ms = self.engine.now_us() / 1000;
-            replay
-                .next_turn_ms
-                .filter(|end_ms| now_ms < *end_ms && replay.answers.spent())
+            replay.answers_wait_until(self.engine.now_us() / 1000)
         } else {
             replay.next_turn_ms.filter(|_| self.owes_changes(at))
         }
@@ -2230,6 +2253,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(place) = self.faces.face_mut(at) {
             place.replay.leaves_answers(left, now_ms, pacing);
         }
+    }
+
+    #[cfg(wz_replies_paced)]
+    fn replies_left(&self, at: usize) -> Option<usize> {
+        if !ReplayPacing::REACHABLE {
+            return None;
+        }
+        let pacing = self.replay_pacing?;
+        let place = self.faces.get(at)?;
+        crate::engine::group_at(&self.faces, at)?;
+        let now_ms = self.engine.now_us() / 1000;
+        Some(place.replay.answer_turn(now_ms, Some(pacing)).tells())
+    }
+
+    #[cfg(wz_replies_paced)]
+    fn replies_told(&mut self, at: usize, told: Option<usize>) {
+        let (now_ms, pacing) = (self.engine.now_us() / 1000, self.replay_pacing);
+        if let Some(place) = self.faces.get_mut(at) {
+            let turn = place.replay.answer_turn(now_ms, pacing);
+            let left = told.map_or(AnswerTurn::TO_COME, |told| turn.less(told));
+            place.replay.leaves_answers(left, now_ms, pacing);
+        }
+    }
+
+    #[cfg(wz_replies_paced)]
+    fn replies_wait_until(&self, at: usize) -> Option<u64> {
+        let place = self.faces.get(at).filter(|_| ReplayPacing::REACHABLE)?;
+        self.replay_pacing?;
+        place.replay.answers_wait_until(self.engine.now_us() / 1000)
     }
 
     fn tell_faces_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> usize {
@@ -4440,13 +4492,14 @@ pub(super) struct PutOff([bool; ANSWER_ONCE_ALLOWED as usize]);
 /// What is left of a turn of the answers a session whose replays are paced
 /// (`declaration-sync-pacing`) writes a link, over every Interest one step of them answers: one over how
 /// many declarations more it tells, the pace's burst at first, or `None` once one of them is left for a
-/// later turn. An answer is as long as a replay, and the peer has no more room for it. In no byte where no
-/// session of the build is paced.
-#[cfg(feature = "interest-answer")]
+/// later turn. An answer is as long as a replay, and the peer has no more room for it. So are the answers
+/// its queryables' programs go on with that it writes a group, each reply counted as a declaration is. In
+/// no byte where no session of the build is paced.
+#[cfg(any(feature = "interest-answer", wz_replies_paced))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct AnswerTurn([Option<NonZeroU16>; ReplayPacing::REACHABLE as usize]);
 
-#[cfg(feature = "interest-answer")]
+#[cfg(any(feature = "interest-answer", wz_replies_paced))]
 impl AnswerTurn {
     /// A turn whose answers wait for its time, none of them written.
     pub(super) const TO_COME: Self = Self([None; ReplayPacing::REACHABLE as usize]);
@@ -4474,7 +4527,29 @@ impl AnswerTurn {
             .is_some_and(|left| left.is_none_or(|left| left == NonZeroU16::MIN))
     }
 
+    /// How many replies more the turn tells.
+    #[cfg(wz_replies_paced)]
+    fn tells(self) -> usize {
+        match self.0.first() {
+            None | Some(Some(Self::UNBOUNDED)) => usize::MAX,
+            Some(left) => left.map_or(0, |left| usize::from(left.get() - 1)),
+        }
+    }
+
+    /// What `told` replies, at most what it [`Self::tells`], leave of the turn.
+    #[cfg(wz_replies_paced)]
+    fn less(self, told: usize) -> Self {
+        Self(self.0.map(|left| match left {
+            Some(Self::UNBOUNDED) => left,
+            left => left.map(|left| {
+                let told = u16::try_from(told).unwrap_or(u16::MAX);
+                NonZeroU16::new(left.get().saturating_sub(told)).unwrap_or(NonZeroU16::MIN)
+            }),
+        }))
+    }
+
     /// Take the place of one declaration in the turn: whether it had one.
+    #[cfg(feature = "interest-answer")]
     fn takes(&mut self) -> bool {
         let Some(left) = self.0.first_mut() else {
             return true;
@@ -4487,6 +4562,7 @@ impl AnswerTurn {
     }
 
     /// Whether what is owed waits for the turn after it.
+    #[cfg(feature = "interest-answer")]
     pub(super) fn waits(self) -> bool {
         self.0.contains(&None)
     }
@@ -5853,6 +5929,38 @@ mod tests {
         assert_eq!(replay.answer_turn(15, pacing), AnswerTurn::of(pacing));
         replay.leaves_answers(AnswerTurn::of(None), 15, None);
         assert_eq!(replay.next_turn_ms, None, "no pace has no interval");
+    }
+
+    /// A turn of the answers to a group tells as many replies as the burst, however many of them leave
+    /// together, and the next is an interval after the last; one the group's socket refused ends its turn,
+    /// and a turn with no pace is never spent. Turned red by an `AnswerTurn::less` that takes one too
+    /// few or bounds an unbounded turn, an `AnswerTurn::tells` that counts the one more `left` is over,
+    /// or a `Replay::answers_wait_until` that waits with something left.
+    #[cfg(wz_replies_paced)]
+    #[test]
+    fn a_turn_of_a_groups_answers_tells_its_burst_and_waits_for_the_next() {
+        let whole = AnswerTurn::of(None);
+        assert_eq!(whole.less(usize::MAX), whole);
+        assert_eq!(whole.tells(), usize::MAX);
+        if !ReplayPacing::REACHABLE {
+            return;
+        }
+        let pacing = ReplayPacing::new(8, 10);
+        let mut replay = Replay::default();
+        let turn = replay.answer_turn(5, pacing);
+        assert_eq!(turn.tells(), 8);
+        replay.leaves_answers(turn.less(7), 5, pacing);
+        assert_eq!(replay.answer_turn(5, pacing).tells(), 1);
+        assert_eq!(replay.answers_wait_until(5), None, "one is left");
+        let turn = replay.answer_turn(9, pacing);
+        replay.leaves_answers(turn.less(1), 9, pacing);
+        assert_eq!(replay.answer_turn(14, pacing).tells(), 0);
+        assert_eq!(replay.answers_wait_until(14), Some(15), "the same interval");
+        assert_eq!(replay.answers_wait_until(15), None);
+        assert_eq!(replay.answer_turn(15, pacing).tells(), 8);
+        replay.leaves_answers(AnswerTurn::TO_COME, 15, pacing);
+        assert_eq!(replay.answer_turn(24, pacing).tells(), 0, "refused");
+        assert_eq!(replay.answers_wait_until(24), Some(25));
     }
 
     /// What a paced replay tells ahead of its turns has the face owing it at once, one row alone; a

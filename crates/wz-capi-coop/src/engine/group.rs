@@ -4654,9 +4654,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     }
 
     /// Send the reply `parts` with as many of those its maker sends after it
-    /// (`AnswerParts::after`) as one datagram holds beside it, each of which `admits`, in one message
-    /// offered once: a socket is charged for each datagram it holds, and a member's is read no faster
-    /// for an answer in many. `None`, with nothing sent, for a reply that leaves alone
+    /// (`AnswerParts::after`) as one datagram holds beside it, each of which `admits`, `most` with it, in
+    /// one message offered once, and answer how many went: a socket is charged for each datagram it
+    /// holds, and a member's is read no faster for an answer in many. `None`, with nothing sent, for a reply that leaves alone
     /// ([`Self::reply`]): one that is to leave at once, one no other rides with, and one its writer
     /// refuses with those.
     #[cfg(wz_replies_together)]
@@ -4664,8 +4664,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     pub(super) fn replies(
         &self,
         parts: &ReplyParts<'_>,
+        most: usize,
         admits: &dyn Fn(&ReplyParts<'_>) -> bool,
-    ) -> Option<Result<(), ReplyError>> {
+    ) -> Option<Result<usize, ReplyError>> {
         use wz_session_core::lent_response::ResponseWriter;
         use wz_session_core::tx_buf::Layout;
         let wz_session_core::reply_stage::PartsKind::Reply { answer, .. } = parts.kind else {
@@ -4693,7 +4694,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let mut fit = Together::NONE;
         let mut rides = |parts: &ReplyParts<'_>| {
             let mut out = Layout::count();
-            encoded(parts, &mut out).is_ok()
+            fit.messages < most
+                && encoded(parts, &mut out).is_ok()
                 && fit.takes(out.counted(), &|bytes| self.holds_together(bytes))
         };
         if !rides(parts) {
@@ -4730,7 +4732,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
         if sent == PushOutcome::Pushed {
             after.went(behind);
-            return Some(Ok(()));
+            return Some(Ok(fit.messages));
         }
         Some(Err(ReplyError::NoRoom))
     }

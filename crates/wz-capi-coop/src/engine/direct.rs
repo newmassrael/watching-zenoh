@@ -4805,6 +4805,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Asked by a run of waits alone, which a read task makes (`Session::group_step`).
     #[cfg(all(feature = "group", feature = "threads"))]
     fn owes_turn(&mut self, now_us: u64) -> bool {
+        // What the program answers in turns goes on by the group's own steps
+        // (`Session::wait_for_turn`), which a run that waited on would keep from it.
+        #[cfg(wz_replies_paced)]
+        if self.row.words.owes.word().waits_turn() {
+            return true;
+        }
         self.engine.read_owed(now_us)
     }
 
@@ -18248,11 +18254,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_owes_answers)]
         self.send_answers_owed();
+        #[cfg(wz_replies_paced)]
+        self.go_on_in_turn(face);
         // The walk's tail arms the row's pump with what the step and the answer after it left, as
         // a link's walk arms its pump (`Self::walk`).
         if let Some(pump) = slot.rx().group() {
             self.arm_pump(face, pump.due_us());
         }
+        #[cfg(wz_replies_paced)]
+        self.wait_for_turn(face);
         // What the step left of the datagrams kept is no wait's to find.
         #[cfg(wz_reads_on)]
         if self.keeps_group_input(face) {
@@ -23066,9 +23076,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether the room asked for the answer to the query `row` names (`Self::ask_room`) was not
-    /// looked for yet.
+    /// looked for yet, or the turn it waits for (`Self::waits_its_turn`) did not come.
     #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
     pub(super) fn room_asked(&self, row: wz_capi_port::QueryRow) -> bool {
+        #[cfg(wz_replies_paced)]
+        if self
+            .place_face(row)
+            .is_some_and(|face| face.words.owes.word().waits_turn())
+        {
+            return true;
+        }
         self.face_answered(row)
             .is_some_and(|face| face.words.owes.asks_room())
     }
@@ -23162,6 +23179,82 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if now.puts_wait() && (now.puts_at_once() || !debts.puts_wait()) {
             self.arm_pump_earlier(face, 0);
         }
+    }
+
+    /// When the answers to the group of `face` go on (`Replays::replies_wait_until`), in microseconds on
+    /// the session's clock: `None` where they wait for no time.
+    #[cfg(wz_replies_paced)]
+    fn turn_us(&self, face: &DirectFace<L, C, Abi>) -> Option<u64> {
+        let held = self.live()?;
+        let until_ms = held.0.replies_wait_until(face.at())?;
+        Some(until_ms.saturating_mul(1000))
+    }
+
+    /// Have the programs that wait for the turn of the answers to the group of `face` go on with theirs
+    /// (`Self::waits_its_turn`), where it came: they run as those a link has room for again do.
+    #[cfg(wz_replies_paced)]
+    fn go_on_in_turn(&self, face: &DirectFace<L, C, Abi>) {
+        if !face.words.owes.word().waits_turn() {
+            return;
+        }
+        cold_path();
+        if self.turn_us(face).is_some() {
+            return;
+        }
+        face.words.owes.turn_came();
+        self.answered.room_looked();
+        self.run_answered(None);
+    }
+
+    /// Have the group of `face`, whose step just armed its pump, stepped again as the turn a program waits
+    /// for comes. Read behind the arm: a program that asked for its turn since made the pump due
+    /// (`Self::wake_turn`), which the arm may have written over.
+    #[cfg(wz_replies_paced)]
+    fn wait_for_turn(&self, face: &DirectFace<L, C, Abi>) {
+        crate::atomic::fence(Ordering::SeqCst);
+        if face.words.owes.word().waits_turn() {
+            cold_path();
+            self.arm_pump_earlier(face, self.turn_us(face).unwrap_or(0));
+        }
+    }
+
+    /// Whether the answer to the query `row` names goes on in the turns of the session's pace
+    /// (`Replays::replies_left`): its maker is told to come back once the next came
+    /// (`Self::go_on_in_turn`), as `Self::wake_turn` asks, and not by any look at its socket's room, which
+    /// a reply that waits for a turn does not lack.
+    #[cfg(wz_replies_paced)]
+    pub(super) fn waits_its_turn(&self, row: wz_capi_port::QueryRow) -> bool {
+        if !wz_session_core::replay_pacing::ReplayPacing::REACHABLE {
+            return false;
+        }
+        let Some(face) = self.place_face(row) else {
+            return false;
+        };
+        self.live().is_some_and(|held| {
+            held.0.replies_left(face.at()).is_some()
+                && super::group_at(&held.0.faces, face.at())
+                    .is_some_and(|group| group.answers_as(row.generation))
+        })
+    }
+
+    /// Have the group the query `row` names came by stepped as the next turn of its answers comes, once
+    /// what waits for it is kept: marked before that, a step would take the turn for nothing.
+    #[cfg(wz_replies_paced)]
+    pub(super) fn wake_turn(&self, row: wz_capi_port::QueryRow) {
+        if let Some(face) = self.place_face(row) {
+            face.words.owes.wait_turn();
+            crate::atomic::fence(Ordering::SeqCst);
+            self.wake_face(face);
+        }
+    }
+
+    /// The face at the place the query `row` names came by, a link's or a group's, whatever it holds now.
+    #[cfg(wz_replies_paced)]
+    fn place_face(&self, row: wz_capi_port::QueryRow) -> Option<&DirectFace<L, C, Abi>> {
+        let at = self
+            .plane
+            .with_holds(|holds| holds.place_of(row.generation, row.rid))?;
+        self.direct.get(at)
     }
 
     /// Whether each of `faces` was looked at since `Self::ask_puts`.
