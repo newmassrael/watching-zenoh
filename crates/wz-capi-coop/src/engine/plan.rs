@@ -293,6 +293,19 @@ impl Leg {
     }
 }
 
+/// That a leg's writer makes another pass with what this one leaves of it: what a leg may stay in
+/// its slot by ([`FaceLegs::step_aside`]), so the slot is given back with none.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ComesBack(());
+
+impl ComesBack {
+    /// Of a pass whose writer's wait for room is `spent`, or whose writer waits for none
+    /// (`waits_for_none`, `Session::waits_for_no_room`): neither comes back.
+    pub(super) fn of(spent: bool, waits_for_none: bool) -> Option<Self> {
+        (!spent && !waits_for_none).then_some(Self(()))
+    }
+}
+
 impl FaceLegs {
     /// No leg, every ticket written.
     ///
@@ -361,7 +374,9 @@ impl FaceLegs {
     /// order of the rest against legs decided after it on other threads, whose operations ran at
     /// once with it: the writer's own thread decides nothing more until the rest is written.
     /// Under the face's send place, by the leg's writer: a decision writes only a slot it holds.
-    pub(super) fn step_aside(&self, slot: usize, entries: u16) {
+    /// The writer shows that it comes back with the rest (`ComesBack`): a leg nobody comes back
+    /// with is taken for one of the slot's next plan, on a link that may be gone.
+    pub(super) fn step_aside(&self, slot: usize, entries: u16, _: ComesBack) {
         let Some(owed) = self.owed.get(slot) else {
             return;
         };
@@ -815,12 +830,13 @@ mod tests {
         assert!(face.at_turn(first));
         assert!(!face.at_turn(next), "CONTROL: the next decision waits");
         assert!(!face.is_aside(0));
-        face.step_aside(0, 0b110);
+        let back = ComesBack::of(false, false).expect("a writer that waits comes back");
+        face.step_aside(0, 0b110, back);
         let left = face.leg(0).expect("the leg stands");
         assert_eq!(left.entries, 0b110, "the rest is kept");
         assert!(face.is_aside(0), "out of the face's order");
         assert!(face.at_turn(next), "the next decision is at its turn");
-        face.step_aside(0, 0b100);
+        face.step_aside(0, 0b100, back);
         assert!(face.at_turn(next), "a second step aside passes nothing on");
         face.written(0);
         assert!(!face.is_aside(0) && face.leg(0).is_none());
@@ -830,6 +846,16 @@ mod tests {
         );
         face.written(1);
         assert!(face.at_turn(last), "the next writer passes its turn on");
+    }
+
+    /// The writer of a pass comes back with what it leaves of a leg while its wait goes on, and
+    /// neither once that is spent nor where it waits for none. Turned red by either let through,
+    /// whose leg stays in a slot the next plan takes.
+    #[test]
+    fn a_leg_stays_by_a_writer_that_comes_back_alone() {
+        let stays = [(false, false), (false, true), (true, false), (true, true)]
+            .map(|(spent, waits_for_none)| ComesBack::of(spent, waits_for_none).is_some());
+        assert_eq!(stays, [true, false, false, false]);
     }
 
     /// With every slot taken a take waits, however long, and is handed the slot given back: none is

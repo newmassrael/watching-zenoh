@@ -11142,11 +11142,13 @@
 "wz-runtime-coop:stream_link::tests::session_room:::7b6de42f wz-session-core/transport-tx-lend" = ""
 
 # The close of a session over a link whose session looks at how long the stream took nothing
-# (`reader-never-waits`): the look and the close keep their number in one word of the link.
+# (`reader-never-waits`): the look and the close keep their number in one word of the link, and so
+# does what a close that ended tells of its peer (`link-loss-count`).
 "wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608" = "wz-runtime-coop|hook|stream_link::tests::session_room::a_close_|"
 "wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608 alloc" = ""
 "wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608 codec-close" = ""
 "wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608 held-sessions" = ""
+"wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608 link-loss-count" = ""
 "wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608 reader-never-waits" = ""
 "wz-runtime-coop:stream_link::tests::session_room::a_close_:ff3cc608 switchboard" = ""
 

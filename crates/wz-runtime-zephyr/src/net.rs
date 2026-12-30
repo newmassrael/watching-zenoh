@@ -40,6 +40,8 @@ pub use wz_runtime_coop::link_storage::{RxRegion, TxRegion};
 use wz_runtime_coop::udp_link::Received;
 pub use wz_runtime_coop::udp_link::{DatagramSocket, SERVICE_WAIT_MS, UDP_RX_CAPACITY};
 use wz_session_core::group_locator::sent_by_own;
+use wz_session_core::link::{LinkCause, LinkCauseKind, LostCause};
+use zephyr_sys::errno;
 use zephyr_sys::socket::{
     bind, getsockname, poll, recvfrom, sendto, setsockopt, socket, IpMreqn, PollFd, SockLen,
     Sockaddr, SockaddrIn, SockaddrIn6, SockaddrStorage, AF_INET, AF_INET6, IPPROTO_IP, IPPROTO_UDP,
@@ -211,9 +213,8 @@ pub fn await_board_ipv4(budget_ms: u32) -> Option<[u8; 4]> {
     await_board(budget_ms, board_ipv4)
 }
 
-/// Why a socket call failed. Zephyr reports the cause through `errno`, which
-/// is a thread-local the FFI cannot reach portably, so the error names the
-/// CALL and keeps its return value.
+/// Why a socket call failed. The error names the CALL. One that a standing link's loss is told by
+/// keeps the `errno` the board read after it (`wz_net_errno`), and any other its return value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZephyrNetError {
     /// `socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)` (or a stream's, or `AF_INET6`'s) returned this.
@@ -239,15 +240,16 @@ pub enum ZephyrNetError {
     /// A bind on port 0 succeeded and the stack reported port 0 all the same,
     /// so there is no port for the link's locator to name.
     NoPortChosen,
-    /// `sendto` took this many bytes of a datagram, short of all of it, or a stream's `send`
-    /// returned this (not above 0: refused).
+    /// `sendto` took this many bytes of a datagram, short of all of it.
     Send(isize),
-    /// `sendto` refused a datagram with this `errno`.
+    /// `sendto` refused a datagram, or a stream's `send` failed, with this `errno`.
     SendRefused(c_int),
-    /// `poll` returned this.
+    /// `poll` failed with this `errno`.
     Poll(c_int),
     /// `recvfrom` returned this, and `errno` did not say the socket had nothing queued.
     Recv(isize),
+    /// A stream's `recv` failed with this `errno`.
+    RecvRefused(c_int),
     /// `setsockopt` returned this joining or leaving a multicast group. A stack
     /// built without IGMP refuses the join, and so does an interface address no
     /// interface holds.
@@ -256,7 +258,7 @@ pub enum ZephyrNetError {
     /// connection, or the image has no TCP (`CONFIG_NET_TCP`).
     Connect(c_int),
     /// A stream's connect begun without waiting ended with this error (`SO_ERROR`), or the
-    /// `getsockopt` that reads it returned this.
+    /// `getsockopt` that reads it failed with this `errno`.
     ConnectEnded(c_int),
     /// The board refused to switch a stream's socket to wait in no call, or back
     /// (`wz_net_set_nonblocking`).
@@ -277,6 +279,16 @@ pub enum ZephyrNetError {
     /// `accept` returned this although `poll` reported the listener readable: the stack had no
     /// descriptor to give the connection, or the peer gave up before it was taken.
     Accept(c_int),
+}
+
+/// What a link that ended by Zephyr's `errno` `code` is lost for: the kind of end the number names,
+/// stated here with it because the session core reads a host's numbers and no other; a number that
+/// names no kind, as it is.
+pub(crate) fn cause_of_errno(code: c_int) -> LostCause {
+    match wz_session_core::link::kind_of_socket_error!(errno, code) {
+        LinkCauseKind::Other => LostCause::OsError(code),
+        kind => LostCause::Stated(LinkCause::new(kind, code)),
+    }
 }
 
 /// Zephyr's family number of `at`: [`AF_INET`] or [`AF_INET6`] (Zephyr's own values, not a host's).
@@ -913,7 +925,7 @@ impl DatagramSocket for ZephyrUdpSocket {
     fn lost_cause_of(error: &ZephyrNetError) -> Option<wz_session_core::link::LostCause> {
         match *error {
             ZephyrNetError::SendRefused(code) if LOSS_ROWS.lost(code).is_none() => {
-                Some(wz_session_core::link::LostCause::OsError(code))
+                Some(cause_of_errno(code))
             }
             _ => None,
         }
@@ -1285,14 +1297,14 @@ mod tests {
         );
         let cause = |code| ZephyrUdpSocket::lost_cause_of(&ZephyrNetError::SendRefused(code));
         assert_eq!(cause(1), None);
-        // EBADF, ENODEV, EPIPE, ENOTSOCK.
-        for code in [9, 19, 32, 108] {
+        // EBADF, ENODEV, ENOTSOCK.
+        for code in [9, 19, 108] {
             assert_eq!(lost(code), None, "{code}: the socket has ended");
-            assert_eq!(
-                cause(code),
-                Some(wz_session_core::link::LostCause::OsError(code))
-            );
+            assert_eq!(cause(code), Some(LostCause::OsError(code)));
         }
+        let shut = LostCause::Stated(LinkCause::new(LinkCauseKind::Reset, 32));
+        assert_eq!(lost(32), None, "EPIPE: the socket has ended");
+        assert_eq!(cause(32), Some(shut));
     }
 
     /// An address goes into Zephyr's form and comes back as it was, on either family: Zephyr's

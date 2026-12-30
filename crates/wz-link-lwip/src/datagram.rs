@@ -43,6 +43,7 @@ use wz_runtime_coop::link_cells::OneTask;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_runtime_coop::stream_link::NoDial;
 use wz_runtime_coop::udp_link::{DatagramSocket, OnDatagram, Received};
+use wz_session_core::link::{LinkCauseKind, LostCause};
 
 use crate::links::{LwipLinks, StackHandle};
 use crate::rx_sockets::{SessionRxSocket, SESSION_RX_SLOT_SIZE};
@@ -317,8 +318,16 @@ impl<L: Deref<Target = LwipLink> + Clone + 'static> DatagramSocket for LwipDatag
         matches!(error, LwipDatagramError::Ipv6)
     }
 
-    fn lost_cause_of(_: &LwipDatagramError) -> Option<wz_session_core::link::LostCause> {
-        None
+    // Every number of lwIP's loses its datagram alone (`LOSS_ROWS`). An address the port does not
+    // carry stays one, so the link to it is none of this build's.
+    fn lost_cause_of(error: &LwipDatagramError) -> Option<LostCause> {
+        match error {
+            LwipDatagramError::Ipv6 => Some(LostCause::found(
+                LinkCauseKind::Endpoint,
+                LostCause::OsError(0),
+            )),
+            LwipDatagramError::Link(_) => None,
+        }
     }
 }
 
@@ -572,6 +581,24 @@ mod tests {
             None,
             "CONTROL: an address lwIP never carries"
         );
+    }
+
+    /// The one refusal that ends a link is told as an endpoint this build has none for, and lwIP's
+    /// own numbers end none. Turned red by an end told with no cause of its own, or a number of
+    /// `LOSS_ROWS` that ends the link beside it.
+    #[test]
+    fn only_an_address_lwip_never_carries_ends_the_link() {
+        let cause = |error| LwipDatagram::<Link>::lost_cause_of(&error);
+        assert_eq!(
+            cause(LwipDatagramError::Ipv6),
+            Some(LostCause::found(
+                LinkCauseKind::Endpoint,
+                LostCause::OsError(0)
+            ))
+        );
+        for refused in [LinkError::PbufAlloc, LinkError::SendFailed(-4)] {
+            assert_eq!(cause(LwipDatagramError::Link(refused)), None);
+        }
     }
 
     /// A socket bound on every address of the node names no address of its own until it sends,

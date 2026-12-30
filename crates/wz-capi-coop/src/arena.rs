@@ -8523,7 +8523,7 @@ mod tests {
             plan.transport.meeting().sends,
             "CONTROL: one run of buffers"
         );
-        let pages = |plan: &ArenaPlan, arena_at| {
+        let pages = |plan: &ArenaPlan, arena_at: usize| {
             (arena_at + plan.bytes_before_faces()).div_ceil(BLOCK_PAGE)
         };
         let rx = plan.transport.rx_at.offset();

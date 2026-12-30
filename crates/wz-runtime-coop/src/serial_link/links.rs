@@ -191,6 +191,10 @@ impl<D, M: CountKind> LineLease<D, M> {
 impl<D: SerialDevice, M: CountKind> SerialDevice for LineLease<D, M> {
     type Error = D::Error;
 
+    fn lost_cause_of(error: &D::Error) -> wz_session_core::link::LostCause {
+        D::lost_cause_of(error)
+    }
+
     fn write(&self, bytes: &[u8]) -> Result<usize, D::Error> {
         self.line.write(bytes)
     }
@@ -1141,6 +1145,10 @@ mod tests {
     impl SerialDevice for TestLine {
         type Error = ();
 
+        fn lost_cause_of(_: &()) -> wz_session_core::link::LostCause {
+            wz_session_core::link::LostCause::OsError(0)
+        }
+
         fn write(&self, bytes: &[u8]) -> Result<usize, ()> {
             let taken = bytes.len().min(self.room.get());
             self.room.set(self.room.get().saturating_sub(taken));
@@ -1187,6 +1195,10 @@ mod tests {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     impl SerialDevice for NamedLine {
         type Error = ();
+
+        fn lost_cause_of(_: &()) -> wz_session_core::link::LostCause {
+            wz_session_core::link::LostCause::OsError(0)
+        }
 
         fn write(&self, bytes: &[u8]) -> Result<usize, ()> {
             Ok(bytes.len())

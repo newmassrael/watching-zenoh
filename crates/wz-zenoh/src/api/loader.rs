@@ -62,7 +62,7 @@ use std::{
 };
 
 use serde_json::Value;
-use wz_admin::adminspace::{AdminPlugin, AdminPluginState};
+use wz_admin::adminspace::{AdminPlugin, AdminPluginState, NOT_LOADED_PLUGIN_PATH};
 use wz_open_plan::plugin_search_dirs::PLUGIN_LIBRARY_PREFIX;
 use wz_plugin_abi::{
     Compatibility, EntryFn, LongVersionFn, PluginEntry, PluginVTable, ENTRY_SYMBOL,
@@ -70,10 +70,6 @@ use wz_plugin_abi::{
 };
 use wz_storage::storage_plugin_config::STORAGE_MANAGER_PLUGIN;
 use zenoh_util::LibLoader;
-
-/// The path upstream's admin space reports of a plugin with no library loaded
-/// (`plugins/zenoh-plugin-trait/src/manager/dynamic_plugin.rs` @ `"__not_loaded__"`).
-const NOT_LOADED_PATH: &str = "__not_loaded__";
 
 /// Why a library was refused or a plugin did not start or stop. Each one names its operand.
 #[derive(Debug)]
@@ -629,7 +625,7 @@ impl Libraries {
                     name: name.clone(),
                     version: None,
                     long_version: None,
-                    path: String::from(NOT_LOADED_PATH),
+                    path: String::from(NOT_LOADED_PLUGIN_PATH),
                     state: AdminPluginState::Declared,
                     report: None,
                     status_leaves: Vec::new(),
@@ -667,7 +663,7 @@ mod tests {
     use wz_open_plan::plugin_search_dirs::plugin_library_file_name;
     use zenoh_util::{LibLoader, LibSearchDirs};
 
-    use super::{Libraries, LoadRequest, NOT_LOADED_PATH};
+    use super::{Libraries, LoadRequest, NOT_LOADED_PLUGIN_PATH};
 
     /// The example plugin's library, the test fixture of that name. Nothing links it, so what it is
     /// built from is in no dep-info: its sources and its build script's are declared beside it.
@@ -778,7 +774,7 @@ mod tests {
         let records = libraries.records();
         let declared = record(&records, "absent");
         assert_eq!(declared.state, AdminPluginState::Declared);
-        assert_eq!(declared.path, NOT_LOADED_PATH);
+        assert_eq!(declared.path, NOT_LOADED_PLUGIN_PATH);
         assert_eq!(declared.version, None);
         assert_eq!(libraries.running().count(), 0);
     }
