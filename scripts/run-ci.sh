@@ -15588,8 +15588,8 @@ layer_c1n_mcu_session_acceptor() {
     # separate binaries (lwIP's process-global NO_SYS single-init holds per
     # file) covering the three reassembly outcomes — host_acceptor_reassembly_e2e
     # drives a chain through ingest -> reassemble -> dispatch (completion);
-    # host_acceptor_reassembly_timeout_e2e stalls the chain + advances the
-    # OffsetClock past its deadline so the sweep evicts it (timeout); and
+    # host_acceptor_reassembly_timeout_e2e stalls the sender between the two
+    # fragments past the reassembly window and the message is rejoined; and
     # host_acceptor_reassembly_ooo_e2e sends a non-consecutive fragment so the
     # strict-in-order ingest aborts the chain (drop). The WholeFrame test still
     # passes with the pool linked in. clippy both configs so the reassembly
@@ -20864,7 +20864,7 @@ _layer_g_target() {
     # CoopReassembly + mcu_reassembly() over the SCE buffer-pool SSOT
     # reassembly_pool_mcu.scxml) cross-compiles no_std + no-alloc on
     # every Phase W target. The bottom-up MCU consumer of the
-    # ReassemblyDispatcher that G.8 only build-checked at the
+    # ReassemblyDispatcher, a group's, that G.8 only build-checked at the
     # session-core layer; the ~22 KiB no_std dispatcher (vendor/sce
     # 4ec1aa642 metadata elision + fragment.chunk payload-field
     # removal) is SRAM-resident. No alloc: the seam stages into inline
