@@ -2248,6 +2248,11 @@ pub mod extkeytable;
 #[cfg(all(feature = "storage-profile", feature = "datagram-close-tag"))]
 pub mod link_tag;
 
+// How several divide a store of a fixed size, a floor to each and the rest lent: the chunks of a session's
+// send lanes, and the windows a receiver gives its senders.
+#[cfg(feature = "receiver-credit")]
+pub mod lent_share;
+
 // How far each receiver of a link or a group lets its sender write, as the sender counts it and as
 // the receiver gives it, and the `0xD` extension the two say it by (`receiver-credit`).
 #[cfg(feature = "receiver-credit")]
