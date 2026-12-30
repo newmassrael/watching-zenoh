@@ -118,7 +118,10 @@ fn print_the_pages_a_joined_group_holds() {
             &network,
             1,
             member_config(1, GROUP),
-            crate::arena::AnyMemory::of(&MEMORY),
+            crate::arena::OpenStorage {
+                memory: crate::arena::AnyMemory::of(&MEMORY),
+                plan: crate::arena::PlanFrom::config(),
+            },
         )
         .expect("the member joins");
     held("opened");
