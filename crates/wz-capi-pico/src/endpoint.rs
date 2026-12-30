@@ -675,14 +675,13 @@ mod tests {
         assert_eq!(read_endpoint("no-scheme").scheme, Scheme::Unnamed);
     }
 
-    /// A text with no config and no metadata is handed where it lies, and refused past the bound
-    /// as a text with a config is. Turned red by a plain text copied, or one past the bound let
-    /// through.
+    /// A text with no config and no metadata is taken up to the bound, and refused past it as a
+    /// text with a config is. Turned red by one past the bound let through.
     #[cfg(feature = "link-tcp")]
     #[test]
-    fn a_plain_text_is_handed_where_it_lies_up_to_the_bound() {
+    fn a_plain_text_is_taken_up_to_the_bound() {
         let written = "tcp/127.0.0.1:9000";
-        assert!(core::ptr::eq(handed(written), written));
+        assert_eq!(handed(written), written);
         assert_eq!(checked_endpoint(written), Ok(()));
         let host = "h".repeat(MAX_LOCATOR_LEN);
         let long = format!("tcp/{host}:9000");

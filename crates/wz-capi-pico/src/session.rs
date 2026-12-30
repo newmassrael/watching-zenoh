@@ -7789,7 +7789,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
         listed,
     );
     let endpoints = unicast_endpoints(&reading.endpoints.dials, &reading.endpoints.listens, groups);
-    let judged = endpoints.judge(wz_capi_coop::open_source::TextBatch::of(
+    let texts = endpoints.judge(wz_capi_coop::open_source::TextBatch::of(
         pico_unicast_batch(limits),
     ));
     let write_config = |at: *mut CoopConfig| {
@@ -7929,7 +7929,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
         ahead,
         // Under the session limits the config states, which the engine's tables are held to, where
         // the reading stated them: the open writes them once, into the session.
-        ..wz_capi_coop::open_source::OpenInput::judged(config, limits, endpoints, judged)
+        ..wz_capi_coop::open_source::OpenInput::judged(config, limits, endpoints, texts)
     }))
 }
 
