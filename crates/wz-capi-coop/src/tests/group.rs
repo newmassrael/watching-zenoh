@@ -6497,8 +6497,8 @@ mod alive {
     /// A token a member declared and one it took back, each in a datagram this session lost, are
     /// told as the member says what stands again: it is asked for that at its next JOIN, whether
     /// a later frame of it or the JOIN alone says that a number is missing, once, and the ask is
-    /// over with its answer. What stood as the session joined is asked for as it joins, and is no news to a
-    /// subscriber that asked for no history. The CONTROL is nothing told before the member answers.
+    /// over with its answer. What stood as the session joined is asked for as it joins, and is no
+    /// news to a subscriber that asked for no history. The CONTROL is nothing told before the member answers.
     /// Turned red by a lost number that asks for nothing (`MulticastDispatcher::asks_returned`), a
     /// JOIN whose number is read past (`RxGates::lost_before`), an answer told as history
     /// (`registry::lend_token`), or one that lets go of nothing it did not say
@@ -6606,6 +6606,74 @@ mod alive {
                 }
                 SessionDrive::close(&*session);
             }
+        });
+    }
+
+    /// A member that never ends its answer to an ask of tokens, as one that holds none may not, is
+    /// asked on and on where a liveliness subscriber stands, and no ask of the group beside it is of
+    /// what is to come: the only Interest that is asks for the subscriber's own key, as it is
+    /// declared. The CONTROLs are that one, and the asks of tokens and those beside them over four
+    /// leases. Turned red by an ask for what is to come too, made after that of the tokens
+    /// (`GroupFace::ask_returned`). Run under each seed of `SEEDS`.
+    #[test]
+    fn an_answer_of_tokens_never_ended_leaves_no_ask_for_what_is_to_come() {
+        use wz_session_core::interest_build::interest_body;
+        use wz_session_core::network_message::NetworkMessage;
+        const MEMBER: u8 = 9;
+        /// The JOINs of the member over four leases of [`member_config`].
+        const BEACONS: usize = 32;
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            let (_subscriber, _heard) = subscribe(&session, "demo/alive/**", true);
+            // Of each Interest that asks: its id, whether of what is to come, whether of tokens.
+            let asked = || {
+                let mut asked = Vec::new();
+                for (from, datagram) in network.datagrams.lock().unwrap().iter() {
+                    walk_datagram(datagram, |message| match message {
+                        Some(NetworkMessage::Interest(ask))
+                            if *from == 1 && (ask.c() || ask.f()) =>
+                        {
+                            let body =
+                                interest_body(&ask.header_c_or_f).expect("an ask has a body");
+                            asked.push((ask.interest_id, ask.f(), body.to()));
+                        }
+                        _ => {}
+                    });
+                }
+                asked
+            };
+            let is_beside = |&(_, _, tokens): &(u64, bool, bool)| !tokens;
+            turns.until("the ask as the session joins", || {
+                !asks_of(&network, 1, true).is_empty()
+            });
+            // Met past its first number, so it may hold tokens said before.
+            let (mut next, mut ended) = (1, 0);
+            for _ in 0..BEACONS {
+                hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next));
+                turns.for_ms(BEAT_MS);
+                let beside: Vec<_> = asked().into_iter().filter(is_beside).collect();
+                for (id, ..) in &beside[ended..] {
+                    let end = fx::declare_envelope_decl_final_with_interest(*id);
+                    let end = encode_frame_with_declare(next.into(), fx::stamped(end), true);
+                    hand_in(&network, 1, MEMBER, &end);
+                    next += 1;
+                }
+                ended = beside.len();
+            }
+            let asked = asked();
+            let of_tokens = asked
+                .iter()
+                .filter(|(_, future, tokens)| !future && *tokens);
+            let of_tokens = of_tokens.count();
+            assert!(of_tokens > 4 && ended > 4, "CONTROL: {asked:?}");
+            let to_come = asked.iter().filter(|(_, future, _)| *future);
+            let to_come: Vec<_> = to_come.map(|(_, _, tokens)| *tokens).collect();
+            assert_eq!(to_come, [true], "the subscriber's own alone: {asked:?}");
+            SessionDrive::close(&*session);
         });
     }
 
