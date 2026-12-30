@@ -484,6 +484,16 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "gates one variant each of the public `Scheme`, `LinkKind` and `InterceptorLink`, "
             "their elements and their match arms, which the census re-derives every run"
         ),
+        # `received-loss-count` gates the variants `IterationEvent::FramesMissed` and
+        # `IterationEvent::FrameTurnedAway` of an enum every build has (`driver_loop.rs`) and the
+        # statements that send them (`drive.rs`, and a group's behind the build cfg
+        # `wz_group_counts_loss` of `build.rs`). A variant is no item with a path of its own, and
+        # one that goes is an E0599.
+        "received-loss-count": (
+            "no `#[cfg]` in this package attaches this feature to a publicly visible item; it "
+            "gates two variants of the public `IterationEvent` and the statements that send "
+            "them, which the census re-derives every run"
+        ),
         # Which link a Close this session writes names. Its one site is a `cfg!` in the private
         # `close_scope_is_session` (`session_actions.rs`).
         "close-scope-link": (
