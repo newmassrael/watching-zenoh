@@ -44,6 +44,9 @@ pub const BASE64_BUFFER_TOO_SMALL: c_int = -138;
 /// `MBEDTLS_ERR_X509_INVALID_FORMAT` (`mbedtls/x509.h`): a certificate's format is not one
 /// Mbed TLS parses.
 pub const X509_INVALID_FORMAT: c_int = -0x2180;
+/// `MBEDTLS_ERR_PK_TYPE_MISMATCH` (`mbedtls/pk.h`): what `mbedtls_pk_check_pair` answers of a private
+/// key whose public half is not the one asked of.
+pub const PK_TYPE_MISMATCH: c_int = -0x3F00;
 /// `MBEDTLS_ERR_X509_CERT_VERIFY_FAILED` (`mbedtls/x509.h`): the peer's chain did not verify.
 #[cfg(feature = "vendored")]
 pub const X509_CERT_VERIFY_FAILED: c_int = -0x2700;

@@ -16,12 +16,12 @@ use alloc::vec::Vec;
 use wz_platform::os::Mutex;
 use wz_platform::secret_bytes::SecretBytes;
 use wz_tls_rustls::{
-    Identity, MaterialError, Roots, RustlsError, RustlsPolicy, RustlsTrust, SharedIdentity,
-    WALL_CLOCK,
+    Identity, MaterialError, MaterialPart, Roots, RustlsError, RustlsPolicy, RustlsTrust,
+    SharedIdentity, WALL_CLOCK,
 };
 
 use super::shared::OpenMaterial;
-use super::{HostChannel, HostTlsError};
+use super::{HostChannel, HostTlsError, PemFault};
 
 /// The channel of rustls.
 pub struct RustlsTls;
@@ -95,6 +95,32 @@ impl HostChannel for RustlsTls {
             Box::leak(Box::new(Roots::of(None).map_err(HostTlsError::Material)?));
         *made = Some(kept);
         Ok(Some(kept))
+    }
+
+    fn roots_fault(
+        roots: &[u8],
+        refuses_empty: bool,
+    ) -> Option<(PemFault, HostTlsError<RustlsError, MaterialError>)> {
+        let read = if refuses_empty {
+            Roots::of(Some(roots))
+        } else {
+            Roots::for_dial(roots)
+        };
+        let refused = read.err()?;
+        Some((PemFault::NoCertificate, HostTlsError::Material(refused)))
+    }
+
+    fn pair_fault(
+        chain: &[u8],
+        key: &SecretBytes,
+    ) -> Option<(PemFault, HostTlsError<RustlsError, MaterialError>)> {
+        let refused = Identity::from_pem(chain, key).err()?;
+        let fault = match refused.part {
+            _ if refused.is_unpaired() => PemFault::NotAPair,
+            MaterialPart::Key => PemFault::NoKey,
+            MaterialPart::Chain | MaterialPart::Roots => PemFault::NoCertificate,
+        };
+        Some((fault, HostTlsError::Material(refused)))
     }
 
     fn chain(

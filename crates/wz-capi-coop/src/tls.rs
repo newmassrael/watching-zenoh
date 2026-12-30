@@ -112,6 +112,23 @@ impl<E, M> From<E> for HostTlsError<E, M> {
     }
 }
 
+/// What a PEM of a config's material does not hold, as [`HostChannel::roots_fault`] and
+/// [`HostChannel::pair_fault`] tell it of a channel refused over the whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PemFault {
+    /// A certificate the library reads.
+    NoCertificate,
+    /// A private key the library reads.
+    NoKey,
+    /// The private key of the chain's first certificate: the key is another's.
+    NotAPair,
+    /// A chain a handshake can present.
+    Unpresentable,
+}
+
+/// The fault of a PEM of the channel `H`'s material, and the refusal it was found by.
+type Fault<H> = (PemFault, ChannelError<H>);
+
 /// Why the secure links of a session that read their material where each is made could not be made:
 /// `refused`, and whose material it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,6 +191,14 @@ pub trait HostChannel: 'static {
     /// The roots a dial verifies a server against when its config names none: `None` for a
     /// library that trusts only what a config names, so such a dial is refused.
     fn public_roots() -> Result<Option<&'static Self::Roots>, ChannelError<Self>>;
+
+    /// What the PEM bundle `roots` lacks to make roots of, `None` where it is not at fault: read
+    /// anew and kept nowhere, for a caller that names which PEM of a refused material it was. One
+    /// that holds no certificate is at fault where the caller `refuses_empty`, or the library does.
+    fn roots_fault(roots: &[u8], refuses_empty: bool) -> Option<Fault<Self>>;
+
+    /// What the PEM `chain` and `key` lack to make an identity of, as [`Self::roots_fault`].
+    fn pair_fault(chain: &[u8], key: &SecretBytes) -> Option<Fault<Self>>;
 
     /// The chain-verified policy that presents `identity` and verifies the peer against `roots`:
     /// under `mutual` both ends present a chain, and a dialer under `verify_name` checks the

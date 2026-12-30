@@ -58,6 +58,12 @@ impl TlsError {
             other => TlsError::Code(other),
         }
     }
+
+    /// Whether [`Identity::from_pem`] refused a key it read, as another certificate's than the
+    /// chain's first.
+    pub fn is_unpaired(self) -> bool {
+        self == TlsError::Code(ffi::PK_TYPE_MISMATCH)
+    }
 }
 
 /// `rc` when it is not an error.
