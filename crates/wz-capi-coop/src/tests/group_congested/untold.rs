@@ -481,3 +481,149 @@ fn an_asks_end_the_full_socket_refuses_is_told_within_the_rows_tick() {
         SessionDrive::close(&*member);
     });
 }
+
+/// A group whose program's stack says it has no room, while its members are owed what stands of the
+/// session's declarations told in turns, is waited for: with its row stepped each time it falls due and
+/// at nothing else, the session reads the clock no more over seconds than its own dues have it, and what
+/// is owed leaves at the instant the stack has room, then the rest in its turns, each once. The CONTROLs
+/// are that the walk had begun as the stack filled, that the stack took nothing meanwhile, and that no
+/// turn of it had ended the walk. Turned red by a row due again after each refusal, on the interval of
+/// the turns or on the group's tick (`GroupPump::due_us`), and by a wait that names the group's input
+/// alone (`GroupFace::input`).
+#[cfg(all(
+    feature = "app-transport",
+    feature = "interest-answer",
+    feature = "push",
+    feature = "query",
+    any(feature = "threads", feature = "multicast-beside-unicast")
+))]
+#[test]
+fn a_group_with_no_room_is_waited_for_and_not_looked_at() {
+    use std::sync::atomic::Ordering::SeqCst;
+    use wz_capi_port::{ListenerAsk, SessionDrive, SubscriberSink, WireKey};
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::app_link_table::ProgramEvent;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::policy::DeclarationSyncPacing;
+    use wz_session_core::sink::SampleRef;
+
+    use super::{each_seed, Sim};
+    use crate::tests::group_stack::source;
+    use crate::tests::group_wire::beacon;
+
+    const KEYS: [&str; 4] = [
+        "demo/untold/one",
+        "demo/untold/two",
+        "demo/untold/three",
+        "demo/untold/four",
+    ];
+    /// The member that arrives once they stand.
+    const LATE: u8 = 7;
+    /// Between two turns of what is told again, and how long the stack has no room, in milliseconds.
+    const TURN_MS: u64 = 3;
+    const FULL_MS: u64 = 3_400;
+    /// The most readings of the clock the session's own dues of that time call for: its KeepAlives'.
+    const READINGS: usize = 40;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (socket, transport, member) =
+            super::open_on_program_socket_under(&sim, false, |limits, policy| {
+                policy
+                    .select_declaration_sync_pacing(DeclarationSyncPacing::On)
+                    .expect("a test build keeps each value of the pacing");
+                limits
+                    .select_declaration_sync_burst_messages(1)
+                    .expect("a test build takes a burst of one");
+                limits
+                    .select_declaration_sync_interval_ms(TURN_MS as usize)
+                    .expect("a test build takes the interval");
+            });
+        let step = || SessionDrive::step_once(&*member, 0).expect("the session steps");
+        // How often the stack took each key.
+        let told = || {
+            let took = socket.took.lock().unwrap();
+            KEYS.map(|key| {
+                let names = |datagram: &&Vec<u8>| {
+                    let mut texts = datagram.windows(key.len());
+                    texts.any(|bytes| bytes == key.as_bytes())
+                };
+                took.iter().filter(names).count()
+            })
+        };
+        let link = socket.link.lock().unwrap().expect("the group was joined");
+        for key in KEYS {
+            member
+                .declare_entity_on_wire(
+                    key,
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                    ),
+                )
+                .expect("the subscriber is declared");
+        }
+        (0..8).for_each(|_| step());
+        assert_eq!(told(), [1; 4], "CONTROL: each told as it was declared");
+        transport
+            .received(link, &beacon(LATE), Some(&source(LATE)))
+            .expect("the transport takes the beacon");
+        let mut waited_ms = 0;
+        while told() == [1; 4] {
+            assert!(waited_ms < 1_000, "CONTROL: the member is told what stands");
+            sim.advance_ms(1);
+            waited_ms += 1;
+            step();
+        }
+        let begun = told();
+        assert_ne!(begun, [2; 4], "CONTROL: its walk goes on in turns");
+
+        socket.full.store(true, SeqCst);
+        let sent = socket.took.lock().unwrap().len();
+        let clock = sim.clock();
+        let (from_us, before) = (clock.now_us(), member.clock_reads());
+        let until_us = from_us + FULL_MS * 1_000;
+        // The read of a session whose waits nothing ends: it sleeps to its row's next due.
+        loop {
+            let due_us = member.group_row_due_us().expect("the group's row");
+            let now_us = clock.now_us();
+            if due_us >= until_us {
+                break;
+            }
+            sim.advance_us(due_us.saturating_sub(now_us));
+            step();
+            let readings = member.clock_reads() - before;
+            assert!(
+                readings <= READINGS,
+                "seed {seed:#x}: {readings} readings of the clock within {} ms of no room",
+                (clock.now_us() - from_us) / 1_000
+            );
+        }
+        sim.advance_us(until_us.saturating_sub(clock.now_us()));
+        assert_eq!(
+            socket.took.lock().unwrap().len(),
+            sent,
+            "CONTROL: the stack took nothing"
+        );
+
+        socket.full.store(false, SeqCst);
+        let _ = transport.event(link, ProgramEvent::Writable);
+        step();
+        assert_eq!(
+            told().iter().sum::<usize>(),
+            begun.iter().sum::<usize>() + 1,
+            "seed {seed:#x}: the next leaves at the instant of the room"
+        );
+        for _ in 0..KEYS.len() * 2 {
+            sim.advance_ms(TURN_MS);
+            step();
+        }
+        assert_eq!(
+            told(),
+            [2; 4],
+            "seed {seed:#x}: each once more, in its turn"
+        );
+        SessionDrive::close(&*member);
+    });
+}
