@@ -1376,8 +1376,18 @@ where
     }
 
     /// The bytes staged of the message the fragment `plan` was read for goes on with, none where it
-    /// begins one. Gated as its reader, the unicast receive (`drive`), is.
-    #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+    /// begins one. Gated as its reader (`driver_loop::rejoin_fragment`) is.
+    #[cfg(all(
+        feature = "storage-profile",
+        any(
+            feature = "session-unicast",
+            all(
+                feature = "session-multicast",
+                feature = "codec-join",
+                feature = "codec-close",
+            )
+        )
+    ))]
     pub(crate) fn staged(&self, plan: &IngestPlan) -> &[u8] {
         let slot = plan.census.active().and_then(|idx| self.slots.get(idx));
         slot.and_then(|slot| slot.open.as_ref())

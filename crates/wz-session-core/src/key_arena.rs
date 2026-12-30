@@ -1809,7 +1809,7 @@ mod interned {
         /// How many rows of liveliness tokens hold the key's block, which every key of its text in the
         /// arena shares: `None` past what the block counts, and for the empty key. Read under the
         /// arena owner's lock.
-        #[cfg(any(test, feature = "storage-profile", feature = "session-multicast"))]
+        #[cfg(any(test, feature = "storage-profile"))]
         pub(crate) fn tokens(&self) -> Option<u32> {
             Some(self.0.tokens()).filter(|tokens| *tokens != super::TOKENS)
         }

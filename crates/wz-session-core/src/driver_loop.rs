@@ -5201,7 +5201,7 @@ mod record_view_tests {
     /// An undeclaration names an id of the reader's space where the key it carries does, its mapping
     /// bit clear and its id not 0, and in no other case. Turned red by a kind left out of
     /// `names_own_space`, or by a bit or an id not read (`retracts_ours`).
-    #[cfg(feature = "codec-declare")]
+    #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
     #[test]
     fn an_undeclaration_names_our_space_by_the_mapping_bit_of_its_key() {
         use crate::declare_ext_keyexpr::KEYEXPR_EXT_HEADER as KEY;

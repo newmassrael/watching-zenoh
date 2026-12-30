@@ -37,9 +37,12 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use portable_atomic::{AtomicU32, Ordering};
 // The link's sync bits are set with `fetch_or`, a read-modify-write a core without compare-and-swap
 // (a Cortex-M0) does not have natively, so a `no_std` build takes portable-atomic's, as above.
-#[cfg(all(feature = "alloc", not(feature = "no_std")))]
+#[cfg(all(
+    any(feature = "alloc", feature = "call-cause"),
+    not(feature = "no_std")
+))]
 use core::sync::atomic::AtomicU8;
-#[cfg(all(feature = "alloc", feature = "no_std"))]
+#[cfg(all(any(feature = "alloc", feature = "call-cause"), feature = "no_std"))]
 use portable_atomic::AtomicU8;
 
 /// Take the next id of a `u32` id space whose counter is `counter`, or `None` once every id has
@@ -13176,7 +13179,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             if open && self.sends_held() && !stage.holds_room() && !self.goes_on_with_a_chain(stage)
             {
                 return self.answer_held_back(
-                    #[cfg(feature = "alloc")]
+                    #[cfg(any(feature = "alloc", feature = "link-loss-count"))]
                     stage,
                     message,
                     #[cfg(any(
@@ -13672,7 +13675,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         use crate::tx_deadline::PushOutcome;
         #[cfg(feature = "alloc")]
         let probing = stage.probes();
-        #[cfg(feature = "alloc")]
+        #[cfg(any(feature = "alloc", feature = "link-loss-count"))]
         let held_dropped = matches!(pushed, Pushed::NotTaken);
         #[cfg(feature = "alloc")]
         if probing && held_dropped {
@@ -19533,13 +19536,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// a block-first one is scheduled as ever, whose push meets the hold itself, and any other is
     /// one its link has no room for, its sender's `again` where it asked once or came back for the
     /// rest of what it sends, as no sender does in a build with no heap. `stage` is read by the
-    /// schedule alone, and `priority`, its conduit's, by the schedule and by the counts of a drop.
+    /// schedule and by the count of a loss, and `priority`, its conduit's, by the schedule and by the
+    /// counts of a drop.
     #[cfg(all(feature = "codec-linkstate", wz_data_send))]
     #[cold]
     #[inline(never)]
     fn answer_held_back(
         &self,
-        #[cfg(feature = "alloc")] stage: DispatchStage,
+        #[cfg(any(feature = "alloc", feature = "link-loss-count"))] stage: DispatchStage,
         message: &crate::transport_tx::OutboundMessage<'_>,
         #[cfg(any(
             all(feature = "alloc", not(feature = "tx-lend-only")),
