@@ -2682,9 +2682,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// Hand out the retraction of every declaration the member `lost` names, which left the group,
-    /// still held, but of those its node goes on with at another address
+    /// still held, but of the subscribers and queryables its node goes on with at another address
     /// (`MulticastDispatcher::heir_of`): what a node declares stands while it does, wherever it does,
-    /// and it is asked which of it still does.
+    /// and it is asked which of it still does. A token goes with the address it was said at, unless its
+    /// node said it at the other too.
     // Out of line: a departure is never a record's path.
     #[cfg(feature = "group")]
     #[inline(never)]
@@ -2981,8 +2982,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
-    /// Hand out the retraction of each token the member tagged `member` said in a life or at an
-    /// address that is over: none of one that may have gone on (`GroupNotes::is_doubted`), as a token
+    /// Hand out the retraction of each token the member tagged `member` said in a life that is
+    /// over: none of one that may have gone on (`GroupNotes::is_doubted`), as a token
     /// that stands told gone is worse than one that is over told late.
     #[cfg(all(feature = "group", feature = "liveliness"))]
     #[cold]

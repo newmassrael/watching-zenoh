@@ -739,11 +739,11 @@ impl<P: Storage> RemoteDeclPeer<P> {
     }
 
     /// Hold what `from` declared as `to` did from here on, two senders the ids of the rows name
-    /// ([`crate::wire_id::entity_sender`]): a token under no name its node gave it, as those of `from`
-    /// end with it ([`Self::set_aside`]), but one told gone, whose row stays; any other row
-    /// under its id of `to`, or, where `to` declared
-    /// another key by that id, one of the two under an id it declares nothing by, both marked as not
-    /// said again, but one of a key `to` declared by that id itself, whose row stays. Whether any went over, which is then to be asked for. No key's reach
+    /// ([`crate::wire_id::entity_sender`]): each row but a token's under its id of `to`, or, where `to`
+    /// declared another key by that id, one of the two under an id it declares nothing by, both marked
+    /// as not said again, but one of a key `to` declared by that id itself, whose row stays. A token
+    /// stays `from`'s and ends with it, whatever is asked of `to`: what an answer leaves out would be
+    /// held until one came whole. Whether any went over, which is then to be asked for. No key's reach
     /// changes, so nothing is told.
     #[cfg(all(
         feature = "session-multicast",
@@ -759,7 +759,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
         use crate::id_map::IdMap;
         use crate::wire_id::sender_entity_id;
         let mut handed = false;
-        for kind in [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token] {
+        for kind in [DeclKind::Subscriber, DeclKind::Queryable] {
             let end = sender_entity_id(from, u64::MAX);
             let mut next = sender_entity_id(from, 0);
             while let Some(id) = self.least_declared(keys, kind, next..=end) {
@@ -769,13 +769,6 @@ impl<P: Storage> RemoteDeclPeer<P> {
                 let Some(row) = rows.find(id) else {
                     continue;
                 };
-                if kind == DeclKind::Token {
-                    if !row.said.is_gone() {
-                        self.set_aside(keys, kind, id, to);
-                        handed = true;
-                    }
-                    continue;
-                }
                 let unsaid = row.said.unheard();
                 let own = rows
                     .find(goes_on)
@@ -3529,7 +3522,8 @@ mod tests {
         );
         assert_eq!(
             held(token),
-            [of(1, 6, "one/back"), of(2, nameless(4), "one/token")]
+            [of(1, 4, "one/token"), of(1, 6, "one/back")],
+            "a token ends with the one that said it"
         );
         assert!(!peer.hand_over(&keys, 1, 2), "CONTROL: nothing goes twice");
     }

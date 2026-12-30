@@ -88,7 +88,8 @@ enum Asked {
     Answers,
     /// The first ask for its tokens is lost on the way, with those made beside it.
     LosesFirst,
-    /// The end of its answer to the first ask is lost on the way, and nothing else.
+    /// The end of its answer to one ask is lost on the way, and nothing else: the first, or of a node
+    /// at another address the first behind the lease of the one it left.
     LosesEnd,
     /// It answers none, as a node that knows no Interest does.
     Silent,
@@ -242,7 +243,8 @@ fn runs(run: Run) -> Told {
             let ends = fx::declare_envelope_decl_final_with_interest(ask);
             let ends = encode_frame_with_declare(next, fx::stamped(ends), true);
             next += 1;
-            if !core::mem::take(&mut loses_end) {
+            let late = new_at == OLD_AT || *now.lock().unwrap() >= lease_ms;
+            if !(late && core::mem::take(&mut loses_end)) {
                 hand_in_from(&network, 1, new_at, &ends);
             }
         }
@@ -290,9 +292,9 @@ const DOWN_MS: [u64; 4] = [3, 300, 700, 2_000];
 /// at the old one's address or at another, long before its lease ends, after it, or as it does, says
 /// a token or none, and whichever of the JOIN, that end and the new token the session reads in one
 /// step, and in which order: the clock its steps read is the test's, so each order is one run. The
-/// old one is told gone by the end of its lease and the ask made then, whose answer waits for no JOIN
-/// of the node, and ahead of the new one of its id: but the one of a life no JOIN tells from the next. Turned red by a token of the address that ended
-/// held at the new one with no ask made for it (`MulticastDispatcher::note_handed_on`), by a life
+/// old one is told gone by the end of its lease, and ahead of the new one of its id: but the one of a
+/// life no JOIN tells from the next. Turned red by a token of the address that ended held at the new one
+/// (`RemoteDeclPeer::hand_over`), by a life
 /// begun again where the old one was asked of at a JOIN alone (`DirectSink::hear_anew`), or by the
 /// old one's id said on another key read as the old one said again (`registry::name_token`).
 #[test]
@@ -332,9 +334,7 @@ fn a_node_that_starts_again_as_its_lease_ends_is_told_gone_and_there() {
 }
 
 /// The same of a node that loses the first ask or answers none, and under zenoh-pico's own lease: the
-/// end of the old life comes from the lease, and not from how often the node says a JOIN. What a
-/// silent one said at an address that ended is told gone a lease after that, in which one that
-/// stands at both would have said it again. Turned red by an ask made once
+/// end of the old life comes from the lease, and not from how often the node says a JOIN. Turned red by an ask made once
 /// (`MulticastDispatcher::takes_ask`), or by what no answer named held on
 /// (`DirectSink::let_go_overdue`).
 #[test]
@@ -363,19 +363,18 @@ fn the_end_of_a_life_no_answer_names_comes_from_its_lease() {
                 (Asked::Silent, None),
                 (Asked::Silent, Some(2)),
             ] {
-                let waits = asked == Asked::Silent && new_at == NEW_AT;
-                let gone_ms = LEASE_MS * if waits { 2 } else { 1 } + GONE_MS;
-                judges(&mut wrong, gone_ms, Run { id, asked, ..run });
+                judges(&mut wrong, LEASE_MS + GONE_MS, Run { id, asked, ..run });
             }
         }
     }
     assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
 }
 
-/// A node that starts again in place within its lease, and whose answer comes but for its end: what
-/// its old life said is told gone as that life's lease ends at the latest, whatever of the asks and
-/// answers is out by then, whenever in the lease it starts again. Turned red by a time to answer
-/// counted in beats of the asks (`NodeDebt::former_ends`).
+/// A node that starts again within its lease, in place or at another address, and whose answer comes but
+/// for its end: what its old life said is told gone as that life's lease ends at the latest, whatever of
+/// the asks and answers is out by then, whenever in the lease it starts again. Turned red by a time to
+/// answer counted in beats of the asks (`NodeDebt::former_ends`), or by a token of an address that ended
+/// held at the other until an answer comes whole (`RemoteDeclPeer::hand_over`).
 #[test]
 fn a_life_whose_answer_lost_its_end_is_over_by_its_lease() {
     let mut wrong = Vec::new();
@@ -383,10 +382,13 @@ fn a_life_whose_answer_lost_its_end_is_over_by_its_lease() {
         // The last is 10 ms ahead of the lease's end.
         let parts = (0..20).map(|part| 7 + part * lease_ms / 20);
         for past_ms in parts.chain([lease_ms - 10]) {
-            for id in [None, Some(2)] {
+            for (id, new_at) in [None, Some(2)]
+                .into_iter()
+                .flat_map(|id| [(id, OLD_AT), (id, NEW_AT)])
+            {
                 let run = Run {
                     lease_ms,
-                    new_at: OLD_AT,
+                    new_at,
                     comes: Comes::TwoDatagrams,
                     past_ms,
                     stated: 1,
@@ -688,7 +690,7 @@ enum Met {
 /// what it holds is told there soon after it can hear. One met first is asked by the subscriber's own
 /// history alone, once, and one begun again or moved within its lease for no token: what neither says of
 /// itself stays unknown, as in the session's first release. What its life before said, or it said at
-/// another address, ends with that life, or with that address's lease or the one after it, and is never
+/// another address, ends with that life, or with that address's lease, and is never
 /// told there again. Turned red by an ask made a number of times (`AskAgain::APART`), by the rows of a
 /// life that is over told there (`DirectSink::name_as_beside`), or by an ask for the tokens of a member
 /// that was not let go of (`MulticastDispatcher::owes_tokens`).
@@ -740,7 +742,7 @@ fn what_a_node_holds_is_asked_for_until_it_answers() {
                     Met::Lost => old.is_empty() && gone.is_empty() && soon(&new),
                     Met::Restarts => old.is_empty() && gone.len() == 1 && new.is_empty(),
                     Met::Moves => {
-                        old.is_empty() && matches!(gone[..], [at] if at <= 2 * lease_ms + GONE_MS)
+                        old.is_empty() && matches!(gone[..], [at] if at <= lease_ms + GONE_MS)
                     }
                 };
                 if !right {
@@ -810,7 +812,7 @@ fn what_a_member_holds_is_there_soon_where_the_link_is_cut_twice() {
 /// What the last life of a node said is told gone as its lease ends, where the node starts again at
 /// another address with it yet to run, whichever id the new life's own token has: no ask is made for its
 /// tokens, as in the session's first release, so nothing tells it before. Turned red by what that life
-/// said held on at the new address past an answer (`DirectSink::end_former_tokens`).
+/// said held on at the new address (`RemoteDeclPeer::hand_over`).
 #[test]
 fn the_last_life_of_a_node_met_at_another_address_is_gone_by_the_second_ask() {
     let mut wrong = Vec::new();
