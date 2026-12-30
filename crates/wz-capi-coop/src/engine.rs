@@ -27030,7 +27030,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         let (key, mut session) = turn.split();
                         // A row whose place holds no send part is a group no join was seated in yet.
                         #[cfg(feature = "group")]
-                        let mut place = row.and_then(|(_, row)| row.group_place(key));
+                        let mut place = row.and_then(|(_, row)| {
+                            row.group_place(key.waiting(direct::Waiter::Program))
+                        });
                         // Whether the round's group had no room for the get, which waits for it.
                         #[cfg(all(feature = "group", wz_send_waits, not(wz_one_link)))]
                         let mut again = false;
