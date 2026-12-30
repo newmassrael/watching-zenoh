@@ -140,7 +140,7 @@ unsafe fn walk(at: *mut core::ffi::c_void, entry: Entry<'_>, _now_ms: u64) {
             machine.sides.lock().push(format!("{side:?} {payload}"));
         }
         #[cfg(feature = "liveliness")]
-        Entry::Token(token) => {
+        Entry::Token(token, _) => {
             let told = format!("token {:?} {}", token.kind, token.keyexpr);
             machine.sides.lock().push(told);
         }

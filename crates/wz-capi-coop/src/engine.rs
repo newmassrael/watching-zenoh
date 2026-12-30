@@ -28068,14 +28068,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Hand `sample` to the liveliness subscriber `row` is the record of, a call of it begun, made
     /// where this engine hands the call: a side row's is walked through the column of the row its
     /// route names, a callback's handed to it, neither once the subscriber was undeclared
-    /// (`retired`): no call follows a liveliness subscriber's undeclaration.
+    /// (`retired`): no call follows a liveliness subscriber's undeclaration. `stood` tells a column that
+    /// the token is told for the asking (`column::Entry::Token`).
     #[cfg(feature = "liveliness")]
     pub(super) fn tell_token(
         &self,
         row: &LivelinessRow<Abi>,
         retired: bool,
         sample: LivelinessSample<'_>,
+        stood: bool,
     ) {
+        #[cfg(not(feature = "advanced"))]
+        let _ = stood;
         #[cfg(feature = "advanced")]
         use wz_capi_port::PortLiveliness as _;
         use wz_session_core::callbacks::LivelinessCallback as _;
@@ -28087,7 +28091,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wz_capi_port::SessionApi::walk_column(
                 self,
                 route,
-                wz_capi_port::column::Entry::Token(&sample),
+                wz_capi_port::column::Entry::Token(&sample, stood),
             );
             return;
         }
