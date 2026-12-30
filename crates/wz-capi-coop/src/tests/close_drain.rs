@@ -477,9 +477,7 @@ enum Ends {
 #[cfg(all(wz_runtime_link_owes, feature = "link-facts"))]
 #[test]
 fn a_put_answered_as_sent_that_never_leaves_is_told_however_its_link_ends() {
-    use wz_capi_port::SessionApi;
     super::warnings::keep();
-    let lost = |engine: &IpEngine| SessionApi::session_link_counts(engine).messages_lost_since_open;
     let mut wrong = Vec::new();
     for (tells, whatami) in CASES {
         for ends in [
@@ -520,7 +518,7 @@ fn a_put_answered_as_sent_that_never_leaves_is_told_however_its_link_ends() {
                 Ends::Closed { waited } => waited as u64,
                 _ => 0,
             };
-            let (said, counted) = (said_unwritten(), lost(&engine));
+            let (said, counted) = (said_unwritten(), engine.messages_lost_on_the_books());
             if said.len() != 1 || counted != 1 + refused {
                 wrong.push(format!(
                     "told {tells} as {whatami:?}, {ends:?}: counted {counted}, said {said:?}"
@@ -536,7 +534,7 @@ fn a_put_answered_as_sent_that_never_leaves_is_told_however_its_link_ends() {
         sim.turns_to_rest();
         assert_eq!(heard(&router), 1, "CONTROL: a peer that reads again");
         assert_eq!(said_unwritten(), Vec::<String>::new(), "CONTROL: it left");
-        assert_eq!(lost(&engine), 0, "CONTROL: it left");
+        assert_eq!(engine.messages_lost_on_the_books(), 0, "CONTROL: it left");
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

@@ -21481,6 +21481,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .and_then(|place| place.life.owed_dial())
     }
 
+    /// The messages the session's links lost, read off its books, which stand past its close where the
+    /// session answers no count. Read under the lock, uncounted as a take.
+    #[cfg(all(test, feature = "std", feature = "link-facts"))]
+    pub(crate) fn messages_lost_on_the_books(&self) -> u64 {
+        let held = self.lock();
+        held.0.engine.transport.links.messages_lost(&held.0.faces)
+    }
+
     /// Where the link of the face at row `at` stands, as the life of its record says: what a test
     /// of a face beside the dial role's reads. `None` for a row no face holds. Read under the
     /// lock, uncounted as a take.
