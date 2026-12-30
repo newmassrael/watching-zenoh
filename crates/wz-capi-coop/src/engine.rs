@@ -4921,14 +4921,6 @@ pub(crate) struct Takes {
     /// of two peers' sends.
     #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
     pub(crate) owes_every_face: core::sync::atomic::AtomicBool,
-    /// Set by a test so that a read that leads a pass whose wait found a link's input holds it in
-    /// the seat until cleared (`direct`), before the pass claims a face.
-    #[cfg(all(
-        feature = "std",
-        wz_leaders,
-        any(feature = "listen", feature = "group")
-    ))]
-    pub(crate) holds_input_passes: core::sync::atomic::AtomicBool,
     /// The passes of the read task that ended, their faces turned and the session's own entry
     /// served (`direct::Session::end_pass`): what a pass counted is read whole once it ended.
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -4944,13 +4936,6 @@ pub(crate) struct Takes {
     /// for it (`direct`).
     #[cfg(all(feature = "std", feature = "udp-listen"))]
     pub(crate) ports_kept_out: core::sync::atomic::AtomicBool,
-    /// Whether a pass was held so (`Takes::holds_input_passes`).
-    #[cfg(all(
-        feature = "std",
-        wz_leaders,
-        any(feature = "listen", feature = "group")
-    ))]
-    pub(crate) input_pass_held: core::sync::atomic::AtomicBool,
     /// The faces the seat gave to a thread of the read team (`owners`).
     #[cfg(wz_owners)]
     pub(crate) faces_owned: core::sync::atomic::AtomicUsize,

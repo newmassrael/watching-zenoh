@@ -15274,8 +15274,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "group")]
             idle,
         } = waited;
-        #[cfg(all(test, feature = "std"))]
-        self.hold_input_pass(&pass);
         // A group's row is turned where it lies by the row's one turn, the read in the seat its
         // one reader, which gives it to a thread of the read team where it may go.
         #[cfg(feature = "group")]
@@ -15412,25 +15410,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, wz_leaders, any(feature = "listen", feature = "group")))]
     fn owes_every_face(&self, pass: &QuietPass<'_>) -> bool {
         self.takes.owes_every_face.load(Ordering::Relaxed) && Self::found_input(pass)
-    }
-
-    /// Hold a pass whose wait found a link's input in the seat while a test holds such passes
-    /// (`Takes::holds_input_passes`), told as held (`Takes::input_pass_held`): what the test does
-    /// then, another read coming to wait for the seat, comes before the pass claims its faces.
-    #[cfg(all(
-        test,
-        feature = "std",
-        wz_leaders,
-        any(feature = "listen", feature = "group")
-    ))]
-    fn hold_input_pass(&self, pass: &QuietPass<'_>) {
-        if !self.takes.holds_input_passes.load(Ordering::SeqCst) || !Self::found_input(pass) {
-            return;
-        }
-        self.takes.input_pass_held.store(true, Ordering::SeqCst);
-        while self.takes.holds_input_passes.load(Ordering::SeqCst) {
-            std::thread::sleep(core::time::Duration::from_millis(1));
-        }
     }
 
     /// Run the hold a test set for the walk of a pass after its turn of `face`, a quiet face
@@ -31267,19 +31246,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .collect()
     }
 
-    /// How many reads wait for the reader's seat now (`seat::ReaderSeat::waiting`).
-    #[cfg(all(
-        test,
-        feature = "std",
-        wz_leaders,
-        feature = "listen",
-        feature = "query",
-        feature = "queryable"
-    ))]
-    pub(crate) fn reads_waiting_for_the_seat(&self) -> u32 {
-        self.seat.waiting()
-    }
-
     /// Whether the lock at `at` is one of the session's own: its seat, its send lock or its lock,
     /// which lie in the session, or a read slot or a send place, which lie in its rows.
     #[cfg(all(
@@ -31313,23 +31279,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn sits_in_the_seat(&self) -> usize {
         self.seat.sits_made()
-    }
-
-    /// Wake the session's reads as a change of its own would (`Session::reader_wake`): the read
-    /// that waits in its pass ends its wait, and a test whose reads wait for input past its end
-    /// ends them so.
-    #[cfg(all(
-        test,
-        feature = "std",
-        wz_leaders,
-        feature = "listen",
-        feature = "query",
-        feature = "queryable"
-    ))]
-    pub(crate) fn wake_reads(&self) {
-        if let Some(waker) = &self.reader_wake {
-            waker.wake_by_ref();
-        }
     }
 
     /// How many faces are quiet (`Self::face_quiet`).
