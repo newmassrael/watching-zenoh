@@ -301,6 +301,8 @@ enum Puts {
     OwnLater,
     /// A third node's, their caches full.
     Elsewhere,
+    /// A third node's, declared well after the subscriber.
+    ElsewhereLater,
 }
 
 /// What a subscriber heard of two publishers, as `whose` says, each of values of `bytes` bytes one every
@@ -336,14 +338,16 @@ unsafe fn wrong_beside(
         world: Arc::clone(&world),
         heard: Mutex::default(),
     });
-    let third = (whose == Puts::Elsewhere).then(|| {
+    let elsewhere = matches!(whose, Puts::Elsewhere | Puts::ElsewhereLater);
+    let later = matches!(whose, Puts::OwnLater | Puts::ElsewhereLater);
+    let third = elsewhere.then(|| {
         world.peer_next_open();
         world.dialling()
     });
     let of = third.as_ref().unwrap_or(&own);
     let declares = || [c"mix/a/0", c"mix/a/1"].map(|key| publisher_on(of, key, CACHED, numbered));
     let mut publishers = Vec::new();
-    if whose != Puts::OwnLater {
+    if !later {
         publishers.extend(declares());
     }
     let mut others = Vec::new();
@@ -450,7 +454,14 @@ unsafe fn wrong_beside(
                 &mut options,
             );
             assert_eq!(declared, Z_OK);
-            if whose == Puts::OwnLater {
+            if whose == Puts::ElsewhereLater {
+                // The slow cache gave all it had to every node's get by then, unless it has no end.
+                goes_on(from_ms, from_ms);
+                while world.now_ms() < from_ms + play_ms {
+                    goes_on(from_ms, world.now_ms() + every_ms);
+                }
+            }
+            if later {
                 publishers.extend(declares());
             }
         }
@@ -557,14 +568,14 @@ fn no_value_waits_for_two_limits_nor_an_own_one_for_another_node() {
 }
 
 /// Nor for a slow cache of another node, whose answer lasts for as long as it gives values: what the
-/// session's publishers put is heard soon, numbered or not, and what that cache gives is heard whole and
+/// session's publishers put, or a third node's, is heard soon, numbered or not, and what that cache gives is heard whole and
 /// once. One that falls silent with no end is asked once more, and one that gives on and on is asked
 /// once: its own values alone wait. Turned red by a get of the session's own publisher that asks another
-/// node too (`is_of_own`), by the second publisher of a node heard already that waits for the others
+/// node too (`is_of_own`), or of a late one of a third node's (`walk_late_publisher`), by the second publisher of a node heard already that waits for the others
 /// (`State::next_unheard`), or by a history asked for again without end.
 #[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
 #[test]
-fn no_own_value_waits_for_a_slow_cache_nor_is_an_endless_one_asked_on_and_on() {
+fn no_other_value_waits_for_a_slow_cache_nor_is_an_endless_one_asked_on_and_on() {
     const SOON_MS: u64 = 500;
     let mut wrong = Vec::new();
     let slow = [
@@ -578,6 +589,7 @@ fn no_own_value_waits_for_a_slow_cache_nor_is_an_endless_one_asked_on_and_on() {
             Puts::OwnEmpty,
             Puts::OwnLater,
             Puts::Elsewhere,
+            Puts::ElsewhereLater,
         ] {
             for numbered in [true, false] {
                 let scene = (asked, whose, 1_000, 100, SOON_MS);
