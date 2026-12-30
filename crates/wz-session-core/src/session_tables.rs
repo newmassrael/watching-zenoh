@@ -5116,6 +5116,8 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
             fate: get_row::FateCell::standing(),
             expose,
             narrow: self.narrow,
+            #[cfg(feature = "session-multicast")]
+            members_over: get_row::MembersOver::NONE,
             asked: self.asked,
             heard: 0,
             #[cfg(feature = "liveliness-get")]
@@ -9377,6 +9379,32 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// Messages of the face at place `at`, of `member` of a group there where the engine names one,
+    /// whose records are handed under the tag `sender` (0 for a link's peer), were lost, and nothing
+    /// says what they were
+    /// ([`IterationEvent::AnswersMissed`](crate::driver_loop::IterationEvent)): every standing get
+    /// that peer still owes an answer is told at its end that its answer may be cut
+    /// ([`GetFate::Holed`]). One whose Final the peer said ([`Self::end_member`]), or that was asked
+    /// before it came ([`Self::member_came`]), is told nothing.
+    #[cfg(feature = "storage-profile")]
+    #[cold]
+    #[inline(never)]
+    pub fn miss_replies(&self, at: usize, member: Option<&[u8]>, sender: u64) {
+        use crate::get_legs::LegColumn;
+        #[cfg(not(feature = "session-multicast"))]
+        let _ = sender;
+        let mut cursor = 0;
+        while let Some((_, row)) = self.next_kept_pending_get(&mut cursor) {
+            #[cfg(feature = "session-multicast")]
+            let over = row.members_over.has(sender) && row.owed.is_first_group(at);
+            #[cfg(not(feature = "session-multicast"))]
+            let over = false;
+            if !over && row.owed.owes(at) && row.answered_by(member) {
+                row.cut(GetFate::Holed);
+            }
+        }
+    }
+
     /// Begin a call of the get `handle` names, the tables held, whether or not it still stands:
     /// what the call is made with once they are let go, `None` when no live row is named. See
     /// [`Self::begin_entity`].
@@ -9535,6 +9563,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             _ if !stands => return None,
             LegSettle::Owe { at, leg } => {
                 row.owed.owe(at, leg)?;
+                // The bits of a group counted there before are of its members.
+                #[cfg(feature = "session-multicast")]
+                if row.owed.is_first_group(at) {
+                    row.members_over = get_row::MembersOver::NONE;
+                }
                 return Some(LegEnded::Owed);
             }
             LegSettle::OweLinks { links } => {
@@ -9679,6 +9712,33 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         member: Option<&[u8]>,
     ) -> Option<LegEnded> {
         self.settle_leg(handle, LegSettle::Final { at, member })
+    }
+
+    /// The member of the group at place `at` whose records are handed under the tag `sender` said its
+    /// Final of the get `handle` names: what is lost of that member from now on is none of the get's
+    /// ([`Self::miss_replies`]). Said beside the end of its leg ([`Self::answer_leg`]).
+    #[cfg(feature = "session-multicast")]
+    pub fn end_member(&mut self, handle: PendingGetHandle, at: usize, sender: u64) {
+        use crate::get_legs::LegColumn;
+        let get = match self.kept_pending_get(handle) {
+            Some(_) => Some(handle),
+            None => self.narrow_get_of(handle),
+        };
+        if let Some(row) = get.and_then(|get| self.kept_pending_get_mut(get)) {
+            if row.owed.is_first_group(at) {
+                row.members_over.note(sender);
+            }
+        }
+    }
+
+    /// A member came to the group at place `at`, its records handed under the tag `sender`: no get
+    /// asked before it came was asked of it, whatever the member before it in its row owed.
+    #[cfg(feature = "session-multicast")]
+    pub fn member_came(&mut self, at: usize, sender: u64) {
+        let mut cursor = 0;
+        while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
+            self.end_member(handle, at, sender);
+        }
     }
 
     /// The face at place `at` lost its link and sends no Final now: each standing get it owes

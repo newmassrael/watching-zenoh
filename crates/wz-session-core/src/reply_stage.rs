@@ -392,7 +392,7 @@ impl<'a> ReplyParts<'a> {
 
     /// The payload of the Err before the Final of an answer cut short ([`Self::cut`]).
     #[cfg(feature = "query-reply-err")]
-    pub const CUT_PAYLOAD: &'static [u8] = b"the answer was cut short";
+    pub const CUT_PAYLOAD: &'static [u8] = crate::reply_sink::ANSWER_CUT;
 
     /// The Err that answers the query `rid`, of `qos`, which a session refused for want of a row
     /// to hold it by: it names no key, as the Err zenoh's router answers a query it ends itself

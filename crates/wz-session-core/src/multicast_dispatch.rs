@@ -874,6 +874,19 @@ impl NodeDebt {
         }
     }
 
+    /// What the node said at an address that ended is held as said at one it stands at still, or by an
+    /// id it gave to another since: owed now, whatever was asked before, as an answer to that may have
+    /// left it out for one the node says at that address. An answer to the ask made for it says which
+    /// of it stands, so it is counted anew as of an ask at a JOIN.
+    fn handed_on(&self) {
+        let why = match self.at() {
+            Self::OWED | Self::HOLED => self.why() & !Self::WHY_BESIDE,
+            _ => 0,
+        };
+        self.set(Self::HOLED, why);
+        self.joins.store(1, Ordering::Relaxed);
+    }
+
     /// The member began again at its address, and declares what it says from here on alone: owed from
     /// the next of its JOINs that is counted, so it has said by then what it opened with.
     fn began_again(&self) {
@@ -1123,6 +1136,16 @@ impl JoinDebt {
             self.soon_left = self.soon_left.saturating_sub(1);
         }
         self.from_ms = now_ms.saturating_add(JOIN_AGAIN_MS);
+    }
+
+    /// Owe one ahead of an ask no JOIN of a member calls for, where none is owed: as far from the last
+    /// that answered as those of members met again are, so however many addresses end, together or one
+    /// after another, the asks for them are as few.
+    fn owe_ahead_of_ask(&self) {
+        if self.is(Self::NONE) {
+            self.owes
+                .store(Self::LATER | Self::UNTOLD, Ordering::Relaxed);
+        }
     }
 
     /// One left by `now_ms`, to every member met by now or, where not `to_all`, to all but one met
@@ -2317,7 +2340,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// what each member declared apart ([`MulticastConfig::scope_members`]): the row's place,
     /// counted from one, so no two members that stand have one tag. 0 where the group's members
     /// are not kept apart.
-    fn sender_at(&self, idx: usize) -> u64 {
+    pub(crate) fn sender_at(&self, idx: usize) -> u64 {
         if self.config.scope_members {
             // A usize fits 64 bits on every target.
             (idx as u64).saturating_add(1)
@@ -2539,6 +2562,32 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// The row of the member that sends from `src`; `None` where none stands there.
     pub fn row_of(&self, src: SocketAddr) -> Option<usize> {
         self.find_by_src(src)
+    }
+
+    /// Whether a JOIN of `terms` from `src` says that a reliable message of the member there was
+    /// lost: the number it sends next is past one this node did not hear. Asked before the JOIN is
+    /// met, which moves the member's numbers to those it states.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "codec-join",
+        feature = "codec-frame",
+        feature = "codec-close"
+    ))]
+    pub(crate) fn join_shows_loss(&self, src: SocketAddr, terms: &JoinTerms) -> bool {
+        let (JoinTerms::Agreed {
+            baseline,
+            qos_next_sns,
+        }
+        | JoinTerms::OfMember {
+            baseline,
+            qos_next_sns,
+        }) = terms
+        else {
+            return false;
+        };
+        let member = self.find_by_src(src).and_then(|row| self.peers.get(row));
+        let next = next_reliable(baseline, qos_next_sns.as_ref());
+        member.is_some_and(|member| member.rx.gates().lost_before(next))
     }
 
     /// What each row of the table holds of its member, standing or gone, and what of its node's debt:
@@ -3451,9 +3500,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// The member at row `row` declared something by the number of a key this node did not hear it
-    /// say, or its node something at an address that ended ([`Self::heir_of`]): a declaration this
-    /// node does not hold whole of it, asked for from the member's next JOIN on as one lost with its
-    /// datagram is, and no whole answer where it is of one.
+    /// say: a declaration this node does not hold whole of it, asked for from the member's next JOIN
+    /// on as one lost with its datagram is, and no whole answer where it is of one.
     // No loss: a member that stood before this session joined said the key before it, and what it
     // answers stood as well.
     #[cold]
@@ -3463,14 +3511,28 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
     }
 
+    /// The member at row `row` holds from now on what its node said at an address that ended
+    /// ([`Self::heir_of`]): it is asked for behind the JOIN this owes ([`Self::join_due_ms`]), and not
+    /// at the next of the member's, which may be a lease away, as what the node no longer says is told
+    /// gone by the answer alone.
+    #[cold]
+    pub fn note_handed_on(&self, row: usize) {
+        if let Some(debt) = self.debt_at(row) {
+            debt.handed_on();
+            self.owes_join.owe_ahead_of_ask();
+        }
+    }
+
     /// What the node of the member at row `row` declared is held no more as it said it, and is owed
     /// where it is not already: it declared a token by the id of another it held, and so numbers them
-    /// anew, or the address it said all of it at ended.
+    /// anew. Whether it is asked for as [`Self::note_handed_on`] says.
     #[cold]
-    pub fn note_owed(&self, row: usize) {
-        if let Some(debt) = self.debt_at(row).filter(|debt| !debt.owed()) {
-            debt.unheard();
+    pub fn note_owed(&self, row: usize) -> bool {
+        let owes = self.debt_at(row).is_some_and(|debt| !debt.owed());
+        if owes {
+            self.note_handed_on(row);
         }
+        owes
     }
 
     /// What the node of the member that stands in `peer` owes: held in that row itself, but of a node
@@ -4076,7 +4138,7 @@ pub(crate) fn ingest_multicast_fragment_in_place<
     reasm: &mut M,
     fragment: GroupFragment<'_>,
     now_ms: u64,
-    on_event: crate::group_hold::Held<'_, F>,
+    mut on_event: crate::group_hold::Held<'_, F>,
     #[cfg(all(feature = "transport-stats", feature = "alloc"))] counted: &mut dyn FnMut(
         &[u8],
         &crate::network_message::RecordClass<'_>,
@@ -4119,6 +4181,11 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         ),
         HeadIngest::UnknownPeer | HeadIngest::SessionNotRunning => return,
     };
+    if crate::session_tables::MAY_TELL_CUT && reliable && missing != 0 {
+        let table = dispatcher.get(on_event.hold());
+        let (member, sender) = (table.peer_zid(peer_idx).copied(), table.sender_at(peer_idx));
+        on_event.miss_answers(member, sender);
+    }
     let (honours_markers, first_after_gap) = {
         let table = dispatcher.get(on_event.hold());
         (
@@ -4564,6 +4631,7 @@ where
         use crate::driver_loop::ReassemblyDropReason;
         use crate::face_rejoin::Rejoin;
         let mut dropped_by_decode = None;
+        let (source, sender) = (face.source(), face.sender());
         let rejoined = crate::face_rejoin::MemberRejoin::hand(self, read, |chain| {
             dropped_by_decode = crate::driver_loop::walk_rejoined(chain, channel, face, &mut *sink);
         });
@@ -4582,8 +4650,23 @@ where
                 &crate::driver_loop::DriverLoopOutcome::ParseError(parse_err),
             ));
         }
-        if let Some(answered) = rejoined.overlong {
-            sink.event(crate::driver_loop::IterationEvent::AnswerOverlong(answered));
+        // What a message no buffer was found for answers is not read, so it is lost as one unheard.
+        let lost = match rejoined.overlong {
+            Some(answered) => Some(crate::driver_loop::IterationEvent::AnswerOverlong(answered)),
+            None if crate::session_tables::MAY_TELL_CUT
+                && channel.0
+                && rejoined.rejoin == Rejoin::NoBuffer =>
+            {
+                Some(crate::driver_loop::IterationEvent::AnswersMissed(sender))
+            }
+            None => None,
+        };
+        if let Some(lost) = lost {
+            // Named first: no record of the message was handed, which names its member.
+            if let Some(member) = source {
+                sink.event(crate::driver_loop::IterationEvent::MulticastSource(member));
+            }
+            sink.event(lost);
         }
         if let Some(dropped) = dropped {
             sink.event(crate::driver_loop::IterationEvent::ReassemblyDropped(
@@ -7446,9 +7529,11 @@ mod tests {
     /// asked for as it is met there, and its tokens once it ended an answer with one of them left
     /// unsaid. The address it left lapses at its own lease, and what it declared there goes on at the
     /// other, where it is asked for again, also of a node that said there all it declares: it may have
-    /// said a token at the first since. The CONTROL is a node met at one address, whose going leaves
-    /// no heir. Turned red by what goes on nowhere (`MulticastDispatcher::heir_of`), by what went over
-    /// not asked for (`MulticastDispatcher::note_unread`), or by tokens asked for as the node is met
+    /// said a token at the first since. That ask goes behind a JOIN owed for it alone, soon after the
+    /// last, and an answer to one made before it ends nothing. The CONTROL is a node met at one
+    /// address, whose going leaves no heir. Turned red by what goes on nowhere
+    /// (`MulticastDispatcher::heir_of`), by what went over asked for at the member's next JOIN
+    /// (`MulticastDispatcher::note_handed_on`), or by tokens asked for as the node is met
     /// (`NodeDebt::moved`).
     #[test]
     fn what_a_node_declared_goes_on_at_the_address_it_has_yet_to_answer_at() {
@@ -7475,9 +7560,20 @@ mod tests {
             assert_eq!(d.sweep(lease_ms + 1), 1, "at its own lease");
             assert_eq!((d.row_of(SRC_A), d.row_of(SRC_B)), (None, Some(1)));
             assert_eq!(d.heir_of(&zid), Some(1));
-            d.note_unread(1);
+            assert_eq!(d.join_due_ms(), 0, "CONTROL: one is owed as it is met");
+            assert!(d.take_owed_join());
+            d.note_joined(lease_ms, true);
+            assert_eq!(d.join_due_ms(), u64::MAX, "CONTROL: none is owed");
+            d.note_handed_on(1);
+            let soon = d.join_due_ms() <= lease_ms + JOIN_APART_MS;
+            assert!(soon, "not at its next");
             assert!(!d.note_answered(1, || false), "of an ask ahead of it");
             assert!(d.owes_tokens());
+            assert!(!d.note_owed(1), "asked for already");
+            d.note_asked(1, 1);
+            d.note_tokens_answered(1);
+            assert!(d.note_answered(1, || true), "of the ask made for it");
+            assert!(d.note_owed(1) && d.owes_tokens());
             assert_eq!(d.sweep(4 * lease_ms), 1, "CONTROL: its last address");
             assert_eq!(d.heir_of(&zid), None, "CONTROL: it stands nowhere");
         }
@@ -8568,6 +8664,9 @@ mod tests {
             payloads: Vec<(bool, u64, usize)>,
             drops: Vec<ReassemblyDropReason>,
             overlong: Vec<crate::network_message::Answered>,
+            /// The members whose answers may have been lost, and the last one named.
+            missed: Vec<Option<SessionZid>>,
+            named: Option<SessionZid>,
             open: Option<(bool, u64, usize)>,
         }
 
@@ -8579,6 +8678,8 @@ mod tests {
                     }) => self.payloads.push((*reliable, *sn, 0)),
                     IterationEvent::ReassemblyDropped(reason) => self.drops.push(reason),
                     IterationEvent::AnswerOverlong(answered) => self.overlong.push(answered),
+                    IterationEvent::AnswersMissed(_) => self.missed.push(self.named),
+                    IterationEvent::MulticastSource(member) => self.named = Some(member),
                     _ => {}
                 }
             }
@@ -8677,8 +8778,9 @@ mod tests {
         }
 
         /// A member's reply past the group's bound names the request it answers, ahead of the drop, as
-        /// a link's does. The CONTROL is its Push past the bound, which names none. Turned red by a
-        /// member's drop that hands nothing of what it answered (`MemberChains::hand`).
+        /// a link's does, and the member first, whose answer a get of one node waits for. The CONTROL is
+        /// its Push past the bound, which names none. Turned red by a member's drop that hands nothing
+        /// of what it answered, or not whose it was (`MemberChains::hand`).
         #[cfg(all(feature = "alloc", feature = "codec-response"))]
         #[test]
         fn a_members_reply_past_the_bound_names_its_request() {
@@ -8706,6 +8808,36 @@ mod tests {
             assert_eq!(cap.drops, [ReassemblyDropReason::CapacityOverflow; 2]);
             let told = usize::from(crate::session_tables::MAY_TELL_CUT);
             assert_eq!(cap.overlong[..], [Answered::Request(300)][..told]);
+            assert_eq!(cap.named, [ZID_B].into_iter().take(told).next());
+        }
+
+        /// A member's message that finds no buffer free is told as one that may have carried an
+        /// answer, its member named, and not where it came best-effort, as no answer does unless it is
+        /// asked to. Turned red by a drop for want of a buffer that the log alone is told of
+        /// (`MemberChains::hand`).
+        #[cfg(feature = "alloc")]
+        #[test]
+        fn a_members_message_no_buffer_is_free_for_may_have_answered() {
+            let mut d = two_own_members();
+            let mut chains = crate::face_rejoin::MemberRejoin::<
+                1,
+                4096,
+                crate::chain_staging::HeapStaging<1, 4096>,
+            >::new(crate::chain_staging::BuildsOwnStorage::new());
+            let mut cap = Captured::default();
+            for (src, reliable) in [(SRC_A, true), (SRC_B, false), (SRC_B, true)] {
+                assert!(cap.missed.is_empty(), "a buffer free, or best-effort");
+                ingest_multicast_fragment(
+                    &mut d,
+                    &mut chains,
+                    frag(src, reliable, 0, true, b"ab"),
+                    0,
+                    &mut cap,
+                );
+            }
+            assert_eq!(cap.drops, [ReassemblyDropReason::PoolExhausted; 2]);
+            let told = usize::from(crate::session_tables::MAY_TELL_CUT);
+            assert_eq!(cap.missed[..], [Some(ZID_B)][..told]);
         }
 
         /// A frame a member sends between two fragments of its message on their channel ends the

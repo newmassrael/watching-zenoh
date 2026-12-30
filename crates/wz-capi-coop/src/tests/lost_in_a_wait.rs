@@ -623,6 +623,57 @@ fn the_calls_after_a_links_reset_tell_it_before_the_session_reads_it() {
     });
 }
 
+/// A client's declaration refused while its session dials again after its peer reset the link, the new
+/// stream made and nothing answered on it, tells that reset: the link being made ended for nothing.
+/// CONTROL: the endpoint was tried again, and no link is up. Turned red by a refusal that asks the
+/// link its row holds before the end the row was told of (`Session::note_refusing_links`).
+#[cfg(feature = "call-cause")]
+#[test]
+fn a_declaration_while_a_new_dial_goes_unanswered_tells_the_last_links_end() {
+    use wz_session_core::link::LinkCauseKind;
+    use wz_session_core::link_restriction::LinkSlot;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = session_of(&sim, Session::Client, SendWithoutLink::Refuse);
+        let tries = || {
+            let slot = LinkSlot::dial(0).expect("a slot of the build's");
+            let facts = engine.endpoint_facts(slot).expect("the session is open");
+            facts.expect("the endpoint it dials").tries
+        };
+        router.freeze();
+        leave_stream_beside(STAND_IN_AT, Leaves::Reset);
+        sim.reads_until(&engine, "the session to know of the end", || {
+            engine.faces_up() == 0
+        });
+        // A node that takes the stream and says nothing on it.
+        let silent = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        silent.freeze();
+        let before = tries();
+        for _ in 0..FILL {
+            if tries() > before {
+                break;
+            }
+            sim.clock().advance_ms(10);
+            let _ = wz_capi_port::SessionDrive::read(&*engine, false);
+        }
+        // The reads that place the stream the dial made and send the handshake's first message on it.
+        for _ in 0..4 {
+            let _ = wz_capi_port::SessionDrive::read(&*engine, false);
+        }
+        assert_eq!(tries(), before + 1, "CONTROL: one dial, seed {seed:#x}");
+        assert_eq!(engine.faces_up(), 0, "CONTROL: seed {seed:#x}");
+        wz_session_core::write_failure::forget();
+        assert!(engine.declaration_unlinked(), "seed {seed:#x}");
+        engine.note_refusing_links();
+        let noted = wz_session_core::write_failure::take();
+        assert_eq!(
+            noted.map(|noted| (noted.links, noted.cause.kind)),
+            Some((1, LinkCauseKind::Reset)),
+            "seed {seed:#x}"
+        );
+    });
+}
+
 /// Every way a peer leaves.
 const LEAVES: [Leaves; 4] = [
     Leaves::Close,
