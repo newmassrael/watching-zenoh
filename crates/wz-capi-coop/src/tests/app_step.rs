@@ -166,11 +166,12 @@ impl Net {
         self.by_hand.lock().unwrap()[&(session, link)].clone()
     }
 
-    /// The transport of the next session, which names the thread it is called on.
-    fn joined_by(self: &Arc<Self>) -> TransportHold {
+    /// The transport of the next session, which reads the calling thread's word by `thread` where its
+    /// program drives the session.
+    fn joined_by(self: &Arc<Self>, thread: Option<fn() -> usize>) -> TransportHold {
         let mut transports = self.transports.lock().unwrap();
         let end = End(Arc::clone(self), transports.len());
-        let transport = AppTransport::over_port(AppLinkTable::new(), end, Some(this_thread));
+        let transport = AppTransport::over_port(AppLinkTable::new(), end, thread);
         transports.push(Some(TransportHold::loose(&transport)));
         drop(transports);
         transport
@@ -404,8 +405,8 @@ pub(super) fn elsewhere<T>(run: impl FnOnce() -> T) -> T {
     ran
 }
 
-/// A session the program drives, and the transport it is open over, which it keeps bound to the
-/// test's thread.
+/// A session the test steps, and the transport it is open over, which it keeps bound to the test's
+/// thread where the program drives it.
 struct Driven {
     engine: EngineHold<Engine>,
     transport: TransportHold,
@@ -422,15 +423,31 @@ impl Driven {
         policy: SessionPolicy,
         owner_waits: bool,
     ) -> Self {
+        Self::driven_by(net, sim, config, policy, owner_waits, Some(this_thread))
+    }
+
+    /// [`Self::open`], of a session the calling thread drives where `thread` reads its word, and the
+    /// library otherwise, whose sends wait for room.
+    fn driven_by(
+        net: &Arc<Net>,
+        sim: &Sim,
+        config: crate::tests::Stated,
+        policy: SessionPolicy,
+        owner_waits: bool,
+        thread: Option<fn() -> usize>,
+    ) -> Self {
         use crate::open_source::OpenSource;
-        let transport = net.joined_by();
+        let transport = net.joined_by(thread);
         let storage = crate::arena::OpenStorage {
             memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         };
-        let links = app_links(
-            SessionTransport::new(transport.clone(), &config.limits).driven_on(this_thread()),
-        );
+        let session = SessionTransport::new(transport.clone(), &config.limits);
+        let (links, until) = match thread {
+            Some(word) => (session.driven_on(word()), crate::OpenUntil::DialBegun),
+            None => (session, crate::OpenUntil::LinkUp),
+        };
+        let links = app_links(links);
         let links = if owner_waits {
             links.waited_by_owner()
         } else {
@@ -448,7 +465,7 @@ impl Driven {
                     storage,
                 )
             })
-            .and_then(|engine| Session::open_assembled_until(engine, crate::OpenUntil::DialBegun))
+            .and_then(|engine| Session::open_assembled_until(engine, until))
             .expect("the session opens over the program's transport");
         Self { engine, transport }
     }
@@ -2646,7 +2663,7 @@ mod two_stacks {
     fn an_idle_step_over_both_stacks_turns_no_row_and_hands_out_what_either_brings() {
         let sim = Sim::new(SEED);
         let net = Arc::new(Net::default());
-        let transport = net.joined_by();
+        let transport = net.joined_by(Some(this_thread));
         let mut statements = LinkStatements::new();
         statements
             .state(

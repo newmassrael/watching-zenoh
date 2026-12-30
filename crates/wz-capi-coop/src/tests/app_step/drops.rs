@@ -323,11 +323,22 @@ fn a_put_beside_a_full_group_is_counted_there_as_on_a_full_link() {
                     whatami: WhatAmI::Peer,
                     zid: config_zid(0xa0),
                     max_faces: 2,
+                    // Short beside a link's lease, which every put's whole wait passes under.
+                    tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                        wait_before_drop_us: 100,
+                        wait_before_close_us: 1_000,
+                        ..config.tx_queue
+                    },
                     ..config
                 })
                 .joining(vec![join()])
                 .listen([AT]);
-            let subject = Driven::open(&net, &sim, config, SessionPolicy::defaults(), true);
+            // A wait of the session's nothing ends spends the world's clock, as a host's does.
+            sim.spend_idle_waits();
+            let word: fn() -> usize = this_thread;
+            let program = (way == Way::Stepped).then_some(word);
+            let policy = SessionPolicy::defaults();
+            let subject = Driven::driven_by(&net, &sim, config, policy, true, program);
             let mut world = World {
                 at: AT,
                 net,
@@ -340,10 +351,6 @@ fn a_put_beside_a_full_group_is_counted_there_as_on_a_full_link() {
             world.joins(None);
             let heard = hears(&world.peers[0].engine);
             world.settles("the declaration to cross", |_| true);
-            if way != Way::Stepped {
-                world.sim.spend_idle_waits();
-                world.subject.engine.driven_by_the_library();
-            }
             let group = world.net.link_by_hand(SUBJECT);
             let first = world.net.by_hand(SUBJECT, group).len();
             let before = lost(&world);
