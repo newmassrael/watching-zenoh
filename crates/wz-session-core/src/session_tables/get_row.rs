@@ -136,6 +136,8 @@ pub enum GetFate {
     /// says what it was: a reply to the get it may have been. Its callback is owed that word after what
     /// it held, where nothing cut it before.
     Holed = 10,
+    /// As [`Self::Holed`], and a reply was handed after the last such message: nothing was lost past it.
+    HoledEarlier = 11,
 }
 
 /// Beside the fate it will end with, the byte of a standing get some peer of which will send no
@@ -150,6 +152,17 @@ const CUT: u8 = 0x10;
 const LACKS: u8 = 0x20;
 #[cfg(not(feature = "storage-profile"))]
 const LACKS: u8 = 0;
+
+/// Beside the fate of a get: a message of a node that owes it a Final was lost, a reply it may have been,
+/// and no reply was let through since.
+const LOST_SINCE: u8 = 0x40;
+
+/// Beside the fate of a get: the call begun for its last reply let through hands it as one that came after
+/// such a loss ([`crate::reply_sink::ReplyRef::after_loss`]).
+const HANDS_AFTER: u8 = 0x80;
+
+/// What the byte of a get says of losses beside its fate and its end.
+const LOSS_MARKS: u8 = LOST_SINCE | HANDS_AFTER;
 
 /// The byte of a standing get that will end [`GetFate::Unlinked`] if nobody answers it.
 const UNLINKED: u8 = CUT | GetFate::Unlinked as u8;
@@ -176,6 +189,7 @@ impl GetFate {
             8 => Self::Short,
             9 => Self::Unlinked,
             10 => Self::Holed,
+            11 => Self::HoledEarlier,
             _ => Self::Standing,
         }
     }
@@ -193,6 +207,7 @@ impl GetFate {
                 | Self::Short
                 | Self::Unlinked
                 | Self::Holed
+                | Self::HoledEarlier
         )
     }
 
@@ -208,6 +223,7 @@ impl GetFate {
                 | Self::Short
                 | Self::Unlinked
                 | Self::Holed
+                | Self::HoledEarlier
         )
     }
 
@@ -225,6 +241,7 @@ impl GetFate {
             | Self::Short
             | Self::Unlinked
             | Self::Holed
+            | Self::HoledEarlier
             | Self::Closed => {
                 matches!(self, Self::Standing)
             }
@@ -243,11 +260,13 @@ impl FateCell {
     }
 
     fn get(&self) -> GetFate {
-        GetFate::of(self.0.load(Ordering::Acquire))
+        GetFate::of(self.0.load(Ordering::Acquire) & !LOSS_MARKS)
     }
 
+    /// Written with the session held, beside what the call that may run is to hand its reply as.
     fn set(&self, fate: GetFate) {
-        self.0.store(fate as u8, Ordering::Release);
+        let hands = self.0.load(Ordering::Relaxed) & HANDS_AFTER;
+        self.0.store(fate as u8 | hands, Ordering::Release);
     }
 
     /// The fate a standing get ends with once no leg is left: answered, or the one a peer of it that
@@ -256,7 +275,10 @@ impl FateCell {
         if MAY_TELL_CUT {
             let byte = self.0.load(Ordering::Relaxed);
             if byte & CUT != 0 {
-                return GetFate::of(byte & !(CUT | LACKS));
+                return match GetFate::of(byte & (CUT - 1)) {
+                    GetFate::Holed if byte & LOST_SINCE == 0 => GetFate::HoledEarlier,
+                    cut => cut,
+                };
             }
         }
         GetFate::Answered
@@ -527,10 +549,44 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
     /// takes it back ([`Self::answered`]) and must take back nothing else.
     pub(super) fn cut(&self, why: GetFate) {
         let fate = &self.fate.0;
-        let byte = fate.load(Ordering::Relaxed);
-        if MAY_TELL_CUT && (byte == GetFate::Standing as u8 || byte == UNLINKED) {
-            fate.store(CUT | why as u8, Ordering::Relaxed);
+        if MAY_TELL_CUT {
+            let mut byte = fate.load(Ordering::Relaxed);
+            if matches!(why, GetFate::Holed | GetFate::Short) {
+                byte |= LOST_SINCE;
+            }
+            if matches!(byte & !LOSS_MARKS, 0 | UNLINKED) {
+                byte = CUT | why as u8 | byte & LOSS_MARKS;
+            }
+            fate.store(byte, Ordering::Relaxed);
         }
+    }
+
+    /// A reply is let through, with the session held: whether a message that may have been one was lost
+    /// since the last ([`Self::cut`]).
+    #[cfg(feature = "storage-profile")]
+    pub(super) fn passes_loss(&self) -> bool {
+        let byte = self.fate.0.load(Ordering::Relaxed);
+        let lost = MAY_TELL_CUT && byte & LOST_SINCE != 0;
+        if lost {
+            self.fate.0.store(byte & !LOST_SINCE, Ordering::Relaxed);
+        }
+        lost
+    }
+
+    /// Whether the reply the call begun now is to hand came after such a loss ([`Self::passes_loss`]),
+    /// said with the session held.
+    #[cfg(feature = "storage-profile")]
+    pub(super) fn hands_after_loss(&self, after: bool) {
+        let byte = self.fate.0.load(Ordering::Relaxed);
+        if MAY_TELL_CUT && after != (byte & HANDS_AFTER != 0) {
+            self.fate.0.store(byte ^ HANDS_AFTER, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether the reply the call that runs hands came after such a loss ([`Self::hands_after_loss`]).
+    #[cfg(feature = "storage-profile")]
+    pub fn after_loss(&self) -> bool {
+        MAY_TELL_CUT && self.fate.0.load(Ordering::Relaxed) & HANDS_AFTER != 0
     }
 
     /// An answer of the standing get came, a sample or an error, with the session held: its end says
@@ -538,8 +594,9 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
     #[cfg(feature = "storage-profile")]
     pub(super) fn answered(&self) {
         let fate = &self.fate.0;
-        if MAY_TELL_CUT && fate.load(Ordering::Relaxed) == UNLINKED {
-            fate.store(GetFate::Standing as u8, Ordering::Relaxed);
+        let byte = fate.load(Ordering::Relaxed);
+        if MAY_TELL_CUT && byte & !LOSS_MARKS == UNLINKED {
+            fate.store(byte & LOSS_MARKS, Ordering::Relaxed);
         }
     }
 
@@ -548,7 +605,7 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
     #[cfg(feature = "storage-profile")]
     pub(super) fn lack(&self) {
         let byte = self.fate.0.load(Ordering::Relaxed);
-        if GetFate::of(byte) == GetFate::Standing {
+        if self.fate() == GetFate::Standing {
             self.fate.0.store(byte | LACKS, Ordering::Relaxed);
         }
     }

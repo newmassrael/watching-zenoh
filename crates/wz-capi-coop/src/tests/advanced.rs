@@ -1394,6 +1394,185 @@ fn a_lossy_groups_subscriber_hears_each_value_soon_after_it_was_put() {
     }
 }
 
+/// What a history of the four hundred values a publisher that numbers nothing keeps brings over a group,
+/// and what is counted as lost of it: the values handed on, the count, and how often it was asked for.
+/// `loses` says of each datagram sent from the subscriber's declaration on whether none hears it, and
+/// `detects` whether the subscriber looks for late publishers.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+fn history_over_a_lossy_group(
+    seed: u64,
+    mut loses: impl FnMut(&[u8]) -> bool + Send + 'static,
+    detects: bool,
+) -> (Vec<u32>, u64, usize) {
+    use super::group_stack::{member_config, Fate, Network, Turns, GROUP};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
+    use wz_capi_port::{ListenerAsk, PeerLists, SessionDrive, WireKey};
+    use wz_ext_pubsub::advanced_cache::{CacheConfig, CacheStore, SampleBody};
+    use wz_ext_pubsub::advanced_contract::AdvancedContract;
+    use wz_ext_pubsub::advanced_ke::publisher_adv_ke;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::sample::{SampleKind, TimestampHint};
+    let turns = Turns::new(seed);
+    let network = Arc::new(Network::default());
+    network.keeps.store(true, SeqCst);
+    let members = [1u8, 2].map(|id| {
+        turns
+            .open(&network, id, member_config(id, GROUP))
+            .expect("the member joins")
+    });
+    turns.until("each member to list the other", || {
+        members.iter().all(|m| m.group_member_zids().len() == 1)
+    });
+    let mut node = String::new();
+    AdvancedContract::default().write_zid(&[1; 4], &mut node);
+    let cache = publisher_adv_ke("demo/data", &node, "uhlc", None);
+    let store = CacheStore::new(CacheConfig {
+        max_samples: 400,
+        ..CacheConfig::default()
+    });
+    for number in 0..400u32 {
+        let mut payload = [0u8; 100];
+        payload[..4].copy_from_slice(&number.to_le_bytes());
+        store.retain(
+            SampleBody::of("demo/data", &payload, SampleKind::Put),
+            None,
+            &TimestampHint::new(100 + u64::from(number), &[1; 4]).unwrap(),
+        );
+    }
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (count, answers) = (asked.clone(), store.query_handler(|| 0));
+    let answers = crate::tests::answering(&members[0], move |query, out| {
+        count.fetch_add(1, SeqCst);
+        answers(query, out)
+    });
+    for ask in [
+        ListenerAsk::queryable(Locality::Remote, false, false, answers),
+        ListenerAsk::token(()),
+    ] {
+        members[0]
+            .declare_entity_on_wire(&cache, WireKey::literal(), None, ask)
+            .expect("the publisher declares its cache and its token");
+    }
+    turns.for_ms(500);
+    let sent = network.clone();
+    *network.fate.lock().unwrap() = Some(Box::new(move || {
+        let sent = sent.datagrams.lock().unwrap();
+        if loses(&sent.last().expect("the one it is asked of").1) {
+            Fate::Lost
+        } else {
+            Fate::Carried
+        }
+    }));
+    let lost = AtomicU64::new(0);
+    let mut core = SubscriberCore::vacant();
+    // SAFETY: both places outlive the session, whose close lets go of the column that holds the
+    // subscriber's part, and neither takes anything back.
+    let lent = unsafe {
+        LentCore::new((&mut core).into(), |_| {}, core::ptr::null_mut())
+            .counting_losses_in((&lost).into())
+    };
+    let history = HistoryConfig::new();
+    let options = AdvancedSubscriberOptions::default().with_history(if detects {
+        history.detect_late_publishers()
+    } else {
+        history
+    });
+    let heard: Arc<Mutex<Vec<u32>>> = Arc::default();
+    let into = heard.clone();
+    let on_sample = move |sample: wz_ext_pubsub::advanced_subscriber::Delivery<'_>| {
+        let number =
+            sample.with_view(|view| u32::from_le_bytes(view.payload[..4].try_into().unwrap()));
+        into.lock().unwrap().push(number);
+    };
+    let mut place = core::mem::MaybeUninit::uninit();
+    EngineSubscriber::declare_in(
+        &mut place,
+        &members[1],
+        "demo/data",
+        &options,
+        &Literal,
+        Callbacks {
+            on_sample: OnSample::boxed(Box::new(on_sample)),
+            scope: None,
+        },
+        lent,
+    )
+    .expect("the subscriber declares in the lent core");
+    // SAFETY: the declaration wrote the subscriber in `place`, which is read out of it once.
+    let subscriber = unsafe { place.assume_init_read() };
+    turns.for_ms(40_000);
+    drop(subscriber);
+    for member in &members {
+        SessionDrive::close(&**member);
+    }
+    let heard = heard.lock().unwrap().clone();
+    (heard, lost.load(SeqCst), asked.load(SeqCst))
+}
+
+/// A history of a publisher that numbers nothing, over a group that loses datagrams, is counted as one
+/// that came short only where a value of it did not come: not where an answer lost what another brought,
+/// however often each lost some. One that no answer brings is counted once, and the history is not asked
+/// for without end. Turned red by a count of an answer that brought nothing new though what each lost
+/// came by another (`State::history_told`), or by one that lacks a value taken for whole.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[test]
+fn a_history_over_a_lossy_group_is_counted_short_only_where_a_value_did_not_come() {
+    let whole: Vec<u32> = (0..400).collect();
+    for detects in [false, true] {
+        for of_a_thousand in [0u64, 5, 10, 20, 50] {
+            let mut again = 0;
+            for seed in 60u64..64 {
+                let run = format!("detects {detects}, loses {of_a_thousand}, seed {seed}");
+                let mut state = seed ^ 0x5eed;
+                let loses = move |_: &[u8]| {
+                    wz_host_test_support::seeds::splitmix(&mut state) % 1000 < of_a_thousand
+                };
+                let (heard, lost, asked) = history_over_a_lossy_group(seed, loses, detects);
+                assert_eq!((heard == whole, lost), (true, 0), "{run}: asked {asked}");
+                again += asked - 1;
+            }
+            assert_eq!(
+                again != 0,
+                of_a_thousand != 0,
+                "CONTROL: an answer lacked some"
+            );
+        }
+        // The value 200 and the padding behind it.
+        let its = |sent: &[u8]| {
+            sent.windows(12)
+                .any(|at| at == [200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        };
+        let (heard, lost, asked) = history_over_a_lossy_group(60, its, detects);
+        assert!(
+            !heard.contains(&200) && heard.len() > 300,
+            "{} heard",
+            heard.len()
+        );
+        assert_eq!(lost, 1, "detects {detects}: asked {asked}");
+        assert!(asked < 10, "detects {detects}: asked {asked}");
+    }
+}
+
 /// A build without the advanced plane keeps no column for a subscriber's machine, so the host's
 /// declaration is refused by the name of what the engine lacks, and not taken as a subscriber that
 /// would recover nothing. Turned red by an engine that accepts the column it cannot walk, or a host

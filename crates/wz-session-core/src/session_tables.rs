@@ -9333,9 +9333,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             | crate::reply_hold::Consolidated::Refused(_) => {
                 // The calls of one get never overlap: a reply let through beside one waits for its
                 // end, behind those that wait already ([`Self::take_waiting`]).
+                let after_loss = row.passes_loss();
                 if <F::Latch as RowLatch>::OTHER_THREADS {
                     let mut place = match taken.take() {
-                        Some(Reserved::Call(call)) => return ReplyAdmitted::Passed(Some(call)),
+                        Some(Reserved::Call(call)) => {
+                            row.hands_after_loss(after_loss);
+                            return ReplyAdmitted::Passed(Some(call));
+                        }
                         Some(Reserved::Place(place)) => Some(place),
                         None => None,
                     };
@@ -9343,6 +9347,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     let mut hold = self.held.lend(held, &self.keys);
                     let mut chain = row.held.get();
                     if runs || hold.waits(&chain) {
+                        let reply = &crate::reply_sink::ReplyRef {
+                            after_loss,
+                            ..*reply
+                        };
                         let kept = hold.queue(&mut chain, reply, &mut place);
                         row.held.set(chain);
                         return match kept {
@@ -9357,6 +9365,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         hold.let_go_place(place);
                     }
                 }
+                row.hands_after_loss(after_loss);
                 ReplyAdmitted::Passed(row.begin())
             }
             crate::reply_hold::Consolidated::Held => ReplyAdmitted::Held,
@@ -10040,6 +10049,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             };
             let row = self.kept_pending_get(handle)?;
             row.held.set(chain);
+            // Each reply that waited says so of itself.
+            row.hands_after_loss(false);
             let call = row.begin()?;
             return Some(WaitingReplies { handle, held, call });
         }

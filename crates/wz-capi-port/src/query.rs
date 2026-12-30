@@ -443,9 +443,20 @@ pub enum GetOutcome {
     /// an error, which a program reads itself: what it was handed may not be all there is, and every
     /// node of it that answers stands yet.
     Holed = 7,
+    /// As [`Self::Holed`], with a reply handed after what was lost last
+    /// ([`ReplyRef::after_loss`]): nothing was lost past it.
+    HoledEarlier = 8,
 }
 
 impl GetOutcome {
+    /// The end, one with a hole read as that wherever the hole lies.
+    pub const fn holed(self) -> Self {
+        match self {
+            Self::HoledEarlier => Self::Holed,
+            end => end,
+        }
+    }
+
     /// The end `code` names (`end as u8`), if any.
     const fn of(code: u8) -> Option<Self> {
         Some(match code {
@@ -457,6 +468,7 @@ impl GetOutcome {
             5 => Self::Cut,
             6 => Self::Unasked,
             7 => Self::Holed,
+            8 => Self::HoledEarlier,
             _ => return None,
         })
     }

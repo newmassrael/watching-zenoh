@@ -358,6 +358,8 @@ pub struct HeldReply<P: Storage> {
     encoding: Option<u32>,
     /// Which of the runs the reply carries, a bit each by its place.
     carried: u8,
+    /// Whether it came after a loss ([`ReplyRef::after_loss`]).
+    after_loss: bool,
     /// Where each run ends in the row.
     ends: [usize; RUNS],
     #[cfg(feature = "pubsub-ts-stack")]
@@ -438,6 +440,7 @@ impl<P: Storage> HeldReply<P> {
             source_info: None,
             encoding: None,
             carried: 0,
+            after_loss: false,
             ends: [0; RUNS],
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
@@ -537,6 +540,7 @@ impl<P: Storage> HeldReply<P> {
         }
         self.kind = reply.kind;
         self.kept = kept_for;
+        self.after_loss = reply.after_loss;
         self.qos = reply.qos;
         self.source_info = reply.source_info.map(SourceRef::to_info);
         self.encoding = encoding.map(|(id, _)| id);
@@ -672,6 +676,7 @@ impl<P: Storage> HeldReply<P> {
             source_info: self.source_info.as_ref().map(SourceInfo::view),
             timestamp: self.stamp(),
             qos: self.qos,
+            after_loss: self.after_loss,
             responder: self.run(RESPONDER_ID).map(|id| (id, self.eid)),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: self.ts_stack.as_ref(),

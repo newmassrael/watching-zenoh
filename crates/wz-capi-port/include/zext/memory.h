@@ -1132,9 +1132,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_advanced_subscriber(
  * sample of no source that came after, once however many answers bring it. A
  * history asked for later (of a publisher that comes late, of a link that is
  * back) that comes short too is another, and counts one more. Of publishers
- * that number nothing, one that came whole only in parts, each answer having
- * lost some to a link that may lose messages, may count one too, as nothing
- * tells sub that the parts are all of it.
+ * that number nothing, one that came whole in parts, each answer having lost
+ * some to a link that may lose messages, counts none, as the answers tell
+ * where each did; it may count one where its bytes filled meanwhile, or while
+ * several queries of sub were out.
  *
  * Z_OK and the count; ZEXT_ERR_NULL for a NULL out or sub; Z_EINVAL for a
  * struct_size short of the struct. A refusal writes nothing.

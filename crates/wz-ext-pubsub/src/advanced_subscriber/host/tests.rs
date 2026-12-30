@@ -28,6 +28,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::reply::{InboundReply, InboundReplyBody};
+use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::row_callback::EntityCallback;
 use wz_session_core::sample::{EntityGlobalId, Sample, SourceInfo, TimestampHint};
 use wz_session_core::serde_codec::z_serialize;
@@ -380,6 +381,15 @@ impl Script {
             drop(gets);
             callback.call(&reply.record());
         }
+    }
+
+    /// [`Self::reply`], where a message of the node was lost since the reply before (`after_loss`).
+    fn reply_after(&self, get: usize, reply: &InboundReply, after_loss: bool) {
+        let callback = self.calling(get, 0);
+        callback.call(&ReplyRef {
+            after_loss,
+            ..reply.record()
+        });
     }
 
     /// End leg `leg` of get `get`: the engine drops its callback.
@@ -7498,6 +7508,123 @@ fn a_sample_two_answers_bring_too_late_is_counted_once() {
     }
 }
 
+/// The answers to one history that each lost something say together whether anything is missing: each
+/// sample one of them brought with nothing lost before it, and the end one of them told with nothing lost
+/// before that, leave no place for another. Such a history is asked for no more and counted by none. Where
+/// each answer lost something at the same place, a few more are asked for and it is counted once. Turned
+/// red by either taken for the other (`State::history_told`), or by a history given up at the first
+/// answer that brought nothing new (`State::asks_barren`).
+#[test]
+fn a_history_is_whole_where_no_place_is_left_that_every_answer_lost() {
+    use GetOutcome::{Answered, Holed, HoledEarlier};
+    // Each answer: its samples, those that follow a loss marked, and its end.
+    type Answer = (&'static [(u8, bool)], GetOutcome);
+    let hole: Answer = (&[(1, false), (3, true)], HoledEarlier);
+    let cells: [(&str, Vec<Answer>, &[u8], u64); 6] = [
+        (
+            "what one lost another brought",
+            vec![hole, (&[(1, false), (2, false), (3, false)], Holed)],
+            &[1, 2, 3],
+            0,
+        ),
+        (
+            "one lost nothing",
+            vec![hole, (&[(1, false), (3, false)], Answered)],
+            &[1, 3],
+            0,
+        ),
+        (
+            "nothing was before the first",
+            vec![
+                (&[(1, true), (2, false)], HoledEarlier),
+                (&[(1, false)], Holed),
+            ],
+            &[1, 2],
+            0,
+        ),
+        ("each lost one place", vec![hole; 4], &[1, 3], 1),
+        (
+            "each lost its end",
+            vec![(&[(1, false), (2, false)], Holed); 4],
+            &[1, 2],
+            1,
+        ),
+        (
+            "a later one closes the place",
+            vec![hole, hole, (&[(1, false), (3, false)], Holed)],
+            &[1, 3],
+            0,
+        ),
+    ];
+    for (name, answers, heard, short) in cells {
+        let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+        counting_in(1024 * 1024, &options, |script, delivered, losses| {
+            for (at, (samples, end)) in answers.iter().enumerate() {
+                assert_eq!(script.get_count(), at + 1, "{name}: asked");
+                assert_eq!(losses.load(Ordering::SeqCst), 0, "{name}: still asked for");
+                for &(v, after_loss) in *samples {
+                    script.reply_after(at, &stamped(v), after_loss);
+                }
+                script.calling(at, 0).note_end(*end);
+                script.end_leg(at, 0);
+            }
+            assert_eq!(script.get_count(), answers.len(), "{name}: asked no more");
+            assert_eq!(*delivered.lock().unwrap(), heard, "{name}");
+            assert_eq!(losses.load(Ordering::SeqCst), short, "{name}");
+        });
+    }
+}
+
+/// The history of a publisher that came after the subscriber, asked of its cache alone, counts one where
+/// that cache says nothing to the end of the get's time: whether its samples are numbered or not, and
+/// whether they waited all that time or filled the hold-back and went on before. Each live one is handed
+/// on, and none is told missed. Turned red by a get of a history taken for one of a hole once its source
+/// goes on (`State::out_of_time`, `State::next_owed`).
+#[test]
+fn a_late_publishers_silent_history_is_counted_once_though_its_samples_went_on() {
+    let options = AdvancedSubscriberOptions::new()
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    for (numbered, put) in [(true, 240), (true, 3), (false, 240), (false, 3)] {
+        let run = format!("numbered {numbered}, {put} put");
+        counting_in(64 * 1024, &options, |script, delivered, losses| {
+            script.answer_leg(0, 0);
+            let token = if numbered {
+                format!("demo/data/@adv/pub/{}/7/_", publisher_hex())
+            } else {
+                timestamped_token()
+            };
+            script.token_callback(0)(LivelinessSample {
+                kind: LivelinessSampleKind::Put,
+                keyexpr: &token,
+                token_id: 1,
+            });
+            assert_eq!(script.get_count(), 2, "CONTROL: a get of its own, {run}");
+            let live_of = |v: u8| {
+                let mut live = sample(u32::from(v), v);
+                live.payload = RxBytes::from(vec![v; 2000]);
+                live.timestamp = Some(TimestampHint::new(u64::from(v) << 32, &[0x02]).unwrap());
+                if !numbered {
+                    live.source_info = None;
+                }
+                live
+            };
+            for v in 1..=put {
+                script.callback(0)(&live_of(v).record());
+            }
+            let went = !delivered.lock().unwrap().is_empty();
+            assert_eq!(went, put == 240, "CONTROL: {run}");
+            for now in (1_000..=60_000).step_by(500) {
+                silence_comes(script, now);
+            }
+            assert!(script.gets_over(), "{run}");
+            script.callback(0)(&live_of(put + 1).record());
+            let heard = delivered.lock().unwrap().clone();
+            assert_eq!(heard, (1..=put + 1).collect::<Vec<u8>>(), "{run}");
+            assert_eq!(losses.load(Ordering::SeqCst), 1, "{run}");
+        });
+    }
+}
+
 /// Where a subscriber is behind its publisher, the samples put behind the first of an answer fill the
 /// hold-back and are in the cache's next. What went for the room is asked for from there on, and each sample is
 /// handed on once and in its order, no one of them brought over the link more than twice: live, and by one
@@ -8267,7 +8394,7 @@ mod link_gates {
     }
 
     /// A new link's history whose answer may have a hole is asked of its node again, before what is live
-    /// over it: a whole answer ends it with nothing lost, and one that brings nothing new gives it up,
+    /// over it: a whole answer ends it with nothing lost, and the third that brings nothing new gives it up,
     /// counted once. Turned red by such an answer taken for a whole one, asked again of every node, asked
     /// for on and on, or given up with nobody told (`links::ask_holed`, `State::asks_link_holed`).
     #[test]
@@ -8296,12 +8423,12 @@ mod link_gates {
             script.answer_leg(0, 0);
             script.face(FaceEventKind::Up, node(0x0B), false);
             over(&mut script.callback(0), &timed(0x0B, 50, 5), node(0x0B));
-            let answers: [&[u8]; 3] = if whole {
-                [&[], &[1, 4], &[1, 2, 3, 4]]
+            let answers: &[&[u8]] = if whole {
+                &[&[], &[1, 4], &[1, 2, 3, 4]]
             } else {
-                [&[], &[1, 4], &[1, 4]]
+                &[&[], &[1, 4], &[1, 4], &[4], &[1]]
             };
-            for (at, values) in answers.into_iter().enumerate() {
+            for (at, &values) in answers.iter().enumerate() {
                 let get = at + 1;
                 assert_eq!(script.get_count(), get + 1);
                 assert_eq!(script.addressed(get).0, Some(node(0x0B).to_padded()));
@@ -8319,7 +8446,7 @@ mod link_gates {
                     assert_eq!(losses.load(Ordering::SeqCst), 0);
                 }
             }
-            assert_eq!(script.get_count(), 4, "and no more");
+            assert_eq!(script.get_count(), 1 + answers.len(), "and no more");
             let on: &[u8] = if whole { &[1, 2, 3, 4, 5] } else { &[1, 4, 5] };
             assert_eq!(*delivered.lock().unwrap(), on);
             assert_eq!(losses.load(Ordering::SeqCst), u64::from(!whole));
@@ -9330,9 +9457,9 @@ fn a_history_an_answerer_says_an_error_of_is_asked_for_again() {
 }
 
 /// The first history of a publisher with numbers whose answer may have a hole is asked for again, as no
-/// number tells what came before the first it brought: a whole one ends it, and one that brings nothing
-/// new gives it up. Turned red by an answer that may have a hole taken for a whole one
-/// (`State::asks_holed`).
+/// number tells what came before the first it brought: a whole one ends it, and the third that brings
+/// nothing new gives it up. Turned red by an answer that may have a hole taken for a whole one
+/// (`State::asks_holed`), or by a history asked for on and on (`State::asks_barren`).
 #[test]
 fn a_numbered_publishers_first_history_with_a_hole_is_asked_for_again() {
     for whole in [true, false] {
@@ -9351,18 +9478,23 @@ fn a_numbered_publishers_first_history_with_a_hole_is_asked_for_again() {
             script.answer_leg(2, 0);
             assert_eq!(*delivered.lock().unwrap(), [13, 14, 15]);
         } else {
-            script.reply(2, 0, &reply(4, 14));
-            script.hole_leg(2, 0);
+            for get in 2..5 {
+                assert_eq!(script.get_count(), get + 1, "asked again");
+                assert!(delivered.lock().unwrap().is_empty(), "held, get {get}");
+                script.reply(get, 0, &reply(4, 14));
+                script.hole_leg(get, 0);
+            }
             assert_eq!(*delivered.lock().unwrap(), [14, 15]);
         }
-        assert_eq!(script.get_count(), 3, "and no more");
+        let asked = if whole { 3 } else { 5 };
+        assert_eq!(script.get_count(), asked, "and no more");
         assert!(misses.lock().unwrap().is_empty());
     }
 }
 
 /// The history of publishers that number nothing whose answer may have a hole is asked for again for as
 /// long as each answer brings a new sample, what is live held meanwhile and nothing handed on twice: a
-/// whole one ends it with nothing lost, and one that brings nothing new gives it up, counted once as a
+/// whole one ends it with nothing lost, and the third that brings nothing new gives it up, counted once as a
 /// history that came short, where answers fall silent and where they do not. Turned red by such an
 /// answer taken for a whole one (`get_ended`), by one asked for on and on, or by a loss nobody is told
 /// of (`State::asks_holed`).
@@ -9403,12 +9535,12 @@ fn a_history_of_no_number_with_a_hole_is_asked_for_until_it_is_whole_or_brings_n
         let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
         let (subscriber, delivered) = asking_history_in(&script, lent);
         script.callback(0)(&live.record());
-        let answers: [&[u8]; 3] = if whole {
-            [&[1, 5], &[1, 2, 6], &[1, 2, 3, 4, 5, 6]]
+        let answers: &[&[u8]] = if whole {
+            &[&[1, 5], &[1, 2, 6], &[1, 2, 3, 4, 5, 6]]
         } else {
-            [&[1, 5], &[1, 2, 6], &[1, 5, 6]]
+            &[&[1, 5], &[1, 2, 6], &[1, 5, 6], &[2, 6], &[1, 2]]
         };
-        for (get, values) in answers.into_iter().enumerate() {
+        for (get, &values) in answers.iter().enumerate() {
             assert_eq!(script.get_count(), get + 1, "asked again");
             assert!(delivered.lock().unwrap().is_empty(), "held, get {get}");
             for &v in values {
@@ -9420,7 +9552,7 @@ fn a_history_of_no_number_with_a_hole_is_asked_for_until_it_is_whole_or_brings_n
                 script.hole_leg(get, 0);
             }
         }
-        assert_eq!(script.get_count(), 3, "and no more");
+        assert_eq!(script.get_count(), answers.len(), "and no more");
         assert!(keys_asked(&script)
             .iter()
             .all(|key| key == "demo/data/@adv/**"));
