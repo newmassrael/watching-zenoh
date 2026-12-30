@@ -190,7 +190,6 @@ impl RowCallbacks for Latched {
     type Told = crate::session_tables::told::Untold;
     type GetLegs = crate::get_legs::OwedLegs<1, 2>;
     type Published<Row> = Told<Row>;
-    const PATIENCE_TICKS: u64 = 10;
 }
 
 /// The callbacks of [`Latched`], of tables that keep what each face was told.
@@ -6571,9 +6570,9 @@ fn an_answer_takes_its_gets_call_or_a_place_beside_it_before_it_is_read() {
 /// waited for a call of the get that ran, and no other does: not the one that call hands, nor the next.
 /// Turned red by a loss the waiting reply does not keep, or by one the call that hands what waited tells
 /// of each (`SessionTables::take_waiting`).
-#[cfg(feature = "storage-profile")]
+#[cfg(feature = "reply-loss-marks")]
 #[test]
-fn a_reply_after_a_loss_says_so_whether_it_waited_or_not() {
+fn a_loss_is_told_by_a_reply_whether_it_waited_or_not() {
     use crate::reply_sink::{ReplyKind, ReplyRef};
     if !MAY_TELL_CUT {
         return;
@@ -7075,7 +7074,7 @@ fn a_members_loss_cuts_the_gets_it_owes_alone() {
         tables.miss_replies(ASKED_AT, None, loses);
         let cut = [get, after].map(|get| {
             let row = tables.kept_pending_get(get).expect("the get stands");
-            row.over(false) == GetFate::Holed
+            row.over() == GetFate::Holed
         });
         told.push(cut);
     }

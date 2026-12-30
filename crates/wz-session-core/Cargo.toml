@@ -1389,6 +1389,13 @@ replay-cache = ["dep:sce-rust-runtime"]
 # in, those let go of among them (`cache_arena::HistoryCounts`). Off, an arena counts for the log alone.
 history-counts = []
 
+# reply-loss-marks (what a get's replies say of a loss) — each reply says whether a message of a node its
+# get is asked of was lost since the reply before it (`ReplyRef::after_loss`), and the get's end whether
+# one was lost after its last (`GetFate::HoledEarlier`), so a reader that asks again reads which parts of
+# several answers make one whole. The host of an advanced subscriber's history reads it; off, no reply
+# carries the word and a get that lost one ends `Holed`.
+reply-loss-marks = ["storage-profile"]
+
 # transfer-endpoint (a message larger than a sample, moved by a transfer protocol) — the three
 # machines of the procedure (`sources/session/transfer_{peer,sending,receiving}.scxml`): one
 # receiver of a message being sent, the message over all of its receivers, and a place a message
@@ -2552,6 +2559,7 @@ quic-tuning-keys = "upstream: zenoh's quic links read three keys of their endpoi
 reader-never-waits = "use: A session whose peer speaks and never reads can be given a bound on how long that may last, apart from the lease."
 replay-cache = "use: A subscriber that arrives late asks each publisher for what it last sent, and takes that and the live samples in one order."
 history-counts = "use: A program reads how many samples its publishers' caches could not keep for a subscriber that asks later, without reading a log."
+reply-loss-marks = "use: A subscriber whose answers each lost another part of a history knows whether they bring it whole together, and asks again only where they do not."
 told-group-faces = "use: A session whose groups lie beside its links tells each group its declarations and their ends as it tells each link, and knows which of them holds one."
 told-rows = "use: A peer whose link has no room as a declaration is made or ends is told it once there is room, and only what it was told is taken back from it."
 group-link-once = "use: A program that hears a node on a link and in a group gets each value that node sends both ways once."

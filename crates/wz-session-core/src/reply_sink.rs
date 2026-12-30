@@ -96,7 +96,7 @@ pub struct ReplyRef<'a> {
     pub qos: Option<crate::sample::QosLevel>,
     /// Whether a message of a node its get is asked of was lost since the get's reply before it, as the
     /// link it came by tells: a reply that message may have been comes before this one.
-    #[cfg(feature = "storage-profile")]
+    #[cfg(feature = "reply-loss-marks")]
     pub after_loss: bool,
     /// The node and the entity that answered, as the Response's responder extension names them:
     /// the zid's bytes and the entity id, what upstream hands an application as
@@ -152,7 +152,7 @@ impl<'a> ReplyRef<'a> {
             timestamp: None,
             #[cfg(feature = "storage-profile")]
             qos: None,
-            #[cfg(feature = "storage-profile")]
+            #[cfg(feature = "reply-loss-marks")]
             after_loss: false,
             responder: None,
             #[cfg(feature = "alloc")]

@@ -444,7 +444,7 @@ pub enum GetOutcome {
     /// node of it that answers stands yet.
     Holed = 7,
     /// As [`Self::Holed`], with a reply handed after what was lost last
-    /// ([`ReplyRef::after_loss`]): nothing was lost past it.
+    /// (`ReplyRef::after_loss`): nothing was lost past it.
     HoledEarlier = 8,
 }
 
