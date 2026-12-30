@@ -3675,17 +3675,19 @@
 "wz-capi-coop:tests::group_congested::turns:::8b62d60a transport-stats" = ""
 
 # What a full group had no room for, told it again, in a build of one thread, whose calls tell the
-# group themselves: the crate's other forms write it from a plan's leg.
+# group themselves: the crate's other forms write it from a plan's leg. Its links count what they
+# drop, which what is told again is no part of.
 # NOT YET MEASURED.
-"wz-capi-coop:tests::group_congested::untold:::6a6e6738" = "wz-capi-coop|hook|tests::group_congested::untold::|"
-"wz-capi-coop:tests::group_congested::untold:::6a6e6738 -default" = ""
-"wz-capi-coop:tests::group_congested::untold:::6a6e6738 app-transport" = ""
-"wz-capi-coop:tests::group_congested::untold:::6a6e6738 group" = ""
-"wz-capi-coop:tests::group_congested::untold:::6a6e6738 liveliness" = ""
-"wz-capi-coop:tests::group_congested::untold:::6a6e6738 multicast-beside-unicast" = ""
-"wz-capi-coop:tests::group_congested::untold:::6a6e6738 multicast-send-hold" = ""
-"wz-capi-coop:tests::group_congested::untold:::6a6e6738 push" = ""
-"wz-capi-coop:tests::group_congested::untold:::6a6e6738 std" = ""
+"wz-capi-coop:tests::group_congested::untold:::dca9e900" = "wz-capi-coop|hook|tests::group_congested::untold::|"
+"wz-capi-coop:tests::group_congested::untold:::dca9e900 -default" = ""
+"wz-capi-coop:tests::group_congested::untold:::dca9e900 app-transport" = ""
+"wz-capi-coop:tests::group_congested::untold:::dca9e900 group" = ""
+"wz-capi-coop:tests::group_congested::untold:::dca9e900 liveliness" = ""
+"wz-capi-coop:tests::group_congested::untold:::dca9e900 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_congested::untold:::dca9e900 multicast-send-hold" = ""
+"wz-capi-coop:tests::group_congested::untold:::dca9e900 push" = ""
+"wz-capi-coop:tests::group_congested::untold:::dca9e900 std" = ""
+"wz-capi-coop:tests::group_congested::untold:::dca9e900 transport-stats" = ""
 
 # The endpoint a session reads its group by, as its admin space reads it, over a group transport
 # the program supplies, in a build of one thread that reads its faces' changes

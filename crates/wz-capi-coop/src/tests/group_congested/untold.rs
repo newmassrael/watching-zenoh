@@ -58,9 +58,10 @@ mod held {
 
     /// The tokens a session declares while its group has no room for them, by a call of the program's
     /// or inside a callback of the session's read, reach the other member once the group has room,
-    /// each heard once. The CONTROLs are a token told while the group has room, the drops counted and
-    /// nothing sent while it has none. Turned red by a group told nothing again
-    /// (`GroupNotes::tell_untold`), or by a drop that leaves nothing owed (`GroupTx::owe_telling`).
+    /// each heard once, and those the group is owed are counted dropped only where each waited for its
+    /// room. The CONTROLs are a token told while the group has room and nothing sent while it has none.
+    /// Turned red by a group told nothing again (`GroupNotes::tell_untold`), by a refusal that leaves
+    /// nothing owed (`GroupTx::owe_telling`), or by a try counted as a wait (`GroupTx::tells`).
     #[cfg(feature = "push")]
     #[test]
     fn a_token_a_full_group_had_no_room_for_is_told_once_it_has() {
@@ -71,7 +72,10 @@ mod held {
 
         use super::super::counted;
 
-        /// The keys of the tokens told the full group: the first is held, the others dropped.
+        /// How many of them the link counts dropped as they are told: each that waited for its room,
+        /// in a build that tells each as it is made (`wz_told_at_once`), and none that is tried once.
+        const COUNTED: usize = if cfg!(wz_told_at_once) { 2 } else { 0 };
+        /// The keys of the tokens told the full group: the first is held, the others owed to it.
         const TOLD: [&str; 3] = ["demo/untold/a", "demo/untold/b", "demo/untold/c"];
         const CALL: &str = "demo/untold-call";
         for in_callback in [false, true] {
@@ -137,8 +141,9 @@ mod held {
                 );
                 assert_eq!(
                     member.group_congestion_drops(),
-                    drops.and_then(|drops| counted(drops + 2)),
-                    "CONTROL: all but the held one were dropped, in a callback: {in_callback}"
+                    drops.and_then(|drops| counted(drops + COUNTED)),
+                    "what is told as it is made is counted once its wait ends, and what is told \
+                     again is not, in a callback: {in_callback}"
                 );
                 sim.drain_group(GROUP_AT);
                 sim.turns_with_time(10, "each token of the full group", || heard(&TOLD));
