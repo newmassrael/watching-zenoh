@@ -52,9 +52,9 @@ pub struct LinkFacts {
     pub messages_lost_every_life: Option<u64>,
     /// The samples the dispatch lane of the link's path lost since the session opened: refused,
     /// taken out for a newer one, or left waiting when the session ended, every link of the path
-    /// reporting its path's lane. `None` for a link whose path runs no dispatch task, and where
-    /// the engine runs none.
-    pub dispatch_dropped: Option<u64>,
+    /// reporting its path's lane. 0 for a link whose path runs no dispatch task, and where the
+    /// engine runs none: with no lane there is none to lose one.
+    pub dispatch_dropped: u64,
     /// The data messages the link lost in its current life after a frame had taken them
     /// (`wz_session_core::transport_tx::LinkTx::framed_data_lost_this_life`): what was dropped
     /// for want of room before that, and a control message, are none of them. `None` where the
@@ -78,7 +78,7 @@ impl LinkFacts {
             frames_lost_this_life: None,
             messages_lost_this_life: None,
             messages_lost_every_life: None,
-            dispatch_dropped: None,
+            dispatch_dropped: 0,
             #[cfg(feature = "link-loss-detail")]
             framed_data_lost_this_life: None,
         }
@@ -306,7 +306,7 @@ mod tests {
                 frames_lost_this_life: None,
                 messages_lost_this_life: None,
                 messages_lost_every_life: None,
-                dispatch_dropped: None,
+                dispatch_dropped: 0,
                 #[cfg(feature = "link-loss-detail")]
                 framed_data_lost_this_life: None,
             }
@@ -319,7 +319,7 @@ mod tests {
                 frames_lost_this_life: None,
                 messages_lost_this_life: None,
                 messages_lost_every_life: None,
-                dispatch_dropped: None,
+                dispatch_dropped: 0,
                 #[cfg(feature = "link-loss-detail")]
                 framed_data_lost_this_life: None,
             }
@@ -359,7 +359,7 @@ mod tests {
             frames_lost_this_life: Some(1),
             messages_lost_this_life: Some(2),
             messages_lost_every_life: Some(64),
-            dispatch_dropped: Some(64),
+            dispatch_dropped: 64,
             #[cfg(feature = "link-loss-detail")]
             framed_data_lost_this_life: Some(3),
         }
