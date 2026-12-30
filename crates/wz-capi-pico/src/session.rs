@@ -8504,6 +8504,19 @@ unsafe fn state_open<'a, 't: 'a, 'r: 't, 'cfg: 't>(
     if !purpose.opens() {
         reading.tls = SessionTls::default();
     }
+    #[cfg(any(
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls",
+        feature = "transport-link-quic"
+    ))]
+    if purpose.opens() {
+        crate::tls_config::judge_unsaid::<wz_capi_coop::tls::DefaultChannel>(
+            cfg,
+            reading.open,
+            reading.endpoints,
+            &mut reading.tls,
+        )?;
+    }
     let key_ids = crate::key_ids::coop_key_ids(
         #[cfg(feature = "key-wire-forms")]
         reading.take_key_ids(),

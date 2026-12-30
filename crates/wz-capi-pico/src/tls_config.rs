@@ -1115,26 +1115,9 @@ fn tell_faults<H: wz_capi_coop::tls::HostChannel>(
     ends: Ends,
     refuses_empty: bool,
 ) -> bool {
-    const FILE: u8 = Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY;
-    const WRAPPED: u8 = Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY;
     use wz_capi_coop::tls::PemFault;
     let mutual = keys.mutual();
-    let mut told = false;
-    if ends.dial || ends.listen && mutual {
-        let refuses_empty = refuses_empty || ends.listen && mutual;
-        for (key, source) in [
-            (FILE, keys.get(FILE).map(Source::File)),
-            (WRAPPED, keys.get(WRAPPED).map(Source::Base64)),
-        ] {
-            let Ok(Some(roots)) = pem_of((key, source)) else {
-                continue;
-            };
-            if let Some((fault, refused)) = H::roots_fault(&roots, refuses_empty) {
-                tell_fault(keys, (key, key), fault, &refused);
-                told = true;
-            }
-        }
-    }
+    let mut told = tell_root_faults::<H>(keys, ends, refuses_empty);
     for (used, pair) in [(ends.listen, &LISTENER), (ends.dial && mutual, &CLIENT)] {
         let Ok((Some(chain), Some(key))) = pair_pem(keys, used, pair) else {
             continue;
@@ -1150,6 +1133,107 @@ fn tell_faults<H: wz_capi_coop::tls::HostChannel>(
         }
     }
     told
+}
+
+/// [`tell_faults`] of the roots alone, each of the two keys that give them read by itself, where a link
+/// that stands at `ends` verifies its peer by them.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+fn tell_root_faults<H: wz_capi_coop::tls::HostChannel>(
+    keys: &Keys<'_>,
+    ends: Ends,
+    refuses_empty: bool,
+) -> bool {
+    const FILE: u8 = Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY;
+    const WRAPPED: u8 = Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY;
+    let asks_client = ends.listen && keys.mutual();
+    let mut told = false;
+    if ends.dial || asks_client {
+        for (key, source) in [
+            (FILE, keys.get(FILE).map(Source::File)),
+            (WRAPPED, keys.get(WRAPPED).map(Source::Base64)),
+        ] {
+            let Ok(Some(roots)) = pem_of((key, source)) else {
+                continue;
+            };
+            if let Some((fault, refused)) = H::roots_fault(&roots, refuses_empty || asks_client) {
+                tell_fault(keys, (key, key), fault, &refused);
+                told = true;
+            }
+        }
+    }
+    told
+}
+
+/// Judge what of `tls`, the material the open reads, the channel `H` made of it would leave unsaid.
+///
+/// The roots the two keys give are one bundle to it, of which a library passes over what holds no
+/// certificate while the rest holds one: each key is judged by itself, as zenoh-pico loads each
+/// (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
+/// `static z_result_t _z_tls_load_ca_certificate(`), and one the library makes nothing of refuses the
+/// open, or its peers would be verified by fewer authorities than were asked for. A dial only a node
+/// the session finds takes is refused as it is made, by the library's word alone: its material is
+/// judged here, where its keys have names, and the dial left out.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+// Out of line: what each endpoint's locator is read into is let go before the open goes on.
+#[inline(never)]
+pub(crate) fn judge_unsaid<'a, H: wz_capi_coop::tls::HostChannel>(
+    cfg: &crate::config::ConfigState,
+    open: &crate::session::OpenConfig<'a>,
+    read: &crate::session::ReadEndpoints<'a>,
+    tls: &mut wz_platform::tls_material::SessionTls,
+) -> Result<(), crate::result::ZResult> {
+    use wz_platform::tls_material::SessionDial;
+    let refuses_empty = tls.session.refuse_empty_roots;
+    // A library that cannot start refuses the open where its channel is made.
+    let faulty = |keys: &Keys<'_>, ends| {
+        keys.get(Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY).is_some()
+            && keys
+                .get(Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY)
+                .is_some()
+            && H::start().is_ok()
+            && tell_root_faults::<H>(keys, ends, refuses_empty)
+    };
+    let session = Keys::of_session(cfg);
+    if tls.session.root_ca_pem.is_some() {
+        let (stated, _) = session_ends(cfg, open, read);
+        if faulty(&session, stated) {
+            return Err(crate::result::Z_EINVAL);
+        }
+        let found = Ends {
+            dial: true,
+            listen: false,
+            rooted: false,
+        };
+        if tls.dial == SessionDial::Found
+            && H::start().is_ok()
+            && tell_faults::<H>(&session, found, refuses_empty)
+        {
+            tls.dial = SessionDial::Unread;
+            wz_session_core::diag_warn!("the session dials no node it finds over tls/");
+        }
+    }
+    #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
+    if tls
+        .endpoints
+        .iter()
+        .any(|own| own.tls.root_ca_pem.is_some())
+    {
+        each_own_endpoint(open, read, |role, _, own| {
+            if own.merges() && faulty(&Keys::of_endpoint(cfg, own), Ends::of(role)) {
+                return Err(crate::result::Z_EINVAL);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 /// Tell the log that the material `key` was given by has the `fault` the library `refused` it over,
@@ -2351,6 +2435,31 @@ mod tests {
             Some(b"SESSION".as_slice())
         );
         assert_eq!(read.dial, SessionDial::Found, "CONTROL");
+    }
+
+    /// Roots only a node the session finds is dialled with, and which hold no certificate, leave that
+    /// dial out where they are judged and refuse nothing; the CONTROL's are left to the channel.
+    /// Turned red by [`judge_unsaid`] refusing the open over them, or passing them by.
+    #[test]
+    fn a_found_nodes_dial_is_left_out_over_roots_that_hold_nothing() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use wz_platform::tls_material::SessionDial;
+
+        let judged = |roots: &str| {
+            let roots = STANDARD.encode(roots);
+            let cfg = config(&[(Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, &roots)]);
+            let open = crate::session::open_config(&cfg).expect("a mode pico reads");
+            let mut read = crate::session::ReadEndpoints::unread();
+            read.fill(&open, None, false);
+            let mut tls = unstated(true);
+            resolve_session_tls(&cfg, &open, &read, &mut tls).expect("base64 text");
+            assert_eq!(tls.dial, SessionDial::Found);
+            judge_unsaid::<wz_capi_coop::tls::DefaultChannel>(&cfg, &open, &read, &mut tls)
+                .map(|()| tls.dial)
+        };
+        let (cert, _) = wz_host_test_support::localhost_cert_key_pem();
+        assert_eq!(judged(&cert), Ok(SessionDial::Found), "CONTROL");
+        assert_eq!(judged("a note, and no PEM"), Ok(SessionDial::Unread));
     }
 
     /// A `quic/` link is made of the session's material whatever its locator states, so one
