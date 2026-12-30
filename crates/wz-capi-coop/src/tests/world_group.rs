@@ -996,6 +996,9 @@ fn an_owner_woken_for_a_given_group_turns_it_in_that_turn() {
             Some(&(1, true)),
             "the wake of the give (seed {seed:#x})"
         );
+        // The owner is let go of with what ran it, so none holds the group as the close takes it back.
+        sim.beside_set_wakes(|| {});
+        member.end_driven_reader(run);
         SessionDrive::close(&*member);
     });
 }
