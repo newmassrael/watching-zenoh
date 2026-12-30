@@ -970,6 +970,40 @@ mod tests {
         assert!(!ran.load(Ordering::SeqCst), "a refused thread ran its body");
     }
 
+    /// A heap that fills up at any allocation of a start with an attribute to set refuses the start
+    /// as one with no room, its body dropped unrun; the CONTROL is the start with room for all, whose
+    /// body runs. Turned red by an allocation that ends the program when it is refused, a refusal of
+    /// another name, or a body kept.
+    #[test]
+    fn a_start_with_attributes_answers_a_heap_that_fills_up_at_each_allocation() {
+        let allowed = on_host::allowed_here().expect("the host reads a thread's CPUs");
+        let attributes = ThreadAttributes {
+            affinity: allowed,
+            ..ThreadAttributes::HOST
+        };
+        let ran = Arc::new(AtomicBool::new(false));
+        let mut given = 0;
+        let thread = loop {
+            let on_thread = Arc::clone(&ran);
+            let body = move || on_thread.store(true, Ordering::SeqCst);
+            match crate::tests::refused_past(given, || spawn_attributed(None, &attributes, body)) {
+                Ok(thread) => break thread,
+                Err(refused) => assert_eq!(refused, AttributeRefused::NoRoom, "{given} given"),
+            }
+            assert_eq!(
+                Arc::strong_count(&ran),
+                1,
+                "{given} given: the body is gone"
+            );
+            assert!(!ran.load(Ordering::SeqCst), "{given} given: unrun");
+            given += 1;
+            assert!(given < 64, "a start asks for a few allocations");
+        };
+        thread.join();
+        assert!(ran.load(Ordering::SeqCst), "CONTROL: room for all");
+        assert!(given > 0, "a start asks the heap");
+    }
+
     /// A boxed body is run once or let go of unrun, what it holds let go of once either way.
     /// Turned red by a run that lets go of it twice or not at all (`BoxedBody::run`), or a body
     /// run as it is let go of.
