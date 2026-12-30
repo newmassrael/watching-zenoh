@@ -251,7 +251,8 @@ fn a_tokens_end_is_no_token_come_alive_to_a_member_that_never_held_it() {
 /// say the JOIN a member opens with and one for each that opens after it at the most, so eight at one
 /// time say sixty-four at the very most, and never one for each ask; at rest the beats alone, however many
 /// the members. One member asks again at the next beat of one that opened after it asked, which heard
-/// nothing of that ask, and those that hear it ask take the ask as their own. The CONTROL is every member's token told to
+/// nothing of that ask, and those that hear it ask take the ask as their own, where each answers its own
+/// ask too (`GroupFace::asks_for_all`); in any other build each asks again for itself. The CONTROL is every member's token told to
 /// each member. Turned red by a JOIN ahead of every answer (`DirectSink::answer_member`), for every
 /// member met at each of its JOINs (`DirectSink::answer_arrival`), or for one that answered it
 /// (`JoinDebt::answered_by`). Run under each seed of `SEEDS`.
@@ -296,8 +297,13 @@ fn members_that_open_together_say_no_join_for_each_ask() {
                 .map(|member| asks_of(&network, member))
                 .collect();
             let again: usize = asks.iter().map(|asks| asks - 1).sum();
+            let most = if cfg!(feature = "interest-answer") {
+                2
+            } else {
+                usize::from(count)
+            };
             assert!(
-                (1..=2).contains(&again),
+                (1..=most).contains(&again),
                 "{count} members {apart_ms} ms apart: {asks:?}"
             );
             for (at, session) in members.iter().enumerate() {
@@ -383,7 +389,7 @@ fn an_ask_made_again_takes_no_join_ahead() {
 }
 
 /// How the members of [`carried`] come to stand together.
-#[cfg(feature = "push")]
+#[cfg(all(feature = "interest-answer", feature = "push"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Comes {
     /// All at one time.
@@ -397,7 +403,7 @@ enum Comes {
 }
 
 /// What a scene of [`carried`] is.
-#[cfg(feature = "push")]
+#[cfg(all(feature = "interest-answer", feature = "push"))]
 #[derive(Clone, Copy, Debug)]
 struct Crowd {
     count: u8,
@@ -410,7 +416,7 @@ struct Crowd {
     stands_ms: u64,
 }
 
-#[cfg(feature = "push")]
+#[cfg(all(feature = "interest-answer", feature = "push"))]
 impl Crowd {
     const fn of(count: u8, comes: Comes) -> Self {
         Self {
@@ -424,7 +430,7 @@ impl Crowd {
 }
 
 /// What a group carried in a while.
-#[cfg(feature = "push")]
+#[cfg(all(feature = "interest-answer", feature = "push"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Carried {
     datagrams: usize,
@@ -444,7 +450,7 @@ struct Carried {
 
 /// What the members of `crowd`, a subscriber each, carry from where they come to stand together to
 /// [`Crowd::stands_ms`] after each put a value.
-#[cfg(feature = "push")]
+#[cfg(all(feature = "interest-answer", feature = "push"))]
 fn carried(seed: u64, crowd: Crowd) -> Carried {
     use super::group_stack::Fate;
     use wz_session_core::locality::Locality;
@@ -578,7 +584,7 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
 /// that takes no other's ask as its own (`MulticastDispatcher::takes_anothers`), by an ask at each JOIN
 /// of a member that lost some (`NextAsk::pause_ms`), or by an answer to each ask
 /// (`GroupNotes::keep_asked`). Run under each seed of `SEEDS`.
-#[cfg(feature = "push")]
+#[cfg(all(feature = "interest-answer", feature = "push"))]
 #[test]
 fn what_a_group_carries_as_its_members_come_goes_with_their_number() {
     each_seed(|seed| {
@@ -600,21 +606,31 @@ fn what_a_group_carries_as_its_members_come_goes_with_their_number() {
 
 /// [`what_a_group_carries_as_its_members_come_goes_with_their_number`] of as many members as the
 /// largest groups have, and of members that stand together for 17 s with a token each and with none:
-/// what they carry ends once they know each other.
-#[cfg(feature = "push")]
+/// what they carry ends once they know each other. A crowd is no larger than each member's table holds,
+/// which turns away the members past the rows its build made (`crate::arena::GROUP_MEMBERS`).
+#[cfg(all(feature = "interest-answer", feature = "push"))]
 #[test]
 fn what_a_crowd_carries_ends_once_its_members_know_each_other() {
+    use wz_session_core::table_growth::TableGrowth;
     const SEED: u64 = 0x5eed_0001;
+    let held = |count: u8| {
+        <crate::PeerGrowth as TableGrowth>::GROWS
+            || usize::from(count) <= crate::arena::GROUP_MEMBERS + 1
+    };
+    assert!(held(33), "CONTROL: the smaller of the two crowds is made");
     for (count, comes) in [
         (33, Comes::Together),
         (33, Comes::Apart),
         (33, Comes::Late),
         (64, Comes::Apart),
-    ] {
+    ]
+    .into_iter()
+    .filter(|(count, _)| held(*count))
+    {
         let crowd = Crowd::of(count, comes);
         holds(crowd, &carried(SEED, crowd));
     }
-    for count in [10, 20, 33, 64] {
+    for count in [10, 20, 33, 64].into_iter().filter(|count| held(*count)) {
         // Of sixty-four that open at one time each socket drops most of what they say first.
         for alive in [false, true].into_iter().skip(usize::from(count == 64)) {
             let crowd = Crowd {
@@ -628,7 +644,7 @@ fn what_a_crowd_carries_ends_once_its_members_know_each_other() {
 }
 
 /// Assert that `carried` is no more than the members of `crowd` are to carry.
-#[cfg(feature = "push")]
+#[cfg(all(feature = "interest-answer", feature = "push"))]
 fn holds(crowd: Crowd, carried: &Carried) {
     let members = usize::from(crowd.count);
     let lossless = crowd.loses == 0;

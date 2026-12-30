@@ -388,7 +388,9 @@ fn an_answer_the_socket_refuses_part_of_is_owed_and_goes_on_with_one_final() {
 /// each declaration told once from then on. Turned red by a second answer written past the owed one, by one
 /// kept beside it, by a drop left uncounted (`GroupNotes::answer_member`), by an owed
 /// answer written again from its first row, or by a dropped one nothing is told again for
-/// (`GroupTx::owe_declarations`).
+/// (`GroupTx::owe_declarations`). Where a member's Interest is kept until it is answered
+/// (`interest-answer`, `GroupNotes::keep_asked`), the second waits instead and is answered to its
+/// Final, and nothing is dropped.
 #[cfg(feature = "group-answer-resume")]
 #[test]
 fn an_interest_that_comes_while_an_answer_is_owed_is_dropped_and_counted() {
@@ -419,6 +421,23 @@ fn an_interest_that_comes_while_an_answer_is_owed_is_dropped_and_counted() {
             ASKING,
             &encode_frame_with_interest(1, subscribers_on(SECOND, "demo/owed/**"), true),
         );
+        if cfg!(feature = "interest-answer") {
+            read_on(&turns);
+            assert_eq!(
+                declarations(&said(&network, since, Some(SECOND))),
+                [],
+                "CONTROL: the second waits while the socket is full"
+            );
+            writable(&gate, &transport);
+            for (which, id) in [("first", FIRST), ("second", SECOND)] {
+                turns.until(&format!("the {which} answer's Final"), || {
+                    said(&network, since, Some(id)).contains(&Said::Final)
+                });
+            }
+            assert_eq!(session.group_drops(), drops, "nothing was dropped");
+            SessionDrive::close(&*session);
+            return;
+        }
         turns.until("the second Interest's answer dropped", || {
             session.group_drops() > drops
         });
