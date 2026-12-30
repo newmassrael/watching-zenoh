@@ -25803,6 +25803,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .as_ref()
                     .and_then(|by| by.callback.owned_context())
                     .and_then(|at| column_hold_of(&core.app, at));
+                // In the hold its links are chosen under, which a node comes under too.
+                #[cfg(feature = "advanced")]
+                if let Some(hold) = hold.as_ref() {
+                    hold.note_nodes_asked(core.engine.get_room.nodes_came());
+                }
                 #[cfg(feature = "advanced")]
                 let due = (ask.deadline != u64::MAX).then_some(ask.deadline);
                 // A querier's gets are bounded apart from the session's, so one busy querier takes
