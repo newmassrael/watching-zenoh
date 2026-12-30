@@ -71,6 +71,8 @@ use wz_plugin_abi::{
 use wz_storage::storage_plugin_config::STORAGE_MANAGER_PLUGIN;
 use zenoh_util::LibLoader;
 
+use crate::api::plugin_control::PluginReport;
+
 /// Why a library was refused or a plugin did not start or stop. Each one names its operand.
 #[derive(Debug)]
 pub(crate) enum PluginError {
@@ -380,13 +382,18 @@ pub(crate) struct Failure {
     pub(crate) message: String,
 }
 
-/// One plugin the section named, by its key.
+/// One plugin the section named, by its key. `report` is what kept it from running, each reason
+/// after the last until it is stopped, as upstream's plugins manager keeps it.
 #[derive(Debug)]
 enum Slot {
     /// Named, with no library loaded for it: not found, refused, or not looked up.
-    Declared { name: String },
+    Declared { name: String, report: PluginReport },
     /// A library loaded for it; `started` from a start that returned OK to the next stop.
-    Live { library: Library, started: bool },
+    Live {
+        library: Library,
+        started: bool,
+        report: PluginReport,
+    },
 }
 
 /// The plugins a node loaded from libraries, by their keys in the `plugins` section.
@@ -434,6 +441,7 @@ impl Libraries {
             if let Some(Slot::Live {
                 library,
                 started: true,
+                ..
             }) = self.slots.get(&request.id)
             {
                 let unchanged = request
@@ -491,7 +499,7 @@ impl Libraries {
                     return Ok(());
                 }
                 Err(message) => {
-                    self.declare(request);
+                    self.declare(request).add_error(message.clone());
                     return Err(message);
                 }
             };
@@ -500,15 +508,22 @@ impl Libraries {
                 request.id,
                 library.path.display()
             );
+            let report = std::mem::take(self.declare(request));
             self.slots.insert(
                 request.id.clone(),
                 Slot::Live {
                     library,
                     started: false,
+                    report,
                 },
             );
         }
-        let Some(Slot::Live { library, started }) = self.slots.get_mut(&request.id) else {
+        let Some(Slot::Live {
+            library,
+            started,
+            report,
+        }) = self.slots.get_mut(&request.id)
+        else {
             return Ok(());
         };
         if *started {
@@ -527,7 +542,10 @@ impl Libraries {
         }
         library
             .start(&request.id, &document.to_string())
-            .map_err(|e| format!("Plugin \"{}\" failed to start: {e}", request.id))?;
+            .map_err(|e| {
+                report.add_error(e.to_string());
+                format!("Plugin \"{}\" failed to start: {e}", request.id)
+            })?;
         *started = true;
         tracing::info!(
             "Successfully started plugin {} from {:?}",
@@ -567,23 +585,36 @@ impl Libraries {
             .transpose()
     }
 
-    /// Record `request` as declared with no library, unless a library is loaded for it.
-    fn declare(&mut self, request: &LoadRequest) {
-        if !matches!(self.slots.get(&request.id), Some(Slot::Live { .. })) {
-            self.slots.insert(
-                request.id.clone(),
-                Slot::Declared {
-                    name: request.name.clone(),
-                },
-            );
+    /// Record `request` as declared with no library, unless a library is loaded for it, and hand
+    /// back its report.
+    fn declare(&mut self, request: &LoadRequest) -> &mut PluginReport {
+        let slot = self
+            .slots
+            .entry(request.id.clone())
+            .or_insert_with(|| Slot::Declared {
+                name: String::new(),
+                report: PluginReport::new(),
+            });
+        match slot {
+            Slot::Declared { name, report } => {
+                name.clone_from(&request.name);
+                report
+            }
+            Slot::Live { report, .. } => report,
         }
     }
 
     /// Stop the plugin `id` when it runs; its library stays loaded.
     pub(crate) fn stop(&mut self, id: &str) -> Result<(), PluginError> {
-        if let Some(Slot::Live { library, started }) = self.slots.get_mut(id) {
+        if let Some(Slot::Live {
+            library,
+            started,
+            report,
+        }) = self.slots.get_mut(id)
+        {
             if *started {
                 *started = false;
+                report.clear();
                 library.stop(id)?;
                 tracing::debug!("Plugin `{}` stopped", id);
             }
@@ -615,23 +646,28 @@ impl Libraries {
 
     /// The admin space's record of each plugin the section named, in key order: the library's
     /// path, versions and state for one loaded, and upstream's record of one not loaded, which
-    /// states no version since no library yielded one.
+    /// states no version since no library yielded one. One that does not run states what kept it
+    /// from running.
     pub(crate) fn records(&self) -> Vec<AdminPlugin> {
         self.slots
             .iter()
             .map(|(id, slot)| match slot {
-                Slot::Declared { name } => AdminPlugin {
+                Slot::Declared { name, report } => AdminPlugin {
                     id: id.clone(),
                     name: name.clone(),
                     version: None,
                     long_version: None,
                     path: String::from(NOT_LOADED_PLUGIN_PATH),
                     state: AdminPluginState::Declared,
-                    report: None,
+                    report: serde_json::to_string(report).ok(),
                     status_leaves: Vec::new(),
                     subplugins: Vec::new(),
                 },
-                Slot::Live { library, started } => AdminPlugin {
+                Slot::Live {
+                    library,
+                    started,
+                    report,
+                } => AdminPlugin {
                     id: id.clone(),
                     name: library.name.clone(),
                     version: Some(library.version.clone()),
@@ -642,9 +678,13 @@ impl Libraries {
                     } else {
                         AdminPluginState::Loaded
                     },
-                    // The ABI carries no getter of a plugin's own part of the space, and no
-                    // report or sub-plugin of it.
-                    report: None,
+                    // The ABI carries no getter of a running plugin's report, of its own part of
+                    // the space or of its sub-plugins.
+                    report: if *started {
+                        None
+                    } else {
+                        serde_json::to_string(report).ok()
+                    },
                     status_leaves: Vec::new(),
                     subplugins: Vec::new(),
                 },
