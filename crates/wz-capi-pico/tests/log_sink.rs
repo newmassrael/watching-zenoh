@@ -1885,10 +1885,17 @@ fn an_endpoint_whose_metadata_no_link_reads_is_told_of_by_its_keys() {
     let sized = "udp/224.0.0.224:7446?rel=1#iface=lo;so_rcvbuf=65536";
     wz_session_core::group_locator::tell_unread_keys(sized, false);
     wz_session_core::diag::flush();
+    // A word longer than every key a `udp/` link reads is told of without its name, as it may be a
+    // secret: zenoh-pico's keys are shorter than this one, those of the two capabilities are not.
+    let sizes = if cfg!(any(feature = "link-settings", feature = "link-times")) {
+        "so_rcvbuf"
+    } else {
+        "(a word)"
+    };
     // A group's sockets take the buffers its endpoint states where the build sizes a link's.
     let mut unread = vec![of(group, "rel")];
     if !cfg!(feature = "link-settings") {
-        unread.push(of(group, "so_rcvbuf"));
+        unread.push(of(group, sizes));
     }
     assert_eq!(told(group), unread);
     let scout = "udp/224.0.0.225:7446";
@@ -1897,7 +1904,7 @@ fn an_endpoint_whose_metadata_no_link_reads_is_told_of_by_its_keys() {
     wz_session_core::diag::flush();
     assert_eq!(
         told(scout),
-        ["rel", "so_rcvbuf"].map(|key| of(scout, key)),
+        ["rel", sizes].map(|key| of(scout, key)),
         "a scout's sockets are sized by no key"
     );
     unset();
