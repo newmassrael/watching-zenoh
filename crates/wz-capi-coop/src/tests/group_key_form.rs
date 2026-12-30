@@ -666,46 +666,77 @@ fn a_member_is_read_by_the_list_its_last_join_said() {
 
 /// What a member of another list says by its numbers is counted at the member that cannot read it, one a
 /// message, a put, a delete, a query, a reply and a declaration each, and none of it as lost on its way
-/// out. The CONTROLs are its key said whole and what a member of the same list says by its number.
-/// Turned red by a count past the turn a group's member takes in `Session::number_unread`.
+/// out. The member is written by hand, as one of this build says no number to a member of another list.
+/// The CONTROLs are its key said whole and what a member of the same list says by its number. Turned
+/// red by a count past the turn a group's member takes in `Session::number_unread`.
 #[cfg(feature = "link-facts")]
 #[test]
 fn what_a_member_of_another_list_says_by_number_is_counted_unread() {
+    use wz_session_core::frame_encode as frames;
+    use wz_session_core::network_message::NetworkMessage;
+    use wz_session_core::push_build::build_push_del_aliased;
+    use wz_session_core::request_build::build_request_query;
+    use wz_session_core::response_build::build_response_reply;
+    use wz_session_core_test_support as fx;
+    const OTHER: u8 = 9;
     let counts = |member: &Member| {
         let counts = SessionApi::session_link_counts(&**member);
         (counts.unread_key_lost, counts.messages_lost_since_open)
     };
+    let numbered = || wz_session_core::wire_key::WireKey::from_parts(NUMBER, None).expect("a key");
     each_seed(|seed| {
         let world = World::new(seed);
         let reads = world.open(1, Holds::Same);
         let same = world.open(2, Holds::Same);
-        let other = world.open(3, Holds::Other);
-        serve(&other, "lab/**", ELSE, b"by the other list");
-        world.meet(&[&reads, &same, &other]);
-        let told = |what: &str, unread: u64| {
-            world.turns.for_ms(200);
+        world.meet(&[&reads, &same]);
+        world.opened();
+        assert!(world.by_number(&same, 2), "CONTROL: named by the list");
+        let digest = Holds::Other.ids().expect("a list").digest();
+        hand_in(&world.network, 1, OTHER, &beacon_of(OTHER, digest));
+        let says = |what: &str, frame: Vec<u8>, unread: u64| {
+            hand_in(&world.network, 1, OTHER, &frame);
+            world.turns.for_ms(50);
             assert_eq!(counts(&reads), (unread, 0), "{what} (seed {seed:#x})");
         };
-        told("CONTROL: nothing named by number", 0);
-        put(&other, OUTSIDE, b"whole");
-        put(&same, KEY, b"by the shared list");
-        told("CONTROL: each read", 0);
-        put(&other, ELSE, b"by the other list");
-        told("a put", 1);
-        let del = PublishOptions::del().with_locality(Locality::Remote);
-        other
-            .publish_on_wire_all(ELSE, &WireKey::literal(), &[], &del)
-            .expect("a delete the group carries");
-        told("a delete", 2);
-        let _ = ask(&other, ELSE);
-        told("a query", 3);
-        declare(&other, ELSE, ListenerAsk::token(()));
-        told("a declaration", 4);
+        let whole = build_push_literal(OUTSIDE, b"whole").expect("a put");
+        let put = build_push_aliased(NUMBER, None, b"number").expect("a put");
+        let del = build_push_del_aliased(NUMBER, None).expect("a delete");
+        let query = build_request_query(5, numbered()).expect("a query");
+        let token = fx::declare_envelope_decl_token(fx::decl_token(1, NUMBER, None));
+        says("CONTROL", frames::encode_frame_with_push(0, whole, true), 0);
+        says("a put", frames::encode_frame_with_push(1, put, true), 1);
+        says("a delete", frames::encode_frame_with_push(2, del, true), 2);
+        says(
+            "a query",
+            frames::encode_frame_with_request(3, query, true),
+            3,
+        );
+        let token = frames::encode_frame_with_declare(4, fx::stamped(token), true);
+        says("a declaration", token, 4);
+        world.forget();
         let replies = ask(&reads, "lab/**");
-        told("a reply", 5);
+        world.turns.for_ms(20);
+        let mut asked = None;
+        for (_, datagram) in world.network.datagrams.lock().unwrap().iter() {
+            walk_datagram(datagram, |message| {
+                if let Some(NetworkMessage::Request(request)) = message {
+                    asked = Some(request.rid);
+                }
+            });
+        }
+        let asked = asked.expect("the query left");
+        let reply = build_response_reply(asked, numbered(), b"number").expect("a reply");
+        let reply = frames::encode_frame_with_response(5, reply, true);
+        says("a reply", reply, 5);
+        let end = frames::encode_frame_with_response_final(
+            6,
+            wz_session_core::query::response_final_for(asked),
+            true,
+        );
+        says("its end", end, 5);
         let lost = of("", b"Reply lost");
         assert_eq!(*replies.lock().unwrap(), [lost], "(seed {seed:#x})");
-        close(&[&reads, &same, &other]);
+        close(&[&reads, &same]);
     });
 }
 
