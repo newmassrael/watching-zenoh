@@ -3135,11 +3135,14 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                         // whether the end tells them: a subscriber declared meanwhile told them
                         // by the row's id, and one gone meanwhile may have left none for them to
                         // stand for.
-                        let progress = match set
-                            .peer
-                            .subscribers_mut()
-                            .link_interest_untold(&app.tables, id)
-                        {
+                        let untold = if under_way.takes_back() {
+                            None
+                        } else {
+                            set.peer
+                                .subscribers_mut()
+                                .link_interest_untold(&app.tables, id)
+                        };
+                        let progress = match untold {
                             Some(tell) => under_way.progress().aggregated_subscribers(tell),
                             None => under_way.progress(),
                         };
@@ -3172,7 +3175,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                 if owed
                     .head
                     .as_ref()
-                    .is_some_and(|under_way| interest.interest_id != under_way.id()) =>
+                    .is_some_and(|under_way| !under_way.answers(interest.interest_id)) =>
             {
                 let made_from = app.tables.next_entity_id();
                 set.peer.subscribers_mut().owe_link_interest(
@@ -3240,6 +3243,41 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         !was_past && asked_past_rows(set)
     }
 
+    /// Whether an Interest of face `face`, lent where its frame lies, is kept only in the row of one its
+    /// peer ended, whose declarations are then owed their end (`TableViewMut::end_one_for`): the step
+    /// that writes it, or takes it as the answer under way, is made before the Interest is read.
+    #[cfg(feature = "interest-answer")]
+    #[inline(never)]
+    pub(super) fn end_one_for(
+        &mut self,
+        face: HeldFace,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+    ) -> bool {
+        use wz_session_core::wireexpr_resolve::ComposeRoom;
+        let SessionState {
+            faces,
+            app,
+            #[cfg(all(test, feature = "std"))]
+            delivery,
+            ..
+        } = &mut *self.state;
+        let app: &mut App<Abi> = app;
+        let set = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut delivery.counts,
+            faces,
+            face,
+        );
+        set.zip(record.interest()).is_some_and(|(set, interest)| {
+            set.peer.subscribers_mut().end_one_for(
+                &app.tables,
+                interest,
+                record.sender(),
+                app.room.buffer(&mut Default::default()),
+            )
+        })
+    }
+
     /// A linked peer's Interest of face `face`, lent where its frame lies, read by a session that
     /// answers an id once while its answer is owed (`repeated-current-interest`), nothing written:
     /// its end and its FUTURE half taken as [`Self::step_link_answer`] takes them, and its CURRENT
@@ -3290,7 +3328,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             made_from,
             owed.head
                 .as_ref()
-                .filter(|head| !head.key_in_row())
+                .filter(|head| !head.key_in_row() && !head.takes_back())
                 .map(|head| head.asked(None)),
             app.room.buffer(&mut Default::default()),
         );
@@ -3301,7 +3339,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                 if owed
                     .head
                     .as_ref()
-                    .is_some_and(|head| head.id() == interest.interest_id)
+                    .is_some_and(|head| head.answers(interest.interest_id))
                 {
                     owed.head = None;
                 }
