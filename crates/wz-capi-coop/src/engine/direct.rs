@@ -22947,6 +22947,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             held.0.answer_turn()
         };
         let keeps = held.0.engine.asks_faces() && answer.holds_client_south();
+        if keeps
+            && !owed.owes()
+            && read.is_some_and(|record| held.0.hand().end_one_for(face, record))
+        {
+            held.0
+                .hand()
+                .step_link_answer(face, None, owed, keeps, sink);
+        }
         // Put off out of line where the session answers an id once while its answer is owed; one
         // no row could keep owed is answered as it is read, by the step every session makes.
         let put_off = read
