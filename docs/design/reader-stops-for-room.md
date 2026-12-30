@@ -933,6 +933,9 @@ them, and not for those of a batch, however the answers lie in their frames. The
 the session's own entries, which a read whose links always hold input makes once in `UNLOOKED_UNITS`,
 reads every link as well: the look asked for none of them.
 
+The gets whose replies wait are served by turns, one reply each (`SessionTables::take_waiting`): a get
+whose answer never ends holds each other back for one call of its own at a time.
+
 A link left behind keeps its receive buffer. So a host's session has a buffer for each link
 (`RX_POOL_BUFFERS`); an image for no operating system has two by default. Wherever the links that answer
 hold every buffer, another link is read only as one of them is read through: late by the calls of the
