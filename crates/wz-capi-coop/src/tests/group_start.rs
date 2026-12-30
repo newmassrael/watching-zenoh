@@ -1231,10 +1231,10 @@ fn a_key_several_members_say_is_told_gone_as_the_last_says_it_no_more() {
 /// and came back at another, or that died and came back at once under the id it had, from a port of
 /// its own or the one it had, is told of neither way, nor its tokens, nor what its subscribers match, but for the one
 /// link that came and the one that went. What it holds no more is told gone once, as it ends its
-/// answer at the address it stands at; and one away for longer than its lease is told gone with all it
+/// answer at the address it stands at, at once where that is the one it had; and one away for longer than its lease is told gone with all it
 /// declared, and come again. Turned red by an address whose declarations end with it
 /// (`DirectSink::retract_member`), by what went over that is not asked for again
-/// (`GroupNotes::note_handed`), or by an address told as a transport of its own
+/// (`GroupNotes::note_handed_on`), or by an address told as a transport of its own
 /// (`GroupFace::announced_in`). Run under each seed of `SEEDS`.
 #[cfg(all(
     feature = "connectivity",
@@ -1335,7 +1335,8 @@ fn what_a_node_declared_stands_while_the_node_does_at_any_address() {
                         .map(|(kind, _)| kind)
                         .collect();
                     assert_eq!(kinds, stands[..2 - usize::from(stays)], "{case}");
-                    assert_eq!(*told.lock().unwrap(), [true], "at once, {case}");
+                    let at_once = &[true, false][..if stays && !holds { 2 } else { 1 }];
+                    assert_eq!(*told.lock().unwrap(), at_once, "at once, {case}");
                 }
                 turns.for_ms(16 * JOIN_MS);
                 let expected: &[bool] = match (holds, within) {

@@ -2259,7 +2259,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// Hand out the retraction of every declaration the member `lost` names, which left the group,
     /// still held, but of those its node goes on with at another address
-    /// (`MulticastDispatcher::heir_of`): what a node declares stands while it does, wherever it does.
+    /// (`MulticastDispatcher::heir_of`): what a node declares stands while it does, wherever it does,
+    /// and it is asked which of it still does.
     // Out of line: a departure is never a record's path.
     #[cfg(feature = "group")]
     #[inline(never)]
@@ -2271,7 +2272,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             let place = held.0.faces.get_mut(at);
             if let Some((place, heir)) = place.zip(group.notes.heir_of(&lost.peer)) {
                 if place.row.peer.remote_mut().hand_over(lost.sender, heir) {
-                    group.notes.note_unread(heir);
+                    group.notes.note_handed_on(heir);
                 }
             }
         }
@@ -2402,7 +2403,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// Mark what the member at `addr`, which began again there, said before as not said again: by an id
-    /// of it the member may name another from here on.
+    /// of it the member may name another from here on. It is asked for at once: no JOIN of it is
+    /// waited for, as what it holds no more ended with the life that said it.
     // Out of line: a JOIN is never a record's path.
     #[cfg(feature = "group")]
     #[cold]
@@ -2417,6 +2419,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let place = held.0.faces.get_mut(at);
         if let Some((place, member)) = place.zip(group.notes.tag_at(addr)) {
             place.row.peer.remote_mut().mark_member_unheard(member);
+            // Behind the JOIN it is owed, as one that starts takes nothing of a node it met none of.
+            group.notes.await_join(super::group::AWAITS_OWN_ASK);
         }
     }
 
@@ -2667,11 +2671,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             if token {
                 let moved = self.declare_token(&mut taken, declare);
                 #[cfg(feature = "group")]
-                let moved = if self.id_held() {
-                    self.declare_renumbered(&mut taken, declare)
-                } else {
-                    moved
-                };
+                let mut moved = moved;
+                // Once for each token its node said by the id, each let go of or held by another.
+                #[cfg(feature = "group")]
+                while self.id_held() {
+                    moved |= self.declare_renumbered(&mut taken, declare);
+                }
                 moved
             } else {
                 self.declare(&mut held.0, declare, None)
@@ -3637,7 +3642,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// Have the token `declare` names held under the name its member gives it
     /// (`registry::name_token`), before it is read. Whether that member took back one by an id that
-    /// names none it was heard to say: it is asked for what it holds instead.
+    /// names none it was heard to say: it is asked for what it holds instead, as it is of an answer
+    /// that gives another token the id of one held.
     #[cfg(all(feature = "group", feature = "liveliness", wz_counts_others))]
     #[inline(always)]
     fn names_none(
@@ -3654,21 +3660,29 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let Some((id, taken_back)) = named else {
             return false;
         };
-        let asks = if taken_back {
+        let Some(place) = core.faces.get(at) else {
+            return false;
+        };
+        let names = |id| {
+            let id = wz_session_core::wire_id::sender_entity_id(sender, id);
+            place.row.peer.tokens().names(id)
+        };
+        let nameless = || names(wz_session_core::declare::remote::nameless(id));
+        let another = if taken_back {
             id != 0
         } else {
-            group.notes.stands_beside(sender)
+            group.notes.stands_beside(sender) || nameless()
         };
-        let id = wz_session_core::wire_id::sender_entity_id(sender, id);
-        let place = core.faces.get(at).filter(|_| asks);
-        if place.is_none_or(|place| place.row.peer.tokens().names(id)) {
+        if !another || names(id) {
             return false;
         }
-        let none = super::registry::name_token(&mut core.app, &mut core.faces, at, declare);
-        if none {
-            group.notes.note_unread(sender);
+        let asks = super::registry::name_token(&mut core.app, &mut core.faces, at, declare);
+        if asks && taken_back {
+            group.notes.note_handed_on(sender);
+        } else if asks {
+            group.notes.note_owed(sender);
         }
-        none
+        asks && taken_back
     }
 
     /// Whether the token handed last waits for its id ([`DeclareCame::id_held`]), told once.
