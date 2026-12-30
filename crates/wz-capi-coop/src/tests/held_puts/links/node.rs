@@ -103,7 +103,8 @@ fn a_node_stands_for_its_link_as_its_session_becomes_a_router() {
                 });
                 let program = Beside::on(engine, publisher);
                 let node = program.node();
-                // SAFETY: both stand until the session is closed, below.
+                let _closes = Closes(engine);
+                // SAFETY: both stand until the session is closed.
                 assert_eq!(unsafe { program.stands(engine, hub.row, &node) }, Ok(()));
                 let waits = payloads(6, LONG);
                 for payload in &waits[..BEFORE] {
@@ -154,7 +155,6 @@ fn a_node_stands_for_its_link_as_its_session_becomes_a_router() {
                     assert_eq!(heard.len(), puts + 1);
                     assert_eq!(heard[puts], b"direct");
                 }
-                drop(hub);
             }
         }
     });
@@ -178,7 +178,8 @@ fn a_routers_put_comes_back_for_the_link_alone_that_did_not_take_it() {
             assert!(engine.router_made(), "CONTROL: it routes");
             let program = Program::holding(engine, waits.clone(), congestion);
             let node = program.node();
-            // SAFETY: both stand until the session is closed, below.
+            let _closes = Closes(engine);
+            // SAFETY: both stand until the session is closed.
             let kept = unsafe { engine.after_answer(hub.row, NonNull::from(&node)) };
             assert_eq!(kept, Ok(()));
             let slow = hub.nodes[1].1;
@@ -197,7 +198,6 @@ fn a_routers_put_comes_back_for_the_link_alone_that_did_not_take_it() {
                 hub.heard() == [waits.clone(), waits.clone()],
                 "{congestion:?}"
             );
-            drop(hub);
         }
     });
 }
