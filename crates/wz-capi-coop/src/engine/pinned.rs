@@ -450,6 +450,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         let sample = news.sample();
         let fan = PinnedFanOut::token(sample.keyexpr, news.historical()).through(news.face_link());
+        #[cfg(feature = "group")]
+        let fan = fan.came_after(news.came());
         #[cfg(all(feature = "liveliness-by-key", not(feature = "link-sets")))]
         let fan = fan.beside(holders);
         #[cfg(feature = "link-sets")]

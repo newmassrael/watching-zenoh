@@ -314,6 +314,19 @@ fn main() {
         println!("cargo:rustc-cfg=wz_hears_lists");
     }
 
+    // Whether a group keeps what a node declared before its JOIN was heard (`unmet`): a build that
+    // reads a group's datagrams where its members' own buffers rejoin them, and whose liveliness
+    // subscribers are told what a member declares and no more once it was missed. One with no
+    // allocator drops it, as zenoh-pico does, and keeps no place for it.
+    println!("cargo:rustc-check-cfg=cfg(wz_keeps_unmet)");
+    if group_frames
+        && on("CARGO_FEATURE_REASSEMBLY")
+        && on("CARGO_FEATURE_ALLOC")
+        && on("CARGO_FEATURE_LIVELINESS_SUBSCRIBER")
+    {
+        println!("cargo:rustc-cfg=wz_keeps_unmet");
+    }
+
     // Whether the build walks a link's datagram and a group member's (`unit_walk`): the link's
     // receive and the group's kept walk, which then reach one walk body and one head read.
     println!("cargo:rustc-check-cfg=cfg(wz_group_walk)");

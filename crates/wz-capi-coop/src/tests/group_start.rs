@@ -3351,7 +3351,7 @@ fn watch_ends(session: &WorldMember) -> Arc<Mutex<Vec<(LivelinessSampleKind, Str
 /// asked for no history, once, whenever in the meeting it is declared: before the node read the
 /// other's JOIN, whose answer is the JOIN the other knows it by, and after. No datagram is lost. The
 /// CONTROL is the token that stood before the other opened, which is told to none. Turned red by a
-/// declaration dropped for the want of a member at its address (`face_rejoin::Unmet`). Run under each
+/// declaration dropped for the want of a member at its address (`unmet::Unmet`). Run under each
 /// seed of `SEEDS`, at a JOIN each second and at zenoh-pico's interval.
 #[test]
 fn a_token_said_as_two_nodes_meet_is_told_whenever_it_is_said() {
@@ -3415,7 +3415,7 @@ fn a_subscriber_without_history_is_told_no_token_that_came_before_it() {
 
 /// What a node says before it is met is read in the order it was said: a token it takes back is told
 /// alive and gone, and one it leaves is told alone. Turned red by what came first of a node not met
-/// read last, or by its retractions dropped (`face_rejoin::Unmet`). Run under each seed of `SEEDS`.
+/// read last, or by its retractions dropped (`unmet::Unmet`). Run under each seed of `SEEDS`.
 #[test]
 fn what_a_node_said_before_it_was_met_is_read_in_its_order() {
     use LivelinessSampleKind::{Delete, Put};

@@ -2683,6 +2683,16 @@ impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink fo
         self.sink.sends(waits, step)
     }
 
+    #[cfg(wz_keeps_unmet)]
+    fn given(&self) -> crate::wire_id::EntityId {
+        self.sink.given()
+    }
+
+    #[cfg(wz_keeps_unmet)]
+    fn came_after(&mut self, given: crate::wire_id::EntityId) {
+        self.sink.came_after(given);
+    }
+
     fn room_for_member(&self) -> bool {
         self.sink.room_for_member()
     }
@@ -4866,6 +4876,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
     }
 
+    /// The last number the member in row `idx` said on the reliable channel of `priority`, or the one
+    /// before the first its JOIN said comes next: `None` for a row no member holds.
+    #[cfg(wz_keeps_unmet)]
+    pub(crate) fn last_heard(&self, idx: usize, priority: crate::qos::Priority) -> Option<sn::Sn> {
+        self.peers.get(idx)?.rx.gates().last(priority)
+    }
+
     /// The pool-slot index of the live peer at source address `src` — the
     /// multicast reassembly chain key ([`multicast_chain_key`]). `None` if
     /// no live peer is keyed there. The index is stable for the peer's
@@ -5613,6 +5630,12 @@ pub(crate) trait MemberChains<X> {
         face: crate::driver_loop::ChainFace<'_>,
         sink: &mut F,
     );
+    /// Where what a node declares before its JOIN is heard is kept, where these chains have a place
+    /// for it: the Router's have none.
+    #[cfg(wz_keeps_unmet)]
+    fn unmet(&mut self) -> Option<&mut crate::unmet::Unmet> {
+        None
+    }
 }
 
 #[cfg(all(
@@ -5761,6 +5784,14 @@ impl<X, R: MemberChains<X>, O: MemberChains<X>> MemberChains<X>
             _ => {}
         }
     }
+
+    #[cfg(wz_keeps_unmet)]
+    fn unmet(&mut self) -> Option<&mut crate::unmet::Unmet> {
+        match self {
+            Self::Router(_) => None,
+            Self::Own(own) => own.unmet(),
+        }
+    }
 }
 
 // No deadline: a member's partial message waits for its next fragment, or for its gate to clear
@@ -5887,6 +5918,11 @@ where
                 dropped,
             ));
         }
+    }
+
+    #[cfg(wz_keeps_unmet)]
+    fn unmet(&mut self) -> Option<&mut crate::unmet::Unmet> {
+        Some(&mut self.unmet)
     }
 }
 

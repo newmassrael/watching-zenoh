@@ -47,6 +47,8 @@ use crate::join_decode::{named_body, read_join};
 #[cfg(feature = "alloc")]
 use crate::link::RxBytes;
 use crate::member_row::MemberRow;
+#[cfg(wz_keeps_unmet)]
+use crate::multicast_dispatch::HeadIngest;
 #[cfg(feature = "reassembly")]
 use crate::multicast_dispatch::{ingest_multicast_fragment_in_place, LapseWalk, MemberChains};
 use crate::multicast_dispatch::{HeardJoin, JoinOutcome, JoinRefuse, JoinTerms};
@@ -699,6 +701,9 @@ struct FrameRead {
     // Read by the walk of a datagram a transport keeps, which a build without reassembly has none of.
     #[cfg(feature = "reassembly")]
     stopped_at: Option<usize>,
+    /// Whether the frame came from an address no member holds, so none of its records was read.
+    #[cfg(wz_keeps_unmet)]
+    unmet: bool,
     /// Where in the message the frame's records ended: the end of its unit, or a transport message
     /// of the same batch that follows its last record, which the walk reads on from.
     end: usize,
@@ -711,6 +716,8 @@ impl FrameRead {
             next,
             #[cfg(feature = "reassembly")]
             stopped_at: None,
+            #[cfg(wz_keeps_unmet)]
+            unmet: false,
             end: message.len(),
         }
     }
@@ -844,7 +851,13 @@ where
                 {
                     on_event.event(IterationEvent::FrameTurnedAway);
                 }
+                #[cfg(not(wz_keeps_unmet))]
                 return FrameRead::ended(MulticastRxNext::Done, bytes);
+                #[cfg(wz_keeps_unmet)]
+                return FrameRead {
+                    unmet: judged == HeadIngest::UnknownPeer,
+                    ..FrameRead::ended(MulticastRxNext::Done, bytes)
+                };
             }
         }
     }
@@ -867,8 +880,125 @@ where
         // Only a datagram a transport keeps is walked on from where the walk stopped.
         #[cfg(feature = "reassembly")]
         stopped_at: matches!(walked, Ok((_, true))).then_some(end),
+        #[cfg(wz_keeps_unmet)]
+        unmet: false,
         end,
     }
+}
+
+/// Keep what `frame` declares in `unmet`, its records `records` judged by `rules`: the declarations
+/// that answer no Interest, where no number of the `ring` is missing ahead of the frame, for
+/// `for_ms`. With one there is no room for, or a frame that does not decode, goes all that was kept
+/// of its node.
+#[cfg(wz_keeps_unmet)]
+#[cold]
+#[inline(never)]
+fn keep_unmet(
+    unmet: &mut crate::unmet::Unmet,
+    rules: crate::ext_admit::ChainRules,
+    frame: crate::unmet::UnmetFrame,
+    (ring, for_ms): (crate::sn::Sn, u64),
+    records: &[u8],
+) {
+    /// Takes one record, and says whether it is to be kept.
+    #[derive(Default)]
+    struct One {
+        taken: bool,
+        kept: bool,
+    }
+    impl EventSink for One {
+        fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+        fn record(&mut self, record: crate::driver_loop::InPlaceRecord<'_, '_>) {
+            use wz_codecs::declare::DeclareViewVariant as V;
+            self.taken = true;
+            self.kept = record.declare().is_some_and(|declare| {
+                let asked = declare.interest_id.as_option().copied();
+                !crate::extbound::answers_current_interest(asked)
+                    && !matches!(declare.body, V::CodecZenohDeclFinal(_))
+            });
+        }
+
+        fn takes_another(&mut self) -> bool {
+            !self.taken
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
+    }
+    unmet.outlive(frame.now_ms, for_ms);
+    if !unmet.follow(&frame, ring) {
+        return;
+    }
+    let mut rest = records;
+    loop {
+        #[cfg(feature = "transport-stats")]
+        let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
+        let mut walk = crate::driver_loop::LentWalk::new(
+            rules,
+            rest,
+            true,
+            crate::sn::to_wire(frame.sn),
+            frame.priority,
+            true,
+            #[cfg(feature = "transport-stats")]
+            &mut uncounted,
+        );
+        let mut one = One::default();
+        let read = one.walk_lent(&mut walk);
+        let Some((more, (record, behind))) = read
+            .ok()
+            .and_then(|(read, more)| Some((more, rest.split_at_checked(read)?)))
+        else {
+            break;
+        };
+        if one.kept && !unmet.keep(&frame, record) {
+            break;
+        }
+        if !more || record.is_empty() {
+            return;
+        }
+        rest = behind;
+    }
+    unmet.forget(frame.src);
+}
+
+/// Read what `unmet` keeps of the node at `src`, whose JOIN was just read: each run of declarations
+/// that ends at the number before the one the JOIN says comes next, as its frames came, told `on_event`
+/// with when they did ([`EventSink::came_after`]). Nothing where the JOIN made it no member, whose
+/// declarations stay for another.
+#[cfg(wz_keeps_unmet)]
+#[cold]
+#[inline(never)]
+fn hand_unmet<F, R, Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
+    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
+    unmet: &mut crate::unmet::Unmet,
+    src: SocketAddr,
+    (now_ms, for_ms): (u64, u64),
+    on_event: &mut F,
+    stats: &R,
+) where
+    F: EventSink + ?Sized,
+    R: MulticastStatsRecorder + ?Sized,
+{
+    let held = Held::of(&mut *on_event);
+    let Some(row) = dispatcher.get(held.hold()).row_of(src) else {
+        return;
+    };
+    unmet.outlive(now_ms, for_ms);
+    for (kept, records) in unmet.of(src) {
+        let mut held = Held::of(&mut *on_event);
+        let frame = &kept.frame;
+        let last = dispatcher.get(held.hold()).last_heard(row, frame.priority);
+        if last != Some(frame.sn) {
+            continue;
+        }
+        held.came_after(frame.given);
+        let place = (true, crate::sn::to_wire(frame.sn), frame.priority);
+        // Each was read whole as it was kept.
+        let _ = lend_member_records(dispatcher, Some(row), records, place, false, held, stats);
+    }
+    Held::of(on_event).came_after(crate::wire_id::EntityId::MAX);
+    unmet.forget(src);
 }
 
 /// Lend `records`, the records of a frame the member in row `peer_idx` of the table sent (`None`
@@ -1578,6 +1708,8 @@ where
         let rules = dispatcher.get(held.hold()).chain_rules();
         let used = match crate::unit_walk::read_head(rules, msg) {
             Head::Frame(head, payload_at) => {
+                #[cfg(wz_keeps_unmet)]
+                let (reliable, sn, priority) = (head.reliable, head.sn, head.priority());
                 let read = member_frame_in_place::<_, _, _, MAX_PEERS, true, _>(
                     dispatcher,
                     message,
@@ -1592,6 +1724,23 @@ where
                 if let Some(stopped) = read.stopped_at {
                     return ((), stopped, true);
                 }
+                #[cfg(wz_keeps_unmet)]
+                if let Some(unmet) = reasm.unmet().filter(|_| read.unmet && reliable) {
+                    let ring = crate::sn::mask_from_res(params.seq_num_res);
+                    keep_unmet(
+                        unmet,
+                        rules,
+                        crate::unmet::UnmetFrame {
+                            src,
+                            now_ms,
+                            priority,
+                            sn: crate::sn::from_wire(sn) & ring,
+                            given: Held::of(&mut *on_event).given(),
+                        },
+                        (ring, params.join_interval_ms),
+                        msg.get(payload_at..).unwrap_or_default(),
+                    );
+                }
                 match read.next {
                     MulticastRxNext::Done => read.end,
                     MulticastRxNext::Close | MulticastRxNext::Fragment => msg.len(),
@@ -1599,6 +1748,22 @@ where
             }
             Head::Fragment(head, payload_at) => {
                 stats.transport_message_received();
+                // Nothing of it is kept, and what was kept of its node still runs up to its number.
+                #[cfg(wz_keeps_unmet)]
+                if let Some(unmet) = reasm
+                    .unmet()
+                    .filter(|unmet| head.reliable && unmet.holds(src))
+                {
+                    let ring = crate::sn::mask_from_res(params.seq_num_res);
+                    let frame = crate::unmet::UnmetFrame {
+                        src,
+                        now_ms,
+                        priority: head.priority(),
+                        sn: crate::sn::from_wire(head.sn) & ring,
+                        given: 0,
+                    };
+                    unmet.follow(&frame, ring);
+                }
                 stage_member_fragment::<_, MAX_PEERS, _, _, _, _>(
                     dispatcher,
                     reasm,
@@ -1627,7 +1792,14 @@ where
                         );
                         msg.len()
                     }
-                    _ => read.step(msg).unwrap_or(msg.len()),
+                    _ => {
+                        #[cfg(wz_keeps_unmet)]
+                        if let Some(unmet) = reasm.unmet().filter(|unmet| unmet.holds(src)) {
+                            let kept = (now_ms, params.join_interval_ms);
+                            hand_unmet(dispatcher, unmet, src, kept, on_event, stats);
+                        }
+                        read.step(msg).unwrap_or(msg.len())
+                    }
                 }
             }
             // A group member has no session to end its batch by: the reason and the decode's

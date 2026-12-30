@@ -1599,6 +1599,9 @@ struct GroupHold<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     /// are told gone and their rows stay (`TokenNews::keeps`).
     #[cfg(feature = "liveliness")]
     keeps: bool,
+    /// The last entity id handed out as the records being handed came (`EventSink::came_after`).
+    #[cfg(feature = "liveliness")]
+    given: wz_session_core::wire_id::EntityId,
     /// Whether the token handed last waits for the id it names, held on another key
     /// (`DirectSink::declare_renumbered`).
     #[cfg(feature = "liveliness")]
@@ -1762,6 +1765,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 left: false,
                 #[cfg(feature = "liveliness")]
                 keeps: false,
+                #[cfg(feature = "liveliness")]
+                given: wz_session_core::wire_id::EntityId::MAX,
                 #[cfg(feature = "liveliness")]
                 id_held: core::cell::Cell::new(false),
                 answered: 0,
@@ -4472,6 +4477,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             (room.owed, room.returned) = self.answers_a_return(declare);
             room.news
                 .keeps(self.group.as_ref().is_some_and(|group| group.keeps));
+            #[cfg(feature = "group")]
+            if let Some(group) = &self.group {
+                room.news.came_after(group.given);
+            }
         }
         let moved = self.declare(&mut core.0, declare, Some(&mut room));
         if matches!(room.lent, TokenLent::Nothing) {
@@ -4857,6 +4866,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// changes held untold takes room for that row's two (`FacePlane::room_for`), of the heap as
     /// the row is, so a change of the member is never refused a seat. Where the heap refuses it,
     /// the JOIN is refused as the table's own row would be.
+    #[cfg(all(feature = "group", feature = "liveliness"))]
+    fn given(&self) -> wz_session_core::wire_id::EntityId {
+        let last = |core: &EngineState<L, C, Abi>| tables(&core.app).last_entity_id();
+        #[cfg(feature = "threads")]
+        let held = self.held.as_ref().map(|held| last(&held.0));
+        #[cfg(not(feature = "threads"))]
+        let held = None;
+        // A session that closed hands out no more.
+        held.or_else(|| self.engine.live().map(|held| last(&held.0)))
+            .unwrap_or(wz_session_core::wire_id::EntityId::MAX)
+    }
+
+    #[cfg(all(feature = "group", feature = "liveliness"))]
+    fn came_after(&mut self, given: wz_session_core::wire_id::EntityId) {
+        if let Some(group) = &mut self.group {
+            group.given = given;
+        }
+    }
+
     #[cfg(all(feature = "group", feature = "connectivity"))]
     fn room_for_member(&self) -> bool {
         self.engine.faces.room_for(1)

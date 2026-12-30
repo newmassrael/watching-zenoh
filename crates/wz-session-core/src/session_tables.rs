@@ -11832,6 +11832,9 @@ enum FanReach {
     /// that asked for history.
     Tokens {
         historical: bool,
+        /// The last entity id handed out as the token came ([`PinnedFanOut::came_after`]).
+        #[cfg(wz_keeps_unmet)]
+        given: EntityId,
         /// What the token came over.
         #[cfg(feature = "link-sets")]
         over: TokenOver,
@@ -11886,6 +11889,8 @@ impl FanReach {
             }
             Self::Tokens {
                 historical,
+                #[cfg(wz_keeps_unmet)]
+                given,
                 #[cfg(feature = "link-sets")]
                 over,
                 #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))]
@@ -11902,7 +11907,10 @@ impl FanReach {
                 };
                 #[cfg(all(feature = "liveliness-by-key", not(feature = "link-sets")))]
                 let through = through && !beside;
-                handed(row, KindRecord::Token) && through && (!historical || row.stated.history)
+                let live = !historical;
+                #[cfg(wz_keeps_unmet)]
+                let live = live && row.id <= given;
+                handed(row, KindRecord::Token) && through && (row.stated.history || live)
             }
         }
     }
@@ -12064,6 +12072,8 @@ impl<'k> PinnedFanOut<'k> {
             planned: None,
             reach: FanReach::Tokens {
                 historical,
+                #[cfg(wz_keeps_unmet)]
+                given: EntityId::MAX,
                 #[cfg(feature = "link-sets")]
                 over: TokenOver::Face,
                 #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))]
@@ -12075,6 +12085,17 @@ impl<'k> PinnedFanOut<'k> {
             face: FaceLink::UNNAMED,
             place: PinPlace::START,
         }
+    }
+
+    /// This walk, of a peer's token that came once the session had handed out the entity id `given` and
+    /// is read now, as its node is known by now: a row declared since that asked for no history is told
+    /// nothing of a token that came before it, and one that asked for it is told it with the others.
+    #[cfg(wz_keeps_unmet)]
+    pub fn came_after(mut self, given: EntityId) -> Self {
+        if let FanReach::Tokens { given: held, .. } = &mut self.reach {
+            *held = given;
+        }
+        self
     }
 
     /// This walk, of the session's own token declared under `id` and pinned under a later hold: a
