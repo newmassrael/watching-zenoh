@@ -1696,7 +1696,6 @@ mod tests {
     use crate::multicast_join::encode_join;
     use crate::sn::{mask_from_res, MulticastTxConduits};
     use alloc::collections::VecDeque;
-    use alloc::format;
     use alloc::vec::Vec;
     use core::net::{IpAddr, Ipv4Addr};
     use wz_codecs::whatami::WhatAmI;
@@ -2596,7 +2595,8 @@ mod tests {
             ] {
                 // With no wait the first datagram is read at the step's reading.
                 let reads = reads + usize::from(!waits && reads != HELD && most == HELD);
-                let case = format!("waits {waits}, of {most}, by {ends_us}, a turn at {owed_at}");
+                let case =
+                    alloc::format!("waits {waits}, of {most}, by {ends_us}, a turn at {owed_at}");
                 let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
                 let mut wire = Wire {
                     keeps: true,
