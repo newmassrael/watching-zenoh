@@ -4172,6 +4172,19 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
     }
 
+    /// The time now, where the group's members may have let go of this node by it
+    /// (`OwnDues::may_be_let_go`): read off the clock under the row's send place, and judged by the
+    /// dues as they stood before the sends under way, whose stamp would hide the silence they end.
+    #[cfg(wz_group_beside)]
+    #[inline(always)]
+    fn let_go_by(&self) -> Option<u64> {
+        let kept = self.steps.dues.get();
+        let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
+        (kept.next)
+            .may_be_let_go(self.row.params(), kept.interval_ms, now_ms)
+            .then_some(now_ms)
+    }
+
     /// Make the group's own sends that are due, a JOIN first, where its members may have let go of
     /// this node (`OwnDues::may_be_let_go`): what a thread kept from running past the lease sends
     /// next would reach no member, and its sender would be answered that it went. Read off the clock
@@ -4179,9 +4192,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     #[cfg(wz_group_beside)]
     #[inline(always)]
     fn join_if_let_go(&self) {
-        let kept = self.steps.dues.get();
-        let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
-        if (kept.next).may_be_let_go(self.row.params(), kept.interval_ms, now_ms) {
+        if let Some(now_ms) = self.let_go_by() {
             self.keep_beside(now_ms);
         }
     }
@@ -4837,9 +4848,16 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// A step's own sends at its due: the group's JOIN where `join`, then the end of its link's
     /// keep-alive tick where `end_tick`, whose rule reads the JOIN as speech. What the link takes
     /// neither of is owed the session's next step.
+    ///
+    /// The JOIN goes too where the members may have let go of this node ([`Self::let_go_by`]), whatever
+    /// time the caller judged by: its thread may have been kept from running since, waiting for the
+    /// place or in it, and the group is told nothing by the KeepAlive that ends such a silence, whose
+    /// stamp has the group look as if it had heard this node all along.
     // Out of line: reached through a lent closure, whose vtable's two entries would each inline it.
     #[inline(never)]
     fn own_sends(&self, join: bool, end_tick: Option<TickEnd<'_>>) {
+        #[cfg(wz_group_beside)]
+        let join = join || self.let_go_by().is_some();
         if join {
             let _ = self.join_or_owe();
         }
@@ -4855,6 +4873,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             // what it says next, or at the session's next step, speech as a KeepAlive.
             if tick.refused {
                 self.cells().ask_join();
+            }
+            // Kept from running between the look above and the KeepAlive.
+            #[cfg(wz_group_beside)]
+            if !join && !tick.refused && self.let_go_by().is_some() {
+                let _ = self.join_or_owe();
             }
         }
     }
@@ -4918,11 +4941,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
         if now_ms >= kept.next.join_ms.min(kept.next.alive_ms) {
             self.drive_held();
-            let params = self.row.params();
-            let let_go = (kept.next).may_be_let_go(params, kept.interval_ms, now_ms);
-            let beacon_due = now_ms >= kept.next.join_ms;
-            if beacon_due {
-                kept.next.join_ms = next_due(kept.next.join_ms, now_ms, params.join_interval_ms);
+            let join = now_ms >= kept.next.join_ms;
+            if join {
+                let interval_ms = self.row.params().join_interval_ms;
+                kept.next.join_ms = next_due(kept.next.join_ms, now_ms, interval_ms);
             }
             let mut alive_ms = kept.next.alive_ms;
             let end_tick = (now_ms >= alive_ms).then(|| {
@@ -4933,7 +4955,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
                     next_ms: &mut alive_ms,
                 }
             });
-            self.own_sends(beacon_due || let_go, end_tick);
+            self.own_sends(join, end_tick);
             kept.next.alive_ms = alive_ms;
             self.steps.dues.set(kept);
         }

@@ -757,6 +757,85 @@ fn the_first_put_after_a_silence_past_the_lease_is_heard() {
     });
 }
 
+/// Wherever the thread that makes a group's own sends, or a put, is kept from running for longer than
+/// the lease, with the group's send place in its hands, what the session puts next is heard: at each
+/// read it makes of the clock in turn, the other member letting go of it meanwhile. A put kept from
+/// running inside its own send is the one that may be lost, not the one behind it. The CONTROL is that
+/// the other member let go of the session each time. Turned red by a KeepAlive sent late, whose stamp
+/// ends the silence for the sends behind it, judged by the time its step or its keeper read before
+/// (`GroupTx::own_sends`).
+#[cfg(all(wz_keeps_between, feature = "keep-alive-after-send"))]
+#[test]
+fn what_follows_a_send_kept_from_running_past_the_lease_is_heard() {
+    use wz_session_core::policy::KeepAlivePace;
+
+    /// The lease and the time between two JOINs, whose next is out of the test's reach.
+    const TERMS: (u64, u64) = (1_000, 600_000);
+    /// Until the session's KeepAlive is due and the lease has not run out.
+    const QUIET_MS: u64 = 500;
+    const KEPT_MS: u64 = 1_100;
+    /// What is kept from running.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Kept {
+        Step,
+        Put,
+    }
+
+    each_seed(|seed| {
+        for (kept, pace) in [
+            (Kept::Step, KeepAlivePace::AfterLastSend),
+            (Kept::Step, KeepAlivePace::Tick),
+            (Kept::Put, KeepAlivePace::AfterLastSend),
+        ] {
+            for reads_before in 0.. {
+                let sim = Sim::new(seed);
+                let own = member(&sim, 2, OWN, TERMS, |policy| {
+                    read_alone(policy);
+                    policy
+                        .select_keep_alive_pace(pace)
+                        .expect("a build of keep-alive-after-send holds both");
+                });
+                let other = member(&sim, 4, OTHER, TERMS, |_| {});
+                let _handed = sim.beside(&other);
+                sim.reads_until(&own, "the members to know each other", || {
+                    holds_it(&other) && own.group_member_zids() == [vec![OTHER; 4]]
+                });
+                let heard = Arc::<AtomicUsize>::default();
+                let into = heard.clone();
+                subscribe(&other, OUT, move |_| {
+                    into.fetch_add(1, Ordering::SeqCst);
+                });
+                sim.rest(&own);
+                if kept == Kept::Step {
+                    sim.advance_ms(QUIET_MS);
+                }
+                let hears = EngineHold::downgrade(&other);
+                sim.stall_at_read(reads_before, KEPT_MS, move || {
+                    let hears = hears.upgrade().expect("the other member");
+                    assert!(!holds_it(&hears), "CONTROL: the lease ran out");
+                });
+                match kept {
+                    Kept::Step => sim.rest(&own),
+                    Kept::Put => put(&own, KEY),
+                }
+                let stalled = sim.stalled();
+                put(&own, OUT);
+                put(&own, OUT);
+                sim.reads_until(
+                    &own,
+                    &format!("the puts behind a {kept:?} kept at read {reads_before} ({pace:?})"),
+                    || heard.load(Ordering::SeqCst) == 2,
+                );
+                SessionDrive::close(&*own);
+                if !stalled {
+                    assert_ne!(reads_before, 0, "CONTROL: the {kept:?} reads the clock");
+                    break;
+                }
+            }
+        }
+    });
+}
+
 /// A session no thread ran for longer than its lease hears what its members sent meanwhile, each of
 /// them, and holds them still: it reads what waits at its socket before it judges them silent.
 /// Turned red by a step that judges its members after the first datagram, which lets go of every
