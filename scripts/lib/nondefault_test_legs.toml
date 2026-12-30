@@ -3892,6 +3892,23 @@
 "wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb std" = ""
 "wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb threads" = ""
 
+# Those held for the answer to the session's own get (`local-queryable`), over while its thread keeps
+# the hold of every link's transmit (`transmit-hold`).
+"wz-capi-coop:tests::held_puts::puts_held_for_an_own_get_ended_under_the_hold:49e67941" = "wz-capi-coop|hook|tests::held_puts::puts_held_for_an_own_get_ended_under_the_hold|"
+"wz-capi-coop:tests::held_puts::puts_held_for_an_own_get_ended_under_the_hold:49e67941 -default" = ""
+"wz-capi-coop:tests::held_puts::puts_held_for_an_own_get_ended_under_the_hold:49e67941 key-matching-listener" = ""
+"wz-capi-coop:tests::held_puts::puts_held_for_an_own_get_ended_under_the_hold:49e67941 link-facts" = ""
+"wz-capi-coop:tests::held_puts::puts_held_for_an_own_get_ended_under_the_hold:49e67941 listen" = ""
+"wz-capi-coop:tests::held_puts::puts_held_for_an_own_get_ended_under_the_hold:49e67941 local-queryable" = ""
+"wz-capi-coop:tests::held_puts::puts_held_for_an_own_get_ended_under_the_hold:49e67941 push" = ""
+"wz-capi-coop:tests::held_puts::puts_held_for_an_own_get_ended_under_the_hold:49e67941 query" = ""
+"wz-capi-coop:tests::held_puts::puts_held_for_an_own_get_ended_under_the_hold:49e67941 queryable" = ""
+"wz-capi-coop:tests::held_puts::puts_held_for_an_own_get_ended_under_the_hold:49e67941 reader-never-waits" = ""
+"wz-capi-coop:tests::held_puts::puts_held_for_an_own_get_ended_under_the_hold:49e67941 replay-cache" = ""
+"wz-capi-coop:tests::held_puts::puts_held_for_an_own_get_ended_under_the_hold:49e67941 std" = ""
+"wz-capi-coop:tests::held_puts::puts_held_for_an_own_get_ended_under_the_hold:49e67941 threads" = ""
+"wz-capi-coop:tests::held_puts::puts_held_for_an_own_get_ended_under_the_hold:49e67941 transmit-hold" = ""
+
 # What a run of them left as a callback keeps the hold of every link's transmit (`transmit-hold`).
 "wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941" = "wz-capi-coop|hook|tests::held_puts::puts_left_as_a_callback_keeps_the_hold|"
 "wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 -default" = ""

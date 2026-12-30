@@ -28265,9 +28265,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn run_waiting(&self, query: Option<wz_capi_port::QueryRow>, quiet: bool) {
         use wz_session_core::after_answer::OverAsk;
         // What a run sends would wait for the hold of every link this thread keeps, so what waits runs
-        // as it lets go (`Self::hold_transmit`). The end of a query no link brought is named once, so
-        // what waits for that runs here all the same.
-        if query.is_none() && self.keeps_transmit() {
+        // as it lets go (`Self::hold_transmit`), which names no query: an end named once is told here.
+        if self.keeps_transmit() {
+            if let Some(query) = query {
+                self.answered.end_told(query);
+            }
             return;
         }
         let names = |row: wz_capi_port::QueryRow| match query {
