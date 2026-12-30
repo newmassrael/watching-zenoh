@@ -895,7 +895,7 @@ pub(super) enum RoomWord {
     None,
     /// A get left it.
     Came,
-    /// None did by the deadline of the last get it refused.
+    /// None did by the deadline of the last get it refused, nor did a node one waits for, or none can.
     Over,
 }
 
@@ -941,6 +941,13 @@ pub(super) enum AskedMore {
 #[cfg(feature = "engine-host")]
 fn is_come(by: u32, now_ms: u64) -> bool {
     (now_ms as u32).wrapping_sub(by) as i32 >= 0
+}
+
+/// The millisecond `by` names by its low bits, or `now_ms` where it is come.
+#[cfg(feature = "engine-host")]
+fn instant(by: u32, now_ms: u64) -> u64 {
+    let left = by.wrapping_sub(now_ms as u32) as i32;
+    now_ms.saturating_add(u64::from(left.max(0) as u32))
 }
 
 /// What is so and what is not of one holder, a bit for each, so a holder of many says all of them in
@@ -2692,6 +2699,10 @@ impl State {
     /// ([`Self::asks_holed`]).
     #[cfg(feature = "engine-host")]
     const BRINGS: Marks = Marks(1 << 5);
+    /// A get of the history was cut from its node, and no node came since to ask it of: it comes short
+    /// once the wait for one is over ([`Self::history_cut`]).
+    #[cfg(feature = "engine-host")]
+    const CUT: Marks = Marks(1 << 6);
 }
 
 impl State {
@@ -4582,6 +4593,7 @@ impl State {
         let takes = self.marks.has(Self::HISTORY_OWED) && self.global_pending_queries == 1;
         if takes {
             self.marks.set(Self::HISTORY_OWED, false);
+            self.unheard.set(Self::CUT, false);
             self.global_pending_queries = 2;
             // Every node there is is asked by it.
             if self.marks.take(Self::AWAITS_LATER) {
@@ -4701,6 +4713,49 @@ impl State {
         waits.then_some(by)
     }
 
+    /// A get of a history lost its node before it answered, at `now_ms`: the history comes short unless
+    /// a node comes to ask it of ([`Self::wait_ends`]), and the answer is the millisecond by when, past
+    /// the get's last answer or its asking by what the get would have waited. None where it is asked for
+    /// again already, or is counted.
+    #[cfg(feature = "engine-host")]
+    #[cold]
+    pub(super) fn history_cut(&mut self, now_ms: u64) -> Option<u64> {
+        let waits = self.marks.has(Self::AWAITS_NODE) && !self.marks.has(Self::HISTORY_OWED);
+        if !waits || self.unheard.has(Self::UNHEARD) {
+            return None;
+        }
+        self.unheard.set(Self::CUT, true);
+        let by = self.cut_over_by();
+        self.note_owed(by);
+        Some(instant(by, now_ms))
+    }
+
+    /// The low bits of the millisecond a cut history came short at ([`Self::history_cut`]).
+    #[cfg(feature = "engine-host")]
+    fn cut_over_by(&self) -> u32 {
+        self.stirred.wrapping_add(self.patience_ms)
+    }
+
+    /// Count the history that was cut short once the time of it is come at `now_ms`, or, by `room`'s
+    /// word, no node comes any more. The answer is the millisecond the subscriber is to be told by of
+    /// what waits for a node yet, as its engine tells once, and the end of any get may be what it told
+    /// of. None where nothing does.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn wait_ends(&mut self, now_ms: u64, room: RoomWord) -> Option<u64> {
+        if self.unheard.has(Self::CUT) {
+            let by = self.cut_over_by();
+            if room == RoomWord::Over || is_come(by, now_ms) {
+                self.count_unheard();
+            } else {
+                self.note_owed(by);
+            }
+        }
+        let by = self
+            .recoveries_owed
+            .filter(|_| self.marks.has(Self::AWAITS_NODE))?;
+        Some(instant(by, now_ms))
+    }
+
     /// A get of every publisher's history ran out of its time: the next node that comes is asked, of
     /// it alone, as the one that said nothing may be the one that comes back. Once, and not where
     /// every node is to be asked as one comes ([`Self::await_node`]).
@@ -4759,6 +4814,7 @@ impl State {
         if !self.marks.take(Self::AWAITS_NODE) {
             return;
         }
+        self.unheard.set(Self::CUT, false);
         let mut slot = 0;
         while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
             if matches!(source, SourceKey::Timestamped(_)) && state.owed == Owes::Node {
@@ -4781,6 +4837,7 @@ impl State {
     /// where what went for the room alone was asked for: each of those is counted as it does not come.
     #[cfg(feature = "engine-host")]
     pub(super) fn count_unheard(&mut self) {
+        self.unheard.set(Self::CUT, false);
         if self.unheard.has(Self::UNHEARD) {
             return;
         }
@@ -5091,8 +5148,7 @@ impl State {
     #[cfg(feature = "engine-host")]
     pub(super) fn told_by(&self, now_ms: u64) -> Option<u64> {
         let by = self.recoveries_owed.filter(|_| self.is_watching())?;
-        let left = by.wrapping_sub(now_ms as u32) as i32;
-        Some(now_ms.saturating_add(u64::from(left.max(0) as u32)))
+        Some(instant(by, now_ms))
     }
 
     /// Whether the gets of every publisher's history that are out fell silent by `now_ms`: `None`
@@ -5365,7 +5421,7 @@ impl State {
             if !matches!(key, SourceKey::Sequenced(_)) {
                 // What it holds back waits for a node every history is asked of
                 // ([`Self::await_node`]).
-                if !is_come(by, now_ms) {
+                if room != RoomWord::Over && !is_come(by, now_ms) {
                     self.note_owed(by);
                     continue;
                 }
@@ -5376,7 +5432,7 @@ impl State {
             let left = by.wrapping_sub(now_ms as u32);
             if state.owed == Owes::Node {
                 let waits = state.held.len() != 0 || state.went.has(SourceState::FILLS);
-                if is_come(by, now_ms) || !waits {
+                if room == RoomWord::Over || is_come(by, now_ms) || !waits {
                     state.owed = Owes::Nothing;
                     if waits && !state.delivers() {
                         self.count_unheard();
