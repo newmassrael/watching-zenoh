@@ -10763,6 +10763,14 @@
 "wz-runtime-coop:stream_link::tests:::c4578ed0 session-unicast" = ""
 "wz-runtime-coop:stream_link::tests:::c4578ed0 transport-lowlatency" = ""
 
+# A Close behind the header of its batch, on a link that compresses, whose ring its frames fill or whose
+# stream holds part of one: kept as the bare one of the leg below is.
+"wz-runtime-coop:stream_link::tests::a_close_:66349932" = "wz-runtime-coop|hook|stream_link::tests::a_close_|"
+"wz-runtime-coop:stream_link::tests::a_close_:66349932 alloc" = ""
+"wz-runtime-coop:stream_link::tests::a_close_:66349932 close-tells-peers" = ""
+"wz-runtime-coop:stream_link::tests::a_close_:66349932 session-unicast" = ""
+"wz-runtime-coop:stream_link::tests::a_close_:66349932 transport-compression" = ""
+
 # A Close on a ring of several records whose frames fill it, in a build whose sessions tell their
 # end (`close-tells-peers`): kept behind them all. The leg below is the ring of one record.
 "wz-runtime-coop:stream_link::tests::a_close_:9a923a6d" = "wz-runtime-coop|hook|stream_link::tests::a_close_|"
