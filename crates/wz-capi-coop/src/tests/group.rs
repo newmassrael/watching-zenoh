@@ -8228,6 +8228,66 @@ mod mapped {
         });
     }
 
+    /// A member that joins late and asks for no key expression is told those that stand, and until it is
+    /// a put names its key whole, as the member knows no id of it. The CONTROL is one that asks, whose
+    /// answer tells it the key: a put behind it names the key by its id. Turned red by an id said to a
+    /// member not told it (`GroupTx::owes_telling`), or by an ask that leaves the group taken as owed
+    /// the keys (`GroupNotes::note_asked`). Run under each seed of `SEEDS`.
+    #[cfg(all(feature = "push", feature = "interest-answer"))]
+    #[test]
+    fn a_put_names_its_key_whole_until_a_late_member_was_told_it() {
+        use crate::tests::group_wire::{beacon, hand_in};
+        use wz_session_core::frame_encode::encode_frame_with_interest;
+        use wz_session_core::interest_build::{build_interest_propagated_as, InterestKinds};
+        use wz_session_core::publish_options::PublishOptions;
+        const KEY: &str = "demo/mapped/late";
+        const LATE: u8 = 9;
+        each_seed(|seed| {
+            for asks in [false, true] {
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let member = open_mapped_in(&turns, &network, 1).expect("the member joins");
+                let held = member
+                    .acquire_keyexpr(KEY)
+                    .expect("a session with ids left declares a keyexpr");
+                let wire = WireKey::aliased(crate::tests::held_mapping(&held), None);
+                turns.for_ms(300);
+                // Whether the put's datagrams carry the key's text, those of the keys told left out.
+                let put_whole = || {
+                    network.datagrams.lock().unwrap().clear();
+                    let opts = PublishOptions::put().with_locality(Locality::Remote);
+                    member
+                        .publish_on_wire_all(KEY, &wire, b"value", &opts)
+                        .expect("a put the group carries");
+                    let sent = network.datagrams.lock().unwrap();
+                    let puts = sent
+                        .iter()
+                        .filter(|(_, sent)| sent.windows(5).any(|at| at == b"value"));
+                    puts.map(|(_, sent)| sent.windows(KEY.len()).any(|at| at == KEY.as_bytes()))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(put_whole(), [false], "CONTROL: nobody is met");
+                hand_in(&network, 1, LATE, &beacon(LATE));
+                if asks {
+                    let kinds = InterestKinds::KEYEXPRS;
+                    let ask = build_interest_propagated_as(1, kinds, false, true, false, None)
+                        .expect("an Interest the codec holds");
+                    let ask = encode_frame_with_interest(0, ask, true);
+                    hand_in(&network, 1, LATE, &ask);
+                }
+                network.datagrams.lock().unwrap().clear();
+                turns.until("the member's JOIN to be answered", || {
+                    !network.datagrams.lock().unwrap().is_empty()
+                });
+                assert_eq!(put_whole(), [!asks], "seed {seed:#x}, it asks: {asks}");
+                turns.for_ms(300);
+                assert_eq!(put_whole(), [false], "it was told, it asks: {asks}");
+                held.release(&*member);
+                SessionDrive::close(&*member);
+            }
+        });
+    }
+
     /// A write filter's Interest ends on the group from the filter's row as it goes: one datagram
     /// leaves at the filter's declaration, its Interest, and one at its undeclaration, the Interest's
     /// Final by the id the row held, with no list of what asked the group kept beside the session's

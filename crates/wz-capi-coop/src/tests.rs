@@ -9183,6 +9183,16 @@ mod group_word;
     feature = "queryable"
 ))]
 mod group_restarted;
+// What a member that joins late is told of what a session declared before.
+#[cfg(all(
+    feature = "group",
+    feature = "app-transport",
+    feature = "interest-answer",
+    feature = "liveliness",
+    feature = "multicast-beside-unicast",
+    feature = "queryable"
+))]
+mod group_late;
 // What a test plays a group's member by on the wire.
 #[cfg(all(
     feature = "group",
