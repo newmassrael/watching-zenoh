@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The release commit moves once more, so that the package of a 32-bit Linux host builds.
+
+ca64516cb5b did not compile for i686 Linux: a constant assertion on the size of a group's row took a u64 to be aligned to its size, and that target aligns it to four bytes. The owner asked for the repair in this release. Nothing else enters.
+'''
+changes = '''
+- The assertion says the size of the row's words by the alignment the target gives a u64; on a target that aligns it to eight bytes it says what it said.
+- The lookup's tests align their socket as the target aligns a u64, so the engine's tests build for a 32-bit Linux.
+'''
+verification = '''
+- The library of the delivered form builds for i686-unknown-linux-gnu in release at 8c25e9ba102, where ca64516cb5b did not compile; the package's type check of that platform passes there too.
+- The 64-bit Linux libraries of both forms, one thread and many, were built at 8c25e9ba102 and are the same bytes as those of 081aa5e5650 in every section compared, .text and .rodata among them.
+- The engine's and the C ABI's own tests on a 32-bit Linux were started and had not ended as this was written.
+'''
+carry = '''
+- A blocking put beside a full group and a full link waits its limit twice; the repair lands after this.
+- A session whose open returned before its links may bring its first link up one wait of the reader late; no call that meets it is known.
+'''
