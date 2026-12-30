@@ -746,6 +746,13 @@ impl Debts {
         self.0 & FINAL != 0
     }
 
+    /// Whether a refused Request's Final whose wait for room was settled is all the face owes within a
+    /// wait: it waits for the room, or for a row that comes free.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn waits_for_row(self) -> bool {
+        self.0 & (OWES | LATE) == FINAL | LATE
+    }
+
     /// Whether the read may have kept Requests of the face's link ([`OwesMark::keep_requests`]).
     #[cfg(wz_owes_answers)]
     #[inline(always)]

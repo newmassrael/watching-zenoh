@@ -590,6 +590,160 @@ fn a_final_owed_keeps_its_row_until_its_link_takes_it() {
     );
 }
 
+/// The Finals owed at place 3, taken one by one as a link that has room does: the request id of each,
+/// whether its query was refused, and whether an Err leaves before it.
+fn take_ends(holds: &mut FinalHolds<Lent>) -> std::vec::Vec<(RequestId, bool, bool)> {
+    let mut taken = std::vec::Vec::new();
+    while let Some(owed) = holds.row_final_at(3) {
+        taken.push((owed.of.rid(), owed.of.is_refusal(), owed.untold));
+        assert!(holds.final_left(&owed.of), "one owed");
+    }
+    assert!(!holds.has_unsent());
+    taken
+}
+
+/// A Request that finds every row held by Finals owed takes one, those numbered one after another then
+/// owed by one row, whatever the order their queries were over in; each is owed until it left, once,
+/// behind the Err its own answer ends with. The CONTROL is that every row was taken. Turned red by a
+/// Final lost or owed twice by the row that joins it, or by one joined to a Final that ends otherwise.
+#[test]
+fn a_request_takes_a_row_where_the_finals_owed_follow_one_another() {
+    const ROWS: u32 = 4;
+    for order in 0..24u32 {
+        for cut in 0..1u32 << ROWS {
+            let mut holds = holds(ROWS as usize);
+            for rid in 0..ROWS {
+                assert!(holds.arrive(1, rid, 3));
+                if cut >> rid & 1 == 1 {
+                    holds.refuse_reply(1, rid, REPLY);
+                }
+            }
+            assert!(!holds.has_room(), "CONTROL");
+            let (mut left, mut digits) = (std::vec::Vec::from_iter(0..ROWS), order);
+            while !left.is_empty() {
+                let rid = left.remove(digits as usize % left.len());
+                digits /= left.len() as u32 + 1;
+                holds.keeping_finals(|holds| holds.end_owing(1, rid, QosLevel::DEFAULT));
+            }
+            let says = |rid: u32| cut >> rid & 1 == 1;
+            // A build that writes no Err ends a query cut short with no Final.
+            let owed: std::vec::Vec<_> = (0..ROWS)
+                .filter(|&rid| cfg!(feature = "query-reply-err") || !says(rid))
+                .collect();
+            let joins =
+                owed.len() < ROWS as usize || (1..ROWS).any(|rid| says(rid) == says(rid - 1));
+            assert_eq!(
+                holds.arrive(1, ROWS, 3),
+                joins,
+                "order {order}, cut {cut:b}"
+            );
+            assert!((0..ROWS).all(|rid| holds.has_row(1, rid) == owed.contains(&rid)));
+            holds.close(1, ROWS);
+            let ends: std::vec::Vec<_> = owed.iter().map(|&rid| (rid, false, says(rid))).collect();
+            assert_eq!(take_ends(&mut holds), ends, "order {order}, cut {cut:b}");
+        }
+    }
+}
+
+/// With every row held by Finals that do not follow one another, the Final of a refused Request numbered
+/// next after one like it, or next before it, is owed by that row, and one next to none has no place,
+/// whichever comes first; a query still answered lets go of none. Turned red by a Final kept over
+/// another's row, or by one that joins a Final of another link, place, priority or end.
+#[test]
+fn a_refused_requests_final_joins_the_one_it_follows_or_goes_before() {
+    let end = |rid| UnsentFinal::of(1, rid, 3, QosLevel::DEFAULT).refusal();
+    let next_to = [(11, true), (19, true), (15, false)];
+    for first in 0..next_to.len() {
+        let mut holds = holds(4);
+        assert!(holds.arrive(1, 12, 3), "a query still answered");
+        for rid in [10, 20, 30] {
+            assert!(holds.keep_end(&end(rid)));
+        }
+        for nth in 0..next_to.len() {
+            let (rid, placed) = next_to[(first + nth) % next_to.len()];
+            assert_eq!(holds.keep_end(&end(rid)), placed, "{rid}");
+        }
+        let urgent = QosLevel::DEFAULT.with_priority(crate::qos::Priority::RealTime);
+        for other in [
+            UnsentFinal::of(1, 31, 3, QosLevel::DEFAULT),
+            UnsentFinal::of(1, 31, 3, urgent).refusal(),
+            UnsentFinal::of(1, 31, 4, QosLevel::DEFAULT).refusal(),
+            UnsentFinal::of(2, 31, 3, QosLevel::DEFAULT).refusal(),
+            end(31).cut(),
+            end(13),
+        ] {
+            assert!(!holds.keep_end(&other), "{other:?}");
+        }
+        let mut ends = take_ends(&mut holds);
+        ends.sort_unstable();
+        assert_eq!(ends, [10, 11, 19, 20, 30].map(|rid| (rid, true, false)));
+        assert!(holds.place_of(1, 12).is_some(), "it is answered still");
+    }
+}
+
+/// The Err of the first of several Finals one row owes, once it left, is owed no more, and those of the
+/// next ones are; and a row owes the Finals of as many queries as it counts, the one past them being
+/// another row's. Turned red by an Err told that is owed again or taken for the next one's, or by a
+/// count that comes round.
+#[test]
+fn the_errs_of_the_finals_a_row_owes_leave_one_by_one() {
+    let end = |rid| UnsentFinal::of(1, rid, 3, QosLevel::DEFAULT);
+    let mut holds = holds(2);
+    let first = u32::MAX - 100;
+    for nth in 0..256 {
+        assert!(holds.keep_end(&end(first.wrapping_add(nth)).refusal()));
+        assert_eq!(holds.len(), 1, "one row");
+    }
+    assert!(holds.keep_end(&end(first.wrapping_add(256)).refusal()));
+    assert_eq!(holds.len(), 2, "past the count of one");
+    let told = holds.row_final_at(3).expect("the first owed").of;
+    assert_eq!((told.rid(), told.is_refusal()), (first, true));
+    holds.cut_told(&told);
+    let ends = take_ends(&mut holds);
+    assert_eq!(ends.len(), 257);
+    for (nth, &(rid, refusal, _)) in ends.iter().enumerate() {
+        assert_eq!((rid, refusal), (first.wrapping_add(nth as u32), nth > 0));
+    }
+    for rid in [1, 2, 3] {
+        assert!(holds.keep_end(&end(rid).cut()));
+    }
+    let told = holds.row_final_at(3).expect("the first owed");
+    assert!(told.untold && !told.of.is_refusal());
+    holds.cut_told(&told.of);
+    assert_eq!(
+        take_ends(&mut holds),
+        [(1, false, false), (2, false, true), (3, false, true)]
+    );
+}
+
+/// The replies refused of the queries whose Finals one row owes are each still to be counted lost, once,
+/// as the first of them leaves. The CONTROL is the one read before they were joined. Turned red by a
+/// count that goes with the row joined, or that is counted again with the next Final.
+#[cfg(all(feature = "link-loss-count", feature = "query-reply-err"))]
+#[test]
+fn the_replies_refused_of_the_finals_a_row_owes_are_counted_once() {
+    let mut holds = holds(3);
+    for rid in [7, 8, 9] {
+        assert!(holds.arrive(1, rid, 3));
+        for reply in 0..rid - 6 {
+            assert!(!holds.say_refused(1, rid, print(reply), true));
+            holds.refuse_reply(1, rid, Some(print(reply)));
+        }
+        holds.keeping_finals(|holds| holds.end_owing(1, rid, QosLevel::DEFAULT));
+    }
+    assert_eq!(holds.row_final_at(3).expect("owed").unsaid, 1, "CONTROL");
+    assert!(holds.arrive(1, 10, 3), "they are joined");
+    let owed = holds.row_final_at(3).expect("owed");
+    // As many of one query as its row keeps.
+    let kept: usize = (1..=3).map(|made: usize| made.min(REFUSED_KEPT)).sum();
+    assert_eq!((owed.of.rid(), owed.unsaid as usize), (7, kept));
+    holds.refused_said(&owed.of);
+    assert!(holds.final_left(&owed.of));
+    let next = holds.row_final_at(3).expect("the next owed");
+    assert_eq!((next.of.rid(), next.unsaid), (8, 0));
+    assert_eq!(holds.refused_lost_with(1), 0, "nor as the link ends");
+}
+
 /// A query holds its row from its arrival until its link took its Final, whatever the row's stage;
 /// another query's id and another link's hold none. The CONTROL is the query's own id, which finds
 /// the row no more once the Final is owed. Turned red by a row read by the stages a reply goes to
