@@ -4359,11 +4359,12 @@ fn a_hole_found_with_no_node_to_ask_is_asked_of_the_next() {
     script.lone.store(true, Ordering::SeqCst);
     let (_subscriber, delivered, misses) = holding(&script);
     assert!(script.gets_over(), "CONTROL: it asked nobody");
+    let asked = script.get_count();
     script.lone.store(false, Ordering::SeqCst);
     tell_room(&script, false);
-    assert_eq!(script.get_count(), 2);
-    script.reply(1, 0, &reply(1, 11));
-    script.end_leg(1, 0);
+    assert_eq!(script.get_count(), asked + 1);
+    script.reply(asked, 0, &reply(1, 11));
+    script.end_leg(asked, 0);
     assert_eq!(*delivered.lock().unwrap(), [10, 11, 12]);
     assert!(misses.lock().unwrap().is_empty());
 
@@ -4375,6 +4376,77 @@ fn a_hole_found_with_no_node_to_ask_is_asked_of_the_next() {
     }
     assert_eq!(*delivered.lock().unwrap(), [10, 11, 12, 20, 22]);
     assert_eq!(*misses.lock().unwrap(), [1]);
+}
+
+/// What asks for the cache of one publisher is asked of its node alone where a link reaches it, as no other
+/// node's cache holds any of it and one may be slow to say so, and of every link where the node lies behind
+/// another: for a hole, for the history of a first live sample, and for that of one whose get was cut. The
+/// answer of the last of them is waited for, and nothing is told missed. Turned red by one asked of every
+/// node at once, by one asked of a node no link reaches and of nobody after (`ask_recovery`), or by what is
+/// held going on at the end of the get that reached nobody.
+#[test]
+fn a_publishers_cache_is_asked_of_its_node_and_of_every_link_where_none_reaches_it() {
+    let node = SessionZid::new(&[0x02]).unwrap();
+    let key = crate::advanced_ke::recovery_get_ke("demo/data", &publisher_hex(), 7);
+    for (why, linked) in ["a hole", "a first sample", "a cut history"]
+        .into_iter()
+        .flat_map(|why| [(why, true), (why, false)])
+    {
+        let script = Script::new(1);
+        let hole = why == "a hole";
+        let (_subscriber, delivered, misses) = told_of_room(&script);
+        script.end_leg(0, 0);
+        if !linked {
+            script.behind.lock().unwrap().push(node);
+        }
+        let mut live = script.callback(0);
+        if hole {
+            live(&sample(3, 13).record());
+        } else {
+            script.telling.store(true, Ordering::SeqCst);
+        }
+        live(&sample(5, 15).record());
+        if why == "a cut history" {
+            script.cut_leg(script.get_count() - 1, 0);
+            script.came.fetch_add(1, Ordering::SeqCst);
+            tell_room(&script, false);
+        }
+        let whom: &[_] = if linked {
+            &[Some(node)]
+        } else {
+            &[Some(node), None]
+        };
+        let asked: Vec<_> = whom.iter().map(|to| (key.clone(), *to)).collect();
+        let from = script.get_count().saturating_sub(asked.len());
+        assert_eq!(script.asked_of(from), asked, "{why}, linked {linked}");
+        let before: &[u8] = if hole { &[13] } else { &[] };
+        assert_eq!(*delivered.lock().unwrap(), before, "{why}, linked {linked}");
+        script.reply(script.get_count() - 1, 0, &reply(4, 14));
+        script.end_leg(script.get_count() - 1, 0);
+        let whole = [before, &[14, 15]].concat();
+        assert_eq!(*delivered.lock().unwrap(), whole, "{why}, linked {linked}");
+        assert!(misses.lock().unwrap().is_empty());
+    }
+}
+
+/// A subscriber whose gets stay in its session asks no node by its name, for a late publisher's history
+/// either. Turned red by one that names the publisher's node, which takes the get out of the session
+/// (`ask`).
+#[test]
+fn a_get_that_stays_in_its_session_names_no_node() {
+    let script = Script::new(1);
+    let options = AdvancedSubscriberOptions::new()
+        .with_history(HistoryConfig::new().detect_late_publishers())
+        .with_get_locality(Locality::SessionLocal);
+    let (_subscriber, _delivered, _misses) = recording(&script, options);
+    script.end_leg(0, 0);
+    token_stood(
+        &script,
+        &format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+    );
+    assert_eq!(script.get_count(), 2, "its own history");
+    let asked = script.gets.lock().unwrap()[1].addressed;
+    assert_eq!(asked, (None, Locality::SessionLocal));
 }
 
 /// A get sent as its last node's link ends goes to nobody, or is refused by that link, though the
@@ -5594,6 +5666,25 @@ fn a_history_gets_parameters_are_lent_and_take_no_memory() {
     );
 }
 
+/// The get of the cache of the publisher `source` alone, asked of every link.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+fn on_cache_of(source: &super::super::state::SourceKey) -> super::GetOn<'_> {
+    super::GetOn::Of {
+        source,
+        token: None,
+        whole: false,
+        to: None,
+        within: 0,
+    }
+}
+
+/// The numbered publisher of the node `0x02`, by its name.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+fn publisher_key() -> super::super::state::SourceKey {
+    let named = EntityGlobalId::new(&[0x02], 7).expect("a one-byte zid");
+    super::super::state::SourceKey::Sequenced(named)
+}
+
 /// The keys of a history get and of a source's get are written where the issuer keeps them: no
 /// memory is taken, and each is the text the owned spelling builds.
 #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
@@ -5604,8 +5695,9 @@ fn a_gets_key_is_written_in_place_and_takes_no_memory() {
     let mut recovery = super::FixedKey::new();
     let contract = crate::advanced_contract::AdvancedContract::Zenoh;
     let history = super::get_key(&mut history, contract, "demo/data", super::GetOn::History);
-    let source = super::GetOn::Source(&[0x02], 7);
-    let recovery = super::get_key(&mut recovery, contract, "demo/data", source);
+    let source = publisher_key();
+    let on = on_cache_of(&source);
+    let recovery = super::get_key(&mut recovery, contract, "demo/data", on);
     let during = allocations() - before;
 
     assert_eq!(during, 0, "writing a get's key allocates nothing");
@@ -5632,9 +5724,10 @@ fn every_get_is_asked_on_the_key_its_data_names() {
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let shared = shared_on(&script, &delivered);
     let parameters = super::GetParameters::history(AdvancedContract::Zenoh, Some(2), None);
+    let source = publisher_key();
     for on in [
         super::GetOn::History,
-        super::GetOn::Source(&[0x02], 7),
+        on_cache_of(&source),
         super::GetOn::Token("demo/data/@adv/pub/token"),
     ] {
         super::ask(

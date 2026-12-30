@@ -1998,11 +1998,11 @@ fn get_key<'k>(
     // The one source whose cache is asked, by its zid and its entity id where it has one.
     let source = match on {
         GetOn::Token(keyexpr)
-        | GetOn::Again {
+        | GetOn::Of {
             token: Some(keyexpr),
             ..
         } => return Ok(keyexpr),
-        GetOn::Again {
+        GetOn::Of {
             source,
             whole: true,
             ..
@@ -2010,8 +2010,7 @@ fn get_key<'k>(
             write_node_get_ke(key, contract, base, source.node());
             return key.finish();
         }
-        GetOn::Source(zid, eid) => Some((zid, Some(eid))),
-        GetOn::Again { source, .. } => Some((source.node(), source.eid())),
+        GetOn::Of { source, .. } => Some((source.node(), source.eid())),
         GetOn::History | GetOn::Peer(_) => None,
     };
     match source {
@@ -2027,21 +2026,18 @@ fn get_key<'k>(
 enum GetOn<'a> {
     /// The startup get's `<base>/@adv/**`.
     History,
-    /// One source's cache, `<base>/@adv/*/<zid>/<eid>/**`: a recovery get, or a sequenced late
-    /// publisher's history get.
-    Source(&'a [u8], u32),
     /// The token's own key expression of a late publisher that no source names, the one its cache
     /// queryable is declared on.
     Token(&'a str),
     /// The startup get's key, asked of the node a link reaches alone.
     Peer(SessionZid),
-    /// A source's history once more, its cache's alone where a get of its own ran out of time and
-    /// every cache of its node, `<base>/@adv/*/<zid>/**`, where one of every publisher's did
-    /// (`whole`): asked of the node alone where a link reaches it (`to`), so no node that said
-    /// nothing is asked again, and of every link where it lies behind another. Over within `within`
-    /// milliseconds. A late publisher's first is asked so too, on its `token`'s own key expression
-    /// where its samples have no number.
-    Again {
+    /// One source's cache, `<base>/@adv/*/<zid>/<eid>/**`, or its `token`'s own key expression for a
+    /// late publisher whose samples have no number, or every cache of its node,
+    /// `<base>/@adv/*/<zid>/**`, where a get of every publisher's history ran out of time (`whole`):
+    /// asked of the node alone where a link reaches it (`to`), as no other node's cache holds any of it
+    /// and one may be slow to say so, and of every link where it lies behind another. Over within
+    /// `within` milliseconds.
+    Of {
         source: &'a SourceKey,
         token: Option<&'a str>,
         whole: bool,
@@ -2055,8 +2051,7 @@ fn is_of_own<E: SubscriberHost>(shared: &Shared<E>, on: GetOn<'_>) -> bool {
     E::upgrade(&shared.engine).is_some_and(|engine| {
         let own = engine.session_zid();
         match on {
-            GetOn::Source(zid, _) => zid == own.as_slice(),
-            GetOn::Again { source, .. } => source.node() == own.as_slice(),
+            GetOn::Of { source, .. } => source.node() == own.as_slice(),
             // A token whose node its key does not say.
             GetOn::History | GetOn::Token(_) | GetOn::Peer(_) => false,
         }
@@ -2083,10 +2078,14 @@ fn ask<E: SubscriberHost>(
         return Asked::Done;
     };
     let mut query = asked(shared, parameters, timeout_ms);
-    if query.allowed_destination == Locality::Any && is_of_own(shared, on) {
+    if is_of_own(shared, on) {
         // No other node holds more of it, and what one is slow to say would hold it back.
-        query.allowed_destination = Locality::SessionLocal;
-    } else if let GetOn::Peer(peer) | GetOn::Again { to: Some(peer), .. } = on {
+        if query.allowed_destination == Locality::Any {
+            query.allowed_destination = Locality::SessionLocal;
+        }
+    } else if let (true, GetOn::Peer(peer) | GetOn::Of { to: Some(peer), .. }) =
+        (query.allowed_destination.allows_remote(), on)
+    {
         // Of that node alone, over the link that reaches it: a node no link reaches is asked nothing,
         // and the get ends at once.
         query.allowed_destination = Locality::Remote;
@@ -2118,7 +2117,7 @@ unsafe fn ask_history<E: SubscriberHost>(
         None => GetParameters::history(shared.contract, most, age),
     };
     let mut timeout_ms = match on {
-        GetOn::Again { within, .. } => within,
+        GetOn::Of { within, .. } => within,
         _ => shared.timeout_ms,
     };
     let watched = match (finish, E::upgrade(&shared.engine)) {
@@ -2407,10 +2406,9 @@ unsafe fn is_of_time<E: SubscriberHost>(shared: &Shared<E>, finish: Finish) -> b
         if unsafe { decide(shared, |state| state.is_timestamped(tag)) })
 }
 
-/// Ask once more for the history of `source` that began to come, by `finish`'s get, over within `within`
-/// milliseconds: of its node
-/// alone, so no node that said nothing is asked again, and by its name on every link where the node
-/// lies behind another, which no link reaches.
+/// Ask for the history of `source` alone, by `finish`'s get, over within `within` milliseconds: of its
+/// node where a link reaches it, and by its name on every link where it lies behind another
+/// ([`GetOn::Of`]). The get is counted here, and the count of its asking is the caller's to give back.
 ///
 /// # Safety
 /// As [`decide`]'s.
@@ -2437,7 +2435,7 @@ unsafe fn ask_node_of<E: SubscriberHost>(
 ) -> Asked {
     let mut to = SessionZid::new(source.node()).ok();
     loop {
-        let on = GetOn::Again {
+        let on = GetOn::Of {
             source,
             token,
             whole: matches!(finish, Finish::Again(_)),
@@ -2730,9 +2728,13 @@ unsafe fn admit_first<E: SubscriberHost>(
         let key = SourceKey::Sequenced(source);
         // SAFETY: the caller's.
         if let Some(tag) = unsafe { decide(shared, |state| state.late_source(&key, now)) } {
-            let on = GetOn::Source(source.zid(), source.eid());
             // SAFETY: the caller's.
-            unsafe { ask_history(shared, on, Finish::Source(tag), false) };
+            unsafe {
+                ask_begun(shared, &key, Finish::Source(tag), shared.timeout_ms);
+                // The count of its asking is given back.
+                let run = decide(shared, |state| state.recovery_ended(tag));
+                hand_run(shared, run, None, now);
+            }
         }
     }
     // SAFETY: the caller's.
@@ -2754,8 +2756,8 @@ fn mark_alive(state: &mut State, source: &AdvPublisherSource, alive: bool) {
     let _ = (state, source, alive);
 }
 
-/// Ask the recovery get `request` names, over within `timeout_ms` of `now`, with the state let go
-/// of. One the engine has no row for is owed until then ([`State::owe_recovery`]), which is the
+/// Ask the recovery get `request` names of its publisher's node ([`GetOn::Of`]), over within
+/// `timeout_ms` of `now`, with the state let go of. One the engine has no row for is owed until then ([`State::owe_recovery`]), which is the
 /// answer, and one that finds no node to ask waits as long for one ([`State::owe_to_node`]). Any
 /// other refused, or that reaches nobody, ends within its asking, which takes its mark back, gives up
 /// the hole it was asked for and asks for the next one nobody was asked for.
@@ -2792,13 +2794,24 @@ unsafe fn ask_recovery<E: SubscriberHost>(
         }
         // No later than `now + timeout_ms`, and never the zero that names the session's own time.
         let left = by.saturating_sub(now).max(1) as u32;
-        let asked = ask(
-            shared,
-            GetOn::Source(request.source.zid(), request.source.eid()),
-            &parameters,
-            Finish::Source(tag),
-            left,
-        );
+        let source = SourceKey::Sequenced(request.source);
+        let mut to = SessionZid::new(source.node()).ok();
+        let asked = loop {
+            let on = GetOn::Of {
+                source: &source,
+                token: None,
+                whole: false,
+                to,
+                within: left,
+            };
+            let asked = ask(shared, on, &parameters, Finish::Source(tag), left);
+            if asked != Asked::Nobody || to.take().is_none() {
+                break asked;
+            }
+            // The one no link reached the node for is over, and its count given back.
+            // SAFETY: the caller's.
+            unsafe { decide(shared, |state| state.count_asking(tag)) };
+        };
         let refused = asked == Asked::NoRow;
         // The refused get's end ran within the ask, and this walk holds the column's turn, so
         // nothing went on between that end and this.
@@ -2874,14 +2887,19 @@ unsafe fn ask_node<E: SubscriberHost>(
         // SAFETY: the caller's.
         return unsafe { ask_recovery(shared, request, now, timeout_ms) };
     }
-    let on = GetOn::Source(request.source.zid(), request.source.eid());
+    let source = SourceKey::Sequenced(request.source);
     // SAFETY: the caller's.
-    let refused = unsafe { ask_history(shared, on, Finish::Source(tag), false) } == Asked::NoRow;
-    if !refused {
-        // SAFETY: the caller's.
-        unsafe { decide(shared, |state| state.source_asked(tag)) };
+    unsafe {
+        let asked = ask_begun(shared, &source, Finish::Source(tag), shared.timeout_ms);
+        let refused = asked == Asked::NoRow;
+        if !refused {
+            decide(shared, |state| state.source_asked(tag));
+        }
+        // The count of its asking is given back.
+        let run = decide(shared, |state| state.recovery_ended(tag));
+        hand_run(shared, run, None, now);
+        refused
     }
-    refused
 }
 
 /// Take up the gets the sources are owed: where `room` came ask each that found no row in the
