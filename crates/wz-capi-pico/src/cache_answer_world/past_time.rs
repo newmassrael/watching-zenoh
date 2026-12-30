@@ -47,6 +47,8 @@ struct Late {
     /// How many samples each keeps, and the bytes of one.
     kept: usize,
     bytes: usize,
+    /// Whether the publishers' session dials the subscriber's, and not the other way.
+    dials: bool,
     /// The bytes a link takes in one pass of the world, so a history takes many.
     takes: usize,
     /// The subscriber's `query_timeout_ms`.
@@ -58,6 +60,8 @@ struct Late {
     stops: Option<usize>,
     /// How many more samples each puts while the history comes, one for each few turns.
     live: usize,
+    /// The subscriber's session, a client, dials its lost link no more, driven by the program where so.
+    ends: Option<bool>,
 }
 
 impl Late {
@@ -69,11 +73,13 @@ impl Late {
         detects: false,
         kept: 12,
         bytes: 4_000,
+        dials: false,
         takes: 500,
         timeout_ms: 300,
         cuts: &[],
         stops: None,
         live: 0,
+        ends: None,
     };
 
     /// Each value comes in parts, each of them within the timeout and all of them past it.
@@ -138,8 +144,29 @@ unsafe fn publisher(of: &Late, serving: &Node, key: &CStr) -> ze_owned_advanced_
 /// asks for their history over a link that takes few bytes at once: what became of each once nothing
 /// more came for longer than the subscriber waits.
 unsafe fn heard_of(of: Late) -> Came {
+    heard_in(of).0
+}
+
+/// What a run took.
+#[derive(Debug)]
+struct Took {
+    /// The sends the publishers' session made.
+    sends: usize,
+    /// The milliseconds from the subscriber's declaration to the first value heard, and to the last.
+    first_ms: u64,
+    last_ms: u64,
+}
+
+/// [`heard_of`], and what it took.
+unsafe fn heard_in(of: Late) -> (Came, Took) {
     let world = World::moving(STEP_MS);
-    let serving = world.listening();
+    let listening = world.listening();
+    let (serving, asking) = if of.dials {
+        (world.dialling(), Some(listening))
+    } else {
+        (listening, None)
+    };
+    world.turns_to_rest();
     let publishers: Vec<_> = KEYS[..of.publishers]
         .iter()
         .map(|&key| if of.one_key { KEYS[0] } else { key })
@@ -147,9 +174,21 @@ unsafe fn heard_of(of: Late) -> Came {
         .collect();
     let put = |nth: usize| put_on(&publishers[nth % of.publishers], nth, of.bytes) == Z_OK;
     assert!((0..of.kept * of.publishers).all(put), "kept, no one there");
-    let asking = world.dialling();
+    world.turns_to_rest();
+    #[cfg(all(feature = "config-policy", feature = "reconnect-pace"))]
+    if of.ends.is_some() {
+        crate::redial_world::policies_next_open(&world, &[(c"reconnect", c"none")]);
+    }
+    let asking = asking.unwrap_or_else(|| {
+        if of.ends == Some(true) {
+            world.driven()
+        } else {
+            world.dialling()
+        }
+    });
     world.turns_to_rest();
     world.cap_sends(of.takes);
+    let sent = world.sends_of(&serving);
 
     let heard = Heard::default();
     let told: Arc<Mutex<u32>> = Arc::default();
@@ -193,8 +232,17 @@ unsafe fn heard_of(of: Late) -> Came {
     assert_eq!(listens, Z_OK);
 
     let count = || heard.lock().expect("no test failed in it").len();
+    let (from_ms, first_ms) = (world.now_ms(), core::cell::Cell::new(None));
+    let look = || {
+        if first_ms.get().is_none() && count() != 0 {
+            first_ms.set(Some(world.now_ms() - from_ms));
+        }
+    };
     for &turns in of.cuts {
-        (0..turns).for_each(|_| world.turn());
+        (0..turns).for_each(|_| {
+            world.turn();
+            look();
+        });
         world.fault(&asking, Fault::Reset);
     }
     if let Some(turns) = of.stops {
@@ -228,6 +276,7 @@ unsafe fn heard_of(of: Late) -> Came {
             .turn_until(|| count() != quiet_from.0 || world.now_ms() - quiet_from.1 > quiet_ms);
         if count() != quiet_from.0 {
             quiet_from = (count(), world.now_ms());
+            look();
         }
     }
 
@@ -263,6 +312,11 @@ unsafe fn heard_of(of: Late) -> Came {
         told: *told.lock().expect("no test failed in it"),
         lost: losses.unattributed,
     };
+    let took = Took {
+        sends: world.sends_of(&serving) - sent,
+        first_ms: first_ms.get().unwrap_or(u64::MAX),
+        last_ms: quiet_from.1 - from_ms,
+    };
     world.take_sends_whole();
     world.turns_to_rest();
     let undeclared = ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber));
@@ -272,7 +326,7 @@ unsafe fn heard_of(of: Late) -> Came {
         assert_eq!(ze_undeclare_advanced_publisher(moved), Z_OK);
     }
     world.end([asking, serving]);
-    came
+    (came, took)
 }
 
 /// Every one of `runs` hears each value once, in its publisher's order, with nothing told as missed.
@@ -336,6 +390,39 @@ fn a_history_behind_another_on_its_link_is_waited_for() {
     }));
 }
 
+/// A subscriber that detects late publishers has the history of those there before it sent it once,
+/// and hears the first value as soon, as one that detects none does, whether the link stands or ends
+/// amid it. Turned red by a history
+/// asked of a publisher as its token is told, while every one's is on its way
+/// (`State::joins_every`).
+#[test]
+fn a_history_is_sent_once_to_a_subscriber_that_detects_publishers() {
+    let mut twice = Vec::new();
+    for (cuts, dials) in [(&[][..], false), (&[60], false), (&[], true), (&[60], true)] {
+        for of in forms(Late {
+            timeout_ms: 10_000,
+            cuts,
+            dials,
+            ..Late::PLAIN
+        }) {
+            // SAFETY: the handles are of that frame, over sessions of its world's.
+            let [alone, detecting] =
+                [false, true].map(|detects| unsafe { heard_in(Late { detects, ..of }) });
+            assert_eq!([&alone.0, &detecting.0], [&Came::default(); 2], "{of:?}");
+            // What the tokens and an empty answer or two take beside it.
+            let more = |took: u64, alone: u64| took > alone + alone / 4;
+            let (took, alone) = (&detecting.1, &alone.1);
+            if more(took.sends as u64, alone.sends as u64)
+                || more(took.first_ms, alone.first_ms)
+                || more(took.last_ms, alone.last_ms)
+            {
+                twice.push(format!("{of:?}: {took:?}, {alone:?} alone"));
+            }
+        }
+    }
+    assert!(twice.is_empty(), "{twice:#?}");
+}
+
 /// A history the end of its link cuts, once or twice, goes on by the next, whichever publisher's
 /// answer it cut. Turned red by what the publishers of one session answered handed on as the link
 /// ends, the older samples of the others left behind it.
@@ -353,6 +440,38 @@ fn a_history_its_link_cut_goes_on_by_the_next() {
             .filter(within),
         );
     }
+}
+
+/// What came of a history before the one link of a client that dials it no more ended goes on, and what
+/// did not come is counted or told, whatever of an answer the end cut and whoever drives the client.
+/// The CONTROL is that some of it came and not all. Turned red by a subscriber that holds what came
+/// for an end of its get that no step tells it of, as its session takes none any more.
+#[cfg(all(feature = "config-policy", feature = "reconnect-pace"))]
+#[test]
+fn what_came_before_a_clients_link_ended_for_good_goes_on_and_the_rest_is_told() {
+    let mut wrong = Vec::new();
+    for driven in [false, true] {
+        for detects in [false, true] {
+            for cuts in [&[60][..], &[63], &[66]] {
+                for of in forms(Late {
+                    detects,
+                    cuts,
+                    ends: Some(driven),
+                    ..Late::PLAIN
+                }) {
+                    // SAFETY: the handles are of that frame, over sessions of its world's.
+                    let came = unsafe { heard_of(of) };
+                    let every = of.kept * of.publishers;
+                    let goes_on = came.missing != 0 && came.missing + 5 <= every;
+                    let known = came.lost != 0 || came.told != 0;
+                    if !goes_on || !known || came.twice != 0 || came.back != 0 {
+                        wrong.push(format!("{of:?}: {came:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Both, of more samples than the subscriber has room to hold back. The samples of publishers that

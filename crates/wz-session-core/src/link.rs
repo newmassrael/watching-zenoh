@@ -1394,7 +1394,7 @@ pub trait BoxedLinkDriver {
     /// session tells it a time at or past its due ([`Self::pace_to`]); a sender waits only while
     /// that queue is full. The default paces nothing: a link whose writer
     /// keeps a clock of its own paces by its own snapshot, and a link that is not a datagram link
-    /// has no datagram to pace. A driver that WRAPS another must forward this and the two below.
+    /// has no datagram to pace. A driver that WRAPS another must forward this and the three below.
     #[cfg(feature = "fragment-pacing")]
     fn pace_fragments(&self, pacer: Option<crate::fragment_pacing::FragmentPacer>) -> bool {
         let _ = pacer;
@@ -1413,10 +1413,19 @@ pub trait BoxedLinkDriver {
     /// where it keeps none, or where what it keeps waits behind a frame
     /// its session has not handed it yet, whose hand-over tells the link the time. One that waits
     /// for its socket's room alone is due at no time (`due_word::NO_DUE`): a step made once the
-    /// socket has room writes it.
+    /// socket has room writes it. Asked under what the link's sends are made under, as
+    /// [`Self::pace_to`] is: a send moves what the answer is read from.
     #[cfg(feature = "fragment-pacing")]
     fn paced_due_us(&self) -> Option<u64> {
         None
+    }
+
+    /// Whether the link keeps a frame [`Self::paced_due_us`] is to be asked of, asked with nothing
+    /// held that its sends are made under: a link that several threads send on answers off an atomic
+    /// word. The default is of a link one thread reaches.
+    #[cfg(feature = "fragment-pacing")]
+    fn keeps_paced(&self) -> bool {
+        self.paced_due_us().is_some()
     }
 
     /// Give the link's receive memory the pool its established session keeps
@@ -2222,6 +2231,8 @@ pub struct LostFrames {
     pub frames: u32,
     /// The network messages they carried.
     pub messages: u32,
+    /// The bytes of the frames the wire never took, their framing among them.
+    pub bytes: u64,
     /// How many of them are data, not a declaration or an interest.
     #[cfg(feature = "link-loss-detail")]
     pub framed_data: u32,
@@ -2233,23 +2244,47 @@ impl LostFrames {
     pub const NONE: Self = Self {
         frames: 0,
         messages: 0,
+        bytes: 0,
         #[cfg(feature = "link-loss-detail")]
         framed_data: 0,
     };
 
-    /// One frame more, which carried `carried`, unless its sender answers for it.
-    pub(crate) fn add(&mut self, carried: Carried) {
+    /// One frame more, which carried `carried` and of which `left` bytes were not written, unless its
+    /// sender answers for it.
+    pub(crate) fn add(&mut self, carried: Carried, left: usize) {
         if carried == Carried::ANSWERED {
             return;
         }
         self.frames = self.frames.saturating_add(1);
         self.messages = self.messages.saturating_add(u32::from(carried.counts[0]));
+        self.bytes = self.bytes.saturating_add(left as u64);
         #[cfg(feature = "link-loss-detail")]
         {
             self.framed_data = self
                 .framed_data
                 .saturating_add(u32::from(carried.counts[1]));
         }
+    }
+}
+
+/// The messages a session answered as sent that never left it, a declaration and a query's Final each
+/// one of them, and their bytes: what the log says of a link as it ends
+/// ([`crate::transport_tx::LinkTx::take_never_left`]).
+#[cfg(feature = "link-loss-count")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct NeverLeft {
+    /// How many messages, counted for each link one was for.
+    pub messages: u64,
+    /// Their bytes on the wire: with their frames where they were framed, else the messages' own.
+    pub bytes: u64,
+}
+
+#[cfg(feature = "link-loss-count")]
+impl NeverLeft {
+    /// `more` beside it.
+    pub fn add(&mut self, more: Self) {
+        self.messages = self.messages.saturating_add(more.messages);
+        self.bytes = self.bytes.saturating_add(more.bytes);
     }
 }
 

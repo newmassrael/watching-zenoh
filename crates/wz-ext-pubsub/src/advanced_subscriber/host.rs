@@ -460,6 +460,12 @@ impl<E: SubscriberHost> Shared<E> {
         core::ptr::from_ref(self).cast_mut().cast::<c_void>()
     }
 
+    /// Whom the machine's gets are asked for: the column at the part's place, which waits on each for as
+    /// long as its timeout.
+    fn gets_owner(&self) -> wz_capi_port::GetsOwner {
+        wz_capi_port::GetsOwner::of_column(self.place(), self.timeout_ms)
+    }
+
     /// The life of the part as the column's place, for what the engine notes there of the column's gets.
     fn life(&self) -> &ColumnLife {
         // SAFETY: it lies in the part, and is reached through a shared borrow alone for as long as the
@@ -1435,10 +1441,7 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
                 return Err(refused);
             }
         };
-        rows.gets = Some(wz_capi_port::GetsOwner::of_column(
-            shared.place(),
-            shared.timeout_ms,
-        ));
+        rows.gets = Some(shared.gets_owner());
         // SAFETY: the field is inside the place and is written once, the rows having been above.
         unsafe { addr_of_mut!((*at).id).write(id) };
         // Every field is named here, so a field added to the subscriber and not written above fails
@@ -1880,10 +1883,7 @@ fn asked<'a, E: SubscriberHost>(
         }
         .composed(),
         // The subscriber's part owns each of its gets, which its teardown ends by it.
-        owner: Some(wz_capi_port::GetsOwner::of_column(
-            shared.place(),
-            shared.timeout_ms,
-        )),
+        owner: Some(shared.gets_owner()),
         ..QueryAsk::PLAIN
     }
 }
@@ -2512,18 +2512,33 @@ unsafe fn ask_awaited<E: SubscriberHost>(shared: &Shared<E>) {
 /// otherwise, which the walk is lent for as long as it runs. A publisher no row is left for has its
 /// history asked for with every other's ([`State::owe_history`]).
 ///
+/// One that `stood` before the subscriber heard of it, told for the asking or as its node's link came
+/// up, may be in the history asked of every publisher already ([`State::joins_every`]). Any other is
+/// asked at once: its cache holds little, and a node that says nothing holds up every one's.
+///
 /// # Safety
 /// As [`decide`]'s.
 unsafe fn walk_late_publisher<E: SubscriberHost>(
     shared: &Shared<E>,
     token: &LivelinessSample<'_>,
     now: u64,
+    stood: bool,
     missed: bool,
 ) {
     let Some(source) = parse_heartbeat_source(shared.contract, token.keyexpr) else {
         return;
     };
     let key = SourceKey::of_publisher(&source);
+    // SAFETY: the caller's.
+    let links = unsafe { decide(shared, |state| state.links_at_first()) };
+    let nodes = E::upgrade(&shared.engine).and_then(|engine| {
+        let told = |node: &[u8]| {
+            node != engine.session_zid().as_slice() && engine.may_declare(node, links)
+        };
+        let stands = token.kind == LivelinessSampleKind::Put
+            && (stood || key.as_ref().is_some_and(|key| told(key.node())));
+        stands.then(|| engine.nodes_came())
+    });
     // SAFETY: the caller's.
     let finish = unsafe {
         decide(shared, |state| {
@@ -2540,6 +2555,7 @@ unsafe fn walk_late_publisher<E: SubscriberHost>(
                 return None;
             }
             let finish = match &key {
+                Some(key) if nodes.is_some_and(|nodes| state.joins_every(key, nodes, now)) => None,
                 Some(key) => {
                     let row = state.late_source(key, now);
                     if row.is_none() {
@@ -2567,6 +2583,26 @@ unsafe fn walk_late_publisher<E: SubscriberHost>(
     };
     // SAFETY: the caller's.
     unsafe { ask_history(shared, on, finish, false) };
+}
+
+/// Ask for the history of the source `tag` names, if its token waits for every publisher's to bring
+/// it ([`State::joins_every`]).
+///
+/// # Safety
+/// As [`decide`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn ask_detected<E: SubscriberHost>(shared: &Shared<E>, tag: SourceTag, now: u64) {
+    // SAFETY: the caller's.
+    unsafe {
+        let Some(source) = decide(shared, |state| state.take_detected(tag)) else {
+            return;
+        };
+        ask_begun(shared, &source, Finish::Source(tag));
+        // The count of its asking is given back.
+        let run = decide(shared, |state| state.recovery_ended(tag));
+        hand_run(shared, run, None, now);
+    }
 }
 
 /// Admit `sample`, a live one or a get's: what its step hands on is its caller's to hand. What
@@ -3056,6 +3092,12 @@ unsafe fn get_ended<E: SubscriberHost>(
     if of_every {
         let mut from = 0;
         // SAFETY: the caller's.
+        while let Some(tag) = unsafe { decide(shared, |state| state.next_detected(&mut from)) } {
+            // SAFETY: the caller's.
+            unsafe { ask_detected(shared, tag, now) };
+        }
+        from = 0;
+        // SAFETY: the caller's.
         while let Some(request) = unsafe { decide(shared, |state| state.next_hole(&mut from)) } {
             // SAFETY: the caller's.
             unsafe { ask_recovery(shared, request, now, shared.timeout_ms) };
@@ -3135,6 +3177,8 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
         Entry::GetRoom { last: true } => RoomWord::Over,
         _ => RoomWord::None,
     };
+    // The node a reply is of is still to say that it was its last.
+    let replies = matches!(entry, Entry::Reply { .. });
     // SAFETY (each arm): the caller's: in the column's turn, no borrow of the state standing, as
     // none stands across a call the machine's host makes.
     match entry {
@@ -3152,8 +3196,12 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
         Entry::Side(Side::Heartbeat, view) => unsafe { walk_heartbeat(shared, view, now) },
         Entry::Side(Side::LatePublishers, _) => {}
         // SAFETY: as above.
-        Entry::Token(token) | Entry::TokenMissed(token) => unsafe {
-            walk_late_publisher(shared, token, now, matches!(entry, Entry::TokenMissed(_)));
+        Entry::Token(token, stood) => unsafe {
+            walk_late_publisher(shared, token, now, stood, false);
+        },
+        // SAFETY: as above.
+        Entry::TokenMissed(token) => unsafe {
+            walk_late_publisher(shared, token, now, true, true);
         },
         Entry::Reply { reply, .. } => {
             // `_anyke` opts out of the responder's reply-keyexpr guard, and this is the local half
@@ -3204,8 +3252,40 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
     }
     // SAFETY: as above.
     unsafe {
+        if !replies {
+            hear_nodes(shared, now);
+        }
         pay_recoveries(shared, now, room);
         ask_rests(shared, now);
+    }
+}
+
+/// Hand on what each source holds back whose node gave all of its answer to every history it was asked,
+/// while another node is still to give its own ([`State::next_unheard`]): what a node that says nothing
+/// holds back is its own publishers' alone.
+///
+/// # Safety
+/// As [`decide`]'s.
+// Out of line: every walk but a reply's ends here, and hardly any finds a history out.
+#[inline(never)]
+unsafe fn hear_nodes<E: SubscriberHost>(shared: &Shared<E>, now: u64) {
+    let mut from = 0;
+    // SAFETY: the caller's.
+    while let Some((tag, source, nodes)) =
+        unsafe { decide(shared, |state| state.next_unheard(&mut from)) }
+    {
+        let Some(engine) = E::upgrade(&shared.engine) else {
+            return;
+        };
+        if engine.node_answered(shared.gets_owner(), source.node(), nodes) {
+            // SAFETY: the caller's.
+            unsafe {
+                let run = decide(shared, |state| state.node_answered(tag));
+                hand_run(shared, run, None, now);
+                // What it did not bring of one whose token stood is asked for by itself.
+                ask_detected(shared, tag, now);
+            }
+        }
     }
 }
 

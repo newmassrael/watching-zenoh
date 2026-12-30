@@ -2352,35 +2352,44 @@ fn quiet_member(network: &Arc<Network>) -> EngineHold<Engine> {
 #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 #[test]
 fn a_close_beside_a_step_and_a_sender_of_the_group_is_said_on_it() {
-    use std::sync::mpsc::channel;
+    use wz_host_sync::Parker;
+
+    /// What each thread waits for the other to say, once each.
+    #[derive(Default)]
+    struct Said {
+        in_the_step: Parker,
+        close_marked: Parker,
+        place_held: Parker,
+        closed: Parker,
+    }
 
     let network = Arc::new(Network::default());
     let member = quiet_member(&network);
     let engine: &Engine = &member;
-    let (stepping, in_the_step) = channel::<()>();
-    let (released, closed) = channel::<()>();
-    let (marked, close_marked) = channel::<()>();
-    let (holds, held) = channel::<()>();
+    let said = Arc::new(Said::default());
+    let of_the_step = Arc::clone(&said);
     engine.takes.group_step_begun.set(Box::new(move || {
-        stepping.send(()).expect("the test waits for the step");
-        closed.recv().expect("the close let go of the session");
+        of_the_step.in_the_step.unpark();
+        of_the_step.closed.park();
     }));
+    let of_the_close = Arc::clone(&said);
     engine.takes.close_marked.set(Box::new(move |_| {
-        marked.send(()).expect("the sender waits for the mark");
-        held.recv().expect("the sender holds the place");
+        of_the_close.close_marked.unpark();
+        of_the_close.place_held.park();
     }));
+    let of_its_end = Arc::clone(&said);
     engine.takes.close_window.set(Box::new(move |_| {
-        released.send(()).expect("the step waits for the close");
+        of_its_end.closed.unpark();
     }));
     std::thread::scope(|threads| {
         let reader = threads.spawn(|| SessionDrive::read(engine, false));
-        in_the_step.recv().expect("the read steps the group");
+        said.in_the_step.park();
         let looks = engine.takes.group_looks.load(Ordering::Relaxed);
         let closer = threads.spawn(|| SessionDrive::close(engine));
-        close_marked.recv().expect("the close marks the session");
+        said.close_marked.park();
         engine
             .holding_the_group_place(|| {
-                holds.send(()).expect("the close waits for the hold");
+                said.place_held.unpark();
                 // The witness that the step ended: the look after it waits for the place.
                 until("the read to look at the group's life", || {
                     engine.takes.group_looks.load(Ordering::Relaxed) > looks
@@ -2408,19 +2417,21 @@ fn a_close_beside_a_step_and_a_sender_of_the_group_is_said_on_it() {
 ))]
 #[test]
 fn a_close_beside_a_reader_that_steps_no_group_after_it_is_said_on_it() {
-    use std::sync::mpsc::channel;
+    use wz_host_sync::Parker;
 
     let network = Arc::new(Network::default());
     let member = quiet_member(&network);
     let engine: &Engine = &member;
     std::thread::scope(|threads| {
         engine.sit_as_reader(|| {
-            let (released, closed) = channel::<()>();
-            engine.takes.close_window.set(Box::new(move |_| {
-                released.send(()).expect("the reader waits for the close");
-            }));
+            let closed = Arc::new(Parker::new());
+            let released = Arc::clone(&closed);
+            engine
+                .takes
+                .close_window
+                .set(Box::new(move |_| released.unpark()));
             threads.spawn(|| SessionDrive::close(engine));
-            closed.recv().expect("the close let go of the session");
+            closed.park();
             assert_eq!(closes_of(&network, 1), 0, "CONTROL: the reader sits");
         });
     });
@@ -7839,7 +7850,7 @@ mod alive_now {
             let asker = open(1);
             let (issued, leg) = ask(&asker, "demo/now/**", 0, None);
             assert_eq!(issued, Ok(0), "a group with no member is asked nothing");
-            assert!(leg.lock().unwrap().ended, "and the get is over");
+            assert!(leg.lock().ended, "and the get is over");
 
             let members = [asker, open(2), open(3)];
             hold(&members[1], "demo/now/two");
@@ -7849,8 +7860,8 @@ mod alive_now {
 
             let (issued, leg) = ask(&members[0], "demo/now/**", 0, None);
             assert_eq!(issued, Ok(1), "one leg: the group's");
-            assert!(!leg.lock().unwrap().ended, "owed the Final of each member");
-            turns.until("the get to end", || leg.lock().unwrap().ended);
+            assert!(!leg.lock().ended, "owed the Final of each member");
+            turns.until("the get to end", || leg.lock().ended);
             assert_eq!(keys(&leg), ["demo/now/three", "demo/now/two"]);
             for member in &members {
                 SessionDrive::close(&**member);
@@ -7941,7 +7952,7 @@ mod alive_now {
                 assert!(issued.is_ok(), "{whatami:?}: {issued:?}");
                 sim.turns_to_rest();
                 assert_eq!(keys(&leg), [OF_LINK, SHARED, SHARED], "{whatami:?}");
-                assert!(leg.lock().unwrap().ended, "{whatami:?}: every Final came");
+                assert!(leg.lock().ended, "{whatami:?}: every Final came");
                 SessionDrive::close(&*link);
                 SessionDrive::close(&*another);
                 SessionDrive::close(&*member);
@@ -7977,7 +7988,7 @@ mod alive_now {
                 leg
             });
             turns.until("every get to end", || {
-                legs.iter().all(|leg| leg.lock().unwrap().ended)
+                legs.iter().all(|leg| leg.lock().ended)
             });
             for (leg, own) in legs.iter().zip(held) {
                 let mut others: Vec<&str> = held.into_iter().filter(|key| *key != own).collect();
@@ -8018,9 +8029,9 @@ mod alive_now {
                 let (issued, leg) = ask(&members[0], "demo/now/**", 0, None);
                 assert_eq!(issued, Ok(usize::from(asked)), "{told:?}");
                 if !asked {
-                    assert!(leg.lock().unwrap().ended, "{told:?}: over at once");
+                    assert!(leg.lock().ended, "{told:?}: over at once");
                 }
-                turns.until("the get to end", || leg.lock().unwrap().ended);
+                turns.until("the get to end", || leg.lock().ended);
                 let expected: &[&str] = if asked { &["demo/now/two"] } else { &[] };
                 assert_eq!(keys(&leg), expected, "{told:?}");
                 for member in &members {
@@ -11612,6 +11623,7 @@ fn an_id_a_member_takes_back_names_the_dictionarys_key_again() {
                     1,
                     member_config(1, GROUP),
                     crate::OpenKeyIds::new(KeyIdsAtOpen {
+                        holders: Default::default(),
                         ids: Some(ids),
                         links: vec![(GROUP.to_owned(), KeyWireForm::Shared)],
                     }),
@@ -11690,6 +11702,7 @@ fn an_undeclared_id_names_the_dictionarys_key_only_in_a_group_of_the_shared_form
                     1,
                     member_config(1, GROUP),
                     crate::OpenKeyIds::new(KeyIdsAtOpen {
+                        holders: Default::default(),
                         ids: Some(ids),
                         links: vec![(GROUP.to_owned(), form)],
                     }),

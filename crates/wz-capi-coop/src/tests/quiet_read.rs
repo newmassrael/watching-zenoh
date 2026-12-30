@@ -591,7 +591,7 @@ fn a_liveliness_get_under_steady_traffic_ends_at_its_deadline() {
             let (issued, leg) =
                 super::snapshot::ask(engine, "demo/steady/token", STEADY_DEADLINE_MS, None);
             assert_eq!(issued, Ok(1), "one leg, the peer's");
-            move || leg.lock().unwrap().ended
+            move || leg.lock().ended
         });
         assert_eq!(
             ended,

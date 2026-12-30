@@ -192,13 +192,6 @@ struct GrownRow {
     next: UnderLock<Option<&'static GrownRow>>,
 }
 
-#[cfg(all(test, feature = "std"))]
-std::thread_local! {
-    /// The blocks of the heap the rows of this thread's claims and counts took
-    /// (`RowClaim::rows_taken_here`).
-    static ROWS_TAKEN_HERE: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-}
-
 impl GrownRow {
     /// `count` rows at their first generation, marked `mark`, each linked before the next and the
     /// last before `next`: the first of them, or `None`, nothing taken, when there is no room for
@@ -253,14 +246,19 @@ impl GrownPlaces {
     /// `count` places in one block of the heap; `None`, nothing taken, for none, or when the heap
     /// has no room for the block.
     fn take(_locked: &Locked, count: usize) -> Option<Self> {
+        let layout = core::alloc::Layout::array::<GrownRow>(count).ok()?;
         // A layout of no bytes takes no block.
-        let block =
-            wz_heap::take_block(core::alloc::Layout::array::<GrownRow>(count).ok()?, false)?
-                .cast::<GrownRow>();
-        #[cfg(all(test, feature = "std"))]
-        ROWS_TAKEN_HERE.with(|taken| taken.set(taken.get().saturating_add(1)));
+        let take = || wz_heap::take_block(layout, false);
+        // The process keeps the rows for the opens of every thread, and which open grows the table is
+        // decided by those that run beside it: a test that counts its own thread's heap counts none.
+        // Beside the host's pages it would be a fault, which the tests of those are to count.
+        #[cfg(all(test, feature = "std", not(feature = "host-pages")))]
+        let take = || crate::tests::redial_heap::uncounted(take);
         Some(Self {
-            runs: [(block, count), (NonNull::dangling(), 0)],
+            runs: [
+                (take()?.cast::<GrownRow>(), count),
+                (NonNull::dangling(), 0),
+            ],
         })
     }
 }
@@ -777,15 +775,6 @@ impl RowClaim {
         ENGINES.let_go_of_count()
     }
 
-    /// How many blocks of the heap the rows of the calling thread's claims and counts took: one
-    /// for a claim that finds no row the table kept vacant, which the opens of every thread decide,
-    /// so a test that counts the allocations of an open on its own thread sets the row apart. None
-    /// where the rows come from the host's pages (`host-pages`).
-    #[cfg(all(test, feature = "std"))]
-    pub(crate) fn rows_taken_here() -> u64 {
-        ROWS_TAKEN_HERE.with(core::cell::Cell::get)
-    }
-
     /// The reach of the engine the row is filled with ([`Self::fill`]), which reaches nothing until
     /// then: no other open moves the row's generation while it is claimed.
     pub(crate) fn reach<E>(&self) -> ReachEngine<E> {
@@ -1248,6 +1237,36 @@ mod tests {
         assert_eq!(TABLE.hold_to(usize::MAX), Err(RowsRefused::NoMemory));
         assert_eq!(grown(&TABLE), 0, "nothing was taken of the heap");
         assert!(!refuses(&TABLE), "the table is held to no count");
+    }
+
+    /// The rows a heap table grows by are counted to no thread, whether an open that found none vacant
+    /// or a count of the sessions took them: they are the process's, and what else runs beside a test
+    /// decides whether its open grows the table. The CONTROL is a value boxed under the same count.
+    /// Turned red by a row counted to the thread whose open took it (`GrownPlaces::take`): a session
+    /// is then said to have kept 24 bytes past its end.
+    #[cfg(not(feature = "host-pages"))]
+    #[test]
+    fn a_row_the_table_grows_by_is_counted_to_no_thread() {
+        use crate::tests::redial_heap::counted;
+        static TABLE: EngineRows<0, true> = EngineRows::new();
+        static HELD: EngineRows<0, true> = EngineRows::new();
+        let mut claims = [None, None];
+        let mut held = Err(RowsRefused::Open);
+        let allocations = counted(|| {
+            claims = [TABLE.claim(), TABLE.claim()];
+            held = HELD.hold_to(3);
+        });
+        assert_eq!(allocations, 0, "none of the thread's own");
+        assert!(claims.iter().all(Option::is_some), "every open took a row");
+        assert_eq!(held, Ok(()));
+        assert_eq!((grown(&TABLE), grown(&HELD)), (2, 3), "of the heap");
+        drop(claims);
+        assert!(HELD.let_go_of_count());
+        assert_eq!(
+            counted(|| drop(std::hint::black_box(Box::new(0_u64)))),
+            1,
+            "CONTROL: the count sees an allocation"
+        );
     }
 
     /// On a host whose rows come from its pages, a heap table grows with nothing of the allocator:

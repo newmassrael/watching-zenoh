@@ -228,7 +228,8 @@ impl<const R: usize> Book<R> {
     pub(super) fn drop_unwritten(&mut self, index: usize) {
         #[cfg(feature = "link-loss-count")]
         if let Some(record) = self.records.get(index) {
-            self.unwritten.add(record.carried);
+            let left = record.end.saturating_sub(record.at);
+            self.unwritten.add(record.carried, left as usize);
         }
         self.leave(index, 0, 0);
     }
@@ -469,6 +470,7 @@ mod tests {
         let lost = |frames, messages| LostFrames {
             frames,
             messages,
+            bytes: 4 * u64::from(frames),
             #[cfg(feature = "link-loss-detail")]
             framed_data: 0,
         };

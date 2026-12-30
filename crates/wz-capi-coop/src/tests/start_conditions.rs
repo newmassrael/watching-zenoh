@@ -427,7 +427,7 @@ fn an_answers_final_before_the_initial_one_ends_the_get_alone() {
         let (issued, leg) = ask(&*session, "held/*", 0, None);
         assert!(issued.is_ok(), "{issued:?}");
         sim.turns_to_rest();
-        assert!(leg.lock().unwrap().ended, "the get's own Final");
+        assert!(leg.lock().ended, "the get's own Final");
         assert_eq!(keys(&leg), HELD, "each token answers the get once");
         assert!(!ended(), "the initial Final is waited for still");
 

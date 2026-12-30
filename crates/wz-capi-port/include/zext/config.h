@@ -199,7 +199,11 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * each message it takes. One wait in vain is that of every such message until
  * the peer takes more, so the first that is refused may come back with no wait:
  * the one before it waited the whole of it, found room at its end and answered
- * as sent. While another thread's put waits for a peer's room,
+ * as sent. A wait in vain of a message that may not be dropped counts for them
+ * too, as the peer is known by then to take nothing: the first that may be
+ * dropped after it is dropped there with no wait. The other way round it does
+ * not: one that may not be dropped waits its own whole wait after such a drop.
+ * While another thread's put waits for a peer's room,
  * one that may be dropped may be dropped there at once, and is then counted,
  * whatever wait is stated: only a build with tx-held-wait, under that policy,
  * has it wait out of its own wait_before_drop. At a wait_before_drop of 0 such a
@@ -221,7 +225,8 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * values the config's keys have no room for ZEXT_ERR_CONFIG_FAILED_INSERT, and
  * the config is left as it was. In a build with the shared-key-ids capability
  * the member's zext/key-ids states the key ids every node shares (dictionary,
- * a list of { id, key }, and links, a list of { locator, form }), under what
+ * a list of { id, key }, links, a list of { locator, form }, and in a build
+ * with group-key-form holders, a list of zids), under what
  * zext_config_set_key_ids and zext_config_set_key_wire_form state; a build
  * without it refuses zext/key-ids, and a refused part of it refuses the
  * document, as a refused policy does. The member's zext/limits states the

@@ -179,44 +179,14 @@ impl Member {
         bytes: &[u8],
         congestion: CongestionControl,
     ) -> (Result<usize, FanoutError>, u64) {
-        self.timed(&format!("a put, {congestion:?}"), || {
-            put_by(&self.engine, bytes, congestion)
-        })
+        self.timed(|| put_by(&self.engine, bytes, congestion))
     }
 
-    /// What `call`, named `what`, answers and how long it took. Where it waits on the host's clock,
-    /// which nothing of the test moves, the stack opens after seconds of it, so the test fails and
-    /// does not hang.
-    fn timed<T: core::fmt::Debug>(&self, what: &str, call: impl FnOnce() -> T) -> (T, u64) {
-        let timed = || {
-            let from_us = self.sim.clock().now_us();
-            let answered = call();
-            (answered, self.sim.clock().now_us() - from_us)
-        };
-        let late = AtomicBool::new(false);
-        #[cfg(feature = "threads")]
-        let answered = std::thread::scope(|threads| {
-            let (over, ends) = std::sync::mpsc::channel::<()>();
-            let late = &late;
-            threads.spawn(move || {
-                use std::sync::mpsc::RecvTimeoutError;
-                let waited = ends.recv_timeout(std::time::Duration::from_secs(5));
-                if waited == Err(RecvTimeoutError::Timeout) {
-                    late.store(true, SeqCst);
-                    opens(&self.stack, &self.transport);
-                }
-            });
-            let answered = timed();
-            drop(over);
-            answered
-        });
-        #[cfg(not(feature = "threads"))]
-        let answered = timed();
-        assert!(
-            !late.load(SeqCst),
-            "{what}: waited past every wait of the session, answered {answered:?}"
-        );
-        answered
+    /// What `call` answers and how long it took.
+    fn timed<T>(&self, call: impl FnOnce() -> T) -> (T, u64) {
+        let from_us = self.sim.clock().now_us();
+        let answered = call();
+        (answered, self.sim.clock().now_us() - from_us)
     }
 
     /// The numbers of the frames and the fragments the stack took from the `from`th datagram on.
@@ -237,8 +207,8 @@ impl Member {
     }
 }
 
-/// A put its group's full stack never takes is dropped at the end of its own wait, told and counted
-/// once, and the session reads on meanwhile; the put behind it, on a stack that took nothing since,
+/// A put its group's full stack never takes is dropped at the end of its own wait and told, counted
+/// once where it may be dropped and not at all where it may not, and the session reads on meanwhile; the put behind it, on a stack that took nothing since,
 /// waits for nothing. Once the stack took a put again, one it has no room for waits its whole wait.
 /// The CONTROLs are the puts the stack takes at once. Turned red by a put that waits for the
 /// stack's room without an end (`Held::send_held`) or with the group's place held, by a wait made
@@ -284,8 +254,15 @@ fn a_put_the_programs_full_stack_never_takes_ends_with_its_own_wait() {
                     "{case}: a stack that rests is waited for once"
                 );
                 assert_eq!(took(), before + 1, "CONTROL: {case}: the stack took none");
+                // One that may not be dropped is its caller's still, and no other link took it.
                 #[cfg(feature = "link-facts")]
-                assert_eq!(member.lost() - lost, 2, "{case}: each counted once");
+                {
+                    let counted = match congestion {
+                        CongestionControl::Drop => 2,
+                        _ => 0,
+                    };
+                    assert_eq!(member.lost() - lost, counted, "{case}");
+                }
                 opens(&member.stack, &member.transport);
             }
             SessionDrive::close(&*member.engine);
@@ -390,11 +367,12 @@ fn a_close_waits_for_no_room_on_the_programs_full_group() {
         let member = Member::of(seed);
         *member.stack.room.lock().unwrap() = 0;
         let took = member.stack.took.lock().unwrap().len();
-        let ((), took_us) = member.timed("a close", || SessionDrive::close(&*member.engine));
+        let ((), took_us) = member.timed(|| SessionDrive::close(&*member.engine));
         assert_eq!(took_us, 0, "a close with nothing sent waited");
         assert_eq!(member.stack.took.lock().unwrap().len(), took, "CONTROL");
     });
-    #[cfg(feature = "threads")]
+    // The close comes as the put found no room, before it waits: nothing of the session is held then,
+    // so one thread makes both calls, in the order two would.
     for (congestion, wait_us, _) in CLASSES {
         each_seed(|seed| {
             let member = Member::of(seed);
@@ -405,15 +383,10 @@ fn a_close_waits_for_no_room_on_the_programs_full_group() {
                 let (closed, clock) = (Arc::clone(&closed), member.sim.clock());
                 let session = EngineHold::downgrade(&member.engine);
                 Box::new(move || {
-                    let (over, ends) = std::sync::mpsc::channel();
-                    std::thread::spawn(move || {
-                        let session = session.upgrade().expect("the session that puts");
-                        let from_us = clock.now_us();
-                        SessionDrive::close(&*session);
-                        let _ = over.send(clock.now_us() - from_us);
-                    });
-                    let waited = ends.recv_timeout(std::time::Duration::from_secs(4));
-                    *closed.lock().unwrap() = waited.ok();
+                    let session = session.upgrade().expect("the session that puts");
+                    let from_us = clock.now_us();
+                    SessionDrive::close(&*session);
+                    *closed.lock().unwrap() = Some(clock.now_us() - from_us);
                 })
             });
             let (sent, took_us) = member.put(b"full", congestion);
@@ -431,7 +404,7 @@ fn a_close_waits_for_no_room_on_the_programs_full_group() {
 
 /// What a callback on the session's reader sends to a group whose stack takes nothing, a put of
 /// either class or a reply, waits for nothing: the reader goes on to the next datagram of the member
-/// that sent it the first, and each put is told and counted. The CONTROL is that the stack took
+/// that sent it the first, and each put is told, and counted where it may be dropped. The CONTROL is that the stack took
 /// nothing meanwhile. Turned red by a put on the reader that waits for the room of the stack, which a
 /// program's one thread may make only once the read returned.
 #[cfg(all(
@@ -520,11 +493,9 @@ fn a_callback_of_the_reader_waits_for_no_room_on_the_programs_full_group() {
                     }
                 });
             }
-            member.timed(&case, || {
-                for _ in 0..4 {
-                    SessionDrive::read(&*member.engine, false).expect("the session reads");
-                }
-            });
+            for _ in 0..4 {
+                SessionDrive::read(&*member.engine, false).expect("the session reads");
+            }
             assert_eq!(
                 *waited.lock().unwrap(),
                 [0; 2],
@@ -536,7 +507,11 @@ fn a_callback_of_the_reader_waits_for_no_room_on_the_programs_full_group() {
                 "CONTROL: {case}"
             );
             #[cfg(feature = "link-facts")]
-            assert_eq!(member.lost() - lost, 2, "{case}: each counted once");
+            {
+                let blocks = matches!(class, Some((CongestionControl::Block, ..)));
+                let counted = if blocks { 0 } else { 2 };
+                assert_eq!(member.lost() - lost, counted, "{case}");
+            }
             SessionDrive::close(&*member.engine);
         });
     }

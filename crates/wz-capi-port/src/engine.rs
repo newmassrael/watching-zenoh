@@ -619,6 +619,14 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// session does: nothing is sent and nothing is declared.
     fn is_closed(&self) -> bool;
 
+    /// Whether the program's close closed the session, which lets go of what it holds. One its links
+    /// ended is closed too ([`Self::is_closed`]) and holds it until that close: what a child of the
+    /// session holds back for an answer goes on past that end. The provided answer is of an engine
+    /// whose links end no session.
+    fn is_let_go(&self) -> bool {
+        self.is_closed()
+    }
+
     /// A fresh entity id, for the source info and the global id of what the C program declares,
     /// from the one space every declaration of the session is numbered from; `None` once the
     /// session has handed out every `u32` id, rather than an id a live entity may still hold
@@ -1143,6 +1151,19 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         NextNode::Over
     }
 
+    /// Whether the node `node` gave all of its answer to each get of `owner` that is in flight
+    /// (`QueryAsk::owner`), each of its replies handed, while other nodes still owe theirs: what lets a
+    /// machine that asked every node hand on what that node's publishers put, however long another says
+    /// nothing. A node the session reached since [`Self::nodes_came`] answered `since` was not asked by
+    /// what was asked then, and did not. Where it answers later than this is asked, the machines held as
+    /// columns are told, as of room for a get ([`crate::column::Entry::GetRoom`]). The provided answer is
+    /// no, for an engine that does not tell one node's answer from another's: its machine waits for the
+    /// get's end.
+    fn node_answered(&self, owner: crate::GetsOwner, node: &[u8], since: u32) -> bool {
+        let _ = (owner, node, since);
+        false
+    }
+
     /// How long, in milliseconds, an answer to a get of this session may say nothing before the
     /// machine that asked takes it for silent and asks once more for what is missing, or zero where
     /// none falls silent: a link that carries every datagram loses no Final, and a get over it ends
@@ -1225,8 +1246,9 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// the query's key, [`ReplyError::KeyExprNotMatch`], unless the query accepts any), and with
     /// [`ReplyError::NoQuery`] when no callback of the query runs on the calling thread and no
     /// keep of it is held, which is the provided answer, of an engine that answers no query by its
-    /// row. A closed session, and a query whose link has since been lost, send nothing and refuse
-    /// the answer with [`ReplyError::NoRoom`], so an answer no one takes is told to its program.
+    /// row. A closed session sends nothing and refuses the answer with
+    /// [`ReplyError::SessionClosed`], and a query whose link has since been lost with
+    /// [`ReplyError::NoRoom`], so an answer no one takes is told to its program.
     fn reply_query(
         &self,
         row: QueryRow,
@@ -1714,10 +1736,11 @@ impl<E: SessionApi> EngineHolder for wz_own::Under<E> {
         *this
     }
 
-    /// A holder while the session is open, as a count's reach is one: by I12 the engine stands
-    /// while any child that holds a reach of it does, so the question is the session's alone.
+    /// A holder until the program's close, as a count's reach is one, past an end its links brought
+    /// the session to as well: by I12 the engine stands while any child that holds a reach of it
+    /// does, so the question is the session's alone.
     fn upgrade(handle: &Self) -> Option<Self> {
-        (!SessionApi::is_closed(&**handle)).then_some(*handle)
+        (!SessionApi::is_let_go(&**handle)).then_some(*handle)
     }
 
     fn ptr_eq(this: &Self, other: &Self) -> bool {

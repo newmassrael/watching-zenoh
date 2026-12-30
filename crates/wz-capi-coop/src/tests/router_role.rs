@@ -3438,7 +3438,7 @@ mod routed_tokens {
                     wz_capi_port::StatementNotHonoured::TargetPeer
                 ))
             );
-            assert!(crate::tests::snapshot::keys(&leg).is_empty() && leg.lock().unwrap().ended);
+            assert!(crate::tests::snapshot::keys(&leg).is_empty() && leg.lock().ended);
             assert!(
                 alive("demo/none/**").is_empty(),
                 "a get no token meets ends with nothing"
@@ -5087,6 +5087,7 @@ fn a_node_opens_under_every_key_wire_form() {
         opens(
             KeyWireForm::Declared,
             OpenKeyIds::new(KeyIdsAtOpen {
+                holders: Default::default(),
                 ids: Some(dictionary()),
                 links: vec![("tcp/10.0.0.9:7447".to_owned(), KeyWireForm::Shared)],
             }),

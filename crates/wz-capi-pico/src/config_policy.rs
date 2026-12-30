@@ -1235,6 +1235,7 @@ impl DocumentRows {
         const NONE: &DocumentTables = &DocumentTables {
             #[cfg(feature = "key-wire-forms")]
             key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen {
+                holders: wz_session_core::shared_key_ids::ListHolders::NONE,
                 #[cfg(feature = "shared-key-ids")]
                 ids: None,
                 links: alloc::vec::Vec::new(),

@@ -138,7 +138,6 @@ pub(super) mod stand_ins {
     use std::io::ErrorKind;
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::time::Duration;
 
     use wz_capi_pico::link_cause::{
         ZEXT_LINK_CAUSE_PEER_FULL, ZEXT_LINK_CAUSE_PEER_REFUSED, ZEXT_LINK_CAUSE_RESET,
@@ -151,6 +150,7 @@ pub(super) mod stand_ins {
         z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
         Z_CONFIG_CONNECT_TIMEOUT_KEY, Z_CONFIG_MODE_KEY,
     };
+    use wz_host_test_support::stall::until;
     use wz_session_core::close_reason::CloseReason;
     use wz_session_core::link_restriction::LinkSlot;
 
@@ -242,23 +242,22 @@ pub(super) mod stand_ins {
     fn a_put_whose_link_is_reset_in_its_wait_for_room_tells_the_reset() {
         let _program = crate::programs::admit();
         const PUT_AT_MOST: usize = 100_000;
-        /// How long the count of the puts rests before one of them is taken as waiting.
-        const RESTS: Duration = Duration::from_millis(200);
+        /// The looks the count of the puts rests before one of them is taken as waiting. One taken so
+        /// too soon meets the reset in its own write and is told the same.
+        const RESTS: usize = 200;
         let told_in = |mode: &CStr, len: usize| {
             let at = TcpListener::bind(("127.0.0.1", 0)).expect("a port of the loopback");
             let (made, over) = (AtomicUsize::new(0), AtomicBool::new(false));
             std::thread::scope(|threads| {
                 threads.spawn(|| {
                     let stream = answered(&at);
-                    let mut last = 0;
-                    loop {
-                        std::thread::sleep(RESTS);
+                    let (mut last, mut rested) = (0, 0);
+                    until("a put to wait for room", || {
                         let now = made.load(Ordering::SeqCst);
-                        if over.load(Ordering::SeqCst) || (now > 0 && now == last) {
-                            break;
-                        }
+                        rested = if now == last { rested + 1 } else { 0 };
                         last = now;
-                    }
+                        over.load(Ordering::SeqCst) || (now > 0 && rested == RESTS)
+                    });
                     // What was not read as the socket closes is answered with a reset.
                     drop(stream);
                 });

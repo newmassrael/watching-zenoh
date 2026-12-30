@@ -291,6 +291,65 @@ fn what_a_group_lost_stays_in_the_count_since_the_open() {
     });
 }
 
+/// A group whose socket ends under a session that stands says in one line what its open window held,
+/// answered as sent, and the close after it says nothing more. The CONTROL is that nothing is said while
+/// the window holds it. Turned red by a join let go of with what it held said nowhere
+/// (`Ending::end_join`), or said once more by the close.
+#[cfg(all(
+    feature = "link-facts",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "udp-listen"
+))]
+#[test]
+fn a_groups_end_says_what_its_window_held() {
+    use wz_capi_port::BatchStep;
+
+    use crate::tests::warnings;
+
+    /// EBADF, which ends the socket, as Linux numbers it.
+    const ENDS: i32 = 9;
+    const PUTS: usize = 3;
+    each_seed(|seed| {
+        warnings::keep();
+        let sim = Sim::new(seed);
+        let member = open_member_under(&sim, SESSION_HOST, 0xa1, |_| {}, |_| {});
+        for _ in 0..8 {
+            let _ = SessionDrive::step_once(&*member, 0);
+        }
+        assert_eq!(member.batch_all(BatchStep::Start), 1, "CONTROL: the window");
+        for _ in 0..PUTS {
+            let took = member.publish_on_wire_all(
+                "demo/group/x",
+                &WireKey::literal(),
+                b"held",
+                &PublishOptions::put().with_locality(Locality::Remote),
+            );
+            assert!(took.is_ok(), "CONTROL: seed {seed:#x}: {took:?}");
+        }
+        let said = || {
+            let mut said = warnings::take_of_links();
+            said.retain(|line| line.contains("never left"));
+            said
+        };
+        assert_eq!(said(), Vec::<String>::new(), "CONTROL: it holds them");
+        sim.refuse_next_datagram_of(SESSION_HOST, 0, ENDS);
+        let _ = member.batch_all(BatchStep::Flush);
+        for _ in 0..8 {
+            let _ = SessionDrive::step_once(&*member, 0);
+        }
+        let told = said();
+        let line = format!("{PUTS} messages of ");
+        assert!(
+            told.len() == 1 && told[0].contains(&line),
+            "seed {seed:#x}: {told:?}"
+        );
+        SessionDrive::close(&*member);
+        assert_eq!(said(), Vec::<String>::new(), "said once: seed {seed:#x}");
+    });
+}
+
 /// [`open_filling`] under the policy on, whose group holds what its full socket refuses.
 #[cfg(feature = "multicast-send-hold")]
 fn open_holding(seed: u64) -> (Sim, EngineHold<MemberEngine>) {
@@ -1104,6 +1163,47 @@ fn a_declaration_the_full_socket_refused_marks_the_groups_row_due_at_once() {
             "the row is due at once, not at the beacon: {marked} against {at_the_beacon}"
         );
         SessionDrive::close(&*member);
+    });
+}
+
+/// Under the policy on, a step of the group's session made while the row's send place is held reads
+/// nothing of the frame the link keeps, which that holder may be moving: the row is left due on the
+/// group's tick. The holder's own thread makes the step, which tries the place and waits for none. CONTROL: the step after the hold reads the frame's own due, the link's
+/// tick away. Turned red by a walk's tail that reads the due of the frame kept with the place not
+/// held (`Session::group_kept_due`), or by one that leaves the frame out where it is held.
+#[cfg(all(
+    feature = "multicast-send-hold",
+    feature = "app-transport",
+    feature = "threads",
+    not(wz_one_lock)
+))]
+#[test]
+fn a_step_beside_a_holder_of_the_groups_place_reads_no_due_of_the_frame_kept() {
+    let tick_us = u64::from(crate::engine::GROUP_TICK_MS) * 1_000;
+    each_seed(|seed| {
+        let (sim, member) = open_holding(seed);
+        let engine: &MemberEngine = &member;
+        let clock = sim.clock();
+        let left_us = || {
+            let due_us = engine.group_row_due_us().expect("the group's row");
+            due_us.saturating_sub(clock.now_us())
+        };
+        sim.fill_group(GROUP_AT);
+        put_with(&sim, engine, CongestionControl::Drop);
+        let beside = engine
+            .holding_the_group_place(|| {
+                SessionDrive::read(engine, false).expect("the session reads");
+                left_us()
+            })
+            .expect("the group's row holds its send part");
+        assert_eq!(beside, tick_us, "due on the group's tick");
+        SessionDrive::read(engine, false).expect("the session reads");
+        let own = left_us();
+        assert!(
+            (1..tick_us).contains(&own),
+            "CONTROL: the frame's own due, {own} us on"
+        );
+        SessionDrive::close(engine);
     });
 }
 

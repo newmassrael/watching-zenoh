@@ -1324,17 +1324,19 @@ impl OwedAnswers {
     }
 
     /// Let go of the puts place `at` has held first, whose link takes no more of them: how many.
-    #[cfg(wz_keeps_puts)]
+    #[cfg(all(wz_keeps_puts, not(feature = "link-facts")))]
     pub(super) fn let_go_puts_at(&self, at: usize, mark: &OwesMark) -> u32 {
         self.let_go_while(at, mark, |written| matches!(written, Written::Put(_)))
     }
 
     /// Let go of all that is held for place `at`, whose link its session's close ends: how many
     /// messages.
+    #[cfg(not(feature = "link-facts"))]
     pub(super) fn let_go_at(&self, at: usize, mark: &OwesMark) -> u32 {
         self.let_go_while(at, mark, |_| true)
     }
 
+    #[cfg(not(feature = "link-facts"))]
     fn let_go_while(&self, at: usize, mark: &OwesMark, goes: fn(&Written) -> bool) -> u32 {
         let mut held = self.held.lock();
         let Some(store) = held.replies_at(at) else {

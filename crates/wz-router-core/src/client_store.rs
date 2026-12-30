@@ -527,19 +527,21 @@ mod tests {
         store.insert(&mut keys, face(1), 2, "demo/q", info(true, 5));
         store.insert(&mut keys, face(2), 1, "demo/q", info(false, 1));
         store.insert(&mut keys, face(2), 2, "demo/r", info(true, 0));
+        // At the complete id's distance, whatever a nearer partial one says, as upstream's
+        // (`zenoh/src/net/routing/dispatcher/queries.rs` @ `(true, false) => this.distance,`).
         assert_eq!(
             store.on(&keys).face_value(face(1), "demo/q"),
-            Some(info(true, 3))
+            Some(info(true, 5))
         );
         assert_eq!(
             store.on(&keys).face_value(face(2), "demo/q"),
             Some(info(false, 1))
         );
         assert_eq!(store.on(&keys).face_value(face(3), "demo/q"), None);
-        assert_eq!(store.on(&keys).key_value("demo/q"), Some(info(true, 1)));
+        assert_eq!(store.on(&keys).key_value("demo/q"), Some(info(true, 5)));
         let holders = store.on(&keys).holders("demo/q").expect("declared");
         assert_eq!(holders.value(Some(face(1))), Some(info(false, 1)));
-        assert_eq!(holders.value(Some(face(2))), Some(info(true, 3)));
+        assert_eq!(holders.value(Some(face(2))), Some(info(true, 5)));
         // The complete id leaves: the face's value falls back to what its other id declared.
         store.remove_id(&mut keys, face(1), 2);
         assert_eq!(

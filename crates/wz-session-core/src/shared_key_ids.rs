@@ -26,7 +26,10 @@
 //!   (`MappingSpaces::with_shared` in `wireexpr_resolve`) and its peer is taken to hold the
 //!   dictionary too (`LinkKeys::reads_by_ids`): the peer announced the same one in its handshake
 //!   (`crate::extkeytable`), whatever the link's form, or it announced none and the link is stated
-//!   `shared`, by which the deployment vouches for it. On any other link an id
+//!   `shared`, by which the deployment vouches for it, or has shown it since
+//!   (`LinkKeys::hear_number`), or is one the deployment states by its zid ([`ListHolders`]). What each
+//!   peer has shown is one word (`crate::peer_list`), a link's peer's as a group's member's, which the
+//!   naming of what is sent and the reading of what comes both ask. On any other link an id
 //!   the peer did not declare names no key: the peer numbers keys of its own, and one whose
 //!   declaration was lost would be read as another key. A peer's own declaration of an id is
 //!   read before the dictionary, so a peer that declares as upstream does is read as it always
@@ -36,12 +39,16 @@
 //!   there on no id of its own space is read in the dictionary. The link's log says so once. The dictionary's own key declared under
 //!   its id is no such word, nor is any key under an id outside the dictionary, which a node of the
 //!   dictionary gives the keys it does not hold.
-//! * A vouched peer is told each entry of the dictionary by a `DeclareKeyExpr` under its id, once on
+//! * A vouched peer that names a key by a number of the dictionary it declared no key by, or one the
+//!   deployment states by its zid, is named keys as one that announced the dictionary is: by the ids of
+//!   it alone, declared none, over any link. It is still told no key outside the dictionary: each goes
+//!   whole.
+//! * Any other vouched peer is told each entry of the dictionary by a `DeclareKeyExpr` under its id, once on
 //!   the link and before the first message that names a key by it (`LinkKeys::owes_entry`): a peer
 //!   that holds no dictionary refuses an id it was not declared, and one that holds it is told what
 //!   it knows. An entry the link has no room to declare names nothing yet, and the key goes whole.
 //! * Under `shared`, over a link that may lose what it carries (`LinkKeys::goes_whole`), no key is
-//!   declared to any peer, and every key goes whole but to a peer that announced the dictionary and is
+//!   declared to any peer, and every key goes whole but to a peer that holds the dictionary and is
 //!   no router: an id whose declaration was lost would name nothing to the peer until the link's end.
 //! * How a sender names a key is the `key-wire-form` policy (`key_wire`): `declared` is
 //!   upstream's ([`KeyWire::Declared`], the sender does what it does without a dictionary),
@@ -84,7 +91,8 @@
 //! A configuration document states it as `zext/key-ids`, read with the rest of the document's
 //! `zext` member (`crate::policy_document`), whose refusals it shares
 //! ([`crate::policy_document::KeyIdsReason`]). What an open's caller states beside the document is
-//! composed over it ([`KeyIdsAtOpen::over`]), as the policies are.
+//! composed over it ([`KeyIdsAtOpen::over`]), as the policies are. The document alone states the
+//! nodes that hold the dictionary and say none of it ([`ListHolders`]).
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -94,6 +102,7 @@ use core::fmt;
 #[cfg(feature = "shared-key-ids")]
 use core::mem::size_of;
 
+use crate::bounded::heap_text_copy;
 #[cfg(feature = "shared-key-ids")]
 use crate::caps;
 #[cfg(feature = "shared-key-ids")]
@@ -116,6 +125,9 @@ use crate::keyexpr_match::is_wild;
 use crate::limit_binding::Quota;
 #[cfg(feature = "shared-key-ids")]
 use crate::limits::SessionLimits;
+use crate::link::HeapRefused;
+#[cfg(feature = "shared-key-ids")]
+use crate::peer_list::{Evidence, PeerList, Said, Shown};
 use crate::policy::{GroupKeyForm, KeyWireForm, SessionPolicy};
 use crate::policy_binding::PolicyValue;
 use crate::policy_document::{KeyIdsReason, Origin, Reason, Refusal, Refusals};
@@ -135,6 +147,78 @@ use block::{IdsBlock, Making};
 #[cfg(not(feature = "shared-key-ids"))]
 #[derive(Clone, Copy)]
 pub enum BlockDoor {}
+
+/// The nodes a deployment states, by zid, to hold the session's dictionary though they say none of
+/// it: one that only listens never shows it (`crate::peer_list`). It is the statement of a node, not a
+/// proof: what the node declares or announces against it stands. None is kept by a build without
+/// `group-key-form`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListHolders {
+    /// The zids, each its sixteen bytes as one little-endian number: `None` for no node.
+    #[cfg(feature = "group-key-form")]
+    zids: Option<alloc::sync::Arc<Vec<u128>>>,
+}
+
+impl ListHolders {
+    /// No node.
+    pub const NONE: Self = Self {
+        #[cfg(feature = "group-key-form")]
+        zids: None,
+    };
+}
+
+#[cfg(feature = "group-key-form")]
+impl ListHolders {
+    /// The nodes of `zids`, each the sixteen bytes of a zid as one little-endian number. What an open
+    /// refuses of them is `KeyIdsAtOpen::check_under`'s to say.
+    pub fn new(zids: Vec<u128>) -> Self {
+        Self {
+            zids: (!zids.is_empty()).then(|| alloc::sync::Arc::new(zids)),
+        }
+    }
+
+    /// The zid `text` spells as `z_id_to_string` writes one: at most 32 lowercase hexadecimal
+    /// digits, the last byte of the zid first. zenoh-pico writes the leading zeros and zenoh does not,
+    /// and either is read. `None` for any other text.
+    fn zid_of(text: &str) -> Option<u128> {
+        const DIGITS: usize = 2 * core::mem::size_of::<u128>();
+        let digits = Some(text).filter(|text| text.len() <= DIGITS);
+        crate::credential_identity::lowercase_hex(digits?)
+    }
+
+    /// Whether none is stated.
+    pub fn is_empty(&self) -> bool {
+        self.zids.is_none()
+    }
+
+    /// Whether the node of `zid` is one of them.
+    pub fn has(&self, zid: &crate::session_zid::SessionZid) -> bool {
+        self.zids
+            .as_ref()
+            .is_some_and(|zids| zids.contains(&u128::from_le_bytes(zid.to_padded())))
+    }
+
+    /// Whether a session may be opened with them: no more than a group has members, each a node's zid
+    /// and each stated once.
+    fn check(&self) -> Result<(), KeyIdsRefused> {
+        let zids = self.zids.as_ref().map_or(&[][..], |zids| zids.as_slice());
+        if zids.len() > caps::MAX_GROUP_MEMBERS {
+            return Err(KeyIdsRefused::TooManyHolders {
+                stated: zids.len(),
+                limit: caps::MAX_GROUP_MEMBERS,
+            });
+        }
+        for (at, zid) in zids.iter().enumerate() {
+            if *zid == 0 {
+                return Err(KeyIdsRefused::HolderOfZeroZid { at });
+            }
+            if zids.iter().take(at).any(|before| before == zid) {
+                return Err(KeyIdsRefused::HolderStatedTwice { at });
+            }
+        }
+        Ok(())
+    }
+}
 
 /// Why a dictionary, or a form that needs one, was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -193,6 +277,27 @@ pub enum KeyIdsRefused {
     OnUseNotCarried,
     /// The policy `group-key-form` is `shared` and no dictionary was given.
     GroupsWithoutDictionary,
+    /// More nodes are stated to hold the dictionary than a group has members.
+    #[cfg(feature = "group-key-form")]
+    TooManyHolders {
+        /// How many were stated.
+        stated: usize,
+        /// `MAX_GROUP_MEMBERS`.
+        limit: usize,
+    },
+    /// The node stated at `at`, counted from 0, to hold the dictionary is of zid 0, which no node
+    /// has.
+    #[cfg(feature = "group-key-form")]
+    HolderOfZeroZid {
+        /// The node's place in the order given.
+        at: usize,
+    },
+    /// The node stated at `at` to hold the dictionary was stated before.
+    #[cfg(feature = "group-key-form")]
+    HolderStatedTwice {
+        /// The second statement's place in the order given.
+        at: usize,
+    },
 }
 
 impl fmt::Display for KeyIdsRefused {
@@ -245,6 +350,23 @@ impl fmt::Display for KeyIdsRefused {
                 "the policy group-key-form is `shared` and the session was given no key-id \
                  dictionary",
             ),
+            #[cfg(feature = "group-key-form")]
+            Self::TooManyHolders { stated, limit } => write!(
+                f,
+                "{stated} nodes are stated to hold the key-id dictionary and a group has at most \
+                 {limit} members (MAX_GROUP_MEMBERS)"
+            ),
+            #[cfg(feature = "group-key-form")]
+            Self::HolderOfZeroZid { at } => write!(
+                f,
+                "entry {at} of the nodes stated to hold the key-id dictionary is zid 0, which no \
+                 node has"
+            ),
+            #[cfg(feature = "group-key-form")]
+            Self::HolderStatedTwice { at } => write!(
+                f,
+                "entry {at} of the nodes stated to hold the key-id dictionary was stated before"
+            ),
         }
     }
 }
@@ -288,7 +410,10 @@ impl<'a> Fault<'a> {
             Self::NotAKeyExpr { at, refusal, .. } => KeyIdsRefused::NotAKeyExpr { at, refusal },
             Self::DuplicateId { id } => KeyIdsRefused::DuplicateId { id },
             Self::DuplicateKey { key } => KeyIdsRefused::DuplicateKey {
-                key: String::from(key),
+                key: match heap_text_copy(key) {
+                    Some(key) => key,
+                    None => return KeyIdsRefused::NoRoom,
+                },
             },
         }
     }
@@ -310,12 +435,13 @@ impl<'a> Fault<'a> {
 /// Each fault of the entries of a dictionary, those read whole, each with its place among them,
 /// its id and its key: each entry's own faults in their order (id 0, a key longer than a message can
 /// state, then one that is not a canonical key expression), then each id and each key named more than once, ascending, once
-/// each. An id 0 named twice is refused as id 0 and not again as a duplicate.
+/// each. An id 0 named twice is refused as id 0 and not again as a duplicate. Refused where the heap
+/// had no room to order the ids and keys in, the entries' own faults reported.
 #[cfg(feature = "shared-key-ids")]
 pub(crate) fn dictionary_faults<'a>(
     entries: &[(usize, ExprId, &'a str)],
     mut report: impl FnMut(Fault<'a>),
-) {
+) -> Result<(), HeapRefused> {
     for &(at, id, key) in entries {
         if id == 0 {
             report(Fault::ZeroId { at });
@@ -333,11 +459,11 @@ pub(crate) fn dictionary_faults<'a>(
     let (mut ids, mut ids_again) = (Vec::new(), Vec::new());
     let (mut keys, mut keys_again) = (Vec::new(), Vec::new());
     for &(_, id, key) in entries {
-        if id != 0 && !placed(&mut ids, id) {
-            placed(&mut ids_again, id);
+        if id != 0 && !placed(&mut ids, id)? {
+            placed(&mut ids_again, id)?;
         }
-        if !placed(&mut keys, key) {
-            placed(&mut keys_again, key);
+        if !placed(&mut keys, key)? {
+            placed(&mut keys_again, key)?;
         }
     }
     for id in ids_again {
@@ -351,6 +477,7 @@ pub(crate) fn dictionary_faults<'a>(
             report(fault);
         }
     }
+    Ok(())
 }
 
 /// The faults an entry has against the build's key table, which is read beside the dictionary on a
@@ -383,14 +510,13 @@ fn against_the_build<'a>(id: ExprId, key: &'a str) -> [Option<Fault<'a>>; 2] {
 
 /// Put `value` at its place in `list`, which ascends; `false` where the list holds it already.
 #[cfg(feature = "shared-key-ids")]
-fn placed<T: Ord>(list: &mut Vec<T>, value: T) -> bool {
-    match list.binary_search(&value) {
-        Ok(_) => false,
-        Err(at) => {
-            list.insert(at, value);
-            true
-        }
-    }
+fn placed<T: Ord>(list: &mut Vec<T>, value: T) -> Result<bool, HeapRefused> {
+    let Err(at) = list.binary_search(&value) else {
+        return Ok(false);
+    };
+    list.try_reserve(1).map_err(|_| HeapRefused)?;
+    list.insert(at, value);
+    Ok(true)
 }
 
 /// One entry: an id, and where the key it names lies in the dictionary's text.
@@ -711,17 +837,25 @@ impl KeyIds {
     pub fn new<'a>(
         entries: impl IntoIterator<Item = (ExprId, &'a str)>,
     ) -> Result<Self, KeyIdsRefused> {
-        let given: Vec<(usize, ExprId, &'a str)> = entries
-            .into_iter()
-            .enumerate()
-            .map(|(at, (id, key))| (at, id, key))
-            .collect();
-        Self::of_given(&given).ok_or_else(|| {
-            let mut first = None;
-            dictionary_faults(&given, |fault| {
-                first.get_or_insert(fault);
-            });
-            first.map_or(KeyIdsRefused::NoRoom, Fault::refused)
+        let entries = entries.into_iter();
+        let mut given: Vec<(usize, ExprId, &'a str)> = Vec::new();
+        given
+            .try_reserve_exact(entries.size_hint().0)
+            .map_err(|_| KeyIdsRefused::NoRoom)?;
+        for (at, (id, key)) in entries.enumerate() {
+            given.try_reserve(1).map_err(|_| KeyIdsRefused::NoRoom)?;
+            given.push((at, id, key));
+        }
+        if let Some(ids) = Self::of_given(&given) {
+            return Ok(ids);
+        }
+        let mut first = None;
+        let judged = dictionary_faults(&given, |fault| {
+            first.get_or_insert(fault);
+        });
+        Err(match (first, judged) {
+            (Some(fault), _) => fault.refused(),
+            (None, _) => KeyIdsRefused::NoRoom,
         })
     }
 
@@ -1042,7 +1176,10 @@ pub fn check_groups(policy: &SessionPolicy, holds_dictionary: bool) -> Result<()
 #[derive(Debug, Clone)]
 pub struct GroupList {
     ids: KeyIds,
-    digest: Option<u64>,
+    /// The list's digest, of no meaning where `has_digest` is not set.
+    digest: u64,
+    holders: ListHolders,
+    has_digest: bool,
     forms: GroupForms,
 }
 
@@ -1064,11 +1201,29 @@ pub struct GroupForms {
 impl GroupList {
     /// The list `ids` of a session that reads the group's numbers by it as `forms` says.
     pub fn new(ids: KeyIds, forms: GroupForms) -> Self {
+        let digest = ids.digest();
         Self {
-            digest: ids.digest(),
             ids,
+            digest: digest.unwrap_or(0),
+            holders: ListHolders::NONE,
+            has_digest: digest.is_some(),
             forms,
         }
+    }
+
+    /// This, the deployment stating that the nodes of `holders` hold the list.
+    pub fn held_by(self, holders: ListHolders) -> Self {
+        Self { holders, ..self }
+    }
+
+    /// Whether the deployment states that the node of `zid` holds the list.
+    pub fn is_held_by(&self, zid: &crate::session_zid::SessionZid) -> bool {
+        self.holders.has(zid)
+    }
+
+    /// The entries, whatever the session names by them.
+    pub fn entries(&self) -> &KeyIds {
+        &self.ids
     }
 
     /// What the session does with the list.
@@ -1129,12 +1284,12 @@ impl GroupList {
 
     /// What the session's JOIN says of the list: nothing where it names no key by it.
     pub fn said(&self) -> Option<u64> {
-        self.digest.filter(|_| self.forms.names)
+        (self.has_digest && self.forms.names).then_some(self.digest)
     }
 
     /// Whether `told`, which a member's JOIN says, is this list's.
     pub fn is(&self, told: u64) -> bool {
-        self.digest == Some(told)
+        self.has_digest && self.digest == told
     }
 }
 
@@ -1206,7 +1361,8 @@ pub fn reply_key<'k>(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkKeyForms {
     session: KeyWireForm,
-    links: Vec<(EndpointAt, KeyWireForm)>,
+    links: alloc::boxed::Box<[(EndpointAt, KeyWireForm)]>,
+    holders: ListHolders,
 }
 
 impl LinkKeyForms {
@@ -1219,13 +1375,13 @@ impl LinkKeyForms {
         session: KeyWireForm,
         links: &[(String, KeyWireForm)],
         holds_dictionary: bool,
-        rows: impl Iterator<Item = (EndpointAt, &'e str)>,
+        rows: impl Iterator<Item = (EndpointAt, &'e str)> + Clone,
     ) -> Result<Self, KeyIdsRefused> {
         Self::judge(session, links, holds_dictionary)?;
         if links.is_empty() {
             return Ok(Self::session_only(session));
         }
-        Ok(Self::bound(session, links, rows))
+        Self::bound(session, links, rows).map_err(|HeapRefused| KeyIdsRefused::NoRoom)
     }
 
     /// The forms [`Self::new`] judged, each bound to its rows. Out of line: an open that states no
@@ -1234,15 +1390,27 @@ impl LinkKeyForms {
     fn bound<'e>(
         session: KeyWireForm,
         links: &[(String, KeyWireForm)],
-        rows: impl Iterator<Item = (EndpointAt, &'e str)>,
-    ) -> Self {
-        let links = rows
-            .filter_map(|(at, text)| {
-                let (_, form) = links.iter().find(|(stated, _)| stated == text)?;
-                Some((at, *form))
-            })
-            .collect();
-        Self { session, links }
+        rows: impl Iterator<Item = (EndpointAt, &'e str)> + Clone,
+    ) -> Result<Self, HeapRefused> {
+        let bound = rows.filter_map(|(at, text)| {
+            let (_, form) = links.iter().find(|(stated, _)| stated == text)?;
+            Some((at, *form))
+        });
+        // Taken as long as they are, so the boxed rows ask the heap for nothing again.
+        let mut links = Vec::new();
+        let count = bound.clone().count();
+        links.try_reserve_exact(count).map_err(|_| HeapRefused)?;
+        links.extend(bound);
+        Ok(Self {
+            session,
+            links: links.into_boxed_slice(),
+            holders: ListHolders::NONE,
+        })
+    }
+
+    /// The nodes the deployment states to hold the session's dictionary.
+    pub fn holders(&self) -> &ListHolders {
+        &self.holders
     }
 
     /// Whether [`Self::new`] takes the same, with nothing made of it.
@@ -1257,7 +1425,7 @@ impl LinkKeyForms {
             let before = links.get(..at).unwrap_or_default();
             if before.iter().any(|(other, _)| other == locator) {
                 return Err(KeyIdsRefused::DuplicateLink {
-                    locator: locator.clone(),
+                    locator: heap_text_copy(locator).ok_or(KeyIdsRefused::NoRoom)?,
                 });
             }
         }
@@ -1281,7 +1449,8 @@ impl LinkKeyForms {
     pub fn session_only(session: KeyWireForm) -> Self {
         Self {
             session,
-            links: Vec::new(),
+            links: alloc::boxed::Box::default(),
+            holders: ListHolders::NONE,
         }
     }
 
@@ -1331,6 +1500,8 @@ pub struct KeyIdsAtOpen {
     pub ids: Option<KeyIds>,
     /// The links' own forms, by locator.
     pub links: Vec<(String, KeyWireForm)>,
+    /// The nodes stated to hold the dictionary.
+    pub holders: ListHolders,
 }
 
 impl KeyIdsAtOpen {
@@ -1339,9 +1510,13 @@ impl KeyIdsAtOpen {
     pub fn forms<'e>(
         &self,
         session: KeyWireForm,
-        rows: impl Iterator<Item = (EndpointAt, &'e str)>,
+        rows: impl Iterator<Item = (EndpointAt, &'e str)> + Clone,
     ) -> Result<LinkKeyForms, KeyIdsRefused> {
-        LinkKeyForms::new(session, &self.links, self.holds_dictionary(), rows)
+        let forms = LinkKeyForms::new(session, &self.links, self.holds_dictionary(), rows)?;
+        Ok(LinkKeyForms {
+            holders: self.holders.clone(),
+            ..forms
+        })
     }
 
     /// Whether the open hands the session a dictionary, one of an entry at least: never in a build
@@ -1364,10 +1539,12 @@ impl KeyIdsAtOpen {
     pub fn forms_under<'e>(
         &self,
         policy: &SessionPolicy,
-        rows: impl Iterator<Item = (EndpointAt, &'e str)>,
+        rows: impl Iterator<Item = (EndpointAt, &'e str)> + Clone,
     ) -> Result<LinkKeyForms, KeyIdsRefused> {
         #[cfg(feature = "carries-group-key-form")]
         check_groups(policy, self.holds_dictionary())?;
+        #[cfg(feature = "group-key-form")]
+        self.holders.check()?;
         self.forms(policy.key_wire_form(), rows)
     }
 
@@ -1376,6 +1553,8 @@ impl KeyIdsAtOpen {
     pub fn check_under(&self, policy: &SessionPolicy) -> Result<(), KeyIdsRefused> {
         #[cfg(feature = "carries-group-key-form")]
         check_groups(policy, self.holds_dictionary())?;
+        #[cfg(feature = "group-key-form")]
+        self.holders.check()?;
         LinkKeyForms::judge(policy.key_wire_form(), &self.links, self.holds_dictionary())
     }
 
@@ -1390,27 +1569,34 @@ impl KeyIdsAtOpen {
         }
     }
 
-    /// State `form` for the link to `locator`, in place of a form stated for it before.
-    pub fn set_link(&mut self, locator: &str, form: KeyWireForm) {
+    /// State `form` for the link to `locator`, in place of a form stated for it before: refused,
+    /// with every form as it was, where the heap has no room for it.
+    pub fn set_link(&mut self, locator: &str, form: KeyWireForm) -> Result<(), HeapRefused> {
+        let own = heap_text_copy(locator).ok_or(HeapRefused)?;
+        self.links.try_reserve(1).map_err(|_| HeapRefused)?;
         self.links.retain(|(stated, _)| stated != locator);
-        self.links.push((String::from(locator), form));
+        self.links.push((own, form));
+        Ok(())
     }
 
     /// What the open's caller states (`self`) over what the configuration document states
     /// (`document`), the order the policies are composed in: the caller's dictionary in place of
     /// the document's when the caller states one, and the form the caller states for an endpoint
     /// in place of the document's for the same endpoint. What the caller does not state is the
-    /// document's.
-    pub fn over(&self, document: KeyIdsAtOpen) -> KeyIdsAtOpen {
+    /// document's. Refused where the heap has no room for a form.
+    pub fn over(&self, document: KeyIdsAtOpen) -> Result<KeyIdsAtOpen, HeapRefused> {
         let mut composed = document;
         #[cfg(feature = "shared-key-ids")]
         if let Some(ids) = &self.ids {
             composed.ids = Some(ids.clone());
         }
         for (locator, form) in &self.links {
-            composed.set_link(locator, *form);
+            composed.set_link(locator, *form)?;
         }
-        composed
+        if self.holders != ListHolders::NONE {
+            composed.holders = self.holders.clone();
+        }
+        Ok(composed)
     }
 }
 
@@ -1418,6 +1604,8 @@ impl KeyIdsAtOpen {
 #[cfg(feature = "shared-key-ids")]
 const DICTIONARY: &str = crate::ext_member!("key-ids/dictionary");
 const LINKS: &str = crate::ext_member!("key-ids/links");
+#[cfg(feature = "group-key-form")]
+const HOLDERS: &str = crate::ext_member!("key-ids/holders");
 
 /// The key ids the `zext/key-ids` member `value` of a document states, each refusal of it pushed
 /// onto `refusals` as the document's ([`KeyIdsReason`]): the reader of the `zext` member
@@ -1425,8 +1613,8 @@ const LINKS: &str = crate::ext_member!("key-ids/links");
 /// a refused policy does. `in_domain` is the build's domain of `key-wire-form`
 /// ([`form_in_domain`]). What it returns is the caller's to drop when a refusal was pushed.
 ///
-/// `dictionary` is a list of `{ id, key }` and `links` a list of `{ locator, form }`; either may
-/// be left out. An empty dictionary is no dictionary, as the door that hands one over with no
+/// `dictionary` is a list of `{ id, key }`, `links` a list of `{ locator, form }` and `holders`, in a
+/// build with `group-key-form`, a list of zids as text ([`ListHolders`]); any may be left out. An empty dictionary is no dictionary, as the door that hands one over with no
 /// entry takes one back.
 pub(crate) fn read_document_member<'a>(
     value: &'a Json5Value,
@@ -1446,6 +1634,8 @@ pub(crate) fn read_document_member<'a>(
     #[cfg(feature = "shared-key-ids")]
     let mut dictionary = false;
     let mut links = false;
+    #[cfg(feature = "group-key-form")]
+    let mut holders = false;
     for (key, value) in members {
         match key.as_str() {
             #[cfg(feature = "shared-key-ids")]
@@ -1471,6 +1661,17 @@ pub(crate) fn read_document_member<'a>(
                 }
                 links = true;
                 read.links = read_links(value, &in_domain, refusals);
+            }
+            #[cfg(feature = "group-key-form")]
+            "holders" => {
+                if holders {
+                    refusals.push(Refusal {
+                        layer: Origin::Document,
+                        reason: Reason::MemberStatedTwice { member: HOLDERS },
+                    });
+                }
+                holders = true;
+                read.holders = read_holders(value, refusals);
             }
             other => refuse(refusals, KeyIdsReason::UnknownMember { member: other }),
         }
@@ -1532,7 +1733,8 @@ fn read_dictionary<'a>(value: &'a Json5Value, refusals: &mut Refusals<'a>) -> Op
     let ids = KeyIds::of_given(&entries);
     if ids.is_none() {
         let found = refusals.found();
-        dictionary_faults(&entries, |fault| refuse(refusals, fault.reason()));
+        // One the heap had no room to judge is refused below as one it had no room to hold.
+        let _ = dictionary_faults(&entries, |fault| refuse(refusals, fault.reason()));
         if refusals.found() == found {
             refuse(refusals, KeyIdsReason::NoRoom);
         }
@@ -1541,6 +1743,28 @@ fn read_dictionary<'a>(value: &'a Json5Value, refusals: &mut Refusals<'a>) -> Op
         return None;
     }
     ids
+}
+
+/// The nodes `zext/key-ids/holders` states, in its order. Which of them no open takes is judged there
+/// (`ListHolders::check`), where the log is told why.
+#[cfg(feature = "group-key-form")]
+fn read_holders<'a>(value: &'a Json5Value, refusals: &mut Refusals<'a>) -> ListHolders {
+    let Json5Value::Array(items) = value else {
+        refuse(refusals, KeyIdsReason::NotAnArray { member: HOLDERS });
+        return ListHolders::NONE;
+    };
+    let mut zids = Vec::with_capacity(items.len());
+    for (at, item) in items.iter().enumerate() {
+        let zid = match item {
+            Json5Value::String(text) => ListHolders::zid_of(text),
+            _ => None,
+        };
+        match zid {
+            Some(zid) => zids.push(zid),
+            None => refuse(refusals, KeyIdsReason::NotAZid { at }),
+        }
+    }
+    ListHolders::new(zids)
 }
 
 /// The endpoints' forms `zext/key-ids/links` states, in its order.
@@ -1681,8 +1905,8 @@ fn two_fields<'a>(
 /// past the member. What it accepts and what it refuses are `read_document_member`'s rules,
 /// refused whole at the first: a shape that is not an object of lists of objects, a member or a
 /// field not read or stated twice, an id that is no wire id, a text that is no string, the faults
-/// of a dictionary (`dictionary_faults`), an empty locator, a locator stated twice, and a form
-/// the build's domain `in_domain` leaves out. The member nests at most `max_depth` deep, itself
+/// of a dictionary (`dictionary_faults`), an empty locator, a locator stated twice, a form
+/// the build's domain `in_domain` leaves out, and a holder that spells no zid. The member nests at most `max_depth` deep, itself
 /// being 1, as [`Lexer::skip_value`] bounds a value. The door that reads a member this way answers
 /// one code for every refusal, so it carries no reason: the reasons are the tree reader's
 /// (`read_document_member`), whose rules it applies. `reading` is what a dictionary is read by.
@@ -1700,7 +1924,16 @@ pub fn read_member_in(
     #[cfg(not(feature = "shared-key-ids"))]
     let _ = reading;
     let mut links = false;
+    #[cfg(feature = "group-key-form")]
+    let mut holders = false;
     while let Some(name) = lex.next_member()? {
+        #[cfg(feature = "group-key-form")]
+        if name.eq_str("holders") {
+            first(&mut holders)?;
+            read.holders = lexed_holders(lex, depth)?;
+            after_member(lex)?;
+            continue;
+        }
         #[cfg(feature = "shared-key-ids")]
         if name.eq_str("dictionary") {
             first(&mut dictionary)?;
@@ -1819,6 +2052,20 @@ fn lexed_dictionary(
     }))
 }
 
+/// `zext/key-ids/holders` at `lex`, in its order.
+#[cfg(feature = "group-key-form")]
+fn lexed_holders(lex: &mut Lexer<'_>, depth: usize) -> Result<ListHolders, Refused> {
+    use crate::json5_rows::{next_element, open_list, read_text};
+    let mut zids = Vec::new();
+    lex.next_token()?;
+    open_list(lex, depth)?;
+    while next_element(lex)? {
+        zids.push(ListHolders::zid_of(&read_text(lex)?).ok_or(Refused)?);
+        after_element(lex)?;
+    }
+    Ok(ListHolders::new(zids))
+}
+
 /// `zext/key-ids/links` at `lex`, in its order.
 fn lexed_links(
     lex: &mut Lexer<'_>,
@@ -1928,7 +2175,7 @@ pub struct LinkKeys {
     /// The form the link was stated ([`Self::form`]).
     form: KeyWireForm,
     #[cfg(feature = "shared-key-ids")]
-    peer: PeerIds,
+    peer: PeerList,
     /// Whether the link may lose what it carries ([`Self::note_loses`]).
     #[cfg(feature = "shared-key-ids")]
     loses: bool,
@@ -1977,20 +2224,6 @@ impl ToldEntries {
             *word |= 1 << (place % 32);
         }
     }
-}
-
-/// What the peer of a link said of its dictionary in its handshake (`crate::extkeytable`).
-#[cfg(feature = "shared-key-ids")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PeerIds {
-    /// Nothing: no Init of its was admitted yet, it holds none, or it announces none.
-    Unsaid,
-    /// Nothing, and it declared another key under an id of the link's: it numbers keys of its own.
-    Numbers,
-    /// It holds the link's.
-    Same,
-    /// It holds another.
-    Other,
 }
 
 /// Which of the session's key expressions a link's peer is told the declarations of
@@ -2047,7 +2280,7 @@ impl LinkKeys {
             ids: None,
             form,
             #[cfg(feature = "shared-key-ids")]
-            peer: PeerIds::Unsaid,
+            peer: PeerList::of_link(),
             #[cfg(feature = "shared-key-ids")]
             loses: false,
             #[cfg(feature = "shared-key-ids")]
@@ -2156,12 +2389,12 @@ impl LinkKeys {
         if !self.stated_shared() {
             return KeysTold::Every;
         }
-        match self.peer {
+        match self.peer.said() {
             _ if self.loses => KeysTold::None,
             _ if peer_is_router => KeysTold::Every,
-            PeerIds::Unsaid | PeerIds::Numbers => KeysTold::None,
-            PeerIds::Same => KeysTold::Outside,
-            PeerIds::Other => KeysTold::Every,
+            Said::Unheard | Said::Silent => KeysTold::None,
+            Said::Same => KeysTold::Outside,
+            Said::Other => KeysTold::Every,
         }
     }
 
@@ -2196,7 +2429,7 @@ impl LinkKeys {
     #[cfg(feature = "shared-key-ids")]
     fn withholds(&self, peer_is_router: bool, in_dictionary: impl FnOnce(&KeyIds) -> bool) -> bool {
         let named = self.names_by_ids(peer_is_router);
-        self.peer == PeerIds::Same && named.is_some_and(in_dictionary)
+        self.peer.said() == Said::Same && named.is_some_and(in_dictionary)
     }
 
     /// The dictionary, where the link names keys by its ids to a peer that `peer_is_router` says
@@ -2204,14 +2437,14 @@ impl LinkKeys {
     #[cfg(feature = "shared-key-ids")]
     pub(crate) fn names_by_ids(&self, peer_is_router: bool) -> Option<&KeyIds> {
         let names = self.form() == KeyWireForm::Shared && !peer_is_router;
-        let holds = !self.loses || self.peer == PeerIds::Same;
+        let holds = !self.loses || self.holds();
         self.ids.as_ref().filter(|_| names && holds)
     }
 
     /// Whether every key goes whole to the peer: under `shared`, over a link that may lose the
     /// declaration an id would stand on, which leaves the id unknown to the peer for as long as the
-    /// link lasts. A peer that announced the dictionary the link names keys by holds its ids with no
-    /// declaration, and is named keys by them there too.
+    /// link lasts. A peer that holds the dictionary the link names keys by ([`Self::holds`]) reads its
+    /// ids with no declaration, and is named keys by them there too.
     #[cfg(feature = "shared-key-ids")]
     fn goes_whole(&self, peer_is_router: bool) -> bool {
         self.loses && self.stated_shared() && self.names_by_ids(peer_is_router).is_none()
@@ -2219,23 +2452,32 @@ impl LinkKeys {
 
     /// A link of the session may lose what it carries where `loses`, as a datagram's does: said of
     /// each link its peer opened, and kept past the going of one of several.
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(all(feature = "shared-key-ids", any(feature = "codec-init-body", test)))]
     pub(crate) fn note_loses(&mut self, loses: bool) {
         self.loses |= loses;
     }
 
+    /// Whether the peer has shown that it holds the dictionary the link names keys by: it announced it,
+    /// named a key by a number of it that it declared no key by ([`Self::hear_number`]), or is one
+    /// the deployment states to hold it ([`Self::state_holder`]) and said nothing against that. What
+    /// the link is sent and how what it brings is read ask this alone.
+    #[cfg(feature = "shared-key-ids")]
+    fn holds(&self) -> bool {
+        self.peer.holds()
+    }
+
     /// Whether an id the peer declared no key by is read in the dictionary in a message of any kind:
-    /// where the peer announced the same one, or is vouched for ([`Self::vouches`]) over a link that
-    /// loses nothing. Any other peer numbers its own keys, from 1 as every dictionary may, so an id
+    /// where the peer holds the same one ([`Self::holds`]), or is vouched for ([`Self::vouches`]) over
+    /// a link that loses nothing. Any other peer numbers its own keys, from 1 as every dictionary may, so an id
     /// whose declaration was lost would be read as a key the peer did not name.
     #[cfg(feature = "shared-key-ids")]
     pub fn reads_by_ids(&self) -> bool {
-        self.peer == PeerIds::Same || (self.vouches() && !self.loses)
+        self.holds() || (self.vouches() && !self.loses)
     }
 
     /// Which ids of the peer's messages, that no declaration names, are read in the dictionary: every
-    /// one where the peer holds it ([`Self::reads_by_ids`]), those of what it declares alone where it
-    /// is vouched for over a link that may lose a declaration, and those of this node's own space
+    /// one where the peer holds it ([`Self::holds`]) or is vouched for over a link that loses nothing,
+    /// those of what it declares alone where it is vouched for over any other, and those of this node's own space
     /// whatever the peer numbers its keys: it answers by the ids it was declared
     /// ([`Self::owes_entry`]).
     #[cfg(feature = "shared-key-ids")]
@@ -2243,75 +2485,131 @@ impl LinkKeys {
         use crate::driver_loop::DictionaryRead;
         match self.ids {
             None => DictionaryRead::Unread,
-            Some(_) if self.reads_by_ids() => DictionaryRead::Every,
+            Some(_) if self.holds() => DictionaryRead::Every,
+            Some(_) if self.reads_by_ids() => DictionaryRead::Vouched,
             Some(_) if self.vouches() => DictionaryRead::Said,
             Some(_) => DictionaryRead::Ours,
         }
     }
 
     /// Take the peer's declaration of a subscriber on `key`, named whole: whether the peer is known
-    /// from this one on to number keys of its own, as it was vouched for ([`Self::vouches`]) over a
-    /// link that may lose a declaration and the dictionary names the key. A node of the dictionary
+    /// from this one on to number keys of its own, as it was taken to hold the dictionary on another's
+    /// word than its own ([`Self::is_taken_to_hold`]) over a link that may lose a declaration and the
+    /// dictionary names the key. A node of the dictionary
     /// that never announces it names each of its keys by its id there, and a peer that numbers its own
     /// may have lost the declaration that would have said so ([`Self::hear_key_declared`]).
     #[cfg(feature = "shared-key-ids")]
     pub fn hear_key_whole(&mut self, key: &str) -> bool {
         let against = self.loses
-            && self.vouches()
+            && self.is_taken_to_hold()
             && self
                 .ids
                 .as_ref()
                 .is_some_and(|ids| ids.id_of(key).is_some());
         if against {
-            self.peer = PeerIds::Numbers;
+            self.peer.hears(Evidence::Declared);
         }
         against
     }
 
     /// Whether the dictionary is taken to be the peer's on the deployment's word alone: the link is
-    /// stated `shared`, and the peer announced none and declared nothing against it
-    /// ([`Self::hear_key_declared`]). A peer that does not announce its dictionary, another library's
+    /// stated `shared`, and the peer announced none and said nothing that shows whether it holds it. A
+    /// peer that does not announce its dictionary, another library's
     /// or an earlier build's, is known by nothing else.
     #[cfg(feature = "shared-key-ids")]
     pub fn vouches(&self) -> bool {
-        self.peer == PeerIds::Unsaid
-            && self.ids.is_some()
-            && self.form.in_build() == KeyWireForm::Shared
+        self.stated_shared()
+            && self.peer.said() == Said::Silent
+            && self.peer.shown() == Shown::Unknown
+    }
+
+    /// Whether what the peer declares may still show that it holds no dictionary: it announced none,
+    /// and is read by this one on the word of the link's form, of the deployment or of a number it
+    /// used.
+    #[cfg(feature = "shared-key-ids")]
+    fn is_taken_to_hold(&self) -> bool {
+        self.vouches() || (self.peer.said() == Said::Silent && self.holds() && self.ids.is_some())
+    }
+
+    /// Take a message in which the peer named its key by `id`, a number of its own space it was not
+    /// heard to declare a key by, on the link's reliable channel or not (`reliable`), of a peer that
+    /// numbers a channel for each priority or not (`bands`): whether the peer has shown by it that it
+    /// holds the dictionary, which it was vouched for ([`Self::vouches`]) and names a key by `id`. A
+    /// peer that holds none declares each number ahead of its first use, so one a link that loses
+    /// nothing brings shows it; over any other, one on the channel of the declarations does while
+    /// nothing of that channel was missed ([`Self::miss`]).
+    #[cfg(feature = "shared-key-ids")]
+    pub fn hear_number(&mut self, id: ExprId, reliable: bool, bands: bool) -> bool {
+        let names = self.ids.as_ref().is_some_and(|ids| ids.reserves(id));
+        if !(names && self.vouches() && (!self.loses || (reliable && !bands))) {
+            return false;
+        }
+        self.peer.hears(Evidence::Numbered);
+        self.holds()
+    }
+
+    /// The link lost something of the peer's reliable channel, a declaration it may be.
+    #[cfg(all(feature = "shared-key-ids", feature = "codec-frame"))]
+    pub(crate) fn miss(&mut self) {
+        if self.loses {
+            self.peer.missed();
+        }
+    }
+
+    /// The deployment states that the peer, whose node the handshake named, holds the dictionary, or
+    /// states nothing of it (`stated`). Whether the link's log is to say that the peer announced another
+    /// one, which stands against the statement: that of a link stated `shared` said so as it was
+    /// announced ([`Self::admit_peer_ids`]).
+    #[cfg(feature = "group-key-form")]
+    pub fn state_holder(&mut self, stated: bool) -> bool {
+        if stated && self.ids.is_some() {
+            self.peer.states();
+        } else {
+            self.peer.states_nothing();
+        }
+        self.peer.is_stated()
+            && self.peer.said() == Said::Other
+            && self.form.in_build() != KeyWireForm::Shared
+    }
+
+    /// Whether the deployment states that the peer holds the dictionary.
+    #[cfg(feature = "shared-key-ids")]
+    pub fn is_stated_holder(&self) -> bool {
+        self.peer.is_stated()
     }
 
     /// Take the peer's declaration of `key` under `id`: whether the peer is known from this one on
-    /// to number keys of its own, as it was vouched for ([`Self::vouches`]) and the dictionary names
-    /// another key by `id`.
+    /// to number keys of its own, as it was taken to hold the dictionary on another's word than its
+    /// own ([`Self::is_taken_to_hold`]) and the dictionary names another key by `id`.
     #[cfg(feature = "shared-key-ids")]
     pub fn hear_key_declared(&mut self, id: ExprId, key: &str) -> bool {
-        let against = self.vouches()
+        let against = self.is_taken_to_hold()
             && self
                 .ids
                 .as_ref()
                 .is_some_and(|ids| ids.names_another(id, key));
         if against {
-            self.peer = PeerIds::Numbers;
+            self.peer.hears(Evidence::Declared);
         }
         against
     }
 
     /// Take the peer's announcement of its dictionary off an Init of its: `digest`, `None` for an
     /// Init that announced none. The last Init's stands, but that one of none unsays nothing the
-    /// peer's declarations told ([`Self::hear_key_declared`]). Whether the peer of a link stated `shared`
+    /// peer's declarations told ([`Self::hear_key_declared`]); what a number showed
+    /// ([`Self::hear_number`]) ends with the link it came over. Whether the peer of a link stated `shared`
     /// is known from this one on to hold another dictionary: what the link's log says once.
     #[cfg(feature = "shared-key-ids")]
     pub fn admit_peer_ids(&mut self, digest: Option<u64>) -> bool {
         let own = self.ids.as_ref().and_then(KeyIds::digest);
         let said = match (own, digest) {
-            (Some(own), Some(peer)) if own == peer => PeerIds::Same,
-            (Some(_), Some(_)) => PeerIds::Other,
-            _ if self.peer == PeerIds::Numbers => PeerIds::Numbers,
-            _ => PeerIds::Unsaid,
+            (Some(own), Some(peer)) if own == peer => Said::Same,
+            (Some(_), Some(_)) => Said::Other,
+            _ => Said::Silent,
         };
-        let known = core::mem::replace(&mut self.peer, said);
-        self.form.in_build() == KeyWireForm::Shared
-            && said == PeerIds::Other
-            && known != PeerIds::Other
+        let known = self.peer.said();
+        self.peer.opens(said);
+        self.form.in_build() == KeyWireForm::Shared && said == Said::Other && known != Said::Other
     }
 
     /// This, its peer having announced the same dictionary.
@@ -2336,10 +2634,10 @@ impl LinkKeys {
         let stated = self.form.in_build();
         #[cfg(feature = "shared-key-ids")]
         if stated == KeyWireForm::Shared {
-            return match self.peer {
-                PeerIds::Unsaid | PeerIds::Same | PeerIds::Numbers => stated,
-                PeerIds::Other if self.loses => KeyWireForm::Literal,
-                PeerIds::Other => KeyWireForm::Declared,
+            return match self.peer.said() {
+                Said::Unheard | Said::Silent | Said::Same => stated,
+                Said::Other if self.loses => KeyWireForm::Literal,
+                Said::Other => KeyWireForm::Declared,
             };
         }
         stated
@@ -2347,11 +2645,13 @@ impl LinkKeys {
 
     /// Whether the link's peer, which `peer_is_router` says it announced itself as, is to be declared
     /// the dictionary's entry `id` before a message names a key by it: under `shared` a peer that
-    /// announced no dictionary, which may hold none and refuses an id it was not declared, until it
-    /// was told that entry on this link ([`Self::told_entry`]).
+    /// announced no dictionary and has not shown that it holds this one ([`Self::holds`]), which may
+    /// hold none and refuses an id it was not declared, until it was told that entry on this link
+    /// ([`Self::told_entry`]).
     #[cfg(feature = "shared-key-ids")]
     pub fn owes_entry(&self, id: ExprId, peer_is_router: bool) -> bool {
-        matches!(self.peer, PeerIds::Unsaid | PeerIds::Numbers)
+        self.peer.said() == Said::Silent
+            && !self.holds()
             && self
                 .names_by_ids(peer_is_router)
                 .and_then(|ids| ids.place_of(id))
@@ -2573,7 +2873,7 @@ mod tests {
         let mut list = Vec::new();
         let taken: Vec<bool> = [3, 1, 3, 9, 2, 1]
             .into_iter()
-            .map(|value| placed(&mut list, value))
+            .map(|value| placed(&mut list, value).expect("the heap has room"))
             .collect();
         assert_eq!(list, [1, 2, 3, 9]);
         assert_eq!(taken, [true, true, false, true, true, false]);
@@ -3142,6 +3442,7 @@ mod tests {
             policy
         };
         let at_open = |links: Vec<(String, KeyWireForm)>| KeyIdsAtOpen {
+            holders: Default::default(),
             ids: Some(ids.clone()),
             links,
         };
@@ -3177,7 +3478,11 @@ mod tests {
     #[test]
     fn the_check_of_an_open_refuses_what_its_forms_are_refused_for() {
         let link = |form| ("tcp/192.0.2.7:7447".to_string(), form);
-        let of = |ids: Option<KeyIds>, links| KeyIdsAtOpen { ids, links };
+        let of = |ids: Option<KeyIds>, links| KeyIdsAtOpen {
+            ids,
+            links,
+            holders: Default::default(),
+        };
         for (at_open, session, taken) in [
             (of(None, vec![]), KeyWireForm::Declared, true),
             (of(None, vec![]), KeyWireForm::Shared, false),
@@ -3547,6 +3852,8 @@ mod resolve_tests {
 #[cfg(all(test, feature = "shared-key-ids"))]
 mod link_keys_tests {
     use super::*;
+    use crate::driver_loop::DictionaryRead;
+    use alloc::format;
     use alloc::string::ToString;
     use alloc::vec;
 
@@ -3616,7 +3923,7 @@ mod link_keys_tests {
         }
         assert!(keys.vouches() && keys.reads_by_ids());
         let read = keys.dictionary_read();
-        assert_eq!(read, crate::driver_loop::DictionaryRead::Every);
+        assert_eq!(read, crate::driver_loop::DictionaryRead::Vouched);
         assert!(keys.hear_key_declared(41, "lab/own"));
         assert!(!keys.hear_key_declared(40, "lab/own/too"), "told once");
         let _ = keys.admit_peer_ids(None);
@@ -3770,6 +4077,179 @@ mod link_keys_tests {
                 assert_eq!(by, [wire; 3], "CONTROL: {form:?}");
             }
         }
+    }
+
+    /// How a link of `shared` names a key below an entry to its peer, by what the peer said and showed,
+    /// over a stream and over a link that loses: (how the message names it, whether the entry is owed
+    /// first, the keys told, what is read of the peer's numbers).
+    fn cells(keys: &LinkKeys, router: bool) -> (&'static str, bool, KeysTold, DictionaryRead) {
+        let named = match keys.key_wire("lab/rig/gamma", router) {
+            KeyWire::Shared {
+                id: 40,
+                suffix: Some("/gamma"),
+            } => "number",
+            KeyWire::Declared => "declared",
+            KeyWire::Literal => "whole",
+            other => panic!("{other:?}"),
+        };
+        #[cfg(feature = "declare-keyexpr")]
+        let owes = keys.owes_entry(40, router);
+        #[cfg(not(feature = "declare-keyexpr"))]
+        let owes = named == "number" && !keys.holds();
+        (named, owes, keys.keys_told(router), keys.dictionary_read())
+    }
+
+    /// A link of `shared` whose peer announced `announced`, over a stream or a link that `loses`.
+    fn link(announced: Option<u64>, loses: bool) -> LinkKeys {
+        let mut keys = LinkKeys::new(Some(dictionary()), KeyWireForm::Shared, NOTED);
+        keys.note_loses(loses);
+        let _ = keys.admit_peer_ids(announced);
+        keys
+    }
+
+    /// What a link sends its peer and reads of it by what the peer showed: one that said nothing is
+    /// told an entry before the number of it over a stream and every key whole over a link that loses,
+    /// as is one that numbers its own; one that named a key by a number it declared no key by, or is
+    /// stated to hold the dictionary, is named the bare number over both, as one that announced the
+    /// same is, told no key at all, and read in it whole. One that announced another, and a router
+    /// whatever is stated of it, stay as they were. Turned red by a peer that showed the list still
+    /// owed an entry (`LinkKeys::owes_entry`), named keys whole (`LinkKeys::names_by_ids`), read by its
+    /// declarations alone (`LinkKeys::dictionary_read`), or told a key (`LinkKeys::keys_told`).
+    #[test]
+    fn a_link_names_keys_to_its_peer_by_what_the_peer_showed() {
+        use DictionaryRead::{Every, Ours, Said, Vouched};
+        let another = KeyIds::new([(40, "lab/else")]).expect("valid").digest();
+        for loses in [false, true] {
+            let unknown = link(None, loses);
+            let mut shown = link(None, loses);
+            assert!(shown.hear_number(41, true, false), "{loses}");
+            let mut lacks = link(None, loses);
+            assert!(lacks.hear_key_declared(41, "lab/own"));
+            let by_number = ("number", false, KeysTold::None, Every);
+            let outside = if loses {
+                KeysTold::None
+            } else {
+                KeysTold::Outside
+            };
+            let (unknown_is, lacks_is, other_is) = if loses {
+                let whole = |read| ("whole", false, KeysTold::None, read);
+                (whole(Said), whole(Ours), whole(Ours))
+            } else {
+                let entry = |read| ("number", true, KeysTold::None, read);
+                let other = ("declared", false, KeysTold::Every, Ours);
+                (entry(Vouched), entry(Ours), other)
+            };
+            for (keys, is, what) in [
+                (&unknown, unknown_is, "unknown"),
+                (&shown, by_number, "shown by a number"),
+                (&lacks, lacks_is, "numbers its own"),
+                (
+                    &link(dictionary().digest(), loses),
+                    ("number", false, outside, Every),
+                    "the same",
+                ),
+                (&link(another, loses), other_is, "another"),
+            ] {
+                assert_eq!(cells(keys, false), is, "{what}, loses: {loses}");
+                let (named, owes, told, _) = cells(keys, true);
+                let router = if loses {
+                    ("whole", false, KeysTold::None)
+                } else {
+                    ("declared", false, KeysTold::Every)
+                };
+                assert_eq!((named, owes, told), router, "a router, {what}: {loses}");
+            }
+        }
+    }
+
+    /// A number shows that the peer holds the dictionary where it is one of it, the peer announced
+    /// none and declared none of its own, and the link would have brought its declaration: over a link
+    /// that loses, on the reliable channel, of a peer that has one, while nothing of it was missed.
+    /// What it showed ends with the link; a declaration that shows otherwise outlasts it. Turned red by
+    /// a number past a gap taken for one (`LinkKeys::miss`), or by one kept past its link
+    /// (`PeerList::opens`).
+    #[test]
+    fn a_number_shows_the_dictionary_where_its_declaration_would_have_come() {
+        for (loses, reliable, bands, shows) in [
+            (false, true, false, true),
+            (false, false, true, true),
+            (true, true, false, true),
+            (true, false, false, false),
+            (true, true, true, false),
+        ] {
+            let mut keys = link(None, loses);
+            assert!(!keys.hear_number(42, reliable, bands), "no entry of it");
+            let what = format!("loses: {loses}, reliable: {reliable}, bands: {bands}");
+            assert_eq!(keys.hear_number(41, reliable, bands), shows, "{what}");
+            assert_eq!(keys.holds(), shows, "{what}");
+        }
+        #[cfg(feature = "codec-frame")]
+        for loses in [false, true] {
+            let mut keys = link(None, loses);
+            keys.miss();
+            assert_eq!(keys.hear_number(41, true, false), !loses, "past a gap");
+        }
+        let mut other = LinkKeys::new(Some(dictionary()), KeyWireForm::Declared, NOTED);
+        let _ = other.admit_peer_ids(None);
+        assert!(!other.hear_number(41, true, false), "another form");
+
+        for loses in [false, true] {
+            let mut keys = link(None, loses);
+            assert!(keys.hear_number(41, true, false));
+            let _ = keys.admit_peer_ids(None);
+            assert!(keys.vouches(), "the next link's peer is to show it again");
+            assert!(keys.hear_number(41, true, false));
+            assert!(keys.hear_key_declared(41, "lab/own"), "it stands against");
+            assert!(!keys.holds() && !keys.hear_number(41, true, false));
+            let _ = keys.admit_peer_ids(None);
+            assert!(!keys.vouches() && !keys.holds(), "and outlasts the link");
+        }
+    }
+
+    /// A peer the deployment states to hold the dictionary is named keys by its numbers from the first
+    /// message over either kind of link, and none where it is a router; what it announces or declares
+    /// against the statement stands, for its life; and a link whose next node is not stated is as one
+    /// nothing was stated of. The log of a link of `shared` was told as the other dictionary was
+    /// announced, so only another form's is owed it here. Turned red by a statement that outweighs
+    /// what the peer says (`PeerList::holds`), or one kept for the next node
+    /// (`LinkKeys::state_holder`).
+    #[cfg(feature = "group-key-form")]
+    #[test]
+    fn a_peer_stated_to_hold_the_dictionary_is_named_by_it_until_it_shows_otherwise() {
+        let by_number = ("number", false, KeysTold::None, DictionaryRead::Every);
+        let another = KeyIds::new([(40, "lab/else")]).expect("valid").digest();
+        for loses in [false, true] {
+            let nothing = cells(&link(None, loses), false);
+            let mut keys = link(None, loses);
+            assert!(!keys.state_holder(true));
+            assert!(keys.is_stated_holder());
+            assert_eq!(cells(&keys, false), by_number, "{loses}");
+            assert_ne!(cells(&keys, true).0, "number", "a router, {loses}");
+            keys.state_holder(false);
+            assert_eq!(cells(&keys, false), nothing, "another node, {loses}");
+
+            keys.state_holder(true);
+            assert!(!keys.hear_key_declared(41, "lab/rig/alpha"), "its own key");
+            assert!(keys.hear_key_declared(41, "lab/own"));
+            assert!(!keys.holds(), "{loses}");
+            let _ = keys.admit_peer_ids(None);
+            keys.state_holder(true);
+            assert!(!keys.holds(), "for its life, {loses}");
+
+            let mut keys = link(another, loses);
+            assert!(!keys.state_holder(true), "told as it was announced");
+            assert_eq!(
+                cells(&keys, false),
+                cells(&link(another, loses), false),
+                "{loses}"
+            );
+        }
+        let mut keys = LinkKeys::new(Some(dictionary()), KeyWireForm::Declared, NOTED);
+        let _ = keys.admit_peer_ids(another);
+        assert!(keys.state_holder(true), "said by nothing else");
+        let mut without = LinkKeys::new(None, KeyWireForm::Declared, NOTED);
+        let _ = without.admit_peer_ids(None);
+        assert!(!without.state_holder(true) && !without.is_stated_holder());
     }
 
     /// A query a peer that numbers keys of its own asks by its own id is not mirrored in the
@@ -4041,11 +4521,16 @@ mod link_keys_tests {
     #[test]
     fn the_forms_stated_for_links_replace_one_another_and_a_name_reads_as_its_value() {
         let mut at_open = KeyIdsAtOpen {
+            holders: Default::default(),
             ids: Some(dictionary()),
             links: vec![],
         };
-        at_open.set_link("tcp/192.0.2.7:7447", KeyWireForm::Literal);
-        at_open.set_link("tcp/192.0.2.7:7447", KeyWireForm::Shared);
+        at_open
+            .set_link("tcp/192.0.2.7:7447", KeyWireForm::Literal)
+            .expect("the heap has room");
+        at_open
+            .set_link("tcp/192.0.2.7:7447", KeyWireForm::Shared)
+            .expect("the heap has room");
         assert_eq!(
             at_open.links,
             [("tcp/192.0.2.7:7447".to_string(), KeyWireForm::Shared)]
@@ -4254,6 +4739,7 @@ mod document_tests {
         assert_eq!(
             read.key_ids,
             KeyIdsAtOpen {
+                holders: Default::default(),
                 ids: dictionary_of(&[(40, "lab/rig"), (41, "lab/rig/alpha")]),
                 links: links_of(&[
                     ("tcp/192.0.2.7:7447", KeyWireForm::Literal),
@@ -4264,6 +4750,133 @@ mod document_tests {
         assert!(
             resolve_document(SessionPolicy::defaults(), &tree).is_ok(),
             "the policies resolve beside the member"
+        );
+    }
+
+    /// The nodes stated to hold the dictionary, read by the tree and by the lexer alike: each by its zid
+    /// as `z_id_to_string` writes it, the last byte first, with its leading zeros as zenoh-pico writes it
+    /// or without as zenoh does. A zid read first byte first is none of them. A text that is no zid, a
+    /// value that is no text, a list that is none and a member stated twice are refused by both.
+    /// Turned red by another order of the bytes, or by a reader that takes what the other refuses.
+    #[cfg(feature = "group-key-form")]
+    #[test]
+    fn the_nodes_stated_to_hold_the_dictionary_are_read_by_their_zids() {
+        use crate::session_zid::SessionZid;
+        let lexed = |member: &str| {
+            read_member_in(
+                &mut Lexer::new(member),
+                8,
+                DictionaryReading::of(member, None),
+                form_in_domain,
+            )
+        };
+        let short = SessionZid::from_array([0x01, 0x0a, 0x30]);
+        let whole = SessionZid::from_array(core::array::from_fn::<u8, 16, _>(|at| at as u8 + 1));
+        let written = crate::zid_hex::wide_hex(short.as_slice());
+        let written = core::str::from_utf8(&written).expect("digits");
+        assert_eq!(written, "00000000000000000000000000300a01", "CONTROL");
+        for text in ["300a01", written] {
+            let member =
+                format!(r#"{{ holders: [ "{text}", "100f0e0d0c0b0a090807060504030201" ] }}"#);
+            let tree = document(&member);
+            let read = statements_from_json5(&tree).expect("well formed").key_ids;
+            assert_eq!(lexed(&member), Ok(read.clone()), "{text}");
+            assert!(
+                read.holders.has(&short) && read.holders.has(&whole),
+                "{text}"
+            );
+            let turned = SessionZid::from_array([0x30, 0x0a, 0x01]);
+            assert!(!read.holders.has(&turned), "{text}");
+            assert_eq!(
+                read.forms(KeyWireForm::Declared, core::iter::empty())
+                    .expect("no form is apart")
+                    .holders(),
+                &read.holders,
+                "the session keeps them"
+            );
+        }
+        assert_eq!(lexed("{ holders: [] }"), Ok(KeyIdsAtOpen::default()));
+
+        let cases = [
+            (
+                "{ holders: {} }",
+                vec![KeyIdsReason::NotAnArray { member: HOLDERS }],
+            ),
+            (
+                r#"{ holders: [ "1", 2, "AB", "", "0000000000000000000000000000000001" ] }"#,
+                (1..5).map(|at| KeyIdsReason::NotAZid { at }).collect(),
+            ),
+        ];
+        for (member, reasons) in cases {
+            assert_eq!(key_id_reasons(&document(member)), reasons, "{member}");
+            assert_eq!(lexed(member), Err(Refused), "{member}");
+        }
+        let twice = r#"{ holders: [ "1" ], holders: [ "2" ] }"#;
+        assert!(statements_from_json5(&document(twice)).is_err());
+        assert_eq!(lexed(twice), Err(Refused));
+    }
+
+    /// What no open takes of the nodes stated, each told by its place: zid 0, a zid stated twice, in
+    /// either way of writing it, and one node more than a group has members. The CONTROL is as many as
+    /// it has. Turned red by an open that takes one (`ListHolders::check`).
+    #[cfg(feature = "group-key-form")]
+    #[test]
+    fn an_open_refuses_a_holder_that_names_no_node_or_one_twice() {
+        let policy = SessionPolicy::defaults();
+        let of = |holders| KeyIdsAtOpen {
+            holders,
+            ..KeyIdsAtOpen::default()
+        };
+        let judged = |at_open: &KeyIdsAtOpen| {
+            let judged = at_open.check_under(&policy);
+            let forms = at_open.forms_under(&policy, core::iter::empty());
+            assert_eq!(forms.map(|_| ()), judged, "both doors of the open");
+            judged
+        };
+        for (texts, refused) in [
+            (r#""1", "2""#, None),
+            (
+                r#""1", "0""#,
+                Some(KeyIdsRefused::HolderOfZeroZid { at: 1 }),
+            ),
+            (
+                r#""1", "2", "00000000000000000000000000000001""#,
+                Some(KeyIdsRefused::HolderStatedTwice { at: 2 }),
+            ),
+        ] {
+            let tree = document(&format!("{{ holders: [ {texts} ] }}"));
+            let read = statements_from_json5(&tree).expect("well formed").key_ids;
+            assert_eq!(judged(&read).err(), refused, "{texts}");
+        }
+        let limit = caps::MAX_GROUP_MEMBERS;
+        let nodes = |count: usize| of(ListHolders::new((1..=count as u128).collect()));
+        assert_eq!(judged(&nodes(limit)), Ok(()), "CONTROL");
+        let stated = limit + 1;
+        assert_eq!(
+            judged(&nodes(stated)),
+            Err(KeyIdsRefused::TooManyHolders { stated, limit })
+        );
+        let over =
+            |stated: KeyIdsAtOpen, document| stated.over(document).expect("the heap has room");
+        let kept = over(KeyIdsAtOpen::default(), nodes(2));
+        assert_eq!(kept.holders, nodes(2).holders, "the document's stand");
+        assert_eq!(over(nodes(1), kept).holders, nodes(1).holders);
+    }
+
+    /// A build without the capability reads no `holders` and refuses the document that states it.
+    #[cfg(not(feature = "group-key-form"))]
+    #[test]
+    fn a_build_without_the_group_form_refuses_the_holders_by_name() {
+        let member = r#"{ holders: [ "1" ] }"#;
+        assert_eq!(
+            key_id_reasons(&document(member)),
+            vec![KeyIdsReason::UnknownMember { member: "holders" }]
+        );
+        let mut lex = Lexer::new(member);
+        let read = DictionaryReading::of(member, None);
+        assert_eq!(
+            read_member_in(&mut lex, 8, read, form_in_domain),
+            Err(Refused)
         );
     }
 
@@ -4620,7 +5233,7 @@ mod document_tests {
             (4, 7, "lab/b"),
         ];
         let mut found = Vec::new();
-        dictionary_faults(&entries, |fault| found.push(fault));
+        dictionary_faults(&entries, |fault| found.push(fault)).expect("the heap has room");
         assert_eq!(
             found,
             [
@@ -4652,7 +5265,7 @@ mod document_tests {
             (3, 5, "lab/c"),
         ];
         let mut found = Vec::new();
-        dictionary_faults(&entries, |fault| found.push(fault));
+        dictionary_faults(&entries, |fault| found.push(fault)).expect("the heap has room");
         assert_eq!(
             found,
             [
@@ -4676,6 +5289,7 @@ mod document_tests {
     #[test]
     fn the_callers_statements_go_over_the_documents() {
         let document = KeyIdsAtOpen {
+            holders: Default::default(),
             ids: dictionary_of(&[(40, "lab/rig")]),
             links: links_of(&[
                 ("tcp/192.0.2.7:7447", KeyWireForm::Literal),
@@ -4683,15 +5297,18 @@ mod document_tests {
             ]),
         };
         assert_eq!(
-            KeyIdsAtOpen::default().over(document.clone()),
+            KeyIdsAtOpen::default()
+                .over(document.clone())
+                .expect("the heap has room"),
             document,
             "a caller that states nothing leaves the document's"
         );
         let door = KeyIdsAtOpen {
+            holders: Default::default(),
             ids: dictionary_of(&[(7, "lab/other")]),
             links: links_of(&[("tcp/192.0.2.8:7447", KeyWireForm::Declared)]),
         };
-        let composed = door.over(document.clone());
+        let composed = door.over(document.clone()).expect("the heap has room");
         assert_eq!(
             composed.ids, door.ids,
             "the caller's dictionary replaces it"
@@ -4705,10 +5322,13 @@ mod document_tests {
             "the caller's form of an endpoint replaces the document's for that endpoint alone"
         );
         let links_only = KeyIdsAtOpen {
+            holders: Default::default(),
             ids: None,
             links: links_of(&[("tcp/192.0.2.9:7447", KeyWireForm::Literal)]),
         };
-        let composed = links_only.over(document.clone());
+        let composed = links_only
+            .over(document.clone())
+            .expect("the heap has room");
         assert_eq!(
             composed.ids, document.ids,
             "no dictionary stated keeps the document's"
@@ -5100,7 +5720,9 @@ mod forms_tests {
         const AT: &str = "tcp/192.0.2.7:7447";
         let mut at_open = KeyIdsAtOpen::default();
         assert!(!at_open.holds_dictionary());
-        at_open.set_link(AT, KeyWireForm::Literal);
+        at_open
+            .set_link(AT, KeyWireForm::Literal)
+            .expect("the heap has room");
         let forms = at_open
             .forms(KeyWireForm::Declared, ROWS.into_iter())
             .expect("no form but shared needs a dictionary");
@@ -5112,7 +5734,9 @@ mod forms_tests {
             Err(KeyIdsRefused::SharedWithoutDictionary),
             "the session's form"
         );
-        at_open.set_link(AT, KeyWireForm::Shared);
+        at_open
+            .set_link(AT, KeyWireForm::Shared)
+            .expect("the heap has room");
         assert_eq!(
             at_open.forms(KeyWireForm::Declared, ROWS.into_iter()),
             Err(KeyIdsRefused::SharedWithoutDictionary),
@@ -5233,7 +5857,9 @@ mod forms_tests {
             .forms(KeyWireForm::OnUse, ROWS.into_iter())
             .expect("the session's form");
         assert!(session.declares_on_use());
-        at_open.set_link(AT, KeyWireForm::OnUse);
+        at_open
+            .set_link(AT, KeyWireForm::OnUse)
+            .expect("the heap has room");
         let forms = at_open
             .forms(KeyWireForm::Declared, ROWS.into_iter())
             .expect("an endpoint's form");
@@ -5268,7 +5894,9 @@ mod forms_tests {
             Err(KeyIdsRefused::OnUseNotCarried),
             "the session's form"
         );
-        at_open.set_link(AT, KeyWireForm::OnUse);
+        at_open
+            .set_link(AT, KeyWireForm::OnUse)
+            .expect("the heap has room");
         assert_eq!(
             at_open.forms(KeyWireForm::Declared, ROWS.into_iter()),
             Err(KeyIdsRefused::OnUseNotCarried),
@@ -5297,6 +5925,7 @@ mod forms_tests {
         assert_eq!(
             statements_from_json5(&tree).expect("well formed").key_ids,
             KeyIdsAtOpen {
+                holders: Default::default(),
                 links: vec![("tcp/192.0.2.7:7447".to_string(), KeyWireForm::Literal)],
             }
         );

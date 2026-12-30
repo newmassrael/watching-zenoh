@@ -7,10 +7,11 @@
 //! callback. Each test runs in the simulated world (`tests::sim`) under each seed of its list.
 
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use wz_capi_port::cancellation::{CancellationToken, TokenRef};
 use wz_capi_port::{GetOf, Refusal, ReplyCallback, SessionDrive, WireKey};
+use wz_host_sync::Mutex;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 #[cfg(any(feature = "listen", not(feature = "get-to-peer")))]
@@ -35,7 +36,7 @@ struct Ends(Arc<Mutex<Leg>>);
 
 impl Drop for Ends {
     fn drop(&mut self) {
-        self.0.lock().unwrap().ended = true;
+        self.0.lock().ended = true;
     }
 }
 
@@ -87,11 +88,10 @@ fn ask_running<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     let ends = Ends(seen);
     let callback = ReplyCallback::shared(move |view: &ReplyRef<'_>| {
         inside();
-        ends.0.lock().unwrap().replies.push((
-            view.kind,
-            view.keyexpr.to_owned(),
-            view.payload.to_vec(),
-        ));
+        ends.0
+            .lock()
+            .replies
+            .push((view.kind, view.keyexpr.to_owned(), view.payload.to_vec()));
     });
     let issued = engine.issue_get(
         &wz_capi_port::GetOrder::plain(keyexpr, &WireKey::literal(), of),
@@ -105,7 +105,6 @@ fn ask_running<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
 pub(super) fn keys(leg: &Arc<Mutex<Leg>>) -> Vec<String> {
     let mut keys: Vec<String> = leg
         .lock()
-        .unwrap()
         .replies
         .iter()
         .map(|(_, key, _)| key.clone())
@@ -131,8 +130,8 @@ fn a_token_on_a_key_the_session_cannot_read_is_told_to_its_snapshot() {
         let answers = || {
             let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
             assert_eq!(issued, Ok(1), "one leg: the link's peer");
-            sim.reads_until(&engine, "the leg to end", || leg.lock().unwrap().ended);
-            let mut replies = core::mem::take(&mut leg.lock().unwrap().replies);
+            sim.reads_until(&engine, "the leg to end", || leg.lock().ended);
+            let mut replies = core::mem::take(&mut leg.lock().replies);
             // The tokens come in no set order; an Err names no key and comes last.
             replies.sort_by(|(_, one, _), (_, two, _)| {
                 (one.is_empty(), one).cmp(&(two.is_empty(), two))
@@ -170,17 +169,16 @@ fn a_snapshot_lists_the_tokens_alive_and_ends_with_its_final() {
         let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
         assert_eq!(issued, Ok(1), "one leg: the link's peer");
         {
-            let leg = leg.lock().unwrap();
+            let leg = leg.lock();
             assert!(
                 leg.replies.is_empty() && !leg.ended,
                 "CONTROL: nothing is delivered before a step"
             );
         }
-        sim.reads_until(&engine, "the snapshot to end", || leg.lock().unwrap().ended);
+        sim.reads_until(&engine, "the snapshot to end", || leg.lock().ended);
         assert_eq!(keys(&leg), ["demo/snap/a", "demo/snap/b"]);
         assert!(
             leg.lock()
-                .unwrap()
                 .replies
                 .iter()
                 .all(|(kind, _, payload)| *kind != ReplyKind::Err && payload.is_empty()),
@@ -255,7 +253,7 @@ fn a_third_nodes_value_is_heard_within_a_round_of_a_snapshots_calls() {
                 wz_capi_port::ListenerAsk::subscriber(
                     wz_session_core::locality::Locality::Any,
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                        into.lock().unwrap().push(clock.now_us());
+                        into.lock().push(clock.now_us());
                     }),
                 ),
             )
@@ -273,13 +271,13 @@ fn a_third_nodes_value_is_heard_within_a_round_of_a_snapshots_calls() {
             ask_running(&engine, "demo/snap/*", GetOf::tokens(60_000), None, inside);
         assert_eq!(issued, Ok(3));
         let clock = sim.clock();
-        let ended = || leg.lock().unwrap().ended;
+        let ended = || leg.lock().ended;
         let mut puts = Vec::new();
         let mut steps = 0;
-        while !ended() || heard.lock().unwrap().len() < puts.len() {
+        while !ended() || heard.lock().len() < puts.len() {
             steps += 1;
             assert!(steps < 20_000, "the snapshot ends and every value comes");
-            if heard.lock().unwrap().len() == puts.len() {
+            if heard.lock().len() == puts.len() {
                 peers[2].send(Command::Push(THIRD, b"v"));
                 puts.push(clock.now_us());
             }
@@ -287,7 +285,7 @@ fn a_third_nodes_value_is_heard_within_a_round_of_a_snapshots_calls() {
             SessionDrive::step_once(&*engine, 0).expect("the session steps");
         }
         assert_eq!(keys(&leg), TOKENS.concat(), "every token is told once");
-        let heard = heard.lock().unwrap();
+        let heard = heard.lock();
         let late = heard.iter().zip(&puts).map(|(at, put)| at - put);
         let worst = late.max().unwrap_or_default();
         assert!(
@@ -321,7 +319,7 @@ fn a_snapshot_lists_the_tokens_taken_while_none_heard_them() {
         assert_eq!(walks(), walks_before, "none stands, and none is looked for");
         let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
         assert_eq!(issued, Ok(1), "one leg: the link's peer");
-        sim.reads_until(&engine, "the snapshot to end", || leg.lock().unwrap().ended);
+        sim.reads_until(&engine, "the snapshot to end", || leg.lock().ended);
         assert_eq!(keys(&leg), ["demo/snap/told", "demo/snap/untold"]);
     });
 }
@@ -353,7 +351,7 @@ fn a_pico_dialect_snapshot_drops_a_token_off_its_key() {
             });
             let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
             assert_eq!(issued, Ok(1), "one leg: the link's peer");
-            sim.reads_until(&engine, "the snapshot to end", || leg.lock().unwrap().ended);
+            sim.reads_until(&engine, "the snapshot to end", || leg.lock().ended);
             assert_eq!(keys(&leg), expected, "{dialect:?}");
         }
     });
@@ -407,7 +405,7 @@ fn a_session_that_answers_itself_hands_a_snapshot_its_own_tokens() {
                 own,
                 "the session's own tokens are handed before the get returns"
             );
-            sim.reads_until(&engine, "the snapshot to end", || leg.lock().unwrap().ended);
+            sim.reads_until(&engine, "the snapshot to end", || leg.lock().ended);
             let mut expected = own.to_vec();
             expected.push("demo/snap/peer");
             assert_eq!(keys(&leg), expected, "liveliness_to_self {to_self}");
@@ -447,7 +445,7 @@ fn a_snapshot_its_sessions_own_token_answered_is_not_told_that_no_node_is_linked
             ("demo/none/**", Vec::from_iter(tells.then_some(unlinked))),
         ] {
             let (_, leg) = ask(&engine, key, 0, None);
-            let leg = leg.lock().unwrap();
+            let leg = leg.lock();
             assert!(leg.ended, "seed {seed:#x}, {key}: over inside the call");
             assert_eq!(leg.replies, expected, "seed {seed:#x}, {key}");
         }
@@ -494,7 +492,7 @@ fn a_snapshot_is_handed_a_key_its_session_answered_once() {
             });
             let (_, leg) = ask(&engine, "demo/snap/**", 0, None);
             declare("demo/snap/later");
-            sim.reads_until(&engine, "the snapshot to end", || leg.lock().unwrap().ended);
+            sim.reads_until(&engine, "the snapshot to end", || leg.lock().ended);
             let handed = keys(&leg);
             let of = |key: &str| handed.iter().filter(|handed| **handed == key).count();
             assert_eq!(of("demo/snap/both"), times, "{to_self:?}: {handed:?}");
@@ -509,7 +507,7 @@ fn a_snapshot_is_handed_a_key_its_session_answered_once() {
                     SessionZid::from([super::ROUTER_ZID; 4]),
                 );
                 sim.reads_until(&engine, "the addressed snapshot to end", || {
-                    leg.lock().unwrap().ended
+                    leg.lock().ended
                 });
                 let handed = ["demo/snap/both", "demo/snap/later"];
                 assert_eq!(keys(&leg), handed, "{to_self:?}: addressed");
@@ -577,8 +575,8 @@ fn a_peers_answer_read_inside_the_issue_comes_after_the_own_tokens_once() {
             let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
             assert_eq!(issued, Ok(2), "{case}: the peer and the session itself");
             assert!(read_inside.load(Ordering::SeqCst), "CONTROL: {case}");
-            sim.reads_until(&engine, "the snapshot to end", || leg.lock().unwrap().ended);
-            let leg = leg.lock().unwrap();
+            sim.reads_until(&engine, "the snapshot to end", || leg.lock().ended);
+            let leg = leg.lock();
             let handed: Vec<&str> = leg.replies.iter().map(|(_, key, _)| key.as_str()).collect();
             assert_eq!(
                 handed,
@@ -688,7 +686,7 @@ fn own_tokens_wait_for_the_group_where_every_link_refuses() {
             let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
             if !member_joined {
                 assert_eq!(issued, Err(Refusal::Unavailable), "{case}");
-                let leg = leg.lock().unwrap();
+                let leg = leg.lock();
                 assert!(leg.ended, "{case}: over as the call returns");
                 assert_eq!(leg.replies, [], "{case}: told by the call alone");
                 continue;
@@ -699,8 +697,8 @@ fn own_tokens_wait_for_the_group_where_every_link_refuses() {
                 ["demo/snap/own"],
                 "{case}: before the call returns"
             );
-            sim.turns_until("the snapshot to end", || leg.lock().unwrap().ended);
-            let leg = leg.lock().unwrap();
+            sim.turns_until("the snapshot to end", || leg.lock().ended);
+            let leg = leg.lock();
             let handed: Vec<&str> = leg
                 .replies
                 .iter()
@@ -731,11 +729,11 @@ fn a_snapshot_addressed_to_a_node_is_refused_in_a_build_that_addresses_none() {
             wz_capi_port::StatementNotHonoured::TargetPeer
         ))
     );
-    assert!(leg.lock().unwrap().ended && leg.lock().unwrap().replies.is_empty());
+    assert!(leg.lock().ended && leg.lock().replies.is_empty());
     assert_eq!(router.seen(|s| s.interests), asked, "nobody is asked");
     let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
     assert_eq!(issued, Ok(1), "CONTROL");
-    sim.reads_until(&engine, "the snapshot to end", || leg.lock().unwrap().ended);
+    sim.reads_until(&engine, "the snapshot to end", || leg.lock().ended);
 }
 
 /// A snapshot asked of a closed session is refused as closed, its callback dropped in the call with
@@ -749,7 +747,7 @@ fn a_snapshot_on_a_closed_session_is_refused_as_closed() {
         SessionDrive::close(&*engine);
         let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
         assert_eq!(issued, Err(Refusal::Closed));
-        let leg = leg.lock().unwrap();
+        let leg = leg.lock();
         assert!(
             leg.replies.is_empty() && leg.ended,
             "its callback was dropped in the call, with no reply"
@@ -909,7 +907,7 @@ fn a_snapshot_on_a_full_link_is_refused_as_a_query_on_it_is() {
             let asked_us = sim.clock().now_us();
             let (issued, ended, replies) = if snapshot {
                 let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
-                let leg = leg.lock().unwrap();
+                let leg = leg.lock();
                 (issued, leg.ended, leg.replies.clone())
             } else {
                 let options = super::get::remote_get();
@@ -975,9 +973,7 @@ fn holds_once<L: CoopLinks + 'static>(sim: &Sim, engine: &Session<L, SetClock>, 
         held, 1,
         "one hold for the leg, the walk's end and the asker's own leg"
     );
-    sim.reads_until(engine, "CONTROL: the snapshot to end", || {
-        leg.lock().unwrap().ended
-    });
+    sim.reads_until(engine, "CONTROL: the snapshot to end", || leg.lock().ended);
 }
 
 /// The session's one table of gets holds `MAX_PENDING_QUERIES` of them, a snapshot as a query: a
@@ -1012,7 +1008,7 @@ fn a_snapshot_past_its_table_is_refused_whole_and_sends_nothing() {
             "refused whole, not answered as a snapshot that reached nobody"
         );
         {
-            let seen = second.lock().unwrap();
+            let seen = second.lock();
             assert!(
                 seen.ended && seen.replies.is_empty(),
                 "its callback was dropped in the call, with no reply"
@@ -1048,7 +1044,7 @@ fn a_snapshot_its_final_ends_is_handed_out_by_the_read_that_read_the_final() {
         let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
         assert_eq!(issued, Ok(1), "one leg: the link's peer");
         assert!(
-            !leg.lock().unwrap().ended && !engine.owes_ended_get(),
+            !leg.lock().ended && !engine.owes_ended_get(),
             "CONTROL: the leg is open and no end is owed before a read"
         );
         sim.reads_until(&engine, "the snapshot to end", || {
@@ -1056,7 +1052,7 @@ fn a_snapshot_its_final_ends_is_handed_out_by_the_read_that_read_the_final() {
                 !engine.owes_ended_get(),
                 "the read that ended the snapshot left its end to a later look"
             );
-            leg.lock().unwrap().ended
+            leg.lock().ended
         });
         assert_eq!(keys(&leg), ["demo/snap/a"]);
     });
@@ -1075,8 +1071,8 @@ fn a_snapshot_of_nothing_alive_ends_with_the_final_alone() {
         });
         let (issued, leg) = ask(&engine, "demo/nothing/**", 0, None);
         assert_eq!(issued, Ok(1));
-        sim.reads_until(&engine, "the snapshot to end", || leg.lock().unwrap().ended);
-        assert!(leg.lock().unwrap().replies.is_empty());
+        sim.reads_until(&engine, "the snapshot to end", || leg.lock().ended);
+        assert!(leg.lock().replies.is_empty());
     });
 }
 
@@ -1097,14 +1093,11 @@ fn a_snapshot_nobody_answers_ends_at_its_deadline() {
         sim.steps_with_time(&engine, 10, "half the deadline", || {
             sim.clock().now_us() - asked >= 150_000
         });
-        assert!(
-            !leg.lock().unwrap().ended,
-            "CONTROL: open before its deadline"
-        );
-        sim.steps_with_time(&engine, 10, "the deadline", || leg.lock().unwrap().ended);
+        assert!(!leg.lock().ended, "CONTROL: open before its deadline");
+        sim.steps_with_time(&engine, 10, "the deadline", || leg.lock().ended);
         let took = sim.clock().now_us() - asked;
         assert!(took >= 300_000, "ended early: {took} us");
-        let replies = leg.lock().unwrap().replies.clone();
+        let replies = leg.lock().replies.clone();
         assert_eq!(replies.len(), 1, "{replies:?}");
         assert_eq!(replies[0].0, ReplyKind::Err);
         assert_eq!(replies[0].2, b"Timeout");
@@ -1137,14 +1130,11 @@ fn a_snapshot_told_silently_ends_at_its_deadline_with_no_reply() {
         sim.steps_with_time(&engine, 10, "half the deadline", || {
             sim.clock().now_us() - asked >= 150_000
         });
-        assert!(
-            !leg.lock().unwrap().ended,
-            "CONTROL: open before its deadline"
-        );
-        sim.steps_with_time(&engine, 10, "the deadline", || leg.lock().unwrap().ended);
+        assert!(!leg.lock().ended, "CONTROL: open before its deadline");
+        sim.steps_with_time(&engine, 10, "the deadline", || leg.lock().ended);
         let took = sim.clock().now_us() - asked;
         assert!(took >= 300_000, "ended early: {took} us");
-        let replies = leg.lock().unwrap().replies.clone();
+        let replies = leg.lock().replies.clone();
         assert!(replies.is_empty(), "{replies:?}");
         assert_eq!(
             router.seen(|s| s.interests),
@@ -1195,12 +1185,9 @@ fn a_cancelled_snapshot_ends_without_a_step() {
             Some(TokenRef::shared(token.clone())),
         );
         assert_eq!(issued, Ok(1));
-        assert!(
-            !leg.lock().unwrap().ended,
-            "CONTROL: open before the cancel"
-        );
+        assert!(!leg.lock().ended, "CONTROL: open before the cancel");
         token.cancel();
-        let leg = leg.lock().unwrap();
+        let leg = leg.lock();
         assert!(leg.ended, "cancel returns once the leg is over");
         assert!(leg.replies.is_empty(), "{:?}", leg.replies);
         assert_eq!(token.active(), 0);
@@ -1226,16 +1213,14 @@ fn a_snapshot_ends_with_its_link() {
         router.send(Command::Close);
         let closed_at = sim.clock().now_us();
         sim.spend_idle_waits();
-        sim.reads_until(&engine, "the leg to end with the link", || {
-            leg.lock().unwrap().ended
-        });
+        sim.reads_until(&engine, "the leg to end with the link", || leg.lock().ended);
         let took_us = sim.clock().now_us() - closed_at;
         assert!(
             took_us < 1_000_000,
             "the leg ended {took_us} us after the Close, not with the link"
         );
         assert_eq!(
-            super::get::errors_after(&leg.lock().unwrap().replies),
+            super::get::errors_after(&leg.lock().replies),
             (0, vec![&b"Link lost"[..]])
         );
     });
@@ -1316,7 +1301,7 @@ fn a_links_snapshots_stand_through_the_answer_to_a_group_members_interest() {
                 ListenerAsk::liveliness_subscriber(
                     true,
                     LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
-                        into.lock().unwrap().push(sample.keyexpr.to_owned());
+                        into.lock().push(sample.keyexpr.to_owned());
                     }),
                 ),
             )
@@ -1329,15 +1314,11 @@ fn a_links_snapshots_stand_through_the_answer_to_a_group_members_interest() {
             "the member's Interest carries the id of no snapshot"
         );
         sim.turns_until("CONTROL: the member that asked to hear the token", || {
-            heard
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|key| key == "demo/snap/held")
+            heard.lock().iter().any(|key| key == "demo/snap/held")
         });
         sim.turns_to_rest();
         for leg in &legs {
-            let leg = leg.lock().unwrap();
+            let leg = leg.lock();
             assert!(!leg.ended, "the link's peer has yet to answer");
             let heard: Vec<&str> = leg.replies.iter().map(|(_, key, _)| key.as_str()).collect();
             assert_eq!(heard, ["demo/snap/held"], "the member's answer to it alone");
@@ -1420,13 +1401,10 @@ mod under_a_document {
             before + 1,
             "CONTROL: the Interest went out"
         );
-        sim.steps_with_time(&engine, LOOK_MS, "the snapshot's end", || {
-            leg.lock().unwrap().ended
-        });
+        sim.steps_with_time(&engine, LOOK_MS, "the snapshot's end", || leg.lock().ended);
         let took = (sim.clock().now_us() - asked) / 1_000;
         let errors = leg
             .lock()
-            .unwrap()
             .replies
             .iter()
             .map(|(kind, _, payload)| {
@@ -1512,7 +1490,7 @@ fn a_snapshot_of_two_peers_whose_calls_are_long_ends_as_its_last_final_is_read()
         assert_eq!(issued, Ok(2), "{case}: every peer is asked");
         sim.turns_to_rest();
         assert_eq!(keys(&leg).len(), 2 * tokens, "{case}");
-        assert!(leg.lock().unwrap().ended, "{case}: every Final arrived");
+        assert!(leg.lock().ended, "{case}: every Final arrived");
         drop(peers);
     };
     each_seed(|seed| {
@@ -1591,15 +1569,12 @@ fn ends_beside_another(
     [(first, firsts), (second, seconds)]: &Snapshots,
 ) {
     for (peer, (one, two)) in peers.iter().zip(firsts.iter().zip(seconds)) {
-        assert!(
-            !first.lock().unwrap().ended,
-            "CONTROL: a peer owes its Final"
-        );
+        assert!(!first.lock().ended, "CONTROL: a peer owes its Final");
         peer.send(Command::EndAndAnswer(*one, *two, "demo/snap/b"));
         sim.turns_to_rest();
     }
-    assert!(first.lock().unwrap().ended, "the first is answered whole");
-    assert!(second.lock().unwrap().ended, "the second is answered whole");
+    assert!(first.lock().ended, "the first is answered whole");
+    assert!(second.lock().ended, "the second is answered whole");
     assert_eq!(keys(first), [""; 0]);
     assert_eq!(keys(second), vec!["demo/snap/b"; peers.len()]);
 }
@@ -1686,21 +1661,15 @@ fn a_snapshot_ends_with_the_final_that_comes_last_from_the_peer_that_answered_fi
                 sim.turns_to_rest();
                 assert_eq!(keys(first), ["demo/snap/left", "demo/snap/right"]);
                 assert_eq!(keys(second), ["demo/snap/right"]);
-                assert!(
-                    !first.lock().unwrap().ended,
-                    "CONTROL: a peer owes its Final"
-                );
+                assert!(!first.lock().ended, "CONTROL: a peer owes its Final");
                 left.send(Command::EndAndAnswer(
                     firsts[0],
                     seconds[0],
                     "demo/snap/left",
                 ));
                 sim.turns_to_rest();
-                assert!(first.lock().unwrap().ended, "the first is answered whole");
-                assert!(
-                    !second.lock().unwrap().ended,
-                    "CONTROL: a peer owes its Final"
-                );
+                assert!(first.lock().ended, "the first is answered whole");
+                assert!(!second.lock().ended, "CONTROL: a peer owes its Final");
             },
         );
     });
@@ -1734,9 +1703,9 @@ fn a_token_a_datagram_link_lost_is_told_to_its_snapshot() {
             if loses {
                 settle(&sim, &router, &engine, Command::SkipReliable);
             }
-            assert!(!leg.lock().unwrap().ended, "CONTROL: its end is to come");
+            assert!(!leg.lock().ended, "CONTROL: its end is to come");
             settle(&sim, &router, &engine, Command::EndAnswer(asked));
-            let heard = leg.lock().unwrap();
+            let heard = leg.lock();
             assert!(heard.ended, "the end came");
             let heard: Vec<_> = (heard.replies.iter())
                 .map(|(kind, key, payload)| (*kind, key.as_str(), payload.as_slice()))
@@ -1804,7 +1773,7 @@ fn a_snapshot_is_handed_a_token_its_node_tells_over_two_links_once() {
             let told = |by: usize, id: u64, key: &'static str| -> Vec<String> {
                 links[by].send(Command::AnswerTokenOf(asked[by], id, key));
                 sim.turns_to_rest();
-                let mut leg = leg.lock().unwrap();
+                let mut leg = leg.lock();
                 leg.replies.drain(..).map(|(_, key, _)| key).collect()
             };
             let (one, other, beside) = (first, 1 - first, 2);
@@ -1830,12 +1799,12 @@ fn a_snapshot_is_handed_a_token_its_node_tells_over_two_links_once() {
             sim.turns_to_rest();
             assert_eq!(told(other, 11, LAST), [""; 0], "{case}: its last again");
             assert_eq!(told(other, 12, LEFT), [LEFT], "{case}: the other's own");
-            assert!(!leg.lock().unwrap().ended, "{case}: CONTROL: two owe");
+            assert!(!leg.lock().ended, "{case}: CONTROL: two owe");
             for by in [other, beside] {
                 links[by].send(Command::EndAnswer(asked[by]));
             }
             sim.turns_to_rest();
-            assert!(leg.lock().unwrap().ended, "{case}: every Final arrived");
+            assert!(leg.lock().ended, "{case}: every Final arrived");
         }
     });
 }
@@ -1898,7 +1867,7 @@ mod searches {
                         if within.swap(true, Ordering::SeqCst) {
                             beside.store(true, Ordering::SeqCst);
                         }
-                        by.lock().unwrap().push(std::thread::current().id());
+                        by.lock().push(std::thread::current().id());
                         switch_point();
                         within.store(false, Ordering::SeqCst);
                     });
@@ -1912,8 +1881,8 @@ mod searches {
             });
             asking.join()
         });
-        sim.reads_until(&engine, "the snapshot to end", || leg.lock().unwrap().ended);
-        let (leg, by) = (leg.lock().unwrap(), by.lock().unwrap());
+        sim.reads_until(&engine, "the snapshot to end", || leg.lock().ended);
+        let (leg, by) = (leg.lock(), by.lock());
         assert!(!overlapped.load(Ordering::SeqCst), "{:?}", leg.replies);
         let reader = std::thread::current().id();
         let handed = leg

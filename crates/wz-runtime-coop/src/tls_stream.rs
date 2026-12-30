@@ -526,6 +526,9 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
     // answered until it is.
     const TAKES_UNCOUNTED: bool = true;
 
+    // The channel hands out one record a read.
+    const READS_RECORDS: bool = true;
+
     // The channel's ends are the connection's, under its own protocol.
     fn ends(&self) -> StreamEnds<'_> {
         self.socket.ends().speaking(LinkProto::Tls)
@@ -1948,7 +1951,9 @@ mod tests {
         let unread = TlsDial::new(Meets, Dates(Err(Fault)))
             .closing_at_expiry(WALL)
             .with_accept(accept);
-        assert_eq!(unread.dial(to).err(), Some(LinkOpenError::Refused));
+        // Told by its kind, in a build that keeps one (`call-cause`).
+        let refused = LinkOpenError::Refused.told_by(|| LinkCause::new(LinkCauseKind::Secure, 0));
+        assert_eq!(unread.dial(to).err(), Some(refused));
         let listener = unread.listener(Taking).expect("a listener");
         assert!(
             listener

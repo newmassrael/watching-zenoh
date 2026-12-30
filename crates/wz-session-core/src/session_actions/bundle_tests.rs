@@ -472,9 +472,26 @@ struct CountingLink {
     /// How many times the session asked how long the stream took nothing.
     #[cfg(feature = "reader-never-waits")]
     looks: AtomicUsize,
+    /// When the frame the link keeps for its pacing is due, in microseconds: 0 for none kept.
+    #[cfg(feature = "fragment-pacing")]
+    kept_due_us: core::sync::atomic::AtomicU64,
+    /// How many times the session asked that due.
+    #[cfg(feature = "fragment-pacing")]
+    dues_asked: AtomicUsize,
 }
 
 impl BoxedLinkDriver for CountingLink {
+    #[cfg(feature = "fragment-pacing")]
+    fn paced_due_us(&self) -> Option<u64> {
+        self.dues_asked.fetch_add(1, Ordering::SeqCst);
+        Some(self.kept_due_us.load(Ordering::SeqCst)).filter(|due_us| *due_us != 0)
+    }
+
+    #[cfg(feature = "fragment-pacing")]
+    fn keeps_paced(&self) -> bool {
+        self.kept_due_us.load(Ordering::SeqCst) != 0
+    }
+
     #[cfg(feature = "reader-never-waits")]
     fn takes_nothing_ms(&self, now_ms: u64) -> u32 {
         self.looks.fetch_add(1, Ordering::SeqCst);
@@ -11714,6 +11731,77 @@ mod link_stamps {
         assert_eq!(sink.1, [1], "a tick the line spoke in holds nothing");
     }
 
+    /// The due of a frame the link keeps for its pacing is read under the hold of the driver's sends
+    /// alone, which another thread's send moves it under: the turn that judges asks it inside that
+    /// hold and has the link due then, and a waiter's reading, which holds none, asks nothing and
+    /// leaves the due to the turn, at once. CONTROL: a link that keeps none is held for nothing.
+    /// Turned red by a due read beside the hold (`check_link_deadlines`), or by a waiter's
+    /// reading that leaves the kept frame out.
+    #[cfg(all(feature = "transport-keepalive", feature = "fragment-pacing"))]
+    #[test]
+    fn a_kept_frames_due_is_read_under_the_drivers_hold_alone() {
+        use crate::driver_loop::{EventSink, IterationEvent};
+        use crate::session_timeouts::SessionTimeouts;
+        use crate::transport_timers::TransportTimers;
+        use core::sync::atomic::Ordering;
+
+        /// Counts the steps it holds its sends for, and the dues asked inside them.
+        struct Holds<'a> {
+            link: &'a super::CountingLink,
+            steps: usize,
+            asked: usize,
+        }
+
+        impl EventSink for Holds<'_> {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+            fn sends(&mut self, _waits: bool, mut step: crate::thin_call::Step<'_>) -> bool {
+                let before = self.link.dues_asked.load(Ordering::SeqCst);
+                step.call();
+                self.steps += 1;
+                self.asked += self.link.dues_asked.load(Ordering::SeqCst) - before;
+                true
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+
+        let (actions, link, interval) = keeping_alive();
+        assert!(interval > 2, "CONTROL: no tick ends in the test");
+        actions.link.tx.set_paced(true);
+        let mut engine = machine(&actions);
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        let mut sink = Holds {
+            link: &link,
+            steps: 0,
+            asked: 0,
+        };
+        timers.fire_due(&mut engine, &*actions, 1, &mut sink);
+        assert_eq!((sink.steps, sink.asked), (0, 0), "CONTROL: none kept");
+
+        link.kept_due_us.store(1_500, Ordering::SeqCst);
+        actions.due_as_let_in();
+        assert_eq!(
+            timers.due_ms(&mut engine, &*actions, 1),
+            Some(1),
+            "left to the turn, at once"
+        );
+        assert_eq!(link.dues_asked.load(Ordering::SeqCst), 0, "asked nothing");
+        timers.fire_due(&mut engine, &*actions, 1, &mut sink);
+        assert_eq!(sink.steps, 1, "one hold");
+        assert!(sink.asked > 0, "CONTROL: the due was asked");
+        assert_eq!(
+            link.dues_asked.load(Ordering::SeqCst),
+            sink.asked,
+            "asked inside the hold alone"
+        );
+        assert_eq!(
+            timers.due_ms(&mut engine, &*actions, 1),
+            Some(2),
+            "the kept frame's due, rounded up"
+        );
+    }
+
     /// A KeepAlive due while another send holds the link is not waited for to the end: the turn
     /// ends with none sent and one owed, the link is due again at once and not at the next tick,
     /// since the take that refused it waited its turn already, and the first turn after the link is
@@ -18354,6 +18442,55 @@ mod room_ask {
             !actions.take_room_refused(),
             "a drop is no refusal to send again"
         );
+    }
+
+    /// A put whose wait was spent before its sender offers it a last time (`PushAsk::Spent`) is lost
+    /// once on a link with no room for it, and so is one its sender counts
+    /// (`PushAsk::SpentUncounted`) but where it may not be dropped and its caller is refused it, the
+    /// session kept. The two are answered alike. Turned red by a refusal the link counts beside its
+    /// sender, or by a drop or an expiry that closes the session counted by neither.
+    #[cfg(all(
+        any(feature = "codec-linkstate", feature = "transport-fragmentation"),
+        feature = "link-loss-count",
+        feature = "pubsub-qos"
+    ))]
+    #[test]
+    fn a_put_refused_past_its_wait_is_left_to_the_sender_that_counts_it() {
+        use crate::qos::CongestionControl;
+        use crate::session_actions::{PushAsk, PushParts};
+        let sent = |congestion, keeps, ask| {
+            let link = RoomLink::new(false);
+            let actions = session_expiring(&link, keeps);
+            let meta = crate::metadata::PushMetadata {
+                qos: Some(crate::sample::QosLevel::from_parts(
+                    Priority::DEFAULT,
+                    congestion,
+                    false,
+                )),
+                ..Default::default()
+            };
+            let parts = PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value: crate::byte_run::RunRef::of(b"spent"),
+                meta: &meta,
+            };
+            let answer = actions.send_put(key(), parts, SEND, ask);
+            assert!(link.sent().is_empty(), "CONTROL: nothing left");
+            (answer, actions.link_messages_lost_at(0))
+        };
+        for (congestion, keeps, uncounted) in [
+            (CongestionControl::Block, true, 0),
+            (CongestionControl::Block, false, 1),
+            (CongestionControl::Drop, true, 1),
+        ] {
+            let (answer, lost) = sent(congestion, keeps, PushAsk::Spent);
+            assert_eq!(lost, Some(1), "CONTROL: {congestion:?}, keeps {keeps}");
+            assert_eq!(
+                sent(congestion, keeps, PushAsk::SpentUncounted),
+                (answer, Some(uncounted)),
+                "{congestion:?}, keeps {keeps}"
+            );
+        }
     }
 
     /// A droppable put its link has no room for is told to its caller where the session's queue

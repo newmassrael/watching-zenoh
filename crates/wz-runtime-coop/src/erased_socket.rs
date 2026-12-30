@@ -577,6 +577,8 @@ pub struct SocketOps {
     close_with_unread_resets: bool,
     #[cfg(all(feature = "secure-stream", not(feature = "keeps-rest")))]
     takes_uncounted: bool,
+    #[cfg(feature = "secure-stream")]
+    reads_records: bool,
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     room_wait: unsafe fn(&SocketPlace) -> Option<WaitOn>,
     // A datagram socket's.
@@ -789,6 +791,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             close_with_unread_resets: S::CLOSE_WITH_UNREAD_RESETS,
             #[cfg(all(feature = "secure-stream", not(feature = "keeps-rest")))]
             takes_uncounted: S::TAKES_UNCOUNTED,
+            #[cfg(feature = "secure-stream")]
+            reads_records: S::READS_RECORDS,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             room_wait: stream_room_wait::<S>,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -934,6 +938,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             close_with_unread_resets: false,
             #[cfg(all(feature = "secure-stream", not(feature = "keeps-rest")))]
             takes_uncounted: false,
+            #[cfg(feature = "secure-stream")]
+            reads_records: false,
             #[cfg(all(
                 feature = "alloc",
                 not(feature = "session-slot"),
@@ -1082,6 +1088,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         close_with_unread_resets: false,
         #[cfg(all(feature = "secure-stream", not(feature = "keeps-rest")))]
         takes_uncounted: false,
+        #[cfg(feature = "secure-stream")]
+        reads_records: false,
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         room_wait: line_room_wait::<S>,
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -1725,6 +1733,16 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     pub fn takes_uncounted(&self) -> bool {
         #[cfg(feature = "secure-stream")]
         return self.with_table(|table| table.takes_uncounted);
+        #[cfg(not(feature = "secure-stream"))]
+        false
+    }
+
+    /// Whether a read short of its room says nothing of what lies behind it
+    /// (`StreamSocket::READS_RECORDS`): only a secure channel's does.
+    #[inline(always)]
+    pub fn reads_records(&self) -> bool {
+        #[cfg(feature = "secure-stream")]
+        return self.with_table(|table| table.reads_records);
         #[cfg(not(feature = "secure-stream"))]
         false
     }

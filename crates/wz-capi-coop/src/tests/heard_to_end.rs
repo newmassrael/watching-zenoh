@@ -1888,8 +1888,11 @@ fn a_new_link_waits_for_an_older_one_that_is_never_dry_a_lease_at_most() {
 
     const PEER: u8 = 0xc1;
     const STEPS_A_LEASE: u64 = 8;
-    /// The values the older link brings before each read, more than a run of a walk takes.
-    const FEED: usize = 2 * MOST;
+    /// The values the older link holds before each step, more than a step of no wait takes where the
+    /// callbacks of a socket's worth, each as long as this, take more than its millisecond
+    /// (`Session::read_what_is_there`).
+    const FEED: usize = 2 * (256 + MOST);
+    const CALL_US: u64 = 10;
     const OLD: u8 = 1;
     const NEW: u8 = 2;
     let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
@@ -1910,7 +1913,7 @@ fn a_new_link_waits_for_an_older_one_that_is_never_dry_a_lease_at_most() {
                 engine.faces_up() == 1 && old.established()
             });
             let heard: Arc<Mutex<[usize; 3]>> = Arc::default();
-            let into = Arc::clone(&heard);
+            let (into, clock) = (Arc::clone(&heard), sim.clock());
             engine
                 .declare_entity_on_wire(
                     KEY,
@@ -1919,17 +1922,21 @@ fn a_new_link_waits_for_an_older_one_that_is_never_dry_a_lease_at_most() {
                     wz_capi_port::ListenerAsk::subscriber(
                         Locality::Any,
                         SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            clock.advance_us(CALL_US);
                             into.lock().unwrap()[usize::from(sample.payload[0])] += 1;
                         }),
                     ),
                 )
                 .expect("the session declares the subscriber");
             sim.rest(&engine);
+            let fed = std::cell::Cell::new(0);
             let feed = || {
-                for _ in 0..FEED {
+                let held = fed.get() - heard.lock().unwrap()[usize::from(OLD)];
+                for _ in held..FEED {
                     old.push(KEY, &[OLD]);
                     old.turn_alone();
                 }
+                fed.set(fed.get() + FEED - held);
             };
             if busy {
                 feed();
@@ -1942,7 +1949,7 @@ fn a_new_link_waits_for_an_older_one_that_is_never_dry_a_lease_at_most() {
                 if busy {
                     feed();
                 }
-                let _ = SessionDrive::read(&*engine, false);
+                let _ = SessionDrive::step_once(&*engine, 0);
                 super::sim::turn_beside();
             }
             assert!(new.established(), "busy: {busy} (seed {seed:#x})");
@@ -1959,7 +1966,11 @@ fn a_new_link_waits_for_an_older_one_that_is_never_dry_a_lease_at_most() {
             let mut steps = 0;
             while heard.lock().unwrap()[usize::from(NEW)] == 0 && steps < 4 * STEPS_A_LEASE {
                 feed();
-                let _ = SessionDrive::read(&*engine, false);
+                let _ = SessionDrive::step_once(&*engine, 0);
+                assert!(
+                    heard.lock().unwrap()[usize::from(OLD)] < fed.get(),
+                    "CONTROL"
+                );
                 sim.advance_ms(ROUTER_LEASE_MS / STEPS_A_LEASE);
                 steps += 1;
             }

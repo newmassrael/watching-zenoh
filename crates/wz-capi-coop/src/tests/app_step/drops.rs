@@ -4,7 +4,8 @@
 //! What a put of a session its program drives answers, and what its links count, where the
 //! program's stack of a link is full: a put that may be dropped answers as it does in a session the
 //! library drives, sent where a link took it and dropped where none did, and each link that did not
-//! take it counts it. The clock stands still, so a put that waited would end no test here.
+//! take it counts it. The clock stands still under a session its program drives, so a put that waited
+//! would end no test here.
 
 use wz_capi_port::FanoutError;
 use wz_session_core::policy::HeldPublishDrop;
@@ -55,6 +56,77 @@ fn empty(world: &World) {
             .transport(session)
             .event(link, ProgramEvent::Writable);
     }
+}
+
+/// How a put of the scene below is made.
+#[cfg(all(
+    feature = "group",
+    feature = "multicast-beside-unicast",
+    wz_face_places
+))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Way {
+    /// By a program that steps the session.
+    Stepped,
+    /// By a program whose session the library drives, which waits for the room.
+    Waited,
+    /// In a callback of such a session, on its reader, which waits for none.
+    InACallback,
+}
+
+/// [`PUTS`] puts under `congestion` made in a callback of the session reported on, each on hearing a
+/// put of the first peer, every session stepped after each: what each answered.
+#[cfg(all(
+    feature = "group",
+    feature = "multicast-beside-unicast",
+    wz_face_places
+))]
+fn puts_in_a_callback(
+    world: &World,
+    congestion: CongestionControl,
+) -> Vec<Result<usize, FanoutError>> {
+    const ASKED_ON: &str = "demo/ask";
+    let said: Arc<Mutex<Vec<Result<usize, FanoutError>>>> = Arc::default();
+    let into = Arc::clone(&said);
+    let engine = &world.subject.engine;
+    let session = core::ptr::from_ref(&**engine) as usize;
+    engine
+        .declare_entity_on_wire(
+            ASKED_ON,
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    // SAFETY: the session outlives its callbacks, and is stepped by this test alone.
+                    let session = unsafe { &*(session as *const Engine) };
+                    let at = sample.payload.first().copied().unwrap_or(0);
+                    into.lock().unwrap().push(
+                        session.publish_on_wire_all(
+                            KEY,
+                            &WireKey::literal(),
+                            &[at; PUT],
+                            &PublishOptions::put()
+                                .with_locality(Locality::Remote)
+                                .with_congestion_control(congestion),
+                        ),
+                    );
+                }),
+            ),
+        )
+        .expect("the session declares the subscriber");
+    let remote = PublishOptions::put().with_locality(Locality::Remote);
+    for at in 0..PUTS {
+        world.peers[0]
+            .engine
+            .publish_on_wire_all(ASKED_ON, &WireKey::literal(), &[at], &remote)
+            .expect("the peer's put");
+        world.settles("the put in the callback", |_| {
+            said.lock().unwrap().len() > usize::from(at)
+        });
+    }
+    let said = said.lock().unwrap();
+    said.clone()
 }
 
 /// [`PUTS`] puts under `congestion`, every session stepped after each: what each answered.
@@ -215,9 +287,9 @@ fn a_close_waits_for_nothing_of_the_transport_and_counts_what_it_leaves() {
 /// A put that finds a link of the session's, or the group beside it, full is counted as one that finds
 /// one of two links full is, whichever of the two had no room: one that may be dropped by each that did
 /// not take it, and one that may not by the one that did not where the other did, and by none where
-/// neither did. CONTROL: the full ones kept some of the puts and refused others, and where both are full
-/// some no one took. Turned red by a group that counts a blocking put no link took, or that counts none
-/// a link beside it took (`Session::count_groups_refused`).
+/// neither did, whoever drives the session and in a callback of it. CONTROL: the full ones kept some of the puts and refused others, and where both are full
+/// some no one took. Turned red by a group or a link that counts a blocking put no link took, or that counts
+/// none another beside it took (`Session::count_groups_refused`, `Session::legs_until_room`).
 #[cfg(all(
     feature = "group",
     feature = "multicast-beside-unicast",
@@ -237,9 +309,14 @@ fn a_put_beside_a_full_group_is_counted_there_as_on_a_full_link() {
         slot: wz_session_core::link_restriction::LinkSlot::group(0),
         loopback: None,
     };
-    for congestion in [CongestionControl::Drop, CongestionControl::Block] {
+    let ways = [Way::Stepped, Way::Waited, Way::InACallback];
+    let classes = [CongestionControl::Drop, CongestionControl::Block];
+    for (way, congestion) in ways
+        .into_iter()
+        .flat_map(|way| classes.map(|class| (way, class)))
+    {
         for [group_full, link_full] in [[true, false], [false, true], [true, true]] {
-            let case = format!("{congestion:?}, group {group_full}, link {link_full}");
+            let case = format!("{way:?}, {congestion:?}, group {group_full}, link {link_full}");
             let sim = Sim::new(SEED);
             let net = Arc::new(Net::default());
             let config = client_config()
@@ -247,11 +324,26 @@ fn a_put_beside_a_full_group_is_counted_there_as_on_a_full_link() {
                     whatami: WhatAmI::Peer,
                     zid: config_zid(0xa0),
                     max_faces: 2,
+                    // Every put's whole wait on a full link passes under the lease the peer reads.
+                    lease_ms: 600_000,
+                    tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                        wait_before_drop_us: 100,
+                        wait_before_close_us: 1_000,
+                        ..config.tx_queue
+                    },
                     ..config
                 })
                 .joining(vec![join()])
                 .listen([AT]);
-            let subject = Driven::open(&net, &sim, config, SessionPolicy::defaults(), true);
+            // A wait for room on a full link ends as its looks find the time gone: the program's
+            // transport waits on the host's clock and not on the world's.
+            if way != Way::Stepped {
+                sim.move_clock_as_read();
+            }
+            let word: fn() -> usize = this_thread;
+            let program = (way == Way::Stepped).then_some(word);
+            let policy = SessionPolicy::defaults();
+            let subject = Driven::driven_by(&net, &sim, config, policy, true, program);
             let mut world = World {
                 at: AT,
                 net,
@@ -273,7 +365,10 @@ fn a_put_beside_a_full_group_is_counted_there_as_on_a_full_link() {
             if link_full {
                 fill(&world, &[0]);
             }
-            let said = puts(&world, congestion);
+            let said = match way {
+                Way::InACallback => puts_in_a_callback(&world, congestion),
+                _ => puts(&world, congestion),
+            };
             let counted = lost(&world) - before;
             empty(&world);
             world.settles("what the full ones kept", |_| true);
@@ -290,14 +385,12 @@ fn a_put_beside_a_full_group_is_counted_there_as_on_a_full_link() {
                 "CONTROL: {case}: {missed:?}"
             );
             let missed: usize = missed.iter().sum();
-            let told = |told| said.iter().filter(|said| **said == Err(told)).count();
-            let neither = told(match congestion {
-                CongestionControl::Block => FanoutError::NoRoom,
-                _ => FanoutError::HeldConduit,
-            });
-            assert_eq!(neither != 0, group_full && link_full, "CONTROL: {case}");
             if congestion == CongestionControl::Block {
-                assert_eq!(told(FanoutError::TookInPart), counted, "{case}");
+                let in_part = Err(FanoutError::TookInPart);
+                let told = said.iter().filter(|said| **said == in_part).count();
+                let neither = said.iter().filter(|said| said.is_err()).count() - told;
+                assert_eq!(neither != 0, group_full && link_full, "CONTROL: {case}");
+                assert_eq!(told, counted, "{case}");
                 assert_eq!(counted, missed - 2 * neither, "{case}");
             } else {
                 assert_eq!(counted, missed, "{case}");

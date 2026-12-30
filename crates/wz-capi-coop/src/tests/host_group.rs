@@ -1784,7 +1784,7 @@ fn an_owner_turns_a_group_read_to_its_bound_again_whatever_its_wait_found() {
             0,
             &mut mine,
             came,
-            &AnySet::new(Silent),
+            &AnySet::try_new(Silent).expect("the heap has room"),
         );
         assert!(pass.gone.none(), "the row stays the owner's");
         pass.wait_ms.expect("the session runs")
@@ -1818,18 +1818,17 @@ fn an_owner_turns_a_group_read_to_its_bound_again_whatever_its_wait_found() {
     SessionDrive::close(&*engine);
 }
 
-/// A step bounded at nothing reads what its group holds up to the reads of one step, in every build
-/// that holds a group: it has no time to wait in the group's receive, whose run reads one datagram
-/// after each wait. The CONTROLs are the step before the datagrams, which reads none, and the step
-/// after the bound, which reads the rest. Turned red by a read that waits in the receive for no
-/// time (`Session::seat_wait` awaiting a group with nothing left to wait).
+/// A step bounded at nothing reads all its group holds, past the reads of one pass, in every build that
+/// holds a group: it has no time to wait in the group's receive, whose run reads one datagram after
+/// each wait. The CONTROLs are the step before the datagrams and the one after, which read none.
+/// Turned red by a read that waits in the receive for no time (`Session::seat_wait` awaiting a group
+/// with nothing left to wait), or by a step of one pass (`Session::read_what_is_there`).
 #[cfg(target_os = "linux")]
 #[test]
-fn a_step_bounded_at_nothing_reads_its_group_to_the_bound_of_a_step() {
+fn a_step_bounded_at_nothing_reads_all_its_group_holds() {
     use std::sync::atomic::Ordering::SeqCst;
 
-    const BOUND: usize = wz_session_core::caps::GROUP_READS_PER_MOVE;
-    const PAST: usize = 1;
+    const HELD: usize = 2 * wz_session_core::caps::GROUP_READS_PER_MOVE + 1;
 
     let port = UdpSocket::bind("0.0.0.0:0")
         .and_then(|probe| probe.local_addr())
@@ -1855,14 +1854,14 @@ fn a_step_bounded_at_nothing_reads_its_group_to_the_bound_of_a_step() {
     }
     assert_eq!(read_by_a_step(), 0, "CONTROL: a group that sent nothing");
     let sender = UdpSocket::bind("127.0.0.1:0").expect("a sender on the loopback");
-    for _ in 0..BOUND + PAST {
+    for _ in 0..HELD {
         // A keep-alive of no member, which a step reads whole and tells nobody of.
         sender
             .send_to(&[0x04], ("224.0.0.1", port))
             .expect("a datagram to the group");
     }
-    assert_eq!(read_by_a_step(), BOUND, "one step reads to its bound");
-    assert_eq!(read_by_a_step(), PAST, "CONTROL: the next step the rest");
+    assert_eq!(read_by_a_step(), HELD, "one step reads all of it");
+    assert_eq!(read_by_a_step(), 0, "CONTROL: nothing is left");
     wz_capi_port::SessionDrive::close(&*engine);
 }
 
@@ -1949,7 +1948,7 @@ fn a_row_given_as_many_runs_later_as_its_mark_tells_apart_is_not_the_earlier_run
         0,
         &mut earlier,
         &[at],
-        &AnySet::new(Silent),
+        &AnySet::try_new(Silent).expect("the heap has room"),
     );
     assert!(pass.wait_ms.is_none(), "the earlier run is over");
     assert_eq!(
@@ -1968,7 +1967,7 @@ fn a_row_given_as_many_runs_later_as_its_mark_tells_apart_is_not_the_earlier_run
         0,
         &mut later,
         &[at],
-        &AnySet::new(Silent),
+        &AnySet::try_new(Silent).expect("the heap has room"),
     );
     assert!(pass.wait_ms.is_some(), "CONTROL: the later run goes on");
     assert_eq!(
