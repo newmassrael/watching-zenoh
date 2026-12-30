@@ -4788,7 +4788,8 @@ mod tests {
             tokens == MANY || tokens == caps::INLINE_REMOTE_DECLS as u64,
             "the table takes them all, or fills its rows: {tokens}"
         );
-        for apart in [1, 2, 100, 1 << 40] {
+        // The farthest apart: each of another member of a group, under a number that is not 0.
+        for apart in [1, 2, 100, (1 << 32) + 1] {
             let ids: Vec<u64> = (1..=tokens).map(|nth| nth * apart).collect();
             let few = if tokens == MANY {
                 (tokens * 6 + 16 * 16) as usize
