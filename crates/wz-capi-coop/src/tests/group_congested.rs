@@ -1107,9 +1107,9 @@ fn a_declaration_the_full_socket_refused_marks_the_groups_row_due_at_once() {
     });
 }
 
-/// Under the policy on, a step of the group's session made while another thread holds the row's send
-/// place reads nothing of the frame the link keeps, which that holder may be moving: the row is left
-/// due on the group's tick. CONTROL: the step after the hold reads the frame's own due, the link's
+/// Under the policy on, a step of the group's session made while the row's send place is held reads
+/// nothing of the frame the link keeps, which that holder may be moving: the row is left due on the
+/// group's tick. The holder's own thread makes the step, which tries the place and waits for none. CONTROL: the step after the hold reads the frame's own due, the link's
 /// tick away. Turned red by a walk's tail that reads the due of the frame kept with the place not
 /// held (`Session::group_kept_due`), or by one that leaves the frame out where it is held.
 #[cfg(all(
@@ -1133,11 +1133,7 @@ fn a_step_beside_a_holder_of_the_groups_place_reads_no_due_of_the_frame_kept() {
         put_with(&sim, engine, CongestionControl::Drop);
         let beside = engine
             .holding_the_group_place(|| {
-                std::thread::scope(|threads| {
-                    let read = threads.spawn(|| SessionDrive::read(engine, false).map(|_| ()));
-                    read.join().expect("the read returns")
-                })
-                .expect("the session reads");
+                SessionDrive::read(engine, false).expect("the session reads");
                 left_us()
             })
             .expect("the group's row holds its send part");
