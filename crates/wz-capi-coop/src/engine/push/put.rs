@@ -2401,10 +2401,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Count a write addressed to a node no link reaches, which goes to nobody, and tell the log at the
     /// first and at each doubling of the count: its caller is answered `Z_OK`, and only one that
     /// hands a report is told more. A warning: the program named who was to have it.
-    #[cfg(feature = "publish-target")]
+    /// Nothing in a build without `publish-target`, which addresses no write.
     #[cold]
     #[inline(never)]
     pub fn count_unreached(&self) {
+        #[cfg(feature = "publish-target")]
         if let Some(so_far) = self.unreached_puts.count() {
             wz_session_core::diag_warn!(
                 "publish: a write addressed to a node no link reaches went to nobody; {so_far} so far"
