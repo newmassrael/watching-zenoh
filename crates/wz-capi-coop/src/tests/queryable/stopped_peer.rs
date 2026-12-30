@@ -592,3 +592,91 @@ fn queries_wait_unread_only_while_the_program_keeps_every_row() {
         }
     });
 }
+
+/// The queries a link's read took while its peer takes nothing are handed in the order they came once
+/// the link ends, by its peer's Close or by its stream's end, before the program is told that the
+/// link went, and take none of the clock: nothing they are answered waits for a link that is over.
+/// The puts between them are heard in their order. The CONTROL is that they were read and not handed
+/// while the link stood. Turned red by a query kept that goes with its link
+/// (`Session::row_turn`), by one refused a row that the ends of the link gone hold
+/// (`DirectSink::hand_kept`), or by a look at the link's life before them.
+#[cfg(feature = "connectivity")]
+#[test]
+fn queries_read_before_their_links_end_are_handed_before_it_is_told() {
+    use wz_capi_port::{ListenerAsk, SessionApi, SubscriberSink};
+    use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
+    use wz_session_core::sink::SampleRef;
+    /// The queries behind the first, whose answer the link has no room for: more than the rows.
+    const BEHIND: u32 = 5 * ROWS as u32;
+    static NUMBERS: [u8; 64] = {
+        let mut numbers = [0; 64];
+        let mut at = 0;
+        while at < numbers.len() {
+            numbers[at] = at as u8;
+            at += 1;
+        }
+        numbers
+    };
+    each_seed(|seed| {
+        for closes in [true, false] {
+            let of = format!("its peer closes {closes}, seed {seed:#x}");
+            let mut filled = Filled::open(seed, 0);
+            let puts: Arc<Mutex<Vec<u32>>> = Arc::default();
+            let into = Arc::clone(&puts);
+            filled
+                .engine
+                .declare_entity_on_wire(
+                    "demo/numbered",
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            into.lock().unwrap().push(sample.payload[0].into());
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            let told: Arc<Mutex<Vec<usize>>> = Arc::default();
+            let (into, handed) = (Arc::clone(&told), Arc::clone(&filled.handed));
+            SessionApi::watch_faces(
+                &*filled.engine,
+                FaceEventSink::of_arc(Arc::new(move |kind: FaceEventKind, _: &FaceSnapshot| {
+                    if kind.of_face() && !kind.is_arrival() {
+                        into.lock().unwrap().push(handed.lock().unwrap().len());
+                    }
+                })),
+            )
+            .expect("an open session watches its faces");
+            filled.ask(1);
+            for rid in 2..=1 + BEHIND {
+                let number = rid as usize;
+                asks(&filled.peer, rid);
+                filled.peer.push("demo/numbered", &NUMBERS[number..=number]);
+            }
+            filled.sim.turn();
+            filled
+                .sim
+                .steps_until(&filled.engine, 0, "each to be read", || {
+                    filled.sim.waiting_for_the_session() == 0
+                });
+            assert_eq!(*filled.handed.lock().unwrap(), [1], "CONTROL: {of}");
+            let from_us = filled.sim.clock().now_us();
+            if closes {
+                filled.peer.send(Command::Close);
+                filled.sim.turn();
+            } else {
+                filled.sim.end_stream_at(STAND_IN_AT);
+            }
+            filled
+                .sim
+                .steps_until_closed(&filled.engine, "the session's one link to end");
+            let all = Vec::from_iter(1..=1 + BEHIND);
+            assert_eq!(*filled.handed.lock().unwrap(), all, "each in order, {of}");
+            assert_eq!(*puts.lock().unwrap(), all[1..], "each put, {of}");
+            assert_eq!(*told.lock().unwrap(), [all.len()], "the end last, {of}");
+            assert_eq!(filled.engine.queries_refused(), 0, "{of}");
+            assert_eq!(filled.sim.clock().now_us(), from_us, "no wait, {of}");
+        }
+    });
+}
