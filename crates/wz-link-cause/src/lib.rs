@@ -377,19 +377,30 @@ mod host_numbers {
     };
 }
 
+/// The kind the socket error number `$code` names, by the numbers of the module `$os`: the one
+/// table of the kinds, which a stack that numbers its errors as no host does (an RTOS's sockets) is
+/// read by as a host is.
+#[macro_export]
+macro_rules! kind_of_socket_error {
+    ($os:ident, $code:expr) => {
+        match $code {
+            $os::ECONNREFUSED => $crate::LinkCauseKind::Refused,
+            $os::ECONNRESET | $os::ECONNABORTED | $os::EPIPE | $os::ENETRESET => {
+                $crate::LinkCauseKind::Reset
+            }
+            $os::ETIMEDOUT => $crate::LinkCauseKind::Timeout,
+            $os::ENETUNREACH | $os::EHOSTUNREACH | $os::ENETDOWN | $os::EHOSTDOWN => {
+                $crate::LinkCauseKind::Unreachable
+            }
+            _ => $crate::LinkCauseKind::Other,
+        }
+    };
+}
+
 /// The kind a host's error number names.
 #[cfg(any(unix, windows))]
 fn kind_of_os_error(code: i32) -> LinkCauseKind {
-    use host_numbers as os;
-    match code {
-        os::ECONNREFUSED => LinkCauseKind::Refused,
-        os::ECONNRESET | os::ECONNABORTED | os::EPIPE | os::ENETRESET => LinkCauseKind::Reset,
-        os::ETIMEDOUT => LinkCauseKind::Timeout,
-        os::ENETUNREACH | os::EHOSTUNREACH | os::ENETDOWN | os::EHOSTDOWN => {
-            LinkCauseKind::Unreachable
-        }
-        _ => LinkCauseKind::Other,
-    }
+    kind_of_socket_error!(host_numbers, code)
 }
 
 /// A host whose error numbers this crate does not read: every number is `Other`, kept as given.

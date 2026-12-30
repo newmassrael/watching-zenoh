@@ -1003,6 +1003,35 @@ fn what_a_peer_has_still_to_take_is_what_was_written_and_not_acknowledged() {
     });
 }
 
+/// The end of a stream is no byte its peer has still to take: a stream shut while the peer reads none
+/// and both stacks are full says as many as before, and one whose peer reads on comes to none. The
+/// CONTROL is that it holds some as it is shut. Turned red by a count that takes the end for one
+/// (`StreamSocket::peer_counts`).
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn the_end_of_a_stream_is_no_byte_its_peer_has_still_to_take() {
+    let (near, mut far) = pair();
+    let start = near.peer_counts().expect("the system counts it").acked;
+    let written = filled(&near, || true);
+    let counts = || near.peer_counts().expect("the system counts it");
+    let sums = |counts: &wz_runtime_coop::session_drive::PeerCounts| {
+        counts.acked.wrapping_sub(start) as usize + counts.held as usize
+    };
+    // It comes: what is on its way is acknowledged, and nothing more is sent to a full peer.
+    until("the two to be what was written", || {
+        sums(&counts()) == written
+    });
+    near.shutdown();
+    let shut = counts();
+    assert_ne!(shut.held, 0, "CONTROL: the peer reads none");
+    assert_eq!(sums(&shut), written, "{shut:?}");
+    // It ends: every byte was written, and the stream's end behind them.
+    let mut read = Vec::new();
+    far.read_to_end(&mut read).expect("what was written");
+    assert_eq!(read.len(), written, "CONTROL: the peer read all");
+    until("nothing held for the peer", || counts().held == 0);
+}
+
 /// What a stream says came from its peer is what its stack took of it, though no one reads it here,
 /// and stays as it is while the peer sends nothing. Turned red by a count of what was read or of what
 /// was sent (`StreamSocket::peer_counts`), or by a place of the kernel's structure read wrong.

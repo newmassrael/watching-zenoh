@@ -293,14 +293,32 @@ pub mod errno {
     pub const ENODEV: c_int = 19;
     /// `EPIPE`: the socket was shut down for its sends.
     pub const EPIPE: c_int = 32;
+    /// `ECONNRESET`: the peer reset the connection.
+    pub const ECONNRESET: c_int = 104;
     /// `ENOBUFS`: no buffer space available.
     pub const ENOBUFS: c_int = 105;
     /// `ENOTSOCK`: the descriptor names no socket.
     pub const ENOTSOCK: c_int = 108;
+    /// `ECONNREFUSED`: the far end refused the connection.
+    pub const ECONNREFUSED: c_int = 111;
+    /// `ECONNABORTED`: the connection was aborted.
+    pub const ECONNABORTED: c_int = 113;
+    /// `ENETUNREACH`: no route to the network.
+    pub const ENETUNREACH: c_int = 114;
+    /// `ENETDOWN`: the interface is down.
+    pub const ENETDOWN: c_int = 115;
+    /// `ETIMEDOUT`: the connection timed out.
+    pub const ETIMEDOUT: c_int = 116;
+    /// `EHOSTDOWN`: the host is down.
+    pub const EHOSTDOWN: c_int = 117;
+    /// `EHOSTUNREACH`: no route to the host.
+    pub const EHOSTUNREACH: c_int = 118;
     /// `EMSGSIZE`: a message longer than the socket sends in one.
     pub const EMSGSIZE: c_int = 122;
     /// `EINPROGRESS`: a connect on a socket that does not wait was begun and goes on.
     pub const EINPROGRESS: c_int = 119;
+    /// `ENETRESET`: the network dropped the connection.
+    pub const ENETRESET: c_int = 126;
 }
 
 use core::ffi::c_void;

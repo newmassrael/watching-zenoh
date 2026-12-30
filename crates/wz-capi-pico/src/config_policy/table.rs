@@ -15,6 +15,12 @@ use alloc::vec::Vec;
 #[cfg(any(feature = "entity-link-table", feature = "open-table-tool"))]
 use wz_session_core::bounded::push_heap_row;
 use wz_session_core::limit_binding::LimitValue;
+#[cfg(feature = "open-table-tool")]
+use wz_session_core::limits::SESSION_LIMITS;
+#[cfg(feature = "open-table-tool")]
+use wz_session_core::policy::POLICIES;
+#[cfg(feature = "open-table-tool")]
+use wz_session_core::policy_binding::{Binding, PolicyEntry};
 use wz_session_core::policy_document::DocumentTransport;
 
 use super::{DocumentRows, DocumentSaid, PolicyStatements};
@@ -234,6 +240,26 @@ pub(crate) struct StatedView<'c> {
 
 #[cfg(feature = "open-table-tool")]
 impl PolicyStatements {
+    /// Each policy an open decides, then each limit, that one of these statements runs under, by its id
+    /// with its value.
+    pub(crate) fn each_value(
+        &self,
+        mut write: impl FnMut(Part, &'static str, &dyn core::fmt::Display) -> core::fmt::Result,
+    ) -> core::fmt::Result {
+        let policy = self.policy();
+        // A table states no policy the build alone decides.
+        let decided_at_open = |entry: &&PolicyEntry| entry.binding() != Binding::Build;
+        for entry in POLICIES.iter().filter(decided_at_open) {
+            write(Part::Policies, entry.id(), &entry.value_in(policy.get()))?;
+        }
+        let mut limits = crate::session::opening_limits();
+        self.write_limits(&mut limits);
+        for entry in &SESSION_LIMITS {
+            write(Part::Limits, entry.id(), &entry.value_in(&limits))?;
+        }
+        Ok(())
+    }
+
     /// [`StatedView`] of these statements, `None` where the heap has no room for it.
     pub(crate) fn view(&self) -> Option<StatedView<'_>> {
         // Destructured whole, so a member one of them gains is refused here until a table holds it.

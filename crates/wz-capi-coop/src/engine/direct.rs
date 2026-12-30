@@ -6111,7 +6111,8 @@ enum LegWrite {
     Written,
     /// Another sender holds the face's send place.
     Held,
-    /// The face's link had no room for an entry: the rest of the leg keeps the face's turn.
+    /// The face's link had no room for an entry: the rest of the leg stepped aside, or was given
+    /// up where its writer's wait is spent.
     NoRoom,
 }
 
@@ -27433,9 +27434,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// room for the rest of its leg has the leg step aside, its turn passed on
     /// (`plan::FaceLegs::step_aside`), and is waited for with every place let go of, as every
     /// send that may not be dropped waits (`Self::until_room`), and written again. A writer that
-    /// waits for no room (`Self::waits_for_no_room`) gives up what its links had none for
-    /// (`Self::write_leg_on`), so no leg of it is left. Returns once every leg is written. The one
-    /// leg of an answer decided with no plan is written by the same passes
+    /// waits for no room (`Self::waits_for_no_room`), and one whose wait is spent, gives up what
+    /// its links had none for (`Self::write_leg_on`): returns once every leg is written or given
+    /// up, so the slot is given back with none, but where the session closed under the wait. The
+    /// one leg of an answer decided with no plan is written by the same passes
     /// (`Self::answer_after_take`).
     #[cfg(wz_plans)]
     #[inline(never)]
@@ -27474,6 +27476,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             super::room_wait::EachPass::new(&mut pass),
             |(), _| (),
         );
+        #[cfg(test)]
+        if let Some(slot) = legs.slot() {
+            let left = (self.direct.iter()).any(|face| face.words.legs.leg(slot.at()).is_some());
+            assert!(
+                !left || self.live().is_none(),
+                "a leg left in a slot given back"
+            );
+        }
     }
 
     /// Judge the keep-alive of the link in the row at place `at` by `lease`, under the row's send
@@ -27497,7 +27507,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// One pass of `Self::write_plan`, `pass`: write the plan's legs until each is written or
     /// every leg left stepped aside for want of room, their faces put in `no_room`
-    /// (`Self::write_leg_on`).
+    /// (`Self::write_leg_on`), with those whose leg the last pass gave up for it.
     #[cfg(wz_plans)]
     fn write_legs(
         &self,
@@ -27506,19 +27516,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         pass: PlanPass<'_>,
         no_room: &mut DroppedOn,
     ) {
+        let mut aside = DroppedOn::none(0);
         loop {
-            // The faces of this pass alone: a leg that had no room in a pass before may have been
-            // written since.
-            let mut aside = DroppedOn::none(0);
+            // The faces of this turn of the loop alone: a leg that had no room in a turn before may
+            // have been written since, but for one the last pass gave up, which no turn meets again.
+            if !pass.spent {
+                aside = DroppedOn::none(0);
+            }
             match self.write_pass(slot, own, pass, &mut aside) {
-                LegsLeft::None => return,
-                LegsLeft::NoRoom => {
+                LegsLeft::None | LegsLeft::NoRoom => {
                     *no_room = aside;
                     return;
                 }
                 LegsLeft::Held(at) => {
                     if let Some(face) = self.direct.get(at) {
-                        let _ = self.write_leg(face, at, PlanWrite::Plan(slot), own, pass, true);
+                        let plan = PlanWrite::Plan(slot);
+                        if self.write_leg(face, at, plan, own, pass, true) == LegWrite::NoRoom {
+                            aside.insert(at);
+                        }
                     }
                 }
                 LegsLeft::NotAtTurn => {
@@ -27593,7 +27608,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// pass `pass` (`Self::write_leg_on`): the place tried, or waited for only that face's sender
     /// where `wait`. A row whose link joined another row's face is written with that face's place
     /// held as well (`hold_written`). What it came to: a leg its link had no room for steps
-    /// aside and is written by the next pass.
+    /// aside and is written by the next pass, or is given up by the last.
     #[cfg(wz_plans)]
     #[inline(never)]
     fn write_leg(
@@ -27641,10 +27656,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// waits for room with the place let go of and writes the rest (`Self::write_plan`). Once
     /// that wait is spent (`PlanPass::spent`), the link is asked once more (`RoomAsk::Spent`)
     /// and an entry with no room is its message's congestion past its wait, which the session's
-    /// `tx-expiry-keeps-session` policy settles. A face another send's wait for its room stands
-    /// ahead of the plan's on (`Self::passes_over`, as `PlanPass::again` says) is a face with no
-    /// room for the whole leg, which steps aside and passes the face's turn on, so no plan behind
-    /// it in the face's turns waits on the line too.
+    /// `tx-expiry-keeps-session` policy settles. No pass comes after that one, nor after the one of
+    /// a writer that waits for no room, so what either leaves is given up, told as not taken: a leg
+    /// stays by its writer's coming back alone (`plan::ComesBack`). A face another send's wait for
+    /// its room stands ahead of the plan's on (`Self::passes_over`, as `PlanPass::again` says) is
+    /// a face with no room for the whole leg, which steps aside and passes the face's turn on, so no
+    /// plan behind it in the face's turns waits on the line too.
     #[cfg(wz_plans)]
     fn write_leg_on(
         &self,
@@ -27677,10 +27694,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A message that names its key by what each face's link was told waits for nothing the
         // face is owed (`SendTo::to_face`).
         let ahead = own.is_some_and(|own| own.to_face(at));
-        // The entries of the leg this write leaves for want of room, and those the session's reader
-        // gave up for it.
+        // The entries of the leg this write had no room for.
         let mut left = 0u16;
-        let mut given_up = 0u16;
+        let reader = self.waits_for_no_room();
         let on_link = leg.is_some() && wire.is_some();
         if let (Some(leg), Some(wire)) = (leg, wire) {
             // A test may have the face's link refuse what the leg tells it, the link kept.
@@ -27695,9 +27711,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // it waited for room (`SessionLinkActions::set_chain_sender`). A writer that waits for
             // no room (`Self::waits_for_no_room`) does not come back, and names none, but for the
             // program of a session it drives, which comes back with what it was refused after a
-            // step (`Self::program_sender`).
-            let reader = self.waits_for_no_room();
-            // An answer's are named as the write that decided it named them.
+            // step (`Self::program_sender`). An answer's are named as the write that decided it
+            // named them.
             let sender = match (legs, self.program_sender()) {
                 #[cfg(feature = "queryable")]
                 (PlanWrite::Answer { sender, .. }, _) => sender,
@@ -27732,13 +27747,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wire.actions.set_room_ask(before);
             own_took = took;
             left = stopped;
-            // A writer that waits for no room (`Self::waits_for_no_room`) gives up what the link
-            // had no room for, so no leg is left to wait for: an answer is kept for the link by its
-            // own write (`OwnMsg::passed_over`), and any other message is told as not taken below.
-            // The session is kept.
-            if reader {
-                given_up = core::mem::take(&mut left);
-            }
             // A stream whose sends ended under the write is not ended here: its receive ends it
             // once it has read what its peer sent before its end, which an end asked of it now
             // would lose. Nor is a datagram link that lost the message alone. A stream that ended under
@@ -27753,29 +27761,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             self.wrote_off_link();
         }
+        // What the link had no room for waits in the leg for its writer, or, where that comes back
+        // no more, is given up: an answer a reader's write passed over is kept for the link by that
+        // write (`OwnMsg::passed_over`), and any other message is told as not taken here. The
+        // session is kept.
+        let back = plan::ComesBack::of(pass.spent, reader).filter(|_| left != 0);
+        let given_up = left != 0 && back.is_none();
+        let waits = if given_up { 0 } else { left };
         // Told once its entry is written: an entry left for room is told by the write that sends
-        // it, and the entries a write of part of the leg sent are no more the leg's. An entry the
-        // reader's write gave up for room was not taken, whatever its send answered. A leg that met
-        // no link of its face is told as such, so a peer's get passes over the face.
-        let own_told = own.is_some() && planned.is_some_and(|leg| leg.entries & !left != 0);
+        // it, and the entries a write of part of the leg sent are no more the leg's. An entry given
+        // up for room was not taken, whatever its send answered. A leg that met no link of its face
+        // is told as such, so a peer's get passes over the face.
+        let own_told = own.is_some() && planned.is_some_and(|leg| leg.entries & !waits != 0);
         if let Some(own) = own.filter(|_| own_told) {
             if on_link {
-                own.told(at, own_took && given_up == 0);
+                own.told(at, own_took && !given_up);
             } else {
                 own.told_no_link(at);
             }
         }
         // An answer's leg is the write's own, kept in no face's legs.
-        if left != 0 {
-            if let Some(slot) = slot {
-                face.words.legs.step_aside(slot.at(), left);
-            }
-            return true;
-        }
         if let Some(slot) = slot {
-            face.words.legs.written(slot.at());
+            match back {
+                Some(back) => face.words.legs.step_aside(slot.at(), left, back),
+                None => face.words.legs.written(slot.at()),
+            }
         }
-        false
+        // A face the reader gave up on is one it waits for no room of.
+        left != 0 && !reader
     }
 
     /// Write the leg `legs` hold for the group's row `face`, whose send place the caller holds,

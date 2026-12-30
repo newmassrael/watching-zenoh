@@ -344,8 +344,8 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
     }
 
     #[cfg(feature = "link-loss-count")]
-    fn take_unread(&self) -> bool {
-        on_flow!(self, flow => flow.take_unread())
+    fn take_unacknowledged(&self) -> wz_session_core::link::Unacknowledged {
+        on_flow!(self, flow => flow.take_unacknowledged())
     }
 
     // A stream leaves a batch a window filled in its ring while the ring has room for another, to

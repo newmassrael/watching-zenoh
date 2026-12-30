@@ -30,7 +30,7 @@ use wz_runtime_coop::udp_link::DatagramSocket;
 use wz_session_core::credential_identity::{
     end_common_name, link_common_name, CREDENTIAL_ZID_BYTES,
 };
-use wz_session_core::link::{LostCause, STREAM_BATCH_LENGTH_BYTES};
+use wz_session_core::link::{LinkCauseKind, LostCause, STREAM_BATCH_LENGTH_BYTES};
 use wz_session_core::locator::QuicAlpn;
 use wz_session_core::qos::Priority;
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -48,21 +48,41 @@ pub enum QuicError {
     Closed,
     /// The peer went silent past the connection's idle timeout, or never answered the handshake.
     TimedOut,
-    /// The connection failed otherwise: the handshake was refused (a certificate, a protocol
-    /// neither end offers), or the peer broke the protocol.
-    Failed,
+    /// The secure channel failed or was not agreed (a certificate, a protocol neither end offers),
+    /// with the TLS alert that names it; `0` where this end refused the peer's certificate by its
+    /// own reading of it, which no alert tells.
+    Secure(u8),
+    /// The handshake was answered with what this end does not take: another version of the
+    /// protocol, or none of the datagrams the link is carried by.
+    AnswerRefused,
+    /// The peer broke the protocol on a connection that stood.
+    Protocol,
 }
 
 impl QuicError {
-    fn of(error: &ConnectionError) -> Self {
+    /// Why a connection was lost to `error`; `opening` where its handshake was still under way.
+    fn of(error: &ConnectionError, opening: bool) -> Self {
         match error {
             ConnectionError::ApplicationClosed(_)
             | ConnectionError::ConnectionClosed(_)
             | ConnectionError::LocallyClosed
             | ConnectionError::Reset => QuicError::Closed,
             ConnectionError::TimedOut => QuicError::TimedOut,
-            _ => QuicError::Failed,
+            ConnectionError::TransportError(error) => match Self::alert_of(error.code.into()) {
+                Some(alert) => QuicError::Secure(alert),
+                None if opening => QuicError::AnswerRefused,
+                None => QuicError::Protocol,
+            },
+            _ if opening => QuicError::AnswerRefused,
+            _ => QuicError::Protocol,
         }
+    }
+
+    /// The TLS alert the transport error `code` carries, for one of QUIC's `CRYPTO_ERROR` range
+    /// (`0x0100` to `0x01ff`, RFC 9000 section 20.1); none for any other.
+    fn alert_of(code: u64) -> Option<u8> {
+        let [range @ .., alert] = code.to_be_bytes();
+        (range == [0, 0, 0, 0, 0, 0, 1]).then_some(alert)
     }
 }
 
@@ -237,7 +257,7 @@ impl Conn {
         {
             self.conn
                 .close(now, VarInt::from_u32(0), Bytes::from_static(&[0]));
-            self.state = State::Ended(QuicError::Failed);
+            self.state = State::Ended(QuicError::Secure(0));
             return;
         }
         if let Some(wall) = expiry_clock {
@@ -246,7 +266,7 @@ impl Conn {
                 Err(_) => {
                     self.conn
                         .close(now, VarInt::from_u32(0), Bytes::from_static(&[0]));
-                    self.state = State::Ended(QuicError::Failed);
+                    self.state = State::Ended(QuicError::Secure(0));
                     return;
                 }
             }
@@ -256,7 +276,7 @@ impl Conn {
             if self.datagram_mtu.is_none() {
                 self.conn
                     .close(now, VarInt::from_u32(0), Bytes::from_static(&[0]));
-                self.state = State::Ended(QuicError::Failed);
+                self.state = State::Ended(QuicError::AnswerRefused);
             }
             return;
         }
@@ -518,7 +538,7 @@ impl Conn {
             Err(SendDatagramError::TooLarge | SendDatagramError::Blocked(_)) => Ok(false),
             // A peer that agreed on datagrams takes none: none will leave.
             Err(SendDatagramError::UnsupportedByPeer | SendDatagramError::Disabled) => {
-                Err(self.give_up(QuicError::Failed))
+                Err(self.give_up(QuicError::Protocol))
             }
         }
     }
@@ -729,7 +749,8 @@ impl Wire {
                     }
                 }
                 Event::ConnectionLost { reason } => {
-                    conn.state = State::Ended(QuicError::of(&reason));
+                    let opening = conn.state == State::Handshaking;
+                    conn.state = State::Ended(QuicError::of(&reason, opening));
                     conn.input = true;
                     self.woke |= unread;
                 }
@@ -901,10 +922,13 @@ impl<U: DatagramSocket> StreamSocket for QuicConnection<U> {
     const WRITES_NOW: bool = true;
 
     fn lost_cause_of(error: &QuicError) -> LostCause {
-        match error {
+        let found = |kind| LostCause::found(kind, LostCause::OsError(0));
+        match *error {
             QuicError::Closed => LostCause::PeerClosed,
             QuicError::TimedOut => LostCause::Timeout,
-            QuicError::Failed => LostCause::OsError(0),
+            QuicError::Secure(alert) => LostCause::of_channel(i32::from(alert)),
+            QuicError::AnswerRefused => found(LinkCauseKind::AnswerRefused),
+            QuicError::Protocol => found(LinkCauseKind::Protocol),
         }
     }
 
