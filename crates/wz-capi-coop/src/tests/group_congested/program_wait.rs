@@ -237,8 +237,8 @@ impl Member {
     }
 }
 
-/// A put its group's full stack never takes is dropped at the end of its own wait, told and counted
-/// once, and the session reads on meanwhile; the put behind it, on a stack that took nothing since,
+/// A put its group's full stack never takes is dropped at the end of its own wait and told, counted
+/// once where it may be dropped and not at all where it may not, and the session reads on meanwhile; the put behind it, on a stack that took nothing since,
 /// waits for nothing. Once the stack took a put again, one it has no room for waits its whole wait.
 /// The CONTROLs are the puts the stack takes at once. Turned red by a put that waits for the
 /// stack's room without an end (`Held::send_held`) or with the group's place held, by a wait made
@@ -284,8 +284,15 @@ fn a_put_the_programs_full_stack_never_takes_ends_with_its_own_wait() {
                     "{case}: a stack that rests is waited for once"
                 );
                 assert_eq!(took(), before + 1, "CONTROL: {case}: the stack took none");
+                // One that may not be dropped is its caller's still, and no other link took it.
                 #[cfg(feature = "link-facts")]
-                assert_eq!(member.lost() - lost, 2, "{case}: each counted once");
+                {
+                    let counted = match congestion {
+                        CongestionControl::Drop => 2,
+                        _ => 0,
+                    };
+                    assert_eq!(member.lost() - lost, counted, "{case}");
+                }
                 opens(&member.stack, &member.transport);
             }
             SessionDrive::close(&*member.engine);
@@ -431,7 +438,7 @@ fn a_close_waits_for_no_room_on_the_programs_full_group() {
 
 /// What a callback on the session's reader sends to a group whose stack takes nothing, a put of
 /// either class or a reply, waits for nothing: the reader goes on to the next datagram of the member
-/// that sent it the first, and each put is told and counted. The CONTROL is that the stack took
+/// that sent it the first, and each put is told, and counted where it may be dropped. The CONTROL is that the stack took
 /// nothing meanwhile. Turned red by a put on the reader that waits for the room of the stack, which a
 /// program's one thread may make only once the read returned.
 #[cfg(all(
@@ -536,7 +543,11 @@ fn a_callback_of_the_reader_waits_for_no_room_on_the_programs_full_group() {
                 "CONTROL: {case}"
             );
             #[cfg(feature = "link-facts")]
-            assert_eq!(member.lost() - lost, 2, "{case}: each counted once");
+            {
+                let blocks = matches!(class, Some((CongestionControl::Block, ..)));
+                let counted = if blocks { 0 } else { 2 };
+                assert_eq!(member.lost() - lost, counted, "{case}");
+            }
             SessionDrive::close(&*member.engine);
         });
     }
