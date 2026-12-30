@@ -698,6 +698,17 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
         }
     }
 
+    // The one stack's, and over both the system's: a send that waits names the system's links alone.
+    fn bell(&self) -> Result<Option<StackWake>, HeapRefused> {
+        let bell = match &self.0 {
+            Sides::System(system) => system.bell()?.map(every_wake),
+            Sides::Program(program) => program.bell()?.map(every_wake),
+            #[cfg(feature = "link-settings")]
+            Sides::Both(system, _) => system.bell()?.map(every_wake),
+        };
+        bell.transpose()
+    }
+
     // The wake is the system's over both stacks (`Self::wake`), and its mark is lowered as each wait
     // of the system's ends.
     fn wait_wake(&self, wake: WaitOn, within_us: u64) -> bool {
@@ -1636,6 +1647,41 @@ mod tests {
             5,
             "the program's"
         );
+    }
+
+    /// Waits the heap keeps no bell for.
+    struct NoBell;
+    impl LinkWaits for NoBell {
+        type Wake = StackWake;
+
+        fn wait(&self, _on: &[LinkWait], _timeout_us: u64) {}
+        fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+            true
+        }
+        fn bell(&self) -> Result<Option<StackWake>, HeapRefused> {
+            Err(HeapRefused)
+        }
+    }
+
+    /// The bell of a session's sends is that of the stack it runs over, and over both the system's,
+    /// whose links alone a waiting send names. Turned red by a bell left to the provided form, which
+    /// is none, or taken of the program's beside the system's.
+    #[test]
+    fn a_sends_bell_is_asked_of_the_stack_whose_links_it_waits_on() {
+        type Pair = JoinedWaits<Registers, NoBell>;
+        type Swapped = JoinedWaits<NoBell, Registers>;
+        let none = |bell: Result<Option<StackWake>, HeapRefused>| matches!(bell, Ok(None));
+        assert!(none(Pair::system(Registers::default()).bell()));
+        assert!(none(Swapped::program(Registers::default()).bell()));
+        assert!(Pair::program(NoBell).bell().is_err());
+        assert!(Swapped::system(NoBell).bell().is_err());
+        #[cfg(feature = "link-settings")]
+        {
+            assert!(none(Pair::joined(Registers::default(), NoBell).bell()));
+            assert!(Swapped::joined(NoBell, Registers::default())
+                .bell()
+                .is_err());
+        }
     }
 
     /// Waits that count the handles kept for them, refusing past `most`.

@@ -180,7 +180,11 @@ pub(in crate::engine) fn session_rooms<L: CoopLinks>(
 ) -> Result<PlacedOf<LinkRooms<L::Waits>>, OpenError> {
     // SAFETY: the place was lent for the rooms alone, aligned for them and valid for writes of
     // them, where they stay until their owner drops them.
-    let rooms = unsafe {
+    #[cfg_attr(
+        not(wz_behind_waiters),
+        expect(unused_mut, reason = "the rooms of such a build hang no bell")
+    )]
+    let mut rooms = unsafe {
         rooms_at.fill(|at| LinkRooms::init_at(NonNull::new_unchecked(at), || links.waits(), places))
     };
     rooms
@@ -195,6 +199,11 @@ pub(in crate::engine) fn session_rooms<L: CoopLinks>(
                 OpenError::NoWait { code }
             }
         })?;
+    #[cfg(wz_behind_waiters)]
+    rooms
+        .get_mut()
+        .hang_bell()
+        .map_err(|_| OpenError::HeapRefused)?;
     Ok(rooms)
 }
 
