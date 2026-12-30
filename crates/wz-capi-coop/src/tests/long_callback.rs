@@ -194,9 +194,35 @@ fn calls_long_behind_a_short_one_hold_a_third_node_for_one_frame() {
     });
 }
 
-/// A frame of short calls is judged once beside another link, so it reads the clock no more often than
-/// a frame of one value does, but for what the KeepAlives a read sends itself are looked at by between
-/// two calls. Turned red by a reading behind each call (`StepCalls::read_at`).
+/// A step that hands the one value there was, beside another link, reads the clock once, as it does in a
+/// session of one link: no input lies behind the call, so nothing ends for it. Turned red by a frame's
+/// end that judges its calls (`DirectSink::end_records`).
+#[test]
+fn a_value_with_nothing_behind_it_is_judged_by_no_reading_of_the_clock() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (engine, [putting, _third]) = beside_two(&sim, |config| config);
+        let calls = Arc::new(Mutex::new(0));
+        let into = calls.clone();
+        subscribe(&engine, FLOOD, move |_| *into.lock().unwrap() += 1);
+        sim.rest(&engine);
+        for handed in 1..=3 {
+            putting.send(Command::PushBatch(FLOOD, 1));
+            sim.turn();
+            let before = engine.clock_reads();
+            SessionDrive::step_once(&*engine, 0).expect("the session steps");
+            let read = engine.clock_reads() - before;
+            assert_eq!(*calls.lock().unwrap(), handed, "CONTROL: the step's call");
+            assert_eq!(read, 1, "value {handed}");
+            sim.rest(&engine);
+        }
+    });
+}
+
+/// A frame of short calls is judged once beside another link, behind the first of its values, so it reads
+/// the clock once more than a frame of one value, which is judged by none, and but for what the
+/// KeepAlives a read sends itself are looked at by between two calls. Turned red by a reading behind each
+/// call (`StepCalls::read_at`).
 #[test]
 fn a_frame_of_short_calls_reads_the_clock_as_one_value_does() {
     const VALUES: u8 = 32;
@@ -234,7 +260,7 @@ fn a_frame_of_short_calls_reads_the_clock_as_one_value_does() {
                 0
             };
             assert!(
-                many <= one + between,
+                many <= one + 1 + between,
                 "{many} readings for {VALUES} values, {one} for one, KeepAlives beside the read: {}",
                 beside.is_some()
             );
