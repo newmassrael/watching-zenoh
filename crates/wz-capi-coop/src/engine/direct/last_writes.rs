@@ -28,7 +28,7 @@ use super::*;
 #[cfg(feature = "link-facts")]
 use crate::engine::FaceLocked;
 use wz_runtime_coop::session_drive::{CloseClock, LOOK_US};
-#[cfg(feature = "link-facts")]
+#[cfg(all(feature = "group", feature = "link-facts"))]
 use wz_session_core::link::NeverLeft;
 
 /// What the links that are owed something at the close came to, as one look at them finds.
