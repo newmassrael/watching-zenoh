@@ -505,6 +505,19 @@ mod replies;
 mod queries;
 
 mod registry;
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "listen",
+    feature = "push",
+    feature = "declare",
+    feature = "query",
+    feature = "queryable",
+    feature = "shared-key-ids",
+    feature = "liveliness-get",
+    feature = "liveliness-to-self"
+))]
+pub(crate) use {pinned::TOKEN_ROWS_READ, registry::READ_AGAIN};
 // The open's lend, a body for each form of the session's tables, and what it hands back.
 mod open;
 use open::{image_block_layout, lend_session, reserve_session, LentBeside, OpenPlaces};
@@ -765,10 +778,15 @@ use {
     wz_session_core::reply_sink::ReplyRef,
     wz_session_core::session_tables::EndedGets,
     wz_session_core::session_tables::{
-        request_of, EndsGets, GetBegun, GetFate, GetKind, GetsPicked, LegEnded, PendingGetAsk,
-        PendingGetHandle,
+        EndsGets, GetBegun, GetFate, GetKind, GetsPicked, LegEnded, PendingGetAsk, PendingGetHandle,
     },
 };
+// What is asked beside the links is asked under the id the get's row makes.
+#[cfg(all(
+    feature = "query",
+    any(feature = "local-queryable", feature = "router", feature = "group")
+))]
+use wz_session_core::session_tables::request_of;
 
 /// How a session holds the endpoints it dials ([`CoopConfig::dial_set`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -11959,6 +11977,11 @@ struct GetSend<'a> {
     /// (`registry::ISSUE_PLACE`), which the issue's last hold takes back.
     #[cfg(wz_issue_waits)]
     holds: core::cell::Cell<bool>,
+    /// The get's deadline, taken of its row while its request waits (`Session::hold_for_the_wait`) and
+    /// given back by the issue's last hold; `u64::MAX` while the row has it. The issue ends by it
+    /// itself: a sweep beside it would tell the callback of a request that never left.
+    #[cfg(wz_request_waits)]
+    until_us: core::cell::Cell<u64>,
     /// The get's row, once the take that decides it began it.
     #[cfg(all(wz_issue_waits, any(wz_request_after_take, wz_request_planned)))]
     get: core::cell::Cell<Option<PendingGetHandle>>,
@@ -12240,6 +12263,9 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for PlannedRequ
 #[cfg(any(wz_request_passes, wz_request_after_take))]
 struct RequestLeg<'r, 'a> {
     send: &'r GetSend<'a>,
+    /// The request's wait, which says when it is over (`SendWait::is_over`).
+    #[cfg(wz_request_waits)]
+    wait: &'r SendWait,
     /// What the get's issue does before the request waits for a link's room
     /// (`Session::hold_for_the_wait`).
     #[cfg(all(wz_send_lock, wz_send_waits))]
@@ -12256,7 +12282,7 @@ struct RequestLeg<'r, 'a> {
 struct RequestPasses<'r, 'a> {
     leg: RequestLeg<'r, 'a>,
     to: &'r DroppedOn,
-    wait: SendWait,
+    wait: &'r SendWait,
     sender: u64,
 }
 
@@ -12275,6 +12301,17 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for Reque
             return LegSent::of(None, LegFate::TookNothing);
         }
         let fate = self.send.offer_to(actions, how, sender);
+        // Nobody comes back for what the link keeps of a request its get ended before it left whole.
+        #[cfg(all(wz_request_waits, wz_owes_answers))]
+        if fate == LegFate::NoRoom && self.wait.is_over() {
+            cold_path();
+            actions.give_chain(&|kept| kept == sender, 0);
+        }
+        // Nor did that link refuse it: it stands, and keeps its place in the view.
+        #[cfg(wz_request_waits)]
+        if fate == LegFate::NoRoom && self.wait.is_over() {
+            self.send.note_leg(at, false, false, true);
+        }
         if fate != LegFate::NoRoom {
             <GetSend<'_> as SendTo<C, D>>::told(self.send, at, fate == LegFate::Took);
         }
@@ -12374,6 +12411,21 @@ impl GetSend<'_> {
     fn left_waiting(&self, on: &DroppedOn, given_up: bool) {
         if let Some(report) = self.report {
             report.left_waiting(on, given_up);
+        }
+    }
+
+    /// Take the deadline of the get's row `get` in `tables` for as long as its request waits
+    /// (`Self::until_us`), once: zero of a get that ended already, whose request waits for nothing.
+    #[cfg(wz_request_waits)]
+    #[cold]
+    #[inline(never)]
+    fn take_deadline<Abi: EngineCallbacks>(
+        &self,
+        tables: &mut CoopTables<Abi>,
+        get: PendingGetHandle,
+    ) {
+        if self.until_us.get() == u64::MAX {
+            self.until_us.set(tables.take_deadline(get).unwrap_or(0));
         }
     }
 
@@ -12691,6 +12743,8 @@ impl<'a> GetSend<'a> {
             cut: core::cell::Cell::new(None),
             #[cfg(wz_issue_waits)]
             holds: core::cell::Cell::new(false),
+            #[cfg(wz_request_waits)]
+            until_us: core::cell::Cell::new(u64::MAX),
             #[cfg(all(wz_issue_waits, any(wz_request_after_take, wz_request_planned)))]
             get: core::cell::Cell::new(None),
             #[cfg(all(wz_one_link, not(wz_in_place)))]
@@ -23459,7 +23513,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             let sent = self.legs_after_take(leg, fan, again.map_or(to, Again::faces));
             #[cfg(feature = "link-report")]
-            leg.left_waiting(no_room, spent || self.waits_for_no_room());
+            leg.left_waiting(no_room, spent || wait.is_over() || self.waits_for_no_room());
             if sent.is_err() {
                 outcome = sent;
             }
@@ -23491,20 +23545,43 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session held: a link another thread takes apart meanwhile is answered by the call, and by the
     /// call alone. Not where the session passes over a link that ends, whose get is taken and told by
     /// its callback; nor of a get that ended before the wait, which was told already.
+    ///
+    /// The get's deadline is the issue's for that long, whoever passes over a link: `wait` ends by it
+    /// (`Self::bound_by_the_get`).
     #[cfg(all(wz_issue_waits, any(wz_request_after_take, wz_request_planned)))]
     #[cold]
     #[inline(never)]
-    fn hold_for_the_wait(&self, send: &GetSend<'_>) {
-        if send.passes_ended.get() {
-            return;
-        }
+    fn hold_for_the_wait(&self, send: &GetSend<'_>, #[cfg(wz_request_waits)] wait: &SendWait) {
         if let (Some(get), Some(mut core)) = (send.get.get(), self.live()) {
-            let held = tables_mut(&mut core.0.app).owe_leg(
-                get,
-                registry::ISSUE_PLACE,
-                wz_session_core::get_legs::LegOwes::Final,
-            );
-            send.holds.set(held);
+            let tables = tables_mut(&mut core.0.app);
+            #[cfg(wz_request_waits)]
+            send.take_deadline(tables, get);
+            if !send.passes_ended.get() {
+                let held = tables.owe_leg(
+                    get,
+                    registry::ISSUE_PLACE,
+                    wz_session_core::get_legs::LegOwes::Final,
+                );
+                send.holds.set(held);
+            }
+        }
+        #[cfg(wz_request_waits)]
+        self.bound_by_the_get(send, wait);
+    }
+
+    /// Have `wait`, of the request `send`, end by the get's own deadline (`GetSend::until_us`), and as a
+    /// droppable message's does where the request may be dropped for want of room. Either end leaves
+    /// the request unsent, which the call refuses.
+    #[cfg(wz_request_waits)]
+    #[cold]
+    #[inline(never)]
+    fn bound_by_the_get(&self, send: &GetSend<'_>, wait: &SendWait) {
+        wait.ends_by(send.until_us.get());
+        #[cfg(feature = "push")]
+        if let wz_capi_port::GetOf::Query(query) = &send.order.of {
+            if !self.waits_for_no_room() && self.drops(true, query.parts.qos.congestion()) {
+                wait.may_be_dropped();
+            }
         }
     }
 
@@ -23516,10 +23593,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`GetSend::refused`).
     #[cfg(all(wz_send_lock, feature = "query"))]
     fn own_after_take(&self, send: &GetSend<'_>, to: &DroppedOn) {
+        let wait = SendWait::of(false);
         let leg = RequestLeg {
             send,
+            #[cfg(wz_request_waits)]
+            wait: &wait,
             #[cfg(wz_send_waits)]
-            on_wait: &|| self.hold_for_the_wait(send),
+            on_wait: &|| {
+                self.hold_for_the_wait(
+                    send,
+                    #[cfg(wz_request_waits)]
+                    &wait,
+                )
+            },
             #[cfg(test)]
             refuse_at: self.takes.refuse_own_at.load(Ordering::Relaxed),
         };
@@ -23528,9 +23614,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return self.request_handing_over(&leg, to, passed);
         }
         #[cfg(not(wz_in_place))]
-        let _ = self.send_by_passes(&leg, to, &SendWait::of(false), self.send_held());
+        let _ = self.send_by_passes(&leg, to, &wait, self.send_held());
         #[cfg(wz_in_place)]
-        let _ = self.write_lane(&leg, to, &SendWait::of(false), self.send_held());
+        let _ = self.write_lane(&leg, to, &wait, self.send_held());
     }
 
     /// The request `send` of a get written to each face of `to` once the take that decided it is
@@ -23547,8 +23633,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_request_places)]
     #[inline(always)]
     fn own_after_take(&self, send: &GetSend<'_>, to: &DroppedOn) {
+        let wait = SendWait::of(false);
         let leg = RequestLeg {
             send,
+            #[cfg(wz_request_waits)]
+            wait: &wait,
             #[cfg(test)]
             refuse_at: self.takes.refuse_own_at.load(Ordering::Relaxed),
         };
@@ -23559,24 +23648,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let passes = RequestPasses {
             leg,
             to,
-            wait: SendWait::of(false),
+            wait: &wait,
             sender: self.chain_sender(),
         };
         let mut no_room = DroppedOn::none(to.as_of());
         self.request_pass(&passes, false, None, &mut no_room);
         if !no_room.is_empty() {
-            self.hold_for_the_wait(send);
+            self.hold_for_the_wait(
+                send,
+                #[cfg(wz_request_waits)]
+                &wait,
+            );
             #[cfg(feature = "link-report")]
             send.left_waiting(&no_room, self.waits_for_no_room());
         }
         self.until_room(
             to.as_of(),
-            &passes.wait,
+            &wait,
             ((), no_room),
             room_wait::EachPass::new(&mut |spent, again, no_room| {
                 self.request_pass(&passes, spent, again, no_room);
                 #[cfg(feature = "link-report")]
-                send.left_waiting(no_room, spent || self.waits_for_no_room());
+                send.left_waiting(no_room, spent || wait.is_over() || self.waits_for_no_room());
             }),
             |(), _| (),
         );
@@ -23711,8 +23804,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn own_after_take(&self, send: &RequestNow<'_, '_>, to: &DroppedOn) {
         let (wait, sender) = (&send.wait, send.sender);
+        self.bound_by_the_get(send.send, wait);
         let leg = RequestLeg {
             send: send.send,
+            #[cfg(wz_request_waits)]
+            wait,
             #[cfg(test)]
             refuse_at: self.takes.refuse_own_at.load(Ordering::Relaxed),
         };
@@ -23743,7 +23839,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.request_pass(&leg, fan, again.map_or(to, Again::faces));
                 #[cfg(feature = "link-report")]
                 send.send
-                    .left_waiting(no_room, spent || self.waits_for_no_room());
+                    .left_waiting(no_room, spent || wait.is_over() || self.waits_for_no_room());
             }),
             |(), _| (),
         );
@@ -25516,6 +25612,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 cut: core::cell::Cell::new(None),
                 #[cfg(wz_issue_waits)]
                 holds: core::cell::Cell::new(false),
+                #[cfg(wz_request_waits)]
+                until_us: core::cell::Cell::new(u64::MAX),
                 #[cfg(all(wz_issue_waits, any(wz_request_after_take, wz_request_planned)))]
                 get: core::cell::Cell::new(None),
                 #[cfg(all(wz_one_link, not(wz_in_place)))]
@@ -26014,9 +26112,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     planned = owing;
                     owing.owe_links(beside_links.words());
                     #[cfg(wz_request_passes)]
-                    if !after.is_empty() && !send.passes_ended.get() {
-                        let _ = owing.owe(registry::ISSUE_PLACE, leg);
-                        send.holds.set(true);
+                    if !after.is_empty() {
+                        send.take_deadline(tables_mut(&mut core.app), get);
+                        if !send.passes_ended.get() {
+                            let _ = owing.owe(registry::ISSUE_PLACE, leg);
+                            send.holds.set(true);
+                        }
                     }
                     let _ = tables_mut(&mut core.app).owe_legs(get, owing.words());
                 }
@@ -26060,6 +26161,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     cold_path();
                     if let Some(get) = cancelled {
                         self.cancel_get(get);
+                    }
+                    // Taken, and over with no row to end it by: nobody was asked, and its callback,
+                    // still the issue's, is told what the call answers.
+                    if let (Ok(_), Some(by)) = (&answer, &by) {
+                        by.callback.note_end(wz_capi_port::GetOutcome::Answered);
                     }
                     break 'legs answer;
                 }
@@ -26146,6 +26252,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let unsettled = (planned.is_empty() && !apart) || !given_back.is_empty();
             #[cfg(wz_issue_waits)]
             let unsettled = unsettled || send.holds.get();
+            // A deadline taken of the get's row is given back there, or the get ends.
+            #[cfg(wz_request_waits)]
+            let unsettled = unsettled || send.until_us.get() != u64::MAX;
             #[cfg(feature = "group")]
             let unsettled = unsettled || asks_groups;
             let mut unsettled = unsettled;
@@ -26196,10 +26305,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             while unsettled {
                 cold_path();
+                // Whether the get's own deadline ended its wait for the group's room, which this round
+                // asks for the last time.
+                #[cfg(all(feature = "group", wz_send_waits, not(wz_one_link)))]
+                let mut over = false;
                 #[cfg(all(feature = "group", wz_send_waits, not(wz_one_link)))]
                 if let Some((wait, (at, _))) = asking.as_ref().zip(row) {
                     if self.rest_for_group(at, wait) {
                         room = RoomAsk::Spent;
+                    } else {
+                        over = wait.until_us <= self.due.now_us();
                     }
                 }
                 // Run between the rounds and after the last, never in one: a round holds its row's place
@@ -26349,6 +26464,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 let asked = ask();
                                 #[cfg(all(wz_send_waits, not(wz_one_link)))]
                                 if asked == group::GroupAsked::NoRoom && room == RoomAsk::Tries {
+                                    if over {
+                                        #[cfg(wz_owes_answers)]
+                                        tx.asks_no_more(sender);
+                                        return group::GroupAsked::Unwritten;
+                                    }
                                     again = true;
                                     if asking.is_none() {
                                         let qos = request.map(|request| request.qos);
@@ -26357,6 +26477,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 }
                                 asked
                             });
+                        // The get no group took by its own deadline is refused as one no link took.
+                        #[cfg(all(wz_send_waits, not(wz_one_link)))]
+                        if over && made == group::GroupAsked::Unwritten {
+                            unsent = Some(unsent_refusal(None));
+                        }
+                        // The issue ends by the get's deadline while it waits for a group too.
+                        #[cfg(all(wz_send_waits, not(wz_one_link)))]
+                        if let Some(wait) = asking.as_mut().filter(|_| again) {
+                            send.take_deadline(tables_mut(&mut core.app), get);
+                            wait.until_us = send.until_us.get();
+                        }
                         // A group whose leg was owed is reported with its write.
                         #[cfg(feature = "link-report")]
                         let told = reported.as_ref().filter(|_| owed);
@@ -26463,6 +26594,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "group")]
                 let cut = cut.filter(|_| issued == 0 || reach.fallback_node().is_none());
                 let stands = self.settle_issue(core, begun, &back, cut, ended, refused);
+                // The wait is over and the get stands: told from here by the sweep, at once where its
+                // deadline passed meanwhile.
+                #[cfg(wz_request_waits)]
+                if stands && !unsettled && send.until_us.get() != u64::MAX {
+                    let until_us = send.until_us.get();
+                    if tables_mut(&mut core.app).give_deadline(get, until_us) {
+                        core.engine.ledger.owe_leg_due(until_us);
+                    }
+                }
                 drop(guard);
                 #[cfg(wz_asks_again)]
                 if !waited.is_empty() {
