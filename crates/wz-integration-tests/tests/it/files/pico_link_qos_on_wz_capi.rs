@@ -52,8 +52,9 @@
 //! A red of the subject means: `full` false, a `Block` put did not wait on a full link; a long
 //! `Drop` put, a dropping put waited for the link; every `Drop` sample delivered, nothing was
 //! dropped; a `Drop` put whose answer was neither `Z_OK` nor `_Z_ERR_TRANSPORT_TX_FAILED`, or a
-//! count of `Z_OK` answers other than the count of samples delivered, a put did not tell its
-//! caller whether it sent the sample as zenoh-pico's does; a `Block` sample missing, out of order
+//! count of `Z_OK` answers other than the count of samples delivered (in a peer, one below it), a put
+//! did not tell its caller whether it sent the sample as zenoh-pico's client does, whose peer answers
+//! `Z_OK` whatever its peers' writes came to; a `Block` sample missing, out of order
 //! or failed, the waiting put did not deliver.
 //!
 //! ## Reliability on a lossy group and across a cut stream
@@ -126,6 +127,8 @@ const DROP_INTERVAL_US: u64 = 1_000;
 #[derive(Debug, Default)]
 struct Congestion {
     run: String,
+    /// The publisher is a peer, whose `Drop` puts go on past a full link.
+    peer: bool,
     /// A `Block` put stayed in the call for 300 ms while the relay read nothing.
     full: bool,
     fill_after_ms: u64,
@@ -212,6 +215,7 @@ fn congestion_run(exe: &Path, library: &str, mode: &str) -> Result<Congestion, S
     )?;
     let outcome = Congestion {
         run,
+        peer: mode == "peer",
         full: field::<u8>(&fill, "full") == Some(1),
         fill_after_ms: need(&fill, "after_ms")?,
         drop_sent: need(&dropped, "sent")?,
@@ -268,7 +272,10 @@ fn congestion_findings(o: &Congestion) -> Vec<String> {
     // `_Z_ERR_TRANSPORT_TX_FAILED` for a send that failed (`vendor/zenoh-pico/src/net/primitives.c`
     // @ `if (_z_send_n_msg(zn, &msg, reliability, cong_ctrl, NULL) != _Z_RES_OK) {`), as its
     // dropping send fails on a held transmit lock (`vendor/zenoh-pico/src/transport/common/tx.c`
-    // @ `_Z_INFO("Dropping zenoh message because of congestion control");`).
+    // @ `_Z_INFO("Dropping zenoh message because of congestion control");`). Its peer reads none of the
+    // writes to its peers (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    // `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`), so a peer's `Z_OK` says no
+    // more than that no fewer were put than arrived.
     if o.drop_ok + o.drop_tx_failed != o.drop_sent {
         found.push(format!(
             "{} of {} Drop puts answered a code that is neither Z_OK nor \
@@ -279,7 +286,12 @@ fn congestion_findings(o: &Congestion) -> Vec<String> {
             o.drop_other_codes.1
         ));
     }
-    if o.drop_delivered != o.drop_ok {
+    let told = if o.peer {
+        o.drop_delivered <= o.drop_ok
+    } else {
+        o.drop_delivered == o.drop_ok
+    };
+    if !told {
         found.push(format!(
             "{} Drop samples reached the subscriber and {} puts answered Z_OK ({} answered \
              _Z_ERR_TRANSPORT_TX_FAILED): a put's answer did not say whether its sample was sent",

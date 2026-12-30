@@ -220,7 +220,7 @@ fn a_callbacks_put_goes_behind_the_one_kept() {
 
 /// What the store has no room for is as a put the link has none for: in a session its program steps
 /// it is refused at once; elsewhere a blocking one waits for the end and leaves behind those kept, and
-/// one that may be dropped is dropped past its own wait and counted lost, once. Those kept leave whole
+/// one that may be dropped is dropped past its own wait, counted lost, once, and answered as sent. Those kept leave whole
 /// and in order. The CONTROL is that the store filled. Turned red by a store that takes what it has no
 /// place for, by a refused put that leaves, or by a drop no link counts (`Session::leg_behind_kept`).
 #[test]
@@ -262,7 +262,11 @@ fn a_put_the_store_has_no_room_for_is_as_one_the_link_has_none_for() {
                 assert!(world.ended(), "{case}: behind the end");
                 puts.push(put);
             } else {
-                assert!(answer.is_err(), "{case}: {answer:?}");
+                assert_eq!(
+                    answer.is_ok(),
+                    cfg!(wz_peer_puts_go_on),
+                    "{case}: {answer:?}"
+                );
                 assert!(
                     (DROP_WAIT_US..=DROP_WAIT_US + LOOK_US).contains(&took_us),
                     "{case}: {took_us} us"
