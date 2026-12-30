@@ -141,6 +141,7 @@ LIB_TESTS = ("--lib", "--tests")
 MEASURED = frozenset({"coverage", "tsan", "asan"})
 SAFETY = frozenset({"coverage", "asan"})
 SANITIZED = frozenset({"tsan", "asan"})
+RACES = frozenset({"tsan"})
 MIRI = frozenset({"miri"})
 # The tests of rows a holder reaches past their table's borrows (units `row-holds`): each filter
 # names tests every form of the unit builds.
@@ -185,7 +186,7 @@ class Unit:
     harness: tuple[str, ...] = ()
     # The features of its crate its tests are written behind and the build it is of leaves out: a crate
     # built without `std` whose tests need it would compile none of them, and its unit would pass on
-    # what is left.
+    # what is left. A unit of its own adds so the tasks the build leaves out (`library-tasks`).
     tests_with: tuple[str, ...] = ()
     # The fewest tests that pass in any of its lanes: a run of the whole unit that passes fewer fails, as
     # tests gone from its build are gone from the lane with nothing red. A change that takes tests
@@ -197,6 +198,13 @@ UNITS: tuple[Unit, ...] = (
     Unit("library", "wz-capi-pico", "library", targets=LIB_TESTS, least=2005),
     # The library is built without `std`, which the engine's tests are written on.
     Unit("library", "wz-capi-coop", "library", tests_with=("std",), least=1926),
+    # The engine with every task a program may ask of a session beside its reads, which the package's
+    # profile leaves out: a team that reads its links (`read-team`, of `link-tasks`), a lease and a
+    # dispatch task of a path's own (`link-dispatch`), tasks started with attributes and deadlines of
+    # the program's (`task-deadlines`), and a close that tells each link's peer from the thread that
+    # calls it. The threads a lane that observes races is for, so that lane alone runs it.
+    Unit("library-tasks", "wz-capi-coop", "library", lanes=RACES,
+         tests_with=("std", "close-tells-peers", "link-dispatch", "task-deadlines")),
     Unit("library", "wz-runtime-coop", "library", least=886),
     Unit("library", "wz-session-core", "library", lanes=SAFETY, least=5538),
     # The C library's memory instruments, `#[ignore]`d in every default sweep: an allocation failed at
@@ -631,6 +639,14 @@ def selftest() -> int:
         "kit-client.wz-runtime-coop", "kit-client.wz-session-core", "kit-pico.wz-runtime-coop",
         "kit-pico.wz-session-core", "programs", "upstream"], parts_of("asan")
     assert not set(SANITIZER_LEGS) & set(parts_of("coverage")), parts_of("coverage")
+    cases += 1
+    # The engine's tasks run under the detector of races alone, in the library's build with what
+    # starts them added.
+    assert [part for lane in LANES[:3] for part in parts_of(lane) if part.startswith("library-tasks")] \
+        == ["library-tasks.wz-capi-coop"], [parts_of(lane) for lane in LANES[:3]]
+    tasks = next(u for u in UNITS if u.unit == "library-tasks")
+    assert tasks.lanes == RACES and tasks.source == "library", tasks
+    assert {"std", "link-dispatch"} <= set(tasks.tests_with), tasks.tests_with
     cases += 1
     for twice in ((Unit("u", "c", "args"), Unit("u", "c", "args", ("--features", "x"))), (Unit("u.v", "c", "args"),)):
         try:

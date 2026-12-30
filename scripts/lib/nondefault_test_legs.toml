@@ -2652,20 +2652,19 @@
 "wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 time-base" = ""
 
 # What a call beside the session's close is told, against what its peer heard, over the world's
-# stream and over the links of a program's own transport (`app-transport`), whose holds another
-# thread's sends wait in, and beside the lease's own thread (`lease-beside-read`). Scope `lane`:
-# some two hundred seconds of searches.
-"wz-capi-coop:tests::close_told::calls:::0bdedabb" = "wz-capi-coop|lane|tests::close_told::calls::|"
-"wz-capi-coop:tests::close_told::calls:::0bdedabb app-transport" = ""
-"wz-capi-coop:tests::close_told::calls:::0bdedabb connectivity" = ""
-"wz-capi-coop:tests::close_told::calls:::0bdedabb declare" = ""
-"wz-capi-coop:tests::close_told::calls:::0bdedabb interest-answer" = ""
-"wz-capi-coop:tests::close_told::calls:::0bdedabb lease-beside-read" = ""
-"wz-capi-coop:tests::close_told::calls:::0bdedabb listen" = ""
-"wz-capi-coop:tests::close_told::calls:::0bdedabb liveliness" = ""
-"wz-capi-coop:tests::close_told::calls:::0bdedabb model" = ""
-"wz-capi-coop:tests::close_told::calls:::0bdedabb query" = ""
-"wz-capi-coop:tests::close_told::calls:::0bdedabb queryable" = ""
+# stream. The build leaves the program's transport out, whose links are the leg `program::` below,
+# and the lease's own thread, whose orders are the leg `orders::`: the searches of one process take
+# turns, and the legs of one build run in one shard, where three builds may fall to three. Scope
+# `lane`: two of the seven calls ran 575 s over both sorts of links (2026-12-30).
+"wz-capi-coop:tests::close_told::calls:::8a05604b" = "wz-capi-coop|lane|tests::close_told::calls::|"
+"wz-capi-coop:tests::close_told::calls:::8a05604b connectivity" = ""
+"wz-capi-coop:tests::close_told::calls:::8a05604b declare" = ""
+"wz-capi-coop:tests::close_told::calls:::8a05604b interest-answer" = ""
+"wz-capi-coop:tests::close_told::calls:::8a05604b listen" = ""
+"wz-capi-coop:tests::close_told::calls:::8a05604b liveliness" = ""
+"wz-capi-coop:tests::close_told::calls:::8a05604b model" = ""
+"wz-capi-coop:tests::close_told::calls:::8a05604b query" = ""
+"wz-capi-coop:tests::close_told::calls:::8a05604b queryable" = ""
 
 # The orders of the same named one by one, over a session its peer dialled and one its read task
 # reads (`lease-beside-read`) beside those. Scope `lane`: its tests ran 1,306 s
@@ -2681,6 +2680,19 @@
 "wz-capi-coop:tests::close_told::calls::orders:::81dde843 model" = ""
 "wz-capi-coop:tests::close_told::calls::orders:::81dde843 query" = ""
 "wz-capi-coop:tests::close_told::calls::orders:::81dde843 queryable" = ""
+
+# The same calls over a stream and the datagrams of a program's own transport (`app-transport`),
+# whose holds another thread's sends wait in. Scope `lane`, as above.
+"wz-capi-coop:tests::close_told::calls::program:::3105b537" = "wz-capi-coop|lane|tests::close_told::calls::program::|"
+"wz-capi-coop:tests::close_told::calls::program:::3105b537 app-transport" = ""
+"wz-capi-coop:tests::close_told::calls::program:::3105b537 connectivity" = ""
+"wz-capi-coop:tests::close_told::calls::program:::3105b537 declare" = ""
+"wz-capi-coop:tests::close_told::calls::program:::3105b537 interest-answer" = ""
+"wz-capi-coop:tests::close_told::calls::program:::3105b537 listen" = ""
+"wz-capi-coop:tests::close_told::calls::program:::3105b537 liveliness" = ""
+"wz-capi-coop:tests::close_told::calls::program:::3105b537 model" = ""
+"wz-capi-coop:tests::close_told::calls::program:::3105b537 query" = ""
+"wz-capi-coop:tests::close_told::calls::program:::3105b537 queryable" = ""
 
 # The walks that let the rows of a closed session go, two at once, which only a build whose tests
 # sit as the session's reader (`connectivity`) compiles. Scope `lane`.
