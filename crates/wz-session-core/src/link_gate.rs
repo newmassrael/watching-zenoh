@@ -2,18 +2,17 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A gate on each link an entity's live traffic crosses, closed when the link comes up and opened
-//! once the history that link owes the entity is in: a subscriber's history get of the node at the
-//! link's far end has ended, or a publisher has answered that node's history get. Until then the
-//! entity sends or takes no live sample on the link, so a node that joins late reads the history
-//! first and the live samples after it, with no live sample in between that the history would
-//! repeat or overtake.
+//! once the history that link owes is in: a subscriber's history get of the node at the link's far
+//! end has ended, or a publisher has answered that node's history get. Until then a publisher sends
+//! no live sample on the link, and a subscriber holds back what comes over it, so a node that joins
+//! late reads the history first and the live samples after it.
 //!
 //! Upstream has no such gate: zenoh's advanced subscriber holds a new source's live samples back
 //! while a history get is out and hands them on in order once it ends
 //! (`zenoh-ext/src/advanced_subscriber.rs` @
 //! `if state.last_delivered.is_none() && states.global_pending_queries != 0 {`), and its publisher
-//! sends on every link at once. A gate here does not hold: what a closed gate stops is not sent or
-//! not taken, and a gate whose history never ends opens at its deadline.
+//! sends on every link at once. A gate here says what stands and holds nothing itself, and one whose
+//! history never ends opens at its deadline.
 //!
 //! The gates of one entity are rows of a fixed table ([`LinkGates`]), each named by a [`GateKey`].
 //! The two ends name theirs apart, because a second link to a node that is reached already stops
@@ -40,12 +39,12 @@ pub fn key_of_link(link: u64) -> GateKey {
     (u128::from(link)).to_le_bytes()
 }
 
-/// What a gate says of the live traffic it names now ([`LinkGates::admits`]).
+/// What a gate says of the live traffic it names now ([`LinkGates::admission`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Admission {
     /// The gate stands open: the traffic passes.
     Open,
-    /// The gate is closed, the history it waits for not yet in: the traffic is stopped.
+    /// The gate is closed, the history it waits for not yet in.
     Closed,
     /// No gate names the key: a link whose coming up the entity has not met yet.
     Unknown,
@@ -93,11 +92,14 @@ pub enum GateRefusal {
 #[derive(Debug, Clone, Copy)]
 enum Gate {
     Free,
-    /// Open, since the closing that took `generation` or since it was met open and took one.
+    /// Open, since the closing that took `generation`, or zero for one no closing opened: its link's
+    /// history was asked with every other's ([`LinkGates::open_known`]).
     Open {
         key: GateKey,
         generation: u32,
     },
+    /// Closed until `until_ms`, zero for one whose link had no room for its request
+    /// ([`LinkGates::lapse`]).
     Closed {
         key: GateKey,
         until_ms: u64,
@@ -198,26 +200,6 @@ fn admission(rows: &[Gate], key: &GateKey, now_ms: u64) -> Admission {
     }
 }
 
-/// [`LinkGates::admits`].
-#[inline(never)]
-fn admits(rows: &mut [Gate], key: &GateKey, now_ms: u64) -> Admission {
-    let Some(gate) = row_mut(rows, key) else {
-        return Admission::Unknown;
-    };
-    match *gate {
-        Gate::Closed {
-            key,
-            until_ms,
-            generation,
-        } if now_ms >= until_ms => {
-            *gate = Gate::Open { key, generation };
-            Admission::Open
-        }
-        Gate::Closed { .. } => Admission::Closed,
-        Gate::Open { .. } | Gate::Free => Admission::Open,
-    }
-}
-
 /// The gates of one entity, a row for each key it met, `N` rows at most.
 #[derive(Debug, Clone)]
 pub struct LinkGates<const N: usize> {
@@ -252,22 +234,52 @@ impl<const N: usize> LinkGates<N> {
         close(&mut self.rows, &mut self.generation, key, until_ms)
     }
 
-    /// Let the traffic of `key` pass from now on, a link the entity met before its history was
-    /// asked of every node, unless a gate names it already: whether a row names it after.
+    /// Let the traffic of `key` pass from now on, a link whose history is asked with every other's,
+    /// unless a gate names it already, one that waits for room ([`Self::lapse`]) apart: whether a row
+    /// names it after.
     pub fn open_known(&mut self, key: GateKey) -> bool {
         match place_of(&mut self.rows, &key) {
             Some((_, gate)) => {
-                if matches!(gate, Gate::Free) {
-                    self.generation = next_of(self.generation);
-                    *gate = Gate::Open {
-                        key,
-                        generation: self.generation,
-                    };
+                if matches!(gate, Gate::Free | Gate::Closed { until_ms: 0, .. }) {
+                    *gate = Gate::Open { key, generation: 0 };
                 }
                 true
             }
             None => false,
         }
+    }
+
+    /// Whether `key` was opened by [`Self::open_known`], and no closing took its row since.
+    pub fn is_known(&self, key: &GateKey) -> bool {
+        (naming(&self.rows, key).and_then(|place| self.rows.get(place)))
+            .is_some_and(|gate| matches!(gate, Gate::Open { generation: 0, .. }))
+    }
+
+    /// The link of the gate `ticket` closed had no room for the request, so it waits for that: its
+    /// traffic passes, as past a deadline.
+    pub fn lapse(&mut self, ticket: GateTicket) {
+        if let Some(Gate::Closed {
+            until_ms,
+            generation,
+            ..
+        }) = self.rows.get_mut(usize::from(ticket.row))
+        {
+            if *generation == ticket.generation {
+                *until_ms = 0;
+            }
+        }
+    }
+
+    /// The key of a gate whose link waits for room ([`Self::lapse`]), of `key` alone where one is named.
+    pub fn lapsed(&self, key: Option<&GateKey>) -> Option<GateKey> {
+        self.rows.iter().find_map(|gate| match gate {
+            Gate::Closed {
+                key: named,
+                until_ms: 0,
+                ..
+            } if key.is_none_or(|key| key == named) => Some(*named),
+            _ => None,
+        })
     }
 
     /// Open the gate `ticket` closed, if no later closing or forgetting took its row: whether it
@@ -287,23 +299,17 @@ impl<const N: usize> LinkGates<N> {
         }
     }
 
-    /// The ticket of the gate that names `key` as it stands: of a closed one, the ticket that opens
-    /// it; of an open one, a ticket that opens nothing and still names the gate
-    /// ([`Self::key_of`]), for a history asked once more with nothing stopped for it.
-    pub fn ticket_of(&self, key: &GateKey) -> Option<GateTicket> {
-        let row = naming(&self.rows, key)?;
-        let (_, generation) = self.rows.get(row)?.held()?;
-        Some(GateTicket {
-            row: row as u16,
-            generation,
-        })
-    }
-
     /// The key of the gate `ticket` names, open or closed, if no later closing or forgetting took
     /// its row.
     pub fn key_of(&self, ticket: GateTicket) -> Option<GateKey> {
         let (key, generation) = self.rows.get(usize::from(ticket.row))?.held()?;
         (generation == ticket.generation).then_some(*key)
+    }
+
+    /// Whether the row `ticket` closed was closed anew since, or taken by another key.
+    pub fn is_superseded(&self, ticket: GateTicket) -> bool {
+        (self.rows.get(usize::from(ticket.row)).and_then(Gate::held))
+            .is_some_and(|(_, generation)| generation != ticket.generation)
     }
 
     /// Let go of the gate of `key`, its link gone: whether one named it. A link that comes up to
@@ -313,8 +319,8 @@ impl<const N: usize> LinkGates<N> {
     }
 
     /// What the gate of `key` says of its traffic at `now_ms`, read without writing: a closed
-    /// gate whose deadline has come reads open, as [`Self::admits`] would leave it. For a reader
-    /// that holds the table shared, as a put decided under a shared hold of its session does.
+    /// gate whose deadline has come reads open. For a reader that holds the table shared, as a put
+    /// decided under a shared hold of its session does.
     pub fn admission(&self, key: &GateKey, now_ms: u64) -> Admission {
         admission(&self.rows, key, now_ms)
     }
@@ -329,12 +335,6 @@ impl<const N: usize> LinkGates<N> {
                 *gate = Gate::Free;
             }
         }
-    }
-
-    /// What the gate of `key` says of its traffic at `now_ms`: a closed gate whose deadline has
-    /// come stands open from here on.
-    pub fn admits(&mut self, key: &GateKey, now_ms: u64) -> Admission {
-        admits(&mut self.rows, key, now_ms)
     }
 }
 
@@ -351,42 +351,19 @@ mod tests {
     #[test]
     fn a_node_no_gate_names_is_unknown() {
         let mut gates = LinkGates::<2>::new();
-        assert_eq!(gates.admits(&node(1), 0), Admission::Unknown);
+        assert_eq!(gates.admission(&node(1), 0), Admission::Unknown);
     }
 
     #[test]
     fn a_closed_gate_stops_its_node_alone_until_its_ticket_opens_it() {
         let mut gates = LinkGates::<2>::new();
         let ticket = gates.close(node(1), 100).unwrap();
-        assert_eq!(gates.admits(&node(1), 10), Admission::Closed);
-        assert_eq!(gates.admits(&node(2), 10), Admission::Unknown);
+        assert_eq!(gates.admission(&node(1), 10), Admission::Closed);
+        assert_eq!(gates.admission(&node(2), 10), Admission::Unknown);
         assert_eq!(gates.key_of(ticket), Some(node(1)));
         assert!(gates.open(ticket));
-        assert_eq!(gates.admits(&node(1), 10), Admission::Open);
+        assert_eq!(gates.admission(&node(1), 10), Admission::Open);
         assert!(!gates.open(ticket), "a ticket opens its closing once");
-    }
-
-    /// The ticket read off a gate that stands: a closed one's opens it, as the closing's own does,
-    /// and an open one's names the gate and opens nothing, whichever way the gate came to be open.
-    /// Turned red by `LinkGates::ticket_of` that takes a new generation, `LinkGates::open_known`
-    /// that takes none, or `LinkGates::key_of` that reads a closed gate alone.
-    #[test]
-    fn the_ticket_of_a_gate_that_stands_names_it_and_opens_a_closed_one_alone() {
-        let mut gates = LinkGates::<3>::new();
-        assert!(gates.open_known(node(2)));
-        assert_eq!(gates.ticket_of(&node(1)), None);
-        let closing = gates.close(node(1), 100).unwrap();
-        assert_eq!(gates.ticket_of(&node(1)), Some(closing));
-        assert!(gates.open(closing));
-        for key in [node(1), node(2)] {
-            let again = gates.ticket_of(&key).expect("a row names it");
-            assert_eq!(gates.key_of(again), Some(key));
-            assert_eq!(GateTicket::of_word(again.word()), Some(again));
-            assert!(!gates.open(again), "it is open already");
-            assert_eq!(gates.admits(&key, 0), Admission::Open);
-            assert!(gates.forget(&key));
-            assert_eq!(gates.key_of(again), None, "its row was let go of");
-        }
     }
 
     /// A link's number is its key whole. Turned red by `key_of_link` that keeps part of it.
@@ -400,9 +377,10 @@ mod tests {
     fn a_closed_gate_opens_at_its_deadline() {
         let mut gates = LinkGates::<1>::new();
         let ticket = gates.close(node(1), 100).unwrap();
-        assert_eq!(gates.admits(&node(1), 99), Admission::Closed);
-        assert_eq!(gates.admits(&node(1), 100), Admission::Open);
-        assert!(!gates.open(ticket), "the deadline opened it already");
+        assert_eq!(gates.admission(&node(1), 99), Admission::Closed);
+        assert_eq!(gates.admission(&node(1), 100), Admission::Open);
+        assert!(gates.open(ticket));
+        assert_eq!(gates.admission(&node(1), 99), Admission::Open);
     }
 
     #[test]
@@ -412,8 +390,11 @@ mod tests {
         let second = gates.close(node(1), 200).unwrap();
         assert_ne!(first, second);
         assert!(!gates.open(first));
-        assert_eq!(gates.admits(&node(1), 10), Admission::Closed);
+        assert_eq!(gates.admission(&node(1), 10), Admission::Closed);
+        assert_eq!(gates.key_of(first), None);
+        assert!(gates.is_superseded(first) && !gates.is_superseded(second));
         assert!(gates.open(second));
+        assert!(gates.forget(&node(1)) && !gates.is_superseded(first));
     }
 
     #[test]
@@ -422,11 +403,11 @@ mod tests {
         let ticket = gates.close(node(1), 100).unwrap();
         assert!(gates.forget(&node(1)));
         assert!(!gates.forget(&node(1)), "nothing names it any more");
-        assert_eq!(gates.admits(&node(1), 10), Admission::Unknown);
+        assert_eq!(gates.admission(&node(1), 10), Admission::Unknown);
         // The row goes to the next node, and the old ticket opens nothing of it.
         let next = gates.close(node(2), 100).unwrap();
         assert!(!gates.open(ticket));
-        assert_eq!(gates.admits(&node(2), 10), Admission::Closed);
+        assert_eq!(gates.admission(&node(2), 10), Admission::Closed);
         assert!(gates.open(next));
     }
 
@@ -436,21 +417,58 @@ mod tests {
         gates.close(node(1), 100).unwrap();
         assert_eq!(gates.close(node(2), 100), Err(GateRefusal::Full));
         assert!(!gates.open_known(node(2)));
-        assert_eq!(gates.admits(&node(2), 10), Admission::Unknown);
+        assert_eq!(gates.admission(&node(2), 10), Admission::Unknown);
     }
 
     #[test]
     fn a_known_node_is_open_and_keeps_a_gate_that_names_it() {
         let mut gates = LinkGates::<2>::new();
         assert!(gates.open_known(node(1)));
-        assert_eq!(gates.admits(&node(1), 0), Admission::Open);
+        assert_eq!(gates.admission(&node(1), 0), Admission::Open);
         gates.close(node(2), 100).unwrap();
         assert!(gates.open_known(node(2)));
         assert_eq!(
-            gates.admits(&node(2), 0),
+            gates.admission(&node(2), 0),
             Admission::Closed,
             "a node met before keeps the gate a link of it closed"
         );
+    }
+
+    /// A gate is known open by its history asked with every other's alone, not by its own. Turned red
+    /// by a generation given to one met open.
+    #[test]
+    fn a_gate_is_known_until_a_closing_takes_its_row() {
+        let mut gates = LinkGates::<2>::new();
+        assert!(gates.open_known(node(1)));
+        assert!(gates.is_known(&node(1)) && !gates.is_known(&node(2)));
+        let ticket = gates.close(node(1), 100).unwrap();
+        assert!(!gates.is_known(&node(1)));
+        assert!(gates.open(ticket) && gates.open_known(node(1)));
+        assert!(!gates.is_known(&node(1)), "its own history opened it");
+    }
+
+    /// A gate whose request had no room lets its traffic pass and says so, until it is asked again or
+    /// asked with every other's; a ticket of an earlier closing lapses none. Turned red by `lapse`
+    /// that reads no generation.
+    #[test]
+    fn a_lapsed_gate_waits_for_room_until_it_is_asked() {
+        let mut gates = LinkGates::<2>::new();
+        let first = gates.close(node(1), u64::MAX).unwrap();
+        let second = gates.close(node(1), u64::MAX).unwrap();
+        gates.lapse(first);
+        assert_eq!(gates.lapsed(None), None);
+        gates.lapse(second);
+        assert_eq!(gates.lapsed(None), Some(node(1)));
+        assert_eq!(gates.lapsed(Some(&node(1))), Some(node(1)));
+        assert_eq!(gates.lapsed(Some(&node(2))), None);
+        assert_eq!(gates.admission(&node(1), 0), Admission::Open);
+        assert_eq!(gates.key_of(second), Some(node(1)));
+        gates.close(node(1), u64::MAX).unwrap();
+        assert_eq!(gates.lapsed(None), None);
+        let third = gates.close(node(1), u64::MAX).unwrap();
+        gates.lapse(third);
+        assert!(gates.open_known(node(1)) && gates.is_known(&node(1)));
+        assert_eq!(gates.lapsed(None), None);
     }
 
     #[test]
@@ -471,7 +489,7 @@ mod tests {
     }
 
     #[test]
-    fn an_admission_read_shared_opens_nothing_and_says_what_admits_says() {
+    fn an_admission_read_past_a_deadline_opens_nothing() {
         let mut gates = LinkGates::<2>::new();
         gates.close(node(1), 100).unwrap();
         assert!(gates.open_known(node(2)));
@@ -481,7 +499,6 @@ mod tests {
         assert_eq!(gates.admission(&node(3), 0), Admission::Unknown);
         // The shared read past the deadline wrote nothing: an earlier time reads it closed still.
         assert_eq!(gates.admission(&node(1), 50), Admission::Closed);
-        assert_eq!(gates.admits(&node(1), 50), Admission::Closed);
     }
 
     #[test]
