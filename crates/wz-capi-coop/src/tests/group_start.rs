@@ -573,8 +573,8 @@ fn carried(seed: u64, crowd: Crowd) -> Carried {
 /// A group carries no more, as its members come and each puts once, than twice what one carried whose
 /// members asked it once each and no more, and no socket of the size a host gives overflows: one
 /// member asks for all that want what stands and each answers all that ask meanwhile together.
-/// Every token and value is heard; where datagrams are lost, the asks for what they bore go with the
-/// number of the members. The CONTROL is the members' own values. Turned red by a member
+/// Every token and value is heard; where datagrams are lost, every token still, and the asks for what
+/// they bore go with the number of the members. The CONTROL is the members' own values. Turned red by a member
 /// that takes no other's ask as its own (`MulticastDispatcher::takes_anothers`), by an ask at each JOIN
 /// of a member that lost some (`NextAsk::pause_ms`), or by an answer to each ask
 /// (`GroupNotes::keep_asked`). Run under each seed of `SEEDS`.
@@ -651,9 +651,10 @@ fn holds(crowd: Crowd, carried: &Carried) {
         6 * members + 8
     };
     assert!(carried.asks <= asks, "{crowd:?}: {carried:?}");
-    if lossless {
-        assert_eq!(carried.unheard, (0, 0), "{crowd:?}: {carried:?}");
-    }
+    // A value lost is told by nothing.
+    let unheard = if lossless { carried.unheard.1 } else { 0 };
+    let unheard = (carried.unheard.0, unheard);
+    assert_eq!(unheard, (0, 0), "{crowd:?}: {carried:?}");
     // A JOIN for each member that opens after it is more than the socket holds of more members.
     if members <= 20 {
         assert_eq!(carried.dropped, 0, "{crowd:?}: {carried:?}");
