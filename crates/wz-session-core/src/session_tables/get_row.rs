@@ -270,19 +270,23 @@ impl MembersOver {
     /// The member tagged `sender` owes nothing more. Nothing is kept of a link's peer, tagged 0, or
     /// of a row past the bits.
     pub(super) fn note(&mut self, sender: u64) {
-        if let Some((byte, bit)) = Self::at(sender) {
-            self.0[byte] |= bit;
+        let (byte, bit) = Self::at(sender);
+        if let Some(rows) = self.0.get_mut(byte) {
+            *rows |= bit;
         }
     }
 
     /// Whether the member tagged `sender` was noted.
     pub(super) fn has(self, sender: u64) -> bool {
-        Self::at(sender).is_some_and(|(byte, bit)| self.0[byte] & bit != 0)
+        let (byte, bit) = Self::at(sender);
+        self.0.get(byte).is_some_and(|rows| rows & bit != 0)
     }
 
-    fn at(sender: u64) -> Option<(usize, u8)> {
-        let row = usize::try_from(sender.checked_sub(1)?).ok()?;
-        (row < 8 * Self::NONE.0.len()).then_some((row / 8, 1 << (row % 8)))
+    /// Where the bit of the member tagged `sender` lies: past the bits for a tag that has none.
+    fn at(sender: u64) -> (usize, u8) {
+        let row = sender.checked_sub(1).map(usize::try_from);
+        let row = row.and_then(Result::ok).unwrap_or(usize::MAX);
+        (row / 8, 1 << (row % 8))
     }
 }
 
