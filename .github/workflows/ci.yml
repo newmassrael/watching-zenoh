@@ -5407,6 +5407,9 @@ jobs:
       - name: Layer C1pc — wz-capi-pico on each engine
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1pc') }}
         run: bash scripts/run-ci.sh --layer C1pc
+      - name: Layer C1cm — wz-capi-pico over pages that fault until they are committed
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1cm') }}
+        run: bash scripts/run-ci.sh --layer C1cm
 
       # R311y454 — Layer C1bd (`locator-iface`, the `#iface=` HONOR) belongs in this
       # job's genre: an off-default feature subset no other job composes. It had the

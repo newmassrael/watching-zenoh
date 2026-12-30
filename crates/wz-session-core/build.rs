@@ -602,6 +602,24 @@ fn main() {
         println!("cargo:rustc-cfg=wz_emits_bytes");
     }
 
+    // Whether a session asks the peer of a link it closes what it read (`close_confirm`): one that
+    // accepts links, says a Close at their ends, writes a query and reads its Final. The link half
+    // keeps the question with the Close, so only a build whose links keep one asks
+    // (`carries-close-tells-peers`).
+    println!("cargo:rustc-check-cfg=cfg(wz_close_asks)");
+    if unicast_runtime_items
+        && data_send
+        && on("CARGO_FEATURE_ALLOC")
+        && on("CARGO_FEATURE_SESSION_UNICAST_ACCEPT")
+        && on("CARGO_FEATURE_CARRIES_CLOSE_TELLS_PEERS")
+        && on("CARGO_FEATURE_CODEC_CLOSE")
+        && on("CARGO_FEATURE_CODEC_FRAME")
+        && on("CARGO_FEATURE_REQUEST_QUERY")
+        && on("CARGO_FEATURE_CODEC_RESPONSE_FINAL")
+    {
+        println!("cargo:rustc-cfg=wz_close_asks");
+    }
+
     // Whether the link bundle's tests hand a frame to wait behind what the link holds
     // (`session_actions::bundle_tests`: the keepalive's marks, a frame the link did not write):
     // the conditions of their module, so that a test build holds that hand-over where they make
@@ -643,7 +661,7 @@ fn main() {
     }
 
     // Whether the message of a key expression's declaration leaves in one frame with the message of
-    // the entity made on it, and its retraction with the entity's (`session_actions::KeyBeside`):
+    // the entity made on it, and its retraction with the entity's (`session_tables::told::KeyBeside`):
     // a lend-only build, whose senders write a message from its parts into the frame, of a session
     // that declares key expressions and takes them back. Not where a send does more for each of the
     // two messages than write it: keeps it for a reconnect's replay, asks the egress gate of it,

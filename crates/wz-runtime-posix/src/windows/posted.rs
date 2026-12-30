@@ -64,7 +64,7 @@ use wz_runtime_coop::session_drive::LinksRefused;
 
 #[cfg(test)]
 use super::close;
-use super::completion::{CompletionPort, InPlace, WAKE_KEY};
+use super::completion::{CompletionPort, InPlace, BELL_KEY, WAKE_KEY};
 use super::{close_as, last_error, open_socket, thread_id, RawAddr};
 use crate::windows_marks::{self, MARKED};
 use crate::windows_packets::{leaves_packet, IO_PENDING};
@@ -1456,25 +1456,37 @@ pub(crate) struct Port {
     state: wz_host_sync::Mutex<Ready>,
     /// Woken when a dequeue put what it took on its slots, and when it ended.
     turn: wz_host_sync::Condvar,
-    /// Whether a wake's packet is queued and not yet taken, so a burst of wakes posts one.
-    wake_posted: AtomicBool,
+    /// Whether the packet of each of [`WAKES`] is queued and not yet taken, so a burst of wakes
+    /// posts one. A wait names a wake by the place of its word here, which no other live port has.
+    wake_posted: [AtomicBool; WAKES.len()],
     /// The run of slots kept for the session's handles ([`Self::keep_slots`]); null before, and
     /// for an owner's port.
     run: AtomicPtr<Run>,
 }
 
+/// The keys of a port's own wakes: the one its session's reader parks on, and the bell of the sends
+/// that wait for their links' room (`LinkWaits::bell`).
+const WAKES: [usize; 2] = [WAKE_KEY, BELL_KEY];
+
+/// Which of [`WAKES`] `key` is, `None` for a slot's.
+fn wake_of(key: usize) -> Option<usize> {
+    WAKES.iter().position(|wake| *wake == key)
+}
+
 /// What a port knows beside its slots, read with its lock held.
 pub(crate) struct Ready {
-    /// Whether the port's wake was taken off it and not yet read by a wait that names it.
-    wake: bool,
+    /// Whether each of [`WAKES`] was taken off the port and not yet read by a wait that names it.
+    woken: [bool; WAKES.len()],
     /// Whether a thread is in the port's dequeue.
     dequeuing: bool,
 }
 
 impl Ready {
-    /// Read the wake: a wait that names it took it.
-    pub(crate) fn take_wake(&mut self) {
-        self.wake = false;
+    /// Read the wake of `key`: a wait that names it took it. Nothing of a slot's key.
+    pub(crate) fn take_wake(&mut self, key: usize) {
+        if let Some(woken) = wake_of(key).and_then(|wake| self.woken.get_mut(wake)) {
+            *woken = false;
+        }
     }
 }
 
@@ -1499,11 +1511,11 @@ impl HeldPort {
         let held = Shared::try_boxed(Port {
             port,
             state: wz_host_sync::Mutex::new(Ready {
-                wake: false,
+                woken: [false; WAKES.len()],
                 dequeuing: false,
             }),
             turn: wz_host_sync::Condvar::new(),
-            wake_posted: AtomicBool::new(false),
+            wake_posted: [const { AtomicBool::new(false) }; WAKES.len()],
             run: AtomicPtr::new(ptr::null_mut()),
         });
         held.map(Self).map_err(|_| LinksRefused::NoMemory {
@@ -1514,6 +1526,13 @@ impl HeldPort {
     /// A waker that posts the port's wake, from any thread, and holds the port.
     pub(crate) fn waker(&self) -> core::task::Waker {
         Shared::into_waker(self.0.clone())
+    }
+
+    /// A waker that posts the port's bell, from any thread, and holds the port; `None` where the
+    /// heap had no room for it.
+    pub(crate) fn bell(&self) -> Option<core::task::Waker> {
+        let bell = Shared::try_boxed(Bell(self.clone())).ok()?;
+        Some(Shared::into_waker(bell))
     }
 
     /// Keep a slot for each of `links` handles the session's waits may hold at once: a run a closed
@@ -1568,15 +1587,26 @@ impl Port {
         Some(run)
     }
 
-    /// What a wait names the port's wake by: the port's place, which no other live port has.
-    pub(crate) fn wake_id(&self) -> usize {
-        ptr::from_ref(self) as usize
+    /// What a wait names the port's wake of `key`, one of [`WAKES`], by.
+    pub(crate) fn wake_id(&self, key: usize) -> usize {
+        wake_of(key)
+            .and_then(|wake| self.wake_posted.get(wake))
+            .map_or(0, |posted| ptr::from_ref(posted) as usize)
     }
 
-    /// Post the wake, once while one is queued.
-    fn post_wake(&self) {
-        if !self.wake_posted.swap(true, Ordering::AcqRel) && !self.port.wake() {
-            self.wake_posted.store(false, Ordering::Release);
+    /// The key of the port's wake a wait names by `id` ([`Self::wake_id`]), `None` for no wake of
+    /// this port's.
+    pub(crate) fn wake_key(&self, id: usize) -> Option<usize> {
+        WAKES.into_iter().find(|key| self.wake_id(*key) == id)
+    }
+
+    /// Post the wake of `key`, one of [`WAKES`], once while one is queued.
+    fn post_wake(&self, key: usize) {
+        let Some(posted) = wake_of(key).and_then(|wake| self.wake_posted.get(wake)) else {
+            return;
+        };
+        if !posted.swap(true, Ordering::AcqRel) && !self.port.post(key) {
+            posted.store(false, Ordering::Release);
         }
     }
 
@@ -1609,11 +1639,11 @@ impl Port {
     }
 
     /// Whether `key` was taken off the port and not yet read: a socket's until its next read finds
-    /// its operation standing, the wake's until a wait that names it finds it. `key` is the wake's
-    /// or one [`Self::held_key`] answered.
+    /// its operation standing, a wake's until a wait that names it finds it. `key` is one of
+    /// [`WAKES`] or one [`Self::held_key`] answered.
     pub(crate) fn ready(&self, state: &Ready, key: usize) -> bool {
-        if key == WAKE_KEY {
-            return state.wake;
+        if let Some(wake) = wake_of(key) {
+            return state.woken.get(wake).copied().unwrap_or(false);
         }
         // SAFETY: a key a slot had.
         let slot = unsafe { Slot::of_key(key) };
@@ -1631,7 +1661,7 @@ impl Port {
     /// Whether `key`, one [`Self::held_key`] answered, names a socket whose send completed and
     /// whose write has not read it since ([`Slot::room`]): room, as a wait for it asks.
     pub(crate) fn room(&self, state: &Ready, key: usize) -> bool {
-        if key == WAKE_KEY {
+        if wake_of(key).is_some() {
             return false;
         }
         // SAFETY: a key a slot had.
@@ -1861,7 +1891,7 @@ impl Port {
         }
     }
 
-    /// Mark what was taken off the port, with its lock held: the wake, and each packet on the slot
+    /// Mark what was taken off the port, with its lock held: its wakes, and each packet on the slot
     /// its key names, a mark only while no read has looked at the socket since it was posted, and
     /// only on a slot whose socket is on this port. Each packet of a slot is paid
     /// ([`Slot::paid`]), so a slot whose socket went is free once its last is taken. A packet whose
@@ -1870,9 +1900,13 @@ impl Port {
     fn mark_taken(&self, state: &mut Ready, taken: &[OVERLAPPED_ENTRY]) {
         for entry in taken {
             let key = entry.lpCompletionKey;
-            if key == WAKE_KEY {
-                self.wake_posted.store(false, Ordering::Release);
-                state.wake = true;
+            if let Some(wake) = wake_of(key) {
+                if let (Some(posted), Some(woken)) =
+                    (self.wake_posted.get(wake), state.woken.get_mut(wake))
+                {
+                    posted.store(false, Ordering::Release);
+                    *woken = true;
+                }
                 continue;
             }
             // SAFETY: every key a port is associated or posted under is a slot's.
@@ -1913,13 +1947,15 @@ impl Port {
             }
             // Marked as a wait marks them, so an operation a socket still holds is done once read,
             // on whichever port its socket is read on after: a socket returning to its session's
-            // port from an owner's that went, its send's packet taken here. The wake is not kept.
+            // port from an owner's that went, its send's packet taken here. No wake is kept.
             let mut state = self.state.lock();
-            let woken = state.wake;
+            let woken = state.woken;
             self.mark_taken(&mut state, taken);
-            state.wake = woken;
+            state.woken = woken;
         }
-        self.wake_posted.store(false, Ordering::Release);
+        for posted in &self.wake_posted {
+            posted.store(false, Ordering::Release);
+        }
     }
 }
 
@@ -2272,7 +2308,7 @@ impl wz_runtime_coop::session_drive::ReadySet for OwnerSet {
     }
 
     fn wake(&self) {
-        self.port.post_wake();
+        self.port.post_wake(WAKE_KEY);
     }
 
     fn wait(&self, keys: &mut [usize], timeout_ms: u32) -> usize {
@@ -2290,7 +2326,7 @@ impl wz_runtime_coop::session_drive::ReadySet for OwnerSet {
                 })
         });
         port.with_state(|state| {
-            state.take_wake();
+            state.take_wake(WAKE_KEY);
             let mut found = 0;
             any_held(&self.held().lock(), |slot| {
                 let Some(place) = keys.get_mut(found) else {
@@ -2344,7 +2380,16 @@ impl Drop for OwnerSet {
 // The session's waker, which any thread wakes: one packet on the port while one is queued.
 impl HeldWake for Port {
     fn wake_held(&self) {
-        self.post_wake();
+        self.post_wake(WAKE_KEY);
+    }
+}
+
+/// The bell of a session's port ([`HeldPort::bell`]), which holds the port.
+struct Bell(HeldPort);
+
+impl HeldWake for Bell {
+    fn wake_held(&self) {
+        self.0.post_wake(BELL_KEY);
     }
 }
 

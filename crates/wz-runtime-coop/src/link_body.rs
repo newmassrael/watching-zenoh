@@ -13,6 +13,7 @@ use core::cell::Cell;
 use core::mem::MaybeUninit;
 
 use wz_session_core::byte_cells::CellFlag;
+use wz_session_core::close_confirm::CloseQuestion;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 #[cfg(wz_link_parks)]
 use wz_session_core::link::RingRecord;
@@ -764,6 +765,10 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
 
     fn read_out_turn(&self, now_us: u64) -> CloseTurn {
         on_flow!(self, flow => flow.read_out_turn(now_us))
+    }
+
+    fn asking_turn(&self, question: &CloseQuestion, reads: bool, now_us: u64) -> CloseTurn {
+        on_flow!(self, flow => flow.asking_turn(question, reads, now_us))
     }
 
     fn wait_to_read_out(&self) {

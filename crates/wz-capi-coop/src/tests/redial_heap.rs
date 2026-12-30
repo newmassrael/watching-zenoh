@@ -442,6 +442,10 @@ impl LinkWaits for KeptWaits {
         self.inner.wake()
     }
 
+    fn bell(&self) -> Result<Option<Self::Wake>, wz_session_core::link::HeapRefused> {
+        self.inner.bell()
+    }
+
     fn wake_beside(&self, waker: &core::task::Waker) -> bool {
         self.inner.wake_beside(waker)
     }

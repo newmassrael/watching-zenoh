@@ -5549,6 +5549,9 @@ layer_c0_test_discipline() {
     # that would refuse every package is found where it lands and not on the Windows host after;
     # and the ceiling's rows of the Windows cases held to the lane's pinned MSVC toolset and CMake.
     _runci_leg pico_windows_package.check --after pico_windows_package.selftest -- python3 scripts/lib/pico_windows_package.py --check
+    # The names the DLL's C calls, held to what defines them: the reader of the objects MSVC writes, on
+    # objects the leg makes, and each finding and refusal.
+    _runci_leg pico_windows_c_names.selftest -- python3 scripts/lib/pico_windows_c_names.py --selftest
     # The Windows fuzz run of the all-doors DLL (L37 of docs/pico-windows-proof.md) runs on a
     # Windows runner; what a round can move under it, scripts/fuzz.sh's coverage and input bound,
     # the harness, the ledger's row and the adoption's refusals, is held here by its selftest.
@@ -11831,18 +11834,6 @@ layer_c1pc_capi_pico_engines() {
     # The unit tests of the profile's library on this host. Layer C1p32 runs them for a 32-bit target,
     # which leaves out each one a 64-bit target alone compiles: a length past 32 bits, a layout.
     _runci_leg host-profile-tests --after provision-kconfiglib -- pico_host_profile_tests C1pc --lib
-    # The C ABI's tests over pages that fault until they are committed, which Windows gives every
-    # session's block: there a row laid over pages the open left waiting ends the program, and here
-    # reads as zero, so no other leg sees it. The switch is cargo's word on the command (no feature, so
-    # no library can carry it); the first leg is red in a build that lost it, as one whose environment
-    # names `RUSTFLAGS` does.
-    local commits='build.rustflags=["--cfg","wz_commit_faults"]'
-    _runci_leg commit-faults-switch -- _runci_guarded_test "C1pc the host's pages fault until committed" \
-        cargo test -p wz-host-sync --config "$commits" --target-dir "$WZ_ARTIFACTS/target/commit-faults" \
-        --lib -- a_page_no_one_committed_ends_who_writes_it
-    _runci_leg commit-faults --after provision-kconfiglib,commit-faults-switch -- \
-        pico_host_profile_tests C1pc --config "$commits" --target-dir "$WZ_ARTIFACTS/target/commit-faults" \
-        --features object-pool,link-times --lib --test wz_capi_pico_it
     _runci_leg release-profiles -- _c1pc_release_profiles
     for release in $releases; do
         _runci_leg "clippy-release.$release" --after provision-kconfiglib,release-profiles -- \
@@ -11850,6 +11841,26 @@ layer_c1pc_capi_pico_engines() {
         _runci_leg "clippy-release-tests.$release" --after provision-kconfiglib,release-profiles -- \
             _c1pc_release_tests_clippy "$release"
     done
+    _runci_legs_close
+}
+
+# ─── Layer C1cm — wz-capi-pico over pages that fault until they are committed ─────
+#
+# Windows gives every session's block such pages: there a row laid over pages the open left waiting
+# ends the program, and here reads as zero, so no other lane of this host sees it. The switch is cargo's
+# word on the command (no feature, so no library can carry it); the first leg is red in a build that lost
+# it, as one whose environment names `RUSTFLAGS` does. A lane of its own, so that it is asked after each
+# landing that moves it (`LANES` of scripts/lib/postsubmit_forms.py) and waits for no leg of Layer C1pc.
+layer_c1cm_capi_pico_committed_memory() {
+    local commits='build.rustflags=["--cfg","wz_commit_faults"]'
+    _runci_legs_open C1cm || return 1
+    _runci_leg provision-kconfiglib -- bash scripts/provision-kconfiglib.sh
+    _runci_leg commit-faults-switch -- _runci_guarded_test "C1cm the host's pages fault until committed" \
+        cargo test -p wz-host-sync --config "$commits" --target-dir "$WZ_ARTIFACTS/target/commit-faults" \
+        --lib -- a_page_no_one_committed_ends_who_writes_it
+    _runci_leg commit-faults --after provision-kconfiglib,commit-faults-switch -- \
+        pico_host_profile_tests C1cm --config "$commits" --target-dir "$WZ_ARTIFACTS/target/commit-faults" \
+        --features object-pool,link-times --lib --test wz_capi_pico_it
     _runci_legs_close
 }
 
@@ -30316,6 +30327,7 @@ run_layer C1w layer_c1w_cargo_test_routing_accept || overall=1
 run_layer C1bl layer_c1bl_cargo_test_router_failfast || overall=1
 run_layer C1bm layer_c1bm_cargo_test_pico_failfast || overall=1
 run_layer C1pc layer_c1pc_capi_pico_engines || overall=1
+run_layer C1cm layer_c1cm_capi_pico_committed_memory || overall=1
 run_layer C1pw layer_c1pw_pico_windows_release_check || overall=1
 run_layer C1pd layer_c1pd_pico_windows_release_dll || overall=1
 run_layer C1x layer_c1x_cargo_test_routing_routes || overall=1

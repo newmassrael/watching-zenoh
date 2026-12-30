@@ -1960,11 +1960,11 @@ impl OwnerPool {
 
     /// Have every session of the pool's but `session` read its links on, for a wait of `session`'s that
     /// left no owner to read them (`Self::none_left_to_read`): each once, in the order of its number,
-    /// called with the pool's lock let go of.
+    /// called with the pool's lock let go of. Whether there was one.
     #[cfg(wz_reads_on)]
     #[cold]
     #[inline(never)]
-    pub(crate) fn read_others_on(&'static self, session: usize) {
+    pub(crate) fn read_others_on(&'static self, session: usize) -> bool {
         let mut from = 0;
         loop {
             let next = self.lock().and_then(|state| {
@@ -1974,7 +1974,7 @@ impl OwnerPool {
                 first.map(|(reach, seat)| (reach.clone(), seat.number))
             });
             let Some((reach, number)) = next else {
-                return;
+                return from != 0;
             };
             reach.read_on();
             from = number.saturating_add(1);

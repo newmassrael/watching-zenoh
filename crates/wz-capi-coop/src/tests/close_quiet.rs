@@ -14,6 +14,7 @@ use wz_capi_port::{SessionDrive, WireKey};
 use wz_runtime_coop::session_drive::READ_OUT_TICK_US;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
+use wz_session_core::policy::SessionPolicy;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::WhatAmI;
 
@@ -44,16 +45,31 @@ enum Peer {
 /// A session at rest over TCP with `peer`, a stand-in of the world, which then reads nothing and is
 /// sent [`PUTS`] puts, and where the peer's end of the stream is.
 fn behind(sim: &Sim, peer: Peer) -> (Rc<StandIn>, EngineHold<IpEngine>, SocketAddr) {
+    behind_under(sim, peer, |_| {})
+}
+
+/// [`behind`], the session opened under the policy `states` leaves of its config's.
+fn behind_under(
+    sim: &Sim,
+    peer: Peer,
+    states: impl Fn(&mut SessionPolicy),
+) -> (Rc<StandIn>, EngineHold<IpEngine>, SocketAddr) {
+    let open = |config: super::Stated| {
+        let mut policy = crate::engine::resolve_policy(&config);
+        states(&mut policy);
+        sim.open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+            .expect("the session opens")
+    };
     sim.reset_takes_unread();
     let (stand_in, engine, at) = match peer {
         Peer::Router { lease_ms } => {
             let router =
                 sim.tcp_stand_in_leasing(STAND_IN_AT, ROUTER_ZID, lease_ms, CatchAll::Held);
-            let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+            let engine = open(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
             (router, engine, STAND_IN_AT)
         }
         Peer::Dialled { lease_ms } => {
-            let engine = sim.open_ip(
+            let engine = open(
                 client_config()
                     .with(|config| CoopConfig {
                         whatami: WhatAmI::Peer,
@@ -488,4 +504,234 @@ fn a_peer_that_speaks_without_pause_and_reads_late_loses_no_put_to_the_close() {
             "CONTROL {who:?}: the close took {took_us} us"
         );
     }
+}
+
+/// How long the close of `engine` took, in milliseconds, one for each wait it made, beside the peer
+/// that dialled it from `at` and does with its socket as zenoh-pico's does
+/// ([`Sim::keeps_its_socket`]): that peer has its turn in each wait from `reads_at_ms` on, behind
+/// `reads`.
+fn closed_beside_a_kept_socket(
+    sim: &Sim,
+    engine: &EngineHold<IpEngine>,
+    at: SocketAddr,
+    reads_at_ms: u64,
+    reads: impl Fn() + 'static,
+) -> u64 {
+    sim.keeps_its_socket(at);
+    let (clock, waited_ms) = (sim.clock(), Rc::new(Cell::new(0u64)));
+    let waited = Rc::clone(&waited_ms);
+    sim.beside_stream_waits(move || {
+        clock.advance_ms(1);
+        waited.set(waited.get() + 1);
+        if waited.get() >= reads_at_ms {
+            reads();
+            turn_beside();
+        }
+    });
+    SessionDrive::close(&**engine);
+    assert_eq!(
+        sim.dialled_from(PEER_HOST, LISTENS_AT),
+        Some(at),
+        "CONTROL: the peer holds its socket yet"
+    );
+    waited_ms.get()
+}
+
+/// The most waits a close makes of a peer that answers what it asked: the peer's turn, and the read.
+#[cfg(feature = "query")]
+const ROUND_TRIP_MS: u64 = 4;
+
+/// The default lease, as zenoh-pico's peer states it, which is as long as the close's linger.
+#[cfg(feature = "query")]
+const PICO: Peer = Peer::Dialled {
+    lease_ms: ROUTER_LEASE_MS,
+};
+
+/// Have the session ask its peer, as it closes, what it read (`close-confirm`).
+#[cfg(feature = "query")]
+fn asking(policy: &mut SessionPolicy) {
+    policy
+        .select_close_confirm(wz_session_core::policy::CloseConfirm::Query)
+        .expect("a host build allows every value");
+}
+
+/// A peer that read every put and holds its socket past its session, as zenoh-pico's does whose
+/// session dialled, is let go of a round trip after the close began: it answered what the close asked
+/// it behind the last put. The CONTROL is the puts, read before the close.
+/// Turned red by a close that waits for the end of the stream alone (`SessionLinkActions::end_question`),
+/// which that peer never writes: it takes the whole linger.
+#[cfg(feature = "query")]
+#[test]
+fn a_close_beside_a_peer_that_read_all_and_keeps_its_socket_takes_a_round_trip() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (stand_in, engine, at) = behind_under(&sim, PICO, asking);
+        stand_in.thaw();
+        sim.turns_to_rest();
+        assert_eq!(heard(&stand_in), PUTS, "CONTROL seed {seed:#x}");
+        let took_ms = closed_beside_a_kept_socket(&sim, &engine, at, 0, || {});
+        assert!(
+            took_ms <= ROUND_TRIP_MS,
+            "seed {seed:#x}: the close took {took_ms} ms"
+        );
+    });
+}
+
+/// A peer that holds its socket and reads only three seconds into the close loses no put, and the
+/// close returns a round trip after the peer read.
+/// Turned red by a close that waits for the end of the stream alone, which takes the whole linger, or
+/// by one that lets go of the peer before its answer, whose stack then throws the puts away.
+#[cfg(feature = "query")]
+#[test]
+fn a_close_waits_until_a_peer_that_keeps_its_socket_has_read_all() {
+    const READS_AT_MS: u64 = 3_000;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (stand_in, engine, at) = behind_under(&sim, PICO, asking);
+        let peer = Rc::clone(&stand_in);
+        let took_ms =
+            closed_beside_a_kept_socket(&sim, &engine, at, READS_AT_MS, move || peer.thaw());
+        speak_beside(at);
+        sim.turns_to_rest();
+        assert_eq!(heard(&stand_in), PUTS, "seed {seed:#x}: every put is read");
+        assert!(
+            (READS_AT_MS..=READS_AT_MS + ROUND_TRIP_MS).contains(&took_ms),
+            "seed {seed:#x}: the close took {took_ms} ms"
+        );
+    });
+}
+
+/// A peer that reads all and answers no query, as a zenoh-pico built without queryables, is waited for
+/// as one that says nothing: for the linger of the close, and no longer.
+#[cfg(feature = "query")]
+#[test]
+fn a_close_beside_a_peer_that_answers_no_query_takes_its_linger() {
+    let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+    let (stand_in, engine, at) = behind_under(&sim, PICO, asking);
+    stand_in.thaw();
+    stand_in.send(super::Command::Silence);
+    sim.turns_to_rest();
+    let took_ms = closed_beside_a_kept_socket(&sim, &engine, at, 0, || {});
+    assert_eq!(heard(&stand_in), PUTS, "CONTROL");
+    assert_eq!(took_ms * 1_000, LINGER_US);
+}
+
+/// A session whose stream takes nothing as it closes keeps what it asks its peer beside the Close, and
+/// is answered a round trip after the stream takes again and the peer read all it was sent. The
+/// CONTROL is the write the stream refused before the close.
+/// Turned red by a link that keeps no question it has no room for (`StreamFlow::tx_last` in
+/// `wz-runtime-coop`): the peer is then waited for for the whole linger.
+#[cfg(feature = "query")]
+#[test]
+fn a_close_over_a_stream_that_takes_nothing_asks_once_it_does() {
+    const TAKES_AFTER_US: u64 = 50_000;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (stand_in, engine, at) = behind_under(&sim, PICO, asking);
+        sim.withhold_room(at);
+        let opts = PublishOptions::put().with_locality(Locality::Remote);
+        for _ in 0..PUTS {
+            let _ = engine.publish_on_wire_all(KEY, &WireKey::literal(), &[0xff], &opts);
+        }
+        sim.turns_to_rest();
+        assert_eq!(heard(&stand_in), 0, "CONTROL seed {seed:#x}");
+        stand_in.thaw();
+        sim.turns_to_rest();
+        assert_eq!(heard(&stand_in), PUTS, "CONTROL seed {seed:#x}: none since");
+        let began_us = sim.clock().now_us();
+        sim.room_again_at(at, began_us + TAKES_AFTER_US);
+        closed_beside_a_kept_socket(&sim, &engine, at, 0, || {});
+        let took_us = sim.clock().now_us() - began_us;
+        assert!(
+            (TAKES_AFTER_US..=TAKES_AFTER_US + ROUND_TRIP_MS * 1_000).contains(&took_us),
+            "seed {seed:#x}: the close took {took_us} us"
+        );
+    });
+}
+
+/// A session that states nothing of `close-confirm` asks the peer nothing, as zenoh-pico's, so one that read all and holds
+/// its socket is waited for for the linger, as one that says nothing.
+/// Turned red by a question asked under either value (`SessionLinkActions::end_question`), or by a
+/// build whose sessions ask with nothing stated.
+#[cfg(feature = "query")]
+#[test]
+fn a_close_that_waits_alone_beside_such_a_peer_takes_its_linger() {
+    let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+    let (stand_in, engine, at) = behind(&sim, PICO);
+    stand_in.thaw();
+    sim.turns_to_rest();
+    let took_ms = closed_beside_a_kept_socket(&sim, &engine, at, 0, || {});
+    assert_eq!(heard(&stand_in), PUTS, "CONTROL");
+    assert_eq!(took_ms * 1_000, LINGER_US);
+}
+
+/// A peer whose queryables hold every query they were handed, one of them on every key, answers what
+/// the close asks at once: its key is no queryable's, so the answer waits for none of them. The
+/// CONTROL is the queries the queryables hold, those of the session's gets and no other.
+/// Turned red by a question asked on a key that `**` meets (`wz_root::CLOSE_KEY`), which the peer's
+/// program is handed and answers when it likes.
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[test]
+fn a_question_of_the_close_reaches_no_queryable_and_waits_for_none() {
+    use std::sync::{Arc, Mutex};
+    use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
+    use wz_session_core::query_parts::QueryAsk;
+    const HELD: usize = 4;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.reset_takes_unread();
+        let listens = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                ..config
+            })
+            .listen(vec![format!("tcp/{LISTENS_AT}")]);
+        let mut policy = crate::engine::resolve_policy(&listens);
+        asking(&mut policy);
+        let engine = sim
+            .open_ip_keyed(SESSION_HOST, listens, policy, crate::OpenKeyIds::none())
+            .expect("the session opens");
+        let turned = sim.beside(&engine);
+        let dials = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xc1),
+                ..config
+            })
+            .dial(vec![format!("tcp/{LISTENS_AT}")]);
+        let peer = sim.open_ip_on(PEER_HOST, dials);
+        let kept: Arc<Mutex<Vec<String>>> = Arc::default();
+        for key in ["**", "**/close", "*/close", "demo/late/*"] {
+            let into = Arc::clone(&kept);
+            super::queryable::declare(&peer, key, move |peer, query, row| {
+                let _ = peer.keep_query(row).expect("room to keep the query");
+                into.lock().unwrap().push(query.keyexpr.to_owned());
+            });
+        }
+        let _beside = sim.beside(&peer);
+        sim.turns_to_rest();
+        drop(turned);
+        let wire = WireKey::literal();
+        for n in 0..HELD {
+            let key = format!("demo/late/{n}");
+            let order = GetOrder::plain(&key, &wire, GetOf::Query(QueryAsk::PLAIN));
+            engine
+                .issue_get(&order, None, ReplyCallback::shared(|_| {}))
+                .expect("a get the link carries");
+        }
+        sim.rest(&engine);
+        let held = kept.lock().unwrap().len();
+        assert!(held >= HELD, "CONTROL seed {seed:#x}: {held} held");
+        let at = sim
+            .dialled_from(PEER_HOST, LISTENS_AT)
+            .expect("the peer's stream");
+        let took_ms = closed_beside_a_kept_socket(&sim, &engine, at, 0, || {});
+        assert!(
+            took_ms <= ROUND_TRIP_MS,
+            "seed {seed:#x}: the close took {took_ms} ms"
+        );
+        let asked = kept.lock().unwrap();
+        assert_eq!(asked.len(), held, "seed {seed:#x}: {asked:?}");
+    });
 }

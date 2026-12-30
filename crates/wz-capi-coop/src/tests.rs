@@ -6524,6 +6524,10 @@ impl LinkWaits for WatchedWaits {
         self.0.wake()
     }
 
+    fn bell(&self) -> Result<Option<Self::Wake>, wz_session_core::link::HeapRefused> {
+        self.0.bell()
+    }
+
     fn attach(&self, on: WaitOn) {
         if matches!(on, WaitOn::Socket(_)) {
             WATCHED.attached.fetch_add(1, Ordering::Relaxed);

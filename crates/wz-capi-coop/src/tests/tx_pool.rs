@@ -349,24 +349,19 @@ fn a_slow_link_fills_its_own_ring_and_a_publish_reaches_the_good_peer_at_once() 
                 "one publish began to wait"
             );
             // It waits on the slow link's room for what is left of its `wait_before_close`: only the
-            // room, or input, ends it before then, and not a clock it looks at. Where droppable sends
-            // of other threads would take the room it waits for, it looks at the links itself each
-            // tick, since a stack takes bytes long before it reports the room.
+            // room, or what the session tells it of, ends it before then, and not a clock it looks at
+            // but for the KeepAlives a wait of a build of threads sends between two sleeps
+            // (`a_send_asleep_for_room_looks_at_no_clock`).
             assert!(
                 takes.slot_wait_on.load(Ordering::Relaxed) >= 1,
                 "the blocking publish waits on the slow link"
             );
+            #[cfg(not(wz_behind_waiters))]
             let bound = takes.slot_wait_bound_ms.load(Ordering::Relaxed);
             #[cfg(not(wz_behind_waiters))]
             assert!(
                 bound > 1_000,
                 "the blocking publish waits for the rest of its wait_before_close, not {bound} ms"
-            );
-            #[cfg(wz_behind_waiters)]
-            assert_eq!(
-                u64::try_from(bound).ok(),
-                Some(crate::engine::ROOM_LOOK_MS),
-                "the blocking publish looks at its links each tick"
             );
         }
         // Where the send waits in its call, the good face was sent the publish before the slow

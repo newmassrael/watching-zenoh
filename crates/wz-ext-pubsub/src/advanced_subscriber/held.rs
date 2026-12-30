@@ -696,11 +696,12 @@ impl Held {
         all
     }
 
-    /// The time of the first record of `tree`, where an answer brought it ([`Self::answered`]).
+    /// The time of the first record of `tree`, where an answer brought it and nothing is missing before it
+    /// ([`Self::answered`]).
     #[cfg(feature = "advanced-history")]
     pub(crate) fn first_answered(&self, tree: &Tree) -> Option<u64> {
         let (time, id) = self.first(tree, Order::Time)?;
-        (answered(at(self.area, id)) != Answered::Not).then_some(time)
+        (answered(at(self.area, id)) == Answered::Linked).then_some(time)
     }
 
     /// Whether `name` is the first the notes from `first` on were given, and its samples came in the order

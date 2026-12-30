@@ -469,8 +469,7 @@ fn a_node_that_answers_no_interest_tells_its_client_everything() {
         assert_eq!(declared_to(&sink), later, "{which}: a key declared later");
 
         for (id, key) in [(1, "demo/first"), (3, "demo/first"), (2, "demo/later")] {
-            let key = LiteralKeyexpr::new(key);
-            let key = Some(key.ext());
+            let key = Some(KeyexprExt::literal(key));
             bring(
                 &fwd,
                 HOLDER,

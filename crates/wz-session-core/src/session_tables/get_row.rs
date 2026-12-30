@@ -151,22 +151,60 @@ const CUT: u8 = 0x10;
 #[cfg(feature = "storage-profile")]
 const LACKS: u8 = 0x20;
 
-/// Beside whether a get's replies show their timestamps ([`EXPOSES`]): a message of a node that owes it a
-/// Final was lost, a reply it may have been, and no reply was let through since.
-#[cfg(feature = "storage-profile")]
+/// In [`RepliesSaid`]: a message of a node that owes the get a Final was lost, a reply it may have been,
+/// and no reply was let through since.
+#[cfg(feature = "reply-loss-marks")]
 const LOST_SINCE: u8 = 0x02;
 
-/// Beside it too: the call begun for the get's last reply let through hands it as one that came after such
-/// a loss ([`crate::reply_sink::ReplyRef::after_loss`]).
-#[cfg(feature = "storage-profile")]
+/// In [`RepliesSaid`]: the call begun for the get's last reply let through hands it as one that came after
+/// such a loss ([`crate::reply_sink::ReplyRef::after_loss`]).
+#[cfg(feature = "reply-loss-marks")]
 const HANDS_AFTER: u8 = 0x04;
 
-/// A get's replies are handed with their timestamps.
-const EXPOSES: u8 = 0x01;
+/// What a get's row says of its replies: whether they are handed with their timestamps
+/// (`entity-timestamp-opt-in`), read once as the get is asked, and in a build a reader of it is in what a
+/// loss says of them ([`LOST_SINCE`], [`HANDS_AFTER`]), written with the session held and read by the call
+/// that runs.
+pub(super) struct RepliesSaid(
+    #[cfg(feature = "reply-loss-marks")] AtomicU8,
+    #[cfg(not(feature = "reply-loss-marks"))] bool,
+);
 
-/// What a new get's row says of its replies, handed with their timestamps where `expose` ([`EXPOSES`]).
-pub(super) fn replies_said(expose: bool) -> AtomicU8 {
-    AtomicU8::new(u8::from(expose) * EXPOSES)
+impl RepliesSaid {
+    /// Of a new get.
+    pub(super) fn new(expose: bool) -> Self {
+        #[cfg(feature = "reply-loss-marks")]
+        let expose = AtomicU8::new(u8::from(expose));
+        Self(expose)
+    }
+
+    #[inline(always)]
+    fn shows_time(&self) -> bool {
+        #[cfg(feature = "reply-loss-marks")]
+        {
+            self.has(1)
+        }
+        #[cfg(not(feature = "reply-loss-marks"))]
+        {
+            self.0
+        }
+    }
+
+    #[cfg(feature = "reply-loss-marks")]
+    #[inline(always)]
+    fn has(&self, mark: u8) -> bool {
+        self.0.load(Ordering::Relaxed) & mark != 0
+    }
+
+    /// Write `mark`, with the session held: whether it stood.
+    #[cfg(feature = "reply-loss-marks")]
+    #[inline(always)]
+    fn set(&self, mark: u8, on: bool) -> bool {
+        let said = self.0.load(Ordering::Relaxed);
+        let mark_now = if on { mark } else { 0 };
+        self.0.store(said & !mark | mark_now, Ordering::Relaxed);
+        said & mark != 0
+    }
 }
 
 /// The byte of a standing get that will end [`GetFate::Unlinked`] if nobody answers it.
@@ -358,10 +396,8 @@ pub struct GetRow<Key, Cb, L> {
     /// Its deadline in the driver's clock, `u64::MAX` for a get that waits with none.
     pub(super) until: u64,
     pub(super) fate: FateCell,
-    /// Whether a reply is handed with its timestamp (`entity-timestamp-opt-in`), read once as the
-    /// get is asked, and what a loss says of the replies ([`LOST_SINCE`], [`HANDS_AFTER`]): written
-    /// with the session held, and read by the call that runs.
-    pub(super) replies: AtomicU8,
+    /// What is said of its replies ([`RepliesSaid`]).
+    pub(super) replies: RepliesSaid,
     /// Of a query, the request id its legs carry that is not its handle's
     /// (`crate::wire_id::NarrowRequests`), 0 for one that carries its handle's ([`Self::narrow`]).
     /// Of a snapshot, how far the session's own tokens were handed to it: 0 where they do not
@@ -431,7 +467,7 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
             owed,
             until,
             fate: FateCell::standing(),
-            replies: replies_said(expose),
+            replies: RepliesSaid::new(expose),
             beside: 0,
             #[cfg(feature = "session-multicast")]
             members_over: MembersOver::NONE,
@@ -572,6 +608,11 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         if MAY_TELL_CUT && (byte == GetFate::Standing as u8 || byte == UNLINKED) {
             fate.store(CUT | why as u8, Ordering::Relaxed);
         }
+        // The next reply let through comes after it, whatever cut the get first.
+        #[cfg(feature = "reply-loss-marks")]
+        if matches!(why, GetFate::Holed | GetFate::Short) {
+            self.replies.set(LOST_SINCE, true);
+        }
     }
 
     /// An answer of the standing get came, a sample or an error, with the session held: its end says
@@ -601,50 +642,44 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         self.fate.0.load(Ordering::Relaxed) & LACKS != 0
     }
 
-    /// A message of a node that owes the get a Final was lost, a reply it may have been, with the session
-    /// held: the next reply let through comes after it.
-    #[cfg(feature = "storage-profile")]
-    pub(super) fn loses(&self) {
-        let said = self.replies.load(Ordering::Relaxed);
-        self.replies.store(said | LOST_SINCE, Ordering::Relaxed);
-    }
-
-    /// A reply is let through, with the session held: whether it comes after such a loss ([`Self::loses`]),
-    /// which no reply after it does.
+    /// A reply is let through, with the session held: whether a message that may have been one
+    /// was lost since the reply before it ([`Self::cut`]).
     #[cfg(feature = "storage-profile")]
     pub(super) fn passes_loss(&self) -> bool {
-        let said = self.replies.load(Ordering::Relaxed);
-        self.replies.store(said & !LOST_SINCE, Ordering::Relaxed);
-        said & LOST_SINCE != 0
+        #[cfg(feature = "reply-loss-marks")]
+        {
+            self.replies.set(LOST_SINCE, false)
+        }
+        #[cfg(not(feature = "reply-loss-marks"))]
+        {
+            false
+        }
     }
 
     /// Say whether the reply the call begun now is to hand comes after such a loss ([`Self::passes_loss`]),
     /// with the session held.
     #[cfg(feature = "storage-profile")]
     pub(super) fn hands_after_loss(&self, after: bool) {
-        let said = self.replies.load(Ordering::Relaxed) & !HANDS_AFTER;
-        let hands = if after { HANDS_AFTER } else { 0 };
-        self.replies.store(said | hands, Ordering::Relaxed);
+        #[cfg(feature = "reply-loss-marks")]
+        self.replies.set(HANDS_AFTER, after);
+        #[cfg(not(feature = "reply-loss-marks"))]
+        let _ = after;
     }
 
     /// Whether the reply the call that runs hands came after such a loss ([`Self::hands_after_loss`]).
-    #[cfg(feature = "storage-profile")]
+    #[cfg(feature = "reply-loss-marks")]
     pub fn after_loss(&self) -> bool {
-        self.replies.load(Ordering::Relaxed) & HANDS_AFTER != 0
+        self.replies.has(HANDS_AFTER)
     }
 
-    /// The fate a standing get with no leg left ends with, what cut it on the way read off its byte. Where
-    /// the tables keep what a loss says of a get's replies (`tells`), a get that lost one ends as what
-    /// came after its last loss says.
-    pub(super) fn over(&self, tells: bool) -> GetFate {
+    /// The fate a standing get with no leg left ends with, what cut it on the way read off its byte. A get
+    /// that lost a reply ends as what came after its last loss says, where the build keeps that.
+    pub(super) fn over(&self) -> GetFate {
         let over = self.fate.over();
-        #[cfg(feature = "storage-profile")]
-        if tells && over == GetFate::Holed && self.replies.load(Ordering::Relaxed) & LOST_SINCE == 0
-        {
+        #[cfg(feature = "reply-loss-marks")]
+        if over == GetFate::Holed && !self.replies.has(LOST_SINCE) {
             return GetFate::HoledEarlier;
         }
-        #[cfg(not(feature = "storage-profile"))]
-        let _ = tells;
         over
     }
 
@@ -655,7 +690,7 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
 
     /// Whether the get was asked to show its replies' timestamps.
     pub(super) fn shows_time(&self) -> bool {
-        self.replies.load(Ordering::Relaxed) & EXPOSES != 0
+        self.replies.shows_time()
     }
 
     /// The request id a query's legs carry that is not its handle's, 0 for one whose legs carry
@@ -896,19 +931,15 @@ mod tests {
     #[test]
     fn a_get_a_face_left_owing_its_final_ends_lost() {
         let whole = row(None);
-        assert_eq!(
-            whole.over(false),
-            GetFate::Answered,
-            "CONTROL: no face left it"
-        );
+        assert_eq!(whole.over(), GetFate::Answered, "CONTROL: no face left it");
         let left = row(None);
         left.cut(GetFate::Lost);
         assert_eq!(left.fate(), GetFate::Standing);
         if !MAY_TELL_CUT {
-            assert_eq!(left.over(false), GetFate::Answered);
+            assert_eq!(left.over(), GetFate::Answered);
             return;
         }
-        assert_eq!(left.over(false), GetFate::Lost);
+        assert_eq!(left.over(), GetFate::Lost);
         assert!(left.give_fate(GetFate::Lost));
         assert!(left.fate().hands() && left.fate().cut_short());
         assert!(!left.give_fate(GetFate::TimedOut));
@@ -925,7 +956,7 @@ mod tests {
             let both = row(None);
             both.cut(first);
             both.cut(then);
-            assert_eq!(both.over(false), first, "what cut it first");
+            assert_eq!(both.over(), first, "what cut it first");
             assert!(both.give_fate(first));
             assert!(both.fate().hands() && both.fate().cut_short());
         }
@@ -938,7 +969,7 @@ mod tests {
             let both = row(None);
             both.cut(GetFate::Unlinked);
             both.cut(then);
-            assert_eq!(both.over(false), then, "a link to be opened gives way");
+            assert_eq!(both.over(), then, "a link to be opened gives way");
         }
         let due = row(None);
         due.cut(GetFate::Lost);
@@ -956,10 +987,10 @@ mod tests {
             let get = row(None);
             let _ = first.map(|why| get.cut(why));
             assert!(!get.lacks_some());
-            let over = get.over(false);
+            let over = get.over();
             get.lack();
             assert!(get.lacks_some());
-            assert_eq!((get.fate(), get.over(false)), (GetFate::Standing, over));
+            assert_eq!((get.fate(), get.over()), (GetFate::Standing, over));
             assert!(get.give_fate(GetFate::TimedOut));
             get.lack();
             assert_eq!(get.fate(), GetFate::TimedOut);
@@ -970,32 +1001,28 @@ mod tests {
     /// it; the call that hands that reply reads it though the get's end is given meanwhile. Turned red by
     /// an end that takes back what the call is to read, by a loss a later reply tells
     /// again, or by one told by a get that was cut for another reason first and hides that.
-    #[cfg(feature = "storage-profile")]
+    #[cfg(feature = "reply-loss-marks")]
     #[test]
     fn a_loss_is_told_by_the_reply_after_it_or_by_the_end() {
         if !MAY_TELL_CUT {
             return;
         }
-        let lose = |get: &Row| {
-            get.cut(GetFate::Holed);
-            get.loses();
-        };
         for first in [None, Some(GetFate::Lost)] {
             let get = row(None);
             assert!(!get.passes_loss(), "CONTROL: nothing was lost");
             let _ = first.map(|why| get.cut(why));
-            lose(&get);
+            get.cut(GetFate::Holed);
             let over = |past| first.unwrap_or(past);
-            assert_eq!(get.over(true), over(GetFate::Holed));
+            assert_eq!(get.over(), over(GetFate::Holed));
             assert_eq!(get.fate(), GetFate::Standing);
             assert!(get.passes_loss());
             get.hands_after_loss(true);
             assert!(get.after_loss());
             assert!(!get.passes_loss(), "told once");
-            assert_eq!(get.over(true), over(GetFate::HoledEarlier));
-            lose(&get);
-            assert_eq!(get.over(true), over(GetFate::Holed), "lost again");
-            let end = get.over(true);
+            assert_eq!(get.over(), over(GetFate::HoledEarlier));
+            get.cut(GetFate::Holed);
+            assert_eq!(get.over(), over(GetFate::Holed), "lost again");
+            let end = get.over();
             assert!(get.give_fate(end));
             assert_eq!(get.fate(), end);
             assert!(get.after_loss(), "the call that runs reads it still");
@@ -1016,16 +1043,12 @@ mod tests {
         }
         let nobody = row(None);
         nobody.cut(GetFate::Unlinked);
-        assert_eq!(
-            nobody.over(false),
-            GetFate::Unlinked,
-            "CONTROL: nobody answered"
-        );
+        assert_eq!(nobody.over(), GetFate::Unlinked, "CONTROL: nobody answered");
         let told = row(None);
         told.cut(GetFate::Unlinked);
         told.answered();
         assert_eq!(told.fate(), GetFate::Standing);
-        assert_eq!(told.over(false), GetFate::Answered);
+        assert_eq!(told.over(), GetFate::Answered);
         for why in [
             GetFate::Lost,
             GetFate::Unasked,
@@ -1040,7 +1063,7 @@ mod tests {
                 }
                 left.cut(why);
                 left.answered();
-                assert_eq!(left.over(false), why, "answer first: {answer_first}");
+                assert_eq!(left.over(), why, "answer first: {answer_first}");
             }
         }
     }

@@ -83,6 +83,15 @@ mod take_u32_id_tests {
 use crate::qos::Priority;
 #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
 use crate::query_sink::ReplyError;
+#[cfg(any(
+    feature = "alloc",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "liveliness-token"
+))]
+use crate::session_tables::told::KeyBeside;
 #[cfg(wz_data_send)]
 // `size_hint` is named by its path at each send: its senders' gates differ from this union.
 use crate::transport_tx::Conduit;
@@ -3216,95 +3225,6 @@ impl PutAsk {
     }
 }
 
-/// The message of a key expression the session declared, sent in one frame with that of the entity
-/// made on it ([`SessionLinkActions::send_declare_entity_in`],
-/// [`SessionLinkActions::send_undeclare_entity_beside`], [`SessionLinkActions::send_interest`]): its
-/// declaration ahead of the message that names the key by it, its retraction behind the one that
-/// let go of it, as each goes where the two are sent apart. A build whose senders do more for each
-/// message than write it makes none (`session_tables::told::KEY_BESIDE`), and sends each apart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeyBeside<'k> {
-    /// The declaration of `key` under `id`, in the envelope of the interest `interest` names.
-    #[cfg(wz_key_beside)]
-    Declared {
-        /// The id it is declared under.
-        id: core::num::NonZero<crate::wire_id::ExprId>,
-        /// The key expression.
-        key: &'k str,
-        /// The interest its envelope names.
-        interest: Option<u64>,
-    },
-    /// The retraction of the declaration under `id`.
-    #[cfg(wz_key_beside)]
-    Retracted {
-        /// The id it was declared under.
-        id: crate::wire_id::ExprId,
-    },
-    /// Never made.
-    #[cfg(not(wz_key_beside))]
-    Apart(core::convert::Infallible, core::marker::PhantomData<&'k ()>),
-}
-
-impl<'k> KeyBeside<'k> {
-    /// The declaration of `key` under `id`, in the envelope of the interest `interest` names:
-    /// `None` where the build sends it apart, or for `0`, which names no declaration.
-    #[inline(always)]
-    pub fn declared(
-        id: crate::wire_id::ExprId,
-        key: &'k str,
-        interest: Option<u64>,
-    ) -> Option<Self> {
-        #[cfg(wz_key_beside)]
-        {
-            let id = core::num::NonZero::new(id)?;
-            Some(Self::Declared { id, key, interest })
-        }
-        #[cfg(not(wz_key_beside))]
-        {
-            let _ = (id, key, interest);
-            None
-        }
-    }
-
-    /// The retraction of the declaration under `id`: `None` where the build sends it apart.
-    #[inline(always)]
-    pub fn retracted(id: crate::wire_id::ExprId) -> Option<Self> {
-        #[cfg(wz_key_beside)]
-        {
-            Some(Self::Retracted { id })
-        }
-        #[cfg(not(wz_key_beside))]
-        {
-            let _ = id;
-            None
-        }
-    }
-
-    /// Whether it goes ahead of the message it is sent with: the declaration does.
-    #[cfg(wz_key_beside)]
-    #[inline(always)]
-    fn goes_ahead(self) -> bool {
-        matches!(self, Self::Declared { .. })
-    }
-
-    /// The message as its writer takes it, and the interest its envelope names.
-    #[cfg(wz_key_beside)]
-    #[inline(always)]
-    fn declaration(self) -> (crate::lent_control::LentDeclaration<'k>, Option<u64>) {
-        use crate::lent_control::LentDeclaration;
-        match self {
-            Self::Declared { id, key, interest } => (
-                LentDeclaration::Keyexpr {
-                    mapping_id: id,
-                    suffix: key,
-                },
-                interest,
-            ),
-            Self::Retracted { id } => (LentDeclaration::UndeclareKeyexpr { mapping_id: id }, None),
-        }
-    }
-}
-
 /// What the heads of a frame and of the two messages it holds
 /// ([`SessionLinkActions::frame_holds`]) take past their texts, at most: the frame's (its header, a 64-bit number and its QoS), and each message's (its
 /// header, the interest it answers and its QoS, its body's header, id, key id and length, and what
@@ -4249,8 +4169,12 @@ enum ClosedBy {
     Machine,
     /// The session's own ask ([`SessionLinkActions::send_close_with_reason`]).
     Ask,
-    /// Whoever ends the link from outside the machine ([`SessionLinkActions::tell_link_end`]).
+    /// Whoever ends the link from outside the machine (`SessionLinkActions::tell_end`).
     Told,
+    /// [`Self::Told`] by whoever reads the link on until its peer read all
+    /// ([`SessionLinkActions::tell_link_end`]), so the peer is asked for that ahead of the Close.
+    #[cfg(wz_close_asks)]
+    ToldAsking,
     /// The node, of a session it does not hold (`SessionLinkActions::close_and_take_down`).
     #[cfg(feature = "transport-keepalive")]
     TakeDown,
@@ -4264,6 +4188,8 @@ impl ClosedBy {
             Self::Machine => "the machine's Closing",
             Self::Ask => "the session's own ask",
             Self::Told => "the link's end told from outside the machine",
+            #[cfg(wz_close_asks)]
+            Self::ToldAsking => "the link's end told from outside the machine",
             #[cfg(feature = "transport-keepalive")]
             Self::TakeDown => "the take-down of a session its node does not hold",
             #[cfg(feature = "codec-frame")]
@@ -7017,7 +6943,67 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // keep for it, as upstream's Close waits behind every batch staged before it.
         #[cfg(feature = "transport-batching")]
         let _ = self.flush_open(by.waits());
+        #[cfg(wz_close_asks)]
+        if by == ClosedBy::ToldAsking {
+            self.ask_at_end();
+        }
         self.send_close_bytes(reason, self.close_scope_is_session(), by.message());
+    }
+
+    /// What this session asks the peer of this link ahead of its Close, to learn that the peer read
+    /// all it was sent (`close-confirm`): `None` where it asks nothing. It asks a peer that dialled
+    /// it over a stream, whose program may keep its socket past its session, and so never end the
+    /// stream, as zenoh-pico's does (`vendor/zenoh-pico/src/transport/peer.c` @
+    /// `if (src->_owns_socket) {`); not a router or a client, whose link is its session's, nor one
+    /// whose ids or batches are of another size or form than the question's.
+    ///
+    /// Made of what the session holds, alike however often it is asked for once the link was told
+    /// its end ([`Self::tell_link_end`]): the link that kept the question for want of room, and the
+    /// read that hears its answer, are handed the same.
+    #[cfg(wz_close_asks)]
+    #[inline(never)]
+    pub fn end_question(&self) -> Option<crate::close_confirm::CloseQuestion> {
+        use crate::policy::CloseConfirm;
+        /// A peer's role as its INIT says it ([`Self::peer_whatami_wire`]).
+        const PEER: u8 = 1;
+        let asks = self.params.policy.close_confirm() == CloseConfirm::Query
+            && self.params.tx_queue.tells_its_end
+            && self.link_accepted()
+            && self.peer_whatami_wire() == Some(PEER)
+            && self.link_kind().is_some_and(|kind| kind.is_streamed())
+            && self.request_id_bits() == crate::wire_id::RequestIdBits::Wide;
+        #[cfg(feature = "transport-lowlatency")]
+        let asks = asks && !self.is_lowlatency();
+        #[cfg(feature = "transport-compression")]
+        let asks = asks && !self.is_compression();
+        if !asks {
+            return None;
+        }
+        let mask = self.negotiated_sn_mask();
+        let sn = self
+            .tx
+            .next_number(crate::qos::Priority::DEFAULT, true, mask);
+        crate::close_confirm::CloseQuestion::of(&self.params.zid, sn)
+    }
+
+    /// [`Self::end_question`] of a build that asks none.
+    #[cfg(not(wz_close_asks))]
+    #[inline(always)]
+    pub fn end_question(&self) -> Option<crate::close_confirm::CloseQuestion> {
+        None
+    }
+
+    /// Hand this link its question ([`Self::end_question`]), if any, ahead of its Close and behind all
+    /// it holds, as the Close is handed over: a link with no room for it keeps it as it keeps a Close.
+    #[cfg(wz_close_asks)]
+    fn ask_at_end(&self) {
+        if let Some(question) = self.end_question() {
+            let mut room = [0u8; crate::close_confirm::CloseQuestion::MAX_BYTES];
+            if let Some(bytes) = question.write(&mut room) {
+                let last = crate::transport_tx::Unframed::Close;
+                let _ = self.route().send_unframed(bytes, last);
+            }
+        }
     }
 
     /// Write the Close of `reason` and scope `session` on the stack and hand it to this link as
@@ -16190,8 +16176,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let Some(key) = beside else {
                 return alone.call(out);
             };
-            let (what, interest) = key.declaration();
-            let written = what.written_as(self.declare_form()).in_interest(interest);
+            let what = key.declaration();
+            let written = what.written_as(self.declare_form());
             if key.goes_ahead() {
                 written.write_wire(out)?;
                 alone.call(out)
@@ -16248,7 +16234,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.with_facts(|facts| {
             let keys = &mut facts.own_keyexprs;
             match *key {
-                KeyBeside::Declared { id, key, .. } => {
+                KeyBeside::Declared { id, key } => {
                     keys.told_declaration(id.get());
                     keys.sent_declaration(id.get(), key);
                 }
@@ -16572,8 +16558,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cold]
     #[inline(never)]
     fn send_key_alone(&self, key: &KeyBeside<'_>) -> Result<(), SendWireError> {
-        let (what, interest) = key.declaration();
-        let written = what.written_as(self.declare_form()).in_interest(interest);
+        let what = key.declaration();
+        let written = what.written_as(self.declare_form());
         let sent = self.dispatch_written(written, None);
         if sent.is_ok() || !key.goes_ahead() {
             self.key_sent(key);
@@ -18191,8 +18177,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The retraction of the entity `id` of `kind`, naming `names` beside its id as the
     /// session's `retraction-naming` settled it ([`Self::retraction_names`]), written from its
     /// parts and sent: the one write of a live retraction and of one the session owes.
-    // Out of line: the key it names lies in this frame whole, which the sends of the declarations,
-    // told by the same body as the retractions, would stand on.
     #[cfg(all(
         feature = "declare-undeclare",
         any(
@@ -18209,13 +18193,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         names: Option<(crate::wire_id::ExprId, &str)>,
         beside: Option<&KeyBeside<'_>>,
     ) -> Result<(), SendWireError> {
-        // A key that cannot be named goes by the id alone. The key a queryable's retraction names
+        // A suffix past the session's `MAX_KEYEXPR_BYTES`, a key the session holds no text for, is
+        // not named, and the retraction goes by the id alone, which the peer retracts by as well. The key a queryable's retraction names
         // is written under the session's namespace (`Self::dispatch_written`); the retractions of
         // the other kinds go undecorated, as upstream's do.
-        let mut body = crate::lent_control::NamedKeyexpr::empty();
-        let key = self
-            .named_key_body(&mut body, names)
-            .map(crate::lent_control::NamedKeyexpr::ext);
+        let limit = self.params.limits.max_keyexpr_bytes_held();
+        let key = names.and_then(|(mapping_id, suffix)| {
+            crate::lent_control::KeyexprExt::held(mapping_id, suffix, limit)
+        });
         self.dispatch_written(
             kind.retracted(id, key).written_as(self.declare_form()),
             beside,
@@ -19789,34 +19774,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<(), SendWireError> {
         // Every entity is retracted in one body, which drops the matching replay entry with it.
         self.send_undeclare_entity(DeclaredKind::Subscriber, subscriber_id, key)
-    }
-
-    /// The `ext_keyexpr` body a retraction written from its parts names `key` by, named in
-    /// `body`, where the caller keeps it: the bytes of the owned retraction's extension
-    /// (`declare_ext_keyexpr::build_ext_wireexpr`). A suffix past the session's
-    /// `MAX_KEYEXPR_BYTES`, a key the session holds no text for, is not named, and the retraction
-    /// goes by the id alone, which the peer retracts by as well.
-    #[cfg(all(
-        feature = "declare-undeclare",
-        any(
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token"
-        )
-    ))]
-    fn named_key_body<'b>(
-        &self,
-        body: &'b mut crate::lent_control::NamedKeyexpr,
-        key: Option<(crate::wire_id::ExprId, &str)>,
-    ) -> Option<&'b crate::lent_control::NamedKeyexpr> {
-        let (mapping_id, suffix) = key?;
-        body.name(
-            mapping_id,
-            suffix,
-            self.params.limits.max_keyexpr_bytes_held(),
-        )
-        .ok()?;
-        Some(body)
     }
 
     /// What an entity's retraction names beside its id on this link: the one reading of the
@@ -21605,14 +21562,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// ([`TxQueueConf::tells_its_end`]) is handed no Close, and what is staged leaves all the
     /// same. A link whose gate is closed already was told, by this or by the machine's own close,
     /// or was lost: it is told nothing again.
-    // Out of line: two callers, each made again for every link set, share this one copy.
-    #[inline(never)]
+    ///
+    /// A peer that may keep its socket is asked ahead of the Close what it read
+    /// ([`Self::end_question`]), and whoever drains the link reads its answer.
     pub fn tell_link_end(&self, reason: CloseReason) {
+        self.tell_end(reason, true);
+    }
+
+    /// [`Self::tell_link_end`], the peer asked what it read where `asks`.
+    // Out of line: its callers, each made again for every link set, share this one copy.
+    #[inline(never)]
+    fn tell_end(&self, reason: CloseReason, asks: bool) {
         if !self.link.tx.transport_available.is_open() {
             return;
         }
+        #[cfg(not(wz_close_asks))]
+        let _ = asks;
         #[cfg(feature = "codec-close")]
         if self.params.tx_queue.tells_its_end {
+            #[cfg(wz_close_asks)]
+            if asks {
+                return self.close_here(ClosedBy::ToldAsking, reason as u8);
+            }
             return self.close_here(ClosedBy::Told, reason as u8);
         }
         #[cfg(not(feature = "codec-close"))]
@@ -21633,13 +21604,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// End this link from outside the session machine, on a thread that reads no other link of the
-    /// session: the peer is told ([`Self::tell_link_end`]), and the link then writes what it holds,
+    /// session: the peer is told (as by [`Self::tell_link_end`], asked nothing), and the link then writes what it holds,
     /// ends its stream behind it and reads its peer to its end within its linger
     /// ([`BoxedLinkDriver::close`], [`crate::link::CloseWait::PeerEnd`]). Upstream's link drains its pipeline onto the wire
     /// before it goes (`io/zenoh-transport/src/unicast/universal/link.rs` @
     /// `// Drain the transmission pipeline and write remaining bytes on the wire`).
     pub fn end_link(&self, reason: CloseReason) {
-        self.tell_link_end(reason);
+        self.tell_end(reason, false);
         // What the send places keep goes ahead of the end, as at the machine's own close
         // (`Self::carry_link_intents`).
         #[cfg(wz_link_keeps)]
@@ -21655,7 +21626,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// peer's end is not waited for. Whoever ends every link of the session drains their closes
     /// side by side before.
     pub fn end_link_beside_others(&self, reason: CloseReason) {
-        self.tell_link_end(reason);
+        self.tell_end(reason, false);
         self.link
             .intents
             .record(crate::link_intent::LinkIntent::Close);

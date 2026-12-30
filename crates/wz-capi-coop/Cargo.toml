@@ -402,7 +402,8 @@ ticker = []
 # (`wz_capi_port::SessionApi::attach_column`), walked under the session's lock, what it hands on
 # handed as the lock is let go of, in the order of its walks. A build with no advanced plane has no
 # row for them.
-advanced = ["wz-capi-port/column-sides"]
+# Its histories read what a loss says of their replies.
+advanced = ["wz-capi-port/column-sides", "wz-session-core/reply-loss-marks"]
 # Active multicast scouting (`Z_FEATURE_SCOUTING`): one Scout asked of the group, the Hellos that
 # answer collected for a budget, on the host's sockets and the session's own window rules
 # (`wz_session_core::scouting_host`). A window needs no session, so this is a plane beside the

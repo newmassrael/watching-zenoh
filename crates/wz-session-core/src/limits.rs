@@ -2309,13 +2309,12 @@ mod enforcement {
         assert_eq!(observer.read_app(|app_half| app_half.subscribers.len()), 1);
         #[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
         {
-            use crate::lent_control::NamedKeyexpr;
+            use crate::lent_control::KeyexprExt;
             let held = SessionLimits::defaults().max_keyexpr_bytes_held();
             let widest = crate::wire_id::ExprId::MAX;
-            let mut named = NamedKeyexpr::empty();
-            assert!(named.name(widest, &at_build, held).is_ok());
-            assert!(named.name(widest, &past_build, held).is_err());
-            assert!(named.name(0, &past_build, held).is_err());
+            assert!(KeyexprExt::held(widest, &at_build, held).is_some());
+            assert!(KeyexprExt::held(widest, &past_build, held).is_none());
+            assert!(KeyexprExt::held(0, &past_build, held).is_none());
         }
     }
 
@@ -2405,13 +2404,13 @@ mod enforcement {
                 assert_eq!(observer.face_ref().replies.len(), 1);
                 #[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
                 {
-                    use crate::lent_control::NamedKeyexpr;
+                    use crate::lent_control::KeyexprExt;
                     let held = limits.max_keyexpr_bytes_held();
-                    let mut named = NamedKeyexpr::empty();
-                    assert!(named.name(0, "abc", held).is_err());
-                    assert!(named.name(1, "abc", held).is_err());
-                    assert!(named.name(0, "ab", held).is_ok());
-                    assert!(named.name(crate::wire_id::ExprId::MAX, "ab", held).is_ok());
+                    let widest = crate::wire_id::ExprId::MAX;
+                    assert!(KeyexprExt::held(0, "abc", held).is_none());
+                    assert!(KeyexprExt::held(1, "abc", held).is_none());
+                    assert!(KeyexprExt::held(0, "ab", held).is_some());
+                    assert!(KeyexprExt::held(widest, "ab", held).is_some());
                 }
             },
         );

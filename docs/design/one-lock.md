@@ -744,7 +744,7 @@ design:
 
 | lock | the reader outside the session's lock |
 |---|---|
-| `LinkRooms::rooms` | a send that waits for room, made with nothing held (`room_wait.rs` @ `fn look_for_room`), and a put that found the session held |
+| `LinkRooms::rooms` | a send that waits for room, made with nothing held (`room_wait.rs` @ `fn sleep_for_room`), and a put that found the session held |
 | `Session::handed` (the one-lock form) | a put that found the session held, which is why the table is there |
 | `OwedAnswers::held` | the send of an owed answer, made under the face's send place (`owed.rs` @ `fn send_first_at`) |
 | `KeptRequests::kept` | the walk's look before it reads on, and a lent Request let go of after its dispatch (`parked.rs` @ `impl Drop for LentRequest`) |

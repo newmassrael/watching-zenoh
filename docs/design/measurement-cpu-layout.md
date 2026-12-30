@@ -60,6 +60,11 @@ largest first. The rule takes the first tier that fits.
 Two cores a side where the host has them, because zenoh-c and zenoh run several threads a process and
 one SMT pair would bind them where it binds pico's one (the reason `pin-sides` had).
 
+**A run that times nothing.** The trace a library's text is laid out by reads which functions run and how
+often. Where the `pair` plan does not fit and no CPUs are named, such a run puts both sides on every CPU it
+may run on (`cpu_layout.shared`, plan `shared` in its record), so a host of two cores makes a plan too; every
+other run is refused there.
+
 **Two CPUs a role at the least.** A derived role of fewer than two CPUs (one core of one thread, on a
 host without SMT) takes the next core too: a process held to a single CPU measured a 2 ms scheduler tick
 in both libraries. So an eight-CPU host without SMT gives the routed plan 2, 2 and 3 CPUs (tier 1, 1

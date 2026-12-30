@@ -4055,6 +4055,110 @@ fn a_query_behind_an_answer_that_is_to_go_on_is_answered_behind_it() {
     });
 }
 
+/// A query read while the room of another link is looked for, for an answer that waits past the table of
+/// those that wait, is handed as that look ends, though it found none: the link it came by waits for
+/// nothing. The CONTROLS are that it is held while the look is under way, as the answer may be one of
+/// its own link's, and that the other answer waits still. Turned red by a look that ends without a word
+/// where it found no room.
+#[cfg(all(wz_owes_answers, feature = "replay-cache", feature = "listen"))]
+#[test]
+fn a_query_held_while_another_links_room_is_looked_for_is_handed_as_the_look_ends() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use wz_capi_port::{AfterAnswer, Awaited};
+    const BESIDE_AT: std::net::SocketAddr = std::net::SocketAddr::new(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
+        7447,
+    );
+    const MOST: usize = wz_session_core::after_answer::MOST_QUERIES;
+    /// More replies than a link's batch and the replies held take together.
+    const REPLIES_AT_MOST: usize = 1000;
+    unsafe extern "C" fn count(context: *mut core::ffi::c_void) {
+        // SAFETY: the counter of the test, which outlives its session.
+        unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+    }
+    each_seed(|seed| {
+        let (ends, ran) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let node = |ran: &AtomicUsize, awaited| {
+            AfterAnswer::awaiting(count, core::ptr::from_ref(ran).cast_mut().cast(), awaited)
+        };
+        let fills = node(&ends, Awaited::Over);
+        let waits = node(&ran, Awaited::Room);
+        let sim = Sim::new(seed);
+        let full = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let beside = sim.tcp_stand_in(BESIDE_AT, 0xc8, CatchAll::None);
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xf5),
+                    whatami: wz_session_core::WhatAmI::Peer,
+                    dial_set: crate::DialSet::Every,
+                    ..config
+                })
+                .dial([STAND_IN_AT, BESIDE_AT].map(|at| format!("tcp/{at}"))),
+        );
+        sim.steps_until(&engine, 0, "both links to be up", || engine.faces_up() == 2);
+        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+        let rows = kept.clone();
+        declare(&engine, "demo/look/**", move |engine, query, row| {
+            if query.keyexpr.ends_with("/full") {
+                let replies = 0..REPLIES_AT_MOST;
+                let refused = replies.map(|_| reply_own(engine, query, row, &[0x5a; 512]));
+                assert!({ refused }.any(|went| went.is_err()), "CONTROL: refused");
+            }
+            let row = engine.keep_query(row).expect("room to keep the query");
+            rows.lock().unwrap().extend(row);
+        });
+        sim.rest(&engine);
+        for rid in 0..MOST {
+            let rid = u32::try_from(rid).expect("a few queries");
+            full.send(Command::Query(rid, "demo/look/kept"));
+            sim.rest(&engine);
+        }
+        let rows = core::mem::take(&mut *kept.lock().unwrap());
+        assert_eq!(rows.len(), MOST, "CONTROL");
+        for row in &rows {
+            // SAFETY: the node outlives the session, which runs it for each wait.
+            let kept = unsafe { engine.after_answer(*row, core::ptr::NonNull::from(&fills)) };
+            assert_eq!(kept, Ok(()));
+        }
+        sim.withhold_room(STAND_IN_AT);
+        full.send(Command::Query(99, "demo/look/full"));
+        sim.steps_until(&engine, 0, "the callback to keep the query", || {
+            kept.lock().unwrap().len() == 1
+        });
+        let past = kept.lock().unwrap().remove(0);
+        // SAFETY: as above.
+        let kept = unsafe { engine.after_answer(past, core::ptr::NonNull::from(&waits)) };
+        assert_eq!(kept, Ok(()));
+        let steps = |what| {
+            let mut left = 20;
+            sim.steps_until(&engine, 0, what, || {
+                left -= 1;
+                left == 0
+            });
+        };
+        steps("the wait to stand");
+        assert_eq!(ran.load(Ordering::SeqCst), 0, "CONTROL: no room");
+        let wake = || engine.wake_kept();
+        let look = engine.looks_for_room(&wake);
+        beside.send(Command::Query(9, "demo/nobody"));
+        steps("the query to be read");
+        assert_eq!(heard_of(&beside, 9), (0, 0, 0), "CONTROL: seed {seed:#x}");
+        drop(look);
+        steps("the query to be handed");
+        assert_eq!(heard_of(&beside, 9), (0, 0, 1), "seed {seed:#x}");
+        assert_eq!(ran.load(Ordering::SeqCst), 0, "CONTROL: it waits still");
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&engine);
+        assert_eq!(ran.load(Ordering::SeqCst), 1, "the room came");
+        for row in rows.into_iter().chain([past]) {
+            engine.release_query(row);
+        }
+        sim.rest(&engine);
+        assert_eq!(ends.load(Ordering::SeqCst), MOST, "seed {seed:#x}");
+    });
+}
+
 /// How many replies and Errs and Finals of the query `rid` the router heard.
 #[cfg(any(
     wz_owes_answers,

@@ -62,8 +62,9 @@ no lane waits for a directory it does not use (`shares_findings`).
 The lanes of `LANES` have a set of their own (`--plan-lanes`): every part of them that moved. A lane is one of them when a landing can break it and nothing else on the way of that
 landing runs it: zenoh on the cooperative engine (E19), C0s, the tests of the static gates with what each reads (C0wv), the
 programs of zenoh-pico and of the conformance suite's upper tester against wz's pico library (E), the suite's upper
-testers above every library, zenoh-c among them (C1ut), upstream's own tests and examples over that engine (Z8), and the shard of Layer C1 that its run leaves out: the tests of
-`wz-capture` (C1cap), which no push run judges.
+testers above every library, zenoh-c among them (C1ut), upstream's own tests and examples over that engine (Z8), the shard of Layer C1 that its run leaves out: the tests of
+`wz-capture` (C1cap), which no push run judges, and the pico library's tests over memory that faults until it is committed (C1cm),
+which read on this host what else is read on Windows alone.
 Every other lane that `nightly.yml` does not run goes round in a set of its own (`--plan-rest`, `rest_of`): `ci.yml` alone judged
 them, whose last 60 push runs ended without an answer on 2026-12-26 and whose night ended three times in the two weeks before. A turn takes the lanes that have
 waited longest, one never judged first, each whole, until `REST` of their units moved since their last answer, and by night as
@@ -220,7 +221,7 @@ DAY_SECS = 86400.0
 #: How long after an answer of its widest build, or of one of the engine's, `COMPILES_SET` asks for the next.
 WIDE_SECS = 96 * 60.0
 #: The lanes a set of their own judges.
-LANES = ("E19", "C0s", "C0wv", "E", "C1ut", "Z8", "C1cap")
+LANES = ("E19", "C0s", "C0wv", "E", "C1ut", "Z8", "C1cap", "C1cm")
 #: What a unit of such a lane leaves beside its answer, by the unit or its lane: a pass of Z8 says that no file of the suite did less than
 #: its row, and how many tests of each passed stands in the report alone; a red of it names the tests that failed, and what each wrote
 #: is whole in the second file alone (`z8_upstream_suite.FAILED_RUNS`).
@@ -250,6 +251,8 @@ SHARES: dict[str, tuple[str, ...]] = {
     # Their builds are of programs this file does not read: the recipe of a size image, and Zephyr's CMake.
     **dict.fromkeys(("C1ls", "Qzb"), (ROOT_TARGET,)),
     "C0wv": (preflight_shapes.target_key("tools/wz-verify"),),
+    # It builds in a target directory of its own.
+    "C1cm": (),
     "E19": (preflight_shapes.target_key("conformance/differential-coop"),),
     "E19:upper-tester-upstream": (preflight_shapes.target_key("conformance/ut-zenoh"),),
     "E19:upper-tester-wz": (preflight_shapes.target_key("conformance/ut-zenoh"),),

@@ -10745,6 +10745,23 @@
 "wz-runtime-coop:stream_link::tests::a_link_that_failed_:abb3e672 link-loss-count" = ""
 "wz-runtime-coop:stream_link::tests::a_link_that_failed_:abb3e672 session-unicast" = ""
 
+# A close that asks its peer first (`close-confirm`): the question is written ahead of the Close,
+# its Final or the peer's end ends the wait, and one a full ring has no room for goes once it has.
+# NOT YET MEASURED.
+"wz-runtime-coop:stream_link::tests::a_question_:04dbf74d" = "wz-runtime-coop|hook|stream_link::tests::a_question_|"
+"wz-runtime-coop:stream_link::tests::a_question_:04dbf74d alloc" = ""
+"wz-runtime-coop:stream_link::tests::a_question_:04dbf74d close-tells-peers" = ""
+"wz-runtime-coop:stream_link::tests::a_question_:04dbf74d session-unicast" = ""
+"wz-runtime-coop:stream_link::tests::a_question_:04dbf74d wz-session-core/carries-close-tells-peers" = ""
+"wz-runtime-coop:stream_link::tests::a_question_:04dbf74d wz-session-core/codec-close" = ""
+"wz-runtime-coop:stream_link::tests::a_question_:04dbf74d wz-session-core/codec-frame" = ""
+"wz-runtime-coop:stream_link::tests::a_question_:04dbf74d wz-session-core/codec-init-body" = ""
+"wz-runtime-coop:stream_link::tests::a_question_:04dbf74d wz-session-core/codec-open-body" = ""
+"wz-runtime-coop:stream_link::tests::a_question_:04dbf74d wz-session-core/codec-response-final" = ""
+"wz-runtime-coop:stream_link::tests::a_question_:04dbf74d wz-session-core/request-query" = ""
+"wz-runtime-coop:stream_link::tests::a_question_:04dbf74d wz-session-core/session-unicast-accept" = ""
+"wz-runtime-coop:stream_link::tests::a_question_:04dbf74d wz-session-core/storage-profile" = ""
+
 # The window a session's own senders write for a link with no writer (`paced-window`): a burst
 # leaves in two writes, a one-way stream's put at the quiet floor is held to the batching time
 # limit, and the window's end writes what it holds.
@@ -11712,6 +11729,18 @@
 # What the caches of a session lost, counted for it by the arena they lie in (`history-counts`).
 "wz-session-core:cache_arena::tests::an_arenas_losses_:9294869f" = "wz-session-core|hook|cache_arena::tests::an_arenas_losses_|"
 "wz-session-core:cache_arena::tests::an_arenas_losses_:9294869f history-counts" = ""
+
+# The query a close asks its peer ahead of its Close (`close-confirm`): its bytes, and the one
+# answer it takes. NOT YET MEASURED.
+"wz-session-core:close_confirm:::9007e55d" = "wz-session-core|hook|close_confirm::|"
+"wz-session-core:close_confirm:::9007e55d carries-close-tells-peers" = ""
+"wz-session-core:close_confirm:::9007e55d codec-close" = ""
+"wz-session-core:close_confirm:::9007e55d codec-frame" = ""
+"wz-session-core:close_confirm:::9007e55d codec-response-final" = ""
+"wz-session-core:close_confirm:::9007e55d request-query" = ""
+"wz-session-core:close_confirm:::9007e55d session-unicast" = ""
+"wz-session-core:close_confirm:::9007e55d session-unicast-accept" = ""
+"wz-session-core:close_confirm:::9007e55d storage-profile" = ""
 
 # The endpoint list a node dials (`connect_endpoints::`, a module built with `connect-endpoints`
 # alone): a group's count of its entries and the bounds that refuse on every backing.
@@ -12747,6 +12776,23 @@
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10 link-loss-count" = ""
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10 link-settings" = ""
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10 session-unicast" = ""
+
+# What a close asks a peer that dialled in, ahead of its Close (`close-confirm`), in a build whose
+# sessions tell their end over a stream and can ask a query: who is asked, over which links, and in
+# which order. NOT YET MEASURED.
+"wz-session-core:session_actions::bundle_tests::a_question_:9007e55d" = "wz-session-core|hook|session_actions::bundle_tests::a_question_|"
+"wz-session-core:session_actions::bundle_tests::a_question_:9007e55d carries-close-tells-peers" = ""
+"wz-session-core:session_actions::bundle_tests::a_question_:9007e55d codec-close" = ""
+"wz-session-core:session_actions::bundle_tests::a_question_:9007e55d codec-frame" = ""
+"wz-session-core:session_actions::bundle_tests::a_question_:9007e55d codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::a_question_:9007e55d codec-open-body" = ""
+"wz-session-core:session_actions::bundle_tests::a_question_:9007e55d codec-response-final" = ""
+"wz-session-core:session_actions::bundle_tests::a_question_:9007e55d request-query" = ""
+"wz-session-core:session_actions::bundle_tests::a_question_:9007e55d session-extcompression" = ""
+"wz-session-core:session_actions::bundle_tests::a_question_:9007e55d session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::a_question_:9007e55d session-unicast-accept" = ""
+"wz-session-core:session_actions::bundle_tests::a_question_:9007e55d storage-profile" = ""
+"wz-session-core:session_actions::bundle_tests::a_question_:9007e55d transport-lowlatency" = ""
 
 # A session's token declarations as they are handed to it (`declare-token`): each key is
 # declared whatever its form. NOT YET MEASURED.
@@ -13873,6 +13919,10 @@
 "wz-session-core:tests:::6836c700 transport-qos" = ""
 "wz-session-core:tests:::6836c700 tx-fragment-credit" = ""
 "wz-session-core:tests:::6836c700 tx-lend-only" = ""
+
+# What a loss says of the replies after it and of its get's end (`reply-loss-marks`).
+"wz-session-core:tests::a_loss_is_told_by_:b92d62fa" = "wz-session-core|hook|tests::a_loss_is_told_by_|"
+"wz-session-core:tests::a_loss_is_told_by_:b92d62fa reply-loss-marks" = ""
 "wz-session-core:text_out::tests:::912fb12d" = "wz-session-core|hook|text_out::tests::|"
 "wz-session-core:text_out::tests:::912fb12d host-address-text" = ""
 

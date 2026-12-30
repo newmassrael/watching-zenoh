@@ -5130,7 +5130,7 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
             owed,
             until: self.ask.deadline,
             fate: get_row::FateCell::standing(),
-            replies: get_row::replies_said(expose),
+            replies: get_row::RepliesSaid::new(expose),
             beside: self.narrow,
             #[cfg(feature = "session-multicast")]
             members_over: get_row::MembersOver::NONE,
@@ -9333,13 +9333,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             | crate::reply_hold::Consolidated::Refused(_) => {
                 // The calls of one get never overlap: a reply let through beside one waits for its
                 // end, behind those that wait already ([`Self::take_waiting`]).
-                let after_loss = Self::TELLS_LOSS && row.passes_loss();
+                let after_loss = row.passes_loss();
                 if <F::Latch as RowLatch>::OTHER_THREADS {
                     let mut place = match taken.take() {
                         Some(Reserved::Call(call)) => {
-                            if Self::TELLS_LOSS {
-                                row.hands_after_loss(after_loss);
-                            }
+                            row.hands_after_loss(after_loss);
                             return ReplyAdmitted::Passed(Some(call));
                         }
                         Some(Reserved::Place(place)) => Some(place),
@@ -9363,9 +9361,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         hold.let_go_place(place);
                     }
                 }
-                if Self::TELLS_LOSS {
-                    row.hands_after_loss(after_loss);
-                }
+                row.hands_after_loss(after_loss);
                 ReplyAdmitted::Passed(row.begin())
             }
             crate::reply_hold::Consolidated::Held => ReplyAdmitted::Held,
@@ -9678,7 +9674,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if !row.owed.is_empty() {
             return Some(LegEnded::Owed);
         }
-        row.give_fate(row.over(Self::TELLS_LOSS));
+        row.give_fate(row.over());
         row.until = EndedGets::number(ending);
         let of = (row.asked, row.heard);
         self.ending = EndedGets::with_one(ending);
@@ -9831,10 +9827,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// Whether a reply says it came after a loss ([`GetRow::passes_loss`]): a subscriber's column alone
-    /// reads it.
-    const TELLS_LOSS: bool = F::PATIENCE_TICKS != 0;
-
     /// A peer of the standing get `row` will send it no Final, or a reply of one was lost, for `why`
     /// ([`GetRow::cut`]): kept apart too where a get of a column reads one face's answer alone
     /// ([`Self::heard_of_face`]), but for a link that went or never came, which takes nothing from
@@ -9844,9 +9836,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         #[cfg(feature = "storage-profile")]
         if F::PATIENCE_TICKS != 0 && !matches!(why, GetFate::Lost | GetFate::Unlinked) {
             row.lack();
-            if matches!(why, GetFate::Holed | GetFate::Short) {
-                row.loses();
-            }
         }
     }
 
@@ -10050,9 +10039,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             let row = self.kept_pending_get(handle)?;
             row.held.set(chain);
             // Each reply that waited says so of itself.
-            if Self::TELLS_LOSS {
-                row.hands_after_loss(false);
-            }
+            row.hands_after_loss(false);
             let call = row.begin()?;
             return Some(WaitingReplies { handle, held, call });
         }

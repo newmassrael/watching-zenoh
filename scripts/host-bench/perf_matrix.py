@@ -1697,6 +1697,20 @@ def under_tracer(args: argparse.Namespace) -> bool:
     return bool(args.trace_text or args.fault_trace or args.heap_shim)
 
 
+def side_layout(args: argparse.Namespace, topology: cpu_layout.Topology) -> cpu_layout.Layout:
+    """The CPUs of a run's two sides on `topology`: the pair plan's, or those named (cpu_layout.derive). A run that
+    traces the probes' text reads which functions run and how often, and no time, so where the plan has no cores apart
+    for the sides and none is named both take every CPU (cpu_layout.shared)."""
+    given = {"client": args.client_cpus, "server": args.server_cpus}
+    try:
+        return cpu_layout.derive(topology, "pair", tuple(given), given,
+                                 {"client": "--client-cpus", "server": "--server-cpus"})
+    except cpu_layout.Refused as why:
+        if not args.trace_text or any(given.values()):
+            raise
+        return cpu_layout.shared(topology, tuple(given), str(why))
+
+
 def probe_env(args: argparse.Namespace, run: pathlib.Path, tag: str, role: str) -> dict[str, str]:
     """What a probe's environment adds to the runner's: the heap shim preloaded, and the file it counts in beside
     the probe's output, when the run asks (--heap-shim), and with --heap-sites the file it writes the sites of the
@@ -2299,8 +2313,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             print(f"perf-matrix: {args.only_debts} has no cell that is not WIN; nothing to measure again", flush=True)
             return 0
     try:
-        layout = cpu_layout.resolve("pair", {"client": args.client_cpus, "server": args.server_cpus},
-                                    {"client": "--client-cpus", "server": "--server-cpus"})
+        layout = side_layout(args, cpu_layout.read_topology())
     except cpu_layout.Refused as why:
         print(f"perf-matrix: NOT-MEASURED, no layout on this host: {why}", flush=True)
         return 2
@@ -5399,6 +5412,22 @@ def cmd_selftest() -> int:
            and traced_record({"heap_count": True})
            and not traced_record({})
            and not traced_record({"text_trace": False, "fault_trace": False, "heap_count": False}))
+
+    two_cores = cpu_layout.Topology(tuple(cpu_layout.Core(cpus, 0, 0, 0, None, None) for cpus in ((0, 2), (1, 3))),
+                                    frozenset(range(4)), "m")
+
+    def sides(trace_text: str, client: str = "", fault_trace: str = "") -> str:
+        try:
+            layout = side_layout(argparse.Namespace(client_cpus=client, server_cpus="", trace_text=trace_text,
+                                                    fault_trace=fault_trace, heap_shim=""), two_cores)
+        except cpu_layout.Refused:
+            return "refused"
+        return f"{layout.spec('client')} {layout.spec('server')}"
+
+    expect("a host of two cores has none apart for each side: a trace of the text runs both on every CPU, and a run "
+           "that is timed, one traced otherwise and one whose CPUs are named are refused",
+           [sides("d"), sides(""), sides("", fault_trace="d"), sides("d", client="1")]
+           == ["0-3 0-3", "refused", "refused", "refused"])
 
     def traced_cell(workload: str, status: str, lost: int | None, arm: str = "W") -> dict:
         figures = {} if lost is None else {"lost": lost}

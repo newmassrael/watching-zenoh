@@ -27,6 +27,7 @@ use wz_session_core::bounded::{push_text, BoundedVec, Lent, SeqsGrow, Storage, Z
 #[cfg(feature = "listen")]
 use wz_session_core::bounded::{Arena, At, Laid};
 use wz_session_core::caps;
+use wz_session_core::close_confirm::CloseQuestion;
 use wz_session_core::close_reason::CloseReason;
 #[cfg(feature = "link-capacity")]
 use wz_session_core::diag::Doublings;
@@ -153,6 +154,14 @@ pub trait FaceSession {
     /// provided form says it was not.
     fn told_end(&self) -> bool {
         false
+    }
+
+    /// What the link's session asked its peer ahead of its Close as it told the link its end
+    /// ([`Self::tell_end`], `SessionLinkActions::end_question`): the turns of its close write it where
+    /// the link kept it, and hear its answer (`SessionDatagramLink::asking_turn`). The provided form
+    /// asked nothing.
+    fn end_question(&self) -> Option<CloseQuestion> {
+        None
     }
 
     /// Tell an established peer the link ends, and leave its drain to whoever ends it: its Close
@@ -621,6 +630,19 @@ pub trait FaceWire: FaceSession {
     #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause>;
 
+    /// What a send the link has no room for waits for while other threads read and send beside it,
+    /// once the link wrote what it owes as far as its stack takes it now.
+    #[cfg(wz_link_owes)]
+    fn room_owed(&self) -> RoomOwed {
+        if !self.owes_write() || self.write_owed_now().is_err() {
+            return RoomOwed::Unnamed;
+        }
+        if !self.owes_write() {
+            return RoomOwed::Written;
+        }
+        self.input_wait().map_or(RoomOwed::Unnamed, RoomOwed::On)
+    }
+
     /// Read what the link's stack holds before a wait for its room that nothing reads the link
     /// beside, `by` saying whose wait it is ([`SessionDatagramLink::read_ahead`]), and tell the face's read what the link then holds. The
     /// provided form reads nothing.
@@ -860,7 +882,10 @@ impl<S: FaceSession> LentLink<'_, S> {
         {
             self.session.tell_end();
             self.session.offer_kept();
-            self.facts.fact_close_turn(now_us)
+            match self.session.end_question() {
+                Some(question) => self.facts.fact_asking_turn(&question, false, now_us),
+                None => self.facts.fact_close_turn(now_us),
+            }
         }
         // A build whose every table holds one face drains none beside another: the link's own end
         // is its whole close (`FacePlaces::closes_side_by_side`).
@@ -878,7 +903,10 @@ impl<S: FaceSession> LentLink<'_, S> {
         if !self.session.established() {
             return CloseTurn::Ended;
         }
-        self.facts.fact_read_out_turn(now_us)
+        match self.session.end_question() {
+            Some(question) => self.facts.fact_asking_turn(&question, true, now_us),
+            None => self.facts.fact_read_out_turn(now_us),
+        }
     }
 
     /// [`FaceWire::step_due_ms`].
@@ -3082,10 +3110,10 @@ fn on_link_aside<R: SiteRow>(row: &R, f: &mut dyn FnMut(&LentLink<'_, SessionOf<
 }
 
 /// [`SessionDatagramLink::read_ahead`] of the link placed from `row`, and the face's read told what
-/// the link then holds. Nothing is read while another holder has the place.
+/// the link then holds. Nothing is read while another holder has the place, which answers `held`.
 #[cfg(wz_link_owes)]
-fn look_ahead_at<R: SiteRow>(row: &R, by: ReadBy<'_>) -> Option<bool> {
-    let mut ahead = Some(false);
+fn look_ahead_at<R: SiteRow>(row: &R, by: ReadBy<'_>, held: Option<bool>) -> Option<bool> {
+    let mut ahead = held;
     on_link_aside(row, &mut |link| {
         ahead = link.facts.fact_read_ahead(by);
         tell_held(row.site().facts(), link);
@@ -3096,13 +3124,14 @@ fn look_ahead_at<R: SiteRow>(row: &R, by: ReadBy<'_>) -> Option<bool> {
 /// Read ahead the link placed from `row` for a wait of the thread that holds the face's read
 /// ([`SessionDatagramLink::read_ahead`]), into `store` past the link's own buffer: whether the link
 /// holds input now that the face's read was not told of before, which a wait of another thread's on the
-/// link's stack does not find there.
+/// link's stack does not find there; and whether a wait on that stack would bring it more, `None` where
+/// nothing says so, its peer having left or another holder having the place.
 #[cfg(wz_link_owes)]
-pub fn read_row_ahead<R: SiteRow>(row: &R, store: &dyn InputStore) -> bool {
+pub fn read_row_ahead<R: SiteRow>(row: &R, store: &dyn InputStore) -> (bool, Option<bool>) {
     let facts = row.site().facts();
     let told = facts.read().holds_input;
-    let _ = look_ahead_at(row, ReadBy::Reader(store));
-    !told && facts.read().holds_input
+    let ahead = look_ahead_at(row, ReadBy::Reader(store), None);
+    (!told && facts.read().holds_input, ahead)
 }
 
 /// How a wait made by the one thread that reads its session's links reads them on meanwhile
@@ -3534,7 +3563,7 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
 
     #[cfg(wz_link_owes)]
     fn read_ahead(&self, by: ReadBy<'_>) -> Option<bool> {
-        look_ahead_at(self.row(), by)
+        look_ahead_at(self.row(), by, Some(false))
     }
 
     /// The establishment is read by the holder that tells it, as a close reads it.
@@ -4406,11 +4435,22 @@ pub enum Accepted<M> {
     Refused(usize, LinkOpenError),
 }
 
-/// What a publish that waits for an outbound slot waits on ([`LinkSupervisor::owing_waits`]), in
-/// the publishing thread's own frame: publishes on several threads may wait at once, each with
-/// nothing of the session held, so none shares a buffer of the session's, and none takes one of
-/// the heap. The wait is for the first of them where other threads send and a look is a tick, for
-/// room on any of them where none does, and the write that follows looks at every link,
+/// What a send with no room on a link waits for there ([`FaceWire::room_owed`]).
+#[cfg(wz_link_owes)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoomOwed {
+    /// The room of its stack, waited on by this: the link owes it the rest of a frame.
+    On(WaitOn),
+    /// Nothing: its stack took all the link owed it just now, so there is room to look at.
+    Written,
+    /// What no wait names: the link owes nothing, its stack gives no wait, or its stack failed its
+    /// write, after which a wait for its room ends at once until the read that ends the link.
+    Unnamed,
+}
+
+/// What a publish that waits for an outbound slot waits on where no other thread reads or sends
+/// ([`LinkSupervisor::owing_waits`]), in the publishing thread's own frame, so no wait takes a buffer
+/// of the heap. The wait is for room on any of them, and the write that follows looks at every link,
 /// so the room is the faces a session holds (`MAX_FACES` and the dial role's), each link's ring
 /// its own.
 pub type OwingWaits = BoundedVec<
@@ -6603,32 +6643,6 @@ impl<
         wrote
     }
 
-    /// Each face's link that owes its stack the rest of a frame, the dial role's first. Not one whose
-    /// stack failed its write: it writes nothing more, and a wait for its room ends at once, again and
-    /// again, until the read that ends the link.
-    #[cfg(wz_link_owes)]
-    fn owing<'f, P: FacePlaces<K, N>>(
-        &self,
-        faces: &'f P,
-    ) -> impl Iterator<Item = impl FaceWire + 'f> + 'f
-    where
-        K: 'f,
-        N: 'f,
-    {
-        faces
-            .placed()
-            .filter_map(|(_, place)| place.link.wire())
-            .filter(|wire| wire.owes_write() && wire.write_owed_now().is_ok())
-    }
-
-    /// What a publish that waits for an outbound slot waits on where its look is one link's: the
-    /// first face's link that owes its stack the rest of a frame, the write after the wait
-    /// looking at every link. A link whose stack gives no wait is passed over.
-    #[cfg(wz_link_owes)]
-    pub fn first_owing<P: FacePlaces<K, N>>(&self, faces: &P) -> Option<WaitOn> {
-        self.owing(faces).find_map(|wire| wire.input_wait())
-    }
-
     /// The first face's link that owes its stack the rest of a frame, with what its stack names to
     /// wait on for it (`None` where it names nothing), or `None` where no link owes: what a wait
     /// that ends only once every link wrote all it was handed reads, in one walk of the faces.
@@ -7554,12 +7568,6 @@ mod tests {
         #[cfg(wz_link_owes)]
         fn owing_waits(&self) -> Option<OwingWaits> {
             self.links.owing_waits(&self.table, None)
-        }
-
-        #[cfg(feature = "session-unicast-accept")]
-        #[cfg(wz_link_owes)]
-        fn first_owing(&self) -> Option<WaitOn> {
-            self.links.first_owing(&self.table)
         }
 
         /// The wait a read makes now, put in the reader's rows as a read puts it: the faces'
@@ -10028,6 +10036,10 @@ mod tests {
         }
 
         fn fact_read_out_turn(&self, _now_us: u64) -> CloseTurn {
+            CloseTurn::Ended
+        }
+
+        fn fact_asking_turn(&self, _asks: &CloseQuestion, _reads: bool, _now_us: u64) -> CloseTurn {
             CloseTurn::Ended
         }
 
@@ -16631,11 +16643,6 @@ mod tests {
             owe[..OwingWaits::ROWS.min(owe.len())],
             "the links that owe, for their room"
         );
-        assert_eq!(
-            faces.first_owing(),
-            Some(WaitOn::Socket(3)),
-            "the first link that owes"
-        );
     }
 
     /// A publish waits for the input too of a link that reads ahead beside its wait, and for nothing
@@ -16774,12 +16781,85 @@ mod tests {
             established: true,
             ..ReadFacts::default()
         });
-        let both = |row: &SiteFaceRow| (read_row_ahead(row, &store), take_row_back(row, &store));
+        let both = |row: &SiteFaceRow| {
+            let (told, more) = read_row_ahead(row, &store);
+            (told, more.is_some(), take_row_back(row, &store))
+        };
         let beside = row.site.lend(|_| both(row));
-        assert_eq!(beside, Some((false, false)), "another holder's");
-        assert_eq!(both(row), (true, true));
-        assert_eq!(both(row), (false, true), "told already");
-        assert_eq!(both(site_face_row(None, &end)), (false, false), "no link");
+        assert_eq!(beside, Some((false, false, false)), "another holder's");
+        assert_eq!(both(row), (true, true, true));
+        assert_eq!(both(row), (false, true, true), "told already");
+        assert_eq!(
+            both(site_face_row(None, &end)),
+            (false, false, false),
+            "no link"
+        );
+    }
+
+    /// What a send waits for on a link it has no room on: the room of the stack while the link owes
+    /// it a frame, nothing where the stack takes the last of it as it is asked, and what no wait names
+    /// where the link owes nothing, names no wait, or failed. Turned red by a wait for the room of a
+    /// link whose stack failed its write, which ends at once again and again.
+    #[cfg(wz_link_owes)]
+    #[test]
+    fn a_send_waits_for_the_room_of_a_link_that_goes_on_owing() {
+        struct Owing {
+            left: Cell<u8>,
+            fails: bool,
+            on: Option<WaitOn>,
+        }
+
+        impl SessionDatagramLink for Owing {
+            fn service(&self) {}
+
+            fn next_unit(&self) -> Option<crate::session_drive::HeldUnit> {
+                None
+            }
+
+            fn unit_over(
+                &self,
+                _unit: crate::session_drive::HeldUnit,
+                _after: crate::session_drive::AfterUnit,
+            ) -> bool {
+                false
+            }
+
+            fn owes_write(&self) -> bool {
+                self.left.get() != 0
+            }
+
+            fn write_owed_now(&self) -> Result<(), LostCause> {
+                self.left.set(self.left.get().saturating_sub(1));
+                if self.fails {
+                    return Err(LostCause::PeerClosed);
+                }
+                Ok(())
+            }
+
+            fn input_wait(&self) -> Option<WaitOn> {
+                self.on
+            }
+        }
+
+        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let on = WaitOn::Socket(3);
+        for (left, fails, names, owed) in [
+            (2, false, Some(on), RoomOwed::On(on)),
+            (1, false, Some(on), RoomOwed::Written),
+            (0, false, Some(on), RoomOwed::Unnamed),
+            (2, true, Some(on), RoomOwed::Unnamed),
+            (2, false, None, RoomOwed::Unnamed),
+        ] {
+            let task = local.spawn_local(async { DriverOutcome::Terminated });
+            let link = Owing {
+                left: Cell::new(left),
+                fails,
+                on: names,
+            };
+            let wire = wire_over(session(true, None), task, link);
+            assert_eq!(wire.room_owed(), owed, "{left} left, fails {fails}");
+        }
     }
 
     /// More links owing a write than [`OwingWaits`] holds, each keeping its rest in its own slot,
