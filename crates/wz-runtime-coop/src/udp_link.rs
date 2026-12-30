@@ -6030,7 +6030,10 @@ mod tests {
         );
         assert_eq!(received(&link).as_deref(), Some(&b"early"[..]));
         assert_eq!(link.held::<PostingUdp>().posted_read(), PostedRead::None);
-        assert!(!link.holds_input());
+        assert!(link.holds_input(), "nothing told of one behind it");
+        assert_eq!(received(&link), None, "the next receive posts again");
+        assert_eq!(link.held::<PostingUdp>().posts.get(), 2);
+        assert!(!link.holds_input(), "CONTROL: a posted receive is no input");
         assert_eq!(
             link.held::<PostingUdp>().moved_under.get(),
             0,
