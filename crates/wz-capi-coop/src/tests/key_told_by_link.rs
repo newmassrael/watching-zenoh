@@ -656,7 +656,8 @@ fn a_publishers_own_key_goes_whole_to_the_link_that_was_not_told_it() {
 
 /// Where a router stands beside a peer that holds the dictionary, a publisher on a key of the
 /// dictionary that the program held first, and the router was told for its match, asks both by the
-/// dictionary's id: the peer was told nothing and holds the id all the same. Turned red by an
+/// dictionary's id: the peer was told nothing and holds the id all the same. A router says what an
+/// Interest asks for alone, so another publisher's asks for its subscriber. Turned red by an
 /// Interest whose key goes as the tables name it and not as its link does (`send_interest`).
 #[cfg(all(feature = "shared-key-ids", feature = "query", feature = "queryable"))]
 #[test]
@@ -668,14 +669,14 @@ fn a_dictionarys_key_is_asked_for_by_its_id_where_its_peer_holds_it() {
         let (listener, to) = listening_with(&sim, policy, ids);
         let peer = dials(&sim, &listener, to, 3, 1);
         let router = dials_as(&sim, &listener, to, 4, 2, WhatAmI::Router);
+        publishes(&listener, "lab/other");
         let (_hold, id, _) = held(&listener, "lab/x");
         assert_eq!(id, DICTIONARY_ID, "CONTROL: the dictionary's own id");
+        sim.rest(&listener);
+        let holds = || told(&router).0.contains(&u64::from(id));
+        assert!(!holds(), "CONTROL: told for no match yet");
         declares(&sim, &listener, &router, 1, "lab/**");
-        assert_eq!(
-            told(&router).0,
-            [u64::from(id)],
-            "CONTROL: told for its match"
-        );
+        assert!(holds(), "CONTROL: told for its match");
         publishes(&listener, "lab/x");
         sim.rest(&listener);
         assert_eq!(told(&peer).0, [] as [u64; 0]);
@@ -730,8 +731,9 @@ fn a_group_is_told_a_key_once_with_the_first_link_that_matches() {
     let second_at = SocketAddr::new(host(3), 7447);
     let ran = |seed, announce| {
         let sim = Sim::new(seed);
-        let first = sim.stand_in(CatchAll::None);
-        let second = sim.stand_in_as(second_at, 0xc4, CatchAll::None);
+        // Peers, which declare what no Interest asked for.
+        let [first, second] = [(STAND_IN_AT, 0xc3), (second_at, 0xc4)]
+            .map(|(at, zid)| sim.stand_in_announcing(at, zid, WhatAmI::Peer, CatchAll::None));
         let engine = open_member_under(
             &sim,
             SESSION_HOST,
@@ -749,7 +751,7 @@ fn a_group_is_told_a_key_once_with_the_first_link_that_matches() {
         );
         engine
             .attach_face(&format!("udp/{second_at}"))
-            .expect("the second router is dialled");
+            .expect("the second peer is dialled");
         sim.reads_until(&engine, "both links to be up", || engine.faces_up() == 2);
         sim.rest(&engine);
         let sent = |step: &dyn Fn()| {
