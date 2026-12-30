@@ -6825,7 +6825,7 @@ fn a_members_loss_cuts_the_gets_it_owes_alone() {
     const ENDS: u64 = 1;
     const OWES: u64 = 2;
     const COMES: u64 = 3;
-    const FAR: u64 = 25;
+    const FAR: u64 = 8 * crate::session_tables::get_row::MEMBERS_OVER_BYTES as u64 + 1;
     let mut told = Vec::new();
     for loses in [ENDS, COMES, OWES, FAR] {
         let mut tables = keys_open(latched_tables());

@@ -91,7 +91,7 @@ use wz_session_core::transport_tx::OutboundMessage;
 use wz_session_core::tx_deadline::PushOutcome;
 use {
     super::direct::LinkWord,
-    crate::atomic::{AtomicBool, AtomicUsize, Ordering},
+    crate::atomic::{AtomicU8, Ordering},
     wz_runtime_coop::CoopTime,
     wz_session_core::due_word::DueLend,
     wz_session_core::group_step::{
@@ -665,7 +665,10 @@ const _: () = {
     );
     assert!(size_of::<Option<JoinFacts>>() == 56, "a join's facts");
     assert!(size_of::<RowCells>() == 56, "a group row's cells");
-    assert!(size_of::<MemberPlace>() == 6_248, "a group's member table");
+    // Eight bytes of each of its 32 rows and 48 beside them say what a member's node declared and is
+    // still to say again after a loss, and when it is asked: a group with no router holds no other
+    // record of it, whatever kinds the build declares.
+    assert!(size_of::<MemberPlace>() == 6_552, "a group's member table");
     assert!(size_of::<MemberRejoin>() == 32, "a group's member buffers");
     assert!(size_of::<Option<GroupPlan>>() == 332, "a group's plan");
 };
@@ -1085,20 +1088,22 @@ impl<
 pub(crate) const GROUP_TICK_MS: u32 = 50;
 /// The Interests of members met since the last JOIN, kept in the rows of the group's side
 /// (`TableViewMut::owe_member_interest`): what `RowCells::awaits` says waits for the next.
-pub(super) const AWAITS_ASKS: usize = 1;
+pub(super) const AWAITS_ASKS: u8 = 1;
 /// This session's own ask of what a member met again declared (`GroupFace::ask_returned`).
-pub(super) const AWAITS_OWN_ASK: usize = 2;
+pub(super) const AWAITS_OWN_ASK: u8 = 2;
 /// The session's declarations, told again (`GroupTx::owe_declarations`): what a member whose Interest
 /// no row could keep is told in place of its answer.
-pub(super) const AWAITS_TELLING: usize = 4;
+pub(super) const AWAITS_TELLING: u8 = 4;
 /// The JOIN left, and what waited behind it is to go.
-const JOIN_LEFT: usize = 8;
+const JOIN_LEFT: u8 = 8;
 /// A member met is yet to hear a JOIN of this session, and drops all else it sends.
-const JOIN_AWAITED: usize = 16;
+const JOIN_AWAITED: u8 = 16;
 /// A JOIN left that the member table is yet to be told of (`GroupHost::joined_beside`).
-const JOIN_UNTOLD: usize = 32;
+const JOIN_UNTOLD: u8 = 32;
 /// Beside [`JOIN_AWAITED`]: the next message takes the JOIN ahead however lately the last left.
-const JOIN_SOON: usize = 64;
+const JOIN_SOON: u8 = 64;
+/// A JOIN asked of the session since its last step looked (`RowCells::ask_join`).
+const JOIN_ASKED: u8 = 128;
 /// `GROUP_TICK_MS` on the session's clock, in microseconds: a product the build evaluates, so
 /// one that did not fit a `u64` would not compile.
 const GROUP_TICK_US: u64 = GROUP_TICK_MS as u64 * 1_000;
@@ -1141,20 +1146,18 @@ pub(super) struct RowCells {
     /// group, takes the replies and the Final of that member alone by ([`GroupNotes::sender`]).
     #[cfg(wz_group_senders)]
     sender: Cell<Option<SessionZid>>,
-    /// A JOIN asked of the session since its last step looked ([`Self::ask_join`]): by any holder
-    /// of the row's send place, so a word another thread may write while the session steps.
-    join_asked: AtomicBool,
-    /// Whether a member met waits for a JOIN ([`JOIN_AWAITED`]), and what the group owes behind it
-    /// ([`AWAITS_ASKS`], [`AWAITS_OWN_ASK`], [`AWAITS_TELLING`]), with the marks one that left leaves
-    /// ([`JOIN_LEFT`], [`JOIN_UNTOLD`]). What is owed is marked by a holder of the row's send place, as
+    /// Whether a JOIN is asked of the session ([`JOIN_ASKED`]) or a member met waits for one
+    /// ([`JOIN_AWAITED`]), and what the group owes behind it ([`AWAITS_ASKS`], [`AWAITS_OWN_ASK`],
+    /// [`AWAITS_TELLING`]), with the marks one that left leaves ([`JOIN_LEFT`], [`JOIN_UNTOLD`]): a
+    /// word another thread may write while the session steps. What is asked or owed is marked by a holder of the row's send place, as
     /// one that sends the JOIN is; a member met, under the session's lock alone.
-    awaits: AtomicUsize,
+    awaits: AtomicU8,
     /// Whether a message left the group's frame open for the messages after it
     /// ([`GroupTx::push`]), which the session's next step sends where its try of the row's send
     /// place takes it (`RowSends::tx`): written by holders of that place, so a word another
     /// thread may write while the session steps.
     #[cfg(wz_tx_coalesce)]
-    drive_owed: AtomicBool,
+    drive_owed: crate::atomic::AtomicBool,
     /// What the group's sends dropped, where something reads it.
     #[cfg(any(
         feature = "link-facts",
@@ -1222,10 +1225,9 @@ impl RowCells {
             end_read: Cell::new(false),
             #[cfg(wz_group_senders)]
             sender: Cell::new(None),
-            join_asked: AtomicBool::new(false),
-            awaits: AtomicUsize::new(0),
+            awaits: AtomicU8::new(0),
             #[cfg(wz_tx_coalesce)]
-            drive_owed: AtomicBool::new(false),
+            drive_owed: crate::atomic::AtomicBool::new(false),
             #[cfg(any(
                 feature = "link-facts",
                 feature = "transport-stats",
@@ -1258,7 +1260,6 @@ impl RowCells {
         self.for_room.set(false);
         self.ended.set(None);
         self.end_read.set(false);
-        *self.join_asked.get_mut() = false;
         *self.awaits.get_mut() = 0;
         #[cfg(wz_tx_coalesce)]
         {
@@ -1365,11 +1366,11 @@ impl RowCells {
     /// Ask the session for its JOIN at its next step, beside its cadence, as zenoh-pico's
     /// `zp_send_join` sends one asked of it; asks made before the session steps are one JOIN.
     fn ask_join(&self) {
-        self.join_asked.store(true, Ordering::Release);
+        self.await_join(JOIN_ASKED);
     }
 
     /// Owe `what` behind the JOIN a member met waits for.
-    fn await_join(&self, what: usize) {
+    fn await_join(&self, what: u8) {
         self.awaits.fetch_or(what, Ordering::AcqRel);
     }
 
@@ -1381,18 +1382,18 @@ impl RowCells {
 
     /// Whether any of `what` is marked.
     #[inline(always)]
-    fn awaits(&self, what: usize) -> bool {
+    fn awaits(&self, what: u8) -> bool {
         self.awaits.load(Ordering::Acquire) & what != 0
     }
 
     /// Unmark `what`: what of it was marked.
-    fn take_awaits(&self, what: usize) -> usize {
+    fn take_awaits(&self, what: u8) -> u8 {
         self.awaits.fetch_and(!what, Ordering::AcqRel) & what
     }
 
     /// A JOIN left, `met` where a member met waited for it: what waited behind it goes at the
     /// session's next look.
-    fn note_joined(&self, met: usize) {
+    fn note_joined(&self, met: u8) {
         let behind = AWAITS_ASKS | AWAITS_OWN_ASK | AWAITS_TELLING;
         let left = if self.awaits(behind) { JOIN_LEFT } else { 0 };
         if met | left != 0 {
@@ -1460,7 +1461,7 @@ impl RowCells {
     /// Whether a JOIN was asked since the last look; the look answers the ask. The step looks
     /// before each step of the session.
     fn take_join_ask(&self) -> bool {
-        self.join_asked.swap(false, Ordering::AcqRel)
+        self.take_awaits(JOIN_ASKED) != 0
     }
 
     /// The meter the transport messages the session receives are spaced on.
@@ -5310,6 +5311,7 @@ impl<
 
     /// Whether the node of the member tagged `sender` stands at another address too. Under the session's
     /// lock.
+    #[cfg(feature = "liveliness")]
     #[inline(always)]
     pub(super) fn stands_beside(&self, sender: u64) -> bool {
         self.next_beside(sender, 0).is_some()
@@ -5364,7 +5366,7 @@ impl<
     }
 
     /// Owe `what` behind that JOIN ([`AWAITS_ASKS`], [`AWAITS_OWN_ASK`], [`AWAITS_TELLING`]).
-    pub(super) fn await_join(&self, what: usize) {
+    pub(super) fn await_join(&self, what: u8) {
         self.cells().await_join(what);
     }
 
@@ -5374,7 +5376,7 @@ impl<
     }
 
     /// What waited for a JOIN that left, taken: 0 where none left. Under the row's send place.
-    pub(super) fn take_awaited(&self) -> usize {
+    pub(super) fn take_awaited(&self) -> u8 {
         let behind = AWAITS_ASKS | AWAITS_OWN_ASK | AWAITS_TELLING;
         if self.joined() {
             self.cells().take_awaits(JOIN_LEFT | behind)
@@ -5446,6 +5448,7 @@ impl<
     /// The member whose records are handed under the tag `sender` declared a token by the id of
     /// another it held: it is asked as [`Self::note_handed_on`] says, where nothing is asked of it
     /// yet (`MulticastDispatcher::note_owed`). Under the session's lock.
+    #[cfg(feature = "liveliness")]
     #[cold]
     pub(super) fn note_owed(&self, sender: u64) {
         if let Some((row, table)) = member_row(sender).zip(self.member_table()) {

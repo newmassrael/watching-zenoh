@@ -137,6 +137,8 @@ use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
 use wz_session_core::wire_id::EntityId;
 #[cfg(any(feature = "group", feature = "push", feature = "query"))]
 use wz_session_core::wire_id::ExprId;
+#[cfg(any(feature = "interest-answer", feature = "group"))]
+use wz_session_core::wire_id::{interest_id_as_read, InterestId};
 use wz_session_core::WhatAmI;
 
 #[cfg(all(wz_plans, feature = "group"))]
@@ -4266,7 +4268,8 @@ enum OwedKeyAt {
 /// nothing while it is owed.
 #[cfg(any(feature = "interest-answer", feature = "group"))]
 pub(super) struct OwedAnswer {
-    id: u64,
+    /// The Interest's id, as its asker reads the one it is answered under.
+    id: InterestId,
     /// Whether a member's Interest asks for the key expressions the group is told.
     #[cfg(feature = "group")]
     keyexprs: bool,
@@ -4287,8 +4290,10 @@ pub(super) struct OwedAnswer {
     progress: AnswerProgress,
     /// The member whose Interest a group's answer answers ([`Self::asked_by`]), kept where the
     /// build's domain holds `answer-once`, for the next Interest of that member's id to be known.
+    /// Its tag lies in 32 bits (`wire_id::entity_sender`); a `u64` would align the answer to one even
+    /// where none is kept.
     #[cfg(feature = "group")]
-    asker: [u64; ANSWER_ONCE_ALLOWED as usize],
+    asker: [u32; ANSWER_ONCE_ALLOWED as usize],
 }
 
 /// What a link's read owes the Interests its peer asked: the answer it goes on with (`head`), the
@@ -4426,7 +4431,7 @@ impl OwedAnswer {
         progress: AnswerProgress,
     ) -> bool {
         let kept = owed.insert(Self {
-            id: asked.id,
+            id: interest_id_as_read(asked.id),
             keyexprs: asked.keyexprs,
             subscribers: asked.subscribers,
             queryables: asked.queryables,
@@ -4468,7 +4473,7 @@ impl OwedAnswer {
         } = self;
         let key_text: &KeyexprBuf = key_text;
         let asked = MemberAsk {
-            id: *id,
+            id: u64::from(*id),
             keyexprs: *keyexprs,
             subscribers: *subscribers,
             queryables: *queryables,
@@ -4484,15 +4489,20 @@ impl OwedAnswer {
     /// Note `member` as the member whose Interest it answers, where the build keeps it.
     #[cfg(feature = "group")]
     pub(super) fn asked_by(&mut self, member: u64) {
-        self.asker
-            .fill(wz_session_core::wire_id::sender_tag(member));
+        self.asker.fill(Self::asker_of(member));
+    }
+
+    /// The member of the tag `member` as it is kept ([`Self::asker`]).
+    #[cfg(feature = "group")]
+    fn asker_of(member: u64) -> u32 {
+        wz_session_core::wire_id::sender_tag(member) as u32
     }
 
     /// Whether it answers the Interest `id` of `member` ([`Self::asked_by`]).
     #[cfg(feature = "group")]
     pub(super) fn answers_member(&self, member: u64, id: u64) -> bool {
-        let member = wz_session_core::wire_id::sender_tag(member);
-        self.id == id && self.asker.iter().all(|asker| *asker == member)
+        let member = Self::asker_of(member);
+        self.id == interest_id_as_read(id) && self.asker.iter().all(|asker| *asker == member)
     }
 
     /// Whether `ask` asks what the member's Interest it keeps asks: the same kinds, under the same
@@ -4514,7 +4524,7 @@ impl OwedAnswer {
     #[cfg(all(test, feature = "group"))]
     fn member_ask(&self) -> MemberAsk<'_> {
         MemberAsk {
-            id: self.id,
+            id: u64::from(self.id),
             keyexprs: self.keyexprs,
             subscribers: self.subscribers,
             queryables: self.queryables,
@@ -4532,13 +4542,13 @@ impl OwedAnswer {
     /// The id of the Interest it answers.
     #[cfg(feature = "interest-answer")]
     pub(super) fn id(&self) -> u64 {
-        self.id
+        u64::from(self.id)
     }
 
     /// Whether it answers the Interest `id`, whose end or asking again ends it: not one that takes back
     /// what an ended Interest was told, whose id its asker may give another.
     pub(super) fn answers(&self, id: u64) -> bool {
-        self.id == id && !self.by.is_ended()
+        self.id == interest_id_as_read(id) && !self.by.is_ended()
     }
 
     /// Whether it takes back what an ended Interest was told ([`AggregateBy::Ended`]).
@@ -4566,7 +4576,7 @@ impl OwedAnswer {
         progress: AnswerProgress,
     ) -> bool {
         let kept = owed.insert(Self {
-            id: asked.id,
+            id: interest_id_as_read(asked.id),
             #[cfg(feature = "group")]
             keyexprs: false,
             subscribers: asked.subscribers,
@@ -4604,7 +4614,7 @@ impl OwedAnswer {
     /// asks after is lost with it, and its answer ends.
     pub(super) fn asked<'a>(&'a self, in_row: Option<&'a str>) -> LinkInterest<'a> {
         LinkInterest {
-            id: self.id,
+            id: u64::from(self.id),
             subscribers: self.subscribers,
             queryables: self.queryables,
             tokens: self.tokens,
