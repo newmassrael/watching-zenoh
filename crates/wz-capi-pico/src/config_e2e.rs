@@ -1042,4 +1042,22 @@ mod tests {
         };
         assert_eq!((run("demo/e2e/a"), run("demo/e2e/b")), ((0, 1), (1, 1)));
     }
+
+    /// Each allocation of the table a session is opened with refused alone, at the node that
+    /// publishes and at the one that is supervised: no table is made and the open is answered that
+    /// memory ran out. Turned red by a row, a room, a supervisor's storage or an order of the rows
+    /// whose place ends the program, and by a full heap answered as a catalog refused.
+    #[test]
+    fn a_full_heap_is_answered_by_the_making_of_a_sessions_table() {
+        for node in ["src", "dst"] {
+            let statement = statement(node);
+            let taken = crate::test_heap::each_refused(|given| {
+                let (made, reached) = crate::test_heap::refused_at(given, || {
+                    SessionE2e::make(&statement, E2eClock::Host)
+                });
+                (made.err().unwrap_or(Z_OK), reached)
+            });
+            assert!(taken > 4, "{node}: rows, keys and rooms: {taken}");
+        }
+    }
 }

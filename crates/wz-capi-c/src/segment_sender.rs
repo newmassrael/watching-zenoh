@@ -580,3 +580,125 @@ pub unsafe extern "C" fn wz_capi_c_internal_segment_sender_check(
     // SAFETY: the caller's contract.
     !this_.is_null() && !unsafe { (*this_).handle }.is_null()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::ptr::null_mut;
+
+    use wz_host_test_support::heap_count::refused_at;
+
+    use super::*;
+    use crate::result::WZ_CAPI_C_E_FULL;
+    use crate::string::{null_string, z_string_drop, z_string_loan};
+
+    /// A made-up profile, unlike any deployed header.
+    const PROFILE: &CStr = cr#"{"name":"made-up","segments":{"fields":[
+        {"name":"origin","bytes":2}, {"name":"number","bytes":1},
+        {"name":"size","bytes":3,"order":"little"}, {"name":"at","bytes":3,"order":"little"}],
+        "stream":["origin"],"transfer":"number","total":"size","offset":"at","total_max":1024}}"#;
+
+    /// The sender the door makes of `profile` and its code, handed `refusal`.
+    fn made(
+        profile: &CStr,
+        refusal: *mut z_owned_string_t,
+    ) -> (wz_capi_c_owned_segment_sender_t, ZResult) {
+        let mut this = wz_capi_c_owned_segment_sender_t::null_value();
+        // SAFETY: a local and texts that outlive the call.
+        let code = unsafe {
+            wz_capi_c_segment_sender_new(
+                &mut this,
+                profile.as_ptr(),
+                cr#"{"origin":513}"#.as_ptr(),
+                1,
+                WZ_CAPI_C_SEGMENT_ROLLOVER_REFUSE,
+                refusal,
+            )
+        };
+        (this, code)
+    }
+
+    fn let_go(mut this: wz_capi_c_owned_segment_sender_t) {
+        // SAFETY: a sender of the test's or the null one, let go of once.
+        unsafe { wz_capi_c_segment_sender_drop(core::ptr::from_mut(&mut this).cast()) };
+    }
+
+    /// `door`, handed a refusal's slot, answers `code` and tells why where it is not `Z_OK`; with
+    /// each allocation it asks for refused alone it tells no reason, and answers that code or that
+    /// there is no memory. How many it asks for.
+    fn each_refused(code: ZResult, door: impl Fn(*mut z_owned_string_t) -> ZResult) -> usize {
+        for given in 0.. {
+            let mut refusal = null_string();
+            let (answer, reached) = refused_at(given, || door(&mut refusal));
+            // SAFETY: a local slot, null or holding a string the door made, let go of once.
+            let told = unsafe {
+                let told = crate::string::loaned_string_bytes(z_string_loan(&refusal)).is_some();
+                z_string_drop(core::ptr::from_mut(&mut refusal).cast());
+                told
+            };
+            if !reached {
+                assert_eq!((answer, told), (code, code != Z_OK));
+                return given;
+            }
+            assert!(
+                answer == WZ_CAPI_C_E_FULL || (code != Z_OK && answer == code),
+                "allocation {given}: {answer}"
+            );
+            assert!(!told, "allocation {given}");
+        }
+        unreachable!("a call asks for a bounded number of blocks")
+    }
+
+    /// The maker answers a full heap with nothing made, whether it is the sender, what is read of
+    /// the texts or the reason of a refused one that finds no room. Turned red by a sender or a
+    /// reason whose place ends the program, and by a full heap answered as a text refused.
+    #[test]
+    fn a_full_heap_is_answered_by_the_maker() {
+        let taken = each_refused(Z_OK, |refusal| {
+            let (this, code) = made(PROFILE, refusal);
+            assert_eq!(this.handle.is_null(), code != Z_OK);
+            let_go(this);
+            code
+        });
+        assert!(taken > 1, "the sender and what it reads: {taken}");
+        let taken = each_refused(Z_EPARSE, |refusal| {
+            let (this, code) = made(c"{}", refusal);
+            assert!(this.handle.is_null());
+            code
+        });
+        assert!(taken > 0, "the reason is told");
+    }
+
+    unsafe extern "C" fn refuse_piece(_: *mut c_void, _: *const u8, _: usize) -> ZResult {
+        Z_ENULL
+    }
+
+    /// A message refused, and one whose piece is not taken, keep their code where the heap has no
+    /// room for the reason, which is then not told. Turned red by a reason whose text ends the
+    /// program.
+    #[test]
+    fn a_split_the_heap_has_no_room_to_explain_answers_its_code() {
+        let (this, code) = made(PROFILE, null_mut());
+        assert_eq!(code, Z_OK);
+        let sender = core::ptr::from_ref(&this).cast::<wz_capi_c_loaned_segment_sender_t>();
+        for (chunk_bytes, code) in [(0, Z_EINVAL), (2, Z_ENULL)] {
+            let taken = each_refused(code, |refusal| {
+                // SAFETY: the sender stands for the test, and the message for the call.
+                unsafe {
+                    assert_eq!(wz_capi_c_segment_sender_set(sender, 1), Z_OK);
+                    wz_capi_c_segment_sender_split(
+                        sender,
+                        b"abcd".as_ptr(),
+                        4,
+                        chunk_bytes,
+                        Some(refuse_piece),
+                        null_mut(),
+                        null_mut(),
+                        refusal,
+                    )
+                }
+            });
+            assert!(taken > 0, "the reason is told");
+        }
+        let_go(this);
+    }
+}

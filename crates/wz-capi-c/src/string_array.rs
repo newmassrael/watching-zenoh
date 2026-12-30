@@ -523,4 +523,84 @@ mod tests {
             let _ = &first;
         }
     }
+
+    /// Each allocation of the doors that make an array and add to it refused alone: the array is the
+    /// null one, or keeps the entries it had and answers how many those are. Turned red by a row or
+    /// a text whose place ends the program, and by a copy that leaves an entry out.
+    #[test]
+    fn a_full_heap_is_answered_by_the_arrays_doors() {
+        use wz_host_test_support::heap_count::refused_at;
+
+        type Push =
+            unsafe extern "C" fn(*mut z_loaned_string_array_t, *const z_loaned_string_t) -> usize;
+
+        let text = crate::string::view_string_over("tcp/192.0.2.1:7447");
+        // SAFETY: each array is a local, null or made by a door and let go of once.
+        unsafe {
+            let text = crate::string::z_view_string_loan(&text);
+            let made = || {
+                let mut array = z_owned_string_array_t::null_value();
+                z_string_array_new(&mut array);
+                assert_eq!(
+                    z_string_array_push_by_copy(z_string_array_loan_mut(&mut array), text),
+                    1
+                );
+                array
+            };
+            let let_go = |mut array: z_owned_string_array_t| {
+                z_string_array_drop(core::ptr::from_mut(&mut array).cast());
+            };
+            // How many allocations `run` asks for, the array it answers holding `refused` entries
+            // (none: the null array) where one is refused and `whole` where none is.
+            let each = |refused: Option<usize>,
+                        whole: usize,
+                        run: &dyn Fn(usize) -> (z_owned_string_array_t, bool)|
+             -> usize {
+                for given in 0.. {
+                    let (array, reached) = run(given);
+                    let held = z_internal_string_array_check(&array)
+                        .then(|| z_string_array_len(z_string_array_loan(&array)));
+                    let_go(array);
+                    if !reached {
+                        assert_eq!(held, Some(whole));
+                        return given;
+                    }
+                    assert_eq!(held, refused, "allocation {given}");
+                }
+                unreachable!("a call asks for a bounded number of blocks")
+            };
+            assert!(
+                each(None, 0, &|given| {
+                    let mut array = z_owned_string_array_t::null_value();
+                    let ((), reached) = refused_at(given, || z_string_array_new(&mut array));
+                    (array, reached)
+                }) > 0
+            );
+            for push in [
+                z_string_array_push_by_copy as Push,
+                z_string_array_push_by_alias as Push,
+            ] {
+                assert!(
+                    each(Some(1), 2, &|given| {
+                        let mut array = made();
+                        let at = z_string_array_loan_mut(&mut array);
+                        let (len, reached) = refused_at(given, || push(at, text));
+                        assert_eq!(len, z_string_array_len(at), "the door answers the length");
+                        (array, reached)
+                    }) > 0
+                );
+            }
+            assert!(
+                each(None, 1, &|given| {
+                    let from = made();
+                    let mut array = z_owned_string_array_t::null_value();
+                    let ((), reached) = refused_at(given, || {
+                        z_string_array_clone(&mut array, z_string_array_loan(&from))
+                    });
+                    let_go(from);
+                    (array, reached)
+                }) > 1
+            );
+        }
+    }
 }

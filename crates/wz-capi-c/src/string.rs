@@ -570,3 +570,90 @@ pub unsafe extern "C" fn z_view_string_from_substr(
         Z_OK
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::result::{Z_EINVAL, Z_ENULL};
+    use wz_host_test_support::heap_count::refused_at;
+
+    /// How many allocations `door` asks for, each refused alone in a call of its own that answers
+    /// `code` and leaves the null string, and the call no refusal reaches answering `Z_OK` with
+    /// `text`.
+    fn each_refused(
+        code: ZResult,
+        text: &[u8],
+        door: impl Fn(*mut z_owned_string_t) -> ZResult,
+    ) -> usize {
+        for given in 0.. {
+            let mut made = null_string();
+            let (answer, reached) = refused_at(given, || door(&mut made));
+            // SAFETY: a local slot, null or holding a string the door made, let go of once.
+            unsafe {
+                let told = string_bytes(z_string_loan(&made)).map(<[u8]>::to_vec);
+                z_string_drop(core::ptr::from_mut(&mut made).cast());
+                if !reached {
+                    assert_eq!((answer, told.as_deref()), (Z_OK, Some(text)));
+                    return given;
+                }
+                assert_eq!((answer, told), (code, None), "allocation {given}");
+            }
+        }
+        unreachable!("a call asks for a bounded number of blocks")
+    }
+
+    /// The doors that copy a text answer a full heap and leave the null string, and one that
+    /// answers nothing leaves it alone. Turned red by a copy that ends the program.
+    #[test]
+    fn a_full_heap_is_answered_by_the_doors_that_copy_a_text() {
+        let text = c"tcp/192.0.2.1:7447";
+        let bytes = text.to_bytes();
+        // SAFETY: the texts stand for the test, and each slot is the helper's own.
+        unsafe {
+            assert!(
+                each_refused(Z_EINVAL, bytes, |made| {
+                    z_string_copy_from_str(made, text.as_ptr())
+                }) > 0
+            );
+            assert!(
+                each_refused(Z_EINVAL, &bytes[..3], |made| {
+                    z_string_copy_from_substr(made, text.as_ptr(), 3)
+                }) > 0
+            );
+            assert!(
+                each_refused(Z_EINVAL, bytes, |made| {
+                    z_string_from_str(made, text.as_ptr().cast_mut(), None, core::ptr::null_mut())
+                }) > 0
+            );
+            let mut view = view_string_over("");
+            assert_eq!(z_view_string_from_str(&mut view, text.as_ptr()), Z_OK);
+            // The door that answers nothing says it by the string it leaves.
+            assert!(
+                each_refused(Z_ENULL, bytes, |made| {
+                    z_string_clone(made, z_view_string_loan(&view));
+                    match z_internal_string_check(made) {
+                        true => Z_OK,
+                        false => Z_ENULL,
+                    }
+                }) > 0
+            );
+        }
+    }
+
+    /// The empty string asks the heap for nothing, so it is made whatever the heap holds, and it
+    /// checks as a string, ends in a NUL and is let go of. Turned red by an empty string of a block
+    /// of its own.
+    #[test]
+    fn the_empty_string_takes_no_memory() {
+        let taken = each_refused(Z_EINVAL, b"", |made| {
+            // SAFETY: the helper's slot.
+            unsafe {
+                z_string_empty(made);
+                assert!(z_internal_string_check(made));
+                assert_eq!(*z_string_data(z_string_loan(made)), 0);
+            }
+            Z_OK
+        });
+        assert_eq!(taken, 0);
+    }
+}

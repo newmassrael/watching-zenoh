@@ -1001,4 +1001,81 @@ mod tests {
             );
         }
     }
+
+    /// How many times [`count_refused_drop`] ran.
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
+    static REFUSED_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+    /// The drop of the closures the refused declarations take.
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
+    unsafe extern "C" fn count_refused_drop(_context: *mut c_void) {
+        REFUSED_DROPS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Each allocation of a subscriber's declaration refused alone: the door answers that nothing
+    /// can be declared, leaves the null subscriber and has run the closure's drop once; with room it
+    /// declares. Turned red by a closure or a handle whose place ends the program, and by a
+    /// refusal past the engine's row that leaves the row declared.
+    #[cfg(all(feature = "peer", feature = "listen-in-background"))]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
+    fn a_full_heap_is_answered_by_the_subscribers_declaration() {
+        use crate::abi::z_view_keyexpr_t;
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::session::quiet_peer::{close, open};
+        use crate::session::z_session_loan;
+        use wz_host_test_support::heap_count::refused_at;
+
+        // SAFETY: a session, a key view, closures and subscribers this test makes, each a local
+        // moved once.
+        unsafe {
+            let session = open();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut view, c"wz/sub/full".as_ptr()),
+                Z_OK
+            );
+            for given in 0.. {
+                let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+                z_closure_sample(
+                    &mut closure,
+                    None,
+                    Some(count_refused_drop),
+                    std::ptr::null_mut(),
+                );
+                let mut owned: z_owned_subscriber_t = std::mem::zeroed();
+                let before = REFUSED_DROPS.load(Ordering::SeqCst);
+                let (code, reached) = refused_at(given, || {
+                    z_declare_subscriber(
+                        z_session_loan(&session),
+                        &mut owned,
+                        z_view_keyexpr_loan(&view),
+                        (&mut closure as *mut z_owned_closure_sample_t)
+                            .cast::<z_moved_closure_sample_t>(),
+                        std::ptr::null_mut(),
+                    )
+                });
+                let dropped = REFUSED_DROPS.load(Ordering::SeqCst) - before;
+                let declared = z_internal_subscriber_check(&owned);
+                z_undeclare_subscriber(
+                    (&mut owned as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>(),
+                );
+                if !reached {
+                    assert_eq!((code, declared, dropped), (Z_OK, true, 0));
+                    assert!(given > 0, "a subscriber made of no memory");
+                    break;
+                }
+                assert_eq!(
+                    (code, declared, dropped),
+                    (Z_EUNAVAILABLE, false, 1),
+                    "allocation {given}"
+                );
+            }
+            close(session);
+        }
+    }
 }
