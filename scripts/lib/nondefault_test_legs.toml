@@ -7260,9 +7260,15 @@
 
 # The same module in a build with the key ids a config states (`shared-key-ids`): the door's
 # reading of `zext/key-ids` against the tree reader, and the arms that capability turns on in the
-# other tests of the module, are compiled in no other build, so no row above runs them.
+# other tests of the module, are compiled in no other build, so no row above runs them. And with
+# each table a document may state beside it, whose copies a heap with no room refuses whole.
 "wz-capi-pico:config_policy::tests:::a6e132d1" = "wz-capi-pico|hook|config_policy::tests::|"
 "wz-capi-pico:config_policy::tests:::a6e132d1 config-document" = ""
+"wz-capi-pico:config_policy::tests:::a6e132d1 entity-link-table" = ""
+"wz-capi-pico:config_policy::tests:::a6e132d1 group-key-form" = ""
+"wz-capi-pico:config_policy::tests:::a6e132d1 link-settings" = ""
+"wz-capi-pico:config_policy::tests:::a6e132d1 listen-set" = ""
+"wz-capi-pico:config_policy::tests:::a6e132d1 session-groups" = ""
 "wz-capi-pico:config_policy::tests:::a6e132d1 shared-key-ids" = ""
 "wz-capi-pico:config_policy::tests:::f5c1be69" = "wz-capi-pico|hook|config_policy::tests::|"
 "wz-capi-pico:config_policy::tests:::f5c1be69 config-document" = ""
@@ -9166,10 +9172,14 @@
 "wz-capi-pico:serde:::7a87c73a serialize-quota" = ""
 
 # What an open answers for the endpoints it refuses as it reads them, where an endpoint states
-# what is its link's own (`link-settings`) and its times (`link-times`).
-"wz-capi-pico:session::endpoint_refusal_order_tests:::0716fbd6" = "wz-capi-pico|hook|session::endpoint_refusal_order_tests::|"
-"wz-capi-pico:session::endpoint_refusal_order_tests:::0716fbd6 link-settings" = ""
-"wz-capi-pico:session::endpoint_refusal_order_tests:::0716fbd6 link-times" = ""
+# what is its link's own (`link-settings`) and its times (`link-times`), and where a document names
+# a set of listeners (`listen-set`) and groups beside them (`session-groups`).
+"wz-capi-pico:session::endpoint_refusal_order_tests:::7df2d1d9" = "wz-capi-pico|hook|session::endpoint_refusal_order_tests::|"
+"wz-capi-pico:session::endpoint_refusal_order_tests:::7df2d1d9 config-document" = ""
+"wz-capi-pico:session::endpoint_refusal_order_tests:::7df2d1d9 link-settings" = ""
+"wz-capi-pico:session::endpoint_refusal_order_tests:::7df2d1d9 link-times" = ""
+"wz-capi-pico:session::endpoint_refusal_order_tests:::7df2d1d9 listen-set" = ""
+"wz-capi-pico:session::endpoint_refusal_order_tests:::7df2d1d9 session-groups" = ""
 
 # The secure channels an open makes for links over the host's sockets, over a program's transport
 # (`app-transport`) with none of them, one riding both stacks (`link-settings`), and with
@@ -10879,6 +10889,11 @@
 "wz-runtime-posix:--test=stream:729250be" = "wz-runtime-posix|hook|--test=stream|"
 "wz-runtime-posix:--test=stream:729250be link-socket-place" = ""
 
+# What asks an interface by a socket of its own, where the system gives none
+# (`interface-list-no-heap`).
+"wz-runtime-posix:interfaces::asked::tests:::bcce8e94" = "wz-runtime-posix|hook|interfaces::asked::tests::|"
+"wz-runtime-posix:interfaces::asked::tests:::bcce8e94 interface-list-no-heap" = ""
+
 # The host's interfaces read off netlink into a buffer of the caller (`interface-list-no-heap`).
 "wz-runtime-posix:interfaces::netlink::tests:::dad002a1" = "wz-runtime-posix|hook|interfaces::netlink::tests::|"
 "wz-runtime-posix:interfaces::netlink::tests:::dad002a1 group-own-source-filter" = ""
@@ -11884,6 +11899,10 @@
 "wz-session-core:files::handshake:::7837edb8 transport-multilink" = ""
 "wz-session-core:files::handshake:::7837edb8 transport-qos" = ""
 "wz-session-core:files::handshake:::7837edb8 transport-stats" = ""
+
+# What a message's number of its own costs it in frames (`group-link-once`).
+"wz-session-core:frame_encode::costs_a_frame_tests:::038a476c" = "wz-session-core|hook|frame_encode::costs_a_frame_tests::|"
+"wz-session-core:frame_encode::costs_a_frame_tests:::038a476c group-link-once" = ""
 
 # A group endpoint's keys zenoh-pico's multicast link does not read left out
 # (`multicast-locator-keys`, a default of the crate), as the zenoh-pico preset builds the session
@@ -13615,6 +13634,10 @@
 # A get narrowed to one node takes that member's replies and Final alone (`addressed-gets`).
 "wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b" = "wz-session-core|hook|session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone|"
 "wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b addressed-gets" = ""
+
+# What a member that reads no list of the session's is owed of a get (`group-key-form`).
+"wz-session-core:session_tables::tests::a_member_of_another_list_owes_no_more_past_its_final:b322dcbd" = "wz-session-core|hook|session_tables::tests::a_member_of_another_list_owes_no_more_past_its_final|"
+"wz-session-core:session_tables::tests::a_member_of_another_list_owes_no_more_past_its_final:b322dcbd group-key-form" = ""
 "wz-session-core:session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends:211b4742" = "wz-session-core|hook|session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends|"
 "wz-session-core:session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends:211b4742 carries-interest-answer" = ""
 "wz-session-core:session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends:211b4742 declare-subscriber" = ""
@@ -13674,6 +13697,13 @@
 "wz-session-core:session_tables::told::tests::entity_change:::be6e7bab declare-subscriber" = ""
 "wz-session-core:session_tables::told::tests::entity_change:::be6e7bab entity-change" = ""
 
+# How a group is named a key by the list of its members, and how a member's number is read
+# (`group-key-form`), and what a peer that announced no dictionary is owed (`declare-keyexpr`).
+"wz-session-core:shared_key_ids:::4209ac9d" = "wz-session-core|hook|shared_key_ids::|"
+"wz-session-core:shared_key_ids:::4209ac9d carries-group-key-form" = ""
+"wz-session-core:shared_key_ids:::4209ac9d declare-keyexpr" = ""
+"wz-session-core:shared_key_ids:::4209ac9d group-key-form" = ""
+
 # The key ids every node of a deployment shares and the reader of a document's `zext/key-ids`
 # (`shared_key_ids`, a module built with `shared-key-ids` alone). Pure functions over a
 # dictionary and a parsed document; the filter is the module path. Its reply-frame tests also
@@ -13682,12 +13712,6 @@
 "wz-session-core:shared_key_ids:::42d6c4ac codec-response" = ""
 "wz-session-core:shared_key_ids:::42d6c4ac pubsub-put" = ""
 "wz-session-core:shared_key_ids:::42d6c4ac shared-key-ids" = ""
-
-# How a group is named a key by the list of its members, and how a member's number is read
-# (`group-key-form`).
-"wz-session-core:shared_key_ids:::678d01a6" = "wz-session-core|hook|shared_key_ids::|"
-"wz-session-core:shared_key_ids:::678d01a6 carries-group-key-form" = ""
-"wz-session-core:shared_key_ids:::678d01a6 group-key-form" = ""
 
 # The key-wire forms where the build carries `south-on-interest` (`shared_key_ids::forms_tests`,
 # `keyexpr-declare-on-interest` and its carrier): a link told a declaration at its first use is
