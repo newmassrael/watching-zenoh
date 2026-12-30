@@ -3413,7 +3413,9 @@ mod models {
     /// A get of a session opened on a time base the program supplies: its timeout is of the
     /// program's time, so the get is not ended while that time stands still though the model's
     /// clock runs three times past it, and it ends once the program's time passes it and the
-    /// program says so, at once, not at the read task's next wake of its own.
+    /// program says so, at once, not at the read task's next wake of its own, the error that says
+    /// its deadline handed before its end. Turned red by a get ended on another clock, or by one
+    /// ended short with nothing said.
     #[test]
     #[cfg(feature = "link-tcp")]
     fn a_get_on_a_time_base_ends_only_when_the_programs_time_passes_its_timeout() {
@@ -3469,9 +3471,13 @@ mod models {
                 let asked = ask(&asking);
                 wz_host_sync::sleep_ms(3 * GET_TIMEOUT_MS);
                 assert_eq!(
-                    asked.completions.load(Ordering::SeqCst),
-                    0,
-                    "the model's clock ended a get whose timeout is of the program's time"
+                    (
+                        asked.replies.load(Ordering::SeqCst),
+                        asked.completions.load(Ordering::SeqCst)
+                    ),
+                    (0, 0),
+                    "the model's clock ended a get whose timeout is of the program's time \
+                     (replies, ends)"
                 );
                 time.store((GET_TIMEOUT_MS + 100) * 1_000_000, Ordering::SeqCst);
                 let told_ns = model::now_ns();
@@ -3489,9 +3495,13 @@ mod models {
                     "the program's word ended the wait {took_ms} ms late, not at once"
                 );
                 assert_eq!(
-                    asked.replies.load(Ordering::SeqCst),
-                    0,
-                    "a silent peer answered"
+                    (
+                        asked.replies.load(Ordering::SeqCst),
+                        asked.said.load(Ordering::SeqCst)
+                    ),
+                    (1, 0),
+                    "the error that says the deadline, and nothing of a silent peer \
+                     (replies, those of the peer)"
                 );
                 let_queries_go(keeper, queryable);
                 close(asking);
