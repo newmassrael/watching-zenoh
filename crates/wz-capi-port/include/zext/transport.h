@@ -68,7 +68,7 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
 #define ZEXT_LINK_CAUSE_CLOSED_HERE ((zext_link_cause_kind_t)7) /* the session
                     closed it in order, or gave up waiting for that close to
                     end */
-/* 8 to 19 and 64 to 72, since revision @abi-revision(call-cause). Told in
+/* 8 to 20 and 64 to 72, since revision @abi-revision(call-cause). Told in
  * builds with call-cause: without it a link's end is told as _CLOSED_BY_PEER
  * or _OTHER, as before. */
 #define ZEXT_LINK_CAUSE_OVERREAD ((zext_cause_kind_t)8) /* the program's
@@ -82,7 +82,7 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
 #define ZEXT_LINK_CAUSE_BROKEN_STATE ((zext_cause_kind_t)10) /* the library
                     found its own record of the link in disagreement and ended
                     the link: a defect of the library, no act of the peer's */
-/* 11 to 17 and 19: why an endpoint came to no link; _REFUSED, _TIMEOUT and
+/* 11 to 17, 19 and 20: why an endpoint came to no link; _REFUSED, _TIMEOUT and
  * _UNREACHABLE are told of one too, _TIMEOUT where nothing answered the dial or
  * its handshake in time. */
 #define ZEXT_LINK_CAUSE_NAME_NOT_FOUND ((zext_cause_kind_t)11) /* the host name
@@ -132,6 +132,11 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
                     peer opened, and its last answer to the handshake did not
                     come: what came in its place is sent only once a session
                     stands. The same peer answers another dial anew */
+#define ZEXT_LINK_CAUSE_OLD_SESSION ((zext_cause_kind_t)20) /* an endpoint: over
+                    udp/ or dtls/, the peer still held a session of a node that
+                    is gone and had this node's address, and passed over the
+                    dial. The dial ended that session: the same peer answers
+                    another one anew */
 /* 64 to 72: causes of a call; no link ends for one of them. An endpoint comes to
  * no link for _NO_ENTROPY, and one added to a session that stood for
  * _ENTITY_LIMIT, the session holding as many links as it may, or _WRONG_STATE,

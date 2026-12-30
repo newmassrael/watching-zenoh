@@ -377,6 +377,7 @@ impl Refusal {
             Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer) => LinkCauseKind::PeerRefused,
             Refusal::HandshakeClosed(_) => LinkCauseKind::AnswerRefused,
             Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost) => LinkCauseKind::AnswerLost,
+            Refusal::HandshakeEnded(HandshakeLoss::SessionHeld) => LinkCauseKind::OldSession,
             Refusal::HandshakeEnded(how) if how.is_refusal() => LinkCauseKind::AnswerRefused,
             Refusal::ScoutNotSent | Refusal::ScoutSocketsLost | Refusal::GroupLinkDidNotOpen => {
                 LinkCauseKind::NoSocket
@@ -1187,6 +1188,10 @@ mod tests {
                 Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost),
                 LinkCauseKind::AnswerLost,
             ),
+            (
+                Refusal::HandshakeEnded(HandshakeLoss::SessionHeld),
+                LinkCauseKind::OldSession,
+            ),
             (Refusal::GroupLinkDidNotOpen, LinkCauseKind::NoSocket),
             (Refusal::ScoutNotSent, LinkCauseKind::NoSocket),
             (Refusal::ScoutSocketsLost, LinkCauseKind::NoSocket),
@@ -1245,6 +1250,7 @@ mod tests {
         for (how, kind) in [
             (HandshakeLoss::PatchRefused, LinkCauseKind::AnswerRefused),
             (HandshakeLoss::OpenAckLost, LinkCauseKind::AnswerLost),
+            (HandshakeLoss::SessionHeld, LinkCauseKind::OldSession),
         ] {
             assert_eq!(
                 Refusal::HandshakeEnded(how)
