@@ -400,9 +400,9 @@ pub unsafe extern "C" fn wz_capi_c_segment_sender_put(
             // SAFETY: the caller's contract for `publisher` and the timestamp; the
             // payload is moved into the put on every path.
             let put = unsafe {
-                put_answering(publisher, &mut moved, &mut opts, |why| {
+                put_answering(publisher, &mut moved, &mut opts, |why, unsent| {
                     let in_part = matches!(why, wz_capi_port::FanoutError::TookInPart);
-                    let code = publish_refusal(why);
+                    let code = publish_refusal(why, unsent);
                     if !in_part {
                         return code;
                     }

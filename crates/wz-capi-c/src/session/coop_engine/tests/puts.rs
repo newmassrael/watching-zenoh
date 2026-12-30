@@ -1198,3 +1198,90 @@ fn a_put_by_a_key_joined_to_a_declared_one_reaches_the_whole_key() {
     undeclare_subscriber(head);
     world.end([client, peer]);
 }
+
+/// What a client answers once its one link is lost, to a put and a delete of its own and of its
+/// publisher, is what `send-without-link` says: success under `accept`, the value this ABI opens at,
+/// as zenoh-c's put is told nothing of a link that failed under it (`zenoh-c/src/put.rs` @
+/// `Ok(_) => result::Z_OK,`), and a failed write under `refuse`. CONTROL: over the link each is
+/// answered as sent under either. Turned red by a door that answers a lost link as success whatever
+/// the session states, or by a publisher that keeps nothing of what its session states.
+#[cfg(feature = "time-base")]
+#[test]
+fn a_write_after_the_one_link_was_lost_is_answered_as_the_session_states() {
+    use wz_session_core::policy::{Original, SendWithoutLink};
+
+    let endpoint = || format!("[\"{}\"]", World::locator(0));
+    let stated = [
+        (None, true),
+        (
+            Some(SendWithoutLink::Accept),
+            SendWithoutLink::MAY_ACCEPT_UNLINKED,
+        ),
+        (
+            Some(SendWithoutLink::Refuse),
+            SendWithoutLink::MAY_REFUSE_UNLINKED,
+        ),
+    ];
+    for (unsent, _) in stated.into_iter().filter(|(_, built)| *built) {
+        // A session that states none runs under this ABI's own value.
+        let runs = unsent.unwrap_or(SendWithoutLink::of_original(Original::ZenohC));
+        let told = match runs {
+            SendWithoutLink::Accept => Z_OK,
+            SendWithoutLink::Refuse => crate::result::Z_EGENERIC,
+        };
+        let world = World::new();
+        let hub = world.opened(
+            &[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint()),
+            ],
+            "the hub listens",
+        );
+        let mut entries = vec![
+            ("mode", "\"client\"".to_owned()),
+            ("connect/endpoints", endpoint()),
+        ];
+        entries.extend(unsent.map(|unsent| {
+            (
+                "zext/policies/send-without-link",
+                format!("\"{}\"", unsent.id()),
+            )
+        }));
+        let client = world.opened(&entries, "the client dials the hub");
+        world.turns_to_rest();
+        let publisher = publisher_of(&client, CROSSING);
+        world.turns_to_rest();
+        let writes = || {
+            on_key(CROSSING, |ke| {
+                let mut payloads = [payload_of(1), payload_of(1)];
+                let [own, published] = payloads.each_mut().map(|payload| {
+                    std::ptr::from_mut(payload).cast::<crate::abi::z_moved_bytes_t>()
+                });
+                // SAFETY: the session and the publisher stand for the calls, and each payload is a
+                // local moved in once.
+                unsafe {
+                    let session = z_session_loan(&*client);
+                    let publisher = crate::publisher::z_publisher_loan(&publisher);
+                    [
+                        crate::put::z_put(session, ke, own, std::ptr::null_mut()),
+                        crate::put::z_delete(session, ke, std::ptr::null_mut()),
+                        crate::publisher::z_publisher_put(
+                            publisher,
+                            published,
+                            std::ptr::null_mut(),
+                        ),
+                        crate::publisher::z_publisher_delete(publisher, std::ptr::null_mut()),
+                    ]
+                }
+            })
+        };
+        assert_eq!(writes(), [Z_OK; 4], "CONTROL: {unsent:?}");
+        world.turns_to_rest();
+        world.let_go([hub]);
+        world.turns_to_rest();
+        assert_eq!(world.streams().1, 0, "CONTROL: the link is lost");
+        assert_eq!(writes(), [told; 4], "{unsent:?}");
+        undeclare_publisher(publisher);
+        world.end([client]);
+    }
+}
