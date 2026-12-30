@@ -9348,7 +9348,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         return match kept {
                             Ok(()) => ReplyAdmitted::Held,
                             Err(_) => {
-                                row.cut(GetFate::Short);
+                                Self::cut_get(row, GetFate::Short);
                                 ReplyAdmitted::Lost
                             }
                         };
@@ -9418,7 +9418,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) {
         let get = self.get_answered(handle, answers, at, member);
         if let Some(row) = get.and_then(|get| self.kept_pending_get(get)) {
-            row.cut(GetFate::Short);
+            Self::cut_get(row, GetFate::Short);
         }
     }
 
@@ -9486,7 +9486,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             #[cfg(not(feature = "session-multicast"))]
             let over = false;
             if !over && row.owed.owes(at) && row.answered_by(member) {
-                row.cut(GetFate::Holed);
+                Self::cut_get(row, GetFate::Holed);
             }
         }
     }
@@ -9671,7 +9671,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return None;
         }
         if let Some(why) = cut {
-            row.cut(why);
+            Self::cut_get(row, why);
         }
         if !row.owed.is_empty() {
             return Some(LegEnded::Owed);
@@ -9826,6 +9826,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let mut cursor = 0;
         while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
             self.end_member(handle, at, sender);
+        }
+    }
+
+    /// A peer of the standing get `row` will send it no Final, or a reply of one was lost, for `why`
+    /// ([`GetRow::cut`]): kept apart too where a get of a column reads one face's answer alone
+    /// ([`Self::heard_of_face`]), but for a link that went or never came, which takes nothing from
+    /// another face's.
+    fn cut_get(row: &PendingGet<F, P>, why: GetFate) {
+        row.cut(why);
+        #[cfg(feature = "storage-profile")]
+        if F::PATIENCE_TICKS != 0 && !matches!(why, GetFate::Lost | GetFate::Unlinked) {
+            row.lack();
         }
     }
 
