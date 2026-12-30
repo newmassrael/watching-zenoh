@@ -6566,6 +6566,143 @@ fn an_answer_takes_its_gets_call_or_a_place_beside_it_before_it_is_read() {
     ));
 }
 
+/// What the queries of a column were answered by one face is told of that face alone: whole once it owes
+/// none of them, whatever another owes or lost, and once no call hands or is waited for by a reply. One
+/// of another owner is not read. Turned red by an answer told of before each reply of it was handed, or
+/// held up by another face's.
+#[cfg(feature = "storage-profile")]
+#[test]
+fn a_face_is_heard_apart_from_every_other() {
+    use crate::get_legs::LegOwes;
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    const HEARD: usize = 3;
+    const SILENT: usize = 5;
+    const LOST: usize = 7;
+    let mut tables = keys_open(latched_tables());
+    let place = 7u32;
+    let column = GetsOwner::of_column(&place, 100);
+    let ask = |tables: &mut LatchedTables, owner| {
+        let get = tables
+            .reserve_get(&PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                deadline: u64::MAX,
+            })
+            .unwrap()
+            .fill(
+                latched(1),
+                false,
+                owner,
+                &[],
+                #[cfg(feature = "pubsub-ts-stack")]
+                None,
+            )
+            .0
+            .handle;
+        for at in [HEARD, SILENT, LOST] {
+            assert!(tables.owe_leg(get, at, LegOwes::Final));
+        }
+        get
+    };
+    let (first, second) = (
+        ask(&mut tables, Some(column)),
+        ask(&mut tables, Some(column)),
+    );
+    let program = ask(&mut tables, None);
+    assert!(tables.is_columns_query(first) && !tables.is_columns_query(program));
+    assert_eq!(tables.heard_of_face(column, HEARD), FaceHeard::InPart);
+    assert_eq!(tables.answer_leg(first, HEARD), Some(LegEnded::Owed));
+    assert_eq!(
+        tables.heard_of_face(column, HEARD),
+        FaceHeard::InPart,
+        "it owes the other"
+    );
+    assert_eq!(tables.answer_leg(second, HEARD), Some(LegEnded::Owed));
+    assert_eq!(tables.heard_of_face(column, HEARD), FaceHeard::Whole);
+    tables.lose_face_legs(LOST);
+    assert_eq!(tables.heard_of_face(column, HEARD), FaceHeard::Whole);
+    assert_eq!(tables.heard_of_face(column, SILENT), FaceHeard::InPart);
+
+    let admit = |tables: &mut LatchedTables| {
+        let reply = ReplyRef::new(0, "k", ReplyKind::Put, b"1");
+        tables.admit_reply(first, GetKind::Query, SILENT, &reply)
+    };
+    let ReplyAdmitted::Passed(Some(call)) = admit(&mut tables) else {
+        panic!("CONTROL: no call runs, so the reply is handed at once");
+    };
+    assert_eq!(tables.heard_of_face(column, HEARD), FaceHeard::BehindACall);
+    assert!(matches!(admit(&mut tables), ReplyAdmitted::Held));
+    // SAFETY: as in [`ended`].
+    assert_eq!(
+        unsafe { call.finish() },
+        crate::row_callback::Finish::Again,
+        "one waits"
+    );
+    assert_eq!(tables.heard_of_face(column, HEARD), FaceHeard::BehindACall);
+    let waited = tables.take_waiting().expect("the one that waited");
+    assert_eq!(tables.heard_of_face(column, HEARD), FaceHeard::BehindACall);
+    // SAFETY: as above, and the row lent is read no more.
+    unsafe {
+        let end = waited.call.finish();
+        assert_eq!(end, crate::row_callback::Finish::Again, "asked beside it");
+        waited.held.give_back();
+    }
+    assert_eq!(tables.heard_of_face(column, HEARD), FaceHeard::Whole);
+}
+
+/// Nothing a face answered is whole to a column whose query lacks a part of an answer, a face not asked
+/// or a reply lost, though a link lost before cut the query first. The CONTROL is the lost link alone.
+/// Turned red by the first cut read as the only one (`SessionTables::cut_get`).
+#[cfg(feature = "storage-profile")]
+#[test]
+fn a_part_of_an_answer_lost_is_not_hidden_by_a_link_lost_before() {
+    use crate::get_legs::LegOwes;
+    let place = 7u32;
+    let column = GetsOwner::of_column(&place, 100);
+    for lost in [false, true] {
+        let mut tables = keys_open(of_build::<Calls>());
+        let get = tables
+            .reserve_get(&PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                deadline: u64::MAX,
+            })
+            .unwrap()
+            .fill(
+                1,
+                false,
+                Some(column),
+                &[],
+                #[cfg(feature = "pubsub-ts-stack")]
+                None,
+            )
+            .0
+            .handle;
+        for at in [3, 5, 7] {
+            assert!(tables.owe_leg(get, at, LegOwes::Final));
+        }
+        tables.lose_face_legs(7);
+        if lost {
+            tables.lose_reply(get, GetKind::Query, 3, None);
+        }
+        assert_eq!(tables.answer_leg(get, 3), Some(LegEnded::Owed));
+        let heard = if lost {
+            FaceHeard::InPart
+        } else {
+            FaceHeard::Whole
+        };
+        assert_eq!(tables.heard_of_face(column, 3), heard);
+        assert_eq!(tables.answer_leg(get, 5), Some(LegEnded::Over));
+        assert_eq!(
+            tables.kept_pending_get(get).map(|row| row.fate()),
+            Some(GetFate::Lost),
+            "what cut it first"
+        );
+    }
+}
+
 /// A reply let through while a call of its get runs waits for that call's end, which answers that
 /// more is owed, and is then taken with those that came after it, in their order, in one call; a
 /// get ended meanwhile is left to the taker, and handed its end after them. The CONTROL is the first
@@ -6693,7 +6830,7 @@ fn a_reply_with_no_room_to_wait_is_told_of_at_the_gets_end() {
         }
         assert!(matches!(
             tables.admit_reply(get, GetKind::Query, ASKED_AT, &reply),
-            ReplyAdmitted::Dropped
+            ReplyAdmitted::Lost
         ));
         match ends {
             Ends::Answered => {

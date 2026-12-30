@@ -144,6 +144,13 @@ pub enum GetFate {
 /// none is left.
 const CUT: u8 = 0x10;
 
+/// Beside what the byte of a get says of its end, that a face it was to be asked of was not asked, or a
+/// reply of one was lost or may have been, whatever cut it first ([`GetRow::lacks_some`]).
+#[cfg(feature = "storage-profile")]
+const LACKS: u8 = 0x20;
+#[cfg(not(feature = "storage-profile"))]
+const LACKS: u8 = 0;
+
 /// The byte of a standing get that will end [`GetFate::Unlinked`] if nobody answers it.
 const UNLINKED: u8 = CUT | GetFate::Unlinked as u8;
 
@@ -249,7 +256,7 @@ impl FateCell {
         if MAY_TELL_CUT {
             let byte = self.0.load(Ordering::Relaxed);
             if byte & CUT != 0 {
-                return GetFate::of(byte & !CUT);
+                return GetFate::of(byte & !(CUT | LACKS));
             }
         }
         GetFate::Answered
@@ -536,16 +543,21 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         }
     }
 
+    /// A face the standing get was to be asked of was not asked, or a reply of one was lost or may have
+    /// been, said after [`Self::cut`], which keeps the first word alone.
+    #[cfg(feature = "storage-profile")]
+    pub(super) fn lack(&self) {
+        let byte = self.fate.0.load(Ordering::Relaxed);
+        if GetFate::of(byte) == GetFate::Standing {
+            self.fate.0.store(byte | LACKS, Ordering::Relaxed);
+        }
+    }
+
     /// Whether a face the standing get was to be asked of was not asked, or a reply of one was lost or
     /// may have been: what a face that owes it no Final sent may not be all it had to say.
     #[cfg(feature = "storage-profile")]
     pub(super) fn lacks_some(&self) -> bool {
-        let byte = self.fate.0.load(Ordering::Relaxed);
-        byte & CUT != 0
-            && matches!(
-                GetFate::of(byte & !CUT),
-                GetFate::Unasked | GetFate::Short | GetFate::Holed
-            )
+        self.fate.0.load(Ordering::Relaxed) & LACKS != 0
     }
 
     /// The fate a standing get with no leg left ends with, what cut it on the way read off its byte.
@@ -840,6 +852,26 @@ mod tests {
         due.cut(GetFate::Lost);
         assert!(due.give_fate(GetFate::TimedOut));
         assert_eq!(due.fate(), GetFate::TimedOut);
+    }
+
+    /// A get that lacks a part of an answer says so whatever cut it first, and stands as it did; its end
+    /// is what it was cut for, and one that is over takes no such word. Turned red by a word a lost link
+    /// hides, or by one that makes an ended get stand again.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_get_that_lacks_some_says_so_beside_what_cut_it() {
+        for first in [None, Some(GetFate::Lost), Some(GetFate::Unlinked)] {
+            let get = row(None);
+            let _ = first.map(|why| get.cut(why));
+            assert!(!get.lacks_some());
+            let over = get.over();
+            get.lack();
+            assert!(get.lacks_some());
+            assert_eq!((get.fate(), get.over()), (GetFate::Standing, over));
+            assert!(get.give_fate(GetFate::TimedOut));
+            get.lack();
+            assert_eq!(get.fate(), GetFate::TimedOut);
+        }
     }
 
     /// An answer takes back that the get's links were still to be opened, and no other word of its

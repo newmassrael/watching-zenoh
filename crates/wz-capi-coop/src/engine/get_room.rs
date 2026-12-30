@@ -265,6 +265,23 @@ mod tests {
         assert_eq!(room.due_us(), None);
     }
 
+    /// A column that waits for a call of its gets is told once those are over, once, and calls that end
+    /// while none waits owe nothing. Turned red by a wait nobody ends, which holds back what a node
+    /// answered until its get is over.
+    #[cfg(wz_leaves_answers)]
+    #[test]
+    fn the_end_of_the_calls_is_told_to_who_waited_for_it() {
+        let mut room = GetRoom::new();
+        assert!(!room.calls_over(), "CONTROL: nobody waits");
+        assert_eq!(room.due_us(), None);
+        room.awaits_call();
+        assert_eq!(room.due_us(), None, "a call runs still");
+        assert!(room.calls_over());
+        assert_eq!(room.take(0), Some(false));
+        assert!(!room.calls_over(), "told once");
+        assert_eq!(room.due_us(), None);
+    }
+
     /// A column that is to be told by an instant is told at the first asked for, once, as of a get
     /// that left, and one refused for want of a row goes on waiting for its own deadline. Turned red
     /// by an instant that puts off that deadline, or that ends it.
