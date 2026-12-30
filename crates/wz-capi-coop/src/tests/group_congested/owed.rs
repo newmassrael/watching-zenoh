@@ -49,6 +49,8 @@ use crate::EngineHold;
 struct Gate {
     interest: u64,
     fill_at: usize,
+    /// The declaration whose datagram alone it has no room for (from 1; none at `0`).
+    misses: usize,
     answered: AtomicUsize,
     full: AtomicBool,
     /// How many KeepAlives it refused.
@@ -59,13 +61,17 @@ struct Gate {
 
 impl Gate {
     /// Count the declarations answering the gate's Interest that `bytes` carries, and say
-    /// whether this datagram is the one that fills the socket.
-    fn fills(&self, bytes: &[u8]) -> bool {
+    /// whether the socket has no room for this datagram, which fills it or is missed alone.
+    fn refuses(&self, bytes: &[u8]) -> bool {
         let mut said = Vec::new();
         said_in(bytes, Some(self.interest), &mut said);
         let answers = declarations(&said).len();
         let before = self.answered.fetch_add(answers, SeqCst);
-        answers > 0 && before < self.fill_at && self.fill_at <= before + answers
+        let carries = |nth: usize| before < nth && nth <= before + answers;
+        if carries(self.fill_at) {
+            self.full.store(true, SeqCst);
+        }
+        carries(self.fill_at) || carries(self.misses)
     }
 }
 
@@ -85,10 +91,7 @@ impl AppPort for Refusing {
     }
 
     fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
-        if !self.gate.full.load(SeqCst) && self.gate.fills(bytes) {
-            self.gate.full.store(true, SeqCst);
-        }
-        if self.gate.full.load(SeqCst) {
+        if self.gate.full.load(SeqCst) || self.gate.refuses(bytes) {
             #[cfg(any(feature = "listen", feature = "threads"))]
             if bytes == [wz_session_core::wire_const::T_MID_KEEP_ALIVE] {
                 self.gate.kept_silent.fetch_add(1, SeqCst);
@@ -324,9 +327,9 @@ fn a_group_whose_stack_is_full_is_due_no_step_until_it_has_room() {
 
 /// A member's Interest whose second declaration the socket refuses is owed, with no Final
 /// sent: begun again apart from what else is told, as what left of it is not known
-/// (`answer_awaited`), its first declaration is kept, and once the socket takes datagrams again the
-/// next walk goes on with it from there, as a link's does: each told once from then on, its one Final
-/// last. Nothing of it is counted as dropped. CONTROL: the first declaration left before the socket
+/// (`answer_awaited`), it finds room for none. Once the socket takes datagrams again, the refused
+/// declaration leaves from where the group kept it, and the next walk goes on with the answer, as a
+/// link's does: each told once from then on, its one Final last. Nothing of it is counted as dropped. CONTROL: the first declaration left before the socket
 /// filled. Turned red by an answer that sends its Final past the refusal (`MemberAnswer::step`), by an
 /// owed answer no walk goes on with (`GroupNotes::answer_owed`), by one a walk writes from its first
 /// row, or by a refusal counted as a drop.
@@ -368,9 +371,10 @@ fn an_answer_the_socket_refuses_part_of_is_owed_and_goes_on_with_one_final() {
                 Said::Subscriber,
                 Said::Subscriber,
                 Said::Subscriber,
+                Said::Subscriber,
                 Said::Final
             ],
-            "the first of the answer begun again as the socket took it, then the rest, one Final"
+            "the refused declaration as the socket took it, then the answer, one Final"
         );
         assert_eq!(
             session.group_drops(),
@@ -435,8 +439,14 @@ fn an_interest_that_comes_while_an_answer_is_owed_is_dropped_and_counted() {
         read_on(&turns);
         assert_eq!(
             declarations(&said(&network, since, Some(FIRST))),
-            [Said::Subscriber, Said::Subscriber, Said::Subscriber, Said::Final],
-            "the first, begun again as it was cut, went on from there once the socket took datagrams"
+            [
+                Said::Subscriber,
+                Said::Subscriber,
+                Said::Subscriber,
+                Said::Subscriber,
+                Said::Final
+            ],
+            "the first, begun again as it was cut, went on once the socket took datagrams"
         );
         assert_eq!(
             declarations(&said(&network, since, Some(SECOND))),
@@ -455,9 +465,9 @@ fn an_interest_that_comes_while_an_answer_is_owed_is_dropped_and_counted() {
 
 /// Without `group-answer-resume`, a member's Interest whose second declaration the socket
 /// refuses has its answer begun again apart from what else is told, as what left of it is not known
-/// (`answer_awaited`), and stop at the first declaration the full socket refuses. Once the socket takes
-/// datagrams again that one leaves from where the group's send kept it, and nothing after it: no other
-/// declaration, no Final, on any later walk, and nothing counted as dropped. CONTROL: the first declaration left before
+/// (`answer_awaited`), and stop before its first, for which there is no room. Once the socket takes
+/// datagrams again the refused declaration leaves from where the group's send kept it, and nothing
+/// after it: no third declaration, no Final, on any later walk, and nothing counted as dropped. CONTROL: the first declaration left before
 /// the socket filled. Turned red by an answer kept past the call that began it
 /// (`GroupNotes::answer_member`, `KEEPS_ANSWERS`), by a walk that goes on with it
 /// (`GroupNotes::owes_members`), or by a Final sent past the refusal.
@@ -528,9 +538,9 @@ fn declared_again<'k>(network: &Network, since: usize, keys: &'k [String]) -> Ve
 
 /// Without `group-answer-resume`, what a member's answer left out where the socket refused it is
 /// declared to the group once the socket takes datagrams again, each once and answering no
-/// Interest, so the member that asked hears every declaration that stands: with the hold on the
-/// declaration the answer stopped at leaves by itself and the rest is told again, and with it off that
-/// one is told again too. The CONTROL is that nothing is told again while the socket is full. Turned
+/// Interest, so the member that asked hears every declaration that stands, whether the group keeps what
+/// its full socket refused or not: all of them where the answer begun again after the refusal found
+/// room for none, and from the one it stopped at where the socket took the first of it. The CONTROL is that nothing is told again while the socket is full. Turned
 /// red by a cut answer that owes nothing (`GroupTx::owe_declarations`), by a walk that begins at the first
 /// declaration or past the refused one (`AnswerProgress::stopped_at`), or by one no step makes
 /// (`GroupNotes::tell_untold`).
@@ -540,15 +550,17 @@ fn what_a_cut_answer_left_out_is_declared_again_once_the_socket_has_room() {
     const INTEREST: u64 = 15;
     let keys = ["a", "b", "c"].map(|name| long("demo/again", name));
     each_seed(|seed| {
-        for (hold, left_out) in [
-            (MulticastSendHold::On, &keys[1..]),
-            (MulticastSendHold::Off, &keys[..]),
+        for (hold, misses, fill_at, left_out) in [
+            (MulticastSendHold::On, 0, 2, &keys[..]),
+            (MulticastSendHold::Off, 0, 2, &keys[..]),
+            (MulticastSendHold::Off, 2, 4, &keys[1..]),
         ] {
             let turns = Turns::new(seed);
             let network = Arc::new(Network::default());
             let gate = Arc::new(Gate {
                 interest: INTEREST,
-                fill_at: 2,
+                fill_at,
+                misses,
                 ..Gate::default()
             });
             let (session, transport) = open_refusing_under(&turns, &network, &gate, hold);
@@ -571,7 +583,7 @@ fn what_a_cut_answer_left_out_is_declared_again_once_the_socket_has_room() {
             assert_eq!(
                 declared_again(&network, since, &keys),
                 left_out,
-                "each once, {hold:?}"
+                "each once, {hold:?}, full at {fill_at}"
             );
             SessionDrive::close(&*session);
         }

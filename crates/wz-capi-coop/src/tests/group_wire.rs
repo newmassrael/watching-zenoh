@@ -40,6 +40,11 @@ pub(super) fn params(member: u8) -> MulticastParams {
 }
 
 /// Member `member`'s beacon, which says its first frame is numbered 0.
+#[cfg(any(
+    feature = "threads",
+    all(feature = "liveliness", feature = "multicast-beside-unicast"),
+    all(feature = "push", feature = "queryable", wz_face_places)
+))]
 pub(super) fn beacon(member: u8) -> Vec<u8> {
     let params = params(member);
     encode_join(
