@@ -629,8 +629,11 @@ fn a_long_put_goes_whole_behind_the_end_however_long_it_takes() {
 }
 
 /// Past the end a long blocking put waits its own wait for the link's room and no longer, counted
-/// from the end: it is answered then, whatever another link took, and counted lost to the link, once. The late peer hears nothing of it and the links stand. The CONTROL is that the end left. Turned red by a wait that
-/// begins before the end, by one with no end past it, or by a loss no link counts.
+/// from the end: it is refused then, whatever another link took, and lost on the link, once, where
+/// another took it and not where none did, as it is its caller's still. The late peer hears nothing of
+/// it and the links stand. The CONTROL is that the end left. Turned red by a wait that begins before
+/// the end, by one with no end past it, by a loss no link counts, or by one counted of a put its caller
+/// keeps.
 #[test]
 fn a_long_blocking_put_waits_its_own_wait_for_room_past_the_end() {
     each_seed(|seed| {
@@ -672,7 +675,7 @@ fn a_long_blocking_put_waits_its_own_wait_for_room_past_the_end() {
                 "{case}: {past_us} us past the end"
             );
             #[cfg(feature = "link-facts")]
-            assert_eq!(world.lost(), Some(1), "{case}");
+            assert_eq!(world.lost(), Some(u64::from(!alone)), "{case}");
             world.sim.give_room(LATE_AT);
             world.sim.rest(&world.engine);
             world.judged();
