@@ -238,6 +238,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let same_link = leg.face.face().link_since() == leg.link;
         let sent = leg.push.take().filter(|_| same_link).and_then(|push| {
             leg.face.send_as(sender, |actions| {
+                // A drop before this send was another send's.
+                #[cfg(wz_write_reports)]
+                if report.is_some() {
+                    let _ = actions.take_untold_drop();
+                }
                 let before = actions.set_room_ask(room);
                 // One that comes back is refused where it would be dropped, and its chain kept.
                 #[cfg(feature = "replay-cache")]

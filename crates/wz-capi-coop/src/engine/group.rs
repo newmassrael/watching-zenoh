@@ -4308,6 +4308,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     // their own.
     #[inline(never)]
     pub(super) fn publish(&self, put: &GroupPut<'_>, ask: RoomAsk) -> Option<GroupsSent> {
+        // A drop before this put was another send's.
+        #[cfg(wz_write_reports)]
+        if put.report.is_some() {
+            let _ = self.actions.take_untold_drop();
+        }
         let sent = if self.is_live() {
             let sent = self.write_put(put, ask);
             // A put the link lost or dropped was noted as it was (`Self::dropped_put`).
@@ -4315,7 +4320,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             if let Some(Err(failed @ FanoutError::ExceedsCapacity)) = sent {
                 self.note_unsent(failed);
             }
-            sent.map(|sent| GroupsSent::row(sent, sent.is_ok()))
+            let row = |sent: Result<usize, FanoutError>| GroupsSent::row(sent, sent.is_ok());
+            #[cfg(wz_write_reports)]
+            let row = |sent| {
+                let dropped = put.report.is_some() && self.actions.take_untold_drop();
+                row(sent).dropped_where(dropped)
+            };
+            sent.map(row)
         } else {
             Some(GroupsSent::NONE)
         };
@@ -4526,6 +4537,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             self.cells().count_told_drop();
         }
         if !tells {
+            #[cfg(wz_write_reports)]
+            if dropped {
+                self.actions.note_untold_drop();
+            }
             return Some(Ok(0));
         }
         let failed = if droppable {

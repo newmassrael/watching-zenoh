@@ -610,6 +610,56 @@ fn read_until(sim: &Sim, member: &MemberEngine, what: &str, done: impl Fn() -> b
     assert!(done(), "{what} did not come within a second");
 }
 
+/// The report of a put a full group drops names the group as one that dropped it, whether the put may
+/// be dropped or not and whether or not the session's queue tells its caller; the put before it, whose
+/// frame the driver holds, is named as taken. The CONTROL is the answer beside the report. Turned red by
+/// a drop its caller is not told of noted as taken (`GroupsSent::dropped_where`).
+#[cfg(all(feature = "multicast-send-hold", wz_write_reports))]
+#[test]
+fn a_put_a_full_group_drops_is_named_dropped_in_its_report() {
+    use wz_session_core::link_report::LinkOutcome;
+    use wz_session_core::session_init_params::HeldDrop;
+    for held_drop in [HeldDrop::DropAtOnce, HeldDrop::WaitForRoom] {
+        for (congestion, told) in [
+            (CongestionControl::Drop, FanoutError::HeldConduit),
+            (CongestionControl::Block, FanoutError::Expired),
+        ] {
+            each_seed(|seed| {
+                let case = format!("{held_drop:?}, {congestion:?}, seed {seed:#x}");
+                let (sim, member) = open_filling_with(
+                    seed,
+                    |config| config.tx_queue.held_drop = held_drop,
+                    |policy| {
+                        policy
+                            .select_multicast_send_hold(MulticastSendHold::On)
+                            .expect("a build carrying multicast-send-hold admits it on");
+                    },
+                );
+                sim.fill_group(GROUP_AT);
+                let put = || {
+                    let report = crate::tests::Reported::with_room(2);
+                    let sent = member.publish_on_wire_all(
+                        "demo/group/full",
+                        &WireKey::literal(),
+                        &PAYLOAD,
+                        &PublishOptions::put()
+                            .with_locality(Locality::Remote)
+                            .with_congestion_control(congestion)
+                            .with_link_report(&report),
+                    );
+                    let noted: Vec<_> = report.entries().iter().map(|entry| entry.2).collect();
+                    (sent, noted)
+                };
+                assert_eq!(put(), (Ok(0), vec![LinkOutcome::Sent]), "{case}");
+                let answer = if held_drop.tells() { Err(told) } else { Ok(0) };
+                assert_eq!(put(), (answer, vec![LinkOutcome::Dropped]), "{case}");
+                sim.drain_group(GROUP_AT);
+                SessionDrive::close(&*member);
+            });
+        }
+    }
+}
+
 /// On a full socket the first put's frame is held in the driver's slot and the put returns, no
 /// drop and no wait; the droppable put after it offers the held frame first, waits its
 /// `wait_before_drop` for the socket, all of it and no more, and is dropped, told and counted. So is
