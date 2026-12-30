@@ -3020,21 +3020,23 @@ mod replying_dispatch_tests {
     }
 
     impl ResponseSink for Written {
-        fn send_reply_parts(&self, parts: &ReplyParts<'_>) {
+        fn send_reply_parts(&self, parts: &ReplyParts<'_>) -> crate::response_sink::ReplySent {
             let kind = match parts.kind {
                 #[cfg(feature = "query-reply-err")]
                 PartsKind::Err { .. } => "err",
                 PartsKind::Reply { .. } => "reply",
             };
             self.0.borrow_mut().push(format!("{kind} {}", parts.rid));
+            Ok(())
         }
 
         fn send_response_final(
             &self,
             request_id: crate::wire_id::RequestId,
             _qos: crate::sample::QosLevel,
-        ) {
+        ) -> crate::response_sink::ReplySent {
             self.0.borrow_mut().push(format!("final {request_id}"));
+            Ok(())
         }
 
         fn begin_burst(&self) -> bool {

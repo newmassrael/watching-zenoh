@@ -3784,6 +3784,16 @@ impl RxBytes {
         }
     }
 
+    /// Whether no other bytes share the storage these are a range of: what lets their holder have the
+    /// storage let go of what it holds, as nothing else would read it after.
+    #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
+    pub fn is_sole(&self) -> bool {
+        match &self.0 {
+            RxRepr::Shared { storage, .. } => alloc::sync::Arc::strong_count(storage) == 1,
+            RxRepr::Owned(_) | RxRepr::Leased { .. } => false,
+        }
+    }
+
     /// The host's own value behind these bytes, when they are a range of a storage that kept
     /// one ([`RxStorage::as_any`]): the range, and the value. `None` for every other storage.
     #[cfg(feature = "rx-shared-bytes")]
@@ -5124,6 +5134,21 @@ mod tests {
             RxBytes::shared(second.clone(), 0..2).expect("the whole page"),
         ]);
         (payload, first, second)
+    }
+
+    /// Bytes are their storage's one holder until another range of it is made, and again once that
+    /// one is gone; bytes of no shared storage never are. Turned red by an answer that reads neither.
+    #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
+    #[test]
+    fn bytes_are_sole_while_no_other_shares_their_storage() {
+        let page: alloc::sync::Arc<dyn RxStorage> = alloc::sync::Arc::new(Page(alloc::vec![1, 2]));
+        let bytes = RxBytes::shared(page, 0..2).expect("the whole page");
+        assert!(bytes.is_sole());
+        let other = bytes.clone();
+        assert!(!bytes.is_sole());
+        drop(other);
+        assert!(bytes.is_sole());
+        assert!(!RxBytes::from(alloc::vec![1, 2]).is_sole());
     }
 
     /// R3124 -- THE POINT. A payload of two slices is the two slices: each is read where it

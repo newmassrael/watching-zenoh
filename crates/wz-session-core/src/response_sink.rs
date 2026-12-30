@@ -64,9 +64,10 @@ pub trait ResponseSink {
     /// out reads the owned record, builds that record itself. A reply the wire
     /// cannot carry is not sent, as the drain skips one whose bounded field
     /// overflows; a session's link counts it and answers its query with an Err
-    /// in its place where the build writes one.
+    /// in its place where the build writes one. What became of it is the caller's to tell its maker
+    /// ([`ReplySent`]): one the wire cannot carry was consumed.
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
-    fn send_reply_parts(&self, parts: &crate::reply_stage::ReplyParts<'_>);
+    fn send_reply_parts(&self, parts: &crate::reply_stage::ReplyParts<'_>) -> ReplySent;
 
     /// Encode + enqueue one outbound `ResponseFinal` frame terminating
     /// the reply chain for `request_id`. Mirrors
@@ -80,7 +81,7 @@ pub trait ResponseSink {
         &self,
         request_id: crate::wire_id::RequestId,
         qos: crate::sample::QosLevel,
-    );
+    ) -> ReplySent;
 
     /// Open a window in which the messages the next calls send leave together as one frame, and
     /// say whether this call opened it (to be handed back to [`Self::end_burst`]). The replies a
@@ -147,7 +148,7 @@ pub trait LivelinessGetPrune {
 
 impl<S: ResponseSink + ?Sized> ResponseSink for &S {
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
-    fn send_reply_parts(&self, parts: &crate::reply_stage::ReplyParts<'_>) {
+    fn send_reply_parts(&self, parts: &crate::reply_stage::ReplyParts<'_>) -> ReplySent {
         (**self).send_reply_parts(parts)
     }
     #[cfg(feature = "codec-response-final")]
@@ -155,7 +156,7 @@ impl<S: ResponseSink + ?Sized> ResponseSink for &S {
         &self,
         request_id: crate::wire_id::RequestId,
         qos: crate::sample::QosLevel,
-    ) {
+    ) -> ReplySent {
         (**self).send_response_final(request_id, qos)
     }
     fn begin_burst(&self) -> bool {
@@ -187,7 +188,7 @@ pub enum FaceSink<L, G> {
 
 impl<L: ResponseSink, G: ResponseSink> ResponseSink for FaceSink<L, G> {
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
-    fn send_reply_parts(&self, parts: &crate::reply_stage::ReplyParts<'_>) {
+    fn send_reply_parts(&self, parts: &crate::reply_stage::ReplyParts<'_>) -> ReplySent {
         match self {
             Self::Link(sink) => sink.send_reply_parts(parts),
             Self::Group(sink) => sink.send_reply_parts(parts),
@@ -198,7 +199,7 @@ impl<L: ResponseSink, G: ResponseSink> ResponseSink for FaceSink<L, G> {
         &self,
         request_id: crate::wire_id::RequestId,
         qos: crate::sample::QosLevel,
-    ) {
+    ) -> ReplySent {
         match self {
             Self::Link(sink) => sink.send_response_final(request_id, qos),
             Self::Group(sink) => sink.send_response_final(request_id, qos),
@@ -289,6 +290,20 @@ impl<L: DeclareReplySink, G: DeclareReplySink> DeclareReplySink for FaceSink<L, 
             Self::Group(sink) => sink.send_undeclare_queryable_reply(queryable_id),
         }
     }
+    #[cfg(feature = "keyexpr-declare-on-use")]
+    fn send_reply_on_own_key(
+        &self,
+        kind: crate::declare_form::DeclaredKind,
+        id: u64,
+        key: crate::named_key::NamedKey<'_>,
+        complete: bool,
+        interest_id: u64,
+    ) -> Option<ReplySent> {
+        match self {
+            Self::Link(sink) => sink.send_reply_on_own_key(kind, id, key, complete, interest_id),
+            Self::Group(sink) => sink.send_reply_on_own_key(kind, id, key, complete, interest_id),
+        }
+    }
     fn begin_answer(&self) -> bool {
         match self {
             Self::Link(sink) => sink.begin_answer(),
@@ -326,7 +341,7 @@ impl<L: LivelinessGetPrune, G: LivelinessGetPrune> LivelinessGetPrune for FaceSi
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 impl<S: ResponseSink + ?Sized> ResponseSink for alloc::sync::Arc<S> {
     #[cfg(feature = "codec-response")]
-    fn send_reply_parts(&self, parts: &crate::reply_stage::ReplyParts<'_>) {
+    fn send_reply_parts(&self, parts: &crate::reply_stage::ReplyParts<'_>) -> ReplySent {
         (**self).send_reply_parts(parts)
     }
     #[cfg(feature = "codec-response-final")]
@@ -334,7 +349,7 @@ impl<S: ResponseSink + ?Sized> ResponseSink for alloc::sync::Arc<S> {
         &self,
         request_id: crate::wire_id::RequestId,
         qos: crate::sample::QosLevel,
-    ) {
+    ) -> ReplySent {
         (**self).send_response_final(request_id, qos)
     }
     fn begin_burst(&self) -> bool {
@@ -355,21 +370,24 @@ impl<S: LivelinessGetPrune + ?Sized> LivelinessGetPrune for alloc::sync::Arc<S> 
 
 #[cfg(test)]
 mod tests {
-    use super::{FaceSink, ResponseSink};
+    use super::{FaceSink, ReplySent, ResponseSink};
 
     /// A sink that writes what it is handed and coalesces nothing, as the group's reply sink.
     struct Plain;
 
     impl ResponseSink for Plain {
         #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
-        fn send_reply_parts(&self, _parts: &crate::reply_stage::ReplyParts<'_>) {}
+        fn send_reply_parts(&self, _parts: &crate::reply_stage::ReplyParts<'_>) -> ReplySent {
+            Ok(())
+        }
 
         #[cfg(feature = "codec-response-final")]
         fn send_response_final(
             &self,
             _request_id: crate::wire_id::RequestId,
             _qos: crate::sample::QosLevel,
-        ) {
+        ) -> ReplySent {
+            Ok(())
         }
     }
 
@@ -397,14 +415,17 @@ mod tests {
 
     impl ResponseSink for Windowed {
         #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
-        fn send_reply_parts(&self, _parts: &crate::reply_stage::ReplyParts<'_>) {}
+        fn send_reply_parts(&self, _parts: &crate::reply_stage::ReplyParts<'_>) -> ReplySent {
+            Ok(())
+        }
 
         #[cfg(feature = "codec-response-final")]
         fn send_response_final(
             &self,
             _request_id: crate::wire_id::RequestId,
             _qos: crate::sample::QosLevel,
-        ) {
+        ) -> ReplySent {
+            Ok(())
         }
 
         fn begin_burst(&self) -> bool {

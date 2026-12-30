@@ -47,6 +47,8 @@ use crate::join_decode::{named_body, read_join};
 #[cfg(feature = "alloc")]
 use crate::link::RxBytes;
 use crate::member_row::MemberRow;
+#[cfg(wz_keeps_unmet)]
+use crate::multicast_dispatch::HeadIngest;
 #[cfg(feature = "reassembly")]
 use crate::multicast_dispatch::{ingest_multicast_fragment_in_place, LapseWalk, MemberChains};
 use crate::multicast_dispatch::{HeardJoin, JoinOutcome, JoinRefuse, JoinTerms};
@@ -699,6 +701,9 @@ struct FrameRead {
     // Read by the walk of a datagram a transport keeps, which a build without reassembly has none of.
     #[cfg(feature = "reassembly")]
     stopped_at: Option<usize>,
+    /// Whether the frame came from an address no member holds, so none of its records was read.
+    #[cfg(wz_keeps_unmet)]
+    unmet: bool,
     /// Where in the message the frame's records ended: the end of its unit, or a transport message
     /// of the same batch that follows its last record, which the walk reads on from.
     end: usize,
@@ -711,6 +716,8 @@ impl FrameRead {
             next,
             #[cfg(feature = "reassembly")]
             stopped_at: None,
+            #[cfg(wz_keeps_unmet)]
+            unmet: false,
             end: message.len(),
         }
     }
@@ -844,7 +851,13 @@ where
                 {
                     on_event.event(IterationEvent::FrameTurnedAway);
                 }
+                #[cfg(not(wz_keeps_unmet))]
                 return FrameRead::ended(MulticastRxNext::Done, bytes);
+                #[cfg(wz_keeps_unmet)]
+                return FrameRead {
+                    unmet: judged == HeadIngest::UnknownPeer,
+                    ..FrameRead::ended(MulticastRxNext::Done, bytes)
+                };
             }
         }
     }
@@ -867,8 +880,135 @@ where
         // Only a datagram a transport keeps is walked on from where the walk stopped.
         #[cfg(feature = "reassembly")]
         stopped_at: matches!(walked, Ok((_, true))).then_some(end),
+        #[cfg(wz_keeps_unmet)]
+        unmet: false,
         end,
     }
+}
+
+/// Keep what `frame`, read at `now_ms`, declares in the place `chains` borrow for it, its records
+/// `records` judged by `rules`: the declarations that answer no Interest, where no number of the
+/// `ring` is missing ahead of the frame. With one there is no room or no place for, or a frame that
+/// does not decode, goes all that was kept of its node.
+#[cfg(wz_keeps_unmet)]
+#[cold]
+#[inline(never)]
+fn keep_unmet<X, M: MemberChains<X>>(
+    chains: &mut M,
+    rules: crate::ext_admit::ChainRules,
+    frame: crate::unmet::UnmetFrame,
+    (ring, now_ms): (crate::sn::Sn, u64),
+    records: &[u8],
+) {
+    /// Takes one record, and says whether it is to be kept.
+    #[derive(Default)]
+    struct One {
+        taken: bool,
+        kept: bool,
+    }
+    impl EventSink for One {
+        fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+        fn record(&mut self, record: crate::driver_loop::InPlaceRecord<'_, '_>) {
+            use wz_codecs::declare::DeclareViewVariant as V;
+            self.taken = true;
+            self.kept = record.declare().is_some_and(|declare| {
+                let asked = declare.interest_id.as_option().copied();
+                !crate::extbound::answers_current_interest(asked)
+                    && !matches!(declare.body, V::CodecZenohDeclFinal(_))
+            });
+        }
+
+        fn takes_another(&mut self) -> bool {
+            !self.taken
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
+    }
+    if let Some(mut unmet) = chains.unmet(false) {
+        unmet.outlive(now_ms);
+        if !unmet.follow(&frame, ring) {
+            return;
+        }
+    }
+    let mut rest = records;
+    loop {
+        #[cfg(feature = "transport-stats")]
+        let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
+        let mut walk = crate::driver_loop::LentWalk::new(
+            rules,
+            rest,
+            true,
+            crate::sn::to_wire(frame.sn),
+            frame.priority,
+            true,
+            #[cfg(feature = "transport-stats")]
+            &mut uncounted,
+        );
+        let mut one = One::default();
+        let read = one.walk_lent(&mut walk);
+        let Some((more, (record, behind))) = read
+            .ok()
+            .and_then(|(read, more)| Some((more, rest.split_at_checked(read)?)))
+        else {
+            break;
+        };
+        // A frame that declares nothing borrows no place.
+        if one.kept
+            && !chains
+                .unmet(true)
+                .is_some_and(|mut unmet| unmet.keep(&frame, record))
+        {
+            break;
+        }
+        if !more || record.is_empty() {
+            chains.settle_unmet();
+            return;
+        }
+        rest = behind;
+    }
+    if let Some(mut unmet) = chains.unmet(false) {
+        unmet.forget(frame.src);
+    }
+    chains.settle_unmet();
+}
+
+/// Read what `unmet` keeps of the node at `src`, whose JOIN was just read: each run of declarations
+/// that ends at the number before the one the JOIN says comes next, as its frames came, told `on_event`
+/// with when they did ([`EventSink::came_after`]). Nothing where the JOIN made it no member, whose
+/// declarations stay for another.
+#[cfg(wz_keeps_unmet)]
+#[cold]
+#[inline(never)]
+fn hand_unmet<F, R, Grow: TableGrowth, const MAX_PEERS: usize, W: MemberRow>(
+    dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
+    mut unmet: crate::unmet::Unmet<'_>,
+    src: SocketAddr,
+    now_ms: u64,
+    on_event: &mut F,
+    stats: &R,
+) where
+    F: EventSink + ?Sized,
+    R: MulticastStatsRecorder + ?Sized,
+{
+    let held = Held::of(&mut *on_event);
+    let Some(row) = dispatcher.get(held.hold()).row_of(src) else {
+        return;
+    };
+    unmet.outlive(now_ms);
+    for (frame, records) in unmet.of(src) {
+        let mut held = Held::of(&mut *on_event);
+        let last = dispatcher.get(held.hold()).last_heard(row, frame.priority);
+        if last != Some(frame.sn) {
+            continue;
+        }
+        held.came_after(frame.given);
+        let place = (true, crate::sn::to_wire(frame.sn), frame.priority);
+        // Each was read whole as it was kept.
+        let _ = lend_member_records(dispatcher, Some(row), records, place, false, held, stats);
+    }
+    Held::of(on_event).came_after(crate::wire_id::EntityId::MAX);
+    unmet.forget(src);
 }
 
 /// Lend `records`, the records of a frame the member in row `peer_idx` of the table sent (`None`
@@ -1578,6 +1718,8 @@ where
         let rules = dispatcher.get(held.hold()).chain_rules();
         let used = match crate::unit_walk::read_head(rules, msg) {
             Head::Frame(head, payload_at) => {
+                #[cfg(wz_keeps_unmet)]
+                let (reliable, sn, priority) = (head.reliable, head.sn, head.priority());
                 let read = member_frame_in_place::<_, _, _, MAX_PEERS, true, _>(
                     dispatcher,
                     message,
@@ -1592,6 +1734,23 @@ where
                 if let Some(stopped) = read.stopped_at {
                     return ((), stopped, true);
                 }
+                #[cfg(wz_keeps_unmet)]
+                if read.unmet && reliable {
+                    let ring = crate::sn::mask_from_res(params.seq_num_res);
+                    keep_unmet::<W::Chains, M>(
+                        reasm,
+                        rules,
+                        crate::unmet::UnmetFrame {
+                            src,
+                            until_ms: now_ms.saturating_add(params.join_interval_ms),
+                            priority,
+                            sn: crate::sn::from_wire(sn) & ring,
+                            given: Held::of(&mut *on_event).given(),
+                        },
+                        (ring, now_ms),
+                        msg.get(payload_at..).unwrap_or_default(),
+                    );
+                }
                 match read.next {
                     MulticastRxNext::Done => read.end,
                     MulticastRxNext::Close | MulticastRxNext::Fragment => msg.len(),
@@ -1599,6 +1758,20 @@ where
             }
             Head::Fragment(head, payload_at) => {
                 stats.transport_message_received();
+                // Nothing of it is kept, and what was kept of its node still runs up to its number.
+                #[cfg(wz_keeps_unmet)]
+                if let Some(mut unmet) = reasm.unmet(false).filter(|_| head.reliable) {
+                    let ring = crate::sn::mask_from_res(params.seq_num_res);
+                    let frame = crate::unmet::UnmetFrame {
+                        src,
+                        until_ms: 0,
+                        priority: head.priority(),
+                        sn: crate::sn::from_wire(head.sn) & ring,
+                        given: 0,
+                    };
+                    unmet.follow(&frame, ring);
+                    reasm.settle_unmet();
+                }
                 stage_member_fragment::<_, MAX_PEERS, _, _, _, _>(
                     dispatcher,
                     reasm,
@@ -1627,7 +1800,14 @@ where
                         );
                         msg.len()
                     }
-                    _ => read.step(msg).unwrap_or(msg.len()),
+                    _ => {
+                        #[cfg(wz_keeps_unmet)]
+                        if let Some(unmet) = reasm.unmet(false).filter(|unmet| unmet.holds(src)) {
+                            hand_unmet(dispatcher, unmet, src, now_ms, on_event, stats);
+                            reasm.settle_unmet();
+                        }
+                        read.step(msg).unwrap_or(msg.len())
+                    }
                 }
             }
             // A group member has no session to end its batch by: the reason and the decode's
@@ -3581,6 +3761,331 @@ mod batch_walk_tests {
         ];
         unit.extend_from_slice(payload);
         unit
+    }
+
+    /// What a node declared before its JOIN was heard is read behind it, in the order it came and
+    /// told by when it did, where its numbers run up to the one the JOIN says comes next, a frame
+    /// or a fragment that declares nothing passed over. An answer to an Interest and its end, a frame
+    /// of the best-effort channel, what a number is missing behind, what came a JOIN's interval ago and
+    /// what a JOIN says is yet to come are read by nobody, and nothing is read twice. Turned red by a
+    /// frame dropped for the want of its member (`keep_unmet`), or by a JOIN whose number is not asked
+    /// (`hand_unmet`).
+    #[test]
+    #[cfg(all(wz_keeps_unmet, feature = "codec-push"))]
+    fn what_a_node_declared_before_its_join_is_read_behind_it() {
+        use crate::wire_id::EntityId;
+
+        /// The tokens handed, each with the last entity id handed out as it came, and the last now.
+        #[derive(Default)]
+        struct Told {
+            tokens: Vec<(u64, EntityId)>,
+            came: Option<EntityId>,
+            given: EntityId,
+        }
+        impl EventSink for Told {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+            fn record(&mut self, record: crate::driver_loop::InPlaceRecord<'_, '_>) {
+                use wz_codecs::declare::DeclareViewVariant as V;
+                if let Some(V::CodecZenohDeclToken(token)) = record.declare().map(|d| &d.body) {
+                    let came = self.came.unwrap_or(EntityId::MAX);
+                    self.tokens.push((token.id, came));
+                }
+            }
+
+            fn given(&self) -> EntityId {
+                self.given
+            }
+
+            fn came_after(&mut self, given: EntityId) {
+                self.came = Some(given);
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+
+        const INTERVAL_MS: u64 = 100;
+        const NOW: EntityId = EntityId::MAX;
+        let token = |sn: u8, id: u64| {
+            let declare = fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some("k")));
+            crate::frame_encode::encode_frame_with_declare(u64::from(sn), declare, true)
+        };
+        let answer = |sn: u8, id: u64| {
+            let token = fx::decl_token(id, 0, Some("k"));
+            let declare = fx::declare_envelope_decl_token_with_interest(token, 5);
+            crate::frame_encode::encode_frame_with_declare(u64::from(sn), declare, true)
+        };
+        let ended = |sn: u8| {
+            let declare = fx::declare_envelope_decl_final_with_interest(5);
+            crate::frame_encode::encode_frame_with_declare(u64::from(sn), declare, true)
+        };
+        let beside = |sn: u8, id: u64| {
+            let declare = fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some("k")));
+            crate::frame_encode::encode_frame_with_declare(u64::from(sn), declare, false)
+        };
+        let join = |next: u8| {
+            let p = params(&[0x22; 4]);
+            let mut sent = MulticastTxConduits::new(sn::mask_from_res(p.seq_num_res));
+            for _ in 0..next {
+                let _ = sent.mint(crate::qos::Priority::DEFAULT, true);
+            }
+            encode_join(&p, &sent)
+        };
+        let local = MulticastParams {
+            join_interval_ms: INTERVAL_MS,
+            ..params(&[0x11; 4])
+        };
+        // Each unit with when it comes; an id more is handed out behind each.
+        let told = |units: &[(u64, Vec<u8>)]| {
+            let (mut d, mut rows) = running_own();
+            let mut sink = Told::default();
+            for (now_ms, unit) in units {
+                walk_group_kept(
+                    &mut TableRef::of(&mut d),
+                    &mut rows,
+                    &local,
+                    GroupDatagram {
+                        bytes: unit,
+                        src: PEER,
+                        now_ms: *now_ms,
+                    },
+                    GroupWalk {
+                        resume: None,
+                        may_stop: false,
+                    },
+                    &mut sink,
+                    &(),
+                );
+                sink.given += 1;
+            }
+            sink.tokens
+        };
+
+        assert_eq!(
+            told(&[
+                (1, token(0, 7)),
+                (2, token(1, 8)),
+                (3, join(2)),
+                (4, token(2, 9))
+            ]),
+            [(7, 0), (8, 1), (9, NOW)],
+            "in their order, and the next as it comes"
+        );
+        assert_eq!(
+            told(&[(1, token(0, 7)), (2, join(1)), (3, join(1))]),
+            [(7, 0)],
+            "read once"
+        );
+        assert_eq!(
+            told(&[
+                (1, token(0, 7)),
+                (2, answer(1, 8)),
+                (3, ended(2)),
+                (4, join(3))
+            ]),
+            [(7, 0)],
+            "no answer to what this node or another asked"
+        );
+        assert_eq!(
+            told(&[(1, token(0, 7)), (2, beside(9, 8)), (3, join(1))]),
+            [(7, 0)],
+            "nor what came best effort"
+        );
+        assert_eq!(
+            told(&[
+                (1, token(0, 7)),
+                (2, fragment(1, true, b"part")),
+                (3, join(2))
+            ]),
+            [(7, 0)],
+            "past a fragment"
+        );
+        let nobody: [(u64, EntityId); 0] = [];
+        assert_eq!(
+            told(&[
+                (1, token(0, 7)),
+                (2, fragment(2, true, b"part")),
+                (3, join(3))
+            ]),
+            nobody,
+            "a fragment missing one ahead of it"
+        );
+        assert_eq!(
+            told(&[(1, token(0, 7)), (2, token(2, 8)), (3, join(3))]),
+            [(8, 1)],
+            "a frame missing ahead of the second"
+        );
+        assert_eq!(
+            told(&[(1, token(0, 7)), (2, join(3))]),
+            nobody,
+            "a frame missing ahead of the JOIN"
+        );
+        assert_eq!(
+            told(&[(1, token(1, 7)), (2, join(1))]),
+            nobody,
+            "yet to come by the JOIN"
+        );
+        let late = 1 + INTERVAL_MS;
+        assert_eq!(
+            told(&[(1, token(0, 7)), (late - 1, join(1))]),
+            [(7, 0)],
+            "CONTROL: within the interval"
+        );
+        assert_eq!(
+            told(&[(1, token(0, 7)), (late, join(1))]),
+            nobody,
+            "past it"
+        );
+    }
+
+    /// What is kept for a JOIN lies in one of the members' chain buffers, borrowed with the first
+    /// declaration kept, whichever node said it, and given back with the last: read behind the JOIN,
+    /// made void by a number missing, past its time at the sweep the group has due for it, at the
+    /// session's end, or as a member's message finds no other buffer. The last buffer free is not
+    /// borrowed, and a frame that declares nothing borrows none. Turned red by a buffer that stays
+    /// borrowed (`MemberRejoin::settle_unmet`), by a group with nothing due while one is
+    /// (`MemberRejoin::due_ms`), or by a message dropped for the want of the one borrowed
+    /// (`MemberRejoin::read`).
+    #[test]
+    #[cfg(all(wz_keeps_unmet, feature = "codec-push"))]
+    fn what_is_kept_for_a_join_borrows_a_chain_buffer() {
+        const INTERVAL_MS: u64 = 100;
+        /// The buffers the members claim of ([`OwnChains`]).
+        const BUFFERS: usize = 4;
+
+        struct Group {
+            table: OwnTable,
+            chains: OwnChains,
+            local: MulticastParams,
+            tokens: usize,
+        }
+        struct Tokens<'t>(&'t mut usize);
+        impl EventSink for Tokens<'_> {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+            fn record(&mut self, record: crate::driver_loop::InPlaceRecord<'_, '_>) {
+                *self.0 += usize::from(record.declare().is_some());
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+        impl Group {
+            fn new() -> Self {
+                let (table, chains) = running_own();
+                let local = MulticastParams {
+                    join_interval_ms: INTERVAL_MS,
+                    ..params(&[0x11; 4])
+                };
+                Self {
+                    table,
+                    chains,
+                    local,
+                    tokens: 0,
+                }
+            }
+
+            /// Read `unit` of node `node`, and answer the buffers left to claim.
+            fn feed(&mut self, node: u8, unit: &[u8], now_ms: u64) -> usize {
+                let port = 7_000 + u16::from(node);
+                walk_group_kept(
+                    &mut TableRef::of(&mut self.table),
+                    &mut self.chains,
+                    &self.local,
+                    GroupDatagram {
+                        bytes: unit,
+                        src: SocketAddr::new(PEER.ip(), port),
+                        now_ms,
+                    },
+                    GroupWalk {
+                        resume: None,
+                        may_stop: false,
+                    },
+                    &mut Tokens(&mut self.tokens),
+                    &(),
+                );
+                claims_left(&self.chains)
+            }
+
+            /// Sweep at `now_ms`, and answer the buffers left to claim.
+            fn sweep(&mut self, now_ms: u64) -> usize {
+                let mut sink = Tokens(&mut self.tokens);
+                sweep_group_kept(
+                    &mut TableRef::of(&mut self.table),
+                    &mut self.chains,
+                    now_ms,
+                    &mut Held::of(&mut sink),
+                );
+                claims_left(&self.chains)
+            }
+        }
+
+        let token = |sn: u8| {
+            let declare = fx::declare_envelope_decl_token(fx::decl_token(7, 0, Some("k")));
+            crate::frame_encode::encode_frame_with_declare(u64::from(sn), declare, true)
+        };
+        // With no chain markers, so a fragment without one starts a message.
+        let join = |node: u8, next: u8| {
+            let p = params(&[0x20 + node; 4]);
+            let mut sent = MulticastTxConduits::new(sn::mask_from_res(p.seq_num_res));
+            for _ in 0..next {
+                let _ = sent.mint(crate::qos::Priority::DEFAULT, true);
+            }
+            crate::multicast_join::join_without_chain(&encode_join(&p, &sent))
+        };
+
+        let mut group = Group::new();
+        assert_eq!(
+            group.feed(1, &frame_at(0, true), 1),
+            BUFFERS,
+            "no declaration"
+        );
+        assert_eq!(group.chains.due_ms(), u64::MAX);
+        assert_eq!(group.feed(1, &token(1), 2), BUFFERS - 1);
+        assert_eq!(group.feed(2, &token(0), 3), BUFFERS - 1, "one for them all");
+        assert_eq!(group.chains.due_ms(), 2 + INTERVAL_MS, "the first of them");
+        assert_eq!(group.feed(1, &join(1, 2), 4), BUFFERS - 1, "the other's");
+        assert_eq!(group.tokens, 1);
+        assert_eq!(group.chains.due_ms(), 3 + INTERVAL_MS);
+        assert_eq!(group.sweep(2 + INTERVAL_MS), BUFFERS - 1, "CONTROL");
+        assert_eq!(group.sweep(3 + INTERVAL_MS), BUFFERS, "past its time");
+        assert_eq!(group.chains.due_ms(), u64::MAX);
+
+        assert_eq!(group.feed(3, &token(0), 200), BUFFERS - 1);
+        assert_eq!(group.feed(3, &join(3, 1), 201), BUFFERS, "read");
+        assert_eq!(group.tokens, 2);
+        assert_eq!(group.feed(4, &token(0), 202), BUFFERS - 1);
+        assert_eq!(
+            group.feed(4, &fragment(2, true, b"part"), 203),
+            BUFFERS,
+            "a number missing"
+        );
+        assert_eq!(group.feed(4, &token(3), 204), BUFFERS - 1);
+        group.chains.let_go_every();
+        assert_eq!(claims_left(&group.chains), BUFFERS, "the session's end");
+
+        let mut group = Group::new();
+        for node in 1..=4 {
+            assert_eq!(group.feed(node, &join(node, 0), 1), BUFFERS);
+        }
+        let first = fragment(0, true, b"part");
+        assert_eq!(group.feed(1, &first, 2), 3);
+        assert_eq!(group.feed(2, &first, 2), 2);
+        assert_eq!(group.feed(5, &token(0), 3), 1);
+        assert_eq!(group.feed(3, &first, 4), 0, "the last one free");
+        assert_ne!(group.chains.due_ms(), u64::MAX, "CONTROL: still kept");
+        assert_eq!(group.feed(4, &first, 5), 0);
+        assert!(holds_reliable(&mut group.table, 3), "the message's now");
+        assert_eq!(group.chains.due_ms(), u64::MAX);
+
+        let mut group = Group::new();
+        for node in 1..=3 {
+            group.feed(node, &join(node, 0), 1);
+            group.feed(node, &first, 2);
+        }
+        assert_eq!(group.feed(5, &token(0), 3), 1, "left to a message");
+        assert_eq!(group.chains.due_ms(), u64::MAX);
+        assert_eq!(group.feed(5, &join(5, 1), 4), 1);
+        assert_eq!(group.tokens, 0, "dropped, as it was before");
     }
 
     /// A member's message in two fragments rejoins in the member's own buffers on the walk of a

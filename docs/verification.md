@@ -29,6 +29,11 @@ written on, and built as the library is the crate compiled 264 of its tests, and
 engine's. What the added feature changes outside the tests there is the checks of the lock order and
 the task that keeps a lease beside the reads.
 
+The profile leaves out tasks a program may ask of a session: a team that reads its links, a path's
+own lease and dispatch tasks, attributes and deadlines of each, and a close that tells each link's
+peer. The unit `library-tasks` is `wz-capi-coop` as the library builds it with those added, and Layer
+Vtsan alone runs it, as threads are what it is there to read.
+
 A crate a build does not reach fails the lane; it is never measured as an empty set. Run
 `bash scripts/verify.sh units <lane>` to print a lane's units as they resolve.
 

@@ -112,7 +112,10 @@ impl Sent {
 
 impl ResponseSink for Sent {
     // The reply as the owned record the heap path builds of it, so the log reads its wire bytes.
-    fn send_reply_parts(&self, parts: &wz_session_core::reply_stage::ReplyParts<'_>) {
+    fn send_reply_parts(
+        &self,
+        parts: &wz_session_core::reply_stage::ReplyParts<'_>,
+    ) -> wz_session_core::response_sink::ReplySent {
         if let Ok(response) = wz_session_core::query::QueryReply::from_parts(parts).into_response()
         {
             self.0
@@ -120,17 +123,19 @@ impl ResponseSink for Sent {
                 .expect("not poisoned")
                 .push(format!("reply {:?}", response.wire()));
         }
+        Ok(())
     }
 
     fn send_response_final(
         &self,
         request_id: wz_session_core::wire_id::RequestId,
         _qos: wz_session_core::sample::QosLevel,
-    ) {
+    ) -> wz_session_core::response_sink::ReplySent {
         self.0
             .lock()
             .expect("not poisoned")
             .push(format!("final {request_id}"));
+        Ok(())
     }
 }
 

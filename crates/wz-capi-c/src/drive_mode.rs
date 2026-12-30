@@ -12,8 +12,8 @@
 //! program's transport for one of its links is made on it
 //! (`wz_session_core::app_transport::SessionTransport::driven_on`), and the calls whose work is the
 //! drive's own (a step, the close) are refused on any other thread. The open only begins its dial,
-//! the steps complete the handshake, and a write made while no link is up is refused and counted
-//! (`wz_capi_coop::OpenUntil::DialBegun`).
+//! the steps complete the handshake (`wz_capi_coop::OpenUntil::DialBegun`), and a put made while the
+//! session holds no transport is sent to no node, answered as its `send-without-link` policy says.
 
 #[cfg(feature = "session-step")]
 use std::sync::atomic::{AtomicBool, Ordering};

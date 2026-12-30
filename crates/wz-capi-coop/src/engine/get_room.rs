@@ -29,6 +29,9 @@ pub(super) struct GetRoom {
     tells_by_us: u64,
     /// The nodes the session came to reach so far ([`Self::nodes_came`]).
     nodes: u32,
+    /// Whether the last of them is the one link's node come to have room again ([`Self::has_room_again`]).
+    #[cfg(all(wz_asks_again, not(feature = "listen")))]
+    roomed: bool,
     /// Whether a column waits for a node to ask.
     awaits_node: bool,
     /// Whether a column waits for the end of a call of its gets ([`Self::awaits_call`]).
@@ -53,6 +56,8 @@ impl GetRoom {
             #[cfg(feature = "group")]
             tells_by_us: Self::NONE,
             nodes: 0,
+            #[cfg(all(wz_asks_again, not(feature = "listen")))]
+            roomed: false,
             awaits_node: false,
             #[cfg(wz_leaves_answers)]
             awaits_call: false,
@@ -74,10 +79,10 @@ impl GetRoom {
     }
 
     /// A column that was answered every node that came asks for the next, of the opening alone or,
-    /// `later`, of any: whether one may come still, told as it comes.
+    /// otherwise, of any: whether one may come still, told as it comes.
     #[cfg(feature = "listen")]
-    pub(super) fn awaits_next(&mut self, later: bool) -> bool {
-        let waits = later || self.opening;
+    pub(super) fn awaits_next(&mut self, of: wz_capi_port::Comers) -> bool {
+        let waits = of != wz_capi_port::Comers::Opening || self.opening;
         self.awaits_node |= waits;
         waits
     }
@@ -103,11 +108,38 @@ impl GetRoom {
     /// The session reaches one node more: whether a column waits for that.
     pub(super) fn node_came(&mut self) -> bool {
         self.nodes = self.nodes.wrapping_add(1);
+        #[cfg(all(wz_asks_again, not(feature = "listen")))]
+        {
+            self.roomed = false;
+        }
         let waits = core::mem::take(&mut self.awaits_node);
         if waits {
             self.due_us = Self::CAME;
         }
         waits
+    }
+
+    /// The node [`Self::node_came`] counted last is one the session reached already, whose link has room
+    /// for a get it had none for.
+    #[cfg(all(wz_asks_again, not(feature = "listen")))]
+    pub(super) fn has_room_again(&mut self) {
+        self.roomed = true;
+    }
+
+    /// Whether the last node counted is one of `of`, a session of one link having no other: one that
+    /// has room again is one that came as well where the count moved by more than that since `since`.
+    #[cfg(not(feature = "listen"))]
+    pub(super) fn last_is(&self, of: wz_capi_port::Comers, since: u32) -> bool {
+        use wz_capi_port::Comers;
+        #[cfg(wz_asks_again)]
+        let roomed = self.roomed;
+        #[cfg(not(wz_asks_again))]
+        let roomed = false;
+        match of {
+            Comers::Opening => false,
+            Comers::Later => !roomed || self.nodes.wrapping_sub(since) > 1,
+            Comers::Roomed => roomed,
+        }
     }
 
     /// A column's get was refused, which would have ended by `due_us` when it had a deadline: the

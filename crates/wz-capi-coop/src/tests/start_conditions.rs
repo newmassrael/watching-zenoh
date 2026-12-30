@@ -7,7 +7,7 @@
 //! engine against itself in the simulated world (`tests::sim`), under each seed of its list, so the
 //! moment the conditions are met is a turn of the world and not of the wall clock.
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{ListenerAsk, LivelinessSink, WireKey};
@@ -187,6 +187,80 @@ fn the_start_conditions_are_met_once_each_node_reached_told_what_it_holds() {
             "seed {seed:#x}, a router hub: {before:?}"
         );
         assert_eq!(after, ["held/late"], "seed {seed:#x}: CONTROL");
+    });
+}
+
+/// The node an endpoint names is reached by whichever of the two nodes' links is kept. The hub
+/// dials the session as the session dials the hub, and its link is the kept one, so the session's
+/// own face stands by: the conditions are met then too, once the hub ended its declarations, whose
+/// token the subscriber is not told. CONTROL: a later one is told. Turned red by an endpoint told
+/// as reached by the session's own link alone (`Session::endpoint_up`), at which the turns run out,
+/// or by a hub whose declarations are not waited for as the link is its own
+/// (`AddedFaces::connectors_up`).
+#[test]
+fn a_node_whose_own_link_is_kept_meets_the_start_conditions_as_one_dialled() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let [hub_host, host] = [2, 4].map(|last| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last)));
+        let port = format!("tcp/{}", SocketAddr::new(host, 7447));
+        // A session the hub reaches and loses, so its next dial is due as the one judged opens.
+        let gone = sim.hand(sim.open_ip_on(
+            host,
+            node(WhatAmI::Peer, 0x55, None).listen(vec![port.clone()]),
+        ));
+        let hub = sim.open_ip_on(
+            hub_host,
+            node(WhatAmI::Peer, 0xa1, Some(&port))
+                .with(|config| CoopConfig {
+                    redial_ms: core::num::NonZeroU64::new(50),
+                    ..config
+                })
+                .listen(vec![format!("tcp/{hub_host}:0")]),
+        );
+        let hub_at = super::listened(&hub).pop().expect("one port is bound");
+        alive(&hub, "held/hub");
+        let hub = sim.hand(hub);
+        sim.turns_until("the first link", || {
+            gone.faces_up() == 1 && hub.faces_up() == 1
+        });
+        drop(gone);
+        sim.turns_until("the hub to lose its face", || hub.faces_up() == 0);
+        sim.advance_ms(100);
+
+        let session = sim.hand(sim.open_ip_on(
+            host,
+            node(WhatAmI::Peer, 0xc3, Some(&hub_at)).listen(vec![port]),
+        ));
+        let conditions = StartWindow::of_a_peer(true).connecting(&[0]);
+        sim.turns_until("the start conditions", || conditions.started(&*session));
+        let told = hearing(&session, false);
+        sim.turns_to_rest();
+        assert_eq!(since(&told), Vec::<String>::new(), "seed {seed:#x}");
+        alive(&hub, "held/late");
+        sim.turns_to_rest();
+        assert_eq!(since(&told), ["held/late"], "seed {seed:#x}: CONTROL");
+    });
+}
+
+/// A node the gossip names is waited for whichever of the two dials is kept: a session that listens
+/// is named to the far peer as the far peer is to it, each dials the other, and the far peer's link
+/// is the kept one. Its token is not told the subscriber declared as the conditions are met, and a
+/// later one is. Turned red by a node waited for only where the session's own dial reached it
+/// (`AddedFaces::connectors_up`).
+#[test]
+fn a_node_the_gossip_names_is_waited_for_whichever_dial_is_kept() {
+    each_seed(|seed| {
+        for (whose, asked) in sessions() {
+            let (before, after) = told_once_started(seed, WhatAmI::Peer, At::Started, |config| {
+                asked(config).listen(vec!["tcp/10.0.0.4:0".to_owned()])
+            });
+            assert_eq!(
+                before,
+                Vec::<String>::new(),
+                "seed {seed:#x}, a session {whose}"
+            );
+            assert_eq!(after, ["held/late"], "seed {seed:#x}, {whose}: CONTROL");
+        }
     });
 }
 

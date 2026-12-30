@@ -52,7 +52,6 @@ use crate::CoopConfig;
 
 /// What each call beside the close is told, against what the peer heard of it.
 #[cfg(all(
-    feature = "app-transport",
     feature = "declare",
     feature = "interest-answer",
     feature = "liveliness",

@@ -3079,6 +3079,11 @@ impl State {
     /// once the wait for one is over ([`Self::history_cut`]).
     #[cfg(feature = "engine-host")]
     const CUT: Marks = Marks(1 << 6);
+    /// [`Self::note_nodes`] noted a node that came, and none asked again for the room its link has since:
+    /// the count noted may be past one with room that a get's end is still to ask
+    /// ([`Self::rooms_since`]). No mark of the history asked for, so none of those takes it back.
+    #[cfg(feature = "engine-host")]
+    const PASSED_ROOM: Marks = Marks(1 << 7);
     /// A message of a node every publisher's history is asked of was lost, and no answer brought a sample
     /// since ([`Self::note_answer`]).
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
@@ -4630,6 +4635,31 @@ impl State {
         }
     }
 
+    /// Whether the source `tag` names is of `node`.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn is_of_node(&mut self, tag: SourceTag, node: &[u8]) -> bool {
+        (self.sources.tagged_mut(tag)).is_some_and(|(source, _)| {
+            wz_session_core::peer_target::names_node(source.node(), node)
+        })
+    }
+
+    /// The get that asked the node of the source `tag` names again did not reach it, its link having had
+    /// no room: what its sources hold back waits as it did before that was asked. The source, by which
+    /// its node is asked still, or none where it is let go of.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn node_unasked(&mut self, tag: SourceTag) -> Option<SourceKey> {
+        let (source, state) = self.sources.tagged_mut(tag)?;
+        state.marks.set(SourceState::ASKS_NODE, false);
+        let node = source.clone();
+        let mut slot = 0;
+        while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
+            if wz_session_core::peer_target::names_node(source.node(), node.node()) {
+                state.marks.set(SourceState::AGAIN, false);
+            }
+        }
+        Some(node)
+    }
+
     /// The source `tag` names, if its history, whose get ran out of its time, is to be asked for
     /// once more: it began to come, and what is held back for it waited no get before.
     #[cfg(feature = "engine-host")]
@@ -5366,6 +5396,39 @@ impl State {
     #[cfg(feature = "engine-host")]
     pub(super) fn note_nodes(&mut self, nodes: u32) {
         self.nodes_at_ask = nodes;
+        self.unheard.set(Self::PASSED_ROOM, true);
+    }
+
+    /// As [`Self::note_nodes`], of a get that asks every node, one whose link had no room for another
+    /// get among them.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn note_every(&mut self, nodes: u32) {
+        self.nodes_at_ask = nodes;
+        self.unheard.set(Self::PASSED_ROOM, false);
+    }
+
+    /// The node counted `nodes` as its link had room again is asked what a get it lacked room for was
+    /// to ask. Beside the count of the nodes that came, which may be past it already: the word of that
+    /// room comes with the get's end, behind one that came since.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn note_room(&mut self, nodes: u32) {
+        self.unheard.set(Self::PASSED_ROOM, false);
+        // The count wraps.
+        if nodes.wrapping_sub(self.nodes_at_ask) <= u32::MAX / 2 {
+            self.nodes_at_ask = nodes;
+        }
+    }
+
+    /// The count past which a node with room again is one a get left out, that was asked as the engine
+    /// had come to reach `asked` nodes: the last noted, or, where a node that came is noted past it, that
+    /// get's own.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn rooms_since(&self, asked: u32) -> u32 {
+        if self.unheard.has(Self::PASSED_ROOM) {
+            asked
+        } else {
+            self.nodes_at_ask
+        }
     }
 
     /// The get of every publisher's history asked at `noted` ([`Self::note_nodes`]) chose its links once
@@ -5616,7 +5679,8 @@ impl State {
         if rest {
             return;
         }
-        self.unheard.0 = self.unheard.0 & (Self::ASKED.0 | Self::REPEATS.0) | Self::UNHEARD.0;
+        self.unheard.0 = self.unheard.0 & (Self::ASKED.0 | Self::REPEATS.0 | Self::PASSED_ROOM.0)
+            | Self::UNHEARD.0;
         self.unheard.set(Self::NUMBERED, numbered && !timed);
         self.lost = self.lost.saturating_add(1);
     }
@@ -5669,7 +5733,7 @@ impl State {
     /// counted of its own if it comes short.
     #[cfg(feature = "engine-host")]
     fn asks_history(&mut self) {
-        if self.unheard.0 == 0 || self.global_pending_queries != 0 {
+        if self.unheard.0 & !Self::PASSED_ROOM.0 == 0 || self.global_pending_queries != 0 {
             return;
         }
         let mut slot = 0;
@@ -5686,7 +5750,7 @@ impl State {
                 state.links.set(SourceState::TELLS, true);
             }
         }
-        self.unheard.0 &= Self::TOLD_SINCE.0;
+        self.unheard.0 &= Self::TOLD_SINCE.0 | Self::PASSED_ROOM.0;
     }
 
     /// A get is asked, for a history or for a hole.

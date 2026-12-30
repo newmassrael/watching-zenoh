@@ -125,16 +125,24 @@ pub struct MemberRows {
     /// Whether the walk takes the rows the member did not say again alone
     /// ([`Self::unheard_of`]).
     unheard: bool,
+    /// The kind the walk ends with.
+    last: DeclKind,
 }
 
 impl MemberRows {
     /// The rows of the member tagged `sender` that were marked unheard as the group was asked for
-    /// what its members declared, and which its answer did not say again: what it undeclared where
-    /// this node did not hear. The keyexprs are none of them, being marked by no ask.
+    /// what its members declared, its tokens among them where the ask was for those too (`tokens`),
+    /// and which its answer did not say again: what it undeclared where this node did not hear. The
+    /// keyexprs are none of them, being marked by no ask.
     #[cold]
-    pub const fn unheard_of(sender: u64) -> Self {
+    pub const fn unheard_of(sender: u64, tokens: bool) -> Self {
         Self {
             unheard: true,
+            last: if tokens {
+                DeclKind::Token
+            } else {
+                DeclKind::Queryable
+            },
             ..Self::of(sender)
         }
     }
@@ -151,6 +159,7 @@ impl MemberRows {
             start,
             end: start | u32::MAX as u64,
             unheard: true,
+            last: DeclKind::Token,
         }
     }
 
@@ -168,6 +177,7 @@ impl MemberRows {
             start,
             end: start | u32::MAX as u64,
             unheard: false,
+            last: DeclKind::Keyexpr,
         }
     }
 
@@ -180,6 +190,7 @@ impl MemberRows {
             start,
             end: MEMBER_IDS_END - 1,
             unheard: false,
+            last: DeclKind::Keyexpr,
         }
     }
 
@@ -201,14 +212,13 @@ impl MemberRows {
             let next = match table {
                 Some(table) if self.unheard => tables.least_unheard(table, ids),
                 Some(table) => tables.least_declared(table, ids),
-                None if self.unheard => None,
                 None => tables.least_alias(ids),
             };
             if let Some(id) = next {
                 self.from = id.saturating_add(1);
                 return Some(Retraction { kind, id });
             }
-            self.kind = kind.next();
+            self.kind = kind.next().filter(|_| kind != self.last);
             self.from = self.start;
         }
     }

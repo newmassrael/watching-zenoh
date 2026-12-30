@@ -538,3 +538,234 @@ fn a_late_member_is_told_in_the_turns_the_session_states() {
         }
     });
 }
+
+/// What a read owes the group while a put of another thread holds the group's send place, for as long
+/// as its chain takes: the read goes on, and what it owes is said by the next holder, ahead of what
+/// that one came for.
+#[cfg(all(wz_read_leaves, feature = "std"))]
+mod behind_a_put {
+    use std::sync::atomic::Ordering;
+    use std::sync::Mutex;
+
+    use wz_host_test_support::stall::until;
+    use wz_session_core::frame_encode::encode_frame_with_push;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::push_build::build_push_literal;
+    use wz_session_core::wire_const::T_MID_CLOSE;
+
+    use super::*;
+
+    const HELD: &str = "late/held";
+    /// Past the lease a member states.
+    const LEASE_PAST_MS: u64 = 11_000;
+
+    /// What the session said, message by message.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Said {
+        Join,
+        /// A declaration, and whether it answers an Interest.
+        Declared(Of, bool),
+        End,
+        Ask,
+        Put,
+        Close,
+    }
+
+    fn said(network: &Network, since: usize) -> Vec<Said> {
+        let mut said = Vec::new();
+        for (_, datagram) in network.datagrams.lock().unwrap()[since..]
+            .iter()
+            .filter(|(from, _)| *from == 1)
+        {
+            if datagram
+                .first()
+                .is_some_and(|head| head & 0x1f == T_MID_CLOSE)
+            {
+                said.push(Said::Close);
+            }
+            walk_datagram(datagram, |message| {
+                let Some(message) = message else {
+                    said.push(Said::Join);
+                    return;
+                };
+                said.push(match message {
+                    NetworkMessage::Declare(declare) => {
+                        let answers = declare.interest_id.as_option().is_some();
+                        match &declare.body {
+                            DeclareVariantIn::CodecZenohDeclSubscriber(_) => {
+                                Said::Declared(Of::Subscriber, answers)
+                            }
+                            DeclareVariantIn::CodecZenohDeclQueryable(_) => {
+                                Said::Declared(Of::Queryable, answers)
+                            }
+                            DeclareVariantIn::CodecZenohDeclToken(_) => {
+                                Said::Declared(Of::Token, answers)
+                            }
+                            DeclareVariantIn::CodecZenohDeclFinal(_) => Said::End,
+                            _ => return,
+                        }
+                    }
+                    NetworkMessage::Interest(_) => Said::Ask,
+                    NetworkMessage::Push(_) => Said::Put,
+                    _ => return,
+                });
+            });
+        }
+        said
+    }
+
+    impl Scene {
+        /// Turn the session twice, another send holding the group's place meanwhile where `held`. A
+        /// turn that waited for the place would wait for this thread: the bar tells it so.
+        fn turned(&self, held: bool) {
+            let turns = || {
+                let _bar = held.then(wz_runtime_coop::sync::NoFaceWait::enter);
+                self.turns.turn();
+                self.turns.turn();
+            };
+            if held {
+                (self.session.holding_the_group_place(turns)).expect("the group has its place");
+            } else {
+                turns();
+            }
+        }
+
+        fn puts(&self) {
+            self.session
+                .publish_on_wire_all(
+                    HELD,
+                    &WireKey::literal(),
+                    b"v",
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                )
+                .expect("a put the group carries");
+        }
+
+        fn declares_a_token(&self) {
+            self.session
+                .declare_entity_on_wire(
+                    "late/token",
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::token(()),
+                )
+                .expect("a session with ids left declares");
+            self.turns.for_ms(SETTLED_MS);
+        }
+    }
+
+    /// A read that meets a member and is asked by it while a put holds the group's place hands on what
+    /// the members send meanwhile, and says nothing before the place is let go of. Turned red by a read
+    /// that waits for the place, wherever it does (`PlaceTake::Read`, `Session::step_group`).
+    #[test]
+    fn a_member_met_while_a_put_holds_the_groups_place_stops_no_read() {
+        each_seed(|seed| {
+            let scene = Scene::standing(seed);
+            let heard = Arc::new(Mutex::new(Vec::new()));
+            let into = Arc::clone(&heard);
+            let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                into.lock().unwrap().push(sample.payload.to_vec());
+            });
+            scene
+                .session
+                .declare_entity_on_wire(
+                    HELD,
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::subscriber(Locality::Any, sink),
+                )
+                .expect("a session with ids left declares");
+            scene.turns.for_ms(SETTLED_MS);
+            let values = [b"1", b"2", b"3"].map(|value| value.to_vec());
+            let since = scene.now();
+            scene.joins(LATE);
+            scene.asks(LATE, 0, entities(), None);
+            for (sn, value) in (1..).zip(&values) {
+                let push = build_push_literal(HELD, value).expect("a put");
+                let frame = encode_frame_with_push(sn, push, true);
+                hand_in(&scene.network, 1, LATE, &frame);
+            }
+            let held = (scene.session).holding_the_group_place(|| {
+                let _bar = wz_runtime_coop::sync::NoFaceWait::enter();
+                scene.turns.for_ms(5 * TURN_MS);
+                (heard.lock().unwrap().clone(), scene.now())
+            });
+            assert_eq!(held, Some((values.to_vec(), since)), "seed {seed:#x}");
+            SessionDrive::close(&*scene.session);
+        });
+    }
+
+    /// What the group hears, and in which order, is the same whether a put held the group's place as a
+    /// member was met or none did: the JOIN that answers the member, the answer to its ask, the token,
+    /// and this session's own ask of a member that was lost and met again, all ahead of the program's
+    /// next value, which is put as the place is let go of. Turned red by a send that passes over what
+    /// the read left (`Session::pay_what_the_read_left`).
+    #[test]
+    fn what_a_read_left_behind_a_put_goes_ahead_of_the_next_value() {
+        let kinds = entities() | InterestKinds::TOKENS;
+        each_seed(|seed| {
+            for returns in [false, true] {
+                // The session's own beacon falls where it falls.
+                let [free, held] = [false, true].map(|held| {
+                    let scene = Scene::standing(seed);
+                    scene.declares_a_token();
+                    if returns {
+                        scene.joins(LATE);
+                        let subscriber = fx::decl_subscriber(1, 0, Some(ITS_SUBSCRIBED));
+                        let declare = fx::declare_envelope_decl_subscriber(subscriber);
+                        let frame = encode_frame_with_declare(0, fx::stamped(declare), true);
+                        hand_in(&scene.network, 1, LATE, &frame);
+                        scene.turns.for_ms(LEASE_PAST_MS);
+                    }
+                    let since = scene.now();
+                    scene.joins(LATE);
+                    scene.asks(LATE, 0, kinds, None);
+                    scene.turned(held);
+                    scene.puts();
+                    let mut said = said(&scene.network, since);
+                    said.dedup_by(|next, last| (*next, *last) == (Said::Join, Said::Join));
+                    SessionDrive::close(&*scene.session);
+                    said
+                });
+                let answers = [Of::Subscriber, Of::Queryable, Of::Token];
+                for of in answers {
+                    assert!(
+                        free.contains(&Said::Declared(of, true)),
+                        "CONTROL: {free:?}"
+                    );
+                }
+                assert_eq!(free.contains(&Said::Ask), returns, "CONTROL: {free:?}");
+                assert_eq!(free.last(), Some(&Said::Put), "CONTROL: {free:?}");
+                assert_eq!(held, free, "returns: {returns}, seed {seed:#x}");
+            }
+        });
+    }
+
+    /// A close made while the place is held leaves its Close behind what the read left. Turned red by a
+    /// step that stops the session with it unsaid (`Session::step_group`).
+    #[test]
+    fn what_a_read_left_goes_ahead_of_the_close() {
+        let scene = Scene::standing(1);
+        let since = scene.now();
+        scene.joins(LATE);
+        scene.asks(LATE, 0, entities(), None);
+        let session = &*scene.session;
+        std::thread::scope(|scope| {
+            let closer = session.holding_the_group_place(|| {
+                scene.turns.turn();
+                let closer = scope.spawn(move || SessionDrive::close(session));
+                until("the close to wait for the group's place", || {
+                    session.takes.group_leave_waits.load(Ordering::Relaxed) > 0
+                });
+                closer
+            });
+            let closer = closer.expect("the group has its place");
+            assert!(closer.join().is_ok(), "the close returns");
+        });
+        let said = said(&scene.network, since);
+        assert_eq!(said.first(), Some(&Said::Join), "{said:?}");
+        let end = said.iter().position(|said| *said == Said::End);
+        let close = said.iter().position(|said| *said == Said::Close);
+        assert!(end.is_some() && end < close, "{said:?}");
+    }
+}

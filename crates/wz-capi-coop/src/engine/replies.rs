@@ -121,6 +121,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(held);
         // A read a callback makes reads nothing, so no record is handed out inside the call.
         if let Some(call) = call {
+            // A reply reaches one get, and is not read here after its call.
+            #[cfg(feature = "transport-shm")]
+            {
+                reply.last_call = true;
+            }
             self.call_from_link(reply, call);
             #[cfg(test)]
             self.takes.pinned_replies.fetch_add(1, Ordering::Relaxed);
@@ -142,18 +147,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_leaves_answers)] taken: &mut Option<registry::Reserved<Abi>>,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) {
-        use registry::NamedKey;
+        use registry::LongKeyRead;
         use wz_session_core::dropped::Dropped;
         let parts = record.response_key();
         let named = match &parts {
             Some(parts) if wz_session_core::wireexpr_resolve::COMPOSES_LONG_KEYS => {
                 held.0.hand().long_key(face, record.sender(), parts)
             }
-            _ => NamedKey::Short,
+            _ => LongKeyRead::Short,
         };
         let mut why = Dropped::Unread;
         match named {
-            NamedKey::Long(key) => {
+            LongKeyRead::Long(key) => {
                 let left = self.hand_under_key(held, key, record, &mut |held, named| {
                     self.hand_reply(
                         held,
@@ -172,8 +177,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 held = left;
             }
-            NamedKey::NoRoom(len) => why = Dropped::KeyLength(len),
-            NamedKey::Short | NamedKey::Unnamed => {}
+            LongKeyRead::NoRoom(len) => why = Dropped::KeyLength(len),
+            LongKeyRead::Short | LongKeyRead::Unnamed => {}
         }
         let counted =
             parts.is_some_and(|parts| self.key_unread(&mut held.0, face, record.sender(), &parts));

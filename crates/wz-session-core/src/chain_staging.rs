@@ -201,6 +201,13 @@ pub trait ChainStaging<const SLOTS: usize, const CAP: usize> {
     /// The bytes staged into `chain` so far, in arrival order.
     fn bytes<'a>(&'a self, chain: &'a Self::Chain) -> &'a [u8];
 
+    /// [`Self::bytes`], to write them anew where they lie: what a holder that keeps something other
+    /// than a message in a chain's buffer reads and writes it by. The provided answer is none, for
+    /// an arena no such holder borrows of.
+    fn bytes_mut<'a>(&'a mut self, _chain: &'a mut Self::Chain) -> &'a mut [u8] {
+        &mut []
+    }
+
     /// Whether [`Self::append`] of `len` more bytes to `chain` would be
     /// accepted, asked without staging anything.
     ///
@@ -448,6 +455,10 @@ impl<const SLOTS: usize, const CAP: usize> ChainStaging<SLOTS, CAP> for HeapStag
 
     fn bytes<'a>(&'a self, chain: &'a Self::Chain) -> &'a [u8] {
         &chain.buf
+    }
+
+    fn bytes_mut<'a>(&'a mut self, chain: &'a mut Self::Chain) -> &'a mut [u8] {
+        &mut chain.buf
     }
 
     fn buf<'a>(
@@ -699,6 +710,11 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> ChainStaging<SLOTS, CAP>
         chain.buf.as_slice().get(..chain.len).unwrap_or_default()
     }
 
+    fn bytes_mut<'a>(&'a mut self, chain: &'a mut Self::Chain) -> &'a mut [u8] {
+        let staged = chain.buf.as_mut_slice().get_mut(..chain.len);
+        staged.unwrap_or_default()
+    }
+
     fn fits(&self, chain: &Self::Chain, len: usize) -> bool {
         chain
             .len
@@ -917,6 +933,10 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> ChainStaging<SLOTS, CAP>
 
     fn bytes<'a>(&'a self, chain: &'a Self::Chain) -> &'a [u8] {
         chain.buf.as_slice()
+    }
+
+    fn bytes_mut<'a>(&'a mut self, chain: &'a mut Self::Chain) -> &'a mut [u8] {
+        chain.buf.as_mut_slice()
     }
 
     fn fits(&self, chain: &Self::Chain, len: usize) -> bool {

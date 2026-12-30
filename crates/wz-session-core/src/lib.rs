@@ -2420,6 +2420,11 @@ pub mod query;
 #[cfg(feature = "storage-profile")]
 pub mod reply_stage;
 
+// Where the answering of a query stands on a session of the slot profile, whose link holds the query
+// until it has room for the rest of its answers. Its rules are tested in every build.
+#[cfg(any(wz_requests_stay, all(test, feature = "storage-profile")))]
+mod answer_place;
+
 // A reply handed on as its queryable makes it, held to the session's payload bound and to no
 // count of rows: what a callback that runs with no lock of the session held answers through.
 #[cfg(feature = "storage-profile")]
@@ -2620,6 +2625,10 @@ pub mod reassembly_dispatch;
 // engine names no reassembly Router. Gated with the drop reasons it reports, the driver loop's.
 #[cfg(all(feature = "reassembly", feature = "storage-profile"))]
 pub mod face_rejoin;
+
+// What a group's nodes declared before their JOINs were heard, kept beside the members' buffers.
+#[cfg(wz_keeps_unmet)]
+pub(crate) mod unmet;
 
 /// SCE-generated active scouting state machine (R311ik). The emit comes
 /// from `sources/session/scouting.scxml`; R311y22b: COMMITTED at

@@ -213,6 +213,50 @@ fn a_put_by_a_declared_key_crosses_two_sessions_each_way() {
     });
 }
 
+/// A subscriber declared by a key its session declared keeps that declaration: the program lets its
+/// own hold of the key go, and a put of the other session on the key is still handed to it. Turned
+/// red by an entity named by a declaration its row takes no hold of.
+#[test]
+fn a_subscriber_by_a_declared_key_hears_past_the_keys_undeclaration() {
+    use crate::abi::{z_moved_keyexpr_t, z_owned_keyexpr_t};
+    use crate::keyexpr::{z_declare_keyexpr, z_keyexpr_loan, z_undeclare_keyexpr};
+
+    across(|world, putting, hearing| {
+        let heard: &'static Heard = Box::leak(Box::default());
+        // SAFETY: the declared key is a local the call overwrites, undeclared once by move, and
+        // the session stands for the calls; the context is 'static.
+        let subscriber = unsafe {
+            let mut declared: z_owned_keyexpr_t = std::mem::zeroed();
+            on_key(CROSSING, |ke| {
+                assert_eq!(
+                    z_declare_keyexpr(z_session_loan(hearing), &mut declared, ke),
+                    Z_OK
+                );
+            });
+            let subscriber = subscribe(hearing, z_keyexpr_loan(&declared), heard);
+            assert_eq!(
+                z_undeclare_keyexpr(
+                    z_session_loan(hearing),
+                    (&mut declared as *mut z_owned_keyexpr_t).cast::<z_moved_keyexpr_t>()
+                ),
+                Z_OK
+            );
+            subscriber
+        };
+        world.turns_to_rest();
+        let sender = Sender::new(putting, BOTH_PATHS[0], CROSSING);
+        world.turns_to_rest();
+        sender.put(5);
+        world.turns_to_rest();
+        assert_eq!(
+            (heard.samples.load(SeqCst), heard.bytes.load(SeqCst)),
+            (1, 5)
+        );
+        sender.end();
+        undeclare_subscriber(subscriber);
+    });
+}
+
 /// A publisher names its key and, by its entity, the session it was declared on, and what it
 /// deletes reaches the other session's subscriber as a DELETE. Turned red by a publisher that names
 /// another session, or a delete sent as a put.
@@ -1153,4 +1197,91 @@ fn a_put_by_a_key_joined_to_a_declared_one_reaches_the_whole_key() {
     undeclare_subscriber(whole);
     undeclare_subscriber(head);
     world.end([client, peer]);
+}
+
+/// What a client answers once its one link is lost, to a put and a delete of its own and of its
+/// publisher, is what `send-without-link` says: success under `accept`, the value this ABI opens at,
+/// as zenoh-c's put is told nothing of a link that failed under it (`zenoh-c/src/put.rs` @
+/// `Ok(_) => result::Z_OK,`), and a failed write under `refuse`. CONTROL: over the link each is
+/// answered as sent under either. Turned red by a door that answers a lost link as success whatever
+/// the session states, or by a publisher that keeps nothing of what its session states.
+#[cfg(feature = "time-base")]
+#[test]
+fn a_write_after_the_one_link_was_lost_is_answered_as_the_session_states() {
+    use wz_session_core::policy::{Original, SendWithoutLink};
+
+    let endpoint = || format!("[\"{}\"]", World::locator(0));
+    let stated = [
+        (None, true),
+        (
+            Some(SendWithoutLink::Accept),
+            SendWithoutLink::MAY_ACCEPT_UNLINKED,
+        ),
+        (
+            Some(SendWithoutLink::Refuse),
+            SendWithoutLink::MAY_REFUSE_UNLINKED,
+        ),
+    ];
+    for (unsent, _) in stated.into_iter().filter(|(_, built)| *built) {
+        // A session that states none runs under this ABI's own value.
+        let runs = unsent.unwrap_or(SendWithoutLink::of_original(Original::ZenohC));
+        let told = match runs {
+            SendWithoutLink::Accept => Z_OK,
+            SendWithoutLink::Refuse => crate::result::Z_EGENERIC,
+        };
+        let world = World::new();
+        let hub = world.opened(
+            &[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint()),
+            ],
+            "the hub listens",
+        );
+        let mut entries = vec![
+            ("mode", "\"client\"".to_owned()),
+            ("connect/endpoints", endpoint()),
+        ];
+        entries.extend(unsent.map(|unsent| {
+            (
+                "zext/policies/send-without-link",
+                format!("\"{}\"", unsent.id()),
+            )
+        }));
+        let client = world.opened(&entries, "the client dials the hub");
+        world.turns_to_rest();
+        let publisher = publisher_of(&client, CROSSING);
+        world.turns_to_rest();
+        let writes = || {
+            on_key(CROSSING, |ke| {
+                let mut payloads = [payload_of(1), payload_of(1)];
+                let [own, published] = payloads.each_mut().map(|payload| {
+                    std::ptr::from_mut(payload).cast::<crate::abi::z_moved_bytes_t>()
+                });
+                // SAFETY: the session and the publisher stand for the calls, and each payload is a
+                // local moved in once.
+                unsafe {
+                    let session = z_session_loan(&*client);
+                    let publisher = crate::publisher::z_publisher_loan(&publisher);
+                    [
+                        crate::put::z_put(session, ke, own, std::ptr::null_mut()),
+                        crate::put::z_delete(session, ke, std::ptr::null_mut()),
+                        crate::publisher::z_publisher_put(
+                            publisher,
+                            published,
+                            std::ptr::null_mut(),
+                        ),
+                        crate::publisher::z_publisher_delete(publisher, std::ptr::null_mut()),
+                    ]
+                }
+            })
+        };
+        assert_eq!(writes(), [Z_OK; 4], "CONTROL: {unsent:?}");
+        world.turns_to_rest();
+        world.let_go([hub]);
+        world.turns_to_rest();
+        assert_eq!(world.streams().1, 0, "CONTROL: the link is lost");
+        assert_eq!(writes(), [told; 4], "{unsent:?}");
+        undeclare_publisher(publisher);
+        world.end([client]);
+    }
 }

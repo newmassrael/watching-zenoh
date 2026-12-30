@@ -1614,7 +1614,7 @@ impl HistoryCursor {
 /// The key a record names, as the hand of one the lent form does not represent reads it
 /// (`Dispatch::long_key`).
 #[cfg(any(feature = "push", feature = "queryable", feature = "query"))]
-pub(super) enum NamedKey {
+pub(super) enum LongKeyRead {
     /// It names none the session knows.
     Unnamed,
     /// It is read where it lies, or fits the row it is composed in.
@@ -3833,7 +3833,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         face: HeldFace,
         sender: u64,
         parts: &wz_session_core::wireexpr_resolve::ViewedParts<'_>,
-    ) -> NamedKey {
+    ) -> LongKeyRead {
         let keys = LentKeys::from(self.state.keys);
         let looked = face_set(
             #[cfg(all(test, feature = "std"))]
@@ -3842,20 +3842,20 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             face,
         );
         let Some(looked) = looked else {
-            return NamedKey::Unnamed;
+            return LongKeyRead::Unnamed;
         };
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
         let spaces = looked.peer.subscribers().mapping_spaces_over(own);
         let Some((base, rest)) = parts.named(&spaces.from_sender(sender)) else {
-            return NamedKey::Unnamed;
+            return LongKeyRead::Unnamed;
         };
         let len = base.len().saturating_add(rest.len());
         if parts.id == 0 || len <= wz_session_core::wireexpr_resolve::KeyexprRow::CAPACITY {
-            return NamedKey::Short;
+            return LongKeyRead::Short;
         }
         match KeyMaker::joined(&keys, base, rest) {
-            Some(key) => NamedKey::Long(key),
-            None => NamedKey::NoRoom(len),
+            Some(key) => LongKeyRead::Long(key),
+            None => LongKeyRead::NoRoom(len),
         }
     }
 
@@ -4541,27 +4541,9 @@ fn next_beside(
     }
 }
 
-/// Whether the node of the member tagged `sender` of the group whose face is at place `at` is held to
-/// say a token it did not say at that member's address.
-#[cfg(all(feature = "group", feature = "liveliness", wz_counts_others))]
-#[cold]
-#[inline(never)]
-pub(super) fn leaves_unsaid<Rec: RowParts>(faces: &FaceTable<Rec>, at: usize, sender: u64) -> bool {
-    use wz_session_core::declare::remote::NAMELESS;
-    use wz_session_core::wire_id::{entity_sender, sender_entity_id, sender_tag};
-    let sender = sender_tag(sender);
-    let Some((place, node)) = faces.get(at).zip(Rec::node_at(faces, at, sender)) else {
-        return false;
-    };
-    let named = sender_entity_id(sender, 0)..sender_entity_id(sender, NAMELESS);
-    let mut tokens = place.row.peer.tokens().iter();
-    tokens.any(|(id, _)| {
-        !named.contains(&id) && Rec::node_at(faces, at, entity_sender(id)).as_ref() == Some(&node)
-    })
-}
-
 /// Whether the member tagged `member` of the group whose face is at place `at` is held to declare
-/// anything it did not say since the group was asked last, or a token told gone with it.
+/// anything it did not say since the group was asked last, and where that ask was for `tokens` too, a
+/// token or one told gone with it.
 #[cfg(feature = "group")]
 #[cold]
 #[inline(never)]
@@ -4569,16 +4551,17 @@ pub(super) fn leaves_unheard<Rec: RowParts>(
     faces: &FaceTable<Rec>,
     at: usize,
     member: u64,
+    tokens: bool,
 ) -> bool {
     let Some(place) = faces.get(at) else {
         return false;
     };
     let peer = &place.row.peer;
     #[cfg(feature = "liveliness")]
-    if peer.tokens().holds_let_go(member) {
+    if tokens && peer.tokens().holds_let_go(member) {
         return true;
     }
-    let mut rows = wz_session_core::multicast_member_scope::MemberRows::unheard_of(member);
+    let mut rows = wz_session_core::multicast_member_scope::MemberRows::unheard_of(member, tokens);
     rows.next_in(peer).is_some()
 }
 
@@ -4589,8 +4572,8 @@ pub(super) fn leaves_unheard<Rec: RowParts>(
 /// token in all its life, so one held on another key that it said by the same id elsewhere, or as it
 /// was before, ends with this word where the key `record` names is one it was not held to say: it is
 /// held by the id `record` names, which waits for it to be let go of
-/// (`DirectSink::declare_renumbered`), so its end is told ahead of the other. Whether the node is to
-/// be asked instead what it holds: `record` takes back a token by such an id and no key says which,
+/// (`DirectSink::declare_renumbered`), so its end is told ahead of the other. Whether `record` leaves
+/// what the node holds unsaid: it takes back a token by such an id and no key says which,
 /// or it answers an ask, whose rest may yet say the token held by an id of its own, or its key is
 /// held, as of a node that says all it holds again and numbers it apart at each address.
 // Out of line: a token comes by a name of its own, and is taken back by it.

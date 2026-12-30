@@ -251,9 +251,12 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     #[cfg(feature = "open-plan")]
     fn tried(&self, row: usize) -> bool;
 
-    /// The faces whose links are up of those the session dialled, its own endpoints' and those to
-    /// the nodes its gossip named: the place of each, its id, and whether its peer ends its
-    /// initial declarations (`UpFacts::peer_hat`).
+    /// The faces whose links are up of the nodes the session dialled, its own endpoints and those
+    /// its gossip named, whichever end made the link that is kept: the place of each, its id, and
+    /// whether its peer ends its initial declarations (`UpFacts::peer_hat`). A node that dialled the
+    /// session and that the session dials nowhere is none, as zenoh's open waits for the nodes its
+    /// connectors name (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `pub(crate) fn add_peer_connector_zid(&self, zid: ZenohIdProto) {`).
     #[cfg(any(feature = "gossip", feature = "open-plan"))]
     fn connectors_up(&self) -> impl Iterator<Item = (usize, FaceId, bool)> + '_;
 
@@ -422,6 +425,30 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     fn let_go_retracted(&mut self);
 }
 
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
+    EngineState<L, C, Abi>
+{
+    /// Whether the node the face at `at` stands by for is reached: the link of the face that holds
+    /// it is up, and not in its handshake still nor told its end, past which it holds no node.
+    pub(super) fn holder_up(&self, at: usize) -> bool {
+        let links = &self.engine.transport.links;
+        links.stands_by_for(&self.faces, at).is_some_and(|node| {
+            self.faces.placed().any(|(_, place)| {
+                FaceRec::sent_to(place).is_some_and(|facts| facts.peer == Some(node))
+            })
+        })
+    }
+
+    /// Whether a face of one of the session's own endpoints stands by for `node`.
+    #[cfg(any(feature = "gossip", feature = "open-plan"))]
+    fn stands_by_for(&self, node: &SessionZid) -> bool {
+        let links = &self.engine.transport.links;
+        self.faces
+            .placed()
+            .any(|(at, _)| links.stands_by_for(&self.faces, at).as_ref() == Some(node))
+    }
+}
+
 #[cfg(any(feature = "gossip", feature = "open-plan"))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
@@ -495,18 +522,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(any(feature = "gossip", feature = "open-plan"))]
     fn connectors_up(&self) -> impl Iterator<Item = (usize, FaceId, bool)> + '_ {
-        self.faces
-            .placed()
-            .filter(|(_, place)| place.life.role() != LinkRole::Taken)
-            .filter_map(|(at, place)| {
-                let facts = FaceRec::facts(place)?;
-                #[cfg(feature = "declare")]
-                let ends = facts.peer_hat == Some(true);
-                // A build that reads no Declare hears no Final, so it waits for none.
-                #[cfg(not(feature = "declare"))]
-                let (_, ends) = (facts, false);
-                Some((at, place.id, ends))
-            })
+        self.faces.placed().filter_map(|(at, place)| {
+            let facts = FaceRec::facts(place)?;
+            #[cfg(feature = "gossip")]
+            let named = facts.gossip_dials;
+            #[cfg(not(feature = "gossip"))]
+            let named = false;
+            let dialled = place.life.role() != LinkRole::Taken
+                || named
+                || facts.peer.is_some_and(|peer| self.stands_by_for(&peer));
+            if !dialled {
+                return None;
+            }
+            #[cfg(feature = "declare")]
+            let ends = facts.peer_hat == Some(true);
+            // A build that reads no Declare hears no Final, so it waits for none.
+            #[cfg(not(feature = "declare"))]
+            let (_, ends) = (facts, false);
+            Some((at, place.id, ends))
+        })
     }
 
     #[cfg(any(feature = "gossip", feature = "open-plan"))]
