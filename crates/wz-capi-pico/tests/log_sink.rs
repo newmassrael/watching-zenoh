@@ -1854,3 +1854,182 @@ fn a_bound_endpoint_passes_over_a_group_s_samples_and_tells_the_sink_once() {
     }
     unset();
 }
+
+/// On a listening session no node has dialled, a write is `Z_OK` and its own report alone reads no
+/// route; a write addressed to a node no link reaches, by a destination or in a set, and a get are
+/// told to the sink at the first of each kind and at each doubling, by no id and no key; and a get's
+/// report counts no send. The CONTROL is a node that dialled: the write then reads sent, the get is
+/// asked of it, and neither is told of. Turned red by a write that reads sent with no link up, by a
+/// line for each call or for none, and by one that names a node or a key.
+#[cfg(all(
+    feature = "publication-fallback",
+    feature = "config-policy",
+    feature = "peer",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
+#[test]
+fn a_put_or_a_get_that_reaches_no_node_is_told_and_seldom() {
+    use streams::Streams;
+    use world::{Node, World};
+    use wz_capi_pico::config_policy::zext_config_set_policy;
+    use wz_capi_pico::get_end::{zext_get, zext_get_options_t};
+    use wz_capi_pico::link_report::zext_link_report_t;
+    use wz_capi_pico::log_sink::ZEXT_LOG_LEVEL_INFO;
+    use wz_capi_pico::publication::{
+        zext_put, zext_put_options_t, zext_send_outcome_t, zext_send_report_t, ZEXT_SEND_NO_ROUTE,
+        ZEXT_SEND_SENT,
+    };
+    use wz_capi_pico::zid::z_id_t;
+    use wz_capi_pico::{
+        z_bytes_copy_from_str, z_bytes_move, z_closure_reply, z_closure_reply_move,
+        z_config_default, z_config_loan_mut, z_owned_bytes_t, z_owned_closure_reply_t,
+        z_owned_config_t, z_session_loan, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+        z_view_keyexpr_t,
+    };
+
+    const KEY: &CStr = c"demo/nobody/there";
+    const NOBODY: z_id_t = z_id_t { id: [0xee; 16] };
+
+    unsafe fn key() -> z_view_keyexpr_t {
+        let mut view = std::mem::zeroed();
+        assert_eq!(z_view_keyexpr_from_str(&mut view, KEY.as_ptr()), Z_OK);
+        view
+    }
+
+    unsafe fn put(node: &Node, stated: zext_put_options_t) -> (ZResult, zext_send_outcome_t) {
+        let mut report: zext_send_report_t = std::mem::zeroed();
+        report.struct_size = std::mem::size_of::<zext_send_report_t>();
+        let stated = zext_put_options_t {
+            report: &mut report,
+            ..stated
+        };
+        let mut payload: z_owned_bytes_t = std::mem::zeroed();
+        assert_eq!(z_bytes_copy_from_str(&mut payload, c"v".as_ptr()), Z_OK);
+        let code = zext_put(
+            z_session_loan(&**node),
+            z_view_keyexpr_loan(&key()),
+            z_bytes_move(&mut payload),
+            std::ptr::null(),
+            &stated,
+        );
+        (code, report.outcome)
+    }
+
+    // How many sends the get's report counts, those past its room among them.
+    unsafe fn get(node: &Node) -> usize {
+        let mut closure: z_owned_closure_reply_t = std::mem::zeroed();
+        assert_eq!(
+            z_closure_reply(&mut closure, None, None, std::ptr::null_mut()),
+            Z_OK
+        );
+        let mut report: zext_link_report_t = std::mem::zeroed();
+        report.struct_size = std::mem::size_of::<zext_link_report_t>();
+        let stated = zext_get_options_t {
+            report: &mut report,
+            ..zext_get_options_t::default()
+        };
+        assert_eq!(
+            zext_get(
+                z_session_loan(&**node),
+                z_view_keyexpr_loan(&key()),
+                std::ptr::null(),
+                z_closure_reply_move(&mut closure),
+                std::ptr::null_mut(),
+                &stated,
+            ),
+            Z_OK
+        );
+        report.count + report.past_capacity
+    }
+
+    let _alone = alone();
+    let kept = Kept::leaked();
+    set(kept);
+    assert_eq!(zext_log_set_level(ZEXT_LOG_LEVEL_INFO), Z_OK);
+    let told = |what: &str| -> Vec<(u8, String)> {
+        wz_session_core::diag::flush();
+        let mut told = kept.messages("session");
+        told.retain(|(_, message)| message.contains(what));
+        told
+    };
+    let (unreached, unasked) = (
+        || told("addressed to a node no link reaches"),
+        || told("had no node to ask"),
+    );
+    let world = World::new();
+    let streams = Streams::new();
+    // SAFETY: each handle is made here and let go of once; what the options point at outlives the
+    // call they are handed to.
+    unsafe {
+        let config = || {
+            let mut cfg: z_owned_config_t = std::mem::zeroed();
+            assert_eq!(z_config_default(&mut cfg), Z_OK);
+            assert_eq!(
+                zext_config_set_policy(
+                    z_config_loan_mut(&mut cfg),
+                    c"targeted-publication".as_ptr(),
+                    c"on".as_ptr(),
+                ),
+                Z_OK
+            );
+            cfg
+        };
+        let listener = streams.open_listening(&world, &mut config());
+        let plain = zext_put_options_t::default;
+        assert_eq!(put(&listener, plain()), (Z_OK, ZEXT_SEND_NO_ROUTE));
+        assert_eq!(unreached(), [], "addressed to nobody");
+
+        for made in 0..5 {
+            let stated = match made {
+                0 => zext_put_options_t {
+                    destination: &NOBODY,
+                    ..plain()
+                },
+                _ => zext_put_options_t {
+                    targets: &NOBODY,
+                    target_count: 1,
+                    ..plain()
+                },
+            };
+            assert_eq!(
+                put(&listener, stated),
+                (Z_OK, ZEXT_SEND_NO_ROUTE),
+                "write {made}"
+            );
+            assert_eq!(get(&listener), 0, "get {made}: asked nobody");
+        }
+        for (told, level) in [
+            (unreached(), ZEXT_LOG_LEVEL_WARN),
+            (unasked(), ZEXT_LOG_LEVEL_INFO),
+        ] {
+            assert_eq!(
+                told.len(),
+                3,
+                "the first, the second and the fourth: {told:?}"
+            );
+            for ((at, message), so_far) in told.iter().zip([1, 2, 4]) {
+                assert_eq!(*at, level, "{message}");
+                assert!(message.ends_with(&format!("{so_far} so far")), "{message}");
+                assert!(
+                    !message.contains("eeee") && !message.contains("demo"),
+                    "{message}"
+                );
+            }
+        }
+
+        let dialler = streams.open_dialling(&world, &mut config());
+        world.until("the link", || world.faces_up(&listener) == 1);
+        assert_eq!(put(&listener, plain()), (Z_OK, ZEXT_SEND_SENT), "CONTROL");
+        for _ in 0..4 {
+            assert_eq!(get(&listener), 1, "CONTROL");
+        }
+        assert_eq!((unreached().len(), unasked().len()), (3, 3), "CONTROL");
+        world.close(dialler);
+        world.close(listener);
+    }
+    unset();
+}

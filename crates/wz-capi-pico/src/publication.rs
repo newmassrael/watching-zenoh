@@ -5773,6 +5773,110 @@ mod sessions {
         }
     }
 
+    /// A write that asks its own report alone reads no route while no link is there to take it, a
+    /// session's put and delete, a put that states a retry and a publisher's put the filter lets
+    /// through alike, and is `Z_OK` as its upstream twin is. The CONTROL is the same writes with a
+    /// node linked: each reads sent. Turned red by a write that reads sent with no link up, and by
+    /// one refused for a report its program did not ask (`LinkReport::goes_without`).
+    #[cfg(feature = "publication-fallback")]
+    #[test]
+    fn a_write_that_asks_its_own_report_alone_reads_no_route_with_no_link_up() {
+        let world = World::new();
+        let heard = Mutex::new(Vec::<Heard>::new());
+        // SAFETY: every pointer is to a live value of this frame; each owned block starts null
+        // and is let go before the frame ends.
+        unsafe {
+            let hub = open(&world, Z_CONFIG_LISTEN_KEY, c"off");
+            let zs = z_session_loan(&*hub);
+            let mut publisher: z_owned_publisher_t = core::mem::zeroed();
+            assert_eq!(
+                z_declare_publisher(zs, &mut publisher, &key("demo/alone/a"), core::ptr::null()),
+                Z_OK
+            );
+            let outcomes = || {
+                let mut outcomes = Vec::new();
+                let mut report = fresh_report();
+                let stated = zext_put_options_t {
+                    report: &mut report,
+                    ..zext_put_options_t::default()
+                };
+                let mut bytes = payload();
+                let put_key = key("demo/alone/a");
+                let code = zext_put(
+                    zs,
+                    &put_key,
+                    z_bytes_move(&mut bytes),
+                    core::ptr::null(),
+                    &stated,
+                );
+                outcomes.push(("put", code, report.outcome));
+                #[cfg(feature = "publish-retry")]
+                {
+                    let mut report = fresh_report();
+                    let stated = zext_put_options_t {
+                        report: &mut report,
+                        retry: zext_retry_t {
+                            attempts: 1,
+                            delay_us: 0,
+                        },
+                        ..zext_put_options_t::default()
+                    };
+                    let mut bytes = payload();
+                    let code = zext_put(
+                        zs,
+                        &put_key,
+                        z_bytes_move(&mut bytes),
+                        core::ptr::null(),
+                        &stated,
+                    );
+                    outcomes.push(("retried put", code, report.outcome));
+                }
+                let mut report = fresh_report();
+                let stated = zext_delete_options_t {
+                    report: &mut report,
+                    ..zext_delete_options_t::default()
+                };
+                let code = zext_delete(zs, &put_key, core::ptr::null(), &stated);
+                outcomes.push(("delete", code, report.outcome));
+                let mut report = fresh_report();
+                let stated = zext_publisher_put_options_t {
+                    report: &mut report,
+                    ..zext_publisher_put_options_t::default()
+                };
+                let mut bytes = payload();
+                let code = zext_publisher_put(
+                    z_publisher_loan(&publisher),
+                    z_bytes_move(&mut bytes),
+                    core::ptr::null(),
+                    &stated,
+                );
+                outcomes.push(("publisher's put", code, report.outcome));
+                outcomes
+            };
+            for (write, code, outcome) in outcomes() {
+                assert_eq!((code, outcome), (Z_OK, ZEXT_SEND_NO_ROUTE), "{write}");
+            }
+
+            let x = open(&world, Z_CONFIG_CONNECT_KEY, c"off");
+            let mut subscriber = subscribe(z_session_loan(&*x), "demo/alone/**", &heard);
+            world.turns_until("a put to be heard", || {
+                let mut bytes = payload();
+                z_put(
+                    zs,
+                    &key("demo/alone/ready"),
+                    z_bytes_move(&mut bytes),
+                    core::ptr::null(),
+                );
+                !heard_on(&heard, "demo/alone/ready").is_empty()
+            });
+            for (write, code, outcome) in outcomes() {
+                assert_eq!((code, outcome), (Z_OK, ZEXT_SEND_SENT), "CONTROL: {write}");
+            }
+            z_subscriber_drop(z_subscriber_move(&mut subscriber));
+            z_publisher_drop(z_publisher_move(&mut publisher));
+        }
+    }
+
     /// One write a hub addresses to a set of the nodes that dialled it: a put to both reaches each
     /// once; a put to one reaches it and not the other, which hears a plain put made after it on
     /// its own link (the CONTROL); a put to a set one node of which no link reaches is sent to
