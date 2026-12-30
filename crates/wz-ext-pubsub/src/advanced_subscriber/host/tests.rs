@@ -6672,6 +6672,115 @@ fn a_history_that_goes_on_whole_is_asked_for_once() {
     }
 }
 
+/// A history of small samples of no number that is many times its hold-back is asked for once and
+/// comes whole, a long sample at its end, whichever publishers of the node hold it on one key, and what
+/// a cut one brings twice is handed on once. What each answer costs does not grow with how many came
+/// before it. Turned red by a history asked for again while an answer brings but a few of what is
+/// missing, or by a search of a note for each sample handed on.
+#[test]
+fn a_long_history_of_small_samples_costs_as_much_as_it_is_long() {
+    /// How many gets asked for `many` samples of each of `publishers`, how many blocks of notes were
+    /// read, and what was handed on; its link `cut` half way through the first.
+    fn heard(publishers: u32, many: u32, cut: bool) -> (usize, usize, Vec<u32>) {
+        let brought = |publisher: u32, nth: u32| {
+            let at = nth * publishers + publisher;
+            let long = if nth + 1 == many { 1_000 } else { 16 };
+            let mut bytes = vec![0u8; long];
+            bytes[..4].copy_from_slice(&at.to_le_bytes());
+            let mut reply = reply(0, 0);
+            if let InboundReplyBody::Put {
+                payload,
+                source_info,
+                timestamp,
+                ..
+            } = &mut reply.body
+            {
+                *payload = RxBytes::from(bytes);
+                *source_info = None;
+                *timestamp = Some(TimestampHint::new(u64::from(at) + 1, &[0x02]).unwrap());
+            }
+            reply
+        };
+        let given = AtomicU64::new(0);
+        let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+        let mut words = Vec::new();
+        let script = Script::new(1);
+        let lent = lent_core_over(
+            &mut core,
+            &mut words,
+            64 * 1024,
+            crate::advanced_cache::Overflow::EvictOldest,
+            &given,
+        );
+        let delivered: Arc<Mutex<Vec<u32>>> = Arc::default();
+        let into = Arc::clone(&delivered);
+        let mut place = core::mem::MaybeUninit::uninit();
+        let subscriber = EngineSubscriber::declare_in(
+            &mut place,
+            &engine(&script),
+            "demo/data",
+            &AdvancedSubscriberOptions::new().with_history(HistoryConfig::new()),
+            &Literal,
+            Callbacks {
+                on_sample: OnSample::boxed(Box::new(move |s: Delivery<'_>| {
+                    s.with_view(|view| {
+                        let at = view.payload.first_chunk::<4>().expect("four bytes");
+                        into.lock().unwrap().push(u32::from_le_bytes(*at));
+                    });
+                })),
+                scope: None,
+            },
+            lent,
+        );
+        assert!(subscriber.is_ok());
+        let read_before = super::super::held::NOTES_READ.get();
+        let mut get = 0;
+        while get < script.get_count() && get < 200 {
+            let cut = cut && get == 0;
+            for publisher in 0..publishers {
+                for nth in 0..many {
+                    if !cut || publisher == 0 || nth < many / 2 {
+                        script.reply(get, 0, &brought(publisher, nth));
+                    }
+                }
+            }
+            if cut {
+                script.cut_leg(get, 0);
+                script.came.fetch_add(1, Ordering::SeqCst);
+                tell_room(&script, false);
+            } else {
+                script.answer_leg(get, 0);
+            }
+            get += 1;
+        }
+        let read = super::super::held::NOTES_READ.get() - read_before;
+        let heard = delivered.lock().unwrap().clone();
+        drop(subscriber);
+        // SAFETY: the subscriber declared there, dropped once.
+        unsafe { place.assume_init_drop() };
+        (script.get_count(), read, heard)
+    }
+    let mut wrong = Vec::new();
+    for (publishers, cut) in [(1, false), (2, false), (1, true)] {
+        for many in [2_000, 8_000] {
+            let (gets, read, mut heard) = heard(publishers, many, cut);
+            let all = publishers * many;
+            let came = heard.len();
+            heard.sort_unstable();
+            heard.dedup();
+            let whole = heard.len() as u32 == all && came == heard.len();
+            if !whole || gets != 1 + usize::from(cut) || read > 8 * came {
+                wrong.push(format!(
+                    "{publishers} of {many}, cut {cut}: {gets} gets, {read} blocks read, {came} \
+                     came, {} of {all}",
+                    heard.len()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// What a full hold-back let go of a publisher's samples of no number is asked of its node's caches of
 /// such samples again and again, each get asked at the end of the one before, and handed on as the
 /// samples come; one of a node that answers no more, by its time or by its link, hands on what is held
