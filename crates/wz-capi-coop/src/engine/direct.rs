@@ -11147,7 +11147,7 @@ fn peer_rest<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     read: impl FnOnce(&PeerProgress) -> U,
 ) -> Option<U> {
     let progress = &face.words.progress;
-    let Lend::Lent(mut held) = hold_written(face, true) else {
+    let Lend::Lent(mut held) = hold_written(face, Some(Waiter::Link)) else {
         return None;
     };
     let took = taken_by_peer(&mut held).map(|(took, _)| took);
