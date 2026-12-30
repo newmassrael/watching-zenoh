@@ -70,14 +70,12 @@ fn a_run_with_a_session_that_never_opened_says_so_and_exits_one() {
 }
 
 /// How many lines of `text` are `line`.
-#[cfg(unix)]
 fn times(text: &str, line: &str) -> usize {
     text.lines().filter(|said| *said == line).count()
 }
 
-/// Two sessions of one document are open at once, and a signal to the process closes each, once,
-/// before it exits with success.
-#[cfg(unix)]
+/// Two sessions of one document are open at once, and a request to stop (a signal, and on Windows
+/// the process's named event) closes each, once, before it exits with success.
 #[test]
 fn a_signal_closes_every_session_of_the_process() {
     use crate::met::Met;

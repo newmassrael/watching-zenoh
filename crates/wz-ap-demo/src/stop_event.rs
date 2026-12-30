@@ -64,9 +64,16 @@ pub(crate) fn event_name(prefix: &str, pid: u32) -> String {
     format!("Local\\{prefix}{pid}")
 }
 
+/// Resolves once a request has been read: a wait that began before it when it is, and every later
+/// one at once.
+#[cfg(any(windows, test))]
+async fn asked(mut requests: tokio::sync::watch::Receiver<bool>) {
+    let _ = requests.wait_for(|asked| *asked).await;
+}
+
 #[cfg(windows)]
 mod listener {
-    use super::{event_name, prefix_of, DEFAULT_PREFIX, PREFIX_ENV};
+    use super::{asked, event_name, prefix_of, DEFAULT_PREFIX, PREFIX_ENV};
     use std::sync::OnceLock;
     use tokio::sync::watch;
     use windows_sys::Win32::Foundation::{GetLastError, HANDLE, WAIT_OBJECT_0};
@@ -164,54 +171,7 @@ mod listener {
     /// Resolves when a stop request has been read from the event, and never
     /// resolves if the event could not be opened.
     pub(crate) async fn requested() {
-        let mut seen = REQUESTED.get_or_init(listen).subscribe();
-        let _ = seen.wait_for(|asked| *asked).await;
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use std::time::Duration;
-        use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
-        use windows_sys::Win32::System::Threading::SetEvent;
-
-        /// A parent's side of the contract, end to end on this host: create the
-        /// event by the name the contract gives for this process, signal it, and
-        /// the demo's wait resolves; the event is reset by then, so the request is
-        /// read once; and a later wait resolves at once, because a read request
-        /// stays read.
-        #[tokio::test]
-        async fn a_signalled_named_event_resolves_the_wait_and_is_reset() {
-            // SAFETY: no arguments.
-            let pid = unsafe { GetCurrentProcessId() };
-            let name = event_name(DEFAULT_PREFIX, pid);
-            let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
-            // The parent creates the event first and keeps it.
-            // SAFETY: a NUL-terminated name that outlives the call.
-            let parent = unsafe { CreateEventW(std::ptr::null(), 1, 0, wide.as_ptr()) };
-            assert!(!parent.is_null(), "the parent could not create {name}");
-
-            // Not signalled, so the wait does not resolve.
-            let early = tokio::time::timeout(Duration::from_millis(300), requested()).await;
-            assert!(early.is_err(), "the wait resolved with no request");
-
-            // The request.
-            // SAFETY: `parent` is a live event handle.
-            assert_ne!(unsafe { SetEvent(parent) }, 0, "SetEvent failed");
-            tokio::time::timeout(Duration::from_secs(10), requested())
-                .await
-                .expect("the wait did not resolve after the event was signalled");
-
-            // Read once: the thread reset the event before it told.
-            // SAFETY: `parent` is a live event handle.
-            let state = unsafe { WaitForSingleObject(parent, 0) };
-            assert_eq!(state, WAIT_TIMEOUT, "the event was left signalled");
-
-            // A read request stays read.
-            tokio::time::timeout(Duration::from_secs(1), requested())
-                .await
-                .expect("a later wait did not resolve at once");
-        }
+        asked(REQUESTED.get_or_init(listen).subscribe()).await;
     }
 }
 
@@ -221,6 +181,22 @@ pub(crate) use listener::requested;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::Future;
+    use std::pin::pin;
+    use std::task::{Context, Waker};
+
+    /// A wait goes on while nothing asked, ends with the request, and one that begins after it was
+    /// read ends at once.
+    #[test]
+    fn a_wait_ends_with_the_request_and_every_later_one_at_once() {
+        let (requests, _) = tokio::sync::watch::channel(false);
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut early = pin!(asked(requests.subscribe()));
+        assert!(early.as_mut().poll(&mut cx).is_pending());
+        requests.send_replace(true);
+        assert!(early.as_mut().poll(&mut cx).is_ready());
+        assert!(pin!(asked(requests.subscribe())).poll(&mut cx).is_ready());
+    }
 
     /// The name is `Local\<prefix><pid>` with the pid in decimal, as the
     /// contract at the top of this file states it, and the default prefix is
