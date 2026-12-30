@@ -1108,6 +1108,60 @@ fn a_group_joined_again_on_a_socket_of_the_same_number_is_held_anew() {
     });
 }
 
+/// A send that holds the group's place as the read meets a member wakes that read as it lets go of it,
+/// so the JOIN the member is owed leaves with no put behind it and no time spent. CONTROL: a hold no
+/// read met wakes nothing. Turned red by a read that leaves what it owes and tells nobody
+/// (`Session::answer_owed`), or by a holder that wakes the group's keeper alone
+/// (`WireParts::reader_beside`). Run under each seed of `SEEDS`.
+#[cfg(all(
+    wz_read_leaves,
+    feature = "app-transport",
+    feature = "multicast-beside-unicast",
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "std"
+))]
+#[test]
+fn a_send_that_held_a_groups_place_from_its_read_wakes_it_as_it_lets_go() {
+    use wz_capi_port::SessionDrive;
+
+    use super::sim::{each_seed, wakes_rung, SESSION_HOST};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let member = open_member(&sim, SESSION_HOST, 0xb7, |_| {});
+        let step = || assert_eq!(SessionDrive::step_once(&*member, 0), Ok(()), "{seed:#x}");
+        step();
+        step();
+        let rung = wakes_rung();
+        member.holding_the_group_place(|| ());
+        assert_eq!(wakes_rung(), rung, "CONTROL: {seed:#x}");
+        let other = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+        let peer = open_member(&sim, other, 0xa2, |_| {});
+        let (rung, sent) = member
+            .holding_the_group_place(|| {
+                // The step is the reading thread's, the hold a sender's.
+                let read = || {
+                    let _bar = wz_runtime_coop::sync::NoFaceWait::enter();
+                    step();
+                };
+                #[cfg(debug_assertions)]
+                wz_runtime_coop::sync::RankHeld::on_another_thread(read);
+                #[cfg(not(debug_assertions))]
+                read();
+                (wakes_rung(), sim.sent_to_group(GROUP_AT))
+            })
+            .expect("the group has its place");
+        assert_eq!(wakes_rung(), rung + 1, "{seed:#x}");
+        step();
+        assert!(sim.sent_to_group(GROUP_AT) > sent, "{seed:#x}");
+        SessionDrive::close(&*member);
+        SessionDrive::close(&*peer);
+    });
+}
+
 /// The seat wakes an owner for a group's row it gave once the row's read slot is free, as for a
 /// face: the owner's one turn at the wake, made before the seat goes on, turns the group. Turned red
 /// by a wake made while the seat's walk holds the row (`Session::lead`), and by none. Run under each

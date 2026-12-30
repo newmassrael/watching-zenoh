@@ -2696,6 +2696,11 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
         self.each.asked_read(read, request)
     }
 
+    #[cfg(wz_requests_stay)]
+    fn stays(&mut self) -> bool {
+        self.each.stays()
+    }
+
     fn take_known(&mut self, rest: &[u8]) -> usize {
         let known = self.each.take_known(rest);
         count_known(
@@ -2820,6 +2825,11 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
     #[inline(always)]
     fn asked_read(&mut self, read: bool, request: bool) -> bool {
         self.each.asked_read(read, request)
+    }
+
+    #[cfg(wz_requests_stay)]
+    fn stays(&mut self) -> bool {
+        self.each.stays()
     }
 
     fn take_known(&mut self, rest: &[u8]) -> usize {
@@ -3023,6 +3033,14 @@ pub(crate) trait EachRecord<'f> {
     /// Whether the walk ends here, the record left for the walk's caller, whether or not another
     /// follows it.
     fn asked_read(&mut self, _read: bool, _request: bool) -> bool {
+        false
+    }
+
+    /// Whether the Request just handed stays unread where it lies, to be handed again by a later
+    /// walk of the same bytes: one its consumer had the room to answer in part. Asked behind each
+    /// Request, once its read has returned.
+    #[cfg(wz_requests_stay)]
+    fn stays(&mut self) -> bool {
         false
     }
 

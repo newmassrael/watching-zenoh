@@ -127,7 +127,14 @@ impl<S: ResponseSink + ?Sized> RequestFinals for FinalsAtOnce<'_, S> {
 
     fn owe_final(&mut self, rid: RequestId, qos: QosLevel) {
         #[cfg(feature = "codec-response-final")]
-        self.sink.send_response_final(rid, qos);
+        if let Err(refused) = self.sink.send_response_final(rid, qos) {
+            // Nobody made it to be told, and the get it ends waits out its timeout.
+            core::hint::cold_path();
+            crate::diag_debug!(
+                target: crate::diag::LINK_TARGET,
+                "the Final of request {rid} did not leave: {refused:?}"
+            );
+        }
         // A build that writes no `Final` ends no query on the wire.
         #[cfg(not(feature = "codec-response-final"))]
         let _ = (rid, qos);

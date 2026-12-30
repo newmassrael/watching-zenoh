@@ -1685,7 +1685,8 @@ config WZ_LIMIT_DECLARATION_SYNC_RETRY_INTERVAL_MS
 	  link refused. 0 tries nothing again: a refused turn ends the replay and the
 	  link, and a reconnecting session replays again on the next one, as before this
 	  limit. The tokio engine, the cooperative engine and the fixed-memory slot
-	  client read it alike.
+	  client read it alike. The cooperative engine's router does not: it holds what a
+	  link has no room for until the link has, and no turn of it is refused.
 
 config WZ_LIMIT_DECLARATION_SYNC_TX_NO_PROGRESS_MS
 	int "DECLARATION_SYNC_TX_NO_PROGRESS_MS"
@@ -1697,7 +1698,8 @@ config WZ_LIMIT_DECLARATION_SYNC_TX_NO_PROGRESS_MS
 	  sent before it gives up, which ends the link as a refused turn does without
 	  retries. Each declaration sent starts the stretch again. 0 gives up only when
 	  the link itself ends. The tokio engine, the cooperative engine and the
-	  fixed-memory slot client read it alike.
+	  fixed-memory slot client read it alike. No turn of the cooperative engine's
+	  router is refused, so it does not read it.
 
 config WZ_LIMIT_HANDED_LEG_BYTES
 	int "HANDED_LEG_BYTES"

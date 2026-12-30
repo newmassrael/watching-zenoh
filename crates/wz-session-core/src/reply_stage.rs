@@ -866,6 +866,16 @@ pub trait StagesReplies {
     /// is then dropped, and by reference, so no writer on the way to the link holds a copy of the
     /// parts in its frame.
     fn stage_reply(&mut self, parts: &ReplyParts<'_>) -> Result<(), ReplyError>;
+
+    /// Whether the queryable a dispatch comes to next is asked, one that may be asked the same query
+    /// again where `again` ([`QuerySink::answers_again`](crate::query_sink::QuerySink::answers_again)):
+    /// always but where an earlier dispatch of the query, or this one, left it at an answer
+    /// (`answer_place`).
+    #[cfg(wz_requests_stay)]
+    fn asks(&mut self, again: bool) -> bool {
+        let _ = again;
+        true
+    }
 }
 
 #[cfg(test)]

@@ -109,6 +109,10 @@ pub struct ReplyRef<'a> {
     /// The storage `attachment` lies in, as `payload_shared`.
     #[cfg(feature = "alloc")]
     pub attachment_shared: Option<&'a crate::link::RxBytes>,
+    /// Whether the call the reply is handed in is the last that reads its payload, as
+    /// [`LastCall::Now`](crate::sink::LastCall::Now) says of a sample's. `false` is always right.
+    #[cfg(feature = "transport-shm")]
+    pub last_call: bool,
     /// The timestamp stack the Response carried (extension `0x7`), when it was instrumented.
     #[cfg(feature = "pubsub-ts-stack")]
     pub ts_stack: Option<&'a crate::ts_stack::TsStack>,
@@ -159,6 +163,8 @@ impl<'a> ReplyRef<'a> {
             payload_shared: None,
             #[cfg(feature = "alloc")]
             attachment_shared: None,
+            #[cfg(feature = "transport-shm")]
+            last_call: false,
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
             #[cfg(feature = "pubsub-ts-stack")]
@@ -183,6 +189,20 @@ impl<'a> ReplyRef<'a> {
             let _ = peer;
             self
         }
+    }
+
+    /// The reply as the last call that reads its payload is handed it (`Self::last_call`), in a build
+    /// that says so; the same reply in any other.
+    #[inline(always)]
+    pub fn in_its_last_call(self) -> Self {
+        #[cfg(feature = "transport-shm")]
+        let this = Self {
+            last_call: true,
+            ..self
+        };
+        #[cfg(not(feature = "transport-shm"))]
+        let this = self;
+        this
     }
 
     /// The reply with no timestamp and every other field its own: what a querier that did not opt

@@ -166,8 +166,9 @@ impl Drop for Linked<'_> {
 }
 
 // Short enough for the interpreter (Layer Vmiri runs `os::`), which reads each link's life in
-// another thread's frame.
-#[cfg(all(test, feature = "std"))]
+// another thread's frame. Not in a build of one thread, where the set's lock is a flag and no
+// notification reaches a thread that waits.
+#[cfg(all(test, feature = "std", not(feature = "one-thread")))]
 mod tests {
     use super::*;
     use crate::os::{Condvar, Mutex};

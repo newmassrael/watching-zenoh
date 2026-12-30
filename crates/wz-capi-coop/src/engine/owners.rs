@@ -679,7 +679,7 @@ impl PoolSeat {
 
 /// What became of the link a set holds a face by (`PooledSession::held_link`).
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HeldLink {
+pub(crate) enum LinkInSet {
     /// It is the face's link still.
     Stands,
     /// The face let go of it, its socket open yet: a send holds it, or its row owes its parts.
@@ -719,8 +719,8 @@ impl Owned {
 
     /// Whether the set's hold is of the face's link still, `now` what became of the link it is of,
     /// asked as a turn of the face ends: a hold of one that turn ended is let go of here.
-    pub(crate) fn still_of(&mut self, now: HeldLink, set: &AnySet) -> bool {
-        if now != HeldLink::Stands {
+    pub(crate) fn still_of(&mut self, now: LinkInSet, set: &AnySet) -> bool {
+        if now != LinkInSet::Stands {
             self.let_go(now, set);
         }
         self.on.is_some()
@@ -731,8 +731,8 @@ impl Owned {
     /// holds the face no more, would ask again and again with nothing to turn. A closed one is not
     /// asked for: the set holds nothing of it, and may hold another of the owner's links under its
     /// number.
-    pub(crate) fn let_go(&mut self, now: HeldLink, set: &AnySet) {
-        if let Some(on) = self.on.take().filter(|_| now != HeldLink::Closed) {
+    pub(crate) fn let_go(&mut self, now: LinkInSet, set: &AnySet) {
+        if let Some(on) = self.on.take().filter(|_| now != LinkInSet::Closed) {
             set.let_go(on);
         }
     }
@@ -756,8 +756,8 @@ impl Owned {
     /// link its `set` holds it by: where that is the face's no more, the row left this owner and came
     /// back while it was in a turn, and is taken in as one given anew. The set holds nothing of the
     /// new link, so no input of it would end a wait.
-    fn follow(&mut self, now: HeldLink, set: Option<&AnySet>) {
-        if now == HeldLink::Stands {
+    fn follow(&mut self, now: LinkInSet, set: Option<&AnySet>) {
+        if now == LinkInSet::Stands {
             return;
         }
         if let Some(set) = set {
@@ -863,7 +863,7 @@ pub(crate) trait PooledSession: Send + Sync {
     fn hand(&self, at: usize, from: usize, to: usize, run: usize) -> bool;
 
     /// What became of the link of generation `link` (`Owned::link`) of row `at`.
-    fn held_link(&self, at: usize, link: u16) -> HeldLink;
+    fn held_link(&self, at: usize, link: u16) -> LinkInSet;
 
     /// Give `rows`, let go of by their owners, back to the session's seat.
     fn give_back(&self, rows: LentSet);
@@ -914,7 +914,7 @@ enum PoolCall<'a> {
     HeldLink {
         at: usize,
         link: u16,
-        now: &'a mut HeldLink,
+        now: &'a mut LinkInSet,
     },
     GiveBack(LentSet),
     HandOwed,
@@ -1055,8 +1055,8 @@ impl Reach {
     }
 
     /// [`PooledSession::held_link`] of what `owned` is held by.
-    fn held_link(&self, owned: &Owned) -> HeldLink {
-        let mut now = HeldLink::Closed;
+    fn held_link(&self, owned: &Owned) -> LinkInSet {
+        let mut now = LinkInSet::Closed;
         self.call(PoolCall::HeldLink {
             at: owned.at,
             link: owned.link,
@@ -3158,8 +3158,8 @@ mod tests {
     #[cfg(feature = "driven-reader")]
     use super::CallerSpan;
     use super::{
-        CallbackWait, CallbackWaitRefused, Entry, HeldLink, HeldRun, HoldSession, LaterMarks,
-        LentSet, MakeSet, OwnedRun, OwnerLoop, OwnerPool, Owners, Pass, Place, PooledSession,
+        CallbackWait, CallbackWaitRefused, Entry, HeldRun, HoldSession, LaterMarks, LentSet,
+        LinkInSet, MakeSet, OwnedRun, OwnerLoop, OwnerPool, Owners, Pass, Place, PooledSession,
         Reach, RowOwner, RuntimeVariableRefused, Seen, SessionReach, SpinGate, MOST_OWNERS,
         STUCK_US,
     };
@@ -3637,8 +3637,8 @@ mod tests {
             self.in_turn.load(Ordering::SeqCst) != at && self.owners.hand(at, from, to, run)
         }
 
-        fn held_link(&self, _at: usize, _link: u16) -> HeldLink {
-            HeldLink::Stands
+        fn held_link(&self, _at: usize, _link: u16) -> LinkInSet {
+            LinkInSet::Stands
         }
 
         fn give_back(&self, rows: LentSet) {
@@ -5323,7 +5323,7 @@ mod tests {
         use wz_runtime_coop::session_drive::{AnySet, ReadySet, WaitOn};
 
         use super::super::{
-            HeldLink, LaterMarks, LentSet, OwnedRun, OwnerLoop, OwnerPool, Owners, Pass,
+            LaterMarks, LentSet, LinkInSet, OwnedRun, OwnerLoop, OwnerPool, Owners, Pass,
             PooledSession,
         };
         use super::{reclaim_whole, RUN};
@@ -5472,8 +5472,8 @@ mod tests {
                 handed
             }
 
-            fn held_link(&self, _at: usize, _link: u16) -> HeldLink {
-                HeldLink::Stands
+            fn held_link(&self, _at: usize, _link: u16) -> LinkInSet {
+                LinkInSet::Stands
             }
 
             fn give_back(&self, rows: LentSet) {

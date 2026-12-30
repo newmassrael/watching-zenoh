@@ -1960,15 +1960,52 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         // is ended as one no queryable answers (`QueryTables::queries_mut`).
         let (own, mut queryables) = self.tables.queries_mut();
         let spaces = peers.subscribers.mapping_spaces_over(&peers.keys, own);
-        let mut finals = crate::reply_pass::FinalsAtOnce::new(replies);
-        let mut pass = crate::reply_pass::ReplyPass::new(
+        let pass = crate::reply_pass::ReplyPass::new(
             bounds,
-            |parts: &crate::reply_stage::ReplyParts<'_>| replies.send_reply_parts(parts),
+            |parts: &crate::reply_stage::ReplyParts<'_>| {
+                let sent = replies.send_reply_parts(parts);
+                sent.map_err(|_| crate::query_sink::ReplyError::NoRoom)
+            },
         );
-        peers
-            .queries
-            .dispatch_record(&mut queryables, cx, record, spaces, &mut pass, &mut finals);
-        let refused = pass.refusals();
+        #[cfg(not(wz_requests_stay))]
+        let refused = {
+            let mut pass = pass;
+            let mut finals = crate::reply_pass::FinalsAtOnce::new(replies);
+            peers.queries.dispatch_record(
+                &mut queryables,
+                cx,
+                record,
+                spaces,
+                &mut pass,
+                &mut finals,
+            );
+            pass.refusals()
+        };
+        #[cfg(wz_requests_stay)]
+        let refused = {
+            use crate::answer_place::{AnswerPlace, AnswerRun, StayingFinals, StayingReplies};
+            // A query whose walk asked nothing of it (`QueryPeer::leaves_request`) is not handed again.
+            let place = peers.queries.answer_place();
+            let comes = record.comes_again() && place != AnswerPlace::NONE;
+            let run = &AnswerRun::from(if comes { place } else { AnswerPlace::NONE }, comes);
+            let mut answers = StayingReplies { run, replies: pass };
+            {
+                let sink = StayingFinals { run, sink: replies };
+                let mut finals = crate::reply_pass::FinalsAtOnce::new(&sink);
+                peers.queries.dispatch_record(
+                    &mut queryables,
+                    cx,
+                    record,
+                    spaces,
+                    &mut answers,
+                    &mut finals,
+                );
+            }
+            if comes {
+                peers.queries.set_answer_place(run.place());
+            }
+            answers.replies.refusals()
+        };
         peers.count_reply_refusals(refused);
     }
 
@@ -4816,15 +4853,21 @@ mod tests {
     #[cfg(feature = "interest-answer")]
     impl ResponseSink for Bursts {
         #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
-        fn send_reply_parts(&self, _parts: &crate::reply_stage::ReplyParts<'_>) {}
+        fn send_reply_parts(
+            &self,
+            _parts: &crate::reply_stage::ReplyParts<'_>,
+        ) -> crate::response_sink::ReplySent {
+            Ok(())
+        }
 
         #[cfg(feature = "codec-response-final")]
         fn send_response_final(
             &self,
             _request_id: crate::wire_id::RequestId,
             _qos: crate::sample::QosLevel,
-        ) {
+        ) -> crate::response_sink::ReplySent {
             self.query_finals.set(self.query_finals.get() + 1);
+            Ok(())
         }
 
         fn begin_burst(&self) -> bool {

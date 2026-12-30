@@ -584,6 +584,9 @@ pub struct MemberRejoin<const SLOTS: usize, const CAP: usize, S: ChainStaging<SL
     staging: S,
     /// The longest message a member's chain may rejoin: the group's `max_message_size`.
     max_bytes: usize,
+    /// What nodes declared that are no members yet, their JOINs not heard.
+    #[cfg(wz_keeps_unmet)]
+    pub(crate) unmet: crate::unmet::Unmet,
 }
 
 impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>>
@@ -595,6 +598,8 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>>
         Self {
             staging,
             max_bytes: CAP,
+            #[cfg(wz_keeps_unmet)]
+            unmet: crate::unmet::Unmet::new(),
         }
     }
 
@@ -655,6 +660,8 @@ impl<const SLOTS: usize, const CAP: usize, S: ReclaimsChains<SLOTS, CAP>>
     /// rows a session before it left, whose release emptied each row with its member.
     pub fn let_go_every(&mut self) {
         self.staging.reclaim();
+        #[cfg(wz_keeps_unmet)]
+        self.unmet.outlive(0, 0);
     }
 }
 
@@ -1675,9 +1682,15 @@ mod tests {
     /// a `MemberRejoin` that holds a row for each member again.
     #[test]
     fn what_the_members_claim_of_holds_no_row_of_them() {
+        #[cfg(wz_keeps_unmet)]
+        let unmet = core::mem::size_of::<crate::unmet::Unmet>();
+        #[cfg(not(wz_keeps_unmet))]
+        let unmet = 0;
         assert!(
             core::mem::size_of::<MemberRejoin<4, CAP, LentStaging<4, CAP>>>()
-                <= core::mem::size_of::<LentStaging<4, CAP>>() + core::mem::size_of::<usize>()
+                <= core::mem::size_of::<LentStaging<4, CAP>>()
+                    + core::mem::size_of::<usize>()
+                    + unmet
         );
     }
 }

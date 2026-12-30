@@ -9156,14 +9156,14 @@ mod staged_replies {
     #[test]
     fn a_staged_reply_the_writer_refuses_is_skipped_and_one_it_takes_is_written() {
         for (unwritable, actions, link) in under_each_value() {
-            actions.send_reply_parts(&staged("demo/asked", Some((&[], 1))));
+            let _ = actions.send_reply_parts(&staged("demo/asked", Some((&[], 1))));
             assert_eq!(
                 link.written.load(Ordering::SeqCst),
                 0,
                 "nothing of a refused reply reaches the link, nor an Err of the identity it names"
             );
             assert_eq!(actions.unwritable_replies(), 1, "counted once");
-            actions.send_reply_parts(&staged("", None));
+            let _ = actions.send_reply_parts(&staged("", None));
             // An Err alone goes with no key, so the reply that names none can be answered by one.
             let answered =
                 cfg!(feature = "query-reply-err") && unwritable == UnwritableReply::AnswerErr;
@@ -9174,7 +9174,7 @@ mod staged_replies {
             );
             assert_eq!(actions.unwritable_replies(), 2, "each counted once");
             let before = link.written.load(Ordering::SeqCst);
-            actions.send_reply_parts(&staged("demo/asked", Some((&[1, 2, 3, 4], 5))));
+            let _ = actions.send_reply_parts(&staged("demo/asked", Some((&[1, 2, 3, 4], 5))));
             assert_ne!(
                 link.written.load(Ordering::SeqCst),
                 before,
@@ -9248,7 +9248,7 @@ mod staged_replies {
         let answer = past_its_schema(&schema);
         let refused = reply_of(&answer);
         let (control, control_link) = established_bundle();
-        control.send_reply_parts(&err_of(refused));
+        let _ = control.send_reply_parts(&err_of(refused));
         assert_eq!(
             control.unwritable_replies(),
             0,
@@ -9261,7 +9261,7 @@ mod staged_replies {
             .clone();
         assert_eq!(err.len(), 1, "CONTROL: the Err is one frame");
         for (unwritable, actions, link) in under_each_value() {
-            actions.send_reply_parts(&refused);
+            let _ = actions.send_reply_parts(&refused);
             assert_eq!(
                 actions.unwritable_replies(),
                 1,
@@ -9513,16 +9513,16 @@ mod staged_replies {
             assert!(actions.link.tx.replace_shm_handoff(Some(counted)).is_none());
         }
 
-        actions.send_reply_parts(&staged("demo/asked", None));
+        let _ = actions.send_reply_parts(&staged("demo/asked", None));
         assert!(
             opened.lock().is_empty(),
             "CONTROL: a reply of bytes names no slice"
         );
         let background = QosLevel::DEFAULT.with_priority(crate::qos::Priority::Background);
-        actions.send_reply_parts(&shared(QosLevel::DEFAULT));
-        actions.send_reply_parts(&shared(background));
+        let _ = actions.send_reply_parts(&shared(QosLevel::DEFAULT));
+        let _ = actions.send_reply_parts(&shared(background));
         // A link that is not established sends no reply.
-        unopened.send_reply_parts(&shared(QosLevel::DEFAULT));
+        let _ = unopened.send_reply_parts(&shared(QosLevel::DEFAULT));
         let data = crate::qos::Priority::DEFAULT.wire_byte() as usize;
         let behind = crate::qos::Priority::Background.wire_byte() as usize;
         assert_eq!(
@@ -9541,7 +9541,7 @@ mod staged_replies {
     fn a_reply_the_codec_refuses_is_counted_where_no_err_is_written() {
         let schema = [b's'; 300];
         let (actions, link) = established_bundle();
-        actions.send_reply_parts(&reply_of(&past_its_schema(&schema)));
+        let _ = actions.send_reply_parts(&reply_of(&past_its_schema(&schema)));
         assert_eq!(
             actions.unwritable_replies(),
             1,
@@ -9578,7 +9578,7 @@ mod staged_replies {
                 )
                 .expect("the heap has room");
             actions.enter_established();
-            actions.send_reply_parts(&ReplyParts {
+            let _ = actions.send_reply_parts(&ReplyParts {
                 kind: PartsKind::Err {
                     error: &ErrParts {
                         encoding: None,
@@ -9655,7 +9655,7 @@ mod staged_replies {
             #[cfg(feature = "transport-batching")]
             {
                 assert_eq!(actions.batch_start(), Ok(()));
-                actions.send_reply_parts(&err);
+                let _ = actions.send_reply_parts(&err);
                 assert_eq!(
                     link.written.load(Ordering::SeqCst),
                     usize::from(named.is_express()),
@@ -9684,7 +9684,7 @@ mod staged_replies {
         ] {
             let parts = staged(keyexpr, Some((&[1, 2, 3, 4], 5)));
             let lent = counted_as(StatMessage::Reply, space, |actions| {
-                actions.send_reply_parts(&parts);
+                let _ = actions.send_reply_parts(&parts);
             });
             let owned = counted_as(StatMessage::Reply, space, |actions| {
                 let response = crate::query::QueryReply::from_parts(&parts)
@@ -18682,10 +18682,10 @@ mod room_ask {
         use crate::response_sink::ResponseSink;
         type Answer = fn(&dyn ResponseSink);
         let reply: Answer = |sink| {
-            sink.send_reply_parts(&super::staged_replies::staged("demo/asked", None));
+            let _ = sink.send_reply_parts(&super::staged_replies::staged("demo/asked", None));
         };
         let last: Answer = |sink| {
-            sink.send_response_final(7, crate::sample::QosLevel::DEFAULT);
+            let _ = sink.send_response_final(7, crate::sample::QosLevel::DEFAULT);
         };
         let qos = crate::sample::QosLevel::DEFAULT;
         let blocking = {

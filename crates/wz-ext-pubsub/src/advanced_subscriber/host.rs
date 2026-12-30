@@ -64,8 +64,8 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 
 use wz_capi_port::column::{Column, ColumnLife, Entry, Job, JobOut, OwnerTurn, Side};
 use wz_capi_port::{
-    EngineHolder, EntityRow, GetOutcome, ListenerAsk, MadeLiveliness, MadeReply, MadeSample,
-    NextNode, Refusal, Retraction, SessionApi, Tick, TickerId, Tickers, WireKey,
+    Comers, EngineHolder, EntityRow, GetOutcome, ListenerAsk, MadeLiveliness, MadeReply,
+    MadeSample, NextNode, Refusal, Retraction, SessionApi, Tick, TickerId, Tickers, WireKey,
 };
 use wz_session_core::bounded::{left_empty, ZeroEmpty};
 use wz_session_core::cache_arena::CacheTable;
@@ -2204,7 +2204,7 @@ unsafe fn watch<E: SubscriberHost>(shared: &Shared<E>, engine: &E, now: u64) -> 
 unsafe fn note_nodes<E: SubscriberHost>(shared: &Shared<E>, engine: &E) {
     let nodes = engine.nodes_came();
     // SAFETY: the caller's.
-    unsafe { decide(shared, |state| state.note_nodes(nodes)) };
+    unsafe { decide(shared, |state| state.note_every(nodes)) };
 }
 
 /// A get of every publisher's history says nothing of a node it had no answer of: the history is owed
@@ -2471,20 +2471,21 @@ unsafe fn ask_opening<E: SubscriberHost>(shared: &Shared<E>) {
         .then(|| E::upgrade(&shared.engine))
         .flatten();
     // SAFETY: the caller's.
-    let mut later = unsafe { decide(shared, |state| state.awaits_later()) };
+    let mut of = if unsafe { decide(shared, |state| state.awaits_later()) } {
+        Comers::Later
+    } else {
+        Comers::Opening
+    };
     let mut came = false;
     let awaited = loop {
         // SAFETY: the caller's.
         let since = unsafe { decide(shared, |state| state.nodes_at_ask()) };
-        let Some(next) = engine
-            .as_ref()
-            .map(|engine| engine.node_after(since, later))
-        else {
+        let Some(next) = engine.as_ref().map(|engine| engine.node_after(since, of)) else {
             break false;
         };
         let NextNode::Came { count, node } = next else {
-            if later && came {
-                later = false;
+            if of == Comers::Later && came {
+                of = Comers::Opening;
                 // SAFETY: the caller's.
                 unsafe { decide(shared, State::later_asked) };
                 continue;
@@ -2504,7 +2505,7 @@ unsafe fn ask_opening<E: SubscriberHost>(shared: &Shared<E>) {
                 Finish::History,
                 false,
             );
-            if later && asked == Asked::Done {
+            if of == Comers::Later && asked == Asked::Done {
                 let node = node.as_ref().map(SessionZid::as_slice);
                 decide(shared, |state| state.node_asked(node));
             }
@@ -3011,9 +3012,10 @@ fn is_bounded<E: SubscriberHost>(shared: &Shared<E>) -> bool {
 
 /// The get of `finish` ended with a node its link took no request for, one that has room now
 /// ([`GetOutcome::Unasked`]): what it was asked for is asked once more, so nothing it held back goes
-/// on before that is answered. Of a history every publisher was to give, each node that came since
+/// on before that is answered. Of a history every publisher was to give, each node with room since
 /// alone, an answer of the others being in; with none, it waits for the next as one whose node went
-/// does. Whether the get's own count is the new one's, so its step is not made.
+/// does. A node that was asked again is asked by such a get still, and no more after it. Whether the
+/// get's step is made here or is the new one's, so none is its caller's to make.
 ///
 /// # Safety
 /// As [`decide`]'s.
@@ -3040,18 +3042,21 @@ unsafe fn ask_unasked<E: SubscriberHost>(shared: &Shared<E>, finish: Finish, now
     let mut came = false;
     loop {
         // SAFETY: the caller's.
-        let since = unsafe { decide(shared, |state| state.nodes_at_ask()) };
-        let next = engine.as_ref().map(|engine| engine.node_after(since, true));
+        let since = unsafe { decide(shared, |state| state.rooms_at_ask()) };
+        let next = engine
+            .as_ref()
+            .map(|engine| engine.node_after(since, Comers::Roomed));
         let Some(NextNode::Came { count, node }) = next else {
             break;
         };
         came = true;
         // SAFETY: the caller's.
         unsafe {
-            decide(shared, |state| {
-                state.note_nodes(count);
-                state.open_global_history_slot();
-            });
+            decide(shared, |state| state.note_room(count));
+            if matches!(finish, Finish::Again(_)) {
+                continue;
+            }
+            decide(shared, State::open_global_history_slot);
             ask_history(
                 shared,
                 node.map_or(GetOn::History, GetOn::Peer),
@@ -3063,8 +3068,24 @@ unsafe fn ask_unasked<E: SubscriberHost>(shared: &Shared<E>, finish: Finish, now
     if !came {
         // SAFETY: the caller's.
         unsafe { await_next_node(shared, matches!(finish, Finish::History)) };
+        return false;
     }
-    false
+    let Finish::Again(tag) = finish else {
+        return false;
+    };
+    // SAFETY: the caller's.
+    unsafe {
+        let Some(source) = decide(shared, |state| state.node_unasked(tag)) else {
+            return false;
+        };
+        if ask_begun(shared, &source, finish, shared.timeout_ms) != Asked::NoRow {
+            decide(shared, |state| state.node_asked(Some(source.node())));
+        }
+        // The count of the get that is over is given back, the new one's standing.
+        let run = decide(shared, State::ended_beside_others);
+        hand_run(shared, run, None, now);
+    }
+    true
 }
 
 /// The get of `finish` ended with its answer whole but for a message of it that may be lost

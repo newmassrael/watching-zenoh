@@ -5,8 +5,10 @@
 //! told it was taken was heard by the peer, and one the close came before is told the session is
 //! closed. Each call is made as its door makes it, the session's life read first
 //! (`Session::life`), on a session the engine waits for, on one its program steps, and on one over
-//! the program's transport, whose links hold what another thread than the drive thread sends.
+//! the program's transport, whose links hold what another thread than the drive thread sends
+//! (`program`). The searches of a process take turns, so the two halves are legs of two builds.
 
+#[cfg(all(feature = "app-transport", feature = "lease-beside-read"))]
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -16,37 +18,29 @@ use wz_capi_port::{
 };
 use wz_host_sync::model::scope;
 use wz_host_sync::Mutex;
-use wz_runtime_coop::read_right::ReadRight;
-use wz_runtime_coop::stream_link::{StreamDial, StreamSocket};
-use wz_runtime_coop::udp_link::DatagramSocket;
-use wz_session_core::app_link_table::{
-    AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
-};
-use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport, TransportHold};
 use wz_session_core::declare_form::InterestAsk;
-use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::query_sink::{AnswerParts, ReplyError, ReplyFrom};
-#[cfg(all(feature = "lease-beside-read", feature = "listen"))]
+#[cfg(all(feature = "app-transport", feature = "lease-beside-read"))]
 use wz_session_core::WhatAmI;
 
 use super::super::get::{ask, remote_get};
-#[cfg(all(feature = "lease-beside-read", feature = "listen"))]
-use super::super::sim::host;
-use super::super::sim::{
-    every_schedule, SetClock, Sim, SimStream, SimTcpDial, SimUdpSocket, StandIn, SESSION_HOST,
-    STAND_IN_AT,
-};
-use super::super::{app_links, put_by_door, CatchAll, Command, Seen, ROUTER_ZID};
-#[cfg(all(feature = "lease-beside-read", feature = "listen"))]
+use super::super::sim::{every_schedule, SetClock, Sim, StandIn, STAND_IN_AT};
+#[cfg(all(feature = "app-transport", feature = "lease-beside-read"))]
+use super::super::sim::{host, SESSION_HOST};
+use super::super::{put_by_door, CatchAll, Command, Seen, ROUTER_ZID};
+#[cfg(all(feature = "app-transport", feature = "lease-beside-read"))]
 use crate::CoopConfig;
 use crate::{CoopLinks, EngineHold, Session};
 
 /// The orders of a call and a close that are named one by one, over each form a session is run in.
-#[cfg(feature = "lease-beside-read")]
+#[cfg(all(feature = "app-transport", feature = "lease-beside-read"))]
 mod orders;
+/// The same calls over the links of the program's own transport.
+#[cfg(feature = "app-transport")]
+mod program;
 
 /// The key the calls name.
 const KEY: &str = "demo/close/call";
@@ -177,104 +171,24 @@ fn declared<L: CoopLinks + 'static>(
     }
 }
 
-/// What the program carries a session's one link over: the world's stream or its datagrams.
-enum Wire {
-    Stream(SimStream),
-    Datagrams(SimUdpSocket),
-}
-
-/// The program of a session whose one link is to the stand-in, over a [`Wire`].
-#[derive(Default)]
-struct Port(Mutex<Option<(LinkHandle, Wire)>>);
-
-/// [`Port`] as the session's transport calls it.
-struct Calls(Arc<Port>);
-
-impl AppPort for Calls {
-    fn open(&self, link: LinkHandle, kind: AppLinkKind, _locator: &str) -> ProgramOpen {
-        let wire = match kind {
-            AppLinkKind::StreamDial => Wire::Stream(
-                SimTcpDial::on(SESSION_HOST)
-                    .dial(STAND_IN_AT)
-                    .expect("the stand-in listens"),
-            ),
-            AppLinkKind::Datagram => Wire::Datagrams(
-                SimUdpSocket::bind(SocketAddr::new(SESSION_HOST, 0)).expect("a free port"),
-            ),
-            other => panic!("the session dials one link: {other:?}"),
-        };
-        *self.0 .0.lock() = Some((link, wire));
-        ProgramOpen::Up
-    }
-
-    fn send(&self, _link: LinkHandle, bytes: &[u8]) -> ProgramSend {
-        match &*self.0 .0.lock() {
-            Some((_, Wire::Stream(stream))) => {
-                ProgramSend::Wrote(stream.write(bytes).expect("the stream is up"))
-            }
-            Some((_, Wire::Datagrams(socket))) => {
-                socket
-                    .send_to(STAND_IN_AT, bytes)
-                    .expect("the world takes a datagram");
-                ProgramSend::Wrote(bytes.len())
-            }
-            None => ProgramSend::Closed,
-        }
-    }
-
-    fn close(&self, _link: LinkHandle) {
-        if let Some((_, Wire::Stream(stream))) = self.0 .0.lock().take() {
-            stream.shutdown();
-        }
-    }
-}
-
-impl Port {
-    /// Hand `transport` what the stand-in wrote.
-    fn hands_in(&self, transport: &TransportHold) {
-        let mut buf = [0; 2_048];
-        loop {
-            let read = match &*self.0.lock() {
-                // SAFETY: the port reads its wire here alone.
-                Some((link, Wire::Stream(stream))) => stream
-                    .try_read_by(unsafe { ReadRight::of_one_socket() }, &mut buf)
-                    .ok()
-                    .flatten()
-                    .map(|len| (*link, len)),
-                // SAFETY: as above.
-                Some((link, Wire::Datagrams(socket))) => socket
-                    .try_recv_by(unsafe { ReadRight::of_one_socket() }, &mut buf)
-                    .ok()
-                    .flatten()
-                    .map(|received| (*link, received.len)),
-                None => None,
-            };
-            let Some((link, len @ 1..)) = read else {
-                return;
-            };
-            transport
-                .received(link, &buf[..len], None)
-                .expect("room for what the stand-in wrote");
-        }
-    }
-}
-
 /// Over what a session's one link runs, and who waits for it.
 #[derive(Debug, Clone, Copy)]
 enum Over {
     /// The world's TCP, waited for by the engine.
     Tcp,
     /// The world's TCP, dialled by the peer to the session, which listens.
-    #[cfg(all(feature = "lease-beside-read", feature = "listen"))]
+    #[cfg(all(feature = "app-transport", feature = "lease-beside-read"))]
     TcpListened,
     /// The world's TCP, read by the session's own read task, which the close stops.
-    #[cfg(feature = "lease-beside-read")]
+    #[cfg(all(feature = "app-transport", feature = "lease-beside-read"))]
     TcpRead,
     /// The world's TCP, stepped by the program.
     TcpStepped,
     /// A stream of the program's transport, stepped by the thread that closes the session.
+    #[cfg(feature = "app-transport")]
     Program,
     /// Datagrams of the program's transport, stepped so.
+    #[cfg(feature = "app-transport")]
     ProgramDatagrams,
 }
 
@@ -403,13 +317,10 @@ fn made_beside_its_close<L: CoopLinks + 'static>(
     );
 }
 
-/// What a link of the program's transport queues here: a whole batch, and more than the calls send.
-const QUEUE: usize = 128 * 1024;
-
 /// Where the session listens that its peer dials, and the peer's host.
-#[cfg(all(feature = "lease-beside-read", feature = "listen"))]
+#[cfg(all(feature = "app-transport", feature = "lease-beside-read"))]
 const LISTENER_AT: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
-#[cfg(all(feature = "lease-beside-read", feature = "listen"))]
+#[cfg(all(feature = "app-transport", feature = "lease-beside-read"))]
 const DIALLER_HOST: u8 = 3;
 
 /// What a test does with a session whose scene stands, over whichever links it runs.
@@ -421,8 +332,12 @@ trait Act {
 
 /// `act` on the scene of a session over `over`.
 fn on_scene<A: Act>(sim: &Sim, over: Over, act: A) -> A::Out {
+    #[cfg(feature = "app-transport")]
+    if matches!(over, Over::Program | Over::ProgramDatagrams) {
+        return program::on_scene(sim, over, act);
+    }
     let config = sim.config();
-    #[cfg(all(feature = "lease-beside-read", feature = "listen"))]
+    #[cfg(all(feature = "app-transport", feature = "lease-beside-read"))]
     if matches!(over, Over::TcpListened) {
         let config = config
             .with(|config| CoopConfig {
@@ -446,66 +361,31 @@ fn on_scene<A: Act>(sim: &Sim, over: Over, act: A) -> A::Out {
         let scene = scene(peer, engine, |engine| sim.rest(engine));
         return act.on(sim, scene, over);
     }
-    let (router, kind) = match over {
-        Over::ProgramDatagrams => (sim.stand_in(CatchAll::Held), "udp"),
-        _ => {
-            let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-            (router, "tcp")
-        }
+    let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+    let config = config.dial(vec![format!("tcp/{STAND_IN_AT}")]);
+    // One the program steps is opened by its steps, and any other by a call that waits.
+    let engine = if matches!(over, Over::TcpStepped) {
+        let engine = sim.open_ip_begun(config);
+        up(sim, &engine, || ());
+        engine
+    } else {
+        sim.open_ip(config)
     };
-    let mut config = config.dial(vec![format!("{kind}/{STAND_IN_AT}")]);
-    if !matches!(over, Over::Program | Over::ProgramDatagrams) {
-        // One the program steps is opened by its steps, and any other by a call that waits.
-        let engine = if matches!(over, Over::TcpStepped) {
-            let engine = sim.open_ip_begun(config);
-            up(sim, &engine, || ());
-            engine
-        } else {
-            sim.open_ip(config)
-        };
-        let scene = scene(router, engine, |engine| sim.rest(engine));
-        return act.on(sim, scene, over);
-    }
-    // Every run lays out its link's queue: the room these calls need, where the build's own bound
-    // may be stated.
-    let _ = (config.limits).select_app_link_queue_bytes(Quota::at_most(QUEUE));
-    let port = Arc::new(Port::default());
-    let transport = AppTransport::over_port(
-        AppLinkTable::new(),
-        Calls(Arc::clone(&port)),
-        Some(crate::calling_thread),
-    );
-    let links =
-        SessionTransport::new(transport.clone(), &config.limits).driven_on(crate::calling_thread());
-    let engine = sim.open_begun_over(app_links(links).waited_by_owner(), config);
-    let hands_in = || port.hands_in(&transport);
-    up(sim, &engine, hands_in);
-    let scene = scene(router, engine, |engine| {
-        let rested = (0..STEPS).any(|_| {
-            let at_rest = sim.rests(engine);
-            SessionDrive::step_once(engine, 0).expect("the session stands");
-            sim.turn();
-            hands_in();
-            at_rest && sim.rests(engine)
-        });
-        assert!(rested, "CONTROL: the program's steps leave nothing to do");
-    });
-    let out = act.on(sim, scene, over);
-    transport.end_drive(crate::calling_thread());
-    out
+    let scene = scene(router, engine, |engine| sim.rest(engine));
+    act.on(sim, scene, over)
 }
 
-/// `call` beside the close of a session over the links whose sends differ, under every schedule: the
-/// forms that read otherwise, or were opened otherwise, are walked by the named orders.
-fn told_what_became_of_it(call: Call) {
-    for over in [
-        Over::Tcp,
-        Over::TcpStepped,
-        Over::Program,
-        Over::ProgramDatagrams,
-    ] {
+/// `call` beside the close of a session over each of `forms`, under every schedule.
+fn told_over(forms: [Over; 2], call: Call) {
+    for over in forms {
         every_schedule(move |sim| on_scene(sim, over, BesideTheClose(call)));
     }
+}
+
+/// [`told_over`] the world's links whose sends differ: the forms that read otherwise, or were opened
+/// otherwise, are walked by the named orders, and the program's links by their own tests.
+fn told_what_became_of_it(call: Call) {
+    told_over([Over::Tcp, Over::TcpStepped], call);
 }
 
 #[test]

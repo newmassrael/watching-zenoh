@@ -1036,6 +1036,17 @@ pub trait QuerySink {
     /// Handle one matched inbound query. Read the query's fields and emit any replies through
     /// `out`; both are borrowed for the duration of the call only.
     fn handle(&mut self, query: &QueryRef<'_>, out: &mut dyn ReplyOut);
+
+    /// Whether `query` may be handed to this sink again when its link had no room for the rest of
+    /// its answers, which the sink then makes again, all of them and in the same order: those that
+    /// left are passed over. Asked on a session of the slot profile, which keeps no answer. No by
+    /// default, since a query handed twice runs what its handler does twice, and the program's
+    /// queryables are each called once for a query; such a sink is told of the answer its link did
+    /// not take ([`ReplyError::NoRoom`]).
+    fn answers_again(&self, query: &QueryRef<'_>) -> bool {
+        let _ = query;
+        false
+    }
 }
 
 /// [`QuerySink`] with the output named as the type the dispatch holds it in, `O`, instead of as
@@ -1045,6 +1056,12 @@ pub trait QuerySink {
 pub trait QuerySinkOf<O: ReplyOut + ?Sized> {
     /// Handle one matched inbound query, as [`QuerySink::handle`] does.
     fn handle_typed(&mut self, query: &QueryRef<'_>, out: &mut O);
+
+    /// Whether `query` may be handed to this sink again, as [`QuerySink::answers_again`] says.
+    fn answers_again(&self, query: &QueryRef<'_>) -> bool {
+        let _ = query;
+        false
+    }
 }
 
 /// Every [`QuerySink`] takes any output, as the trait object its contract names: the one bridge
@@ -1052,6 +1069,10 @@ pub trait QuerySinkOf<O: ReplyOut + ?Sized> {
 impl<O: ReplyOut, S: QuerySink + ?Sized> QuerySinkOf<O> for S {
     fn handle_typed(&mut self, query: &QueryRef<'_>, out: &mut O) {
         self.handle(query, out);
+    }
+
+    fn answers_again(&self, query: &QueryRef<'_>) -> bool {
+        QuerySink::answers_again(self, query)
     }
 }
 

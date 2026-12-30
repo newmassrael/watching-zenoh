@@ -6,8 +6,8 @@
 //! Such a get stands on by a leg of its own (`registry::ROOM_PLACE`), so what its column holds back
 //! for it waits still, until one of the links that lacked room has some, or is lost, or its deadline
 //! passes. It ends then as one a node was not asked by ([`GetOutcome::Unasked`]), each of those
-//! nodes numbered as one the session came to reach since, and its column asks them again, each alone
-//! (`SessionApi::node_after`): one whose link has none still leaves its get waiting the same way.
+//! nodes numbered as its link has room, apart from the count it came with, and its column asks them
+//! again, each alone (`SessionApi::node_after`, `Comers::Roomed`): one whose link has none still leaves its get waiting the same way.
 //!
 //! The wait is the reader's look at what it owes a link (`owed::OwedAnswers::ask_puts`), so a session
 //! its program steps and one its own threads read come to it by one way, and no thread waits.
@@ -54,8 +54,8 @@ where
     waits && tables_mut(&mut core.app).owe_leg(get, registry::ROOM_PLACE, LegOwes::Final)
 }
 
-/// A link that had no room for a column's get has some, or was lost: each node left unasked is one the
-/// session came to reach since, and the gets that stood on for them end, to be handed out by the caller
+/// A link that had no room for a column's get has some, or was lost: each node left unasked is one that
+/// has room since, and the gets that stood on for them end, to be handed out by the caller
 /// as the hold's others are.
 #[cold]
 #[inline(never)]
@@ -69,7 +69,11 @@ where
         if place.facts.take_unasked() {
             core.engine.node_came();
             #[cfg(feature = "listen")]
-            place.facts.number_again(core.engine.get_room.nodes_came());
+            place
+                .facts
+                .has_room_again(core.engine.get_room.nodes_came());
+            #[cfg(not(feature = "listen"))]
+            core.engine.get_room.has_room_again();
         }
     }
     let mut waited = registry::LinkLegs::NONE;

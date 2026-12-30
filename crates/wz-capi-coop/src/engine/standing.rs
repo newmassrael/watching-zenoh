@@ -96,6 +96,10 @@ pub(super) struct HeldFacts {
     /// past the link, whose facts tell whether it is up.
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
     came: u32,
+    /// That count as the link had room again for a get it had none for, zero where it never lacked it
+    /// ([`Self::has_room_again`]).
+    #[cfg(all(wz_asks_again, feature = "listen"))]
+    roomed: u32,
     /// Whether the link came up ahead of the look that carries out what one that came up is owed
     /// (`Session::bring_up_ahead`), which that look takes (`Self::take_ahead`).
     #[cfg(all(feature = "listen", feature = "threads"))]
@@ -116,6 +120,8 @@ impl Default for HeldFacts {
             later: false,
             #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
             came: 0,
+            #[cfg(all(wz_asks_again, feature = "listen"))]
+            roomed: 0,
             #[cfg(all(feature = "listen", feature = "threads"))]
             ahead: false,
         }
@@ -132,6 +138,8 @@ wz_session_core::zero_empty!(HeldFacts {
     later,
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
     came,
+    #[cfg(all(wz_asks_again, feature = "listen"))]
+    roomed,
     #[cfg(all(feature = "listen", feature = "threads"))]
     ahead,
 });
@@ -147,14 +155,18 @@ impl HeldFacts {
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
     pub(super) fn number(&mut self, came: u32, later: bool) {
         (self.came, self.later) = (came, later);
+        #[cfg(wz_asks_again)]
+        {
+            self.roomed = 0;
+        }
     }
 
-    /// Give the link's node the count `came`, as of one come since, and keep whether it came once the
-    /// session's opening was over: a column that waits for the nodes of that opening alone is told it
-    /// of this one still.
+    /// The link has room for the get it had none for, as the session's count of nodes comes to
+    /// `nodes`. Beside the count its node came with: a column it was asked for already waits for no
+    /// second coming of it.
     #[cfg(all(wz_asks_again, feature = "listen"))]
-    pub(super) fn number_again(&mut self, came: u32) {
-        self.came = came;
+    pub(super) fn has_room_again(&mut self, nodes: u32) {
+        self.roomed = nodes;
     }
 
     /// Keep that the link had no room for a column's get, where its session stands: whether it does.
@@ -177,14 +189,18 @@ impl HeldFacts {
         core::mem::take(&mut self.unasked)
     }
 
-    /// The count the link's node came with, of a node of the session's opening or, `later`, of any:
-    /// zero for another, and for the one node in a word's count that is numbered so.
+    /// The count the link's node is one of `of` by: zero for one that is not, and for the one node in a
+    /// word's count that is numbered so.
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
-    pub(super) fn came(&self, later: bool) -> u32 {
-        if later || !self.later {
-            self.came
-        } else {
-            0
+    pub(super) fn came(&self, of: wz_capi_port::Comers) -> u32 {
+        use wz_capi_port::Comers;
+        match of {
+            Comers::Opening if self.later => 0,
+            Comers::Opening | Comers::Later => self.came,
+            #[cfg(wz_asks_again)]
+            Comers::Roomed => self.roomed,
+            #[cfg(not(wz_asks_again))]
+            Comers::Roomed => 0,
         }
     }
 

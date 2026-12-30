@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A droppable put that finds a link's send place held by another thread's send waits for its turn
-//! there and goes out, and is dropped where that send finds the link full: what it does not wait
-//! for is the link's room.
+//! A droppable put that finds a link's send place, or the send lock its links share, held by
+//! another thread's send waits for its turn there and goes out, and is dropped where that send
+//! finds the link full: what it does not wait for is the link's room.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -34,13 +34,24 @@ fn put(session: &IpEngine, congestion: CongestionControl) -> Result<usize, Fanou
     )
 }
 
-/// How many puts of `session` found a send place held.
+/// Hold what a send to `listener`'s first client holds on this thread while `held` runs: the send
+/// place of its face, or the send lock its faces share.
+fn holding(listener: &IpEngine, held: impl FnOnce()) {
+    #[cfg(wz_face_places)]
+    listener
+        .holding_the_send_place_of(0, held)
+        .expect("the client's face holds its link at the first place");
+    #[cfg(wz_lock_turns)]
+    listener.holding_the_send_lock_awaited(|_| held());
+}
+
+/// How many puts of `session` found a send place, or the send lock, held.
 fn found_held(session: &IpEngine) -> usize {
     session.takes.puts_found_held.load(Ordering::SeqCst)
 }
 
 /// How many messages the links of `session` say they lost.
-#[cfg(feature = "link-facts")]
+#[cfg(all(feature = "link-facts", wz_face_places))]
 fn lost(session: &IpEngine) -> u64 {
     wz_capi_port::SessionApi::session_link_counts(session).messages_lost_this_life
 }
@@ -133,7 +144,8 @@ mod searches {
     /// A droppable put beside another thread's put, one that may not be dropped or a droppable one,
     /// is sent, and so is the other, in every order of the two. CONTROL: a schedule in which a put
     /// found the link's place held. Turned red by a put dropped at a held place
-    /// (`Session::place_in_turn` in `Session::tried_place_of`).
+    /// (`Session::place_in_turn` in `Session::tried_place_of`), or at a held send lock
+    /// (`Session::send_to_publish`).
     #[test]
     fn a_droppable_put_beside_another_put_is_sent() {
         for beside in [CongestionControl::Block, CongestionControl::Drop] {
@@ -246,7 +258,9 @@ mod searches {
     /// answered, so a put that waited for that room would leave the two waiting for each other.
     /// CONTROL: a schedule in which the put found the place held, and one in which it was dropped.
     /// Turned red by a turn taken without a second look at the link's line (`LinkRooms::behind` in
-    /// `Session::place_in_turn`).
+    /// `Session::place_in_turn`). Where the faces share a send lock the put's passes read each line
+    /// under it, as those of a put that found it free do.
+    #[cfg(wz_face_places)]
     #[test]
     fn a_droppable_put_whose_holder_comes_to_wait_for_room_is_dropped() {
         for drop in [HeldPublishDrop::HeldFaces, HeldPublishDrop::EveryFace] {
@@ -300,7 +314,7 @@ mod searches {
     /// put is answered as sent, the other having it. CONTROL: an order in which it was dropped.
     /// Turned red by a put dropped behind a wait whatever its queue states, or by a drop there that
     /// no link counts.
-    #[cfg(feature = "link-facts")]
+    #[cfg(all(feature = "link-facts", wz_face_places))]
     #[test]
     fn a_droppable_put_beside_a_wait_for_room_is_heard_or_counted() {
         use wz_session_core::session_init_params::HeldDrop;
@@ -348,8 +362,8 @@ mod searches {
     /// A droppable put that finds the places of two links held, each until it answered, is held by
     /// both for one wait before a drop and a look, and not for one each: it is lost on the two,
     /// counted there, and its caller told. Turned red by a turn of a whole wait of its own
-    /// (`Session::turn_left_us`).
-    #[cfg(feature = "link-facts")]
+    /// (`Session::turn_left_us`). Where the faces share a send lock there is one turn to wait for.
+    #[cfg(all(feature = "link-facts", wz_face_places))]
     #[test]
     fn a_droppable_put_waits_for_its_turns_once_in_all() {
         const WAIT_MS: u64 = 10;
@@ -416,12 +430,10 @@ mod searches {
                 let (taken, answered) = (Parker::new(), Parker::new());
                 scope(|threads| {
                     let holder = threads.spawn(|| {
-                        listener
-                            .holding_the_send_place_of(0, || {
-                                taken.unpark();
-                                answered.park();
-                            })
-                            .expect("the client's face holds its link at the first place");
+                        holding(listener, || {
+                            taken.unpark();
+                            answered.park();
+                        });
                     });
                     taken.park();
                     let own = put(listener, CongestionControl::Drop);

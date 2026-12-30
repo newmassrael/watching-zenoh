@@ -739,8 +739,8 @@ impl<P: Storage> RemoteDeclPeer<P> {
     }
 
     /// Hold what `from` declared as `to` did from here on, two senders the ids of the rows name
-    /// ([`crate::wire_id::entity_sender`]): a token under no name its node gave it, as those of `from`
-    /// end with it ([`Self::set_aside`]), but one told gone, whose row stays; any other row
+    /// ([`crate::wire_id::entity_sender`]): where `tokens`, a token under no name its node gave it, as
+    /// those of `from` end with it ([`Self::set_aside`]), but one told gone, whose row stays; any other row
     /// under its id of `to`, or, where `to` declared
     /// another key by that id, one of the two under an id it declares nothing by, both marked as not
     /// said again, but one of a key `to` declared by that id itself, whose row stays. Whether any went over, which is then to be asked for. No key's reach
@@ -755,11 +755,15 @@ impl<P: Storage> RemoteDeclPeer<P> {
         feature = "storage-profile"
     ))]
     #[cold]
-    fn hand_over(&mut self, keys: &P::Keys, from: u64, to: u64) -> bool {
+    fn hand_over(&mut self, keys: &P::Keys, from: u64, to: u64, tokens: bool) -> bool {
         use crate::id_map::IdMap;
         use crate::wire_id::sender_entity_id;
         let mut handed = false;
-        for kind in [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token] {
+        let kinds = [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token];
+        for kind in kinds
+            .into_iter()
+            .filter(|kind| tokens || *kind != DeclKind::Token)
+        {
             let end = sender_entity_id(from, u64::MAX);
             let mut next = sender_entity_id(from, 0);
             while let Some(id) = self.least_declared(keys, kind, next..=end) {
@@ -1777,7 +1781,8 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
 
     /// Hold what a group's member tagged `from` declared as the one tagged `to` did from here on, as
     /// a node that stood at the address of each stands at the second alone, and is asked
-    /// for what went over. Whether anything did.
+    /// for what went over; its tokens too where `tokens`, which else stay `from`'s and end with it.
+    /// Whether anything did.
     #[cfg(all(
         feature = "session-multicast",
         feature = "alloc",
@@ -1788,9 +1793,9 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
         feature = "storage-profile"
     ))]
     #[cold]
-    pub fn hand_over(&mut self, from: u64, to: u64) -> bool {
+    pub fn hand_over(&mut self, from: u64, to: u64, tokens: bool) -> bool {
         let (peer, keys) = self.parts();
-        peer.hand_over(keys, from, to)
+        peer.hand_over(keys, from, to, tokens)
     }
 
     /// The view of the kind `K` names, for a shorter lend.
@@ -3517,8 +3522,8 @@ mod tests {
             let id = sender_entity_id(sender, id);
             assert!(peer.bind(&keys, kind, id, key, said).is_some(), "{key}");
         }
-        assert!(peer.hand_over(&keys, 1, 2));
-        let held = |kind| {
+        assert!(peer.hand_over(&keys, 1, 2, false));
+        let held = |peer: &RemoteDeclPeer<Profile>, kind| {
             let mut held: Vec<_> = peer
                 .iter_declared(&keys, kind)
                 .map(|(id, key)| (id >> 32, id & u64::from(u32::MAX), String::from(key)))
@@ -3528,7 +3533,7 @@ mod tests {
         };
         let of = |sender, id, key: &str| (sender, id, String::from(key));
         assert_eq!(
-            held(sub),
+            held(&peer, sub),
             [
                 of(2, 4, "one/4"),
                 of(2, 5, "two/5"),
@@ -3537,10 +3542,19 @@ mod tests {
             ]
         );
         assert_eq!(
-            held(token),
+            held(&peer, token),
+            [of(1, 4, "one/token"), of(1, 6, "one/back")],
+            "a token stays, not asked for"
+        );
+        assert!(peer.hand_over(&keys, 1, 2, true), "and goes where it is");
+        assert_eq!(
+            held(&peer, token),
             [of(1, 6, "one/back"), of(2, nameless(4), "one/token")]
         );
-        assert!(!peer.hand_over(&keys, 1, 2), "CONTROL: nothing goes twice");
+        assert!(
+            !peer.hand_over(&keys, 1, 2, true),
+            "CONTROL: nothing goes twice"
+        );
     }
 
     /// A token held under no name says by which id its node said it, and gives way to none held so: the

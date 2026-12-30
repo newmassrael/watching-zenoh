@@ -1934,8 +1934,11 @@ bool wz_capi_c_internal_time_base_check(
  * z_close, and a step, made on another thread are refused with
  * WZ_CAPI_C_E_NOT_DRIVE_THREAD. Sessions of either drive may open over one
  * transport, in any order: its calls for two different links may then be
- * made at once, on two threads. A write made while no link is up is
- * refused and counted (writes_not_sent).
+ * made at once, on two threads. A put or a delete made while
+ * the session holds no transport (a client's link not up) reaches no
+ * node and answers Z_OK, as zenoh-c's does; a session that states "refuse"
+ * at zext/policies/send-without-link answers it Z_EGENERIC, and counts it
+ * (writes_not_sent) where the application drives it.
  *
  * INSIDE A CALL. The program's open, send, close and drained may call the
  * transport's functions, and any function of the session whose link they

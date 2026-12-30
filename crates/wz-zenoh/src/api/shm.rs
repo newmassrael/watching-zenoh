@@ -108,6 +108,27 @@ pub(crate) mod transport {
             .then(|| ZBytes::from_shm_slice(holder.slice.clone()))
     }
 
+    /// Have the engine's bytes let go of the buffer of shared memory they are, once the message
+    /// [`payload_of`] read it into is made, so that the message holds it alone and the application may
+    /// write it in its callback, as upstream moves the message there. Bytes another holds as well, and
+    /// bytes of any other storage, are left as they are.
+    ///
+    /// # Safety
+    /// Neither `view` nor any bytes of it are read after: the engine told the call it handed them in
+    /// as the last that reads them (`wz_session_core::sink::LastCall`).
+    pub(crate) unsafe fn let_go(view: &RxBytes) {
+        if !view.is_sole() {
+            return;
+        }
+        if let Some(received) = view
+            .host_storage()
+            .and_then(|(any, _)| any.downcast_ref::<ReceivedBuffer>())
+        {
+            // SAFETY: the caller's, and no other bytes share the storage.
+            unsafe { received.let_go() };
+        }
+    }
+
     /// The buffer a put of `payload` is sent from, when it is one slice of shared memory: the
     /// application's, which a receiver of the session is handed as itself.
     pub(crate) fn send_handle_of(payload: &ZBytes) -> Option<ShmSendHandle> {
@@ -192,6 +213,7 @@ pub(crate) mod transport {
     /// back when the frame is not sent, and kept for the receiver when it is.
     #[cfg(test)]
     mod reservation_tests {
+        use wz_session_core::extshm::ShmResolver as _;
         use wz_shm_host::shm_reader::ShmReaderResolver;
         use zenoh_core::Wait;
         use zenoh_shm::api::provider::shm_provider::{
@@ -304,6 +326,41 @@ pub(crate) mod transport {
                 base,
                 "the receiver's drop returns the reference"
             );
+        }
+
+        /// Bytes another holds as well keep their buffer, and so do the session's own, whose holder is
+        /// the application's; bytes that are the storage's one holder let go of it, and the message read
+        /// from them holds it alone. Turned red by a let-go that asks nothing of the storage, or does
+        /// nothing.
+        #[test]
+        fn only_a_received_buffers_sole_bytes_let_go_of_it() {
+            let (_provider, payload) = a_shared_payload();
+            let handle = send_handle_of(&payload).expect("a handle of the buffer");
+            let own = handle
+                .receiver_view()
+                .expect("the session is handed the buffer");
+            // SAFETY: nothing is let go of, which the reading below shows.
+            unsafe { let_go(&own) };
+            assert!(payload_of(&own).is_some(), "the application's own stands");
+
+            let reservation = handle.reserve_for_receiver();
+            let descriptor = reservation.descriptor();
+            reservation.commit();
+            let bytes = ShmReaderResolver::global()
+                .resolve_shared(&descriptor)
+                .expect("the receiver reads the descriptor");
+            let mut message = payload_of(&bytes).expect("the buffer itself");
+
+            let other = bytes.clone();
+            // SAFETY: as above: another holds the storage.
+            unsafe { let_go(&bytes) };
+            assert!(message.as_shm_mut().is_none(), "another holds the bytes");
+            drop(other);
+            // SAFETY: neither `bytes` nor its storage is read below.
+            unsafe { let_go(&bytes) };
+            assert!(message.as_shm_mut().is_some(), "the message alone");
+            drop(bytes);
+            assert_eq!(message.to_bytes().as_ref(), [7u8; 64]);
         }
     }
 

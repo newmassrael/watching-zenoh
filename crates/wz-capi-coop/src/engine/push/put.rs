@@ -4123,7 +4123,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let wait = &SendWait::of(droppable);
         // A put that goes to no peer is decided by the take alone.
         let send = if remote {
-            match self.send_to_publish(droppable) {
+            #[cfg(wz_lock_turns)]
+            let send = self.send_to_publish(droppable, wait.began());
+            #[cfg(not(wz_lock_turns))]
+            let send = self.send_to_publish(droppable);
+            match send {
                 ToPublish::Live(send) => Some(send),
                 ToPublish::Closed => return (Some(self.closed_answer()), Ok(0)),
                 ToPublish::DroppedOn { told, .. } => {
@@ -7733,13 +7737,64 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's send lock for a put's legs to the faces that share it: waited for by a put
+    /// that may not be dropped. One that may be dropped waits for its turn in the lock's line within
+    /// its one wait before a drop, `wait`, as one that finds a face's place held does
+    /// (`direct::Session::place_in_turn`): every holder lets go once its write is done, a send that
+    /// waits for its link's room waiting with nothing held (`Self::until_room`), whose faces the
+    /// put's passes then answer for (`BehindWaiters`).
+    // Out of line: the wait is taken only when the lock is held.
+    #[cfg(wz_lock_turns)]
+    #[inline(never)]
+    pub(in crate::engine) fn send_to_publish(
+        &self,
+        droppable: bool,
+        wait: &crate::engine::room_wait::DropWait,
+    ) -> ToPublish<SendHeld<'_>> {
+        let send = if !droppable {
+            match self.send_for_door() {
+                Some(send) => send,
+                None => return ToPublish::Closed,
+            }
+        } else if let Some(send) = self.try_send_held() {
+            send
+        } else {
+            // The send that holds it is below on this thread, and lets go only after this one.
+            if self.is_in_program_call() {
+                return ToPublish::DroppedOn {
+                    faces: (),
+                    told: true,
+                };
+            }
+            #[cfg(test)]
+            self.takes.puts_found_held.fetch_add(1, Ordering::Relaxed);
+            let wait_us = self.turn_left_us(None, wait);
+            let turn = (wait_us > 0)
+                .then(|| self.send_held_within(wait_us.saturating_mul(1_000)))
+                .flatten();
+            let Some(send) = turn else {
+                return ToPublish::DroppedOn {
+                    faces: (),
+                    told: self.tells_drop(),
+                };
+            };
+            send
+        };
+        // A close that took the session first is seen under the lock, as a take sees it.
+        if self.shut().is_some() {
+            return ToPublish::Closed;
+        }
+        ToPublish::Live(send)
+    }
+
+    /// The session's send lock for a put's legs to the faces that share it: waited for by a put
     /// that may not be dropped. One that may be dropped tries it, as zenoh-pico's droppable put
     /// tries its transmit lock: one another send holds is answered by what that send marks it is
     /// doing ([`SendingOn`]), whether it holds the session's lock or writes the faces with it let
     /// go of (`Self::legs_after_take`), by the faces' room as `Self::live_to_publish` says of the
-    /// session.
+    /// session. A send of this build waits for its link's room with the lock held, so a turn in
+    /// the lock's line would be a wait for another send's room.
     // Out of line: the loop that asks the faces for room is taken only when the lock is held.
-    #[cfg(wz_send_lock)]
+    #[cfg(all(wz_send_lock, not(wz_lock_turns)))]
     #[inline(never)]
     pub(in crate::engine) fn send_to_publish(
         &self,
@@ -7780,7 +7835,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Who holds the session now, as its holder marked itself ([`SendingOn`]).
-    #[cfg(not(wz_one_link))]
+    #[cfg(not(any(wz_one_link, wz_lock_turns)))]
     fn holder(&self) -> Holder {
         // Acquire, as the marks are released ([`SendingOn`] says why that is enough).
         Holder::of_mark(self.sending_on.load(Ordering::Acquire))

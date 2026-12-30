@@ -45,7 +45,7 @@ type Shown = Arc<Mutex<Vec<(Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>, b
 
 /// Declare a queryable on `keyexpr` that admits `origin` and whose callback is `answer`, handed
 /// the session, which the queryable reaches without holding it, the query and its row.
-fn declare(
+pub(super) fn declare(
     engine: &EngineHold<IpEngine>,
     keyexpr: &str,
     origin: Locality,

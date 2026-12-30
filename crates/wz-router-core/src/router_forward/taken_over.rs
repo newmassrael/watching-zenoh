@@ -268,6 +268,7 @@ impl<
                 }
             }
         }
+        self.replay_after(id, held);
         if !held.named.is_empty() {
             if let Some(state) = self.tables.face_mut(id) {
                 state.named_before = Some(Arc::new(held.named.iter().cloned().collect()));
@@ -338,5 +339,6 @@ impl<
         if !held.ended {
             self.end_initial_declarations(id, tier);
         }
+        self.end_replay(id);
     }
 }

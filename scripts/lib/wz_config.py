@@ -3317,6 +3317,10 @@ POLICY_KEYS = {"id", "kind", "kconfig", "choices", "default", "upstream", "since
 # (`router_policy_findings`).
 ROUTER_CRATES = ("wz-router-core", "wz-routing-graph", "wz-node-time")
 
+# The sources of the forms a policy is read in with others (`policy_forms`).
+POLICY_FORMS = ("crates/wz-session-core/src/policy.rs",
+                "crates/wz-session-core/src/replay_pacing.rs")
+
 
 def policy_binding_problems(pid: str, pol: dict) -> list[str]:
     """Where a policy is bound. Only a value decided while running can change, so `mutability`
@@ -3392,10 +3396,12 @@ def router_sources() -> dict[str, str]:
 
 
 def policy_forms(text: str) -> dict[str, set[str]]:
-    """The accessors each form of the session core's `policy.rs` reads off a snapshot at once
-    (`ErrForm::of`), so what takes a form reads each of them."""
-    forms = re.finditer(r"impl (\w+) \{(?:(?!\nimpl )[\s\S])*?pub const fn of\(policy: &SessionPolicy\)"
-                        r" -> Self \{([\s\S]*?)\n    \}", text)
+    """The accessors each form of the session core's sources (`POLICY_FORMS`) reads off a snapshot
+    at once (`ErrForm::of`, `ReplayPacing::of_snapshot`), so what takes a form reads each of
+    them."""
+    forms = re.finditer(r"impl (\w+) \{(?:(?!\nimpl )[\s\S])*?pub const fn of(?:_snapshot)?\("
+                        r"policy: &SessionPolicy(?:, limits: &SessionLimits)?\)"
+                        r" -> (?:Self|Option<Self>) \{([\s\S]*?)\n    \}", text)
     return {form[1]: set(re.findall(r"policy\.(\w+)\(\)", form[2])) for form in forms}
 
 
@@ -3407,7 +3413,8 @@ def router_policy_findings(policies: list[dict], sources: dict[str, str],
     out: list[str] = []
     for pol in policies:
         pid = pol["id"]
-        held_in = "".join(rf"|\b{form}::of\(" for form, read in forms.items() if snake(pid) in read)
+        held_in = "".join(rf"|\b{form}::of(?:_snapshot)?\("
+                          for form, read in forms.items() if snake(pid) in read)
         reads = re.compile(rf"\.\s*{snake(pid)}\(\)|\bpolicy::{camel(pid)}\b{held_in}")
         readers = [name for name, text in sources.items() if reads.search(text)]
         if pol[ON_NODE_KEY] == "router" and not readers:
@@ -11705,7 +11712,8 @@ def cmd_check() -> int:
         findings += host_reach_findings(*host_graph())
         findings += router_policy_findings(
             decl["policies"], router_sources(),
-            policy_forms((ROOT / "crates/wz-session-core/src/policy.rs").read_text(encoding="utf-8")))
+            policy_forms("\n".join((ROOT / path).read_text(encoding="utf-8")
+                                   for path in POLICY_FORMS)))
         findings += check_original_features(
             decl, core_feats, {crate: stand_in_of(crate) for crate in ORIGINAL_STAND_INS.values()})
     except (KeyError, OSError) as exc:
@@ -13832,9 +13840,14 @@ def cmd_selftest() -> int:
            and len(router_policy_findings(pdecl["policies"], reads_both, {})) == 2)
     forms = policy_forms("impl Other {\n    pub const fn new() -> Self {\n    }\n}\n\n"
                          "impl BothForm {\n    pub const fn of(policy: &SessionPolicy) -> Self {\n"
-                         "        Self { a: policy.eager_flush(), b: policy.wire_mode() }\n    }\n}\n")
+                         "        Self { a: policy.eager_flush(), b: policy.wire_mode() }\n    }\n}\n"
+                         "\nimpl Pace {\n    pub const fn of_snapshot(policy: &SessionPolicy, "
+                         "limits: &SessionLimits) -> Option<Self> {\n"
+                         "        if policy.eager_flush() {}\n    }\n}\n")
     expect("a form read off a snapshot at once reads each policy it holds",
-           forms == {"BothForm": {"eager_flush", "wire_mode"}}
+           forms == {"BothForm": {"eager_flush", "wire_mode"}, "Pace": {"eager_flush"}}
+           and len(router_policy_findings(
+               on_router, {"a.rs": "let p = Pace::of_snapshot(&p, &l);"}, forms)) == 1
            and router_policy_findings(on_router, {"a.rs": "let f = BothForm::of(&p);"}, forms) == []
            and len(router_policy_findings(on_router, {"a.rs": "fn f(f: BothForm) {}"}, forms)) == 2)
     # A policy that turns on what a capability's code carries (`capability`).

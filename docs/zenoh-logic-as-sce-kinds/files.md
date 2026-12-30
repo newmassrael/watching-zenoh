@@ -477,6 +477,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/close_told.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/close_told/calls.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/close_told/calls/orders.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/close_told/calls/program.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/close_drain.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/close_ports.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/close_mark.rs` | excluded: test | Test-only file by its name. |
@@ -1177,6 +1178,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/router_forward/peer_network_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/policy_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/schedule_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-router-core/src/router_forward/replay_turns.rs` | S4 | |
+| `crates/wz-router-core/src/router_forward/replay_turns_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/shed.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/shed_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/table_heap_tests.rs` | excluded: test | Test-only file by its name. |
@@ -1475,6 +1478,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/admission_retry.rs` | S1 | |
 | `crates/wz-session-core/src/after_answer.rs` | S7 | |
 | `crates/wz-session-core/src/after_answer/link.rs` | S7 | |
+| `crates/wz-session-core/src/answer_place.rs` | S2 | |
 | `crates/wz-session-core/src/app_link_table.rs` | S12 | |
 | `crates/wz-session-core/src/app_link_table/rows.rs` | S12 | |
 | `crates/wz-session-core/src/app_transport.rs` | S12 | |
@@ -1936,6 +1940,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/unit_ext.rs` | S1 | |
 | `crates/wz-session-core/src/unit_front.rs` | S3 | |
 | `crates/wz-session-core/src/unit_skeleton.rs` | S3 | |
+| `crates/wz-session-core/src/unmet.rs` | S1 | |
 | `crates/wz-session-core/src/unsent_replies.rs` | S7 | |
 | `crates/wz-session-core/src/usrpwd_dictionary.rs` | S6 | |
 | `crates/wz-session-core/src/utf8_prefix.rs` | S3 | |

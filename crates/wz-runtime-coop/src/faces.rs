@@ -808,6 +808,12 @@ pub trait WireParts: FaceParts {
         None
     }
 
+    /// Another that asked the same of the place's holder ([`FaceSite::tell_reader_or_next`]), woken
+    /// beside [`Self::reader`]: a group's row has the thread that keeps the group and its read.
+    fn reader_beside(&self) -> Option<&core::task::Waker> {
+        None
+    }
+
     /// Whether a read of the parts' link that found the place held asks its holder to wake it
     /// ([`FaceSite::tell_reader_or_next`]). Parts whose reader asks none leave the let go of a
     /// place carrying no tell, so a build that never answers past a held place holds none of it.
@@ -1290,14 +1296,15 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     fn carry_left(&self, mut held: PlaceHold<'_, K, InPlace<P>>, mut left: u8) {
         // The waker's record may lie in the row this place does, which the borrow of the place
         // keeps past its release.
-        let mut reader = None;
+        let mut readers = [None, None];
         loop {
             if Self::TELLS && left & NEXT_TELL != 0 {
                 // Read ahead of the change, which may let go of the parts that give it.
-                reader = match &*held {
-                    InPlace::Parts(parts) => parts.reader().cloned(),
-                    InPlace::Gone(reader) => reader.clone(),
-                };
+                readers = match &*held {
+                    InPlace::Parts(parts) => [parts.reader(), parts.reader_beside()],
+                    InPlace::Gone(reader) => [reader.as_ref(), None],
+                }
+                .map(Option::<&core::task::Waker>::cloned);
             }
             self.carry_out(&mut held, left & !NEXT_TELL);
             match PlaceHold::let_go_noted(held) {
@@ -1305,7 +1312,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
                 Err((back, more)) => (held, left) = (back, more),
             }
         }
-        if let Some(reader) = reader {
+        for reader in readers.into_iter().flatten() {
             reader.wake();
         }
     }
@@ -6128,6 +6135,20 @@ impl<
             Some(LinkInput::NodeUnreached)
         } else {
             Some(LinkInput::NodeFree)
+        }
+    }
+
+    /// The node the face at `at` stands by for while another face holds it, the dial role's or one
+    /// added to an endpoint; `None` for a face that does not stand by.
+    #[cfg(feature = "listen")]
+    pub fn stands_by_for<P: FacePlaces<K, N>>(&self, faces: &P, at: usize) -> Option<SessionZid> {
+        let life = &faces.face(at)?.life;
+        if life.phase() != LinkPhase::Held {
+            None
+        } else if life.role() == LinkRole::Dial {
+            self.stood_by
+        } else {
+            life.stood_by().map(|(node, _)| node)
         }
     }
 
