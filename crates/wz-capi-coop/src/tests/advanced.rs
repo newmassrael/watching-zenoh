@@ -564,13 +564,15 @@ fn a_node_that_left_a_history_owing_is_named_and_asked_again_by_its_next_link() 
 }
 
 /// What a history brought before its one link was lost goes on, and the history is counted as one that
-/// came short: at once where the session has no way to another node, and else once the get would have
-/// waited no more on its last answer, as the next node may be asked over. Of publishers that number their
+/// came short: at once where the session has no way to another node, by a client whose session ends
+/// with its link before that end is told, and else once the get would have waited no more on its last
+/// answer, as the next node may be asked over. Of publishers that number their
 /// samples and of ones that do not, asked by the subscriber's get alone and by its own of a late
 /// publisher too, whose end is one more, in a peer and in a client. The CONTROL is the time before: what is
 /// ordered by time is held, and nothing is counted. Turned red by a wait whose instant the second get's end
 /// takes away with nothing to walk the subscriber after (`GetRoom::left`), which holds what came for
-/// good, or by a history cut from its node that is counted by none (`State::history_cut`).
+/// good, by a history cut from its node that is counted by none (`State::history_cut`), or by a
+/// session whose columns no walk reaches once a step ended it (`Session::walk_hold`).
 #[cfg(all(
     feature = "advanced",
     feature = "std",
@@ -587,9 +589,6 @@ fn what_a_history_brought_goes_on_and_is_counted_once_the_last_link_is_lost() {
             {
                 // A client that dials no lost link again ends with it (`tests::ended_session`).
                 for redials in [true, false] {
-                    if whatami == WhatAmI::Client && !redials {
-                        continue;
-                    }
                     let lost = AtomicU64::new(0);
                     let mut core = SubscriberCore::vacant();
                     // SAFETY: both places outlive the session, whose close lets go of the column that
@@ -606,6 +605,7 @@ fn what_a_history_brought_goes_on_and_is_counted_once_the_last_link_is_lost() {
                         numbered,
                         detects,
                         redials,
+                        keeps: false,
                     };
                     cut.run(&Sim::new(seed), lent, &what, &|| {
                         lost.load(Ordering::SeqCst)
@@ -613,6 +613,66 @@ fn what_a_history_brought_goes_on_and_is_counted_once_the_last_link_is_lost() {
                 }
             }
         }
+    });
+}
+
+/// What a history brought goes on, and the history is counted, once its get ends on a session the loss
+/// of its one link ended before: a queryable of the session itself keeps the get's query past that
+/// loss and lets go of it after. The CONTROL is the time before, in which what waits for the get's end
+/// is held. Turned red by a get's end past the session's that tells its columns nothing after
+/// (`Session::hand_ended_gets`).
+#[cfg(all(
+    feature = "advanced",
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "local-queryable"
+))]
+#[test]
+fn what_a_history_brought_goes_on_once_its_get_ends_after_its_session() {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    each_seed(|seed| {
+        for (numbered, detects) in [(true, true), (true, false), (false, true), (false, false)] {
+            let lost = AtomicU64::new(0);
+            let mut core = SubscriberCore::vacant();
+            // SAFETY: both places outlive the session, whose close lets go of the column that holds
+            // the subscriber's part, and neither takes anything back.
+            let lent = unsafe {
+                LentCore::new((&mut core).into(), |_| {}, core::ptr::null_mut())
+                    .counting_losses_in((&lost).into())
+            };
+            let what = format!("{seed:#x}: numbered {numbered}, detects {detects}");
+            let cut = Cut {
+                whatami: wz_session_core::WhatAmI::Client,
+                numbered,
+                detects,
+                redials: false,
+                keeps: true,
+            };
+            cut.run(&Sim::new(seed), lent, &what, &|| {
+                lost.load(Ordering::SeqCst)
+            });
+        }
+    });
+}
+
+/// A session closed answers that no node came since it was last asked, as one that reaches none does,
+/// whatever came before: a machine told that one came asks of it, and one still walked as the session
+/// closes would ask for good. The CONTROL is the node the open session came to. Turned red by a
+/// closed session that answers that one came (`Session::awaits_node_after`).
+#[cfg(all(feature = "advanced", feature = "query"))]
+#[test]
+fn no_node_comes_to_a_closed_session() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        assert!(!engine.awaits_node_after(0, None), "CONTROL: {seed:#x}");
+        wz_capi_port::SessionDrive::close(&*engine);
+        assert!(
+            engine.awaits_node_after(engine.nodes_came(), None),
+            "{seed:#x}"
+        );
     });
 }
 
@@ -628,6 +688,8 @@ struct Cut {
     numbered: bool,
     detects: bool,
     redials: bool,
+    /// Whether a queryable of the session keeps the query of each get, let go of past the loss.
+    keeps: bool,
 }
 
 #[cfg(all(
@@ -672,11 +734,21 @@ impl Cut {
         // The clock reads past its first instant, by which nothing is due.
         sim.advance_ms(1);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config().with(|config| crate::CoopConfig {
+        let config = sim.config().with(|config| crate::CoopConfig {
             whatami: self.whatami,
             redial_ms: core::num::NonZeroU64::new(50).filter(|_| self.redials),
             ..config
-        }));
+        });
+        #[cfg(feature = "local-queryable")]
+        let engine = if self.keeps {
+            sim.open_delivering_on(super::sim::SESSION_HOST, config)
+        } else {
+            sim.open_ip(config)
+        };
+        #[cfg(not(feature = "local-queryable"))]
+        let engine = sim.open_ip(config);
+        #[cfg(feature = "local-queryable")]
+        let kept = self.keeps.then(|| keeping_all(&engine));
         router.send(Command::Silence);
         sim.reads_until(&engine, "the router to fall silent", || {
             router.seen(|s| s.settled)
@@ -732,28 +804,96 @@ impl Cut {
         self.answers(&router);
         sim.rest(&engine);
         assert_eq!(lost(), 0, "CONTROL: {what}: it is being answered");
+        #[cfg(feature = "connectivity")]
+        let at_the_end = {
+            use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
+            let handed = Arc::new(Mutex::new(None));
+            let (into, delivered) = (handed.clone(), delivered.clone());
+            wz_capi_port::SessionApi::watch_faces(
+                &*engine,
+                FaceEventSink::of_arc(Arc::new(move |kind: FaceEventKind, _: &FaceSnapshot| {
+                    if kind.of_face() && !kind.is_arrival() {
+                        *into.lock().unwrap() = Some(delivered.lock().unwrap().clone());
+                    }
+                })),
+            )
+            .expect("an open session watches its faces");
+            handed
+        };
         router.send(Command::Close);
         drop(router);
         sim.reads_until(&engine, "the link to be lost", || {
             engine.peer_identities().is_empty()
         });
-        sim.rest(&engine);
+        let ended = wz_capi_port::SessionDrive::is_closed(&*engine);
+        // A session that ended takes no step.
+        let rest = || {
+            if !ended {
+                sim.rest(&engine);
+            }
+        };
+        #[cfg(feature = "connectivity")]
+        if ended && !self.keeps {
+            assert_eq!(
+                *at_the_end.lock().unwrap(),
+                Some(vec![1, 2, 3]),
+                "{what}: before the link's end is told"
+            );
+        }
+        rest();
         let so_far = || (delivered.lock().unwrap().clone(), lost());
+        #[cfg(feature = "local-queryable")]
+        if let Some(kept) = kept {
+            assert_eq!(so_far(), (vec![], 0), "CONTROL: {what}: its gets stand");
+            for query in core::mem::take(&mut *kept.lock().unwrap()) {
+                engine.release_query(query);
+            }
+        }
         if self.redials {
             sim.advance_ms(Self::WAITS_MS - 1);
-            sim.rest(&engine);
+            rest();
             // The numbers put in order what a node to come may bring yet, whoever is not asked alone.
             let goes_on = self.numbered && !self.detects;
             let held = if goes_on { vec![1, 2, 3] } else { Vec::new() };
             assert_eq!(so_far(), (held, 0), "CONTROL: {what}: a node may come");
             sim.advance_ms(1);
-            sim.rest(&engine);
+            rest();
         }
         assert_eq!(so_far(), (vec![1, 2, 3], 1), "{what}");
         sim.advance_ms(4 * Self::WAITS_MS);
-        sim.rest(&engine);
+        rest();
         assert_eq!(so_far(), (vec![1, 2, 3], 1), "{what}: once");
     }
+}
+
+/// A queryable where the caches of `demo/data` answer that keeps each query it is handed in what is
+/// returned.
+#[cfg(all(
+    feature = "advanced",
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "local-queryable"
+))]
+fn keeping_all(engine: &EngineHold<IpEngine>) -> Arc<Mutex<Vec<wz_capi_port::QueryRow>>> {
+    use wz_session_core::locality::Locality;
+    let kept: Arc<Mutex<Vec<_>>> = Arc::default();
+    let into = kept.clone();
+    let session = EngineHold::downgrade(engine);
+    let keep = wz_capi_port::QueryableSink::shared(move |_, row, _| {
+        let engine = session.upgrade().expect("the session stands");
+        let row = engine.keep_query(row).expect("room to keep the query");
+        into.lock().unwrap().extend(row);
+    });
+    engine
+        .declare_entity_on_wire(
+            "demo/data/@adv/**",
+            wz_capi_port::WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::queryable(Locality::Any, false, false, keep),
+        )
+        .expect("the session declares the queryable");
+    kept
 }
 
 /// A publisher that appears late and that the subscriber cannot name, its token's zid being no
