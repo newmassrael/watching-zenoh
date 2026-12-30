@@ -2450,6 +2450,74 @@ fn a_member_that_was_silent_for_its_lease_joins_ahead_of_its_first_value() {
     });
 }
 
+/// A member no thread ran for longer than its lease, so that the others let go of it, says a JOIN
+/// ahead of the first value it puts, made before the member steps again: every value is heard, behind
+/// one JOIN, and the step behind them sends no second. The CONTROL is the member let go of. Turned red
+/// by a put judged by no clock in the form whose sends share a lock (`GroupTx::join_if_awaited`), or
+/// by a step that judges the silence by its own dues alone (`GroupHost::let_go_ms`). Run under each
+/// seed of `SEEDS`.
+#[cfg(feature = "push")]
+#[test]
+fn a_member_stopped_past_its_lease_joins_ahead_of_its_first_value() {
+    use wz_capi_port::PeerLists;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::sink::SampleRef;
+    const LEASE_MS: u64 = 4_000;
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let opened = [1, 2].map(|member| {
+            let mut config = member_config(member, GROUP);
+            // No beacon but the first comes due in the test.
+            config.groups[0].profile.join_interval_ms = LEASE_MS * 10;
+            config.groups[0].profile.lease_ms = LEASE_MS;
+            turns
+                .open(&network, member, config)
+                .expect("the member joins")
+        });
+        let [said, hears] = &opened;
+        let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let into = Arc::clone(&heard);
+        let sink = wz_capi_port::SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            into.lock().unwrap().extend_from_slice(sample.payload);
+        });
+        hears
+            .declare_entity_on_wire(
+                "demo/value",
+                WireKey::literal(),
+                None,
+                ListenerAsk::subscriber(Locality::Any, sink),
+            )
+            .expect("a session with ids left declares");
+        turns.until("the members to meet", || {
+            opened.iter().all(|m| m.group_member_zids().len() == 1)
+        });
+        turns.for_ms(LEASE_MS / 2);
+        turns.for_ms_without(0, LEASE_MS + LEASE_MS / 2);
+        assert!(
+            hears.group_member_zids().is_empty(),
+            "CONTROL: it is let go of (seed {seed:#x})"
+        );
+        let since = network.beacons.lock().unwrap().len();
+        let options = PublishOptions::put().with_locality(Locality::Remote);
+        for value in 1..=3 {
+            said.publish_on_wire_all("demo/value", &WireKey::literal(), &[value], &options)
+                .expect("a put the group has room for");
+        }
+        turns.for_ms(LEASE_MS / 8);
+        assert_eq!(*heard.lock().unwrap(), [1, 2, 3], "seed {seed:#x}");
+        let joins = network.beacons.lock().unwrap()[since..]
+            .iter()
+            .filter(|of| **of == 1)
+            .count();
+        assert_eq!(joins, 1, "seed {seed:#x}");
+        for session in &opened {
+            SessionDrive::close(&**session);
+        }
+    });
+}
+
 /// A session that joins a group a member stands in, and is not heard by it for some of its JOINs,
 /// tells a subscriber that asked for no history nothing of the token that stood, however late the
 /// member answers, and each token declared since once. Where one of these was lost before that

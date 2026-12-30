@@ -102,20 +102,20 @@ pub struct OwnDues {
 }
 
 impl OwnDues {
-    /// Whether the group's members may have let go of this node by `now_ms`, its tick that runs
-    /// `interval_ms` long and not ended yet: the longest the node is silent before its keep-alive
-    /// is due, and then what the lease `params` states leaves past that
-    /// ([`crate::lease::lease_left_us`]), which only a node kept from its sends for that long uses
-    /// up. A member that let go of it drops all it sends until its next JOIN, so its next send is
-    /// one. A group that keeps no tick is kept by its beacons, and is judged by the next of them.
-    pub fn may_be_let_go(&self, params: &MulticastParams, interval_ms: u64, now_ms: u64) -> bool {
+    /// When the group's members may let go of this node, unless its tick that runs, `interval_ms`
+    /// long, ends before: the longest the node is silent before its keep-alive is due, and then what the
+    /// lease `params` states leaves past that ([`crate::lease::lease_left_us`]), which only a node
+    /// kept from its sends for that long uses up. A member that let go of it drops all it sends
+    /// until its next JOIN, so its next send from then on is one. A group that keeps no tick is kept
+    /// by its beacons, and is judged by the next of them.
+    pub fn let_go_ms(&self, params: &MulticastParams, interval_ms: u64) -> u64 {
         let (due_ms, interval_ms) = match self.alive_ms {
             u64::MAX => (self.join_ms, params.join_interval_ms),
             alive_ms => (alive_ms, interval_ms),
         };
         let pace = params.policy.keep_alive_pace();
         let left_us = crate::lease::lease_left_us(params.lease_ms, interval_ms, pace);
-        now_ms >= due_ms.saturating_add(left_us / 1_000)
+        due_ms.saturating_add(left_us / 1_000)
     }
 }
 
@@ -171,10 +171,17 @@ pub trait GroupHost<L: GroupLink + ?Sized> {
     fn dues_beside(&mut self, dues: OwnDues) -> OwnDues {
         dues
     }
-    /// The step made its own sends: they are due next at `dues`, and its keep-alive tick lasts
-    /// `interval_ms`, told where a tick began at the step.
-    fn dues_stand(&mut self, dues: OwnDues, interval_ms: Option<u64>) {
-        let _ = (dues, interval_ms);
+    /// When the group's members may let go of this node: at `dues_ms`, by the step's own dues
+    /// ([`OwnDues::let_go_ms`]), or later where a JOIN of the holder's left between two steps, which
+    /// they meet it by again. A step at or past it ends its tick with a JOIN.
+    fn let_go_ms(&mut self, dues_ms: u64) -> u64 {
+        dues_ms
+    }
+    /// The step made its own sends: they are due next at `dues`, its keep-alive tick lasts
+    /// `interval_ms`, told where a tick began at the step, and the group's members may let go of this
+    /// node at `let_go_ms` ([`OwnDues::let_go_ms`]), told where the step moved it.
+    fn dues_stand(&mut self, dues: OwnDues, interval_ms: Option<u64>, let_go_ms: Option<u64>) {
+        let _ = (dues, interval_ms, let_go_ms);
     }
     /// Send what the holder sends of its own after the beacon (an image's pull seam), the socket
     /// `full` as the offer found it.
@@ -1164,8 +1171,9 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             // A KeepAlive tells a member that let go of this node nothing: a tick that ends that
             // late ends with a JOIN.
             #[cfg(feature = "transport-keepalive")]
-            let let_go = (tick.as_ref())
-                .is_some_and(|tick| self.own_dues().may_be_let_go(params, tick.0, now));
+            let let_go = (tick.as_ref()).is_some_and(|tick| {
+                now >= host.let_go_ms(self.own_dues().let_go_ms(params, tick.0))
+            });
             #[cfg(not(feature = "transport-keepalive"))]
             let let_go = false;
             let beacon_due = now >= self.beacon_due_ms;
@@ -1196,7 +1204,11 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             }
             #[cfg(not(feature = "transport-keepalive"))]
             let _ = (reached, &mut begun_ms);
-            host.dues_stand(self.own_dues(), begun_ms);
+            // The tick that runs says when the members may let go, and the beacon where none does.
+            let dues = self.own_dues();
+            let judged_ms = begun_ms.or((dues.alive_ms == u64::MAX).then_some(0));
+            let let_go_ms = judged_ms.map(|interval_ms| dues.let_go_ms(params, interval_ms));
+            host.dues_stand(dues, begun_ms, let_go_ms);
         }
         host.drain(link, full, stats);
         None
@@ -3633,6 +3645,10 @@ mod tests {
         beside: Option<OwnDues>,
         /// What the steps told the holder of their dues, and of the tick each began.
         told: Vec<(OwnDues, Option<u64>)>,
+        /// When the steps told it the members may let go of the node.
+        let_go: Vec<Option<u64>>,
+        /// Until when a JOIN the holder sent beside the steps keeps the node known.
+        joined_until: u64,
     }
 
     #[cfg(feature = "transport-keepalive")]
@@ -3678,8 +3694,12 @@ mod tests {
         fn dues_beside(&mut self, dues: OwnDues) -> OwnDues {
             self.beside.take().unwrap_or(dues)
         }
-        fn dues_stand(&mut self, dues: OwnDues, interval_ms: Option<u64>) {
+        fn let_go_ms(&mut self, dues_ms: u64) -> u64 {
+            dues_ms.max(self.joined_until)
+        }
+        fn dues_stand(&mut self, dues: OwnDues, interval_ms: Option<u64>, let_go_ms: Option<u64>) {
             self.told.push((dues, interval_ms));
+            self.let_go.push(let_go_ms);
         }
     }
 
@@ -4040,7 +4060,7 @@ mod tests {
     /// JOIN, which the member meets it by again, and with no KeepAlive, which it would drop. The
     /// CONTROL is the tick that ends a millisecond sooner, with its KeepAlive alone. Turned red by a
     /// step that beacons at its beacon's due alone (`GroupStep::own_sends` without `let_go`), or by
-    /// a tick counted late from another instant (`OwnDues::may_be_let_go`).
+    /// a tick counted late from another instant (`OwnDues::let_go_ms`).
     #[cfg(feature = "transport-keepalive")]
     #[test]
     fn a_tick_that_ends_past_what_the_lease_leaves_ends_with_a_join() {
@@ -4082,10 +4102,50 @@ mod tests {
         }
     }
 
+    /// The step tells its holder when the members may let go of the node as each tick begins, and a
+    /// JOIN the holder sent since is not sent again by the step that ends the tick late. The CONTROL
+    /// is the same step where the holder sent none. Turned red by a step that judges by its own dues
+    /// alone (`GroupHost::let_go_ms`), or that tells its holder none (`GroupHost::dues_stand`).
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn a_join_its_holder_sent_after_a_silence_is_not_sent_again() {
+        let mine = MulticastParams {
+            lease_ms: 3_000,
+            join_interval_ms: 60_000,
+            ..params([0xAA, 0xBB, 0xCC, 0xDD])
+        };
+        let conf = mine.keep_alive().expect("a pico group keeps alive");
+        let tick = conf.interval_ms(mine.lease_ms);
+        let pace = mine.policy.keep_alive_pace();
+        let left = crate::lease::lease_left_us(mine.lease_ms, tick, pace) / 1_000;
+        for (joined, sent) in [(false, 2), (true, 1)] {
+            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            let mut wire = Wire::default();
+            let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+                GroupStep::opened(&mut dispatcher, &mut wire, None);
+            let mut host = Alive::default();
+            alive_at(&mine, &mut dispatcher, &mut wire, &mut step, &mut host, 0);
+            assert_eq!(host.let_go, [Some(tick + left)]);
+            let late_ms = tick + left;
+            if joined {
+                host.joined_until = late_ms + mine.lease_ms;
+                host.line.mark();
+            }
+            alive_at(
+                &mine,
+                &mut dispatcher,
+                &mut wire,
+                &mut step,
+                &mut host,
+                late_ms,
+            );
+            assert_eq!(wire.sent.len(), sent, "its own JOINs, one beside: {joined}");
+        }
+    }
+
     /// A group that keeps no tick is judged by its beacon: its members may have let go of it once
-    /// the lease leaves nothing past the beacon it owes. The CONTROL is the millisecond before, and
-    /// a group that left, which owes nothing for good. Turned red by a judgement that reads the
-    /// tick alone, which never comes in such a group (`OwnDues::may_be_let_go`).
+    /// the lease leaves nothing past the beacon it owes. The CONTROL is a group that left, which owes nothing for good. Turned red by a judgement that reads the
+    /// tick alone, which never comes in such a group (`OwnDues::let_go_ms`).
     #[test]
     fn a_group_that_keeps_no_tick_is_let_go_of_by_its_overdue_beacon() {
         let mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
@@ -4095,16 +4155,14 @@ mod tests {
             join_ms,
             alive_ms: u64::MAX,
         };
-        assert!(!dues(7_000).may_be_let_go(&mine, 0, 7_000 + left - 1));
-        assert!(dues(7_000).may_be_let_go(&mine, 0, 7_000 + left));
-        assert!(!dues(u64::MAX).may_be_let_go(&mine, 0, u64::MAX - 1));
+        assert_eq!(dues(7_000).let_go_ms(&mine, 0), 7_000 + left);
+        assert_eq!(dues(u64::MAX).let_go_ms(&mine, 0), u64::MAX);
     }
 
     /// A tick of a group that keeps one tells of the lease no later than a member may let go of the
     /// node: a lease past the send that began the longest silence its pace allows before the tick
-    /// ends, in every number of keep-alives a lease the pace takes. The CONTROL is the millisecond
-    /// before. Turned red by a judgement that waits longer than what the lease leaves past that
-    /// silence (`OwnDues::may_be_let_go`).
+    /// ends, in every number of keep-alives a lease the pace takes. Turned red by a judgement that
+    /// waits longer than what the lease leaves past that silence (`OwnDues::let_go_ms`).
     #[test]
     fn a_group_that_keeps_a_tick_is_judged_let_go_of_no_later_than_its_lease_ends() {
         use crate::policy::KeepAlivePace;
@@ -4130,8 +4188,7 @@ mod tests {
                 alive_ms: spoke_ms + silent * interval_ms,
             };
             let ends_ms = spoke_ms + LEASE_MS;
-            assert!(!dues.may_be_let_go(&mine, interval_ms, ends_ms - 1));
-            assert!(dues.may_be_let_go(&mine, interval_ms, ends_ms));
+            assert_eq!(dues.let_go_ms(&mine, interval_ms), ends_ms);
         }
         assert!(judged >= 2, "CONTROL: the build's pace was judged");
     }
