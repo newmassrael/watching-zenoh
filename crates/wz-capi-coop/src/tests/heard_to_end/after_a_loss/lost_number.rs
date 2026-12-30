@@ -886,7 +886,7 @@ fn a_lost_number_is_no_key_of_the_dictionary() {
             };
             let holds = |host, dials| {
                 let ids = crate::OpenKeyIds::shared(ids.clone());
-                node(host, 0xb1, dials, policy.clone(), ids)
+                node(host, 0xb1, dials, policy, ids)
             };
             let numbers = |host, dials| {
                 let policy = policy_of(ReliableGapReconnect::Off);
