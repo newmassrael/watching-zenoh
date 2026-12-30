@@ -3229,6 +3229,21 @@ enum PutAsk {
     Promised(DispatchStage),
 }
 
+#[cfg(all(wz_egress_gate, feature = "codec-push", feature = "alloc"))]
+impl PushAsk {
+    /// What the link's egress gate is asked of the Push, `None` for nothing: whether it leaves on
+    /// its first offer, and its QoS alone on a send that follows a probe that asked it first, as a
+    /// rule that keeps what it admitted would refuse the Push there.
+    const fn gate(self) -> Option<EgressAsk> {
+        match self {
+            Self::Send(ask) | Self::Offer(ask) => Some(ask),
+            Self::Pass | Self::Try => Some(EgressAsk::Admission),
+            Self::Spent | Self::SpentUncounted if cfg!(wz_egress_qos) => Some(EgressAsk::Qos),
+            Self::Spent | Self::SpentUncounted => None,
+        }
+    }
+}
+
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 impl PutAsk {
     /// The stage the Push is first sent at.
@@ -15167,6 +15182,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         priority: Priority,
         ask: EgressAsk,
     ) -> Result<(), Unsent> {
+        #[cfg(feature = "codec-push")]
+        if let crate::network_message::NetworkMessage::Push(push) = msg {
+            let send = SendAs {
+                reliable,
+                express,
+                priority,
+            };
+            return match self.send_owned_put(push, send, PushAsk::Offer(ask)) {
+                Ok(Probed::Sent) => Ok(()),
+                Ok(Probed::NoRoom) => Err(Unsent::NoRoom),
+                Ok(Probed::Chain) => Err(Unsent::Chain),
+                Err(e) => Err(Unsent::Failed(e)),
+            };
+        }
         // A message with no room is the caller's again, offered again as `ask` says. One the gate
         // gives a QoS of its own leaves as a copy with it.
         #[cfg(not(wz_egress_gate))]
@@ -15189,40 +15218,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     priority = qos.priority();
                 }
             }
-        }
-        #[cfg(feature = "codec-push")]
-        if let crate::network_message::NetworkMessage::Push(push) = msg {
-            // The handoff transaction is opened before the message is built and given back
-            // when it drops uncommitted, which is what a message that did not leave is owed.
-            #[cfg(feature = "session-extshm")]
-            let transaction = self.open_shm_tx_push(push, reliable, priority);
-            let ended = self.dispatch_push_at(DispatchStage::PROBE, priority, push, reliable);
-            return match ended {
-                Ok(Dispatched::Sent) => {
-                    #[cfg(feature = "transport-batching")]
-                    if express {
-                        self.flush_express(priority).map_err(Unsent::Failed)?;
-                    }
-                    #[cfg(not(feature = "transport-batching"))]
-                    let _ = express;
-                    #[cfg(all(
-                        feature = "session-extshm",
-                        any(
-                            feature = "codec-push",
-                            feature = "codec-request",
-                            feature = "codec-response"
-                        )
-                    ))]
-                    if let Some(transaction) = transaction {
-                        transaction.commit();
-                    }
-                    Ok(())
-                }
-                Ok(Dispatched::NoRoom) => Err(Unsent::NoRoom),
-                #[cfg(feature = "transport-fragmentation")]
-                Ok(Dispatched::Chain) => Err(Unsent::Chain),
-                Err(e) => Err(Unsent::Failed(e)),
-            };
         }
         // A link-state message is probed too: the flood a router makes when a face comes up goes
         // out under the tables of the node, and a send that waits there for a full queue holds
@@ -17140,16 +17135,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         parts.form()?;
         #[cfg(wz_egress_gate)]
         let mut overwritten = None;
-        // The gate is asked whether the Push leaves on its first offer, and its QoS alone on a
-        // send that follows a probe that asked it first: a rule that keeps what it admitted
-        // would refuse it there.
         #[cfg(wz_egress_gate)]
         let gate = match ask {
-            PutAsk::Asked(PushAsk::Send(ask) | PushAsk::Offer(ask)) => Some(ask),
-            PutAsk::Asked(PushAsk::Pass | PushAsk::Try) => Some(EgressAsk::Admission),
-            PutAsk::Asked(PushAsk::Spent | PushAsk::SpentUncounted) => {
-                cfg!(wz_egress_qos).then_some(EgressAsk::Qos)
-            }
+            PutAsk::Asked(how) => how.gate(),
             PutAsk::Promised(_) => None,
         };
         #[cfg(wz_egress_gate)]
@@ -17300,8 +17288,64 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// The one body below every Push, one its form was judged for ([`Self::put_by`]) and one a take
-    /// kept ([`Self::send_kept`]): `message` handed by address to the transport's one send of a
+    /// [`Self::send_put`] of the owned Push `push`, sent as `send` and asked of the link as `how`
+    /// says: what a put is where [`Self::send_put`] declines its parts, or its payload is the
+    /// descriptor of a buffer of shared memory, and what a node relays. It is written as it is, any
+    /// namespace on it already ([`Self::namespace_egress`]), but for the QoS the link's egress gate
+    /// gives it, and the buffers it names are handed off inside the link's shared-memory
+    /// transaction, given back where the Push did not leave. The Push stays its caller's:
+    /// [`Probed::NoRoom`] leaves it to be sent again.
+    // Out of line: no Push written from its parts comes here.
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[inline(never)]
+    pub fn send_owned_put(
+        &self,
+        push: &crate::wire::PushOwned,
+        send: SendAs,
+        how: PushAsk,
+    ) -> Result<Probed, SendWireError> {
+        #[cfg(wz_egress_qos)]
+        let rewritten;
+        #[cfg(wz_egress_qos)]
+        let (mut push, mut send) = (push, send);
+        #[cfg(wz_egress_gate)]
+        if let Some(ask) = how.gate().filter(|_| self.judges_egress()) {
+            let facts = crate::judged::JudgedFacts::of_push(push, send.reliable);
+            match self.egress_verdict(&facts, ask) {
+                EgressVerdict::Refuse => return Ok(Probed::Sent),
+                EgressVerdict::Admit => {}
+                #[cfg(wz_egress_qos)]
+                EgressVerdict::AdmitWith(qos) => {
+                    let mut with = push.clone();
+                    crate::declare_ext_qos::set_push_qos(&mut with, qos)
+                        .map_err(SendWireError::Codec)?;
+                    rewritten = with;
+                    push = &rewritten;
+                    send.express = qos.is_express();
+                    send.priority = qos.priority();
+                }
+            }
+        }
+        let SendAs {
+            reliable,
+            express,
+            priority,
+        } = send;
+        #[cfg(feature = "session-extshm")]
+        let transaction = self.open_shm_tx_push(push, reliable, priority);
+        let class = self.outbound_push_class(push);
+        let sent = crate::owned_send::push(push, priority, reliable, class, |message| {
+            self.send_push_message(&message, express, PutAsk::Asked(how))
+        });
+        #[cfg(feature = "session-extshm")]
+        if let Some(transaction) = transaction.filter(|_| sent == Ok(Probed::Sent)) {
+            transaction.commit();
+        }
+        sent
+    }
+
+    /// The one body below every Push, one its form was judged for ([`Self::put_by`]), an owned one
+    /// ([`Self::send_owned_put`]) and one a take kept ([`Self::send_kept`]): `message` handed by address to the transport's one send of a
     /// network message, at the stage `ask` names, as [`Self::put_by`] says, and flushed at once
     /// when `express`. Laid in its caller, whose frame a message its link takes leaves by alone;
     /// what any other answer asks is [`Self::push_unsent`]'s.
