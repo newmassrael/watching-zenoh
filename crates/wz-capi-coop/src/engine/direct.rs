@@ -17884,7 +17884,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let over = since_us >= read_us;
             #[cfg(any(feature = "listen", feature = "group"))]
             let over = over || self.standing.expired();
-            let now_us = if over { u64::MAX } else { since_us };
+            let now_us = if over {
+                self.over_us(read_us != 0)
+            } else {
+                since_us
+            };
             let (whole, reads) = self.read_out_round(now_us, !beside, wait);
             if !reads {
                 break whole;
@@ -17910,6 +17914,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "link-facts")]
         self.say_what_the_close_left();
         whole
+    }
+
+    /// The clock's reading of the turn that ends what is left to read of the peers of the closed
+    /// links: that of the close's limit where the close `waited` for them, which none does whose open
+    /// was refused.
+    #[inline]
+    fn over_us(&self, waited: bool) -> u64 {
+        if waited && !self.open_refused() {
+            wz_runtime_coop::session_drive::CLOSE_OVER_US
+        } else {
+            u64::MAX
+        }
     }
 
     /// The session's clock as the peers of its closed links are read out by it.
@@ -30995,7 +31011,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             #[cfg(any(feature = "listen", feature = "group"))]
             let now_us = if self.standing.expired() {
-                u64::MAX
+                self.over_us(true)
             } else {
                 now_us
             };

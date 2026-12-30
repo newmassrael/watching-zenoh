@@ -337,7 +337,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     wz_runtime_coop::reading_out::ReadsOut for Session<L, C, Abi>
 {
     fn read_out(&self, waits: bool) -> bool {
-        self.read_out_standing(waits)
+        let reads = self.read_out_standing(waits);
+        // The close returned before its last link went.
+        #[cfg(feature = "link-facts")]
+        if !reads {
+            self.say_what_the_close_left();
+        }
+        reads
     }
 
     fn is_node(&self, node: &[u8]) -> bool {
