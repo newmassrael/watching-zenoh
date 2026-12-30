@@ -2563,15 +2563,20 @@ fn an_answer_takes_what_the_turn_before_it_left_of_its_burst() {
 }
 
 /// Have a session of this engine under `limits` and `policy` ask a paced one, a burst of [`A_TURN`]
-/// every interval, for its tokens as soon as it is up: it has them all within the time the turns
-/// take, the replay's and then the answer's, over the one link it dialled.
+/// every interval, for its tokens as soon as it is up: how many it had as its get ended, within the
+/// time the turns take, the replay's and then the answer's; how many the paced one holds; how many
+/// intervals passed; and how many links it dialled.
 #[cfg(all(
     feature = "interest-answer",
     feature = "queryable",
     feature = "liveliness",
     feature = "liveliness-get"
 ))]
-fn gets_the_tokens_of_a_paced_session(seed: u64, policy: SessionPolicy, limits: SessionLimits) {
+fn gets_the_tokens_of_a_paced_session(
+    seed: u64,
+    policy: SessionPolicy,
+    limits: SessionLimits,
+) -> (usize, usize, usize, usize) {
     use wz_session_core::policy::{DeclarationSyncFinalInBurst, DeclarationSyncPacing};
 
     let held = caps::MAX_LOCAL_TOKENS.min(1000);
@@ -2585,8 +2590,10 @@ fn gets_the_tokens_of_a_paced_session(seed: u64, policy: SessionPolicy, limits: 
     pace.select_declaration_sync_burst_messages(A_TURN)
         .expect("a test build takes the burst");
     let sim = Sim::new(seed);
+    // The end of the replay is what settles it for the asker, which asks for no declarations.
+    let ends = crate::InitialFinal::EVERY_PEER_LINK;
     let (_listener, _stand_in, _heard) =
-        a_client_dials_the_listener_of(&sim, paced, pace, |listener| {
+        a_client_dials_the_listener_that(&sim, paced, pace, ends, |listener| {
             for n in 0..held {
                 let _ = hold_token(listener, &format!("live/{n}"));
             }
@@ -2617,10 +2624,12 @@ fn gets_the_tokens_of_a_paced_session(seed: u64, policy: SessionPolicy, limits: 
         sim.turns_to_rest();
         turns += 1;
     }
-    assert_eq!(super::snapshot::keys(&leg).len(), held, "seed {seed:#x}");
-    assert_eq!(client.faces_up(), 1, "seed {seed:#x}: the link stands");
+    let had = super::snapshot::keys(&leg).len();
+    // Past what a lost link waits before it is dialled again.
+    sim.advance_ms(60);
+    sim.turns_to_rest();
     let dialled = sim.dialled(CLIENT_HOST_COOP, LISTENER_AT).begun;
-    assert_eq!(dialled, 1, "seed {seed:#x}: the one it asked over");
+    (had, held, turns, dialled)
 }
 
 /// A session of this engine that asks a paced one for its tokens as soon as it is up has them all
@@ -2639,18 +2648,17 @@ fn a_liveliness_get_of_a_paced_session_ends_as_its_last_turn_does() {
         return;
     }
     each_seed(|seed| {
-        gets_the_tokens_of_a_paced_session(
-            seed,
-            SessionPolicy::defaults(),
-            SessionLimits::defaults(),
-        );
+        let (policy, limits) = (SessionPolicy::defaults(), SessionLimits::defaults());
+        let (had, held, _, dialled) = gets_the_tokens_of_a_paced_session(seed, policy, limits);
+        assert_eq!((had, dialled), (held, 1), "seed {seed:#x}");
     });
 }
 
 /// A session that loses a link whose peer's first declarations make no progress in
 /// DECLARATION_SYNC_FINAL_TIMEOUT_MS keeps the link of a paced peer through its replay and its answer,
 /// under the time a build takes by default and under one of three intervals, which the turns together
-/// take many of: each turn is progress. Turned red by an interval of the pace that tells nothing
+/// outlast: each turn is progress. The CONTROL is a time shorter than an interval, which loses the
+/// link amid the replay. Turned red by an interval of the pace that tells nothing
 /// while something is owed, or by a time counted from the link's coming up.
 #[cfg(all(
     feature = "interest-answer",
@@ -2670,14 +2678,24 @@ fn a_paced_replay_and_its_answer_outlast_no_sync_timeout() {
     policy
         .select_declaration_sync_timeout(DeclarationSyncTimeout::LoseLink)
         .expect("a build with declaration-sync-lose-link allows both values");
-    let mut short = SessionLimits::defaults();
-    short
-        .select_declaration_sync_final_timeout_ms(3 * super::declaration_pace::INTERVAL_MS as usize)
-        .expect("a test build's domain holds every wait");
+    let interval_ms = super::declaration_pace::INTERVAL_MS as usize;
+    let within = |wait_ms: usize| {
+        let mut limits = SessionLimits::defaults();
+        limits
+            .select_declaration_sync_final_timeout_ms(wait_ms)
+            .expect("a test build's domain holds every wait");
+        limits
+    };
     each_seed(|seed| {
-        for limits in [SessionLimits::defaults(), short] {
-            gets_the_tokens_of_a_paced_session(seed, policy, limits);
+        for limits in [SessionLimits::defaults(), within(3 * interval_ms)] {
+            let (had, held, turns, dialled) =
+                gets_the_tokens_of_a_paced_session(seed, policy, limits);
+            assert_eq!((had, dialled), (held, 1), "seed {seed:#x}");
+            assert!(turns > 3, "CONTROL: seed {seed:#x}: {turns} intervals");
         }
+        let (_, _, _, dialled) =
+            gets_the_tokens_of_a_paced_session(seed, policy, within(interval_ms / 2));
+        assert!(dialled > 1, "CONTROL: seed {seed:#x}: the link was lost");
     });
 }
 
