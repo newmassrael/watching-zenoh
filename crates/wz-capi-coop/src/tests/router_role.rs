@@ -5437,6 +5437,96 @@ mod routed_shared_memory {
         });
     }
 
+    /// What a call told of the payload it was handed: whether it is the last that reads it, and
+    /// whether nothing else in the process holds it.
+    type Told = Arc<Mutex<Vec<(bool, bool)>>>;
+
+    /// A reply with a buffer of shared memory the router hands the routing session's own get is told
+    /// in the last call that reads it, and nothing else of the session holds it, so the get's callback
+    /// holds the buffer alone, as upstream's does. Turned red by a routed reply that says nothing of
+    /// its call.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_routed_reply_with_a_buffer_is_told_in_its_last_call() {
+        use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let [hub, b, _c] = hub_with_b_and_c(&sim, true);
+            answering_with(&b, in_buffer().send_handle());
+            sim.turns_to_rest();
+            let told = Told::default();
+            let into = told.clone();
+            hub.issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    SENT,
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Query(
+                        QueryOptions::get()
+                            .with_allowed_destination(Locality::Remote)
+                            .with_timeout_ms(60_000)
+                            .ask(),
+                    ),
+                ),
+                None,
+                wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                    if reply.kind == ReplyKind::Put {
+                        let alone = reply.payload_shared.is_some_and(RxBytes::is_sole);
+                        into.lock().unwrap().push((reply.last_call, alone));
+                    }
+                }),
+            )
+            .expect("the hub asks");
+            sim.turns_until("the hub's get to be handed the reply", || {
+                !told.lock().unwrap().is_empty()
+            });
+            assert_eq!(*told.lock().unwrap(), [(true, true)]);
+        });
+    }
+
+    /// A put of a buffer of shared memory the router hands two subscribers of the routing session is
+    /// told each in the last call that reads that subscriber's sample, and the second, called once the
+    /// first's sample is let go of, holds the buffer alone. The CONTROL is the first, which the
+    /// second's sample shares it with. Turned red by a routed sample that says nothing of its call.
+    #[test]
+    fn a_routed_put_of_a_buffer_is_told_in_its_last_call() {
+        use wz_session_core::sink::LastCall;
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let [hub, b, _c] = hub_with_b_and_c(&sim, true);
+            let told = Told::default();
+            for _ in 0..2 {
+                let into = told.clone();
+                hub.declare_entity_on_wire(
+                    KEPT,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            let alone = sample.payload_shared.is_some_and(RxBytes::is_sole);
+                            into.lock()
+                                .unwrap()
+                                .push((sample.last_call == LastCall::Now, alone));
+                        }),
+                    ),
+                )
+                .expect("the hub declares");
+            }
+            sim.turns_to_rest();
+            Sends::Put.send(&b, in_buffer().send_handle());
+            sim.turns_until("both subscribers to be handed the buffer", || {
+                told.lock().unwrap().len() == 2
+            });
+            assert_eq!(
+                *told.lock().unwrap(),
+                [(true, false), (true, true)],
+                "the second holds it alone; CONTROL: the first does not"
+            );
+        });
+    }
+
     /// A get whose value is a buffer of shared memory, asked for an owner
     /// (`ReplyCallback::asked_for`) of a queryable that keeps the query, is ended by the owner's
     /// `cancel_gets_of` while the query is still kept, whether the routing session asks B's

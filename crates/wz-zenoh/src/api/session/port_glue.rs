@@ -507,17 +507,7 @@ pub(super) fn subscriber_sink(
             #[cfg(feature = "unstable")]
             Some(&timestamps),
         ) {
-            Ok(sample) => {
-                #[cfg(all(feature = "shared-memory", wz_engine))]
-                if let (wz_session_core::sink::LastCall::Now, Some(payload)) =
-                    (view.last_call, view.payload_shared)
-                {
-                    // SAFETY: the engine says this call is the last that reads the payload, and
-                    // `view` is read no more here.
-                    unsafe { crate::api::shm::transport::let_go(payload) };
-                }
-                ordered.deliver(sample);
-            }
+            Ok(sample) => ordered.deliver(sample),
             Err(error) => tracing::error!("a sample could not be delivered: {error}"),
         }
     })
@@ -554,10 +544,16 @@ impl zenoh_buffers::ZSliceBuffer for ReceivedPayload {
 /// them, and the bytes copied out of the frame otherwise.
 pub(super) fn payload_of_sample(sample: &SampleRef<'_>) -> ZBytes {
     #[cfg(all(feature = "shared-memory", wz_engine))]
-    if let Some(shared) = sample
+    if let Some((view, shared)) = sample
         .payload_shared
-        .and_then(crate::api::shm::transport::payload_of)
+        .and_then(|view| Some((view, crate::api::shm::transport::payload_of(view)?)))
     {
+        // The message then holds its buffer alone, as upstream's holds the one it was moved.
+        if sample.last_call == wz_session_core::sink::LastCall::Now {
+            // SAFETY: the engine says this call is the last that reads the payload, and no reader of
+            // `sample` here reads its payload again.
+            unsafe { crate::api::shm::transport::let_go(view) };
+        }
         return shared;
     }
     if let Some(received) = sample.payload_shared_owned() {

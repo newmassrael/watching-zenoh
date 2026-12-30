@@ -1738,7 +1738,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.end_held(held);
             return;
         };
-        let reply = inbound.record().stating_link_peer(link_peer);
+        // Handed in one call, and nothing here reads the payload after it: the router moved the reply to
+        // the session's face, as upstream's dispatcher moves it to its session
+        // (`zenoh/src/api/session.rs` @ `fn send_response(&self, msg: &mut Response) {`).
+        let reply = inbound
+            .record()
+            .stating_link_peer(link_peer)
+            .in_its_last_call();
         // The router recorded its routing as it handed the reply to the session's face, as
         // upstream's dispatcher does (`zenoh/src/net/routing/dispatcher/queries.rs` @
         // `interception_point::ROUTE,`), so the session's arrival records its receive alone, as
@@ -2225,6 +2231,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         true
                     }
                 }
+            };
+            // Nothing here reads the payload once the last room's calls are made.
+            #[cfg(feature = "transport-shm")]
+            let record = SampleRef {
+                last_call: if whole {
+                    wz_session_core::sink::LastCall::ToCome
+                } else {
+                    wz_session_core::sink::LastCall::Unsaid
+                },
+                ..record
             };
             self.call_pinned(
                 &mut calls,
