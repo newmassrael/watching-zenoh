@@ -9855,6 +9855,10 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// (`SessionLinkCounts::links_lost`), counted whether or not a watcher of the faces is set.
     #[cfg(feature = "link-facts")]
     links_lost: u64,
+    /// The messages of the session's links and groups that were let go of for naming their key by a
+    /// number the session could not read, saturating (`SessionLinkCounts::unread_key_lost`).
+    #[cfg(feature = "link-facts")]
+    unread_key_lost: u64,
     /// What the joins of the groups had counted when their ends were read or they were let go of
     /// at the close (`session-counts`), so the session's totals never fall when one ends.
     #[cfg(all(feature = "session-counts", feature = "group"))]
@@ -15084,10 +15088,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         // places its cells in the group's row, the ended join's own let go of.
         #[cfg(feature = "resource-snapshot")]
         self.engine.retired_groups.retire(&group.ended_reading());
+        // The messages it lost are kept with those of the links that ended, for every reader.
+        #[cfg(feature = "link-facts")]
+        self.engine
+            .transport
+            .links
+            .retire_lost(group.messages_lost_this_life());
         #[cfg(feature = "session-counts")]
         self.engine
             .retired_group_totals
-            .absorb(&group.ended_totals());
+            .absorb(&wz_runtime_coop::faces::LinkTotals {
+                lost_messages: 0,
+                ..group.ended_totals()
+            });
         // The join's transports in the session's registry close with what it last counted,
         // read before a join again places fresh counters in the group's row.
         #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
@@ -19264,6 +19277,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             #[cfg(feature = "link-facts")]
             left_empty(addr_of_mut!((*at).engine.links_lost));
+            #[cfg(feature = "link-facts")]
+            left_empty(addr_of_mut!((*at).engine.unread_key_lost));
             #[cfg(all(feature = "session-counts", feature = "group"))]
             addr_of_mut!((*at).engine.retired_group_totals)
                 .write(wz_runtime_coop::faces::LinkTotals::default());
@@ -19417,6 +19432,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             face_stats: _,
                         #[cfg(feature = "link-facts")]
                             links_lost: _,
+                        #[cfg(feature = "link-facts")]
+                            unread_key_lost: _,
                         #[cfg(all(feature = "session-counts", feature = "group"))]
                             retired_group_totals: _,
                         #[cfg(feature = "link-loss-detail")]

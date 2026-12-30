@@ -220,6 +220,83 @@ fn a_datagram_the_host_refuses_a_group_is_lost_alone_and_its_members_stand() {
     });
 }
 
+/// What a group's join lost is in the count since the session opened while the join stands, as its end
+/// is read and once the group is joined again, where the new join's own count starts at none. A member
+/// that leaves the group moves nothing. Turned red by a join whose end is read with its count let go of
+/// (`EngineState::read_group_end`), or by one counted beside the join after it.
+#[cfg(all(
+    feature = "link-facts",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "udp-listen"
+))]
+#[test]
+fn what_a_group_lost_stays_in_the_count_since_the_open() {
+    use wz_capi_port::{PeerLists, SessionApi};
+
+    /// EMSGSIZE, which loses its datagram alone, and EBADF, which ends the socket, as Linux numbers
+    /// them.
+    const LOSES_ONE: i32 = 90;
+    const ENDS: i32 = 9;
+    const AGAIN_MS: u64 = 1_000;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let member = |at, id| {
+            let rejoins = |config: &mut crate::tests::Stated| {
+                config.limits = crate::tests::rejoined_after(AGAIN_MS as usize);
+            };
+            open_member_under(&sim, at, id, rejoins, |_| {})
+        };
+        let sender = member(SESSION_HOST, 0xa1);
+        let other = member(super::listen::host(3), 0xb2);
+        let _handed = [&sender, &other].map(|member| sim.beside(member));
+        let listed = || [&sender, &other].map(|member| member.group_member_zids().len());
+        sim.turns_with_time(10, "the members to list each other", || listed() == [1, 1]);
+        let counts = || {
+            let counts = SessionApi::session_link_counts(&*sender);
+            #[cfg(feature = "session-counts")]
+            assert_eq!(
+                SessionApi::session_counts(&*sender).map(|counts| counts.messages_lost),
+                Some(counts.messages_lost_since_open),
+                "one count, asked at two places"
+            );
+            (
+                counts.messages_lost_this_life,
+                counts.messages_lost_since_open,
+            )
+        };
+        let put = || {
+            sender.publish_on_wire_all(
+                "demo/group/x",
+                &WireKey::literal(),
+                b"lost",
+                &PublishOptions::put().with_locality(Locality::Remote),
+            )
+        };
+        assert_eq!(counts(), (0, 0), "seed {seed:#x}");
+        sim.refuse_next_datagram_of(SESSION_HOST, 0, LOSES_ONE);
+        let _ = put();
+        assert_eq!(counts(), (1, 1), "the join stands (seed {seed:#x})");
+        SessionDrive::close(&*other);
+        sim.turns_with_time(10, "the other member to leave", || listed()[0] == 0);
+        assert_eq!(counts(), (1, 1), "a member left (seed {seed:#x})");
+        sim.refuse_next_datagram_of(SESSION_HOST, 0, ENDS);
+        let _ = put();
+        let (_, at_its_end) = counts();
+        assert!(at_its_end >= 1, "seed {seed:#x}");
+        sim.turns_with_time(10, "the group to go", || !sender.has_transport());
+        assert_eq!(counts().1, at_its_end, "its end read (seed {seed:#x})");
+        sim.turns_with_time(100, "the group to be joined again", || {
+            sender.has_transport()
+        });
+        assert_eq!(counts(), (0, at_its_end), "joined again (seed {seed:#x})");
+        SessionDrive::close(&*sender);
+    });
+}
+
 /// [`open_filling`] under the policy on, whose group holds what its full socket refuses.
 #[cfg(feature = "multicast-send-hold")]
 fn open_holding(seed: u64) -> (Sim, EngineHold<MemberEngine>) {
