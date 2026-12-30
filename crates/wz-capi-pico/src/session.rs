@@ -7898,7 +7898,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             scout_answer: None,
             // The judge of the end-to-end protection the config's document states.
             #[cfg(feature = "config-e2e")]
-            sample_judge,
+            sample_judge: sample_judge,
             // zenoh-pico judges no sample it receives.
             #[cfg(not(feature = "config-e2e"))]
             sample_judge: None,
