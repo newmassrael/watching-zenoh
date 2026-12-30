@@ -6399,7 +6399,7 @@ fn path_task_reads_the_dialled_links_it_bundles_one_or_several() {
 /// look or step, a placing, an operation's leg) waits for the place and is sent once it is let go
 /// of: no such hold drops a put. So it is behind another send, which waits for no room with the
 /// place held; in a build whose sends wait there (`wz_put_marks`) the pico profile drops it on
-/// that face at once and tells its caller, as pico's try of its held transmit lock fails. Each put
+/// that face at once, counted lost on its link, and it goes on as sent. Each put
 /// is made on a thread of its own while this thread holds the place; its finding the place held is
 /// the witness that the hold is let go of only after. CONTROL: a put with the place free is heard.
 /// Turned red by a droppable leg dropped at a held place (`Session::place_in_turn`), or, where
@@ -6409,8 +6409,6 @@ fn path_task_reads_the_dialled_links_it_bundles_one_or_several() {
 #[test]
 fn a_droppable_put_waits_out_the_sessions_own_hold_of_a_faces_place() {
     use std::sync::mpsc;
-    #[cfg(wz_put_marks)]
-    use wz_capi_port::FanoutError;
 
     const KEY: &str = "demo/held/face";
     let (listener, endpoint) = listening(|_| {});
@@ -6493,8 +6491,14 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_a_faces_place() {
             .expect("the client's face holds its link at the first place");
         assert_eq!(
             dropped,
-            Ok(Err(FanoutError::HeldConduit)),
-            "behind a publish's send the pico profile drops the put at once and tells its caller"
+            Ok(Ok(0)),
+            "behind a publish's send the pico profile drops the put at once, on that link alone"
+        );
+        #[cfg(feature = "link-facts")]
+        assert_eq!(
+            wz_capi_port::SessionApi::session_link_counts(engine).messages_lost_this_life,
+            1,
+            "and the link counts it"
         );
     });
 }

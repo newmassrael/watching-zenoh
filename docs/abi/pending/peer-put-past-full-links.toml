@@ -1,0 +1,12 @@
+summary = '''
+A put or a delete that may be dropped (`Z_CONGESTION_CONTROL_DROP`) and that a peer makes while no link
+it has is with room answers `Z_OK`, as zenoh-pico's peer does, and is handed to the session's own
+subscribers, so one node that stopped reading silences no peer to itself. Each link counts it in
+`messages_lost_this_life`, and the write's report says `ZEXT_SEND_DROPPED`, as before. With the new policy
+`peer-drop-told` at `on` it answers `ZEXT_ERR_TRANSPORT_TX_FAILED` and no subscriber of the session hears it,
+as every peer's did before; the policy is `off` where a program states none. A client, and a session the
+program drives by steps, are told of such a drop by the code whatever the policy says.
+'''
+change = "meaning"
+reason = '''the owner's ruling, of 2026-12-14, is that what a session does where its program states nothing is what zenoh-pico does, and another choice is a setting a program states; that this drop is one of them, and the name and the values of its policy, are the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-31"

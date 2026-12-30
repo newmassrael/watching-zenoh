@@ -215,6 +215,9 @@ pub(super) struct SendWait {
     /// Whether a face's link took the message on any pass.
     #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
     took: core::cell::Cell<bool>,
+    /// Whether it was dropped on every face as one, not each link asked ([`Self::dropped_as_one`]).
+    #[cfg(wz_drops_whole)]
+    as_one: core::cell::Cell<bool>,
     /// Whether every link is owed the message, as one that may not be dropped is
     /// ([`Self::owed`]).
     #[cfg(all(feature = "push", wz_send_legs, not(wz_dial_alone)))]
@@ -504,6 +507,8 @@ impl SendWait {
             left: core::cell::Cell::new(false),
             #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
             took: core::cell::Cell::new(false),
+            #[cfg(wz_drops_whole)]
+            as_one: core::cell::Cell::new(false),
             #[cfg(all(feature = "push", wz_send_legs, not(wz_dial_alone)))]
             owes: !droppable,
             #[cfg(all(feature = "push", wz_send_legs, not(wz_dial_alone)))]
@@ -750,6 +755,27 @@ impl SendWait {
         #[cfg(not(wz_send_waits))]
         let drops = false;
         drops
+    }
+
+    /// The put is dropped on every face behind a send on one of them
+    /// (`held-publish-drop = every-face`), the links not asked for room each.
+    #[cfg(wz_drops_whole)]
+    pub(super) fn drop_as_one(&self) {
+        self.as_one.set(true);
+    }
+
+    /// Whether the put was dropped so ([`Self::drop_as_one`]): no link counted it, and its caller
+    /// alone is told.
+    #[cfg(all(feature = "push", any(wz_face_places, wz_send_lock)))]
+    pub(super) fn dropped_as_one(&self) -> bool {
+        #[cfg(wz_drops_whole)]
+        {
+            self.as_one.get()
+        }
+        #[cfg(not(wz_drops_whole))]
+        {
+            false
+        }
     }
 
     /// Wait as a message sent to every face of its set or to none: the first link whose own wait
@@ -1095,7 +1121,7 @@ impl SendWait {
 
     /// What the message's send answers its caller once its passes are done, `outcome` being what
     /// they came to: a drop on a face behind another sender that the queue profile tells
-    /// (`FanoutError::HeldConduit`), a group whose link was lost (`FanoutError::LinkLost`), a
+    /// (`FanoutError::HeldConduit`, which a peer's put goes on past, `Session::past_its_drop`), a group whose link was lost (`FanoutError::LinkLost`), a
     /// face whose wait for room was spent (`FanoutError::Expired`), whose link refused the send
     /// (`FanoutError::ExceedsCapacity`, `leg_failure`) or had no room for a sender that waits for
     /// none (`FanoutError::NoRoom`). A message every face is owed ([`Self::owed`]) that a standing
@@ -3047,9 +3073,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.program_drives() || self.reads_here() || self.comes_back()
     }
 
-    /// Whether the caller of a droppable put that no link took is told of its drop: where the queue
-    /// profile tells it (`HeldDrop::tells`), and in a session its program drives, which waits for
-    /// no room and makes again what it was refused.
+    /// Whether a droppable put that no link took answers its drop, which a peer's then goes on past
+    /// (`Self::past_its_drop`): where the queue profile tells it (`HeldDrop::tells`), and in a session
+    /// its program drives, which waits for no room and makes again what it was refused.
     #[cfg(feature = "push")]
     pub(super) fn tells_drop(&self) -> bool {
         self.held_drop.tells() || self.program_drives()

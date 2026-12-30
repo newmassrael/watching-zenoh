@@ -63,6 +63,11 @@
 //! wait says so of the links it lost, as the cfg `wz_waits_find_lost` reads it. A form that
 //! answers a write no link took off the session's policy with no take of its lock keeps that
 //! answer beside the lock, as the cfg `wz_answers_unsent` reads it.
+//! A peer's put that may be dropped and that its links had no room for goes on as one they took,
+//! where its `peer-drop-told` policy is off, as
+//! the cfg `wz_peer_puts_go_on` reads it, in every form whose links alone tell their put of such a
+//! drop: not in the one-lock form, nor where threads share the dial role's one face, whose put may
+//! be dropped behind the session's holder with no link asked.
 //! A hold of every face's send place kept across the program's calls (`transmit-hold`) is built,
 //! as the cfg `wz_transmit_hold` reads it, where those places are locks a read task beside the
 //! program's calls waits on: a `threads` build with the face's locks.
@@ -290,6 +295,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_one_link)");
     println!("cargo:rustc-check-cfg=cfg(wz_in_place)");
     println!("cargo:rustc-check-cfg=cfg(wz_puts_let_go)");
+    println!("cargo:rustc-check-cfg=cfg(wz_peer_puts_go_on)");
     println!("cargo:rustc-check-cfg=cfg(wz_lane_finds_lost)");
     println!("cargo:rustc-check-cfg=cfg(wz_waits_find_lost)");
     println!("cargo:rustc-check-cfg=cfg(wz_counts_refused)");
@@ -680,6 +686,11 @@ fn main() {
     let many_legs = !in_place || retries || promises;
     if pushes && !dial_alone && !one_link && many_legs {
         println!("cargo:rustc-cfg=wz_puts_let_go");
+    }
+    // The drop a put is told of is its links' own, which each counted: the put of a peer goes on past
+    // it (`Session::past_its_drop`).
+    if pushes && !one_lock && (!dial_alone || one_link) {
+        println!("cargo:rustc-cfg=wz_peer_puts_go_on");
     }
     // Where that take is followed by one write to each face, under the send lock, and by nothing
     // else, the write that finds no link is what learns the link lost.

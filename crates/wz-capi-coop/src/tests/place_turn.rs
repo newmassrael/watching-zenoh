@@ -361,7 +361,7 @@ mod searches {
 
     /// A droppable put that finds the places of two links held, each until it answered, is held by
     /// both for one wait before a drop and a look, and not for one each: it is lost on the two,
-    /// counted there, and its caller told. Turned red by a turn of a whole wait of its own
+    /// counted there, and goes on as sent. Turned red by a turn of a whole wait of its own
     /// (`Session::turn_left_us`). Where the faces share a send lock there is one turn to wait for.
     #[cfg(all(feature = "link-facts", wz_face_places))]
     #[test]
@@ -408,7 +408,7 @@ mod searches {
                 second.join();
                 (own, held_ns)
             });
-            assert_eq!(own, Err(FanoutError::HeldConduit), "told, and not sent");
+            assert_eq!(own, Ok(0), "each link's own drop");
             assert!(
                 (WAIT_MS * MS_NS..=(WAIT_MS + 1) * MS_NS).contains(&held_ns),
                 "held {held_ns} ns"

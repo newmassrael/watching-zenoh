@@ -1039,8 +1039,9 @@ ZEXT_API bool ZEXT_CALL zext_internal_link_event_with_cause_check(
  * dropped for want of room or for another send that waits for that room first,
  * one sent in fragments once, and each piece of a message put in pieces, a
  * network message of its own. A put that may be dropped and that another link
- * took answers as sent: this count alone tells of the link that did not take
- * it. A put or a delete that may not be dropped, refused its caller for want of
+ * took answers as sent, and so does one of a peer that no link took, unless its
+ * peer-drop-told policy is on (ZEXT_SEND_DROPPED, zext/publication.h): this
+ * count, and the write's own report, tell of a link that did not take it. A put or a delete that may not be dropped, refused its caller for want of
  * room, is counted on each link that had none where another link or a group took
  * it, and on none where neither did: it is its caller's still. A reply refused
  * for want of room is counted as its answer ends, or its

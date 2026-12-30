@@ -3798,6 +3798,11 @@ pub struct Session<
     /// finds no link where its take found one is answered the link's failure (`Self::write_face`).
     #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
     waits_written: bool,
+    /// Whether a droppable put that every link it reached dropped is told so
+    /// (`Self::past_its_drop`): a client's, and a peer's under the `peer-drop-told` policy. Fixed at
+    /// the open, and read with no take of the session's lock.
+    #[cfg(wz_peer_puts_go_on)]
+    drops_told: bool,
     /// Whether a group of the session is joined (`groups_up`), as the last look at a group's life
     /// left it (`Session::look`): what the session's transport is read by with no take of its lock
     /// (`Self::has_transport`). False until the open's first turn of the groups.
@@ -11861,6 +11866,13 @@ fn refuses_unlinked<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engin
     wz_session_core::policy::SendWithoutLink::MAY_REFUSE_UNLINKED
         && state.engine.policy.send_without_link().refuses_unlinked()
         && !transport_under(state)
+}
+
+/// Whether a session opened under `config` and `policy` tells its caller of a droppable put that
+/// every link it reached dropped: a client does, and another only under `peer-drop-told`.
+#[cfg(wz_peer_puts_go_on)]
+fn tells_every_drop(config: &CoopConfig, policy: &wz_session_core::policy::SessionPolicy) -> bool {
+    config.whatami == WhatAmI::Client || policy.peer_drop_told()
 }
 
 /// Whether a declaration of the session `state` is the take of has lost the links it would be told
@@ -20285,6 +20297,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let joins_groups = core.engine.config.groups > 0;
         #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
         let waits_written = core.engine.config.whatami == WhatAmI::Client;
+        #[cfg(wz_peer_puts_go_on)]
+        let drops_told = tells_every_drop(&core.engine.config, &core.engine.policy);
         #[cfg(wz_send_lock)]
         let send_lock_wait = core.engine.limits.pico_socket_timeout_ms_held();
         let arena_bytes = core.holds.arena.bytes();
@@ -20326,6 +20340,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).joins_groups).write(joins_groups);
             #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
             addr_of_mut!((*at).waits_written).write(waits_written);
+            #[cfg(wz_peer_puts_go_on)]
+            addr_of_mut!((*at).drops_told).write(drops_told);
             #[cfg(feature = "group")]
             addr_of_mut!((*at).groups_joined).write(AtomicBool::new(false));
             #[cfg(feature = "group")]
@@ -20557,6 +20573,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     joins_groups: _,
                 #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
                     waits_written: _,
+                #[cfg(wz_peer_puts_go_on)]
+                    drops_told: _,
                 #[cfg(feature = "group")]
                     groups_joined: _,
                 #[cfg(feature = "group")]
@@ -23895,6 +23913,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_drops_whole)]
         if fan.droppable && self.drops_whole() && behind.judges_whole(&self.rooms) {
             from = usize::MAX;
+            if let Some(wait) = wait {
+                wait.drop_as_one();
+            }
         }
         while let Some(at) = to.next_from(from) {
             from = at.saturating_add(1);
@@ -30660,6 +30681,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let copies = copies.chain([(
             "waits_written",
             self.waits_written == (state.config.whatami == WhatAmI::Client),
+        )]);
+        #[cfg(wz_peer_puts_go_on)]
+        let copies = copies.chain([(
+            "drops_told",
+            self.drops_told == tells_every_drop(&state.config, &state.policy),
         )]);
         #[cfg(wz_owes_answers)]
         let copies = copies.chain([(

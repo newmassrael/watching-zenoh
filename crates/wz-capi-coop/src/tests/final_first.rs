@@ -774,11 +774,12 @@ fn a_long_put_stands_for_the_turns_left_or_for_the_wait_of_a_drop() {
 
 /// A long put that may be dropped waits its own wait amid the declarations and no longer, though the
 /// link takes each of them: it is dropped then on that link alone, which counts it lost once, and
-/// reaches the peer told whole at once; its caller is told where no other link took it and its
-/// profile tells. With no wait stated it stands for no time, and one whose wait the end comes within
+/// reaches the peer told whole at once; it goes on as sent, whether another link took it or not and
+/// whatever its profile tells. With no wait stated it stands for no time, and one whose wait the end comes within
 /// goes whole behind it, as every one does where the link keeps it for the end. The link stands, its
 /// declarations go on in their turns, and a put after the end reaches both. Turned red by a wait that begins anew with each declaration told
-/// (`SendWait::waits_out_declarations`), by a drop on every link, or by a loss no link counts.
+/// (`SendWait::waits_out_declarations`), by a drop on every link, by one told to a peer's caller
+/// (`Session::past_its_drop`), or by a loss no link counts.
 #[test]
 fn a_long_put_that_may_be_dropped_waits_its_own_wait_amid_the_declarations() {
     each_seed(|seed| {
@@ -807,7 +808,10 @@ fn a_long_put_that_may_be_dropped_waits_its_own_wait_amid_the_declarations() {
                     let long = payload(LONG);
                     let answer = world.put(&long, CongestionControl::Drop);
                     let took_us = world.sim.clock().now_us() - started;
-                    let tells = dropped && alone && held_drop == HeldDrop::WaitThenTell;
+                    let tells = dropped
+                        && alone
+                        && held_drop == HeldDrop::WaitThenTell
+                        && cfg!(not(wz_peer_puts_go_on));
                     assert_eq!(answer.is_err(), tells, "{case}: {answer:?}");
                     if dropped {
                         let most_us = match drop_wait_us {

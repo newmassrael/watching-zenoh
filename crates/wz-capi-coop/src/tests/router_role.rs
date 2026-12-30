@@ -2359,6 +2359,76 @@ fn a_face_the_router_stops_reading_is_read_again_once_the_face_with_no_room_is_c
     });
 }
 
+/// A put of the hub's own that may be dropped and that its one link has no room for is reported
+/// dropped, and answered beside that report as `peer-drop-told` says: as sent, or as dropped. The
+/// CONTROL is that puts before it were reported sent. Turned red by a routed put answered by the
+/// other value (`Session::route_own_put`).
+#[cfg(all(wz_peer_puts_go_on, feature = "link-report", feature = "query"))]
+#[test]
+fn the_nodes_own_put_no_face_had_room_for_is_answered_as_its_policy_says() {
+    use wz_capi_port::FanoutError;
+    use wz_session_core::link_report::LinkOutcome;
+    // Each put's wait, short of a link's lease.
+    const WAIT_US: u64 = 10_000;
+    // More puts than the link holds.
+    const MOST: usize = 64;
+    for (told, answer) in [(false, Ok(0)), (true, Err(FanoutError::HeldConduit))] {
+        each_seed(|seed| {
+            let case = format!("told {told}, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let waits = hub_config().with(|config| CoopConfig {
+                tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                    held_drop: wz_session_core::session_init_params::HeldDrop::WaitThenTell,
+                    wait_before_drop_us: WAIT_US,
+                    ..config.tx_queue
+                },
+                ..config
+            });
+            let mut policy = crate::engine::resolve_policy(&waits);
+            policy
+                .select_peer_drop_told(told.into())
+                .expect("the test build's domain holds both values");
+            let engine = sim
+                .open_ip_keyed(hub_host(), waits, policy, crate::OpenKeyIds::none())
+                .expect("the hub opens");
+            let (hub, hub_at) = handed_hub(&sim, engine);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds the face");
+            let _at_c = hearing(&c, KEY);
+            sim.turns_to_rest();
+            let hub_addr: SocketAddr = hub_at
+                .trim_start_matches("tcp/")
+                .parse()
+                .expect("the hub's endpoint names its address");
+            let to_c = sim
+                .dialled_from(host(4), hub_addr)
+                .expect("CONTROL: C dialled the hub");
+            let put = || {
+                let report = super::Reported::with_room(4);
+                let sent = hub.publish_on_wire_all(
+                    KEY,
+                    &WireKey::literal(),
+                    &[0x5a; 1_000],
+                    &PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(CongestionControl::Drop)
+                        .with_link_report(&report),
+                );
+                let outcomes: Vec<_> = report.entries().iter().map(|entry| entry.2).collect();
+                (sent, outcomes)
+            };
+            assert_eq!(put(), (Ok(0), vec![LinkOutcome::Sent]), "CONTROL: {case}");
+            sim.withhold_room(to_c);
+            let lost = (0..MOST)
+                .map(|_| put())
+                .find(|(_, outcomes)| *outcomes != [LinkOutcome::Sent])
+                .expect("the full link drops one");
+            assert_eq!(lost, (answer, vec![LinkOutcome::Dropped]), "{case}");
+        });
+    }
+}
+
 /// A face whose peer takes a little at a time is kept however old what the router holds for it
 /// grows: C takes the writes that bring it a put or more each four seconds, under the five its hub
 /// waits for a peer that takes nothing, while what waits for it waits three times as long; then C

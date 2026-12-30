@@ -1300,7 +1300,7 @@ fn leased(lease_ms: u64) -> LinkSettings {
 
 /// A publisher whose queue is [`keeping`]'s with no window and whose lease is `lease_ms`, dialling
 /// every one of `links`, each a stand-in's address and its statement, `None` for one that states
-/// nothing.
+/// nothing: a client of its one link, whose droppable put is told of its drop, and a peer of several.
 #[cfg(feature = "link-settings")]
 fn publisher_of(
     sim: &Sim,
@@ -1323,7 +1323,11 @@ fn publisher_of(
                 lease_ms,
                 #[cfg(feature = "listen")]
                 dial_set: crate::DialSet::Every,
-                whatami: wz_session_core::WhatAmI::Peer,
+                whatami: if links.len() == 1 {
+                    wz_session_core::WhatAmI::Client
+                } else {
+                    wz_session_core::WhatAmI::Peer
+                },
                 ..config
             })
             .dial(links.iter().map(|(at, _)| format!("tcp/{at}"))),

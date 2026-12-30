@@ -238,8 +238,9 @@ impl Default for UdpInterfaceBind {
 /// `accept`; one made before the first link is kept under either. A peer answers a put, a
 /// delete and a step of a window as a client does where a link it waited on failed and no
 /// other took the message; one made as its last link had ended, or with none, answers it
-/// sent under either value. A peer's get is answered as sent whatever one link's write came
-/// to, as zenoh-pico's peer answers it.
+/// sent under either value. A put that may be dropped and that no link of a peer had room
+/// for is the peer-drop-told policy's. A peer's get is answered as sent whatever one link's
+/// write came to, as zenoh-pico's peer answers it.
 /// Upstream: Answers a put or a get its transport did not send as sent: the session hands
 /// the message to its primitives, a call that answers nothing (`zenoh/src/api/session.rs` @
 /// `primitives.send_push_consume(`).
@@ -3838,6 +3839,13 @@ pub struct SessionPolicy {
     scouting_ext_read_past: ScoutingExtReadPastBound,
     /// `tx-fragment-credit`. Upstream: zenoh-pico's chain of fragments draws on no budget.
     tx_fragment_credit: TxFragmentCreditBound,
+    /// `peer-drop-told`. Upstream: zenoh-pico's peer writes a put to each of its peers and
+    /// reads none of those writes, so a put none of them took answers as sent
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`) and is handed to
+    /// the session's own subscribers (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `if (ret == _Z_RES_OK && _z_locality_allows_local(allowed_destination)) {`).
+    peer_drop_told: PeerDropToldBound,
     /// `tx-held-wait`. Upstream: zenoh-pico's dropping send tries its transmit lock and
     /// drops the message when another send holds it, in a client and on a group. A peer's
     /// put takes the lock of its peers first and waits for that with no bound
@@ -4265,6 +4273,7 @@ impl SessionPolicy {
             scout_rx_verdicts: Bound::build_default(),
             scouting_ext_read_past: Bound::build_default(),
             tx_fragment_credit: Bound::build_default(),
+            peer_drop_told: Bound::build_default(),
             tx_held_wait: Bound::build_default(),
             dial_address_reader: Bound::build_default(),
             handshake_sieve: Bound::build_default(),
@@ -5451,6 +5460,20 @@ impl SessionPolicy {
         value: TxFragmentCredit,
     ) -> Result<(), OutsideDomain<TxFragmentCredit>> {
         self.tx_fragment_credit = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `peer-drop-told` as this snapshot holds it: `true` for `on`.
+    pub const fn peer_drop_told(&self) -> bool {
+        self.peer_drop_told.get().is_on()
+    }
+
+    /// Selects `peer-drop-told`, when the build's domain holds `value`.
+    pub fn select_peer_drop_told(
+        &mut self,
+        value: PeerDropTold,
+    ) -> Result<(), OutsideDomain<PeerDropTold>> {
+        self.peer_drop_told = Bound::select(value)?;
         Ok(())
     }
 
@@ -12411,6 +12434,115 @@ impl PolicyField for TxFragmentCredit {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.tx_fragment_credit.get()
+    }
+}
+
+/// `peer-drop-told` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerDropTold {
+    /// `off`.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl PeerDropTold {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_PEER_DROP_TOLD");
+        policy_bool(stated, false)
+    }
+}
+
+impl From<bool> for PeerDropTold {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<PeerDropTold> for bool {
+    fn from(value: PeerDropTold) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for PeerDropTold {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `peer-drop-told` is held: in no byte when its domain is one value.
+type PeerDropToldBound = Bound<PeerDropTold, { PeerDropTold::HELD }>;
+
+impl PolicyValue for PeerDropTold {
+    const POLICY: &'static str = "peer-drop-told";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "peer-drop-told\x03off\x02on";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_PEER_DROP_TOLD_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_PEER_DROP_TOLD_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::None;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+const _: () = assert!(
+    PeerDropTold::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<PeerDropTold>(PeerDropTold::DEFAULT as usize),
+    "the default of peer-drop-told is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for PeerDropTold {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::PeerDropTold);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_peer_drop_told(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.peer_drop_told.get()
     }
 }
 
@@ -19476,6 +19608,7 @@ pub enum SnapshotField {
     ScoutingExtReadPast,
     #[cfg(feature = "carries-tx-fragment-credit")]
     TxFragmentCredit,
+    PeerDropTold,
     #[cfg(feature = "carries-tx-held-wait")]
     TxHeldWait,
     #[cfg(feature = "carries-dial-address-reader")]
@@ -19674,6 +19807,7 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(ScoutingExtReadPast, scouting_ext_read_past),
     #[cfg(feature = "carries-tx-fragment-credit")]
     field_held!(TxFragmentCredit, tx_fragment_credit),
+    field_held!(PeerDropTold, peer_drop_told),
     #[cfg(feature = "carries-tx-held-wait")]
     field_held!(TxHeldWait, tx_held_wait),
     #[cfg(feature = "carries-dial-address-reader")]
@@ -19855,6 +19989,7 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     #[cfg(feature = "carries-scouting-ext-read-past")]
     0b11,
     #[cfg(feature = "carries-tx-fragment-credit")]
+    0b11,
     0b11,
     #[cfg(feature = "carries-tx-held-wait")]
     0b11,
@@ -20039,6 +20174,7 @@ const NAME_PARTS: [&str; POLICY_COUNT] = [
     ScoutingExtReadPast::NAMES,
     #[cfg(feature = "carries-tx-fragment-credit")]
     TxFragmentCredit::NAMES,
+    PeerDropTold::NAMES,
     #[cfg(feature = "carries-tx-held-wait")]
     TxHeldWait::NAMES,
     #[cfg(feature = "carries-dial-address-reader")]
@@ -20148,7 +20284,7 @@ const POLICY_NAME_ENDS: [u16; POLICY_COUNT] = joined_names::ends_of(&NAME_PARTS)
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 69 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 70 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -20234,6 +20370,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<ScoutingExtReadPast>(),
     #[cfg(feature = "carries-tx-fragment-credit")]
     PolicyEntry::of::<TxFragmentCredit>(),
+    PolicyEntry::of::<PeerDropTold>(),
     #[cfg(feature = "carries-tx-held-wait")]
     PolicyEntry::of::<TxHeldWait>(),
     #[cfg(feature = "carries-dial-address-reader")]
@@ -20335,7 +20472,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// its value type keeps them (`NAMES`). What a profile the build declares may state for a
 /// build that has the policy (`crate::profile_table::check_when_built`); read as the build
 /// compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 118] = [
+pub const STATABLE_POLICY_NAMES: [&str; 119] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     UdpInterfaceBind::NAMES,
@@ -20398,6 +20535,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 118] = [
     ScoutRxVerdicts::NAMES,
     ScoutingExtReadPast::NAMES,
     TxFragmentCredit::NAMES,
+    PeerDropTold::NAMES,
     TxHeldWait::NAMES,
     DialAddressReader::NAMES,
     HandshakeSieve::NAMES,
@@ -20545,6 +20683,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("scouting-ext-read-past", "off"),
         #[cfg(feature = "carries-tx-fragment-credit")]
         Statement::new("tx-fragment-credit", "off"),
+        Statement::new("peer-drop-told", "off"),
         #[cfg(feature = "carries-tx-held-wait")]
         Statement::new("tx-held-wait", "on"),
         #[cfg(feature = "carries-dial-address-reader")]
@@ -20639,7 +20778,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 65 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 66 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at its default, as in standard. A
@@ -20728,6 +20867,7 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("scouting-ext-read-past", "on"),
         #[cfg(feature = "carries-tx-fragment-credit")]
         Statement::new("tx-fragment-credit", "on"),
+        Statement::new("peer-drop-told", "off"),
         #[cfg(feature = "carries-tx-held-wait")]
         Statement::new("tx-held-wait", "on"),
         #[cfg(feature = "carries-dial-address-reader")]
@@ -20822,14 +20962,14 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 65 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 66 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub const DECLARED_PROFILES: [DeclaredProfile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED];
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 122] = [
+const OWN_ZENOH_PICO: [OwnValue; 123] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21135,6 +21275,11 @@ const OWN_ZENOH_PICO: [OwnValue; 122] = [
         "tx-fragment-credit",
         "off",
         <TxFragmentCredit as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "peer-drop-told",
+        "off",
+        <PeerDropTold as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "tx-held-wait",
@@ -21505,6 +21650,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("scout-rx-verdicts", "off"),
         Statement::new("scouting-ext-read-past", "off"),
         Statement::new("tx-fragment-credit", "off"),
+        Statement::new("peer-drop-told", "off"),
         Statement::new("tx-held-wait", "off"),
         Statement::new("dial-address-reader", "off"),
         Statement::new("handshake-sieve", "off"),
@@ -21566,7 +21712,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 122] = [
+const OWN_ZENOH_C: [OwnValue; 123] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21872,6 +22018,11 @@ const OWN_ZENOH_C: [OwnValue; 122] = [
         "tx-fragment-credit",
         "off",
         <TxFragmentCredit as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "peer-drop-told",
+        "off",
+        <PeerDropTold as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "tx-held-wait",
@@ -22242,6 +22393,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
         Statement::new("scout-rx-verdicts", "off"),
         Statement::new("scouting-ext-read-past", "off"),
         Statement::new("tx-fragment-credit", "off"),
+        Statement::new("peer-drop-told", "off"),
         Statement::new("tx-held-wait", "on"),
         Statement::new("dial-address-reader", "off"),
         Statement::new("handshake-sieve", "on"),
@@ -22303,7 +22455,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 122] = [
+const OWN_ZENOH: [OwnValue; 123] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -22609,6 +22761,11 @@ const OWN_ZENOH: [OwnValue; 122] = [
         "tx-fragment-credit",
         "off",
         <TxFragmentCredit as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
+        "peer-drop-told",
+        "off",
+        <PeerDropTold as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "tx-held-wait",
@@ -22979,6 +23136,7 @@ const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
         Statement::new("scout-rx-verdicts", "off"),
         Statement::new("scouting-ext-read-past", "off"),
         Statement::new("tx-fragment-credit", "off"),
+        Statement::new("peer-drop-told", "off"),
         Statement::new("tx-held-wait", "on"),
         Statement::new("dial-address-reader", "off"),
         Statement::new("handshake-sieve", "on"),

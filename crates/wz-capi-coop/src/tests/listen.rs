@@ -3194,12 +3194,13 @@ pub(super) fn full(links: u16) -> wz_session_core::write_failure::WriteFailure {
 /// A datagram the stack refuses, for want of room, as too long, or for any reason that does not
 /// say its socket ended, is lost alone on a `udp/` link of a session that listens on `udp/` too,
 /// whichever end sends it: a dialled link's own socket (the client's) and a port's share (the
-/// listener's). The put is answered dropped, and not its link lost: the link stands, and the next
-/// put is heard. The CONTROL is the put before the refusal, and that the refusal met a datagram.
+/// listener's). The client's put is answered dropped, and not its link lost, and the listener's goes
+/// on as sent: the link stands, and the next put is heard. The CONTROL is the put before the refusal, and that the refusal met a datagram.
 /// Turned red by a table of refused sends that reads a code it does not name as the socket's end
 /// (`LossRows::lost`), by a link socket that does not tell what its socket's refusal lost
 /// (`LinkSocket::lost_datagram`), whose link ends its writer there, or by a leg that reads every
-/// failure of a write as its link's end (`leg_failure_on`). With `call-cause` the writer is told
+/// failure of a write as its link's end (`leg_failure_on`), or by an end told as the other is
+/// (`Session::past_its_drop`). With `call-cause` the writer told of the drop is told
 /// the link's slot and the stack's number, turned red by a refusal its driver does not note
 /// (`datagram_send_fault`) or a link that is not named as it comes up. Run under each seed of
 /// `SEEDS`.
@@ -3242,6 +3243,12 @@ fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
         {
             #[cfg(not(feature = "call-cause"))]
             let () = slot;
+            let goes_on = from == SESSION_HOST && cfg!(wz_peer_puts_go_on);
+            let answer = if goes_on {
+                Ok(0)
+            } else {
+                Err(FanoutError::HeldConduit)
+            };
             put(sender, key, b"before");
             for errno in REFUSALS {
                 sim.refuse_next_datagram_of(from, 0, errno);
@@ -3257,11 +3264,11 @@ fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
                     !sim.owes_a_refusal(from),
                     "CONTROL: the put met the refusal"
                 );
-                assert_eq!(told, Err(FanoutError::HeldConduit), "{key}: errno {errno}");
+                assert_eq!(told, answer, "{key}: errno {errno}");
                 #[cfg(feature = "call-cause")]
                 assert_eq!(
                     wz_session_core::write_failure::take(),
-                    Some(refused_by(errno, slot)),
+                    (!goes_on).then(|| refused_by(errno, slot)),
                     "{key}: errno {errno}: told of the link that lost it"
                 );
                 put(sender, key, b"after");
@@ -4998,10 +5005,10 @@ fn a_retried_droppable_put_offers_a_face_with_no_room_again_past_a_drop_on_anoth
 }
 
 /// A droppable put of a listener with two clients made while another sender holds both faces'
-/// send places is dropped on each and its caller told, under the pico profile the tests' sessions
-/// open with, as pico's put fails where it wrote the message to no peer: neither client hears it,
-/// while the CONTROL, the same put once both places are let go of, is heard by both. Turned red by
-/// a drop answered as sent where no face's link took the put (`SendWait::answer`), or by a leg
+/// send places is dropped on each under `held-publish-drop = held-faces`, counted lost on each link,
+/// and goes on as sent, as zenoh-pico's peer answers a put none of its peers took: neither client
+/// hears it, while the CONTROL, the same put once both places are let go of, is heard by both. Turned
+/// red by a peer's put told of its links' drops (`Session::past_its_drop`), or by a leg
 /// sent to a held face. The places are held by the test's own threads, as sends hold them, and the
 /// put is made inside the test thread's hold barred from a wait on a face (`NoFaceWait`). Run under each
 /// seed of `SEEDS`, every session handed to the world.
@@ -5010,15 +5017,14 @@ fn a_retried_droppable_put_offers_a_face_with_no_room_again_past_a_drop_on_anoth
     all(debug_assertions, feature = "std", wz_face_places)
 ))]
 #[test]
-fn a_listeners_droppable_put_held_on_both_faces_is_told_and_heard_by_none() {
+fn a_listeners_droppable_put_held_on_both_faces_goes_on_and_is_heard_by_none() {
     use std::sync::Barrier;
+    use wz_session_core::policy::HeldPublishDrop;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = world_listening(&sim, |config| {
-            config.max_faces = 2;
-            no_wait_for_a_turn(config);
-        });
+        let (listener, endpoint) =
+            two_face_listener_dropping(&sim, HeldPublishDrop::HeldFaces, no_wait_for_a_turn);
         let first = world_client(&sim, &endpoint, 3, 0xc1);
         let second = world_client(&sim, &endpoint, 4, 0xc2);
         let heard = [
@@ -5064,10 +5070,12 @@ fn a_listeners_droppable_put_held_on_both_faces_is_told_and_heard_by_none() {
             dropped
         })
         .expect("a client's face holds its link at the first place");
+        assert_eq!(dropped, Ok(0), "dropped on both faces, each its link's");
+        #[cfg(feature = "link-facts")]
         assert_eq!(
-            dropped,
-            Err(wz_capi_port::FanoutError::HeldConduit),
-            "dropped on both faces and told"
+            wz_capi_port::SessionApi::session_link_counts(session).messages_lost_this_life,
+            2,
+            "lost once on each link"
         );
         sim.turns_to_rest();
         assert_eq!(heard_each(), [0, 0], "neither client heard it");
@@ -5195,13 +5203,15 @@ fn behind_a_wait_on(
 /// sent: a caller told of a failure sends again and hands those three faces a second copy. Under
 /// `every-face`, zenoh-pico's value, whose peers share one transmit lock, it is dropped on every
 /// face, heard by none, and its caller told (`FanoutError::HeldConduit`). Made while the blocking
-/// put waits on all four faces, it is dropped on each and its caller told under either value. In
+/// put waits on all four faces, it is dropped on each: told under `every-face`, and answered as sent
+/// under `held-faces`, where each link drops its own. In
 /// a build whose sends end in their calls the blocking put waits under the one send lock, as
 /// zenoh-pico's under its transmit lock, so a droppable put behind it is dropped on every face
 /// under either value, and its caller told. Turned red by the put's answer read off the last
 /// face's drop alone (`SendWait::answer` not asked where the put's passes end,
 /// `Session::put_on_links`), by one that reads a face that took nothing as one that took the put,
-/// or by a put dropped on every face under `held-faces` (`wz_drops_whole`). Run under each seed
+/// by a put dropped on every face under `held-faces` (`wz_drops_whole`), or by a drop of every face
+/// read as each link's own (`SendWait::dropped_as_one`). Run under each seed
 /// of `SEEDS`, every session handed to the world.
 #[cfg(all(feature = "push", all(feature = "std", wz_send_lock)))]
 #[test]
@@ -5217,12 +5227,14 @@ fn a_droppable_put_behind_a_wait_on_one_of_four_faces_is_answered_sent() {
     );
     let told = (Some(Err(FanoutError::HeldConduit)), vec![0; 4]);
     for publish_drop in [HeldPublishDrop::HeldFaces, HeldPublishDrop::EveryFace] {
-        // What the put behind a wait on the first face alone comes to under `publish_drop`.
-        let one_face = if cfg!(wz_in_place) || publish_drop == HeldPublishDrop::EveryFace {
-            told.clone()
-        } else {
-            (Some(Ok(0)), vec![0, 1, 1, 1])
-        };
+        // What the put behind a wait on the first face alone, and on each, comes to under
+        // `publish_drop`.
+        let (one_face, each_face) =
+            if cfg!(wz_in_place) || publish_drop == HeldPublishDrop::EveryFace {
+                (told.clone(), told.clone())
+            } else {
+                ((Some(Ok(0)), vec![0, 1, 1, 1]), (Some(Ok(0)), vec![0; 4]))
+            };
         each_seed(|seed| {
             assert_eq!(
                 behind_a_wait_on(seed, &[0], publish_drop),
@@ -5231,8 +5243,8 @@ fn a_droppable_put_behind_a_wait_on_one_of_four_faces_is_answered_sent() {
             );
             assert_eq!(
                 behind_a_wait_on(seed, &[0, 1, 2, 3], publish_drop),
-                told,
-                "dropped on every face and told under {publish_drop:?}"
+                each_face,
+                "behind a wait on every face under {publish_drop:?}"
             );
         });
     }
@@ -5240,35 +5252,49 @@ fn a_droppable_put_behind_a_wait_on_one_of_four_faces_is_answered_sent() {
 
 /// A publisher's bare put its plan prepared, made while a blocking put waits for the room of every
 /// face of a listener in the send-lock form, is dropped on every face as a put decided by a take
-/// is: heard by no client and its caller told (`FanoutError::HeldConduit`). Where sends end in
+/// is: heard by no client. Where sends end in
 /// their calls the waiting put holds the send lock, and the prepared put finds it held with
 /// nothing kept read: it is left to the take every put makes, which reads its filter's word once
 /// before it tries the lock, the order zenoh-pico's put reads its filter and tries its transmit
-/// lock in, and is dropped there. Elsewhere it takes the lock, reads no word
-/// (`Session::put_prepared` asks for the prepared put first) and is dropped behind the waiters.
+/// lock in, and is dropped there, its caller told (`FanoutError::HeldConduit`). Elsewhere it takes
+/// the lock, reads no word (`Session::put_prepared` asks for the prepared put first) and is dropped
+/// behind the waiter of each link under `held-publish-drop = held-faces`, answered as sent.
 /// CONTROL: of the three bare puts before the wait the first plans, the second prepares
 /// and the third is sent as prepared, each heard by every client. Turned red by a prepared put
-/// that waits for the lock the blocking put holds, by one dropped and not told, or by one that
+/// that waits for the lock the blocking put holds, by one told of its links' drops, or by one that
 /// reads its way before it asks for the prepared put. Run under each seed of `SEEDS`, every
 /// session handed to the world.
 #[cfg(all(feature = "push", feature = "std", wz_send_lock))]
 #[test]
-fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
+fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_on_each() {
     use super::sim::room_again;
     use wz_capi_port::{FanoutError, FilteredPut, FilteredWrite};
+    use wz_session_core::policy::HeldPublishDrop;
 
     const KEY: &str = "demo/behind/prepared";
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = world_listening(&sim, |config| {
-            config.max_faces = 4;
-            // As `behind_a_wait_on`'s: a link whose room is withheld owes its stream and a
-            // blocking put waits on that stream's room.
-            config.tx_queue.sizes = [1; wz_session_core::qos::Priority::NUM];
-            config.tx_queue.batching = false;
-            config.tx_queue.no_progress_us = None;
-            config.tx_queue.expiry_keeps_session = true;
-        });
+        let (engine, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| {
+                config.max_faces = 4;
+                // As `behind_a_wait_on`'s: a link whose room is withheld owes its stream and a
+                // blocking put waits on that stream's room.
+                config.tx_queue.sizes = [1; wz_session_core::qos::Priority::NUM];
+                config.tx_queue.batching = false;
+                config.tx_queue.no_progress_us = None;
+                config.tx_queue.expiry_keeps_session = true;
+            },
+            |config| {
+                let mut policy = crate::engine::resolve_policy(config);
+                policy
+                    .select_held_publish_drop(HeldPublishDrop::HeldFaces)
+                    .expect("the test build's domain holds every value");
+                policy
+            },
+        );
+        let listener = sim.hand(engine);
         let clients: Vec<HandedSession> = (0..4u8)
             .map(|n| world_client(&sim, &endpoint, 3 + n, 0xc1 + n))
             .collect();
@@ -5378,8 +5404,12 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
         sim.turns_to_rest();
         assert_eq!(
             answer.lock().unwrap().take(),
-            Some(FilteredPut::Sent(Err(FanoutError::HeldConduit))),
-            "dropped on every face and told"
+            Some(FilteredPut::Sent(if cfg!(wz_in_place) {
+                Err(FanoutError::HeldConduit)
+            } else {
+                Ok(0)
+            })),
+            "dropped on every face"
         );
         assert_eq!(heard_each(), [3; 4], "heard by no client");
         assert_eq!(
