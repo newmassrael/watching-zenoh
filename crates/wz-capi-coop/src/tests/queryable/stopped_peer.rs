@@ -5,9 +5,11 @@
 //! to it are bounded by the one rest of that peer, whichever of them finds it over, and each is
 //! waited for whole again once the peer took more.
 
+use std::sync::{Arc, Mutex};
+
 #[cfg(wz_behind_waiters)]
 use wz_capi_port::SessionDrive;
-use wz_capi_port::{FanoutError, WireKey};
+use wz_capi_port::{FanoutError, QueryRow, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
@@ -17,7 +19,7 @@ use wz_session_core::session_init_params::TxQueueConf;
 
 use super::super::sim::{each_seed, IpEngine, Sim, StandIn, STAND_IN_AT};
 use super::super::{config_zid, CatchAll, Command, ROUTER_ZID};
-use super::{declare, heard_of, reply_own};
+use super::{declare, heard_of, lowered, reply_own, Quota};
 use crate::{CoopConfig, EngineHold};
 
 /// The session's wait for a peer that takes nothing, well inside its lease.
@@ -320,5 +322,264 @@ fn a_read_asks_what_its_peer_took_as_a_wait_begins_and_as_it_ends() {
         let waited_us = until_expired(&sim, &engine, 1);
         assert!(waited_us >= WAIT_US, "CONTROL: {waited_us} us");
         assert_eq!(sim.take_peer_asks(), 2, "seed {seed:#x}");
+    });
+}
+
+/// The rows of the sessions below: what their ends owed fill in a few queries.
+const ROWS: usize = 8;
+
+/// A session of [`ROWS`] rows kept past an expiry, linked to a peer that takes nothing from here
+/// on: every query handed to its callback, which answers it, or keeps it where `keeps`.
+struct Filled {
+    sim: Sim,
+    peer: StandIn,
+    engine: EngineHold<IpEngine>,
+    handed: Arc<Mutex<Vec<u32>>>,
+    kept: Arc<Mutex<Vec<QueryRow>>>,
+    /// The queries the peer asked.
+    asked: Vec<u32>,
+}
+
+impl Filled {
+    fn open(seed: u64, keeps: bool) -> Self {
+        let sim = Sim::new(seed);
+        let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xfc),
+                    tx_queue: TxQueueConf {
+                        sizes: [1; Priority::NUM],
+                        wait_before_close_us: WAIT_US,
+                        no_progress_us: None,
+                        expiry_keeps_session: true,
+                        ..config.tx_queue
+                    },
+                    ..config
+                })
+                .under(lowered(|l| {
+                    l.select_max_pending_finals(Quota::at_most(ROWS))
+                }))
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
+        let handed: Arc<Mutex<Vec<u32>>> = Arc::default();
+        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+        let (into, slot) = (handed.clone(), kept.clone());
+        declare(&engine, "demo/stopped/**", move |engine, query, row| {
+            into.lock().unwrap().push(row.rid);
+            if keeps {
+                let row = engine.keep_query(row).expect("room to keep the query");
+                slot.lock().unwrap().extend(row);
+            } else {
+                // A reply past its wait is refused.
+                let _ = reply_own(engine, query, row, &[0x5a; 300]);
+            }
+        });
+        sim.steps_until(&engine, 0, "the peer to see the queryable", || {
+            peer.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        Self {
+            sim,
+            peer,
+            engine,
+            handed,
+            kept,
+            asked: Vec::new(),
+        }
+    }
+
+    /// The query `rid` comes, and is read or left where the link holds it.
+    fn ask(&mut self, rid: u32) {
+        asks(&self.peer, rid);
+        self.sim.turn();
+        self.asked.push(rid);
+        self.sim
+            .steps_until(&self.engine, 0, "the query to be read or left", || {
+                self.sim.waiting_for_the_session() == 0 || self.engine.reads_stopped_for_room()
+            });
+    }
+
+    /// The program lets go of `many` of the queries it keeps, the first kept first.
+    fn let_go(&self, many: usize) {
+        let gone: Vec<QueryRow> = self.kept.lock().unwrap().drain(..many).collect();
+        for row in gone {
+            self.engine.release_query(row);
+        }
+    }
+
+    /// The session is stepped for `us` of its clock.
+    fn pass(&self, us: u64) {
+        let clock = self.sim.clock();
+        let from_us = clock.now_us();
+        self.sim
+            .steps_with_time(&self.engine, STEP_MS, "a pause", || {
+                clock.now_us() - from_us >= us
+            });
+    }
+
+    /// How often each query asked was ended, in the order asked.
+    fn ends(&self) -> Vec<usize> {
+        let ends = |&rid: &u32| heard_of(&self.peer, rid).2;
+        self.asked.iter().map(ends).collect()
+    }
+
+    /// The peer takes what it is sent again: each query it asked is handed, in the order asked, or
+    /// refused, and each ends once.
+    fn ends_each(&self, of: &str) {
+        self.sim.give_room(STAND_IN_AT);
+        self.sim.rest(&self.engine);
+        assert_eq!(
+            self.ends(),
+            vec![1; self.asked.len()],
+            "each ends once, {of}"
+        );
+        let handed = self.handed.lock().unwrap().clone();
+        let mut in_order = self.asked.iter();
+        assert!(
+            handed.iter().all(|rid| in_order.any(|asked| asked == rid)),
+            "handed {handed:?} in the order asked, {of}"
+        );
+        assert_eq!(
+            handed.len() as u64 + self.engine.queries_refused(),
+            self.asked.len() as u64,
+            "each handed or refused, {of}"
+        );
+        assert_eq!(self.engine.replies_unheld(), 0, "no end is dropped, {of}");
+        assert_eq!(self.engine.faces_up(), 1, "the link stays up, {of}");
+    }
+}
+
+/// While its peer takes nothing, the ends the session owes it fill every row, their wait spent. The
+/// queries that come then, one or more than a read's run of them, are handed as those before them
+/// were, and each ends once the peer reads: whether they came before the wait was spent, after it, or
+/// after the peer read again, and whether the rows were short of full, full, or filled many times
+/// over. The CONTROL is that the peer hears no end while it takes nothing. Turned red by an end let
+/// go of once its wait is spent (`Session::write_owed`), or by a query refused for the rows that ends
+/// alone hold (`wz_session_core::query_rows::FinalHolds::arrive_answering`).
+#[test]
+fn queries_behind_more_ends_than_the_rows_hold_are_handed_and_each_ends() {
+    each_seed(|seed| {
+        for before in [ROWS - 1, ROWS, ROWS + 1, 5 * ROWS] {
+            for behind in [1, 40] {
+                for (spent, reads_first) in [(true, false), (false, false), (true, true)] {
+                    let of = format!(
+                        "{before} before, {behind} behind, wait spent {spent}, reads first \
+                         {reads_first}, seed {seed:#x}"
+                    );
+                    let mut filled = Filled::open(seed, false);
+                    for rid in 1..=before as u32 {
+                        filled.ask(rid);
+                    }
+                    if spent {
+                        filled.pass(2 * WAIT_US);
+                    }
+                    assert_eq!(filled.ends(), vec![0; before], "CONTROL: {of}");
+                    if reads_first {
+                        filled.sim.give_room(STAND_IN_AT);
+                    }
+                    for nth in 0..behind {
+                        filled.ask((before + 1 + nth) as u32);
+                    }
+                    if !reads_first {
+                        filled.pass(2 * WAIT_US);
+                    }
+                    filled.ends_each(&of);
+                    assert_eq!(filled.engine.queries_refused(), 0, "each is handed, {of}");
+                }
+            }
+        }
+    });
+}
+
+/// While its peer takes nothing and the ends of queries far apart in number fill every row, their
+/// wait spent, a query numbered next behind one of them, next before one or next to none is handed or
+/// refused, and ends once as the peer reads, whichever of the three came first and however many come
+/// behind it. The CONTROL is that every row's end is owed. Turned red by a refused query's end let go
+/// of where no row takes it (`Session::write_owed`).
+#[test]
+fn a_query_behind_ends_that_do_not_follow_one_another_still_ends() {
+    /// The first is 10, and each is as far from the next.
+    const APART: u32 = 10;
+    let next_to = [2 * APART + 1, APART - 1, 3 * APART + 5];
+    each_seed(|seed| {
+        for first in 0..next_to.len() {
+            for behind in [0, 12] {
+                let of = format!("the {first}th first, {behind} behind, seed {seed:#x}");
+                let mut filled = Filled::open(seed, false);
+                for nth in 1..=ROWS as u32 {
+                    filled.ask(nth * APART);
+                }
+                filled.pass(2 * WAIT_US);
+                assert_eq!(filled.ends(), vec![0; ROWS], "CONTROL: {of}");
+                for nth in 0..next_to.len() {
+                    filled.ask(next_to[(first + nth) % next_to.len()]);
+                    filled.pass(2 * WAIT_US);
+                }
+                for nth in 0..behind {
+                    filled.ask(1_000 + nth);
+                }
+                filled.pass(2 * WAIT_US);
+                filled.ends_each(&of);
+            }
+        }
+    });
+}
+
+/// While its peer takes nothing and the program keeps the query of every row, a query is refused, and
+/// those behind it wait where the link holds them for as long as that stands, many leases of a peer
+/// that lives: the link stays up. Once the program lets two of its queries go the read goes on, though
+/// the peer takes nothing still, and each query is refused and ends once the peer reads. The CONTROL
+/// is the read of a session whose rows the program's queries leave one of, which does not stay
+/// stopped. Turned red by a refused query's end let go of once its wait is spent
+/// (`Session::write_owed`), by a read no row that came free starts again (`Session::owed_until`), or
+/// by a lease that ends the link meanwhile.
+#[cfg(wz_runtime_link_owes)]
+#[test]
+fn queries_wait_unread_only_while_the_program_keeps_every_row() {
+    use super::super::ROUTER_LEASE_MS;
+    /// The queries behind those the program keeps.
+    const BEHIND: u32 = 12;
+    each_seed(|seed| {
+        for keeps in [ROWS - 1, ROWS] {
+            let of = format!("{keeps} kept, seed {seed:#x}");
+            let mut filled = Filled::open(seed, true);
+            for rid in 1..=keeps as u32 {
+                filled.ask(rid);
+            }
+            let full = keeps == ROWS;
+            if full {
+                filled.ask(100);
+            }
+            filled.pass(2 * WAIT_US);
+            for nth in 1..=BEHIND {
+                filled.ask(100 + nth);
+            }
+            let clock = filled.sim.clock();
+            let from_us = clock.now_us();
+            filled
+                .sim
+                .steps_with_time(&filled.engine, 500, "three leases of the peer", || {
+                    clock.now_us() - from_us >= 3 * ROUTER_LEASE_MS * 1_000
+                });
+            assert_eq!(filled.engine.faces_up(), 1, "{of}");
+            let stopped = filled.engine.reads_stopped_for_room();
+            assert_eq!(stopped, full, "{of}");
+            if full {
+                assert!(
+                    filled.sim.waiting_for_the_session() > 0,
+                    "left unread, {of}"
+                );
+                assert_eq!(filled.engine.queries_refused(), 1, "{of}");
+                filled.let_go(2);
+                filled.pass(2 * WAIT_US);
+                assert!(!filled.engine.reads_stopped_for_room(), "{of}");
+            }
+            assert_eq!(filled.sim.waiting_for_the_session(), 0, "each read, {of}");
+            let left = filled.kept.lock().unwrap().len();
+            filled.let_go(left);
+            filled.ends_each(&of);
+        }
     });
 }
