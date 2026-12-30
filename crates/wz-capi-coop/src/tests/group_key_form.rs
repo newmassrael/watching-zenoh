@@ -1,0 +1,735 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The keys of a group named by the numbers of the list its members share (`group-key-form` =
+//! `shared`): what a member says on the group carries the number of a listed key and never its text,
+//! members of that list read it back, one that joins late among them, and a member of another list or
+//! of none reads no such number as a key of its own. Every member is stepped by the test's turns on the
+//! simulated world's clock and entropy, so each test runs in a build with a read task and in one with
+//! none. The keys and numbers are synthetic.
+
+use std::sync::{Arc, Mutex};
+
+use wz_capi_port::group::GroupDeclarations;
+use wz_capi_port::{
+    EntityRow, ListenerAsk, LivelinessSink, PeerLists, PortCallbacks, ReplyCallback, SessionApi,
+    SessionDrive, SubscriberSink, WireKey,
+};
+use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+use wz_session_core::locality::Locality;
+use wz_session_core::multicast_join::{encode_join_of_list, JOIN_MAX_BYTES};
+use wz_session_core::policy::{
+    DeclarationSyncFinalInBurst, DeclarationSyncPacing, GroupKeyForm, KeyWireForm, SessionPolicy,
+};
+use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::push_build::{build_push_aliased, build_push_literal};
+use wz_session_core::query_options::QueryOptions;
+use wz_session_core::reply_sink::ReplyRef;
+use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
+use wz_session_core::sink::SampleRef;
+use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
+use wz_session_core::wire_id::ExprId;
+
+use super::declaration_pace::snapshots;
+use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP};
+use super::group_wire::{hand_in, hand_in_from, params, walk_datagram};
+use super::sim::each_seed;
+use crate::{BuiltCallback, EngineHold, KeyWireFormRefused, OpenError, OpenKeyIds};
+
+/// A key of the list, the key beside it no list names, and the key another list numbers as this one
+/// numbers [`KEY`].
+const KEY: &str = "lab/listed/key";
+const OUTSIDE: &str = "lab/outside/key";
+const ELSE: &str = "lab/else/key";
+
+/// The number both lists give a key: [`KEY`] in the group's, [`ELSE`] in the other.
+const NUMBER: ExprId = 1;
+
+/// What a member of the group holds and says of its keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Holds {
+    /// The group's list, which its keys are named by.
+    Same,
+    /// A list of its own, which its keys are named by.
+    Other,
+    /// None: its keys are named whole, as an upstream node names them.
+    Nothing,
+}
+
+impl Holds {
+    fn ids(self) -> Option<KeyIds> {
+        let key = match self {
+            Self::Same => KEY,
+            Self::Other => ELSE,
+            Self::Nothing => return None,
+        };
+        Some(KeyIds::new([(NUMBER, key)]).expect("a valid list"))
+    }
+
+    fn form(self) -> GroupKeyForm {
+        match self {
+            Self::Nothing => GroupKeyForm::Whole,
+            Self::Same | Self::Other => GroupKeyForm::Shared,
+        }
+    }
+}
+
+/// The group and the world its members are stepped in.
+struct World {
+    turns: Turns,
+    network: Arc<Network>,
+    /// Whether each member tells what it declared, and answers an Interest, one declaration a turn.
+    paced: bool,
+}
+
+type Member = EngineHold<WorldMember>;
+
+/// Each key a member was handed something on, with the payload.
+type Heard = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
+/// Each token a member was told of.
+type Tokens = Arc<Mutex<Vec<(LivelinessSampleKind, String)>>>;
+
+impl World {
+    fn new(seed: u64) -> Self {
+        Self {
+            turns: Turns::new(seed),
+            network: Arc::default(),
+            paced: false,
+        }
+    }
+
+    /// Open member `member`, whose group is told what `declarations` says.
+    fn open_telling(&self, member: u8, holds: Holds, declarations: GroupDeclarations) -> Member {
+        self.try_open(member, holds.form(), holds.ids(), Vec::new(), declarations)
+            .expect("the member joins")
+    }
+
+    fn open(&self, member: u8, holds: Holds) -> Member {
+        self.open_telling(member, holds, GroupDeclarations::Entities)
+    }
+
+    fn try_open(
+        &self,
+        member: u8,
+        form: GroupKeyForm,
+        ids: Option<KeyIds>,
+        links: Vec<(String, KeyWireForm)>,
+        declarations: GroupDeclarations,
+    ) -> Result<Member, OpenError> {
+        let mut config = member_config(member, GROUP);
+        config.groups[0].declarations = declarations;
+        let mut policy = crate::engine::resolve_policy(&config);
+        select(&mut policy, form);
+        if self.paced {
+            policy
+                .select_declaration_sync_pacing(DeclarationSyncPacing::On)
+                .expect("a test build keeps each value of the pacing");
+            let off = DeclarationSyncFinalInBurst::Off;
+            config = config.under(snapshots(DeclarationSyncPacing::On, off).1);
+        }
+        self.turns.open_holding_under(
+            &self.network,
+            member,
+            config,
+            policy,
+            OpenKeyIds::new(KeyIdsAtOpen { ids, links }),
+        )
+    }
+
+    /// Turn until each of `members` lists every other.
+    fn meet(&self, members: &[&Member]) {
+        self.turns.until("each member to list the others", || {
+            members
+                .iter()
+                .all(|member| member.group_member_zids().len() == members.len() - 1)
+        });
+        self.turns.for_ms(200);
+    }
+
+    /// What the members said on the group with `text` in it: each such datagram, as it reads.
+    fn said_with(&self, text: &str) -> Vec<String> {
+        let datagrams = self.network.datagrams.lock().unwrap();
+        let mut said = Vec::new();
+        for (member, datagram) in datagrams.iter() {
+            if text.is_empty() || datagram.windows(text.len()).any(|at| at == text.as_bytes()) {
+                walk_datagram(datagram, |message| {
+                    said.push(format!("{member}: {message:?}"));
+                });
+            }
+        }
+        said
+    }
+
+    /// Whether a member said `text` on the group.
+    fn said(&self, text: &str) -> bool {
+        !self.said_with(text).is_empty()
+    }
+}
+
+fn select(policy: &mut SessionPolicy, form: GroupKeyForm) {
+    policy
+        .select_group_key_form(form)
+        .expect("the test build's domain holds both");
+}
+
+/// Declare a subscriber of `member` on `key`, of what its peers put.
+fn hear(member: &Member, key: &str) -> Heard {
+    let heard = Heard::default();
+    let into = Arc::clone(&heard);
+    let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+        let of = (sample.keyexpr.to_owned(), sample.payload.to_vec());
+        into.lock().unwrap().push(of);
+    });
+    declare(member, key, ListenerAsk::subscriber(Locality::Remote, sink));
+    heard
+}
+
+/// Declare a liveliness subscriber of `member` on `key`, of the tokens that stand too.
+fn hear_tokens(member: &Member, key: &str) -> Tokens {
+    let heard = Tokens::default();
+    let into = Arc::clone(&heard);
+    let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+        let of = (sample.kind, sample.keyexpr.to_owned());
+        into.lock().unwrap().push(of);
+    });
+    let history = true;
+    declare(
+        member,
+        key,
+        ListenerAsk::liveliness_subscriber(history, sink),
+    );
+    heard
+}
+
+/// Declare a queryable of `member` on `key` that answers `payload` on `on`.
+fn serve(member: &Member, key: &str, on: &'static str, payload: &'static [u8]) {
+    let answers = crate::tests::answering(member, move |_query, out| {
+        out.send(wz_session_core::query_sink::AnswerParts::keyed(on, payload))
+            .expect("a reply the query accepts");
+    });
+    let ask = ListenerAsk::queryable(Locality::Remote, false, false, answers);
+    declare(member, key, ask);
+}
+
+fn declare(
+    member: &Member,
+    key: &str,
+    ask: ListenerAsk<BuiltCallback<PortCallbacks>>,
+) -> EntityRow {
+    member
+        .declare_entity_on_wire(key, WireKey::literal(), None, ask)
+        .expect("a session with ids left declares")
+        .id
+}
+
+/// Put `payload` on `key` from `member` for its peers, named to the call as `wire`.
+fn put_as(member: &Member, key: &str, wire: &WireKey, payload: &[u8]) {
+    let options = PublishOptions::put().with_locality(Locality::Remote);
+    member
+        .publish_on_wire_all(key, wire, payload, &options)
+        .expect("a put the group carries");
+}
+
+fn put(member: &Member, key: &str, payload: &[u8]) {
+    put_as(member, key, &WireKey::literal(), payload);
+}
+
+/// Ask the peers of `member` on `key`: the replies it is handed.
+fn ask(member: &Member, key: &str) -> Heard {
+    let replies = Heard::default();
+    let into = Arc::clone(&replies);
+    let callback = ReplyCallback::shared(move |view: &ReplyRef<'_>| {
+        let of = (view.keyexpr.to_owned(), view.payload.to_vec());
+        into.lock().unwrap().push(of);
+    });
+    let mut options = QueryOptions::get();
+    options.allowed_destination = Locality::Remote;
+    // The group's members alone end the get, long before this.
+    options.timeout_ms = 60_000;
+    let of = wz_capi_port::GetOf::Query(options.ask());
+    let wire = WireKey::literal();
+    let order = wz_capi_port::GetOrder::plain(key, &wire, of);
+    member
+        .issue_get(&order, None, callback)
+        .expect("the group is asked");
+    replies
+}
+
+/// What `key` and `payload` are as a member hears them.
+fn of(key: &str, payload: &[u8]) -> (String, Vec<u8>) {
+    (key.to_owned(), payload.to_vec())
+}
+
+fn close(members: &[&Member]) {
+    for member in members {
+        SessionDrive::close(&***member);
+    }
+}
+
+/// Three members that hold what `holds` says do on [`KEY`] everything a session names a key for, the
+/// third joining once the others declared: a subscriber, a queryable, a token, a put by the key and by
+/// the key expression declared for it, a get and its reply, and the retraction of the token. Each is
+/// heard under the key; the answer is whether the group ever carried the key's text.
+fn a_group_says_its_keys(seed: u64, holds: Holds, declarations: GroupDeclarations) -> bool {
+    let world = World::new(seed);
+    let first = world.open_telling(1, holds, declarations);
+    let second = world.open_telling(2, holds, declarations);
+    world.meet(&[&first, &second]);
+    let seen = hear_tokens(&first, "lab/**");
+    let at_second = hear(&second, KEY);
+    serve(&second, KEY, KEY, b"answer");
+    let token = declare(&second, KEY, ListenerAsk::token(()));
+
+    let third = world.open_telling(3, holds, declarations);
+    world.meet(&[&first, &second, &third]);
+    let seen_late = hear_tokens(&third, "lab/**");
+    let at_third = hear(&third, KEY);
+    world.turns.until("the late member to hear the token", || {
+        !seen_late.lock().unwrap().is_empty()
+    });
+
+    let hold = first.acquire_keyexpr(KEY).expect("a declaration");
+    let by_hold = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
+    put(&first, KEY, b"by the key");
+    put_as(&first, KEY, &by_hold, b"by the declaration");
+    put(&first, OUTSIDE, b"beside");
+    let replies = ask(&third, KEY);
+    world
+        .turns
+        .until("the reply", || !replies.lock().unwrap().is_empty());
+    let puts = [of(KEY, b"by the key"), of(KEY, b"by the declaration")];
+    assert_eq!(*at_second.lock().unwrap(), puts, "seed {seed:#x}");
+    assert_eq!(*at_third.lock().unwrap(), puts, "seed {seed:#x}");
+    assert_eq!(*replies.lock().unwrap(), [of(KEY, b"answer")]);
+    #[cfg(feature = "key-matching-listener")]
+    assert_eq!(
+        third.matching_status(
+            wz_capi_port::FilterPlane::Subscribers,
+            KEY,
+            Locality::Remote
+        ),
+        Some(true),
+        "the late member reads the subscriber as matched"
+    );
+
+    second.undeclare_entity(token);
+    let told = [LivelinessSampleKind::Put, LivelinessSampleKind::Delete]
+        .map(|kind| (kind, KEY.to_owned()));
+    world.turns.until("both to hear the token gone", || {
+        [&seen, &seen_late].map(|heard| heard.lock().unwrap().len() == 2) == [true; 2]
+    });
+    assert_eq!(*seen.lock().unwrap(), told, "seed {seed:#x}");
+    assert_eq!(*seen_late.lock().unwrap(), told, "seed {seed:#x}");
+    assert!(world.said(OUTSIDE), "a key outside the list goes whole");
+    hold.release(&*first);
+    world.turns.for_ms(50);
+    close(&[&first, &second, &third]);
+    world.said(KEY)
+}
+
+/// Everything a member names a key of the list for goes to the group by the key's number, whatever the
+/// group is told of the session's own key expressions, and every other member, one that joined late
+/// among them, hears it under the key. The CONTROL is the same group whose members hold no list, which
+/// carries the text. Turned red by any one of them named whole (`GroupTx::names`,
+/// `MulticastReply::encoded_by`, `LentDeclaration::answer_by`), by a group told the declaration of a
+/// listed key (`GroupTx::names_by`), or by a member whose numbers are read by no list
+/// (`SaidList::is_read`).
+#[test]
+fn a_group_of_one_list_is_told_its_keys_by_their_numbers() {
+    each_seed(|seed| {
+        for told in [GroupDeclarations::Entities, GroupDeclarations::Mapped] {
+            assert!(!a_group_says_its_keys(seed, Holds::Same, told), "{told:?}");
+            assert!(a_group_says_its_keys(seed, Holds::Nothing, told), "CONTROL");
+        }
+    });
+}
+
+/// A member of another list and one of none stand in the group: a number the other list's member says
+/// names no key at a member of the group's list, nor a number of the group's at either of them, in a
+/// put, a get or a token, and is asked for at no JOIN after. The CONTROLs are the member of the
+/// group's own list, which reads each, and the keys said whole, which all read. Turned red by a number
+/// read by the reader's list whatever its sender's JOIN said (`PeerHalf::reads_dictionary`,
+/// `wire_id::HOLDS_NO_LIST`), or by an unknown one asked for at each JOIN
+/// (`MulticastDispatcher::holds_another_list`).
+#[test]
+fn a_number_is_read_by_no_other_list_than_its_senders() {
+    each_seed(|seed| {
+        let world = World::new(seed);
+        let says = world.open(1, Holds::Same);
+        let same = world.open(2, Holds::Same);
+        let other = world.open(3, Holds::Other);
+        let silent = world.open(4, Holds::Nothing);
+        let every = [&says, &same, &other, &silent];
+        let heard = every.map(|member| hear(member, "lab/**"));
+        let tokens = every.map(|member| hear_tokens(member, "lab/**"));
+        serve(&same, "lab/**", KEY, b"same");
+        serve(&other, "lab/**", KEY, b"other");
+        serve(&silent, "lab/**", KEY, b"silent");
+        world.meet(&every);
+
+        put(&says, KEY, b"by the group's list");
+        put(&other, ELSE, b"by the other list");
+        put(&silent, KEY, b"whole");
+        declare(&says, KEY, ListenerAsk::token(()));
+        declare(&other, ELSE, ListenerAsk::token(()));
+        let replies = ask(&says, KEY);
+        put(&says, OUTSIDE, b"last");
+        world.turns.until("the last put at each", || {
+            [1, 2, 3]
+                .map(|at: usize| (heard[at].lock().unwrap().iter()).any(|(key, _)| key == OUTSIDE))
+                == [true; 3]
+        });
+        world.turns.for_ms(500);
+
+        let whole = of(KEY, b"whole");
+        let last = of(OUTSIDE, b"last");
+        let expected: [Vec<_>; 4] = [
+            vec![whole.clone()],
+            vec![of(KEY, b"by the group's list"), whole.clone(), last.clone()],
+            vec![whole, last.clone()],
+            vec![last],
+        ];
+        for (at, expected) in expected.iter().enumerate() {
+            assert_eq!(*heard[at].lock().unwrap(), *expected, "member {}", at + 1);
+        }
+        let token = |key: &str| (LivelinessSampleKind::Put, key.to_owned());
+        assert_eq!(*tokens[1].lock().unwrap(), [token(KEY)], "CONTROL");
+        for at in [0, 2, 3] {
+            let told = tokens[at].lock().unwrap();
+            assert!(told.is_empty(), "member {}: {told:?}", at + 1);
+        }
+        assert_eq!(*replies.lock().unwrap(), [of(KEY, b"same")]);
+        let asks = || {
+            let mut asks = world.said_with("");
+            asks.retain(|said| said.contains("Some(Interest("));
+            asks
+        };
+        // Past the ask a member met as the session joined is made of once more.
+        world.turns.for_ms(2_000);
+        let asked = asks().len();
+        assert!(asked > 0, "CONTROL: what each asked as it came");
+        world.turns.for_ms(2_000);
+        let again = asks().split_off(asked);
+        assert_eq!(
+            again, [""; 0],
+            "no number of another list is asked for again"
+        );
+        close(&every);
+    });
+}
+
+/// The beacon of member `member`, which says the digest `list` of its list, or none.
+fn beacon_of(member: u8, list: Option<u64>) -> Vec<u8> {
+    let params = params(member);
+    let mask = mask_from_res(params.seq_num_res);
+    let mut out = [0; JOIN_MAX_BYTES];
+    let len = encode_join_of_list(&params, &MulticastTxConduits::new(mask), list, &mut out)
+        .expect("the beacon fits");
+    out[..len].to_vec()
+}
+
+/// A member's number is a key only once its JOIN said the list: one whose JOIN was lost is no member
+/// and nothing of it is read, one that says another list is read by none, one that says none is held to
+/// share it, and a member that says the list again is read again. The CONTROL is the key said whole,
+/// read of every member. So it is in a session that names its groups by the list, and in one that
+/// names them whole and whose group's key-wire form is `shared`. Turned red by a list read before its
+/// member said it, kept past the JOIN that says another (`MulticastDispatcher::hear_list`), or left
+/// unread for a member that says none (`SaidList::is_read`).
+#[test]
+fn a_member_is_read_by_the_list_its_last_join_said() {
+    use wz_session_core::frame_encode::encode_frame_with_push;
+    each_seed(|seed| {
+        for (names, form) in [
+            (GroupKeyForm::Shared, KeyWireForm::Declared),
+            (GroupKeyForm::Whole, KeyWireForm::Shared),
+        ] {
+            let world = World::new(seed);
+            let links = vec![(GROUP.to_owned(), form)];
+            let told = GroupDeclarations::Entities;
+            let session = world
+                .try_open(1, names, Holds::Same.ids(), links, told)
+                .expect("the member joins");
+            let heard = hear(&session, "lab/**");
+            let digest = |holds: Holds| holds.ids().expect("a list").digest();
+            assert_ne!(digest(Holds::Same), digest(Holds::Other), "CONTROL");
+            let mut sn = 0;
+            let mut says = |heard: &Heard| {
+                let by_number = build_push_aliased(NUMBER, None, b"number").expect("a put");
+                let whole = build_push_literal(OUTSIDE, b"whole").expect("a put");
+                for push in [by_number, whole] {
+                    hand_in(
+                        &world.network,
+                        1,
+                        9,
+                        &encode_frame_with_push(sn, push, true),
+                    );
+                    sn += 1;
+                }
+                world.turns.for_ms(20);
+                core::mem::take(&mut *heard.lock().unwrap())
+            };
+            let (number, whole) = (of(KEY, b"number"), of(OUTSIDE, b"whole"));
+            assert_eq!(says(&heard), [], "its JOIN was lost");
+            let mut joins = |list: Option<u64>| {
+                hand_in(&world.network, 1, 9, &beacon_of(9, list));
+                says(&heard)
+            };
+            assert_eq!(joins(digest(Holds::Same)), [number.clone(), whole.clone()]);
+            assert_eq!(joins(digest(Holds::Other)), core::slice::from_ref(&whole));
+            assert_eq!(joins(digest(Holds::Same)), [number.clone(), whole.clone()]);
+            assert_eq!(joins(digest(Holds::Other)), core::slice::from_ref(&whole));
+            assert_eq!(joins(None), [number, whole.clone()], "none said, {names:?}");
+            assert_eq!(joins(digest(Holds::Other)), [whole], "{names:?}");
+            close(&[&session]);
+        }
+    });
+}
+
+/// A value put before a member joined, kept by the publisher's cache, reaches the late member's
+/// subscriber: its reply names the listed key by its number, and the cache's own declarations, on a
+/// key below it, by the number and what follows. The late member asks on a key with a wildcard, which
+/// goes whole: the CONTROL. Turned red by a reply, or by a key under a listed one, named whole
+/// (`MulticastReply::encoded_by`, `GroupList::name`).
+#[cfg(feature = "advanced")]
+#[test]
+fn a_late_members_past_values_are_answered_by_number() {
+    use wz_ext_pubsub::advanced_contract::AdvancedContract;
+    use wz_ext_pubsub::advanced_ke::publisher_adv_ke;
+    use wz_ext_pubsub::advanced_subscriber::{
+        AdvancedSubscriberOptions, EngineSubscriber, HistoryConfig,
+    };
+    use wz_session_core::query_sink::{AnswerParts, ReplyMeta};
+    use wz_session_core::sample::SourceInfo;
+    each_seed(|seed| {
+        let world = World::new(seed);
+        let publishes = world.open(1, Holds::Same);
+        let mut node = String::new();
+        AdvancedContract::default().write_zid(&[1; 4], &mut node);
+        let cache = publisher_adv_ke(KEY, &node, "7", None);
+        let answers = crate::tests::answering(&publishes, move |_query, out| {
+            let source = SourceInfo::new(&[1; 4], 7, 0);
+            let meta = ReplyMeta::new().with_source_info(Some(&source));
+            out.send(AnswerParts::keyed_meta(KEY, b"past", meta))
+                .expect("a reply the query accepts");
+        });
+        let ask = ListenerAsk::queryable(Locality::Remote, false, false, answers);
+        declare(&publishes, &cache, ask);
+        declare(&publishes, &cache, ListenerAsk::token(()));
+        let late = world.open(2, Holds::Same);
+        world.meet(&[&publishes, &late]);
+        let heard: Arc<wz_host_sync::Mutex<Vec<Vec<u8>>>> = Arc::default();
+        let into = Arc::clone(&heard);
+        let options = AdvancedSubscriberOptions::default()
+            .with_history(HistoryConfig::new().detect_late_publishers());
+        let _subscriber = EngineSubscriber::declare(&late, KEY, options, move |sample| {
+            into.lock()
+                .push(sample.with_view(|view| view.payload.to_vec()));
+        })
+        .expect("the subscriber declares on the cooperative engine");
+        world
+            .turns
+            .until("the past value", || !heard.lock().is_empty());
+        assert_eq!(*heard.lock(), [b"past".to_vec()]);
+        // A key with a wildcard is named by no entry it lies below (`KeyIds::shared_wire`).
+        let (asks, others): (Vec<_>, Vec<_>) = (world.said_with(KEY).into_iter())
+            .partition(|said| said.contains("/@adv/") && said.contains("**"));
+        assert!(!asks.is_empty(), "CONTROL: what the late member asked on");
+        assert_eq!(others, [""; 0], "seed {seed:#x}");
+        close(&[&publishes, &late]);
+    });
+}
+
+/// A session told to name its group's keys by the list, and given none, opens nothing and names the
+/// reason. The CONTROLs are the same open with a list, and with the keys named whole. Turned red by an
+/// open that goes on with a group whose keys it names whole (`shared_key_ids::check_groups`).
+#[test]
+fn a_group_told_of_a_list_with_none_held_is_refused_by_name() {
+    each_seed(|seed| {
+        let world = World::new(seed);
+        let open = |form, ids| {
+            let opened = world.try_open(1, form, ids, Vec::new(), GroupDeclarations::Entities);
+            opened.map(|member| close(&[&member]))
+        };
+        assert_eq!(
+            open(GroupKeyForm::Shared, None),
+            Err(OpenError::KeyWireForm(
+                KeyWireFormRefused::NoDictionaryForGroups
+            ))
+        );
+        assert_eq!(world.network.joins_of(1), 0, "nothing was joined");
+        assert_eq!(open(GroupKeyForm::Shared, Holds::Same.ids()), Ok(()));
+        assert_eq!(open(GroupKeyForm::Whole, None), Ok(()), "CONTROL");
+    });
+}
+
+/// A node in a group whose keys go by the list, and at the end of a link whose other end numbers its
+/// own key expressions from the same first number, reads each way's number by that way: the link's as
+/// the key declared on it, the group's as the list's. The CONTROL is the one number both ways say.
+/// Turned red by a link's number read by the group's list, or a member's by what a link declared.
+#[cfg(all(wz_two_ways, feature = "listen"))]
+#[test]
+fn a_links_number_and_a_groups_are_each_read_their_own_way() {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    use super::sim::{Sim, SESSION_HOST};
+    use super::world_group::{open_member_holding, MemberEngine};
+
+    const LINK_AT: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
+    let host = |last| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+    let list = || OpenKeyIds::shared(Holds::Same.ids().expect("the list"));
+    let shared = |policy: &mut SessionPolicy| select(policy, GroupKeyForm::Shared);
+    let put = |engine: &MemberEngine, key: &str, wire: &WireKey, value: &[u8]| {
+        let options = PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(wz_session_core::qos::CongestionControl::Block);
+        (engine.publish_on_wire_all(key, wire, value, &options)).expect("a put the way carries");
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let listens = |config: &mut crate::tests::Stated| {
+            config.set_listen([format!("tcp/{LINK_AT}")]);
+        };
+        let hears = open_member_holding(&sim, SESSION_HOST, 1, listens, shared, list());
+        let _hears_turned = sim.beside(&hears);
+        let no_link = |config: &mut crate::tests::Stated| config.max_faces = 0;
+        let member = open_member_holding(&sim, host(5), 2, no_link, shared, list());
+        let _member_turned = sim.beside(&member);
+        let link_alone = |config: &mut crate::tests::Stated| {
+            config.set_dial([format!("tcp/{LINK_AT}")]);
+            config.groups.clear();
+        };
+        let linked = open_member_holding(&sim, host(6), 3, link_alone, |_| {}, OpenKeyIds::none());
+        let _linked_turned = sim.beside(&linked);
+        sim.turns_with_time(5, "the node to know both", || {
+            hears.faces_up() == 1
+                && linked.faces_up() == 1
+                && hears.group_member_zids() == [vec![2u8; 4]]
+                && member.group_member_zids() == [vec![1u8; 4]]
+        });
+        let heard = Heard::default();
+        let into = Arc::clone(&heard);
+        let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            let of = (sample.keyexpr.to_owned(), sample.payload.to_vec());
+            into.lock().unwrap().push(of);
+        });
+        hears
+            .declare_entity_on_wire(
+                "lab/**",
+                WireKey::literal(),
+                None,
+                ListenerAsk::subscriber(Locality::Remote, sink),
+            )
+            .expect("a session with ids left declares");
+        sim.turns_to_rest();
+
+        let hold = linked.acquire_keyexpr(ELSE).expect("a declaration");
+        let number = crate::tests::held_mapping(&hold);
+        assert_eq!(number, NUMBER, "CONTROL: one number, two keys");
+        let by_link = WireKey::aliased(number, None).at_row(hold.row());
+        for _ in 0..2 {
+            put(&linked, ELSE, &by_link, b"link");
+            sim.turns_to_rest();
+            put(&member, KEY, &WireKey::literal(), b"group");
+            sim.turns_to_rest();
+        }
+        let pair = [of(ELSE, b"link"), of(KEY, b"group")];
+        assert_eq!(*heard.lock().unwrap(), [pair.clone(), pair].concat());
+        hold.release(&*linked);
+        for engine in [&linked, &member, &hears] {
+            SessionDrive::close(&**engine);
+        }
+    });
+}
+
+/// A member that joins late asks for the tokens and is answered one declaration a turn, each by the
+/// number of the listed key it lies below and what follows it: it hears every token under its key, the
+/// retraction of one told in a turn of its own among them, and the group carries the listed key's text
+/// in none of it. The CONTROL is the same group whose members hold no list, which carries it. Turned
+/// red by an answer held for a later turn named whole (`LentDeclaration::answer_by`).
+#[test]
+fn an_answer_told_in_turns_names_its_keys_by_their_numbers() {
+    const TOKENS: usize = 6;
+    each_seed(|seed| {
+        for holds in [Holds::Same, Holds::Nothing] {
+            let mut world = World::new(seed);
+            world.paced = true;
+            let says = world.open(1, holds);
+            let keys: Vec<String> = (0..TOKENS).map(|n| format!("{KEY}/{n}")).collect();
+            let declared: Vec<EntityRow> = keys
+                .iter()
+                .map(|key| declare(&says, key, ListenerAsk::token(())))
+                .collect();
+            world.turns.for_ms(200);
+            let late = world.open(2, holds);
+            let seen = hear_tokens(&late, "lab/**");
+            world.meet(&[&says, &late]);
+            world
+                .turns
+                .until("every token", || seen.lock().unwrap().len() >= TOKENS);
+            says.undeclare_entity(declared[TOKENS - 1]);
+            world
+                .turns
+                .until("the end of one", || seen.lock().unwrap().len() > TOKENS);
+            let mut heard = core::mem::take(&mut *seen.lock().unwrap());
+            let gone = heard.pop();
+            let last = keys[TOKENS - 1].clone();
+            assert_eq!(gone, Some((LivelinessSampleKind::Delete, last)));
+            heard.sort_by(|a, b| a.1.cmp(&b.1));
+            let stands = |key: &String| (LivelinessSampleKind::Put, key.clone());
+            assert_eq!(
+                heard,
+                keys.iter().map(stands).collect::<Vec<_>>(),
+                "{holds:?}"
+            );
+            assert_eq!(world.said(KEY), holds == Holds::Nothing, "{holds:?}");
+            close(&[&says, &late]);
+        }
+    });
+}
+
+/// A node that stands at two addresses of the group says a token at each, by an id of that address, and
+/// at the second another on the key, and takes back the one and the other: the token said at both is
+/// told of once, and each is gone by itself, whichever list the node says it holds. The CONTROL is the node of the group's list.
+/// Turned red by a member of another list whose node is not known (`RowParts::node_at`), whose token
+/// is told of again at its second address, or read as another address than the one it said its tokens
+/// at (`registry::name_token`), where the last is taken for the one before it said by another id.
+#[test]
+fn a_member_of_another_list_keeps_each_of_its_tokens() {
+    use wz_session_core::frame_encode::encode_frame_with_declare;
+    use wz_session_core_test_support as fx;
+    const NODE: u8 = 9;
+    const FROM: [&str; 2] = ["udp/192.0.2.9:7447", "udp/198.51.100.9:7447"];
+    each_seed(|seed| {
+        for holds in [Holds::Same, Holds::Other] {
+            let world = World::new(seed);
+            let session = world.open(1, Holds::Same);
+            let told = hear_tokens(&session, "lab/**");
+            let list = holds.ids().expect("a list").digest();
+            for from in FROM {
+                hand_in_from(&world.network, 1, from, &beacon_of(NODE, list));
+            }
+            world.turns.for_ms(20);
+            let mut sn = [0; 2];
+            // Whether each thing told so far is a token's end, and all of it of the one key.
+            let mut says = |at: usize, declare| {
+                let frame = encode_frame_with_declare(sn[at], fx::stamped(declare), true);
+                hand_in_from(&world.network, 1, FROM[at], &frame);
+                sn[at] += 1;
+                world.turns.for_ms(20);
+                let told = told.lock().unwrap();
+                assert!(told.iter().all(|(_, key)| key == OUTSIDE), "{told:?}");
+                let gone = |(kind, _): &_| *kind == LivelinessSampleKind::Delete;
+                told.iter().map(gone).collect::<Vec<bool>>()
+            };
+            let token = |id| fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some(OUTSIDE)));
+            let gone = |id| fx::declare_envelope_undecl_token(fx::undecl_token(id));
+            assert_eq!(says(0, token(4)), [false], "{holds:?}");
+            assert_eq!(says(1, token(6)), [false], "{holds:?}: said again");
+            assert_eq!(says(1, token(5)), [false, false], "{holds:?}: another");
+            assert_eq!(says(1, gone(5)), [false, false, true], "{holds:?}");
+            assert_eq!(says(1, gone(6)), [false, false, true, true], "{holds:?}");
+            close(&[&session]);
+        }
+    });
+}

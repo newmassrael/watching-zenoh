@@ -710,19 +710,17 @@ const _: () = assert!(
 
 #[cfg(all(wz_atomic_tx, feature = "group"))]
 impl<'p> LinkLeg<'p> {
-    /// The leg as a group is sent it, `put` in place of what the leg sends: its key by the
-    /// declaration the session's links are told it by where the group is told the session's keyexprs
-    /// (`by_declaration`), and whole otherwise, as `GroupDeclarations::names` names a put's.
+    /// The leg as a group is sent it, `put` in place of what the leg sends, its key as `names`
+    /// names it to the group (`GroupTx::leg_key`).
     #[cfg(all(wz_atomic_tx, feature = "group"))]
     pub(in crate::engine) fn to_group(
         &self,
         put: &'p PutBody<'p>,
-        by_declaration: bool,
+        names: impl FnOnce(NamedKey<'p>) -> NamedKey<'p>,
     ) -> LinkLeg<'p> {
-        let whole = NamedKey::literal(self.named.text()).filter(|_| !by_declaration);
         LinkLeg {
             put,
-            named: whole.unwrap_or(self.named),
+            named: names(self.named),
             planned: true,
             #[cfg(wz_write_reports)]
             report: None,

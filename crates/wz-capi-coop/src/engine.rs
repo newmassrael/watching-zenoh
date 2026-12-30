@@ -3116,6 +3116,8 @@ pub enum KeyWireFormRefused {
     /// The form is `shared`, for the session or for a link, and the open was given no
     /// dictionary.
     NoDictionary,
+    /// The policy `group-key-form` is `shared`, and the open was given no dictionary.
+    NoDictionaryForGroups,
     /// The form of one endpoint is stated twice.
     LinkStatedTwice,
 }
@@ -3210,6 +3212,7 @@ impl OpenKeyIds {
             OpenError::KeyWireForm(match refused {
                 KeyIdsRefused::DuplicateLink { .. } => KeyWireFormRefused::LinkStatedTwice,
                 KeyIdsRefused::OnUseNotCarried => KeyWireFormRefused::NotInBuild,
+                KeyIdsRefused::GroupsWithoutDictionary => KeyWireFormRefused::NoDictionaryForGroups,
                 _ => KeyWireFormRefused::NoDictionary,
             })
         })?;
@@ -10447,7 +10450,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> reg
 
     #[cfg(any(all(feature = "liveliness", wz_counts_others), wz_two_ways))]
     fn node_at(faces: &FaceTable<Self>, at: usize, sender: u64) -> Option<SessionZid> {
-        let Some(row) = sender.checked_sub(1) else {
+        let Some(row) = wz_session_core::wire_id::sender_tag(sender).checked_sub(1) else {
             return Self::peer_at(faces, at);
         };
         let member = group_at(faces, at)?.member(usize::try_from(row).ok()?)?;
@@ -16890,7 +16893,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .key_forms
                     .form_of(Some(EndpointAt::Group(at)));
                 let holds = tables(&self.app).shared_key_ids().is_some();
-                Some(match form == KeyWireForm::Shared && holds {
+                #[cfg(feature = "group-key-form")]
+                let by_list = self.engine.policy.group_key_form()
+                    == wz_session_core::policy::GroupKeyForm::Shared;
+                #[cfg(not(feature = "group-key-form"))]
+                let by_list = false;
+                Some(match (by_list || form == KeyWireForm::Shared) && holds {
                     true => DictionaryRead::Every,
                     // An id of its reader's space is of no one member's on a group.
                     false => DictionaryRead::Unread,

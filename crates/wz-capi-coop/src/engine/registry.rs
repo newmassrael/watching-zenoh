@@ -3726,6 +3726,27 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         key.resolve(spaces, room).ok().flatten()
     }
 
+    /// The key `key` names in the record `sender` sent on the group's face `face`, as text: read over
+    /// what that member declared, the session's list where its numbers are read by it, and the
+    /// session's own. `None` for a number that names none, and a face the face table no longer holds.
+    #[cfg(all(feature = "group", feature = "router"))]
+    pub(super) fn member_key(
+        &mut self,
+        face: HeldFace,
+        sender: u64,
+        key: wz_session_core::judged::JudgedKey<'_>,
+    ) -> Option<alloc::string::String> {
+        let looked = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut self.state.delivery.counts,
+            &mut self.state.faces,
+            face,
+        )?;
+        let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
+        let spaces = looked.peer.subscribers().mapping_spaces_over(own);
+        key.resolve_in(spaces.from_sender(sender))
+    }
+
     /// The key the record of face `face` whose facts are `facts` names, read over the aliases of
     /// the face's peer and the session's own under one lookup of the face: what the session's
     /// ingress rules judge the record by. `None` for a record that names no key, an alias the
@@ -4348,7 +4369,8 @@ fn next_beside(
 #[inline(never)]
 pub(super) fn leaves_unsaid<Rec: RowParts>(faces: &FaceTable<Rec>, at: usize, sender: u64) -> bool {
     use wz_session_core::declare::remote::NAMELESS;
-    use wz_session_core::wire_id::{entity_sender, sender_entity_id};
+    use wz_session_core::wire_id::{entity_sender, sender_entity_id, sender_tag};
+    let sender = sender_tag(sender);
     let Some((place, node)) = faces.get(at).zip(Rec::node_at(faces, at, sender)) else {
         return false;
     };
@@ -4381,7 +4403,7 @@ pub(super) fn name_token<Abi: EngineCallbacks, Rec: RowParts>(
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
 ) -> bool {
     use wz_session_core::declare::remote::{named_token, named_token_key, nameless};
-    use wz_session_core::wire_id::{entity_sender, sender_entity_id, EntityId};
+    use wz_session_core::wire_id::{entity_sender, sender_entity_id, sender_tag, EntityId};
     use wz_session_core::wireexpr_resolve::ComposeRoom;
     let (sender, declare) = (record.sender(), record.view());
     let (Some(place), Some(node)) = (faces.get(at), Rec::node_at(faces, at, sender)) else {
@@ -4396,7 +4418,7 @@ pub(super) fn name_token<Abi: EngineCallbacks, Rec: RowParts>(
     let spaces = spaces
         .mapping_spaces_of(record, &app.tables)
         .from_sender(sender);
-    let now = sender_entity_id(sender, id);
+    let (now, sender) = (sender_entity_id(sender, id), sender_tag(sender));
     let tokens = place.row.peer.tokens();
     let says = |held: u64| Rec::node_at(faces, at, entity_sender(held)).as_ref() == Some(&node);
     let mut held = tokens.iter();

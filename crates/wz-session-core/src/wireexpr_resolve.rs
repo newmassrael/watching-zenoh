@@ -409,9 +409,14 @@ impl<'a, P: Storage> PeerHalf<'a, P> {
     #[cfg(feature = "shared-key-ids")]
     fn reads_dictionary(&self, arm: Space) -> bool {
         use crate::driver_loop::DictionaryRead;
+        // A member of a group that holds another list numbers keys of its own.
+        #[cfg(feature = "group-key-form")]
+        let holds = self.peer.sender & crate::wire_id::HOLDS_NO_LIST == 0;
+        #[cfg(not(feature = "group-key-form"))]
+        let holds = true;
         match arm {
             Space::Own => self.reads_shared != DictionaryRead::Unread,
-            Space::Peer | Space::Declared => self.reads_shared == DictionaryRead::Every,
+            Space::Peer | Space::Declared => holds && self.reads_shared == DictionaryRead::Every,
         }
     }
 
