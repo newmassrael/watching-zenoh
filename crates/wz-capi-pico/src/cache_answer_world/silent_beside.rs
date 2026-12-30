@@ -47,8 +47,8 @@ unsafe fn publisher_on(
 }
 
 /// What a subscriber of the history of three publishers, each of a node of its own, heard while the
-/// third's node said nothing: what each publisher put, by its number, soon after the subscriber came and
-/// once the get's limit was past.
+/// third's node said nothing: what each publisher put, by its number, as the world first rested after the
+/// subscriber came and once the get's limit was past.
 unsafe fn heard_beside_a_silent(numbered: bool) -> [[Vec<usize>; 3]; 2] {
     let world = World::moving(STEP_MS);
     let asking = world.listening();
@@ -118,10 +118,9 @@ unsafe fn heard_beside_a_silent(numbered: bool) -> [[Vec<usize>; 3]; 2] {
         }
         each
     };
-    let _ = world.turn_until(|| world.now_ms() - from_ms > SOON_MS);
     let soon = by_publisher();
     let took_ms = world.now_ms() - from_ms;
-    assert!(took_ms < 2 * SOON_MS, "CONTROL: read after {took_ms} ms");
+    assert!(took_ms < SOON_MS, "CONTROL: read after {took_ms} ms");
     let _ = world.turn_until(|| world.now_ms() - from_ms > 3 * TIMEOUT_MS);
     let late = by_publisher();
 
