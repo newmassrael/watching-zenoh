@@ -6,8 +6,9 @@
 //! and takes back tokens, answers what it is asked, has a datagram lost, and leaves without a word;
 //! what the session sends is lost for longer than its lease, or its own link is cut twice in a row.
 //! After each event the session was told of each key what it heard the nodes that stand hold, and once
-//! all is quiet it owes no ask. What it did not hear of a node it did not let go of stays unknown to it,
-//! as in its first release: it asks a returned member for tokens, and no other.
+//! all is quiet it owes no ask. A node says the tokens it holds again as it opens its transport, and
+//! either says them again to the ask the session makes ahead of the one for the rest where it may have
+//! missed one, as wz's do, or reads no such ask, as zenoh-pico's.
 //!
 //! Two ways after which the session holds and owes the same go on as one (`Group::print`), as do
 //! two that differ by which node, which key or which address did it alone.
@@ -141,10 +142,9 @@ struct Group {
     nodes: [Node; NODES],
     /// Whose row each address is the last word of, as the session was told it.
     whose: [Option<usize>; 3],
-    /// Whether the nodes are zenoh-pico's: each says the tokens it holds again as it opens its
-    /// transport at an address, and answers the ask for them made where one may be lost
-    /// ([`Ask::again`]) nothing. The others answer that one, and say none as they open.
-    replays: bool,
+    /// Whether the nodes answer the ask for the tokens they hold made where one may be lost
+    /// ([`Ask::again`]): zenoh-pico's answer that one nothing.
+    reads: bool,
     read: usize,
     seen: usize,
     /// How many times each key may still be told alive.
@@ -158,7 +158,7 @@ struct Group {
 }
 
 impl Group {
-    fn opens(replays: bool) -> Self {
+    fn opens(reads: bool) -> Self {
         let turns = Turns::new(1);
         let network = Arc::new(Network::default());
         let mut config = member_config(1, GROUP);
@@ -189,7 +189,7 @@ impl Group {
             told,
             nodes: Default::default(),
             whose: [None; 3],
-            replays,
+            reads,
             read: 0,
             seen: 0,
             puts: [0; 2],
@@ -252,7 +252,7 @@ impl Group {
     /// zenoh-pico's reads nothing of, and what a loss told gone is not told there again.
     fn misses(&mut self, node: usize) {
         let node = &mut self.nodes[node];
-        node.untold |= self.replays || !node.unheard;
+        node.untold |= !self.reads || !node.unheard;
         node.let_go.clear();
     }
 
@@ -275,21 +275,6 @@ impl Group {
         of.and_then(|row| row.next).unwrap_or(0)
     }
 
-    /// Whether a node that opens at `at` anew says nothing of a token the session never heard, while
-    /// the session owes no ask for what it holds: all it hears of the node is what it would of one
-    /// that holds none.
-    fn opens_untold(&self, node: usize, at: usize) -> bool {
-        let opens = &self.nodes[node];
-        let rows = self.session.group_read().rows;
-        let owed = rows
-            .iter()
-            .any(|row| at_and_node(row).1 == Some(node) && row.asks_tokens);
-        !self.replays
-            && opens.tokens.iter().any(|t| !opens.heard.contains(&t.0))
-            && !owed
-            && !(self.whose[at] == Some(node) && self.waits_for(at) != 0)
-    }
-
     /// Whether a JOIN of `node` lost as it opens at `at` leaves the session with the numbers it said
     /// there before.
     fn opens_hidden(&self, node: usize, at: usize) -> bool {
@@ -306,8 +291,7 @@ impl Group {
                     // The JOIN of a node lost at another's address: what it says after is heard of
                     // that one, which nothing on the wire tells apart.
                     && !(self.nodes[node].loses && self.whose[at].is_some_and(|whose| whose != node))
-                    && (again || !self.opens_untold(node, at))
-                    && !(!again && self.replays && !self.nodes[node].tokens.is_empty()
+                    && !(!again && !self.nodes[node].tokens.is_empty()
                         && self.opens_hidden(node, at))
                     // The first of the addresses that nothing tells apart.
                     && (self.whose[at].is_some()
@@ -362,12 +346,10 @@ impl Group {
                 }
                 opened.before = opened.heard.clone();
                 opened.let_go.clear();
-                opened.untold = !again && !self.replays && !opened.tokens.is_empty();
+                opened.untold = false;
                 self.joins(node, 0);
-                if self.replays {
-                    for (id, key) in self.nodes[node].tokens.clone() {
-                        self.says(node, id, key, None);
-                    }
+                for (id, key) in self.nodes[node].tokens.clone() {
+                    self.says(node, id, key, None);
                 }
             }
             Does::Joins(node) => {
@@ -578,7 +560,7 @@ impl Group {
                     let Some(NetworkMessage::Interest(interest)) = message else {
                         return;
                     };
-                    let ask = Ask::of(&interest).filter(|ask| !(self.replays && ask.again));
+                    let ask = Ask::of(&interest).filter(|ask| self.reads || !ask.again);
                     let Some((ask, body)) = ask.zip(interest_body(&interest.header_c_or_f)) else {
                         return;
                     };
@@ -882,12 +864,12 @@ fn every() -> Vec<Does> {
     every
 }
 
-/// Walk every way of two nodes, zenoh-pico's or not ([`Group::replays`]). A way that goes wrong is walked again, and all of
-/// it told.
-fn walks_every_way(replays: bool) {
+/// Walk every way of two nodes, zenoh-pico's or not ([`Group::reads`]). A way that goes wrong is walked
+/// again, and all of it told.
+fn walks_every_way(reads: bool) {
     let every = every();
     let walked = |way: &[Does]| {
-        let mut group = Group::opens(replays);
+        let mut group = Group::opens(reads);
         for &does in way {
             group.does(does).expect("a way walked before");
         }
@@ -917,7 +899,7 @@ fn walks_every_way(replays: bool) {
                 });
                 SessionDrive::close(&*group.session);
                 if let Err(why) = went {
-                    let mut group = Group::opens(replays);
+                    let mut group = Group::opens(reads);
                     group.verbose = true;
                     let _ = (way.iter().try_for_each(|&does| group.does(does)))
                         .and_then(|()| group.settles());
@@ -930,8 +912,8 @@ fn walks_every_way(replays: bool) {
     assert!(walks > 10_000, "the ways fork: {walks}");
 }
 
-/// Of two nodes that say nothing of what they hold as they open again, and all of it as they are asked
-/// for what a lost datagram bore, the session is told what stands, never one gone that does, and owes
+/// Of two nodes that say all they hold as they open again, and as they are asked for what a lost
+/// datagram bore, the session is told what stands, never one gone that does, and owes
 /// nothing at rest. Turned red by a token taken for its
 /// node's last where another address or node holds the key (`registry::name_token`), by what
 /// a node declared gone on with no ask for it (`MulticastDispatcher::note_handed_on`), by what it
@@ -939,13 +921,13 @@ fn walks_every_way(replays: bool) {
 /// (`TokenNews::keeps`), or by a node asked at its JOINs alone (`MulticastDispatcher::begins`).
 #[test]
 fn every_way_of_two_nodes_is_told_as_they_stand() {
-    walks_every_way(false);
+    walks_every_way(true);
 }
 
-/// The same of two that say the tokens they hold again as they open their transports and to no ask of
-/// what a lost datagram bore, as zenoh-pico's do: what they said in one stays unknown. Turned red as the walk beside it is, or by a token said again at another address
-/// told anew (`pinned::said_by_node`).
+/// The same of two that read no ask to say their tokens again, as zenoh-pico's do: what they said in a
+/// lost datagram is asked for of the whole group, and stays unknown where it was not. Turned red as the
+/// walk beside it is, or by a token said again at another address told anew (`pinned::said_by_node`).
 #[test]
 fn every_way_of_two_nodes_that_say_it_all_as_they_open_is_told_as_they_stand() {
-    walks_every_way(true);
+    walks_every_way(false);
 }
