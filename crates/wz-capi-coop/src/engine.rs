@@ -16873,6 +16873,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if self.holds.time.is_some() {
                 return None;
             }
+            // Nor a read that left something to the holder of a group's place, which wakes it.
+            #[cfg(wz_read_leaves)]
+            if (groups_of(&self.faces).joins()).any(GroupFace::read_left) {
+                return None;
+            }
             self.engine
                 .wake
                 .as_ref()

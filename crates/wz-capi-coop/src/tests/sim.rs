@@ -2959,16 +2959,29 @@ pub(super) fn break_streams_beside() {
 
 /// How many wakes of the world's sessions are rung and not yet waited on, for a call made where the
 /// test's `Sim` is not reached.
-// Asked by the tests of owned faces alone (`tests::owned_faces`), built where they are.
-#[cfg(all(
-    wz_owners,
-    feature = "driven-reader",
-    feature = "listen",
-    feature = "push",
-    feature = "query",
-    feature = "queryable",
-    feature = "threads",
-    feature = "std"
+// Asked by the tests of owned faces (`tests::owned_faces`) and of what a group's read leaves
+// (`tests::world_group`), built where they are.
+#[cfg(any(
+    all(
+        wz_owners,
+        feature = "driven-reader",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "std"
+    ),
+    all(
+        wz_read_leaves,
+        feature = "app-transport",
+        feature = "multicast-beside-unicast",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "std"
+    )
 ))]
 pub(super) fn wakes_rung() -> usize {
     WORLD.with(|world| {
