@@ -656,3 +656,152 @@ fn no_lost_value_is_waited_for_from_another_node_than_its_publishers() {
         .collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// What a subscriber heard of a slow cache's values, and how often that cache was asked, where the link
+/// to its node has no room as the first get's time runs out. The node gave the first of three values and
+/// put a fourth before its program stood, and gives all three to the next query it is asked.
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
+unsafe fn heard_past_a_full_link() -> (Vec<usize>, usize) {
+    const LIMIT_MS: u64 = 3_000;
+    /// More puts than a link that nobody reads has room for.
+    const FILL_AT_MOST: usize = 10_000;
+    let world = World::moving(STEP_MS);
+    let own = world.listening();
+    world.peer_next_open();
+    let other = world.dialling();
+    let queries = Queries::default();
+    let asks = || queries.lock().expect("no test failed in it").len();
+    let dated = Box::new(Dated {
+        world: Arc::clone(&world),
+        heard: Mutex::default(),
+    });
+    let heard = || -> Vec<usize> {
+        let heard = dated.heard.lock().expect("no test failed in it");
+        heard[2].iter().map(|(nth, _)| *nth).collect()
+    };
+    let on = view(c"mix/a/*/@adv/**");
+    let mut closure: z_owned_closure_query_t = core::mem::zeroed();
+    let context = core::ptr::from_ref(&queries).cast_mut().cast();
+    assert_eq!(
+        z_closure_query(&mut closure, Some(keeps), None, context),
+        Z_OK
+    );
+    let declared = z_declare_background_queryable(
+        z_session_loan(other.place()),
+        z_view_keyexpr_loan(&on),
+        z_closure_query_move(&mut closure),
+        core::ptr::null(),
+    );
+    assert_eq!(declared, Z_OK);
+    world.turns_to_rest();
+    let mut before: z_timestamp_t = core::mem::zeroed();
+    let stamped = z_timestamp_new(&mut before, z_session_loan(other.place()));
+    assert_eq!(stamped, Z_OK);
+    before.time -= 1_000_000 << 32;
+
+    let from_ms = world.now_ms();
+    let mut options: ze_advanced_subscriber_options_t = core::mem::zeroed();
+    ze_advanced_subscriber_options_default(&mut options);
+    options.history.is_enabled = true;
+    options.query_timeout_ms = LIMIT_MS;
+    let mut closure = z_moved_closure_sample_t {
+        _this: z_owned_closure_sample_t {
+            context: core::ptr::from_ref(&*dated).cast_mut().cast(),
+            call: Some(on_dated),
+            drop: None,
+        },
+    };
+    let every = view(c"mix/a/*");
+    let declared = ze_declare_background_advanced_subscriber(
+        z_session_loan(own.place()),
+        z_view_keyexpr_loan(&every),
+        &mut closure,
+        &mut options,
+    );
+    assert_eq!(declared, Z_OK);
+    world.turns_to_rest();
+    assert_eq!(asks(), 1, "CONTROL: its history was asked for");
+    drips(
+        &queries.lock().expect("no test failed in it")[0],
+        1,
+        &before,
+    );
+    let put = |node: &Node, key: &CStr, at: usize, bytes: usize, stamp: *mut z_timestamp_t| {
+        let bytes = sample_of(at, bytes);
+        let mut payload: z_owned_bytes_t = core::mem::zeroed();
+        let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
+        assert_eq!(copied, Z_OK);
+        let mut options: z_put_options_t = core::mem::zeroed();
+        z_put_options_default(&mut options);
+        options.timestamp = stamp;
+        z_put(
+            z_session_loan(node.place()),
+            z_view_keyexpr_loan(&view(key)),
+            z_bytes_move(&mut payload),
+            &options,
+        )
+    };
+    let mut stamp = z_timestamp_t {
+        time: before.time + (4 << 32),
+        ..before
+    };
+    assert_eq!(put(&other, c"mix/a/9", 20_004, 8, &mut stamp), Z_OK);
+    world.turns_to_rest();
+    assert!(!heard().contains(&4), "CONTROL: held for what is older");
+
+    world.stops(&other);
+    // To the last byte a request would find room in.
+    for bytes in [1_000, 8] {
+        let filled = (0..FILL_AT_MOST)
+            .any(|_| put(&own, c"beside/one", 0, bytes, core::ptr::null_mut()) != Z_OK);
+        assert!(filled, "CONTROL: the link has no room for {bytes} bytes");
+    }
+    while world.now_ms() < from_ms + LIMIT_MS + LIMIT_MS / 2 {
+        world.turn();
+        world.advance_ms(10);
+    }
+    assert_eq!(faces_up(&own), 1, "CONTROL: its link stands");
+    assert_eq!(asks(), 1, "CONTROL: nothing more reached it");
+    world.steps_again(&other);
+    while asks() < 2 && world.now_ms() < from_ms + 3 * LIMIT_MS {
+        world.turn();
+        world.advance_ms(10);
+    }
+    assert_eq!(asks(), 2, "CONTROL: its link has room again");
+    for nth in 1..=3 {
+        drips(
+            &queries.lock().expect("no test failed in it")[1],
+            nth,
+            &before,
+        );
+    }
+    let let_go = || {
+        for mut query in core::mem::take(&mut *queries.lock().expect("no test failed in it")) {
+            z_query_drop(z_query_move(&mut query));
+        }
+    };
+    let_go();
+    let answered_ms = world.now_ms();
+    while world.now_ms() < answered_ms + 3 * LIMIT_MS {
+        world.turns_to_rest();
+        world.advance_ms(100);
+    }
+    let (heard, asked) = (heard(), 2 + asks());
+    let_go();
+    world.turns_to_rest();
+    world.end([other, own]);
+    (heard, asked)
+}
+
+/// A live value that waits for its history goes on after what a second get brings, though the link that
+/// get is asked over had no room for it at first; and the cache is asked no third time. Turned red by a
+/// node whose link has room again taken for one that came (`Comers::Roomed`), or by a second get left
+/// unasked taken for one that is over (`ask_unasked`), each of which hands the live value on first, so
+/// what is older is dropped.
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
+#[test]
+fn no_older_value_is_lost_as_a_second_get_finds_a_full_link() {
+    // SAFETY: the handles are of that frame, over sessions of its world's.
+    let heard = unsafe { heard_past_a_full_link() };
+    assert_eq!(heard, (vec![1, 2, 3, 4], 2));
+}
