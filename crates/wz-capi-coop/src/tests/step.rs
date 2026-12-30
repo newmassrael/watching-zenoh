@@ -685,10 +685,11 @@ fn a_step_with_nothing_to_do_takes_no_hold_and_reads_the_clock_once() {
 }
 
 /// A step that hands a sample out takes the session once at most, for the link's first record of
-/// its key, and reads the clock once where it did not wait. The CONTROL is the sample, handed out by that step.
+/// its key, and reads the clock twice where it did not wait: for the step, and for the report behind the
+/// sample's callback, which may have run for any time. The CONTROL is the sample, handed out by that step.
 /// Turned red by a wait that takes the session with its entries kept (`Session::seat_wait`), by a
 /// pass that serves the session's own entry with nothing due of it (`Session::end_pass`), and by a
-/// second reading of the clock.
+/// third reading of the clock.
 #[test]
 #[cfg(any(feature = "listen", feature = "group"))]
 fn a_step_that_hands_a_sample_out_takes_the_session_once_at_most() {
@@ -716,7 +717,7 @@ fn a_step_that_hands_a_sample_out_takes_the_session_once_at_most() {
             "CONTROL: the step hands the sample out"
         );
         assert!(held <= 1, "the step takes the session {held} times");
-        assert_eq!(read, 1, "a step that did not wait");
+        assert_eq!(read, 2, "a step that did not wait, and its report");
     }
 }
 
