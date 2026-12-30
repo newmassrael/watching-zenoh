@@ -2079,6 +2079,61 @@ mod sub_interest_reply_tests {
         );
     }
 
+    /// What an aggregated Interest told its peer is told its end once its last subscription goes,
+    /// though the peer ended the Interest first, and answers the peer's next Interest on the key.
+    /// The CONTROLS are the subscription that stands past the end, and one declared after it, of
+    /// which the ended Interest tells nothing. Turned red by an end that lets go of what the peer
+    /// was told, or by an id of its own for the next.
+    #[cfg(feature = "declare-undeclare")]
+    #[test]
+    fn what_an_ended_interest_told_goes_with_its_last_subscription() {
+        let ends = |observer: &mut ApplicationLayerObserver, written: &Recorder| {
+            let ended = crate::interest_build::build_interest_final(INTEREST);
+            let frame = crate::driver_loop::DriverLoopOutcome::FramePayload {
+                priority: crate::qos::Priority::DEFAULT,
+                reliable: true,
+                sn: 0,
+                messages: alloc::vec![crate::network_message::NetworkMessage::Interest(ended)],
+                has_ext: false,
+            };
+            crate::driver_loop::deliver_frame(&frame, |event| {
+                observer.dispatch_event(event, written)
+            });
+        };
+        let written = Recorder::default();
+        let (mut observer, id) = answered(/*aggregate=*/ true, &written);
+        let told = declared_id(&written.take()[0]);
+        ends(&mut observer, &written);
+        assert!(
+            written.take().is_empty(),
+            "CONTROL: what it stands for stands"
+        );
+
+        ask(
+            &mut observer,
+            "reenter/**",
+            /*aggregate=*/ true,
+            &written,
+        );
+        assert_eq!(
+            declared_id(&written.take()[0]),
+            told,
+            "the id the peer holds"
+        );
+        ends(&mut observer, &written);
+        let later = observer
+            .subscribe("reenter/**", |_| {})
+            .expect("no quota is stated on this table");
+        assert!(observer.unregister_subscriber(id));
+        observer.announce(&written);
+        assert!(written.take().is_empty(), "CONTROL: another stands for it");
+        assert!(observer.unregister_subscriber(later));
+        observer.announce(&written);
+        assert_eq!(written.take(), [std::format!("undecl {told}")]);
+        observer.announce(&written);
+        assert!(written.take().is_empty(), "told once");
+    }
+
     /// R2292 — the DISCRIMINATOR, and the reason the rule is a TRANSITION
     /// rather than "an unregister happened": a second subscription still
     /// matches the interest, so the aggregate declaration is still TRUE and
