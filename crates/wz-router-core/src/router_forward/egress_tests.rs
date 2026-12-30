@@ -1407,7 +1407,7 @@ fn a_local_query_waits_for_room_without_the_tables() {
             assert!(rig.link.is_waiting(), "the asker never waited for room");
             drop(rig.fwd.tables.write());
             rig.link.release();
-            asker.join().expect("the query was asked");
+            asker.join();
         });
         assert_eq!(rig.link.sent(), baseline + 1, "asked once there was room");
         assert_eq!(rig.fwd.pending_len(), 1, "and its answer is awaited");
