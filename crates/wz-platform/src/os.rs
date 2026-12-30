@@ -881,7 +881,8 @@ mod sys {
     /// for, zero letting another thread run (`wz_host_sync::pause_us`).
     pub use wz_host_sync::pause_us;
 
-    #[cfg(test)]
+    // A build of one thread refuses every spawn, so the tests of a spawned thread are not in it.
+    #[cfg(all(test, not(feature = "one-thread")))]
     mod tests {
         extern crate std;
 
@@ -936,10 +937,14 @@ mod sys {
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
-    use wz_host_sync::model::{check, now_ns, simulate};
+    #[cfg(not(feature = "one-thread"))]
+    use wz_host_sync::model::check;
+    use wz_host_sync::model::{now_ns, simulate};
 
     /// A build with `std` names a thread as one without it does, by the system's number of it,
     /// which `wz-host-sync` gives. Turned red by a thread named by a thread-local of `std`'s.
+    // A build of one thread refuses every spawn, so it has no test of a spawned thread.
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_threads_word_is_the_systems_number_of_it() {
         assert_eq!(current_word(), wz_host_sync::current_thread());
@@ -960,6 +965,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_spawned_thread_is_another_thread_and_is_joined() {
         let here = current();
@@ -971,6 +977,7 @@ mod tests {
 
     /// A thread's word is the same each time it asks, is never 0, and is not a word another
     /// thread running beside it has. Turned red by a word every thread shares.
+    #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_threads_word_is_its_own_while_it_runs() {
         check(|| {
