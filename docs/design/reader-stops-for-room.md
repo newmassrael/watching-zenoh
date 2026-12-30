@@ -73,7 +73,12 @@ walk reads on, and the face is waited on for its input or its room.
 
 ### The held rows
 
-- A Final the link had no room for stays in its query's row (`FinalHolds::owed_at`), as now.
+- A Final the link had no room for stays in its query's row (`FinalHolds::owed_at`), as now. Where a
+  Request finds no row free, the rows nothing holds any more are joined first (`FinalHolds::join_ends`):
+  the Finals of queries numbered one after another, of one link, priority and end, are owed by one row,
+  the first's request id and how many follow it. A peer that asks on and reads nothing numbers its
+  queries so, and its next one is handed. The joining is made only then, so a table that never fills
+  does none of it, and the row is no longer for it.
 - A reply a callback makes on the reader with no room is written whole, as the network message its
   link is handed, into a fixed store made in the engine's place at the open
   (`OwedAnswers` in `crates/wz-capi-coop/src/engine/owed.rs`): the bytes of one reply of
@@ -120,7 +125,9 @@ walk reads on, and the face is waited on for its input or its room.
   (`ReplyParts::cut_in_place`), and is told nothing of one refused in the program's transport.
 - A Request that finds every row held by the program's kept queries is not handed to a callback
   but is answered by its Final, so its requester ends with no reply instead of a timeout (ruling
-  D1). Refusals are counted. The Final waits in one place of the face it came by, named by the
+  D1). Refusals are counted. A link's is owed by the rows where they have a place for it
+  (`FinalHolds::keep_end`): beside one it follows or goes before in number, or in a row that came free.
+  Where they have none it waits in one place of the face it came by, named by the
   link's generation, so one sent after the place came to hold another session is let go of and
   counted stale. A face's read once stopped at the first answer it owed, so one place a face was
   enough; section 5 keeps a few (`REFUSED_FINALS`). The room grows with the faces made, not with the most the face table holds: no fixed array
@@ -307,7 +314,8 @@ The read of a link stops before its next record (`Session::reads_stop_for_room`,
 and either:
 
 - the Requests kept take more than one batch of the build (`caps::PICO_UNICAST_BATCH_BYTES`); or
-- the Final of a Request refused for want of a row waits in its face's send place; or
+- the Final of a Request refused for want of a row waits in its face's send place, no row having a
+  place for it; or
 - the Request it came to has no room in the store below (`KeptRequests::room_for`): other links'
   Requests take it, or it is longer than the store.
 
@@ -353,10 +361,18 @@ with nothing. The store holds each kept Request with its face's link (`FaceGate:
 of a link that went is let go of undispatched and counted stale.
 
 A link's Request is refused only for want of a row, as it is dispatched, and only a Request its
-link owes nothing before is dispatched. The refused one's Final, unsent, makes the link owe and
-stops its read until it is sent, so a link's send place keeps one refused Final at most
+link owes nothing before is dispatched. The refused one's Final is owed by the rows, and the read goes
+on. Where they have no place for it, the program keeping every row, or the Finals in them standing
+apart from each other in number, it waits in the send place, makes the link owe and
+stops its read until it is sent or a row takes it, so a link's send place keeps one refused Final at most
 (`LINK_REFUSED_FINALS`, tied to `REFUSED_FINALS` by a constant assertion); the place's overflow
-is unreachable for a link (a debug assertion, and a count where it is not built). A group's read
+is unreachable for a link (a debug assertion, and a count where it is not built). Nothing on the link
+tells of a row that comes free, so past the wait for room the link is looked at again within
+`session_drive::LOOK_US` (`Session::owed_until`). The lease of a link so stopped is judged as any
+stopped read's is (section 4, "The expiry"): a peer that lives keeps it. The tests are
+`tests::queryable::stopped_peer::queries_behind_more_ends_than_the_rows_hold_are_handed_and_each_ends`,
+`a_query_behind_ends_that_do_not_follow_one_another_still_ends` and
+`queries_wait_unread_only_while_the_program_keeps_every_row`. A group's read
 never stops for room: its place keeps `REFUSED_FINALS` and its congestion drops past them, as it
 drops a reply.
 
@@ -512,18 +528,19 @@ made. The tests are `a_reply_past_the_replies_held_for_a_link_with_no_room_is_re
 | What is kept | Where | Bound | Past the bound |
 |---|---|---|---|
 | A reply its link has no room for, made on the reader, by a program that drives the session, or by any writer of a form that writes no plan | `OwedAnswers` (`engine/owed.rs`), a store for each place of the faces where the block is the system's pages, one per session elsewhere | `UNSENT_ROWS` replies a store, sharing the bytes of one reply of `MAX_REPLY_PAYLOAD_BYTES` and its head | waited with where it is made ("A reply longer than the store"); that wait spent, or where its maker may not wait, refused to its maker (`ReplyError::NoRoom`), counted (`OwedAnswers::unheld`), an Err before its query's Final; the session stays |
-| A query's Final its link has no room for | the query's row (`FinalHolds`, stage `Owed`) | the rows, `MAX_PENDING_FINALS` a session | no row is taken past them: the next Request is refused, answered by an Err and its Final (next rows) |
+| A query's Final its link has no room for | the query's row (`FinalHolds`, stage `Owed`) | the rows, `MAX_PENDING_FINALS` a session, one for up to 256 Finals numbered one after another once none is free | no row is taken past them: the next Request is refused, answered by an Err and its Final (next rows) |
 | A put past one frame, or behind one kept, made before its link was told the end of its declarations | the same store, in a form with one for each place and a send place for each face | `PUT_ROWS` puts and `PUT_BYTES` bytes a link, beside the replies' | as a put the link has no room for: refused to a program that drives the session, waited with or dropped past its wait elsewhere; one of more than `PUT_BYTES` waits for the end itself, its wait counted from there |
 | A Request read while its link owes | `KeptRequests` (`engine/parked.rs`), one per session that may open a stream; none of datagram links alone | one receive batch (`caps::PICO_UNICAST_BATCH_BYTES`), and room for one Request of the most bytes past it | not reached: the read stops past the batch and the next Request stays in the stream, or in its datagram where none is kept (section 5) |
 | What a link brings while a reply waits in a callback, past the link's own buffer | `KeptRequests`, beside the Requests | of a stream, what the batch of the row above leaves; a datagram, or a group's, is let in as a Request is, while no more than that batch is kept | the link alone is left to its stack: a stream's peer waits, a datagram socket's queue goes on taking until it is full |
-| A refused Request's Final | its face's send place (`RowSend::refused`) | a link's one (`LINK_REFUSED_FINALS`), a group's `REFUSED_FINALS` (four) | a link's: not reached, its read stops while its one Final waits; a group's: dropped and counted among its dropped replies; the session stays |
+| A refused Request's Final | a link's in the rows, as above, and with no place there in its face's send place (`RowSend::refused`), as a group's | of the send place, a link's one (`LINK_REFUSED_FINALS`), a group's `REFUSED_FINALS` (four) | a link's: not reached, its read stops while its one Final waits; a group's: dropped and counted among its dropped replies; the session stays |
 
 What the store holds is sent once the link has room, in the order held. Its wait is the one wait
 in all of this: a link that stays full for `wait_before_close` (`owed_wait_us`), its peer reading
 nothing, has what it owes sent once more as a send whose wait was spent
 (`RoomAsk::Spent`), which the session's expiry policy settles (section 4, "The expiry"). Where that
 policy keeps the session, a reply held is not let go of then, as its maker was told it went: it waits
-on for as long as the link lives, as a late Final does, and holds nothing else back
+on for as long as the link lives, as a late Final does, a refused Request's among them, and holds
+nothing else back
 (`Session::write_owed`). One whose link ends first is counted among the session's lost messages.
 
 ### The least store
