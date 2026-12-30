@@ -46,9 +46,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[inline(never)]
     fn write_each_left(&self) -> LastWrites {
-        let mut clock = CloseClock::begun_at(self.due.now_us());
+        let mut clock = CloseClock::begun_at(self.read_out_clock_us());
         // A link that takes all the while a thread goes on replying ends at the bound too.
-        let bound_us = self.owed_wait_us.max(LOOK_US);
+        let wait_us = self.close_wait_us();
+        let bound_us = wait_us.max(LOOK_US);
         let mut taken = None;
         let ended = loop {
             // The send this close is made inside of holds its link's place, which is waited for below.
@@ -57,7 +58,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 break LastWrites::Left;
             }
             self.offer_rows();
-            let now_us = clock.at(self.due.now_us());
+            let now_us = clock.at(self.read_out_clock_us());
             if taken.is_some() && !self.links_owe() {
                 break LastWrites::Took;
             }
@@ -66,7 +67,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if !self.room_comes() {
                     break LastWrites::Left;
                 }
-                let left_us = self.owed_wait_us.saturating_sub(now_us);
+                let left_us = wait_us.saturating_sub(now_us);
                 if left_us == 0 {
                     break LastWrites::Spent;
                 }
@@ -81,6 +82,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         self.leave_unwritten(ended);
         ended
+    }
+
+    /// How long the close waits for a link's room: the session's `wait_before_close`.
+    fn close_wait_us(&self) -> u64 {
+        #[cfg(wz_owes_answers)]
+        {
+            self.owed_wait_us
+        }
+        #[cfg(not(wz_owes_answers))]
+        {
+            let held = self.lock_called();
+            held.0.engine.config.tx_queue.wait_before_close_us
+        }
     }
 
     #[inline(always)]
