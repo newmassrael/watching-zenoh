@@ -27,9 +27,9 @@ use wz_capi_pico::connectivity::{
 };
 use wz_capi_pico::link_facts::{
     zext_link_facts_t, zext_link_get_facts, zext_session_get_links, zext_session_links_t,
-    SessionLinkCounts, ZEXT_LINK_ROLE_ACCEPTED, ZEXT_LINK_ROLE_DIALLED,
+    SessionLinkCounts, ZEXT_COUNT_UNREAD, ZEXT_LINK_ROLE_ACCEPTED, ZEXT_LINK_ROLE_DIALLED,
 };
-use wz_capi_pico::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_SESSION_CLOSED};
+use wz_capi_pico::result::{ZResult, Z_ERR_SESSION_CLOSED};
 use wz_capi_pico::{
     z_config_default, z_config_loan_mut, z_owned_config_t, z_owned_session_t, z_session_loan,
     zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
@@ -64,21 +64,28 @@ fn counts(session: &z_owned_session_t) -> (ZResult, SessionLinkCounts) {
             accepted: 0,
             dialled_synced: 0,
             accepted_synced: 0,
-            lost_frames: u64::MAX,
+            frames_lost_this_life: u64::MAX,
             messages_lost_this_life: u64::MAX,
-            links_lost: u64::MAX,
             framed_data_lost_this_life: u64::MAX,
-            declared_links_lost: u32::MAX,
-            loss_detail_result: i8::MAX,
-            reserved: [u8::MAX; 3],
-            dispatch_lost: u64::MAX,
-            unread_key_lost: u64::MAX,
-            messages_lost_since_open: u64::MAX,
         },
     };
     // SAFETY: a session of this test's and a local struct.
     let code = unsafe { zext_session_get_links(z_session_loan(session), &mut out) };
     (code, out.counts)
+}
+
+/// How many links `session` counts lost since it opened.
+#[cfg(feature = "session-counts")]
+fn links_lost(session: &z_owned_session_t) -> u64 {
+    use wz_capi_pico::session_counts::{zext_session_counts_t, zext_session_get_counts};
+
+    // SAFETY: zeros are a value of a struct of integers.
+    let mut out: zext_session_counts_t = unsafe { std::mem::zeroed() };
+    out.struct_size = std::mem::size_of::<zext_session_counts_t>();
+    // SAFETY: a session of this test's and a local struct.
+    let code = unsafe { zext_session_get_counts(z_session_loan(session), &mut out) };
+    assert_eq!(code, Z_OK);
+    out.counts.links_lost
 }
 
 /// What one walk of a session's links read, each link's answer and facts.
@@ -95,9 +102,9 @@ unsafe extern "C" fn read_link(link: *mut z_loaned_link_t, context: *mut c_void)
         role: 0xff,
         declarations_synced: false,
         reserved: [0; 6],
-        lost_frames: 0xA5A5,
+        frames_lost_this_life: 0xA5A5,
         messages_lost_this_life: 0xA5A5,
-        dispatch_lost: 0xA5A5,
+        dispatch_dropped: 0xA5A5,
         messages_lost_every_life: 0xA5A5,
     };
     let code = zext_link_get_facts(z_session_loan(read.session), link, &mut out);
@@ -182,28 +189,39 @@ fn each_end_reads_which_side_opened_their_link_and_counts_it() {
     assert!(dialled[0].1.declarations_synced);
     // The streams carry every frame each end hands its link, and each end keeps the count.
     assert_eq!(
-        accepted[0].1.lost_frames, 0,
+        accepted[0].1.frames_lost_this_life, 0,
         "the listener's link lost none"
     );
-    assert_eq!(dialled[0].1.lost_frames, 0, "the client's link lost none");
-    assert_eq!(counts(&listener).1.lost_frames, 0);
-    assert_eq!(counts(&client).1.lost_frames, 0);
     assert_eq!(
-        counts(&listener).1.links_lost,
-        0,
-        "CONTROL: no link went yet"
+        dialled[0].1.frames_lost_this_life, 0,
+        "the client's link lost none"
     );
+    assert_eq!(counts(&listener).1.frames_lost_this_life, 0);
+    assert_eq!(counts(&client).1.frames_lost_this_life, 0);
+    #[cfg(feature = "session-counts")]
+    assert_eq!(links_lost(&listener), 0, "CONTROL: no link went yet");
     assert_eq!(
         (
             accepted[0].1.messages_lost_this_life,
             dialled[0].1.messages_lost_this_life,
             counts(&listener).1.messages_lost_this_life,
             counts(&client).1.messages_lost_this_life,
+        ),
+        (0, 0, 0, 0),
+        "nor any message"
+    );
+    let framed = if cfg!(feature = "link-loss-detail") {
+        0
+    } else {
+        ZEXT_COUNT_UNREAD
+    };
+    assert_eq!(
+        (
             counts(&listener).1.framed_data_lost_this_life,
             counts(&client).1.framed_data_lost_this_life,
         ),
-        (0, 0, 0, 0, 0, 0),
-        "nor any message"
+        (framed, framed),
+        "nor any data a frame had taken, where the build counts it"
     );
     assert_eq!(
         (
@@ -213,31 +231,13 @@ fn each_end_reads_which_side_opened_their_link_and_counts_it() {
         (0, 0),
         "nor any over every life of either link"
     );
-    let kept = [&listener, &client].map(|side| {
-        let counts = counts(side).1;
-        (counts.unread_key_lost, counts.messages_lost_since_open)
-    });
-    assert_eq!(kept, [(0, 0); 2], "nor any since either session opened");
-    let detail_read = if cfg!(feature = "link-loss-detail") {
-        Z_OK
-    } else {
-        ZEXT_ERR_UNSUPPORTED
-    };
-    assert_eq!(
-        (
-            counts(&listener).1.loss_detail_result,
-            counts(&client).1.loss_detail_result
-        ),
-        (detail_read, detail_read),
-        "the detail of a loss read where the build keeps it"
-    );
-
     world.close_keeping(&mut client);
     assert_eq!(counts(&client).0, Z_ERR_SESSION_CLOSED);
     world.until("the listener to count no link", || {
         counts(&listener).1.accepted == 0
     });
-    assert_eq!(counts(&listener).1.links_lost, 1, "the client's link went");
+    #[cfg(feature = "session-counts")]
+    assert_eq!(links_lost(&listener), 1, "the client's link went");
     World::release(client);
     world.close(listener);
 }

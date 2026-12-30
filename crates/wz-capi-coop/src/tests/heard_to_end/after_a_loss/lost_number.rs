@@ -429,17 +429,19 @@ fn passes(sim: &Sim, engine: &IpEngine, ms: u64) {
 }
 
 /// Each message let go of for a number nobody said the key of is counted once, whatever its kind and
-/// however often the number is named, whether or not anything of the session would have heard it; it is
-/// no message the session lost on its way out, and the link's end takes nothing of the count. The
+/// however often the number is named, whether or not anything of the session would have heard it, and
+/// in no other count of what the session let go of; it is no message the session lost on its way out,
+/// and the link's end takes nothing of the count. The
 /// CONTROL is the number once its key is said, which counts nothing. Turned red by a message let go of
 /// past the one place that counts it (`Session::number_unread`), or by a count of the link's.
-#[cfg(feature = "link-facts")]
+#[cfg(feature = "session-counts")]
 #[test]
 fn each_message_of_a_number_nobody_said_is_counted_once() {
     use wz_capi_port::SessionApi;
     let counts = |engine: &IpEngine| {
-        let counts = SessionApi::session_link_counts(engine);
-        (counts.unread_key_lost, counts.messages_lost_since_open)
+        let counts = SessionApi::session_counts(engine).expect("the session is open");
+        assert_eq!(counts.messages_dropped, 0, "{counts:?}");
+        (counts.unread_key_dropped, counts.messages_lost)
     };
     each_seed(|seed| {
         let sim = Sim::new(seed);

@@ -1673,10 +1673,10 @@ abis = ["core", "pico"]
 implies = ["connectivity"]
 help = "Which end opened each link and whether its declarations are synced (zext_link_get_facts, zext_session_get_links, wz-own doors)."
 
-# What a session counted since it opened, read with no callback: the transport counters of every
-# link it held and every join of a group (upstream's names, which upstream keeps for one
-# transport's life and reads through its admin space) and what its links lost, no link's life
-# resetting any of them. Off by default: zenoh-pico keeps no such counts. The pico ABI's door is
+# What a session counted since it opened, read with no callback: what its links and its joins of a
+# group lost, what it received and let go of, and the transport counters of each where the build
+# keeps them (upstream's names, which upstream keeps for one transport's life and reads through its
+# admin space), no link's life resetting any of them. Off by default: zenoh-pico keeps no such counts. The pico ABI's door is
 # zext_* and part of its unstable surface.
 [[capability]]
 id = "session-counts"
@@ -1686,7 +1686,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["link-facts"]
-help = "What a session counted since it opened, over every link it held (zext_session_get_counts, wz-own door)."
+help = "What a session lost and let go of since it opened, over every link it held (zext_session_get_counts, wz-own door)."
 
 # Where a session is in its life, read with no callback: prepared, starting, open, closing or
 # closed, and whether it still owes its program a get's end or a query's Final; and a close that
@@ -1706,9 +1706,9 @@ help = "Where a session is in its life and a close that leaves it closing (zext_
 # Two counts of a loss's detail beside a session's link facts: the data messages its links lost after
 # a frame had taken them, and, of the links lost, those whose peer it had begun to tell its
 # declarations. Off by default: zenoh-pico counts neither, and keeping them has the send place read
-# whether each message is a control message and each link keep a word more. Off,
-# zext_session_get_links answers both 0 and loss_detail_result ZEXT_ERR_UNSUPPORTED. The cooperative
-# engine keeps them (wz-capi-coop's link-loss-detail).
+# whether each message is a control message and each link keep a word more. Off, both read
+# ZEXT_COUNT_UNREAD. The cooperative engine keeps them (wz-capi-coop's link-loss-detail); the links
+# told the declarations are read with session-counts.
 [[capability]]
 id = "link-loss-detail"
 kconfig = "WZ_CAP_LINK_LOSS_DETAIL"
@@ -1717,7 +1717,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["link-facts"]
-help = "Two counts of a loss's detail beside a session's link facts: the data messages lost after a frame took them, and the links lost once their peer was being told the declarations (zext_session_get_links, a wz-own door)."
+help = "Two counts of a loss's detail beside a session's link facts: the data messages lost after a frame took them, and the links lost once their peer was being told the declarations (zext_session_get_links and zext_session_get_counts, wz-own doors)."
 
 # The link accessors zenoh-pico leaves as stubs (`z_link_interfaces`, `z_link_reliability`,
 # `z_link_auth_identifier`, `z_link_priorities`) answer what the link said: its NICs, the common

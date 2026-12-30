@@ -940,6 +940,7 @@
 "wz-capi-coop:*:7ceb4a1c query" = ""
 "wz-capi-coop:*:7ceb4a1c queryable" = ""
 "wz-capi-coop:*:7ceb4a1c scout" = ""
+"wz-capi-coop:*:7ceb4a1c session-counts" = ""
 "wz-capi-coop:*:7ceb4a1c ticker" = ""
 "wz-capi-coop:*:7ceb4a1c tls-mbedtls" = ""
 "wz-capi-coop:*:7ceb4a1c transport-closed-whole" = ""
@@ -3702,6 +3703,7 @@
 "wz-capi-coop:tests::group_key_form:::b3ed9aa1 push" = ""
 "wz-capi-coop:tests::group_key_form:::b3ed9aa1 query" = ""
 "wz-capi-coop:tests::group_key_form:::b3ed9aa1 queryable" = ""
+"wz-capi-coop:tests::group_key_form:::b3ed9aa1 session-counts" = ""
 "wz-capi-coop:tests::group_key_form:::b3ed9aa1 std" = ""
 
 # A group whose keys go by the numbers of the list its members share (`group-key-form`): what a
@@ -4045,6 +4047,7 @@
 "wz-capi-coop:tests::link_facts:::dd3f2373" = "wz-capi-coop|hook|tests::link_facts::|"
 "wz-capi-coop:tests::link_facts:::dd3f2373 link-loss-detail" = ""
 "wz-capi-coop:tests::link_facts:::dd3f2373 listen" = ""
+"wz-capi-coop:tests::link_facts:::dd3f2373 session-counts" = ""
 
 # A routing listener reads its link synced by the end of the peer's declarations its router read
 # (`router`), which the session handed it with the face.
@@ -4074,6 +4077,7 @@
 "wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 queryable" = ""
 "wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 request-put-del" = ""
 "wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 scout" = ""
+"wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 session-counts" = ""
 "wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 std" = ""
 "wz-capi-coop:tests::link_facts::declared_links_lost_are_those_whose_peer_was_being_told:e0f31c71 threads" = ""
 
@@ -4597,10 +4601,11 @@
 "wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb listen" = ""
 "wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb transport-multilink" = ""
 
-# Each link of a face that joined two counted lost once (`link-facts`, `transport-multilink`).
+# Each link of a face that joined two counted lost once (`session-counts`, `transport-multilink`).
 "wz-capi-coop:tests::multilink_join::links_lost_count_a_joined_faces_links_once_each:07eec21a" = "wz-capi-coop|hook|tests::multilink_join::links_lost_count_a_joined_faces_links_once_each|"
 "wz-capi-coop:tests::multilink_join::links_lost_count_a_joined_faces_links_once_each:07eec21a link-facts" = ""
 "wz-capi-coop:tests::multilink_join::links_lost_count_a_joined_faces_links_once_each:07eec21a listen" = ""
+"wz-capi-coop:tests::multilink_join::links_lost_count_a_joined_faces_links_once_each:07eec21a session-counts" = ""
 "wz-capi-coop:tests::multilink_join::links_lost_count_a_joined_faces_links_once_each:07eec21a transport-multilink" = ""
 
 # Links that run the multilink extension (`transport-multilink`) with a peer that does or not.
@@ -7867,6 +7872,7 @@
 "wz-capi-pico:files::link_facts_doors:::37120f9b config-drive" = ""
 "wz-capi-pico:files::link_facts_doors:::37120f9b link-loss-detail" = ""
 "wz-capi-pico:files::link_facts_doors:::37120f9b object-pool" = ""
+"wz-capi-pico:files::link_facts_doors:::37120f9b session-counts" = ""
 "wz-capi-pico:files::link_facts_doors:::37120f9b session-step" = ""
 "wz-capi-pico:files::link_facts_doors:::37120f9b time-base" = ""
 

@@ -214,11 +214,12 @@ feature, and never resets them. The advanced publisher's miss detection
 finds a loss at the receiver, after the fact, by sequence number. wz counts frames a link did not
 write (`crates/wz-session-core/src/transport_tx.rs` @ `pub fn lost_frames(&self) -> u64 {`), kept
 across a reconnect, read for unicast links only: a group's member reads
-`ZEXT_LINK_LOST_FRAMES_UNREAD` (`crates/wz-capi-port/include/zext/links.h` @
-`/* lost_frames of a link whose count the session could not read: a group's`).
+`ZEXT_COUNT_UNREAD` (`crates/wz-capi-port/include/zext/links.h` @
+`#define ZEXT_COUNT_UNREAD UINT64_MAX`).
 
-**The mechanism.** One member appended to `zext_link_facts_t` and six to
-`zext_session_links_t`:
+**The mechanism.** What the links that stand lost in their lives is read of them
+(`zext_link_facts_t`, `zext_session_links_t`), and what the session lost since it opened, the links
+that went among it, of the session's counts (`zext_session_counts_t`):
 
 - `messages_lost_this_life` (both): the network messages sent for the link that the session
   did not put on the wire during the link's current life, for any cause on its own side and whatever
@@ -226,8 +227,8 @@ across a reconnect, read for unicast links only: a group's member reads
   the link did not write counts every message it held, a batch the send place gave up counts every
   message in it, a message dropped for want of room before it entered a frame counts one, and a
   message sent in fragments counts once, at the first of its fragments lost. The summary sums it
-  over every link the session sends on, its groups' links included, saturating. `lost_frames`
-  keeps its meaning, so a program compiled before either member reads what it read.
+  over every link the session sends on, its groups' links included, saturating.
+  `frames_lost_this_life` counts the frames instead.
 - `framed_data_lost_this_life` (summary only): the part of that loss a program cannot read off its
   own writes. A message dropped for want of room was refused by the queue settings the program
   chose, and a declaration is none of its data; what is left is data the session had taken into a
@@ -237,7 +238,7 @@ across a reconnect, read for unicast links only: a group's member reads
   send place tells the two counts apart (`crates/wz-session-core/src/send_place.rs` @
   `pub struct LostMessages {`), by whether the message was a control message when it was handed
   over, since a build or a link of one conduit frames data and control messages together.
-- `links_lost` (summary only): the unicast links of the session that went since it opened, each
+- `links_lost` (the session's counts): the unicast links of the session that went since it opened, each
   departure counted (a link that comes back and goes again counts again), saturating. Its scope is
   the session's, not a link's: no link's life resets it. It is counted where the engine records a
   departure, whether or not a listener is declared, so a link lost before the program declared
@@ -245,28 +246,28 @@ across a reconnect, read for unicast links only: a group's member reads
   It is an operating observation, not a test's verdict: a test judges link lives by a harness
   that causes them and watches them, and a program that wants a count from its own start
   subtracts the value it read then.
-- `declared_links_lost` (summary only): of those, the links whose peer the session had begun to
+- `declared_links_lost` (the session's counts): of those, the links whose peer the session had begun to
   tell its declarations. A link that went between the end of its handshake and that first telling
   carried nothing of the session's, and a program that counts the peers it lost does not want it.
   The engine marks the link where a turn of its declarations is written, a turn with nothing to
   write included (`crates/wz-capi-coop/src/engine/standing.rs` @
-  `pub(super) fn declare_to(&mut self) {`), and reads the mark where the departure is counted. It
-  saturates in 32 bits, where every value is a count, so whether it was read is said beside it
-  (`loss_detail_result`) and not by a mark among the counts.
+  `pub(super) fn declare_to(&mut self) {`), and reads the mark where the departure is counted.
 
 `framed_data_lost_this_life` and `declared_links_lost` are the detail of a loss, kept by their own
 capability, `link-loss-detail` (Kconfig `WZ_CAP_LINK_LOSS_DETAIL`), off by default: keeping them has
 the send place read whether each message it writes is a control message, each link keep a word
 more and each face a mark of its first telling, which a program that reads only what it lost does
-not pay for. `loss_detail_result` says whether both were read: `Z_OK`, or `ZEXT_ERR_UNSUPPORTED` in
-a build without the capability, which leaves both 0.
+not pay for. Without the capability both read `ZEXT_COUNT_UNREAD`.
 
 A link's life is the time from its placing to its departure. On the cooperative engine every link
 the session dials or accepts gets its own transmit half when it is placed, so a link that comes
 back starts at 0 and is told to the program as a new link (its link event); on the tokio engine a
 reconnect places the next link under the same half, and the count is zeroed where it is placed.
-A program that reads the summary alone sees `links_lost` move whenever a life ends, which is
-what tells it that a link's count started again; no life number is added.
+A program that keeps the counts of the links that stand tells a new life by a link that went and one
+that came, which its link events say; `links_lost` alone does not name the link, and it is read by
+another call than the links are. A program that wants the two of one moment reads the counts, the
+links and the counts again: where `links_lost` is the same in both, the links read are those of it.
+No life number is added.
 
 The name says what differs from upstream's `tx_n_dropped`, which counts messages dropped for
 congestion over the transport's whole life: these are messages, of the link's current life, lost
@@ -279,7 +280,7 @@ does wz's (`zext_declare_link_events_listener`), which also takes a listener pla
 
 **Measured by.**
 - A named test per rule: a frame of n messages dropped by the link's writer moves
-  `messages_lost_this_life` by n and `lost_frames` by 1; a chain of fragments lost whole moves it
+  `messages_lost_this_life` by n and `frames_lost_this_life` by 1; a chain of fragments lost whole moves it
   by 1; a batch of declarations and data given up moves `framed_data_lost_this_life` by its data
   alone, a message dropped for want of room by none; a link placed again restarts it; a link that goes moves `links_lost` by 1 with no
   listener declared, and again when it comes back and goes again; a frame dropped on a group's link is counted in the summary once; a

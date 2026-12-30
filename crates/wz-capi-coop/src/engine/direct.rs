@@ -1657,6 +1657,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
         let Some(kept) = taken.or_else(|| engine.room_for_request(wire.len())) else {
             if self.row.words.owes.word().keeps_requests() {
+                if let Some((rid, _)) = wz_session_core::query::request_final(record) {
+                    super::dropped::tell(
+                        &mut held.0,
+                        self.records.face,
+                        #[cfg(wz_group_senders)]
+                        self.sender(),
+                        wz_session_core::dropped::Dropped::Query(rid),
+                    );
+                }
                 self.refuse_unread(held, record);
                 return None;
             }
@@ -2333,14 +2342,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// holds.
     #[inline(always)]
     fn hand(&mut self, event: IterationEvent<'_, '_>) {
-        // A message dropped for want of a chain buffer, or past the longest the session rejoins, is
-        // the session's count, which outlives the face that dropped it.
-        #[cfg(feature = "transport-stats")]
-        if matches!(event, IterationEvent::ReassemblyDropped(why)
-            if wz_session_core::dropped::Dropped::of_chain(why).is_some())
-        {
-            self.engine.reassembly_drops.fetch_add(1, Ordering::Relaxed);
-        }
         // A verdict that ends the link, or an outcome of its loop that is no side effect, named
         // for a test that loses a link.
         #[cfg(all(
@@ -3084,7 +3085,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 let sender = self.sender();
                 #[cfg(feature = "group")]
                 let names = self.request_names();
-                super::dropped::tell_unasked(
+                let unasked = super::dropped::tell_unasked(
                     &mut held.0,
                     face,
                     #[cfg(wz_group_senders)]
@@ -3095,17 +3096,21 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 );
                 if kind == RecordKind::Response {
                     let ended = self.engine.ended_gets(&mut held.0);
-                    self.engine.hand_reply(
-                        held,
-                        face,
-                        #[cfg(wz_group_senders)]
-                        sender,
-                        #[cfg(feature = "group")]
-                        names,
-                        #[cfg(wz_leaves_answers)]
-                        &mut self.records.answers.taken,
-                        record,
-                    );
+                    if unasked {
+                        drop(held);
+                    } else {
+                        self.engine.hand_reply(
+                            held,
+                            face,
+                            #[cfg(wz_group_senders)]
+                            sender,
+                            #[cfg(feature = "group")]
+                            names,
+                            #[cfg(wz_leaves_answers)]
+                            &mut self.records.answers.taken,
+                            record,
+                        );
+                    }
                     #[cfg(wz_leaves_answers)]
                     self.answer_handed();
                     // Taken again behind what the reply had no use for (`Self::let_go_answer`), as
@@ -3780,10 +3785,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             // are neither written nor let go of while it runs (`queries`).
             Ok(Some(query)) => {
                 let query = unsafe { super::past_the_lock(query, record) };
-                // Asked here and not in the callee, so a build that writes no log makes no call.
-                if wz_session_core::dropped::DroppedLog::WRITES
-                    && self.records.refused.get().is_some()
-                {
+                // Asked here and not in the callee, so a build that hears of no drop makes no call.
+                if super::dropped::HEARD && self.records.refused.get().is_some() {
                     cold_path();
                     super::dropped::tell(
                         &mut held.0,
@@ -3799,9 +3802,22 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             // What it owes was told as it was read (`Arriving`).
             Ok(None) => {
                 cold_path();
-                if let Some((_, parts)) = record.request_key() {
-                    self.engine
-                        .key_unread(&mut held.0, face, record.sender(), &parts);
+                // A publication's subscribers were handed it, or its key was told of, before.
+                if record.carries_publication() {
+                    return false;
+                }
+                let sender = record.sender();
+                let counted = record.request_key().is_some_and(|(_, parts)| {
+                    self.engine.key_unread(&mut held.0, face, sender, &parts)
+                });
+                if super::dropped::HEARD && !counted {
+                    super::dropped::tell(
+                        &mut held.0,
+                        face,
+                        #[cfg(wz_group_senders)]
+                        self.sender(),
+                        wz_session_core::dropped::Dropped::Unread,
+                    );
                 }
                 false
             }
@@ -3896,8 +3912,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         declare: LentDeclare<'_, '_, '_>,
         refused: bool,
     ) {
-        // Asked here and not in the callee, so a build that writes no log makes no call.
-        if wz_session_core::dropped::DroppedLog::WRITES && refused {
+        // Asked here and not in the callee, so a build that hears of no drop makes no call.
+        if super::dropped::HEARD && refused {
             cold_path();
             super::dropped::tell_refused(
                 core,
@@ -4226,7 +4242,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.answers_missed(sender);
             return;
         }
-        if wz_session_core::dropped::DroppedLog::WRITES {
+        if super::dropped::HEARD {
             match event {
                 // What the log says is all there is of it: the node is no member.
                 #[cfg(feature = "group")]
@@ -7936,9 +7952,9 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> MessageCount for KernelCount
         self.0.link.tx.count_lost_messages(1);
     }
 
-    // Asked where the runtime keeps each link's totals, whichever crate of the graph turned
-    // the runtime's on.
-    #[cfg(wz_runtime_lifetime_counts)]
+    // Asked where the runtime sums each link's counters, whichever crates of the graph turned
+    // its totals and the counters on.
+    #[cfg(wz_runtime_link_stats)]
     fn stats(&self) -> wz_session_core::stats::TransportStatsReport {
         self.0.stats_report()
     }
@@ -23607,7 +23623,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// A message of face `face` was let go of, whose key its sender named by `parts`: where that is a
     /// number nobody said the key of, and not a key past the room it was read in, it goes on to
-    /// [`Self::number_unread`]. `tag` is the group's member it came from, `0` for a link's peer.
+    /// [`Self::number_unread`], which counts it. `tag` is the group's member it came from, `0` for a
+    /// link's peer. Whether that is what it was let go of for.
     #[cfg(any(feature = "push", feature = "queryable", feature = "query"))]
     #[cold]
     #[inline(never)]
@@ -23617,13 +23634,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face: HeldFace,
         tag: u64,
         parts: &wz_session_core::wireexpr_resolve::ViewedParts<'_>,
-    ) {
-        if parts.senders
+    ) -> bool {
+        let unread = parts.senders
             && parts.id != 0
-            && core.hand().composed_key_len(face, tag, parts).is_none()
-        {
+            && core.hand().composed_key_len(face, tag, parts).is_none();
+        if unread {
             self.number_unread(core, face, tag, Some(parts.id), Unread::Message);
         }
+        unread
     }
 
     /// The rules refused the message of face `face` whose facts are `facts`: where it named its key by
@@ -23706,8 +23724,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The one place every message comes to that was let go of for naming its key by `number`, which
     /// its sender is not known to have said the key of: `tag` is the group's member that sent it to
     /// the group of face `face`, `0` for the peer of the face's link. It is counted
-    /// (`SessionLinkCounts::unread_key_lost`), the log is told, and the peer of
-    /// a link that may lose a declaration is asked for what was lost (`wz_session_core::reask`). A
+    /// (`SessionCounts::unread_key_dropped`), the log is told,
+    /// and the peer of a link that may lose a declaration is asked for what was lost (`wz_session_core::reask`). A
     /// link that brings each message once asks nothing: its peer never said the key.
     #[cfg(any(
         feature = "push",
@@ -23725,16 +23743,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         number: Option<ExprId>,
         of: Unread,
     ) {
-        #[cfg(feature = "link-facts")]
+        #[cfg(feature = "session-counts")]
         {
-            core.engine.unread_key_lost = core.engine.unread_key_lost.saturating_add(1);
+            core.engine.unread_key_dropped = core.engine.unread_key_dropped.saturating_add(1);
         }
+        super::dropped::count(core);
         // A group's member is asked by the group's own notes (`GroupNotes::note_unread`).
         if tag != 0 {
             return;
         }
         if let Some(number) = number.filter(|_| wz_session_core::dropped::DroppedLog::WRITES) {
-            super::dropped::tell(
+            super::dropped::log(
                 core,
                 face,
                 #[cfg(wz_group_senders)]

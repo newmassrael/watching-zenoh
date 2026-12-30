@@ -104,7 +104,7 @@ fn a_keep_alive_a_full_stack_has_no_room_for_asks_for_no_step_at_once_and_loses_
     let kept = (0..STEPS).take_while(|_| peer.try_put(&[1])).count();
     assert!(kept < STEPS, "CONTROL: the link is full");
     #[cfg(feature = "link-facts")]
-    let lost = || peer.engine.session_link_counts().lost_frames;
+    let lost = || peer.engine.session_link_counts().frames_lost_this_life;
     #[cfg(feature = "link-facts")]
     let before = lost();
     // The puts spoke in the tick that ends first, and nothing does in the one after it.
