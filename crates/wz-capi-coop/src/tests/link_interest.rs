@@ -3103,8 +3103,12 @@ fn gets_the_tokens_of_a_paced_session(
             "seed {seed:#x}: {turns} turns, {} heard",
             super::snapshot::keys(&leg).len()
         );
-        sim.advance_ms(super::declaration_pace::INTERVAL_MS);
-        sim.turns_to_rest();
+        // By halves, so a time shorter than an interval is over before the interval's burst is due,
+        // whichever end the world steps first.
+        for _ in 0..2 {
+            sim.advance_ms(super::declaration_pace::INTERVAL_MS / 2);
+            sim.turns_to_rest();
+        }
         turns += 1;
     }
     let had = super::snapshot::keys(&leg).len();

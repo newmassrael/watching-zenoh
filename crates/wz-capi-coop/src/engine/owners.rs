@@ -61,7 +61,7 @@
 //! the session's links share: what it waits for could then reach the session by no link.
 
 use crate::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
-#[cfg(any(test, feature = "driven-reader"))]
+#[cfg(any(all(test, feature = "std", wz_rows_apart), feature = "driven-reader"))]
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;

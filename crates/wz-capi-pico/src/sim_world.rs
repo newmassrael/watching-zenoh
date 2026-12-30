@@ -1817,6 +1817,13 @@ impl World {
 
     /// Stop the program of `node`: its session is stepped no more and its links stand, so its peers hear
     /// nothing of it until their leases end.
+    #[cfg(all(
+        not(wz_additional_apart),
+        feature = "config-policy",
+        feature = "advanced",
+        feature = "query",
+        feature = "replay-cache"
+    ))]
     pub(crate) fn stops(&self, node: &Node) {
         let _ = self.steps_no_more(node);
     }
