@@ -280,6 +280,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/decl_watch.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/deliveries.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/direct/last_writes.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct/left.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct/peer_turns.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct/row_site.rs` | S7 | |

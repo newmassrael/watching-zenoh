@@ -567,6 +567,17 @@ pub trait FaceWire: FaceSession {
     /// What a wait for room on the link waits on, when its stack gives one.
     fn room_wait(&self) -> Option<WaitOn>;
 
+    /// Whether the link lies on a transport of the program's, whose room comes of the program's own
+    /// calls. Its stack may name the wait for its input alone: a datagram link names none for room it
+    /// does not wait for.
+    fn by_the_program(&self) -> bool {
+        let waits = [self.input_wait(), self.room_wait()];
+        waits
+            .into_iter()
+            .flatten()
+            .any(|on| matches!(on, WaitOn::AppLink(_)))
+    }
+
     /// How long until the link is to be stepped whatever input comes
     /// ([`SessionDatagramLink::step_due_ms`]): what bounds a wait on its input. The provided form
     /// is a link with no timer of its own.
@@ -6690,15 +6701,17 @@ impl<
     /// (`FaceSite::leave_while`). A link whose stack runs timers of its own (QUIC's) bounds the
     /// wait by the next of them, which its next turn runs. The turn that finds no link owing ends
     /// every link ([`Self::finish_end`]), but for one `leaves` names, which it does not wait for: the
-    /// link is left owing, and its session's caller gives it its further turns. With no `on` the
-    /// caller makes no wait: a link that owes still, and `leaves` does not name, is ended by this
-    /// turn as by one past its due, what it owes counted lost.
+    /// link is left owing, and its session's caller gives it its further turns. One `once` names, of
+    /// its place and whether it is the program's ([`FaceWire::by_the_program`]), is offered what it
+    /// holds once: where it owes still, and `leaves` does not name it, it is ended by this turn as by one
+    /// past its due, what it owes counted lost.
     #[inline(never)]
     pub fn close_turn<P: FacePlaces<K, N>>(
         &self,
         faces: &P,
         now: u64,
-        mut on: Option<&mut OwingWaits>,
+        on: &mut OwingWaits,
+        once: impl Fn(usize, bool) -> bool,
         leaves: &impl LeavesOwing,
     ) -> DrainTurn {
         // Its one link's own end drains the close.
@@ -6711,14 +6724,15 @@ impl<
         let mut read_by = 0;
         #[cfg(wz_link_steps)]
         let mut step_us = None::<u64>;
-        for wire in faces.placed().filter_map(|(_, place)| place.link.wire()) {
+        let placed = faces.placed();
+        for (at, wire) in placed.filter_map(|(at, place)| Some((at, place.link.wire()?))) {
             match wire.close_turn(now) {
                 CloseTurn::Owes { due_us } if leaves.leaves(&wire) => read_by = read_by.max(due_us),
                 CloseTurn::Owes { due_us } => {
-                    let Some(on) = on.as_deref_mut() else {
+                    if once(at, wire.by_the_program()) {
                         let _ = wire.close_turn(u64::MAX);
                         continue;
-                    };
+                    }
                     first_due = first_due.min(due_us);
                     // A link no wait is made on is looked at again at the next tick.
                     if let Some(wait) = wire.room_wait().map(LinkWait::room) {
@@ -7550,8 +7564,13 @@ mod tests {
         fn end<W: LinkWaits>(&mut self, drain: CloseDrain<'_, W>, now_us: impl Fn() -> u64) -> u64 {
             self.links.tell_end(&mut self.table);
             let read_by = drain_closes(drain, |clock, on| {
-                self.links
-                    .close_turn(&self.table, clock.at(now_us()), Some(on), &WaitsForEach)
+                self.links.close_turn(
+                    &self.table,
+                    clock.at(now_us()),
+                    on,
+                    |_, _| false,
+                    &WaitsForEach,
+                )
             });
             for at in 0..FacePlaces::<F>::places(&self.table) {
                 if let Some(face) = FacePlaces::<F>::face_mut(&mut self.table, at) {

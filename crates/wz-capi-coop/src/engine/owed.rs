@@ -709,10 +709,7 @@ impl Debts {
     }
 
     /// Whether an answer of the face is left to send, within its wait for room or past it.
-    #[cfg(all(
-        wz_owes_answers,
-        any(all(test, feature = "std"), feature = "replay-cache", wz_asks_again)
-    ))]
+    #[cfg(wz_owes_answers)]
     #[inline(always)]
     pub(super) fn answers_left(self) -> bool {
         self.0 & (OWES | LATE) != 0
@@ -1298,18 +1295,31 @@ impl OwedAnswers {
     /// Let go of the puts place `at` has held first, whose link takes no more of them: how many.
     #[cfg(wz_keeps_puts)]
     pub(super) fn let_go_puts_at(&self, at: usize, mark: &OwesMark) -> u32 {
+        self.let_go_while(at, mark, |written| matches!(written, Written::Put(_)))
+    }
+
+    /// Let go of all that is held for place `at`, whose link its session's close ends: how many
+    /// messages.
+    pub(super) fn let_go_at(&self, at: usize, mark: &OwesMark) -> u32 {
+        self.let_go_while(at, mark, |_| true)
+    }
+
+    fn let_go_while(&self, at: usize, mark: &OwesMark, goes: fn(&Written) -> bool) -> u32 {
         let mut held = self.held.lock();
         let Some(store) = held.replies_at(at) else {
             return 0;
         };
-        let mut puts = 0u32;
-        while matches!(store.first_at(at), Some((_, Written::Put(_), _))) {
-            puts = puts.saturating_add(1);
+        let mut gone = 0u32;
+        while store
+            .first_at(at)
+            .is_some_and(|(_, written, _)| goes(written))
+        {
+            gone = gone.saturating_add(1);
             if !store.let_go_first_at(at) {
                 self.unmarked(mark.take(REPLIES), REPLIES);
             }
         }
-        puts
+        gone
     }
 
     /// Keep `to`, the Final of a Request a read of `mark`'s face refused for want of a row, in the

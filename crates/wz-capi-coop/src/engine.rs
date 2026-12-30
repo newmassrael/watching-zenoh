@@ -31004,10 +31004,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "task-deadlines")]
             let _ = self.stop_reader(None);
         }
-        #[cfg(feature = "group")]
-        if self.joins_groups {
-            self.write_group_rows();
-        }
+        let _last = self.write_rows_left();
         // Whether the close may wait for a reader or for a close before it: one from inside a call of
         // the session's, or by the thread that sits in the reader's seat, may be what they wait for.
         #[cfg(feature = "threads")]
@@ -31144,7 +31141,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ))]
         self.let_go_of_watches(joins);
         #[cfg(any(feature = "listen", feature = "group"))]
-        let read_us = self.drain_links();
+        let read_us = self.drain_links(_last);
         // Its one link's own end drains its close, with the session held: no row beside it keeps a
         // reader that waits for the session.
         #[cfg(not(any(feature = "listen", feature = "group")))]
@@ -31259,10 +31256,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// writes what they owe under the session's lock, the last one ending them, and the wait between
     /// two turns is made with nothing held. A full link to another session of the thread is not waited
     /// for, since that one reads only as the program steps it: it is left owing (`LeftToSteps`), and
-    /// the session stands with it (`direct::Session::let_go_links`). How long, in microseconds, the
+    /// the session stands with it (`direct::Session::let_go_links`). Nor is one the `last`
+    /// writes waited for as long as the close waits for a room. How long, in microseconds, the
     /// links left owing and those whose peers are still to be read out are given for it.
     #[cfg(any(feature = "listen", feature = "group"))]
-    fn drain_links(&self) -> u64 {
+    fn drain_links(&self, last: direct::last_writes::LastWrites) -> u64 {
         #[cfg(all(wz_peer_progress, wz_runtime_link_owes))]
         self.tell_silences();
         let mut sleep = sleep_us;
@@ -31281,9 +31279,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 core.engine.transport.links.close_turn(
                     &core.faces,
                     now,
-                    // The room of a session its program drives comes of the program's own calls
-                    // after this one: its close offers each link what it holds once.
-                    (!self.program_drives()).then_some(on),
+                    on,
+                    // The room of a link the program carries comes of the program's own calls after
+                    // this one, where its steps drive the session: its close offers it what it holds
+                    // once.
+                    |at, by_the_program| {
+                        (by_the_program && self.program_drives())
+                            || (last == direct::last_writes::LastWrites::Spent
+                                && self.is_owed_at(at))
+                    },
                     #[cfg(wz_reads_out_beside)]
                     &LeftToSteps(&self.reading_out),
                     #[cfg(not(wz_reads_out_beside))]
