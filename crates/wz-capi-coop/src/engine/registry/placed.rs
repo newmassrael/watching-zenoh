@@ -34,7 +34,7 @@ use wz_session_core::session_tables::{TableRows, SESSION_TABLE_LINES};
 use wz_session_core::slot_observer::SLOT_OBSERVER_LINES;
 
 use super::{App, AppHold};
-use crate::arena::ROWS_BESIDE;
+use crate::arena::TABLES_BESIDE;
 use crate::engine::CoopTables;
 use crate::region::RegionField;
 
@@ -71,7 +71,7 @@ pub(in crate::engine) const fn rows_kept(limits: &SessionLimits) -> usize {
 #[inline(always)]
 pub(crate) const fn app_row_bytes<Abi: EngineCallbacks>() -> usize {
     const {
-        let folded = laid_out_bytes(app_lines::<Abi>().seq_lines(), ROWS_BESIDE);
+        let folded = laid_out_bytes(app_lines::<Abi>().seq_lines(), TABLES_BESIDE);
         assert!(folded.is_ok(), "{}", LayoutRefused::of(&folded));
         match folded {
             Ok(bytes) => bytes,
@@ -83,7 +83,7 @@ pub(crate) const fn app_row_bytes<Abi: EngineCallbacks>() -> usize {
 /// What a session's image lays past its arena (`crate::image::take_with_arena`): the rows of the
 /// application's half of callback set `Abi` ([`app_row_bytes`]), and right past them the blocks of
 /// the session's keys. The slots its declarations take lie down from the rows' end where the tables
-/// lie beside one another ([`ROWS_BESIDE`]) and the keys' texts up from it, so the two meet in one
+/// lie beside one another ([`TABLES_BESIDE`]) and the keys' texts up from it, so the two meet in one
 /// page, and the open leaves up to a page before the rows to say where in it.
 pub(crate) struct AfterArena<Abi>(core::marker::PhantomData<Abi>);
 
@@ -95,7 +95,11 @@ impl<Abi: EngineCallbacks> AfterArena<Abi> {
         let page = wz_host_sync::pages::ALIGN;
         #[cfg(not(feature = "host-pages"))]
         let page = ARENA_ALIGN;
-        page
+        if TABLES_BESIDE {
+            page
+        } else {
+            ARENA_ALIGN
+        }
     };
 
     /// The bytes of their page the keys keep whatever the rows outweigh them by: the block of one key
@@ -128,7 +132,7 @@ impl<Abi: EngineCallbacks> AfterArena<Abi> {
         let at = if at < most { at } else { most };
         let at = at & !(ARENA_ALIGN.wrapping_sub(1));
         match first_rows_meet(app_lines::<Abi>().seq_lines()) {
-            Some(first) if ROWS_BESIDE => Self::in_one_page(at, first),
+            Some(first) if TABLES_BESIDE => Self::in_one_page(at, first),
             _ => at,
         }
     };
@@ -153,7 +157,7 @@ impl<Abi: EngineCallbacks> AfterArena<Abi> {
         .saturating_sub(ARENA_ALIGN);
 
     /// The bytes of [`Self::BYTES`] no row of a table takes: what is left before the rows, and past
-    /// its own bound beside each table shorter than the longest ([`ROWS_BESIDE`]). No open and no
+    /// its own bound beside each table shorter than the longest ([`TABLES_BESIDE`]). No open and no
     /// table writes one of them.
     #[cfg(feature = "memory-rows")]
     pub(crate) const UNUSED: usize = {
@@ -173,7 +177,7 @@ impl<Abi: EngineCallbacks> AfterArena<Abi> {
     /// # Safety
     /// [`Self::BYTES`] bytes lie at `span`, on an arena's alignment, in one block.
     pub(in crate::engine) unsafe fn rows_in(span: NonNull<u8>) -> NonNull<u8> {
-        if !ROWS_BESIDE {
+        if !TABLES_BESIDE {
             return span;
         }
         let end = (span.as_ptr() as usize).wrapping_add(app_row_bytes::<Abi>());
@@ -223,7 +227,7 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> RegistryRe
     /// The writes of the open over the application's half: its description folded by the build,
     /// each column's span a constant, in the room its lines have.
     pub(in crate::engine) const APP_LAID_ROOM: &'static LaidLines<APP_LINE_ROOM> = &{
-        let folded = LaidLines::of(app_lines::<Abi>().seq_lines(), ROWS_BESIDE);
+        let folded = LaidLines::of(app_lines::<Abi>().seq_lines(), TABLES_BESIDE);
         assert!(folded.is_ok(), "{}", LayoutRefused::of(&folded));
         match folded {
             Ok(laid) => laid,
@@ -511,14 +515,38 @@ mod tests {
             let left = at.as_ptr() as usize - span.as_ptr() as usize;
             assert!(left + rows <= After::BYTES, "off {off}: {left} bytes left");
             let end = at.as_ptr() as usize + rows;
-            if ROWS_BESIDE {
+            if TABLES_BESIDE {
                 assert_eq!(end % After::PAGE, After::MEET, "off {off}");
             } else {
                 assert_eq!((left, rows), (0, After::BYTES), "off {off}");
             }
         }
-        assert_eq!(After::MEET != 0, ROWS_BESIDE, "the tables have a part");
+        assert_eq!(After::MEET != 0, TABLES_BESIDE, "the tables have a part");
         const { assert!(After::MEET < After::PAGE, "and the keys have the rest") };
+    }
+
+    /// Tables that lie apart take the bytes of their own rows and no more than their alignment
+    /// between them, and a host that charges for a page as it is committed lays them so, with no page
+    /// before them to part. Turned red there by tables laid beside one another, whose shorter ones
+    /// leave the places past their bounds to be committed and written by nothing.
+    #[test]
+    fn a_host_charged_for_each_page_lays_no_place_unused() {
+        type Abi = wz_capi_port::PortCallbacks;
+        type After = AfterArena<Abi>;
+        let lines = app_lines::<Abi>();
+        let apart = laid_out_bytes(lines.seq_lines(), false).expect("a region's description");
+        let rows: usize = lines
+            .seq_lines()
+            .iter()
+            .map(|line| line.room as usize * line.stride as usize)
+            .sum();
+        assert!(
+            (rows..rows + lines.seq_lines().len() * ARENA_ALIGN).contains(&apart),
+            "{rows} bytes of rows in {apart}"
+        );
+        if cfg!(windows) || !TABLES_BESIDE {
+            assert_eq!((app_row_bytes::<Abi>(), After::BYTES), (apart, apart));
+        }
     }
 
     /// The first rows a session's gets take, a pending query's and a held reply's, lie in one page
@@ -532,7 +560,7 @@ mod tests {
         type Abi = wz_capi_port::PortCallbacks;
         type After = AfterArena<Abi>;
         let lines = app_lines::<Abi>();
-        if !ROWS_BESIDE {
+        if !TABLES_BESIDE {
             return;
         }
         let first = first_rows_meet(lines.seq_lines());
@@ -635,7 +663,7 @@ mod tests {
             // SAFETY: given with this layout, back once, the region that names it gone.
             unsafe { std::alloc::dealloc(base.as_ptr(), layout) };
         }
-        let most = if ROWS_BESIDE {
+        let most = if TABLES_BESIDE {
             After::PAGE - ARENA_ALIGN
         } else {
             0
@@ -652,7 +680,7 @@ mod tests {
     #[test]
     fn a_sessions_first_key_lies_in_the_page_its_rows_end_in() {
         type After = AfterArena<wz_capi_port::PortCallbacks>;
-        if !ROWS_BESIDE {
+        if !TABLES_BESIDE {
             return;
         }
         let longest = wz_session_core::caps::MAX_KEYEXPR_BYTES.min(After::PAGE / 4);
@@ -1154,7 +1182,11 @@ mod tests {
         // Tables beside one another take as many slots of each as the longest has.
         let rows = app_row_bytes::<wz_capi_port::PortCallbacks>();
         assert!(
-            if ROWS_BESIDE { at <= rows } else { at == rows },
+            if TABLES_BESIDE {
+                at <= rows
+            } else {
+                at == rows
+            },
             "the columns' {at} bytes are the rows' {rows}"
         );
     }

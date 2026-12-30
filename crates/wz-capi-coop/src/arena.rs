@@ -998,6 +998,11 @@ const LINKS_WAKE_ROWS: usize = cfg!(feature = "app-transport") as usize;
 /// than the longest beside it leaves its places past its own bound unused.
 pub(crate) const ROWS_BESIDE: bool = cfg!(feature = "host-pages");
 
+/// Whether the application's tables lie so too ([`ROWS_BESIDE`]). Not on Windows, which charges a
+/// page to the system's commit limit as it is committed and not as it is written: an open commits
+/// every place of theirs there, those past a shorter table's bound among them.
+pub(crate) const TABLES_BESIDE: bool = ROWS_BESIDE && !cfg!(windows);
+
 /// The page the links' buffers and the first link's queue of a session are placed in: the host's
 /// where its block is the system's pages, and one span, which is no choice, in every other build.
 #[cfg(any(wz_links_lent, wz_queues_parted))]
