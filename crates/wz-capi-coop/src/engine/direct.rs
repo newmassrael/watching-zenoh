@@ -1153,7 +1153,7 @@ fn answer_awaited<
                 });
         }
         if awaited & super::group::AWAITS_TELLING != 0 {
-            tx.owe_declarations(0);
+            notes.owe_newcomers();
         }
     }
 }
@@ -2541,6 +2541,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             place.row.peer.remote_mut().mark_member_unheard(member);
             // Behind the JOIN it is owed, as one that starts takes nothing of a node it met none of.
             group.notes.await_join(super::group::AWAITS_OWN_ASK);
+            #[cfg(feature = "interest-answer")]
+            group.notes.owe_newcomer(addr);
         }
     }
 
@@ -3134,6 +3136,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let mut joins = false;
         let mut awaits = false;
         if let Some(group) = self.group.as_ref().filter(|_| asks) {
+            #[cfg(feature = "interest-answer")]
+            if let Some((kinds, true)) = record
+                .interest()
+                .and_then(wz_session_core::interest_build::asked_that_stand)
+            {
+                group.notes.note_asked(record.sender(), kinds);
+            }
             joins = group.notes.take_owed_join();
             awaits = !joins && group.notes.awaits_join();
         }
@@ -3161,13 +3170,17 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                         if !waits {
                             return;
                         }
-                        let kept = held.0.hand().owe_member_ask(face, record);
-                        notes.await_join(if kept {
-                            super::group::AWAITS_ASKS
+                        if held.0.hand().owe_member_ask(face, record) {
+                            notes.await_join(super::group::AWAITS_ASKS);
                         } else {
                             tx.count_reply_drop();
-                            super::group::AWAITS_TELLING
-                        });
+                            let asked = record
+                                .interest()
+                                .and_then(wz_session_core::interest_build::asked_that_stand);
+                            if let Some((kinds, _)) = asked {
+                                notes.owe_unkept(record.sender(), kinds);
+                            }
+                        }
                     }
                 }),
             );
@@ -4163,6 +4176,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if matches!(event, IterationEvent::MulticastSource(_)) {
                 self.calls.frame_begins();
             }
+        }
+        // Ahead of the JOIN it is answered with, which it waits behind.
+        #[cfg(all(feature = "group", feature = "interest-answer"))]
+        if let (IterationEvent::MulticastPeerArrived(arrived), Some(group)) = (&event, &self.group)
+        {
+            group.notes.owe_newcomer(arrived.addr);
         }
         #[cfg(feature = "group")]
         if matches!(event, IterationEvent::MulticastPeerArrived(_)) {
