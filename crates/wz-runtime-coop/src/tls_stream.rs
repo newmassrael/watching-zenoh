@@ -526,6 +526,9 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
     // answered until it is.
     const TAKES_UNCOUNTED: bool = true;
 
+    // The channel hands out one record a read.
+    const READS_RECORDS: bool = true;
+
     // The channel's ends are the connection's, under its own protocol.
     fn ends(&self) -> StreamEnds<'_> {
         self.socket.ends().speaking(LinkProto::Tls)

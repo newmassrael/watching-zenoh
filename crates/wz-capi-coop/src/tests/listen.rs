@@ -3579,7 +3579,7 @@ fn a_read_goes_on_with_the_input_its_step_left_held() {
 /// nothing, and a wait alone tells of a connection, so a read looks once the reads before it may
 /// have taken 1,024 units (`UNLOOKED_UNITS`), each as many as a run of a walk takes (`RUN_UNITS`).
 /// The peer that dialled is answered soon after, judged in reads and not in time. The CONTROL is
-/// that every one of those reads found input held. Turned red by a read whose wait held input always
+/// that every pass of those reads found input held. Turned red by a read whose wait held input always
 /// makes none (`Session::seat_wait`), and by one that looks at every read. Run under each seed of
 /// `SEEDS`.
 #[test]
@@ -3595,7 +3595,8 @@ fn links_that_never_run_dry_hold_no_connection_off_their_port() {
         listener.takes.input_held.store(true, Ordering::SeqCst);
         let dialled = raw_dial(&endpoint, 4);
         assert!(matches!(dialled.write(&init_syn(0xc2)), Ok(9)));
-        let before = held();
+        let passes = || listener.takes.passes_ended.load(Ordering::SeqCst);
+        let before = (held(), passes());
         let mut reads = 0;
         while waiting(&dialled) == 0 {
             assert!(
@@ -3609,21 +3610,23 @@ fn links_that_never_run_dry_hold_no_connection_off_their_port() {
             reads >= LOOKS,
             "a look before its units went by: {reads} reads (seed {seed:#x})"
         );
+        // A read that took input makes one more pass at least (`Session::read_what_is_there`).
+        assert!(passes() - before.1 >= reads, "seed {seed:#x}");
         assert_eq!(
-            held() - before,
-            reads,
-            "CONTROL: a read found no input held (seed {seed:#x})"
+            held() - before.0,
+            passes() - before.1,
+            "CONTROL: a pass found no input held (seed {seed:#x})"
         );
     });
 }
 
-/// What each read of a listener with three client faces hands out, in the order it hands it: the
-/// client of each run of puts, a run a step of the client's face. The listener shares
+/// What each pass of the reads of a listener with three client faces hands out, in the order it hands
+/// it: the client of each run of puts, a run a step of the client's face. The listener shares
 /// `pool` receive buffers among its faces where the build lends its links their buffers
 /// (`LINKS_SHARE_POOLS`). Each client writes [`TURN_PUTS`] puts before the listener reads, more
 /// than one step of its face takes, so every face holds input until its last put is read; the
 /// listener is read on the test's thread. Each client's puts are checked handed once, in order.
-fn reads_of_three_faces(seed: u64, pool: usize) -> Vec<Vec<u8>> {
+fn passes_of_three_faces(seed: u64, pool: usize) -> Vec<Vec<u8>> {
     const CLIENTS: u8 = 3;
     // The client and the put's place in its order, and nothing more: each put is a batch small
     // enough that a receive buffer read to its end holds more of them than one run of a face's
@@ -3635,7 +3638,24 @@ fn reads_of_three_faces(seed: u64, pool: usize) -> Vec<Vec<u8>> {
         config.max_faces = usize::from(CLIENTS);
         config.limits = super::entity_tables::lowered(|limits| limits.select_rx_pool_buffers(pool));
     });
-    let heard = hearing(&listener, "demo/f/**");
+    // Each put with the pass that handed it, which a read of what is there makes several of.
+    let heard: Arc<Mutex<Vec<(usize, Vec<u8>)>>> = Arc::default();
+    let (into, hears) = (heard.clone(), EngineHold::downgrade(&listener));
+    listener
+        .declare_entity_on_wire(
+            "demo/f/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    let listener = hears.upgrade().expect("the listener stands");
+                    let pass = listener.takes.passes_ended.load(Ordering::SeqCst);
+                    into.lock().unwrap().push((pass, sample.payload.to_vec()));
+                }),
+            ),
+        )
+        .expect("the listener declares the subscriber");
     let clients: Vec<HandedSession> = (0..CLIENTS)
         .map(|at| {
             arrived(&sim, &listener, usize::from(at) + 1, || {
@@ -3652,23 +3672,28 @@ fn reads_of_three_faces(seed: u64, pool: usize) -> Vec<Vec<u8>> {
         }
     }
     let all = usize::from(TURN_PUTS) * usize::from(CLIENTS);
-    let mut reads = Vec::new();
+    let mut reads = 0;
     while heard.lock().unwrap().len() < all {
+        let so_far = heard.lock().unwrap().len();
         assert!(
-            reads.len() < all,
-            "every put within as many reads as puts (pool {pool}, seed {seed:#x}): {reads:?}"
+            reads < all,
+            "every put within as many reads as puts (pool {pool}, seed {seed:#x}): {so_far}"
         );
-        let before = heard.lock().unwrap().len();
         let _ = SessionDrive::read(&*listener, false);
-        let mut runs: Vec<u8> = Vec::new();
-        for payload in &heard.lock().unwrap()[before..] {
-            if runs.last() != Some(&payload[0]) {
-                runs.push(payload[0]);
-            }
-        }
-        reads.push(runs);
+        reads += 1;
     }
     let heard = heard.lock().unwrap();
+    // From the first pass that handed a put to the last, one that handed none among them.
+    let (first, last) = (heard[0].0, heard[all - 1].0);
+    let passes: Vec<Vec<u8>> = (first..=last)
+        .map(|pass| {
+            let of_it = heard.iter().filter(|(at, _)| *at == pass);
+            let mut runs: Vec<u8> = of_it.map(|(_, payload)| payload[0]).collect();
+            runs.dedup();
+            runs
+        })
+        .collect();
+    let heard: Vec<&Vec<u8>> = heard.iter().map(|(_, payload)| payload).collect();
     for at in 0..CLIENTS {
         let seqs: Vec<u8> = heard
             .iter()
@@ -3681,72 +3706,72 @@ fn reads_of_three_faces(seed: u64, pool: usize) -> Vec<Vec<u8>> {
             "client {at}'s puts each handed once, in order (pool {pool}, seed {seed:#x})"
         );
     }
-    reads
+    passes
 }
 
-/// The puts each client of [`reads_of_three_faces`] writes.
+/// The puts each client of [`passes_of_three_faces`] writes.
 const TURN_PUTS: u8 = 48;
 
-/// The reads, of those [`reads_of_three_faces`] recorded, in which client `at` still had puts
-/// waiting when the read began and was handed none.
-fn passed_over(reads: &[Vec<u8>], at: u8) -> Vec<usize> {
-    let last = reads
+/// The passes, of those [`passes_of_three_faces`] recorded, in which client `at` still had puts
+/// waiting when the pass began and was handed none.
+fn passed_over(passes: &[Vec<u8>], at: u8) -> Vec<usize> {
+    let last = passes
         .iter()
         .rposition(|runs| runs.contains(&at))
         .unwrap_or_default();
     (0..last)
-        .filter(|&read| !reads[read].contains(&at))
+        .filter(|&pass| !passes[pass].contains(&at))
         .collect()
 }
 
 /// A listener's read steps each face whose link holds input in its turn, whatever the others hold:
-/// with a receive buffer for each face, every read steps every face that holds input, once, so no
-/// client's puts wait on another client's; with a pool of buffers fewer than the faces, a face that
-/// finds the pool empty in one read is stepped in the next. A face's run ends at its bound
-/// (`FaceRx::RUN`) with the rest of its buffer held, which the face keeps into the next read;
-/// that read's run hands the rest, reads no further than the end of the batch it holds part of
+/// with a receive buffer for each face, every pass of a read steps every face that holds input, once, so
+/// no client's puts wait on another client's; with a pool of buffers fewer than the faces, a face that
+/// finds the pool empty in one pass is stepped in the next. A face's run ends at its bound
+/// (`FaceRx::RUN`) with the rest of its buffer held, which the face keeps into the next pass;
+/// that pass's run hands the rest, reads no further than the end of the batch it holds part of
 /// (`StreamFlow::room_end`) and gives the buffer back. What each link holds is known here, so the
-/// turns are judged in reads, not in time. The CONTROL is each face stepped in more than one read,
+/// turns are judged in passes, not in time. The CONTROL is each face stepped in more than one pass,
 /// each backlog more than a run takes, and, where the links share the pool, a face passed over for
 /// want of a buffer, which only a buffer kept past a run's bound brings: the puts are small, so a
-/// buffer holds more of them than a run takes. Turned red by a read that steps one face twice or
+/// buffer holds more of them than a run takes. Turned red by a pass that steps one face twice or
 /// passes over a face that holds input (`Session::pump`), or by a run with no bound, which
 /// spends its buffer and gives it back, so no face waits for the pool. Run under each seed of
 /// `SEEDS`.
 #[test]
 fn a_listeners_read_steps_each_face_that_holds_input_in_its_turn() {
     each_seed(|seed| {
-        let own = reads_of_three_faces(seed, 3);
+        let own = passes_of_three_faces(seed, 3);
         for at in 0..3 {
             assert!(
                 own.iter().filter(|runs| runs.contains(&at)).count() > 1,
-                "CONTROL: client {at}'s puts take more than one read: {own:?} (seed {seed:#x})"
+                "CONTROL: client {at}'s puts take more than one pass: {own:?} (seed {seed:#x})"
             );
             assert_eq!(
                 passed_over(&own, at),
                 Vec::<usize>::new(),
-                "a read passed client {at} over with a buffer for each face: {own:?} \
+                "a pass passed client {at} over with a buffer for each face: {own:?} \
                  (seed {seed:#x})"
             );
         }
-        for (read, runs) in own.iter().enumerate() {
+        for (pass, runs) in own.iter().enumerate() {
             let mut stepped = runs.clone();
             stepped.sort_unstable();
             stepped.dedup();
             assert_eq!(
                 stepped.len(),
                 runs.len(),
-                "read {read} stepped a face twice: {own:?} (seed {seed:#x})"
+                "pass {pass} stepped a face twice: {own:?} (seed {seed:#x})"
             );
         }
-        let pooled = reads_of_three_faces(seed, 2);
+        let pooled = passes_of_three_faces(seed, 2);
         let mut contended = false;
         for at in 0..3 {
             let over = passed_over(&pooled, at);
             contended |= !over.is_empty();
             assert!(
                 over.windows(2).all(|two| two[1] != two[0] + 1),
-                "client {at} passed over in two reads in a row with a pool of two: {pooled:?} \
+                "client {at} passed over in two passes in a row with a pool of two: {pooled:?} \
                  (seed {seed:#x})"
             );
         }
