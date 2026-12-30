@@ -7653,6 +7653,176 @@ fn a_history_nobody_gave_is_counted_once_though_live_samples_went_on() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The history of a publisher that started again, asked of it alone as its token came anew, that no answer
+/// brings whole counts one, whatever a late answer brings of its life before: that answer's numbers tell
+/// nothing of the new life's first samples, nor does the count of the life before. The CONTROLs are the same
+/// new life met by its first number of all, or by an answer that lost nothing before its first: its
+/// numbers tell all, and nothing is counted. Turned red by a sample of the life before, or one that came
+/// after a loss, taken for the oldest its cache has (`SourceState::TELLS`).
+#[test]
+fn an_answer_of_a_restarted_publishers_life_before_tells_nothing_of_the_new_one() {
+    const LIVE: bool = true;
+    /// How many samples of the life before were heard, past any number of the new one's.
+    const OLD: u32 = 9;
+    /// Whether a sample is live, its number, when it was put, and whether it came after a loss.
+    type Step = (bool, u32, u64, bool);
+    let options = AdvancedSubscriberOptions::new()
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    let cells: [(&str, &[Step], u64); 7] = [
+        ("no answer", &[(LIVE, 4, 204, false)], 1),
+        (
+            "an old answer behind the live",
+            &[
+                (LIVE, 4, 204, false),
+                (false, 0, 100, false),
+                (false, 1, 101, false),
+            ],
+            1,
+        ),
+        (
+            "a part of an old answer behind the live",
+            &[(LIVE, 4, 204, false), (false, 1, 101, false)],
+            1,
+        ),
+        (
+            "an old answer, and a new one that lost its first",
+            &[
+                (LIVE, 4, 204, false),
+                (false, 1, 101, false),
+                (false, 3, 203, true),
+            ],
+            1,
+        ),
+        ("a new one that lost its first", &[(false, 3, 203, true)], 1),
+        (
+            "CONTROL: an old answer, and a new one that lost nothing",
+            &[
+                (LIVE, 4, 204, false),
+                (false, 1, 101, false),
+                (false, 3, 203, false),
+            ],
+            0,
+        ),
+        (
+            "CONTROL: its first number of all, and an old answer",
+            &[(LIVE, 0, 200, false), (false, 1, 101, false)],
+            0,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for end in [GetOutcome::TimedOut, GetOutcome::Cut, GetOutcome::Holed] {
+        for (name, steps, short) in cells {
+            let run = format!("{name}, {end:?}");
+            counting_in(64 * 1024, &options, |script, delivered, losses| {
+                script.answer_leg(0, 0);
+                for sn in 0..OLD {
+                    script.callback(0)(&put_at(sn, 100 + u64::from(sn), sn as u8).record());
+                }
+                script.token_callback(0)(LivelinessSample {
+                    kind: LivelinessSampleKind::Put,
+                    keyexpr: &format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+                    token_id: 2,
+                });
+                assert_eq!(
+                    script.get_count(),
+                    2,
+                    "CONTROL: its history is asked, {run}"
+                );
+                let (mut last, mut heard) = (0, (0..OLD as u8).collect::<Vec<_>>());
+                for &(live, sn, secs, after_loss) in steps {
+                    if live {
+                        script.callback(0)(&put_at(sn, secs, sn as u8 + 10).record());
+                    } else {
+                        script.reply_after(1, &reply_at(sn, secs, sn as u8 + 10), after_loss);
+                    }
+                    if secs >= 200 {
+                        heard.push(sn as u8 + 10);
+                        last = last.max(sn);
+                    }
+                }
+                heard[OLD as usize..].sort_unstable();
+                for now in (1_000..=60_000).step_by(500) {
+                    for get in script.gets_out().collect::<Vec<_>>() {
+                        if end != GetOutcome::TimedOut {
+                            script.calling(get, 0).note_end(end);
+                            script.end_leg(get, 0);
+                        }
+                    }
+                    silence_comes(script, now);
+                }
+                assert!(script.gets_over(), "{run}");
+                let next = last + 1;
+                let live = put_at(next, 200 + u64::from(next), next as u8 + 10);
+                script.callback(0)(&live.record());
+                heard.push(next as u8 + 10);
+                let (told, counted) = (delivered.lock().unwrap(), losses.load(Ordering::SeqCst));
+                let is_right = *told == heard && counted == short;
+                wrong.extend((!is_right).then(|| format!("{run}: {counted}, {told:?}")));
+            });
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// As above once the live samples of the new life filled the hold-back and went on: a late sample is of
+/// that life by when it was put, though its number is one either life has. The ones it was put with are
+/// told by their numbers, the history that came short by one, and an old sample tells of neither. Turned red
+/// by the last stamp of the life before let go of as the new one's first sample goes on
+/// (`SourceState::over_at`).
+#[test]
+fn a_late_sample_is_told_from_its_publishers_life_before_once_the_new_one_went_on() {
+    const FROM: u32 = 4;
+    const PUT: u32 = 60;
+    let options = AdvancedSubscriberOptions::new()
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    // The late answer, each its number, when it was put and whether it came after a loss.
+    let cells: [(&str, &[(u32, u64, bool)], u64); 5] = [
+        ("no answer", &[], 1),
+        ("an old answer", &[(0, 100, false), (1, 101, false)], 1),
+        ("a part of an old answer", &[(2, 102, false)], 1),
+        ("a new one that lost its first", &[(2, 202, true)], 2 + 1),
+        (
+            "CONTROL: a new one that lost nothing",
+            &[(2, 202, false)],
+            2,
+        ),
+    ];
+    for (name, answer, short) in cells {
+        counting_in(64 * 1024, &options, |script, delivered, losses| {
+            script.answer_leg(0, 0);
+            for sn in 0..9 {
+                script.callback(0)(&put_at(sn, 100 + u64::from(sn), sn as u8).record());
+            }
+            script.token_callback(0)(LivelinessSample {
+                kind: LivelinessSampleKind::Put,
+                keyexpr: &format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+                token_id: 2,
+            });
+            let live = |sn: u32| {
+                let mut live = put_at(sn, 200 + u64::from(sn), sn as u8 + 10);
+                live.payload = RxBytes::from(vec![sn as u8 + 10; 2000]);
+                script.callback(0)(&live.record());
+            };
+            (FROM..PUT).for_each(live);
+            assert!(
+                delivered.lock().unwrap().len() > 9,
+                "CONTROL: {name}: it went on"
+            );
+            for &(sn, secs, after_loss) in answer {
+                script.reply_after(1, &reply_at(sn, secs, sn as u8 + 10), after_loss);
+            }
+            for now in (1_000..=60_000).step_by(500) {
+                silence_comes(script, now);
+            }
+            assert!(script.gets_over(), "{name}");
+            live(PUT);
+            let heard: Vec<u8> = (0..9).chain((FROM..=PUT).map(|sn| sn as u8 + 10)).collect();
+            assert_eq!(*delivered.lock().unwrap(), heard, "{name}");
+            assert_eq!(losses.load(Ordering::SeqCst), short, "{name}");
+        });
+    }
+}
+
 /// Where a subscriber is behind its publisher, the samples put behind the first of an answer fill the
 /// hold-back and are in the cache's next. What went for the room is asked for from there on, and each sample is
 /// handed on once and in its order, no one of them brought over the link more than twice: live, and by one
