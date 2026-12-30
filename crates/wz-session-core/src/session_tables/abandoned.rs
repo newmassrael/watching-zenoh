@@ -200,3 +200,139 @@ fn lay_for<P: Storage>(keys: &P::Keys, links: usize) -> Option<NonNull<u8>> {
         None
     }
 }
+
+#[cfg(all(test, feature = "storage-profile"))]
+mod tests {
+    use super::*;
+    use crate::bounded::Region;
+    use crate::get_legs::OwedLegs;
+    use crate::key_arena::{KeyArena, LentKeys};
+    use crate::limits::SessionLimits;
+    use std::alloc::Layout;
+
+    /// Links past the first byte of the marks.
+    const LINKS: usize = 10;
+    /// A key arena past its near blocks, which has room beside its keys.
+    const ROOMY: usize = 1 << 15;
+
+    /// A key arena of `BYTES` bytes of blocks, given back as this goes.
+    struct Keys<const BYTES: usize> {
+        lent: LentKeys,
+        at: NonNull<KeyArena<BYTES>>,
+    }
+
+    impl<const BYTES: usize> Keys<BYTES> {
+        fn new() -> Self {
+            let longest = SessionLimits::defaults().max_keyexpr_bytes_held();
+            // SAFETY: the layout is of a type of some bytes; the arena is zero bytes, as one not
+            // yet opened is, and is reached by the space alone until it is given back.
+            unsafe {
+                let at = std::alloc::alloc_zeroed(Layout::new::<KeyArena<BYTES>>());
+                let at = NonNull::new(at.cast()).expect("the test allocator answers");
+                Self {
+                    lent: LentKeys::from(KeyArena::space_at(at, BYTES, longest)),
+                    at,
+                }
+            }
+        }
+    }
+
+    impl<const BYTES: usize> Drop for Keys<BYTES> {
+        fn drop(&mut self) {
+            // SAFETY: allocated by `new` of this layout; the tests declare what counts in the arena
+            // after it, so nothing reads it past here.
+            unsafe {
+                std::alloc::dealloc(self.at.as_ptr().cast(), Layout::new::<KeyArena<BYTES>>())
+            };
+        }
+    }
+
+    /// The counts of `links` places, laid in `keys`.
+    fn laid(keys: &Keys<ROOMY>, links: usize) -> Abandoned {
+        let mut abandoned = Abandoned::default();
+        assert!(abandoned.lay::<Region>(&keys.lent, links), "room for them");
+        abandoned
+    }
+
+    /// A Final owed by each place whose bit `links` sets.
+    fn owed(links: u64) -> OwedLegs<1, 0> {
+        let mut legs = OwedLegs::NONE;
+        legs.owe_links(&[links]);
+        legs
+    }
+
+    /// An id is held until every link its query was asked of sent its Final, one of them past the
+    /// marks' first byte; a link never asked gives nothing back, and a place past the links keeps
+    /// nothing. Turned red by a mark or a count read at another place's, or by a count that a Final
+    /// of a link that owes none lowers.
+    #[test]
+    fn an_id_is_held_until_each_link_that_owes_its_final_sent_it() {
+        let keys = Keys::new();
+        let mut abandoned = laid(&keys, LINKS);
+        assert!(!abandoned.holds(LINKS, 7), "CONTROL: none is over yet");
+        abandoned.count(LINKS, 7, &owed(1 << 1 | 1 << 9 | 1 << LINKS));
+        assert!(!abandoned.holds(LINKS, 8), "CONTROL: another id");
+        for (at, held) in [(2, true), (1, true), (1, true), (9, false)] {
+            abandoned.answered(LINKS, 7, at);
+            assert_eq!(abandoned.holds(LINKS, 7), held, "the Final of place {at}");
+        }
+    }
+
+    /// A link that ended owes nothing more, the others what they owed; the next to stand at its
+    /// place begins with no count of it. Turned red by an end that leaves the place's mark, or by
+    /// counts begun again as the last link left them.
+    #[test]
+    fn a_links_end_lets_go_of_its_ids_and_of_no_other_links() {
+        let keys = Keys::new();
+        let mut abandoned = laid(&keys, LINKS);
+        abandoned.count(LINKS, 7, &owed(1 << 1 | 1 << 9));
+        abandoned.link_ended(LINKS, 1);
+        assert!(abandoned.holds(LINKS, 7), "the other owes its Final");
+        abandoned.answered(LINKS, 7, 9);
+        assert!(!abandoned.holds(LINKS, 7));
+        abandoned.count(LINKS, 8, &owed(1 << 1));
+        assert!(abandoned.holds(LINKS, 8));
+        assert!(!abandoned.holds(LINKS, 7), "of the link that ended");
+    }
+
+    /// An id past eight bits is held with the others of its high byte, and one past sixteen never. A
+    /// count at its end is lowered by no Final, and goes with its link. Turned red by an id counted
+    /// at another high byte's, or by a full count that a Final lowers.
+    #[test]
+    fn an_id_past_a_byte_is_held_by_its_high_one_and_a_full_count_until_its_link_ends() {
+        let keys = Keys::new();
+        let mut abandoned = laid(&keys, 1);
+        abandoned.count(1, 0x0203, &owed(1));
+        assert!(abandoned.holds(1, 0x02ff) && !abandoned.holds(1, 0x0303));
+        assert!(!abandoned.holds(1, 0x0002_0000));
+        abandoned.answered(1, 0x0203, 0);
+        assert!(!abandoned.holds(1, 0x0203));
+        for _ in 0..300 {
+            abandoned.count(1, 7, &owed(1));
+        }
+        for _ in 0..300 {
+            abandoned.answered(1, 7, 0);
+        }
+        assert!(abandoned.holds(1, 7), "how many are owed is not known");
+        abandoned.link_ended(1, 0);
+        assert!(!abandoned.holds(1, 7));
+    }
+
+    /// An arena with no room beside its keys lays none, which refuses the query; keys that lie in no
+    /// arena ask none, and nothing is counted. Turned red by a query asked under a narrow id that
+    /// nothing can hold back, or by a count written where none was laid.
+    #[test]
+    fn an_arena_with_no_room_refuses_and_keys_in_none_count_nothing() {
+        let near = Keys::<2048>::new();
+        let mut abandoned = Abandoned::default();
+        assert!(!abandoned.lay::<Region>(&near.lent, LINKS));
+        let mut abandoned_nowhere = Abandoned::default();
+        assert!(abandoned_nowhere.lay::<Region>(&LentKeys::default(), LINKS));
+        for counts in [&mut abandoned, &mut abandoned_nowhere] {
+            counts.count(LINKS, 7, &owed(1 << 1));
+            counts.answered(LINKS, 7, 1);
+            counts.link_ended(LINKS, 1);
+            assert!(!counts.holds(LINKS, 7));
+        }
+    }
+}

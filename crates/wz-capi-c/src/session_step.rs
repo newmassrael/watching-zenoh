@@ -21,14 +21,6 @@ use crate::result::{
 };
 use crate::sized::{Out, SizedOut};
 
-/// What a step did and left, as the session's handle answers it.
-pub(crate) struct Stepped {
-    pub(crate) next_due_ms: u32,
-    pub(crate) faces_up: u16,
-    pub(crate) writes_not_sent: u32,
-    pub(crate) sends_not_made: u32,
-}
-
 /// The result code of a step: `Z_OK`, or why the session was not stepped.
 pub(crate) fn result_of(stepped: Result<(), StepRefused>) -> ZResult {
     match stepped {

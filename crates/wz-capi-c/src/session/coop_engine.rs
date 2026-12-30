@@ -12,6 +12,8 @@
 
 use wz_capi_coop::arena::{AnyMemory, ArenaRefused, HostPages};
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
+#[cfg(feature = "session-step")]
+use wz_capi_coop::StepReport;
 use wz_capi_coop::{ComposedLinks, CoopDrive, LeaseBesideRead, LeaseTask, OpenError, Session};
 use wz_open_plan::open_plan::{EngineBuild, EngineCarries, OpenPlan, OpenRefusal};
 use wz_open_plan::session_defaults::SessionDefaults;
@@ -504,7 +506,7 @@ impl SessionHandle {
     /// One step of the session on the calling thread, waiting for input at most `timeout_ms`, and
     /// what it did and left (`wz_capi_c_session_step`), or the code it was refused with.
     #[cfg(feature = "session-step")]
-    pub(crate) fn step(&self, timeout_ms: u32) -> Result<crate::session_step::Stepped, ZResult> {
+    pub(crate) fn step(&self, timeout_ms: u32) -> Result<StepReport, ZResult> {
         let step = |by| self.drive.engine_ref().step_reported_by(timeout_ms, by);
         #[cfg(feature = "config-drive")]
         let stepped = match self.drive_thread.as_ref() {
@@ -518,22 +520,15 @@ impl SessionHandle {
         };
         #[cfg(not(feature = "config-drive"))]
         let stepped = step(None);
-        stepped
-            .map(|done| crate::session_step::Stepped {
-                next_due_ms: done.next_due_ms,
-                faces_up: done.faces_up,
-                writes_not_sent: done.writes_not_sent,
-                sends_not_made: done.sends_not_made,
-            })
-            .map_err(|refused| {
-                // The step a session with no drive thread is refused inside its transport's call,
-                // which `DriveThread::refuses_step` answers for one with a drive thread.
-                if self.engine_ref().is_in_program_call() {
-                    crate::result::WZ_CAPI_C_E_STEP_REENTERED
-                } else {
-                    crate::session_step::result_of(Err(refused))
-                }
-            })
+        stepped.map_err(|refused| {
+            // The step a session with no drive thread is refused inside its transport's call,
+            // which `DriveThread::refuses_step` answers for one with a drive thread.
+            if self.engine_ref().is_in_program_call() {
+                crate::result::WZ_CAPI_C_E_STEP_REENTERED
+            } else {
+                crate::session_step::result_of(Err(refused))
+            }
+        })
     }
 
     /// A count of the session's engine, which every declaration of an entity goes through and
