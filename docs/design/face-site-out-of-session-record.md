@@ -152,7 +152,7 @@ rejected one transport-wide send lock for its head-of-line blocking across faces
 | two threads send | a peer's sends share one write buffer and one `_mutex_tx` (`src/transport/common/tx.c` @ `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`), under `_mutex_peer` too (`tx.c` @ `_z_transport_peer_mutex_lock(ztc);`): every send is serial | serial under the session's lock | serial per face |
 | a send while the read runs | the read holds `_mutex_peer` across every peer's processing and its callbacks (`src/transport/unicast/read.c` @ `static z_result_t _zp_unicast_process_peer_event`) | waits for one step of a link; the lock is let go while a record is handed out (`tests/one_lock.rs`) | waits only on the same face's place |
 | a close beside a send | the close is sent under `_mutex_tx` (`tx.c` @ `_z_transport_tx_mutex_lock(ztc, true);`) | the place is a flag no thread holds past the session's lock | the change is left in the place's next word and carried by its holder (`faces.rs` @ `fn carry_next`, `fn after_let_go`): 3.8 (b)'s "written in the face's row, read by its next writer" |
-| a droppable send that finds the place held | dropped for every peer (`tx.c` @ `cong_ctrl == Z_CONGESTION_CONTROL_BLOCK`; `contract-switches.md` C31) | `wz_behind_waiters` | `wz_behind_waiters` |
+| a droppable send that finds the place held | dropped for every peer (`tx.c` @ `cong_ctrl == Z_CONGESTION_CONTROL_BLOCK`; the cell `z_put 0 scene-beside-a-send-that-waits`) | `wz_behind_waiters` | `wz_behind_waiters` |
 
 Both forms keep what zenoh-pico shows a program; the face places add isolation between faces. The
 form is chosen by the target, not by a feature (`build.rs` @ `let one_lock = threads && !face_locks;`,
