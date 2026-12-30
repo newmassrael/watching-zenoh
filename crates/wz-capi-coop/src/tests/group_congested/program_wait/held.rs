@@ -147,6 +147,35 @@ fn puts_of_another_thread_past_a_batch_leave_the_group_what_it_took() {
     }
 }
 
+/// The puts another thread's calls were told taken leave as the session closes with no step between, in
+/// their order and ahead of nothing lost. CONTROL: more than a batch was put, so some are refused, and
+/// none leaves before the close. Turned red by a close that lets go of the batch its group's link holds.
+#[test]
+fn a_close_sends_the_group_what_another_thread_put() {
+    for (congestion, ..) in CLASSES {
+        each_seed(|seed| {
+            let member = Member::over(seed, Some(this_thread));
+            let _ = member.engine.step_reported(0).expect("the member steps");
+            let before = member.stack.took.lock().unwrap().len();
+            let took: Vec<bool> = (0..MANY)
+                .map(|nth| {
+                    let options = PublishOptions::put();
+                    elsewhere(|| publishes(&member.engine, nth, LONG, b"held", options, congestion))
+                })
+                .collect();
+            let held = took.iter().take_while(|took| **took).count();
+            assert!((1..MANY).contains(&held), "CONTROL: {took:?}");
+            assert!(!took[held..].contains(&true), "{took:?}");
+            assert_eq!(member.stack.took.lock().unwrap().len(), before, "CONTROL");
+            SessionDrive::close(&*member.engine);
+            let left = numbers_in(&member.stack.took.lock().unwrap()[before..]);
+            let whole: Vec<usize> = (0..held).collect();
+            assert_eq!(left, whole, "{congestion:?}");
+            member.transport.end_drive(this_thread());
+        });
+    }
+}
+
 /// How many messages of each kind are sent under long keys, and how many bytes longer their keys are,
 /// so they fill more than a batch.
 const MANY: usize = 12;
