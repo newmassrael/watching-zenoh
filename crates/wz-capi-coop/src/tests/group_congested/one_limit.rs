@@ -67,6 +67,8 @@ impl Scene {
                 (peer, at)
             })
             .collect();
+        // A wait nothing ends spends the world's clock, as a host's does.
+        sim.spend_idle_waits();
         Self { sim, member, peers }
     }
 
