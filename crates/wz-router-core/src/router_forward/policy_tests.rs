@@ -299,6 +299,7 @@ fn a_nodes_own_writes_reach_nodes_that_declared_nothing_as_its_policy_says() {
             #[cfg(feature = "link-history-gate")]
             goes: None,
             make: None,
+            apart: false,
         };
         fwd.publish_own("demo/none", b"own", &PublishOptions::put(), &to_peer)
             .expect("a put to one node");

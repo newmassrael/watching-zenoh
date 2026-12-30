@@ -304,7 +304,7 @@ impl<'a> PutOn<'a> {
     /// The caller's report of the put's sends, link by link, to be noted as the put is decided and
     /// sent; `None` for a plain put and for options that state none.
     #[cfg(wz_write_reports)]
-    fn reported(&self) -> Option<link_report::ReportedLegs<'a>> {
+    pub(in crate::engine) fn reported(&self) -> Option<link_report::ReportedLegs<'a>> {
         match self.by {
             PutBy::Options(opts) => opts.link_report,
             #[cfg(wz_kept_reports)]
@@ -955,7 +955,7 @@ impl link_report::ReportedLegs<'_> {
     /// unwritten, and its reaching the peer is not known. One whose own wait for room was spent is
     /// dropped though the link ends for it (`link_report::of_closed`). A send left to wait for room is
     /// not settled here.
-    fn settle_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    pub(in crate::engine) fn settle_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
         at: usize,
         fate: LegFate,
@@ -2037,10 +2037,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     wz_capi_port::StatementNotHonoured::TargetNodes.into()
                 ));
             }
-            // Its router sends the session's publishes to the faces by its own routes, noting no
-            // face a report could name.
-            #[cfg(all(feature = "link-report", feature = "router"))]
-            if router.is_some() && opts.report_refused(false) {
+            // Its router sends the session's publishes to the groups it holds by its own routes,
+            // noting no group a report could name; the session sends them to the faces itself.
+            #[cfg(all(feature = "link-report", feature = "router", feature = "group"))]
+            if router.is_some() && self.routes_groups() && opts.report_refused(false) {
                 return FilteredPut::Sent(Err(
                     wz_capi_port::StatementNotHonoured::LinkReport.into()
                 ));

@@ -5505,10 +5505,10 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// another's callback is told nothing, its sends being made as the outer one ends.
     fn publishing<E>(
         &self,
-        make: Option<&MakesSends<'_, F>>,
+        own: Option<&OwnSends<'_, F>>,
         publish: impl FnOnce(OnTables<'_, C::Read<'_>, F, L, C>) -> Result<(), E>,
     ) -> Result<PublishSends, E> {
-        let scope = local_publish::Scope::enter();
+        let scope = local_publish::Scope::enter(own.is_some_and(|own| own.apart));
         // Declared before the tables are taken, so that it ends after they are let go.
         let deliveries = local_publish::DeliveryScope::enter(self);
         let result = publish(self.on_tables());
@@ -5520,17 +5520,17 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         deliveries.finish();
         let (owed_inside, _) = scope.take::<F>();
         drop(scope);
-        sends.join(self.send_owed(owed, make));
-        let _ = self.send_owed(owed_inside, make);
+        sends.join(self.send_owed(owed, own));
+        let _ = self.send_owed(owed_inside, own);
         result.map(|()| sends)
     }
 
-    /// Make the sends of `owed`, waiting, in order, by `make` where the publisher makes them. What
+    /// Make the sends of `owed`, waiting, in order, by `own` where the publisher makes them. What
     /// their links answered.
     fn send_owed(
         &self,
         owed: Vec<local_publish::Owed<F>>,
-        make: Option<&MakesSends<'_, F>>,
+        own: Option<&OwnSends<'_, F>>,
     ) -> PublishSends {
         let mut sends = PublishSends::default();
         let mut run = Vec::new();
@@ -5538,12 +5538,12 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             match owed {
                 local_publish::Owed::Send(send) => run.push(send),
                 local_publish::Owed::LeftOut(left) => {
-                    self.make_sends(core::mem::take(&mut run), make, &mut sends);
-                    sends.join(self.look_again(left, make));
+                    self.make_sends(core::mem::take(&mut run), own, &mut sends);
+                    sends.join(self.look_again(left, own));
                 }
             }
         }
-        self.make_sends(run, make, &mut sends);
+        self.make_sends(run, own, &mut sends);
         sends
     }
 
@@ -5551,13 +5551,13 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     fn make_sends(
         &self,
         run: Vec<OwedPush<F>>,
-        make: Option<&MakesSends<'_, F>>,
+        own: Option<&OwnSends<'_, F>>,
         sends: &mut PublishSends,
     ) {
         if run.is_empty() {
             return;
         }
-        if let Some(make) = make {
+        if let Some(make) = own.and_then(|own| own.make) {
             return make(run, sends);
         }
         for send in run {
@@ -5570,9 +5570,9 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     fn look_again(
         &self,
         left: handing_over::PassedGateway,
-        make: Option<&MakesSends<'_, F>>,
+        own: Option<&OwnSends<'_, F>>,
     ) -> PublishSends {
-        let scope = local_publish::Scope::enter();
+        let scope = local_publish::Scope::enter(own.is_some_and(|own| own.apart));
         self.on_tables().look_at_left_out(left);
         let (owed, mut sends) = scope.take::<F>();
         drop(scope);
@@ -5580,7 +5580,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             local_publish::Owed::Send(send) => Some(send),
             local_publish::Owed::LeftOut(_) => None,
         });
-        self.make_sends(owed.collect(), make, &mut sends);
+        self.make_sends(owed.collect(), own, &mut sends);
         sends
     }
 
@@ -5777,7 +5777,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         own: &OwnSends<'_, F>,
     ) -> Result<PublishSends, PublishError> {
         let held_back = held_back::HeldBack::of(own);
-        self.publishing(own.make, |on| {
+        self.publishing(Some(own), |on| {
             on.publish_own(keyexpr, payload, options, own.to, held_back)
         })
     }
@@ -5794,7 +5794,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         own: &OwnSends<'_, F>,
     ) -> Result<PublishSends, CodecError> {
         let held_back = held_back::HeldBack::of(own);
-        self.publishing(own.make, |on| {
+        self.publishing(Some(own), |on| {
             on.publish_shm_own(keyexpr, payload, options, own.to, held_back)
         })
     }
@@ -24902,6 +24902,50 @@ mod tests {
         );
     }
 
+    /// A put of the node's own that may be dropped and is offered to each face apart
+    /// (`OwnSends::apart`) is told to its publisher as each link answers it, and each subscriber is
+    /// sent it once. The CONTROL is the same put offered as any is: one encoding serves both faces
+    /// and the publisher is told nothing. Turned red by a put sent apart that leaves as the
+    /// fan-out's shared bytes (`SharedCarrier::sends_unheld`).
+    #[cfg(not(feature = "pubsub-ts-stack"))]
+    #[test]
+    fn a_droppable_local_put_offered_to_each_face_apart_is_told_of() {
+        let (fwd, sinks, _) = clients_subscribed_to("demo/fan", 2);
+        let droppable = PublishOptions::put()
+            .with_locality(wz_session_core::locality::Locality::Remote)
+            .with_congestion_control(wz_session_core::qos::CongestionControl::Drop);
+        for apart in [false, true] {
+            for sink in &sinks {
+                sink.reset();
+            }
+            let encodes = fwd.client_carrier_encodes();
+            let sends = fwd
+                .publish_own(
+                    "demo/fan",
+                    FAN_PAYLOAD,
+                    &droppable,
+                    &OwnSends {
+                        to: None,
+                        #[cfg(feature = "link-history-gate")]
+                        goes: None,
+                        make: None,
+                        apart,
+                    },
+                )
+                .expect("publish");
+            assert_eq!(sends.took, apart, "whether a link's answer was told");
+            assert_eq!(
+                fwd.client_carrier_encodes() - encodes,
+                usize::from(!apart),
+                "apart: {apart}"
+            );
+            assert!(
+                sinks.iter().all(|sink| sink.frame_count() == 1),
+                "apart: {apart}: each subscriber is sent the put once"
+            );
+        }
+    }
+
     /// A Put relayed within the router mesh reaches every child as the same message, re-keyed as a
     /// literal and carrying the hop budget the transit gives it, made of the bytes the Put came as.
     /// Turned red by a transit carrier that keeps the received hop entry beside the new one, drops
@@ -36596,6 +36640,7 @@ mod tests {
                         #[cfg(feature = "link-history-gate")]
                         goes: None,
                         make: None,
+                        apart: false,
                     },
                 ),
             }

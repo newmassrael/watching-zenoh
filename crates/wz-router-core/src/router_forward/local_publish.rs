@@ -61,8 +61,9 @@ use crate::router_locks::RouterLocks;
 use crate::tables_hold::TablesHold;
 
 /// What a publish of the node's own session came to on the links of its faces, the sends that
-/// waited for room included. Told of a publish that may not be dropped: one that may is also sent
-/// as the fan-out's shared bytes, which note nothing here.
+/// waited for room included. Told of a publish that may not be dropped, and of one that may where
+/// it is sent to each face apart ([`OwnSends::apart`]): it is sent as the fan-out's shared bytes
+/// too elsewhere, which note nothing here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PublishSends {
     /// Whether a face's link took it.
@@ -135,6 +136,10 @@ pub struct OwnSends<'a, F: FaceIo> {
     pub goes: Option<&'a dyn Fn(crate::face::FaceId) -> bool>,
     /// Makes the sends that found no room; `None` where each face's own send waits for it.
     pub make: Option<&'a MakesSends<'a, F>>,
+    /// Whether a put that may be dropped is offered to each face as one that may not be is
+    /// ([`FaceIo::try_send_own_put`]), and not as the fan-out's shared bytes, which tell its
+    /// publisher nothing of a face: for a publisher whose caller asks what became of each send.
+    pub apart: bool,
 }
 
 impl<F: FaceIo> OwedPush<F> {
@@ -186,6 +191,9 @@ thread_local! {
     /// What the sends the route running on this thread made at once came to, or `None` outside a
     /// [`Scope`].
     static SENDS: Cell<Option<PublishSends>> = const { Cell::new(None) };
+    /// Whether the route running on this thread offers each face its put apart
+    /// ([`OwnSends::apart`]).
+    static APART: Cell<bool> = const { Cell::new(false) };
     /// The deliveries to the node's own subscribers that the route running on this thread owes, or
     /// `None` outside a [`DeliveryScope`]: inside one, `None` until the first is owed, then the
     /// router's `Vec<OwedDelivery<L>>` for the lock family `L` of the router that owes them, held
@@ -325,14 +333,16 @@ pub(super) struct Scope {
 }
 
 impl Scope {
-    /// Open the span on this thread, or join the one that is open.
-    pub(super) fn enter() -> Self {
+    /// Open the span on this thread, of a put offered to each face `apart` or not, or join the one
+    /// that is open.
+    pub(super) fn enter(apart: bool) -> Self {
         OWED.with(|owed| {
             let mut owed = owed.borrow_mut();
             let outermost = owed.is_none();
             if outermost {
                 *owed = Some(None);
                 SENDS.set(Some(PublishSends::default()));
+                APART.set(apart);
             }
             Self { outermost }
         })
@@ -361,6 +371,7 @@ impl Drop for Scope {
         if self.outermost {
             OWED.with(|owed| *owed.borrow_mut() = None);
             SENDS.set(None);
+            APART.set(false);
         }
     }
 }
@@ -369,6 +380,12 @@ impl Drop for Scope {
 /// push. Any other send is none that is deferred, and the caller makes it as it always did.
 pub(super) fn defers(msg: &NetworkMessage) -> bool {
     matches!(msg, NetworkMessage::Push(_)) && OWED.with(|owed| owed.borrow().is_some())
+}
+
+/// Whether the span open on this thread is of a put offered to each face apart
+/// ([`OwnSends::apart`]).
+pub(super) fn sends_apart() -> bool {
+    APART.get()
 }
 
 /// A link answered `sent` to a push sent inside the span open on this thread, if one is.
@@ -488,7 +505,8 @@ mod tests {
         assert!(!defers(&blocking), "no span is open on the thread");
         assert!(!defers(&droppable), "no span is open on the thread");
 
-        let span = Scope::enter();
+        let span = Scope::enter(true);
+        assert!(sends_apart());
         assert!(defers(&blocking));
         assert!(
             defers(&droppable),
@@ -504,5 +522,6 @@ mod tests {
 
         drop(span);
         assert!(!defers(&blocking), "the span ended with its scope");
+        assert!(!sends_apart(), "and what it said of its put");
     }
 }

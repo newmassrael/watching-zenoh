@@ -40,7 +40,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the session's own legs answer it (`Self::routed_answer`), and refused when the router cannot
     /// build it. A put addressed to one node, by its options or by its publisher's row (`node`),
     /// is sent to that node's face alone, where that node declared its key, and one of a publisher
-    /// whose history gates its links (`gate`) to the faces its gates admit alone.
+    /// whose history gates its links (`gate`) to the faces its gates admit alone. One whose caller
+    /// asks what became of its sends has each face it is sent to noted in that report, as the
+    /// session's own legs note it: its router offers it to each face apart, and makes no send of it.
     pub(in crate::engine) fn route_own_put(
         &self,
         router: &CoopRouter<L, C, Abi>,
@@ -55,8 +57,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_link_pipeline)]
         wait.goes_first(put.by.block_first());
         let failed = core::cell::Cell::new(None);
+        #[cfg(wz_write_reports)]
+        let reported = put.reported();
+        #[cfg(wz_write_reports)]
+        let apart = reported.is_some();
+        #[cfg(not(wz_write_reports))]
+        let apart = false;
         let make = |owed: Vec<OwedPush<CoopFace<L, C, Abi>>>, _: &mut PublishSends| {
-            failed.set(self.owed_legs(put, owed, &wait).or(failed.get()));
+            let run = self.owed_legs(
+                put,
+                owed,
+                &wait,
+                #[cfg(wz_write_reports)]
+                reported.as_ref(),
+            );
+            failed.set(run.or(failed.get()));
         };
         // Asked as the router picks each face.
         #[cfg(feature = "link-history-gate")]
@@ -75,6 +90,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .as_ref()
                 .map(|goes| goes as &dyn Fn(RouterFaceId) -> bool),
             make: Some(&make),
+            apart,
         };
         let remote = opts.clone().with_locality(Locality::Remote);
         #[cfg(feature = "transport-shm")]
@@ -92,7 +108,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .publish_own(keyexpr, put.payload, &remote, &own)
                 .map_err(|_| FanoutError::ExceedsCapacity),
         }?;
-        let answered = self.routed_answer(droppable, &wait, sends, failed.get());
+        let answered = self.routed_answer(droppable && !apart, &wait, sends, failed.get());
         // One of a run that puts what its program held back comes again for the faces it lacked.
         #[cfg(all(feature = "replay-cache", wz_owes_answers))]
         if self.comes_back() {
@@ -104,7 +120,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Send each Push of `owed`, those the router made of `put`, on its face's link, as the
     /// session's own legs are sent (`Self::legs_unheld`): each pass asks every face left for room
     /// once, under its send place alone, and the wait between them holds nothing. What the last one
-    /// that failed came to, if one did; the rest is told to `wait`.
+    /// that failed came to, if one did; the rest is told to `wait`, and each face's to `report`.
     #[cold]
     #[inline(never)]
     fn owed_legs(
@@ -112,6 +128,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: &PutOn<'_>,
         owed: Vec<OwedPush<CoopFace<L, C, Abi>>>,
         wait: &SendWait,
+        #[cfg(wz_write_reports)] report: Option<&link_report::ReportedLegs<'_>>,
     ) -> Option<FanoutError> {
         #[cfg(not(all(feature = "replay-cache", wz_owes_answers)))]
         let _ = put;
@@ -126,12 +143,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .collect();
         #[cfg(all(feature = "replay-cache", wz_owes_answers))]
         if self.answered.asks() {
-            let mut reached = DroppedOn::none(0);
-            for leg in &legs {
-                reached.insert(leg.face.face().row());
-            }
+            let mut reached = Self::rows_of(&legs);
             self.narrow_put(put.left_by(), &mut reached);
             legs.retain(|leg| reached.contains(leg.face.face().row()));
+        }
+        #[cfg(wz_write_reports)]
+        if let Some(report) = report {
+            if let Some(core) = self.live() {
+                core.0.note_reached(report, &Self::rows_of(&legs));
+            }
         }
         let sender = self.chain_sender();
         let mut kept = None;
@@ -151,12 +171,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     no_room.insert(at);
                     continue;
                 }
-                let sent = self.owed_leg(leg, spent, again, sender, wait);
+                let sent = self.owed_leg(
+                    leg,
+                    spent,
+                    again,
+                    sender,
+                    wait,
+                    #[cfg(wz_write_reports)]
+                    report,
+                );
                 if sent.fate == LegFate::NoRoom {
                     no_room.insert(at);
                 }
                 wait.failed_on(sent.failed);
                 kept = sent.failed.or(kept);
+            }
+            #[cfg(wz_write_reports)]
+            if let Some(report) = report {
+                report.left_waiting(no_room, spent);
             }
             kept
         };
@@ -174,6 +206,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
+    /// The rows of the faces `legs` go to.
+    #[cfg(any(wz_write_reports, all(feature = "replay-cache", wz_owes_answers)))]
+    fn rows_of(legs: &[OwedLeg<L, C, Abi>]) -> DroppedOn {
+        let mut rows = DroppedOn::none(0);
+        for leg in legs {
+            rows.insert(leg.face.face().row());
+        }
+        rows
+    }
+
     /// One pass's send of `leg` under its face's send place, named `sender`'s, whose chain the link
     /// keeps until the next: a send that asks its link for room once, or, the wait `spent`, one that
     /// settles its want as the put's congestion control and the session's expiry policy say.
@@ -184,12 +226,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         again: Option<&Again>,
         sender: u64,
         wait: &SendWait,
+        #[cfg(wz_write_reports)] report: Option<&link_report::ReportedLegs<'_>>,
     ) -> LegSent {
         let (ask, room) = match spent {
             true => (EgressAsk::Qos, RoomAsk::Spent),
             false if leg.admitted => (EgressAsk::Qos, RoomAsk::Tries),
             false => (EgressAsk::Admission, RoomAsk::Tries),
         };
+        #[cfg(wz_write_reports)]
+        let at = leg.face.face().row();
         let same_link = leg.face.face().link_since() == leg.link;
         let sent = leg.push.take().filter(|_| same_link).and_then(|push| {
             leg.face.send_as(sender, |actions| {
@@ -242,6 +287,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 actions.set_room_ask(before);
                 // The link counts what it lost past the wait itself.
                 let sent = super::push::leg_sent(actions, sent, false);
+                #[cfg(wz_write_reports)]
+                if let Some(report) = report {
+                    report.settle_on(at, sent.fate, sent.failed, actions);
+                }
                 wait.answered(sent.fate, chain, || actions.kept_chain_sent(sender));
                 sent
             })
@@ -249,6 +298,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A face with no link, or another than the put was routed to: a link gone in the wait is
         // told by the wait (`SendWait::lost`).
         sent.unwrap_or_else(|| {
+            #[cfg(wz_write_reports)]
+            if let Some(report) = report {
+                report.settle(at, link_report::LinkOutcome::Aborted);
+            }
             let failed = match again {
                 None => super::push::leg_failure(
                     SendWireError::TransportUnavailable,
@@ -262,16 +315,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// What a put its router routed is answered: what the session's own legs on its faces answer
     /// (`SendWait::answer`), by `wait` and `failed`, what the sends the session made came to, and
-    /// `in_route`, what those the router made as it routed did. A `droppable` one is answered as
-    /// sent: no one is owed it, and its router does not tell every link that took it.
+    /// `in_route`, what those the router made as it routed did. One whose router does not tell every
+    /// link that took it (`untold`), as of one that may be dropped and is not offered to each face
+    /// apart, is answered as sent: no one is owed it.
     fn routed_answer(
         &self,
-        droppable: bool,
+        untold: bool,
         wait: &SendWait,
         in_route: PublishSends,
         failed: Option<FanoutError>,
     ) -> Result<usize, FanoutError> {
-        if droppable {
+        if untold {
             return Ok(0);
         }
         wait.routed(in_route.took);

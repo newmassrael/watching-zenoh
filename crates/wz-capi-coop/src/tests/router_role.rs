@@ -1771,6 +1771,90 @@ fn the_nodes_own_put_a_face_never_takes_is_answered_as_it_rides() {
     }
 }
 
+/// A put of the hub's own that asks what became of its sends names each face its router picked, by
+/// the node there and what the face's link made of it, whether the put may be dropped or not: C and
+/// D, which declared the key, once each, taken while both have room and C's dropped once its link
+/// has had none for the put's wait. B, which declared nothing, is sent nothing and named nowhere.
+/// The answer beside the report is the one a put with no report has. Turned red by a report the
+/// routed legs do not fill (`Session::owed_legs`), by a put that may be dropped left to the
+/// router's shared bytes (`OwnSends::apart`: none is named), or by a leg given up that is left as
+/// one its link's end cut off (`ReportedLegs::left_waiting`).
+#[cfg(all(feature = "link-report", feature = "query"))]
+#[test]
+fn the_nodes_own_puts_report_names_each_face_its_router_picked() {
+    use wz_capi_port::FanoutError;
+    use wz_session_core::link_report::LinkOutcome;
+    // Each put's wait, short of a link's lease in every put together.
+    const WAIT_US: u64 = 20_000;
+    for (congestion, told) in [
+        (CongestionControl::Block, Err(FanoutError::TookInPart)),
+        (CongestionControl::Drop, Ok(0)),
+    ] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let keeps = short_lanes().with(|config| CoopConfig {
+                tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                    expiry_keeps_session: true,
+                    wait_before_close_us: WAIT_US,
+                    ..config.tx_queue
+                },
+                ..config
+            });
+            let (hub, hub_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), keeps));
+            let _b = client(&sim, 3, 0xb2, &hub_at);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            let d = client(&sim, 5, 0xd4, &hub_at);
+            sim.turns_until("the hub to hold B, C and D", || hub.faces_up() == 3);
+            assert_eq!(hub.route_faces(), 3, "the router holds the three faces");
+            let _at_c = hearing(&c, KEY);
+            let at_d = hearing(&d, KEY);
+            sim.turns_to_rest();
+            let put = |payload: &[u8]| {
+                let report = super::Reported::with_room(4);
+                let sent = hub.publish_on_wire_all(
+                    KEY,
+                    &WireKey::literal(),
+                    payload,
+                    &PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(congestion)
+                        .with_link_report(&report),
+                );
+                let mut named: Vec<_> = (report.entries().iter())
+                    .map(|entry| (entry.1, entry.2))
+                    .collect();
+                named.sort_by_key(|entry| entry.0 != config_zid(0xc3));
+                (sent, named)
+            };
+            let named = |of_c| {
+                vec![
+                    (config_zid(0xc3), of_c),
+                    (config_zid(0xd4), LinkOutcome::Sent),
+                ]
+            };
+            let case = format!("{congestion:?}, seed {seed:#x}");
+            assert_eq!(put(b"own"), (Ok(0), named(LinkOutcome::Sent)), "{case}");
+            let hub_addr: SocketAddr = hub_at
+                .trim_start_matches("tcp/")
+                .parse()
+                .expect("the hub's endpoint names its address");
+            let to_c = sim
+                .dialled_from(host(4), hub_addr)
+                .expect("CONTROL: C dialled the hub");
+            sim.withhold_room(to_c);
+            let puts: Vec<_> = (0..LONG_PUTS).map(|n| put(&long_payload(n))).collect();
+            assert_eq!(
+                puts.last(),
+                Some(&(told, named(LinkOutcome::Dropped))),
+                "{case}: {puts:?}"
+            );
+            sim.turns_until("D to hear every put", || {
+                at_d.lock().unwrap().len() == LONG_PUTS + 1
+            });
+        });
+    }
+}
+
 /// The key C puts on for B to hear, over the face the hub's router holds to B.
 #[cfg(all(wz_face_joins, feature = "connectivity"))]
 const KEY_BACK: &str = "demo/back";
