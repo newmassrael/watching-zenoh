@@ -649,8 +649,12 @@ struct StepWalk {
 
 /// When the JOIN owed at `due_ms` leaves under the holder `H`: then, or at once under one whose own
 /// sends take none ahead (`GroupHost::JOINS_AHEAD`), which would lose what they say till then.
-fn answer_due_ms<L: GroupLink + ?Sized, H: GroupHost<L>>(due_ms: u64) -> u64 {
-    if H::JOINS_AHEAD || due_ms == u64::MAX {
+/// What asks a node again (`owed` of none) loses nothing by its time.
+fn answer_due_ms<L: GroupLink + ?Sized, H: GroupHost<L>>(
+    due_ms: u64,
+    owed: impl FnOnce() -> bool,
+) -> u64 {
+    if H::JOINS_AHEAD || !owed() {
         due_ms
     } else {
         0
@@ -1265,7 +1269,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         if let Some(soon) = members.tells_owed_join() {
             parts.host.join_awaited(soon);
         }
-        self.answer_due_ms = answer_due_ms::<L, H>(members.join_due_ms());
+        self.answer_due_ms = answer_due_ms::<L, H>(members.join_due_ms(), || members.owes_join());
         // What the reads brought, a member's lapse or a chain's deadline, may come before what was
         // held, as may the first of those the walk left. A datagram the socket keeps is read on at
         // once.
@@ -1484,7 +1488,10 @@ where
                     if self.step.holds_whole_unit() && sink.takes_another() && self.read(sink) {
                         return true;
                     }
-                    let answer_due_ms = answer_due_ms::<L, H>(self.parts.table.join_due_ms());
+                    let answer_due_ms =
+                        answer_due_ms::<L, H>(self.parts.table.join_due_ms(), || {
+                            self.parts.table.owes_join()
+                        });
                     let walk = &mut self.step.walk;
                     if walk.run == StepRun::Held {
                         return false;
@@ -1510,7 +1517,10 @@ where
                     sink.waits();
                     // A JOIN the reads of the run came to owe later is sent by the next step, so no
                     // wait lasts past its time.
-                    let answer_due_ms = answer_due_ms::<L, H>(self.parts.table.join_due_ms());
+                    let answer_due_ms =
+                        answer_due_ms::<L, H>(self.parts.table.join_due_ms(), || {
+                            self.parts.table.owes_join()
+                        });
                     let walk = &self.step.walk;
                     let answer_us =
                         (answer_due_ms.saturating_sub(walk.now_ms)).saturating_mul(1000);
