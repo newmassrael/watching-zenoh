@@ -326,7 +326,7 @@ mod row_site;
 struct GroupLegs<'a> {
     put: &'a GroupPut<'a>,
     /// The groups the put's reach takes it to, `None` for every group.
-    reached: Option<super::filter_scope::GroupPlaces>,
+    reached: Option<&'a super::filter_scope::GroupPlaces>,
     /// The one wait of a put that may be dropped.
     drops: Drops<'a>,
     /// The name of its sends (`Session::chain_sender`).
@@ -334,12 +334,24 @@ struct GroupLegs<'a> {
     sender: u64,
 }
 
+/// What the first pass of a put over its groups, made with no wait, leaves to the wait of those that
+/// had no room (`Session::groups_lacked_room`).
+#[cfg(all(wz_face_places, wz_send_waits, feature = "group"))]
+struct GroupsFirst {
+    /// The put's one wait where it may be dropped.
+    began: DropWait,
+    /// How many fragments left of the furthest chain a group keeps for the put, `None` where none
+    /// does.
+    chain: core::cell::Cell<Option<usize>>,
+    /// The name of the put's sends (`Session::chain_sender`).
+    sender: u64,
+}
+
 /// Which pass of a put over its groups one is, and where it says what became of its legs.
 #[cfg(all(wz_face_places, wz_send_waits, feature = "group"))]
 #[derive(Clone, Copy)]
 enum GroupsPass<'a> {
-    /// The first, made with no wait: it keeps how many fragments left of the furthest chain a group
-    /// keeps for the put, `None` where none does.
+    /// The first, made with no wait: it keeps [`GroupsFirst::chain`].
     First(&'a core::cell::Cell<Option<usize>>),
     /// One of the put's wait, to the groups named, or to every one.
     Waits(&'a super::room_wait::SendWait, Option<&'a super::Again>),
@@ -431,7 +443,7 @@ impl<'a> GroupsBehind<'a> {
     /// The groups `left` names, on which the first pass of `put` came to `sent`, waited for in `wait`.
     pub(super) fn of(
         put: &'a GroupPut<'a>,
-        reached: Option<super::filter_scope::GroupPlaces>,
+        reached: Option<&'a super::filter_scope::GroupPlaces>,
         wait: &'a super::room_wait::SendWait,
         left: &GroupsLeft,
         sent: GroupsSent,
@@ -28364,30 +28376,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> GroupsSent {
         let refused = &mut left.refused;
         #[cfg(wz_send_waits)]
-        let (sender, ask) = (self.chain_sender(), RoomAsk::Tries);
+        let ask = RoomAsk::Tries;
         #[cfg(not(wz_send_waits))]
         let ask = RoomAsk::Waits;
-        // The rest of the wait is made once a group had no room (`Self::groups_until_room`), so none of
-        // it lies under a send.
-        let began = DropWait::carrying(put.payload.len());
+        // The rest of the wait is made once a group had no room (`Self::groups_lacked_room`), and the
+        // calls that need it are handed what makes it, so none of it lies under a send.
         #[cfg(wz_send_waits)]
-        let chain = core::cell::Cell::new(None);
-        let legs = GroupLegs {
-            put,
-            reached,
-            drops: droppable.then_some(&began),
-            #[cfg(wz_send_waits)]
-            sender,
+        let first = GroupsFirst {
+            began: DropWait::carrying(put.payload.len()),
+            chain: core::cell::Cell::new(None),
+            sender: self.chain_sender(),
         };
         #[cfg(wz_send_waits)]
-        if sender == 0 {
-            return self.groups_in_a_callback(&legs, refused);
+        if first.sender == 0 {
+            return self.groups_in_a_callback(put, droppable, reached.as_ref(), refused);
         }
+        #[cfg(wz_send_waits)]
+        let began = &first.began;
+        #[cfg(not(wz_send_waits))]
+        let began = &DropWait::carrying(put.payload.len());
+        let legs = GroupLegs {
+            put,
+            reached: reached.as_ref(),
+            drops: droppable.then_some(began),
+            #[cfg(wz_send_waits)]
+            sender: first.sender,
+        };
         let sent = self.group_pass(
             &legs,
             ask,
             #[cfg(wz_send_waits)]
-            GroupsPass::First(&chain),
+            GroupsPass::First(&first.chain),
             GroupsSent::NONE,
             refused,
             #[cfg(wz_send_waits)]
@@ -28396,25 +28415,70 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_send_waits)]
         if !refused.is_empty() {
             if self.program_drives() && !self.comes_back() {
-                return self.groups_refuse(&legs, sent, refused);
+                return self.groups_refuse(put, droppable, sent, refused);
             }
             #[cfg(feature = "multicast-beside-unicast")]
             if left.beside && !self.waits_for_no_room() {
-                left.sender = sender;
+                left.sender = first.sender;
                 return sent;
             }
-            let found = core::mem::replace(refused, DroppedOn::none(0));
-            return self.groups_until_room(&legs, sent, chain.get(), &found, refused);
+            return self.groups_lacked_room(
+                put,
+                reached.as_ref(),
+                droppable,
+                &first,
+                sent,
+                refused,
+            );
         }
         sent
     }
 
-    /// The legs of `legs` on the session's reader, which waits for no room and comes back to none: each
-    /// group asked as the last pass of a wait asks, those a send stands ahead of it on once more.
+    /// The put `put` on the groups `refused` names, which had no room for it on its first pass over
+    /// `reached` (`Self::put_on_group_rows`), which came to `sent` and left `first`
+    /// (`Self::groups_until_room`).
     #[cfg(all(wz_face_places, wz_send_waits, feature = "group"))]
     #[cold]
     #[inline(never)]
-    fn groups_in_a_callback(&self, legs: &GroupLegs<'_>, refused: &mut DroppedOn) -> GroupsSent {
+    fn groups_lacked_room(
+        &self,
+        put: &GroupPut<'_>,
+        reached: Option<&super::filter_scope::GroupPlaces>,
+        droppable: bool,
+        first: &GroupsFirst,
+        sent: GroupsSent,
+        refused: &mut DroppedOn,
+    ) -> GroupsSent {
+        let legs = GroupLegs {
+            put,
+            reached,
+            drops: droppable.then_some(&first.began),
+            sender: first.sender,
+        };
+        let found = core::mem::replace(refused, DroppedOn::none(0));
+        self.groups_until_room(&legs, sent, first.chain.get(), &found, refused)
+    }
+
+    /// The put `put` on the groups of `reached` on the session's reader, which waits for no room and
+    /// comes back to none: each group asked as the last pass of a wait asks, those a send stands ahead
+    /// of it on once more.
+    #[cfg(all(wz_face_places, wz_send_waits, feature = "group"))]
+    #[cold]
+    #[inline(never)]
+    fn groups_in_a_callback(
+        &self,
+        put: &GroupPut<'_>,
+        droppable: bool,
+        reached: Option<&super::filter_scope::GroupPlaces>,
+        refused: &mut DroppedOn,
+    ) -> GroupsSent {
+        let began = DropWait::carrying(put.payload.len());
+        let legs = &GroupLegs {
+            put,
+            reached,
+            drops: droppable.then_some(&began),
+            sender: 0,
+        };
         let mut behind = DroppedOn::none(0);
         let chain = core::cell::Cell::new(None);
         let (pass, first) = (GroupsPass::First(&chain), GroupsSent::NONE);
@@ -28426,7 +28490,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         sent
     }
 
-    /// The put of `legs`, whose first pass came to `first`, refused on the groups `refused` names in a
+    /// The put `put`, whose first pass came to `first`, refused on the groups `refused` names in a
     /// session its program steps, as its links refuse it (`Self::passes_until_room`): the program may
     /// make it again, so no pass cuts what a group's link keeps of its chain. A put that may be
     /// dropped, and one another group took, is counted lost on each of them, and the set let go.
@@ -28435,20 +28499,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn groups_refuse(
         &self,
-        legs: &GroupLegs<'_>,
+        put: &GroupPut<'_>,
+        droppable: bool,
         first: GroupsSent,
         refused: &mut DroppedOn,
     ) -> GroupsSent {
-        let (why, settled) = match legs.drops {
-            Some(_) => (FanoutError::HeldConduit, true),
-            None => (FanoutError::NoRoom, first.took),
+        #[cfg(not(wz_write_reports))]
+        let _ = put;
+        let (why, settled) = if droppable {
+            (FanoutError::HeldConduit, true)
+        } else {
+            (FanoutError::NoRoom, first.took)
         };
         let leg = GroupsSent::row(Err(why), false);
         let mut from = 0;
         while let Some(at) = refused.next_from(from) {
             from = at.saturating_add(1);
             #[cfg(wz_write_reports)]
-            Self::note_group(legs.put, at, Some(&leg));
+            Self::note_group(put, at, Some(&leg));
             #[cfg(feature = "call-cause")]
             self.note_unsent_at(at, why);
         }

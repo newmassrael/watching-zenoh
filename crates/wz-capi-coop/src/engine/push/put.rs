@@ -4032,7 +4032,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // failure would, a drop told answered as sent where a face or a group took the put.
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast", wz_send_waits))]
         if left.sender != 0 {
-            let mut behind = GroupsBehind::of(&group_put, groups_to, &wait, &left, sent);
+            let mut behind = GroupsBehind::of(&group_put, groups_to.as_ref(), &wait, &left, sent);
             let faces = self.legs_beside_groups(Leg::Taken(&leg), &reached, &wait, &mut behind);
             let groups = wait.beside(behind.sent);
             self.count_groups_refused(wait.took(), &mut behind.refused);
