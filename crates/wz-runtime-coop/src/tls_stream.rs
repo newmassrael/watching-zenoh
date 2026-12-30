@@ -1951,7 +1951,9 @@ mod tests {
         let unread = TlsDial::new(Meets, Dates(Err(Fault)))
             .closing_at_expiry(WALL)
             .with_accept(accept);
-        assert_eq!(unread.dial(to).err(), Some(LinkOpenError::Refused));
+        // Told by its kind, in a build that keeps one (`call-cause`).
+        let refused = LinkOpenError::Refused.told_by(|| LinkCause::new(LinkCauseKind::Secure, 0));
+        assert_eq!(unread.dial(to).err(), Some(refused));
         let listener = unread.listener(Taking).expect("a listener");
         assert!(
             listener
