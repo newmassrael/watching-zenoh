@@ -247,8 +247,8 @@ use wz_runtime_core::error::SpawnRefusal;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::declare::remote::KeyRule;
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
-use wz_session_core::diag::Doublings;
 #[cfg(feature = "listen")]
+use wz_session_core::diag::Doublings;
 #[cfg(any(feature = "publish-target", feature = "query"))]
 use wz_session_core::diag::SharedDoublings;
 #[cfg(all(feature = "shared-key-ids", feature = "group"))]

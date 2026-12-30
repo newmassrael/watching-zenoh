@@ -5827,8 +5827,8 @@ mod sessions {
     /// A write that asks its own report alone reads no route while no link is there to take it, a
     /// session's put and delete and a put that states a retry alike, and is `Z_OK` as its upstream
     /// twin is; a publisher's put, which nothing matches, reads held back. The CONTROL is the same
-    /// writes with a node linked: each reads sent. Turned red by a write that reads sent with no link up, and by
-    /// one refused for a report its program did not ask (`LinkReport::goes_without`).
+    /// writes with a node linked: each reads sent. Turned red by a write that reads sent with no link
+    /// up, and by one refused for a report its program did not ask (`LinkReport::goes_without`).
     #[cfg(feature = "publication-fallback")]
     #[test]
     fn a_write_that_asks_its_own_report_alone_reads_no_route_with_no_link_up() {
