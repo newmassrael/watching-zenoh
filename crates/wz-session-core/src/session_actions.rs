@@ -14278,6 +14278,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// Send what other threads left the program's step on a link it steps
+    /// ([`crate::link::BoxedLinkDriver::left_to_step`]): the batches their messages lie in, in the
+    /// order of the conduits, behind what the link kept before them. Made under the hold the link's
+    /// sends are made under, on the thread the program steps the session on. A window the caller
+    /// holds open is its stop's to send.
+    #[cfg(all(feature = "app-link", feature = "transport-batching"))]
+    #[cold]
+    #[inline(never)]
+    pub fn step_writes(&self) {
+        if !self.tx.conduits.caller_window_open() {
+            self.flush_open_batch();
+        }
+        if let Some(link) = self.link.tx.hold() {
+            crate::link::BoxedLinkDriver::step_writes(&*link);
+        }
+    }
+
     /// Whether the host refused the link a datagram since [`Self::take_refused_send`] was last
     /// asked: what the interface it was to leave by came to is then to be asked.
     #[cfg(feature = "session-multicast")]

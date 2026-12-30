@@ -1258,7 +1258,8 @@ pub struct ze_advanced_subscriber_options_t {
     pub history: ze_advanced_subscriber_history_options_t,
     /// Lost-sample-recovery settings.
     pub recovery: ze_advanced_subscriber_recovery_options_t,
-    /// Timeout for history / recovery queries; `0` = use the default.
+    /// How long a history or recovery query waits with no answer, from the last one that came; `0` =
+    /// use the default.
     pub query_timeout_ms: u64,
     /// Announce this subscriber through liveliness.
     pub subscriber_detection: bool,

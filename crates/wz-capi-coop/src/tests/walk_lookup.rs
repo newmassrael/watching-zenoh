@@ -57,6 +57,7 @@ fn looking_as(sim: &Sim, after_loss: bool, names_session: bool) -> crate::tests:
                 ),
                 sockets: LookSockets {
                     interface: None,
+                    of_locator: false,
                     ttl: None,
                     loopback: MulticastLoopback::OsDefault,
                 },

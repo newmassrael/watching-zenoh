@@ -1436,8 +1436,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// Whether the read of this sink's link stops before its next record
-    /// (`Session::reads_stop_for_room`). A group's read stops at a Request alone
-    /// (`Session::group_leaves_request`).
+    /// (`Session::reads_stop_for_room`). A group's read never stops for room.
     #[cfg(wz_owes_answers)]
     fn stops_for_room(&self) -> bool {
         #[cfg(feature = "group")]
@@ -1457,9 +1456,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// Keep `to`, the Final of a Request this sink's read refused for want of a row, in the mark of
     /// its face (`owed::OwedAnswers::keep_refused`), with no lock and no wait: sent with what else
     /// the reader owes the face's link (`Session::send_answers_owed`), and the link's read stopped
-    /// until it is (`Session::reads_stop_for_room`). A group's read stops at the Request after the one
-    /// that took the last slot (`Session::group_leaves_request`), and where it may not, one with no
-    /// slot is dropped and counted as the group's congestion drops a reply.
+    /// until it is (`Session::reads_stop_for_room`). One a group's mark has no slot for is dropped
+    /// and counted as its congestion drops a reply.
     #[cfg(wz_owes_answers)]
     fn keep_refused(&self, to: wz_session_core::query_plane::UnsentFinal) {
         debug_assert_eq!(
@@ -4224,17 +4222,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// end of the declarations stops no read before the Request it has wait. The read stops at one
     /// left (`Session::reads_stop_for_room`), as zenoh's waits in the send of the answer before it
     /// (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `callback.handle_message(msg)`).
-    /// A group's keeps none, and is left where the group has no place for the Final of one refused
-    /// (`Session::group_leaves_request`).
     #[cfg(wz_owes_answers)]
     fn leaves_request(&mut self, wire: usize) -> bool {
         let row = self.row;
-        #[cfg(feature = "group")]
-        if let Some(group) = &self.group {
-            let leaves = self.engine.group_leaves_request(row);
-            group.notes.stop_read(leaves);
-            return leaves;
-        }
         // The room of one the walk was let on to and did not hand is given back first.
         self.give_room_back();
         let leaves = self.keeps_next_request() && {
@@ -14402,7 +14392,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let turned = self.group_turn(face, &mut held.0, &mut RowWalk::new(None), now_us);
                 if self.owns_now(owned.at, member, run) {
                     // A turn that joined the group again may have been given the number of the
-                    // socket it closed.
+                    // socket it closed, and one that laid its link again was.
+                    let pump = held.0.rx_mut().pump_mut();
+                    if pump.is_some_and(super::group::GroupPump::take_laid_again) {
+                        owned.forget();
+                    }
                     if !owned.is_of(link()) || self.group_entry(face, &held.0) != Some(on) {
                         gone.lend(owned.at);
                     } else {
@@ -17493,6 +17487,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.requests_kept.let_go_input(kept);
             return false;
         };
+        // As a link's step does (`Self::step_front`). No fact of the row says whether its group is
+        // owed a write, so the place is asked.
+        #[cfg(feature = "app-transport")]
+        if self.program_drives() {
+            self.write_left(face);
+        }
         // A burst read to its bound leaves the group's mark of input for the next read's
         // wait, so that read does not wait for what the socket already holds. A read that does
         // not wait in the group's receive steps it by the run of no wait, the one loop of both. A
@@ -17518,11 +17518,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             _ if single => (core::num::NonZeroUsize::MIN, now_us),
             _ => (pump.most(), now_us),
         };
-        // Said again by the walk where it stands there still.
-        #[cfg(wz_owes_answers)]
-        if pump.read_stopped() {
-            pump.notes().stop_read(false);
-        }
         let units = self.step_group(face, slot, most, now_us, deadline_us, leaves);
         // A library whose program steps its reads is told what each read took
         // (`Session::read_took`). A group's walk that read none tells no flow: a single read
@@ -17539,21 +17534,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The walk's tail arms the row's pump with what the step and the answer after it left, as
         // a link's walk arms its pump (`Self::walk`).
         if let Some(pump) = slot.rx().group() {
-            // A Final that left since the read stopped freed the place the Request it left waits for.
-            #[cfg(wz_owes_answers)]
-            let goes_on = pump.read_stopped() && !face.words.owes.word().finals_full();
-            #[cfg(not(wz_owes_answers))]
-            let goes_on = false;
-            self.arm_pump(face, if goes_on { 0 } else { pump.due_us() });
+            self.arm_pump(face, pump.due_us());
         }
         // What the step left of the datagrams kept is no wait's to find.
         #[cfg(wz_reads_on)]
-        if self.keeps_group_input(face)
-            && !slot
-                .rx()
-                .group()
-                .is_some_and(super::group::GroupPump::read_stopped)
-        {
+        if self.keeps_group_input(face) {
             self.arm_pump_earlier(face, 0);
         }
         units != 0
@@ -17846,7 +17831,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // group due again within its tick (`group::GroupPump::due_us`).
         let owes = pump.owes_sends(now_us);
         // Ahead of the place and the lock, so no sender waits for what the system is asked.
-        pump.look_at_interface(now_us);
+        let laid_again = pump.look_at_interface(now_us);
         #[cfg(test)]
         if owes {
             self.takes.group_step_waits.fetch_add(1, Ordering::Relaxed);
@@ -17855,6 +17840,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let held = owes.then(|| self.group_row_place(face)).flatten();
         #[cfg(feature = "threads")]
         let core = self.lock();
+        #[cfg(feature = "connectivity")]
+        if let Some(from) = laid_again {
+            pump.sent_from(from);
+        }
+        #[cfg(not(feature = "connectivity"))]
+        let _ = laid_again;
         // SAFETY: in the one-lock form the session's lock is held from here until the first
         // record the step read is handed out or the first wait in the group's receive, and the
         // step lets go of the hold taken with this key before either: its own sends are made, and
@@ -20165,6 +20156,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "router", wz_runtime_link_owes))]
         let owed_write = face.site.facts().owes_write();
         pump_of(slot)?;
+        // What other threads sent leaves first and in every step, one that then reads its input too:
+        // the step is all that writes the link.
+        #[cfg(feature = "app-transport")]
+        if face.site.facts().owes_write() && self.program_drives() {
+            self.write_left(face);
+        }
         // A word to be read anew reads as due at once (`wait_due_ms`), which this step reads.
         #[cfg(all(test, any(feature = "listen", feature = "group")))]
         if wz_session_core::due_word::wait_due_ms(&face.words.due_word.0) == 0 {
@@ -20274,6 +20271,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_owes_answers)]
             hands_kept: served.hands_kept,
         })
+    }
+
+    /// Send what other threads left the program's step on the link of `face`, or on its group: a
+    /// value, a get, a declaration or a reply, each in the batch the row's send place holds
+    /// (`SessionLinkActions::step_writes`). The place is waited for: no send of a session its
+    /// program steps waits under it, and one passed over here would leave the messages before it to
+    /// a later step than the next.
+    #[cfg(feature = "app-transport")]
+    #[cold]
+    #[inline(never)]
+    fn write_left(&self, face: &DirectFace<L, C, Abi>) {
+        let turn = self.place_turn();
+        let mut send = face.site.hold_send_under(turn.key());
+        match send.as_mut().and_then(|send| send.tx()).map(|tx| &tx.part) {
+            Some(RowTx::Link(session)) => session.actions.step_writes(),
+            #[cfg(feature = "group")]
+            Some(RowTx::Group(group)) => group.step_writes(),
+            None => {}
+        }
     }
 
     /// Serve what `face` owes before its input is read, its word `debts` read once by the walk
@@ -21242,38 +21258,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Lend::Empty => Some(0),
             }
         })
-    }
-
-    /// Whether the read of the group in the row `face` leaves the Request it came to in the datagram
-    /// the group's transport keeps: each place the row has for the Final of a refused Request is taken
-    /// (`owed::Debts::finals_full`), so the Final of one refused now would be lost and its requester
-    /// wait out its own time. Until the first of them leaves, for the session's wait for room at most:
-    /// a socket that takes nothing for that long stops the read of the group no longer
-    /// (docs/design/reader-stops-for-room.md, section "A group's read stops at a Request").
-    #[cfg(all(wz_owes_answers, feature = "group"))]
-    #[inline(always)]
-    fn group_leaves_request(&self, face: &DirectFace<L, C, Abi>) -> bool {
-        if !face.words.owes.word().finals_full() {
-            face.end_owed_wait();
-            return false;
-        }
-        cold_path();
-        self.group_waits_for_finals(face)
-    }
-
-    /// [`Self::group_leaves_request`] with every place taken: whether the wait for one, begun here
-    /// where none was under way, goes on.
-    #[cfg(all(wz_owes_answers, feature = "group"))]
-    #[inline(never)]
-    fn group_waits_for_finals(&self, face: &DirectFace<L, C, Abi>) -> bool {
-        let now_us = self.due.now_us();
-        let progress = &face.words.progress;
-        if !face.words.owes.word().waits_room() {
-            face.words.owes.begin_wait();
-            progress.rests_anew();
-            progress.stands_at(0, now_us);
-        }
-        progress.left_us(self.owed_wait_us, now_us) != 0
     }
 
     /// Whether the read of a link whose face owes `debts` stops before its next record, the
@@ -27624,20 +27608,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "std",
         feature = "group",
         feature = "app-transport",
-        any(
-            all(
-                feature = "multicast-send-hold",
-                feature = "push",
-                any(feature = "listen", feature = "threads")
-            ),
-            all(
-                feature = "liveliness",
-                feature = "multicast-beside-unicast",
-                feature = "query",
-                feature = "queryable",
-                wz_owes_answers
-            )
-        )
+        feature = "multicast-send-hold",
+        feature = "push",
+        any(feature = "listen", feature = "threads")
     ))]
     pub(crate) fn group_waits(&self) -> Vec<LinkWait> {
         self.live()

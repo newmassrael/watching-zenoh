@@ -9645,7 +9645,7 @@ fn endpoint_code(why: &wz_capi_coop::Refusal) -> ZResult {
             crate::result::Z_ERR_SCOUT_NO_RESULTS
         }
         // A node the lookup found whose locators name no link this build carries, or no address: the
-        // endpoints a config states are judged before the open (`crate::endpoint::checked`), so only
+        // addresses a config states are judged before the open (`crate::endpoint::checked`), so only
         // a found one reaches the walk so, and pico's open answers it as it answers a stated one,
         // its validators leaving an address with no host or no port to no link
         // (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;`),
@@ -9660,6 +9660,8 @@ fn endpoint_code(why: &wz_capi_coop::Refusal) -> ZResult {
         Refusal::Locator(wz_session_core::transport_refusal::DialRefused::NoHost {
             as_it_opens: false,
         }) => Z_ERR_GENERIC,
+        // Every other, a value a key of an endpoint does not take among them: its link is known and
+        // does not open as it was stated.
         _ => crate::result::Z_ERR_TRANSPORT_OPEN_FAILED,
     }
 }
@@ -10099,6 +10101,11 @@ mod coop_open_refusal_tests {
             first(Refusal::NoAnswerInTime),
             Z_ERR_TRANSPORT_OPEN_FAILED,
             "CONTROL"
+        );
+        assert_eq!(
+            first(Refusal::Locator(DialRefused::BadValue)),
+            Z_ERR_TRANSPORT_OPEN_FAILED,
+            "a value on a link the build carries"
         );
         for none in [
             Refusal::NoNodeFound,
@@ -12624,7 +12631,10 @@ unsafe fn listening_opened(
 mod endpoint_refusal_order_tests {
     use super::*;
     use crate::config::{z_config_default, z_config_loan_mut, z_config_move, zp_config_insert};
-    #[cfg(all(unix, feature = "link-udp", feature = "config-policy"))]
+    #[cfg(any(
+        feature = "link-settings",
+        all(unix, feature = "link-udp", feature = "config-policy")
+    ))]
     use crate::result::Z_ERR_TRANSPORT_OPEN_FAILED;
     use crate::result::{
         Z_ERR_CONFIG_LOCATOR_INVALID, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
@@ -12673,6 +12683,47 @@ mod endpoint_refusal_order_tests {
             z_session_drop(z_session_move(&mut session));
             code
         }
+    }
+
+    /// An endpoint of a link the build has that states a value its key does not take is refused as
+    /// a link that does not open, whichever reader of the open meets the value, to dial and to
+    /// listen on, and never as a scheme the build has no link for. The CONTROL is that code. Turned
+    /// red by a refused value told as an address that names no link.
+    #[cfg(all(feature = "link-settings", feature = "link-tcp"))]
+    #[test]
+    fn a_value_an_endpoints_key_does_not_take_opens_no_link() {
+        assert_eq!(
+            answered(&[(Z_CONFIG_CONNECT_KEY, UNKNOWN)]),
+            crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+            "CONTROL"
+        );
+        let mut apart = Vec::new();
+        for tail in [
+            "batch_size=0",
+            "batch_size=70000",
+            "batch_size=2k",
+            "batching=on",
+            "so_rcvbuf=x",
+            "so_sndbuf=-1",
+            #[cfg(feature = "link-times")]
+            "wait_before_close_ms=0",
+        ] {
+            let endpoint = format!("{TAKEN}#{tail}");
+            for entries in [
+                &[(Z_CONFIG_CONNECT_KEY, endpoint.as_str())][..],
+                #[cfg(feature = "peer")]
+                &[
+                    (Z_CONFIG_MODE_KEY, "peer"),
+                    (Z_CONFIG_LISTEN_KEY, endpoint.as_str()),
+                ],
+            ] {
+                let answer = answered(entries);
+                if answer != Z_ERR_TRANSPORT_OPEN_FAILED {
+                    apart.push(format!("{entries:?}: {answer}"));
+                }
+            }
+        }
+        assert!(apart.is_empty(), "{}", apart.join("\n"));
     }
 
     /// A name no interface may have is refused by the open whoever comes to use it: an open that

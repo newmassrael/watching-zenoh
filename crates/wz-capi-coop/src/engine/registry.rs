@@ -1576,13 +1576,6 @@ impl HistoryCursor {
         after: None,
     };
 
-    /// A walk past the session's own tokens, before the first of a face's.
-    #[cfg(wz_own_snapshot)]
-    pub(super) const PAST_OWN: Self = Self {
-        place: 0,
-        after: None,
-    };
-
     /// The id of the token the walk read last, `0` before its first.
     pub(super) fn token_id(&self) -> u64 {
         self.after.unwrap_or(0)
@@ -1605,13 +1598,8 @@ pub(super) struct KnownWalk {
 impl KnownWalk {
     /// The walk before its first token.
     pub(super) const fn new() -> Self {
-        Self::at_cursor(HistoryCursor::START)
-    }
-
-    /// The walk that reads on from `at`.
-    pub(super) const fn at_cursor(at: HistoryCursor) -> Self {
         Self {
-            at,
+            at: HistoryCursor::START,
             key: wz_session_core::bounded::PlacedText::new(),
         }
     }
@@ -4352,8 +4340,7 @@ fn alone_on_its_key(faces: &impl FaceSets, at: HistoryCursor) -> bool {
         .is_some_and(|(place, set)| place == at.place && set.peer.tokens().said_alone(token))
 }
 
-/// Whether the token on `key` a walk of `known` read at `at` is the first on it of that walk from the
-/// session's own tokens on, whether this one began there or past them ([`HistoryCursor::PAST_OWN`]):
+/// Whether the token on `key` a walk of `known` read at `at` is the first on it of that walk:
 /// what a session told its own tokens (`CoopConfig::liveliness_to_self`) hands a snapshot, each key
 /// once, as zenoh's tables answer one from the set of the keys they hold
 /// (`zenoh/src/net/routing/dispatcher/interests.rs` @ `.collect::<HashSet<_>>();`). Read again
