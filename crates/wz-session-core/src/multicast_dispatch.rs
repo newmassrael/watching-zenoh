@@ -1052,23 +1052,36 @@ fn join_due_ms(owes: &JoinDebt, paused_ms: u64, lease_ms: u64) -> u64 {
     }
 }
 
-/// Say in the log that the member at `src` holds another list than this node's, or says none.
+/// Say in the log how a group of `members` is named its keys from here on, the `nth` change of it: in
+/// full for the `first` of its members that has not shown that it holds the list and `more` like it,
+/// by number where there is none.
 #[cfg(feature = "group-key-form")]
 #[cold]
 #[inline(never)]
-fn tell_list(src: SocketAddr, said: Said) {
-    match said {
-        Said::Unheard | Said::Same => {}
-        Said::Other => crate::diag_warn!(
-            "group member {src}: it numbers keys by a list this node does not read its group by: \
-             no such number of it is read here, and it reads none this node's list gives"
+fn tell_naming(members: usize, first: Option<SocketAddr>, more: usize, nth: u32) {
+    match first {
+        Some(first) => crate::diag_info!(
+            "group: its keys go in full: {} of {members} members have not shown that they hold this \
+             node's list of keys, the first {first} (change {nth}, told at each doubling)",
+            more + 1
         ),
-        Said::Silent => crate::diag_warn!(
-            "group member {src}: it says no list of keys and is held to share this node's: its key \
-             numbers are read by it, and the group is named keys in full until what it says shows \
-             that it holds the list"
+        None => crate::diag_info!(
+            "group: the listed keys go by number: all {members} members hold this node's list of \
+             keys (change {nth}, told at each doubling)"
         ),
     }
+}
+
+/// Say in the log that the member at `src`, the `nth` told of, holds another list than this node's.
+#[cfg(feature = "group-key-form")]
+#[cold]
+#[inline(never)]
+fn tell_other_list(src: SocketAddr, nth: u32) {
+    crate::diag_warn!(
+        "group member {src}: it numbers keys by a list this node does not read its group by: no \
+         such number of it is read here, and it reads none this node's list gives ({nth} so far, \
+         told at each doubling)"
+    );
 }
 
 /// The first instant after an ask made at `now_ms` a JOIN counts towards the next.
@@ -2592,24 +2605,26 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// The member at `src` said in its JOIN that it names keys by the list of the digest `told`, or
     /// said none. One that holds another list than the session reads its group by is written to the
-    /// log once, and so is one that says none to a session that reads its group by one.
+    /// log, a group of many such at each doubling.
     ///
     /// Whether the group is to be named every key in full from here on: the session names keys by the
     /// list, and this member has not shown that it holds it.
     #[cfg(feature = "group-key-form")]
-    pub(crate) fn hear_list(&self, src: SocketAddr, told: Option<u64>) -> bool {
+    pub(crate) fn hear_list(&mut self, src: SocketAddr, told: Option<u64>) -> bool {
         let said = Said::of(told, self.key_list.as_ref());
         let Some(slot) = self.find_by_src(src).and_then(|idx| self.peers.get(idx)) else {
             return false;
         };
-        let forms = self.key_list.as_ref().map(|list| list.forms());
+        let named = (self.key_list.as_ref()).is_some_and(|list| list.forms().names);
         if slot.list.says(said) {
             self.naming.moved();
-            if said == Said::Other || forms.is_some_and(|forms| forms.reads_silent) {
-                tell_list(src, said);
+            if said == Said::Other {
+                if let Some(nth) = self.naming.other_said() {
+                    tell_other_list(src, nth);
+                }
             }
         }
-        forms.is_some_and(|forms| forms.names) && slot.list.shown() != Shown::Holds
+        named && slot.list.shown() != Shown::Holds
     }
 
     /// The member in row `row` said `record` on its reliable channel: what that shows of the list the
@@ -2660,7 +2675,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Whether the group is named keys by the numbers of the session's list from the step at `now_ms`
-    /// on, its JOINs `interval_ms` apart: `None` where the session names none by it.
+    /// on, its JOINs `interval_ms` apart: `None` where the session names none by it. The log is told of
+    /// a change ([`GroupNaming::tells`]).
     #[cfg(feature = "group-key-form")]
     pub(crate) fn names_by_list(&mut self, now_ms: u64, interval_ms: u64) -> Option<bool> {
         self.key_list.as_ref()?.naming()?;
@@ -2670,12 +2686,22 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             members,
             ..
         } = self;
-        let mut standing = peers.iter().filter(|peer| peer.stands());
-        Some(
-            naming.step(now_ms, GroupNaming::opening_ms(interval_ms), || {
-                *members != 0 && standing.all(|peer| peer.list.shown() == Shown::Holds)
-            }),
-        )
+        let peers = &*peers;
+        let unshown = || {
+            (peers.iter())
+                .filter(|peer| peer.stands() && peer.list.shown() != Shown::Holds)
+                .filter_map(|peer| peer.src)
+        };
+        let by_number = naming.step(now_ms, GroupNaming::opening_ms(interval_ms), || {
+            *members != 0 && unshown().next().is_none()
+        });
+        if *members != 0 {
+            if let Some(nth) = naming.tells(by_number, now_ms) {
+                let mut unshown = unshown();
+                tell_naming(*members as usize, unshown.next(), unshown.count(), nth);
+            }
+        }
+        Some(by_number)
     }
 
     /// Whether the member at row `row` numbers its keys by a list this node does not read it by: a
