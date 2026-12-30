@@ -1699,13 +1699,18 @@ pub struct Lanes<N> {
 
 #[cfg(feature = "alloc")]
 impl<N> Lanes<N> {
-    /// Those of the first `links` places, each as `make` makes it.
-    pub fn new(links: usize, make: impl FnMut() -> N) -> Self {
-        Self {
-            rows: core::iter::repeat_with(make)
-                .take(links.min(MOST_ANSWERS))
-                .collect(),
-        }
+    /// Those of the first `links` places, each as `make` makes it, or the refusal of a heap with no
+    /// room for them.
+    pub fn new(
+        links: usize,
+        make: impl FnMut() -> N,
+    ) -> Result<Self, crate::bounded::CapacityFull<()>> {
+        let links = links.min(MOST_ANSWERS);
+        let mut rows = crate::bounded::heap_rows(links)?;
+        rows.extend(core::iter::repeat_with(make).take(links));
+        Ok(Self {
+            rows: rows.into_boxed_slice(),
+        })
     }
 
     /// The one at the place of `answer`; `None` where its link is not kept apart.

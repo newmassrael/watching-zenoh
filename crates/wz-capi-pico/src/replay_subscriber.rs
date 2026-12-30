@@ -61,10 +61,7 @@
 //! its own subscriber. The sample and the frame it points to are valid only for the call.
 
 use alloc::boxed::Box;
-use alloc::format;
 use alloc::string::String;
-use alloc::sync::Arc;
-use alloc::vec;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_void};
 use core::mem::ManuallyDrop;
@@ -73,12 +70,16 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use wz_app_frame::e2e_receiver::Receiver;
 use wz_app_frame::replay_admission::{admit, Admission};
 use wz_app_frame::replay_pieces::{Joined, PieceJoiner};
+use wz_session_core::bounded::heap_box;
+use wz_session_core::byte_cells::zeroed_bytes;
+use wz_session_core::kept::Shared as Counted;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::policy::ReplayReplyShape;
 use wz_session_core::replay_subscriber::{
     CreateRefused, Deadlines, LiveFate, Phase, PublisherSlot, ReplaySubscriber, ReplyFate,
 };
 use wz_session_core::session_zid::ZID_MAX;
+use wz_session_core::try_sentence;
 
 use crate::abi::{z_loaned_bytes_t, z_loaned_keyexpr_t, z_view_keyexpr_t};
 use crate::closures::{
@@ -97,7 +98,8 @@ use crate::decl_watch::{
 };
 use crate::door_reads::{Clock, TimeBaseLoan};
 use crate::e2e::{
-    bytes_arg, keyexpr_text, locked, session_facts, utf8_arg, ReplayPolicies, ThreadsMutex,
+    bytes_arg, keyexpr_text, locked, session_facts, share_of, share_out, utf8_arg, ReplayPolicies,
+    ThreadsMutex,
 };
 use crate::e2e_receiver::{take_receiver, zext_moved_e2e_receiver_t};
 use crate::e2e_verdict::{to_c, zext_e2e_verdict_t};
@@ -123,7 +125,7 @@ use crate::pubsub::{
 use crate::replay_publisher::zext_replay_phase_t;
 use crate::result::{
     ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
-    Z_ERR_SESSION_CLOSED, Z_OK,
+    Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use crate::session::z_loaned_session_t;
 use crate::sized::{Out, SizedOut};
@@ -487,7 +489,7 @@ unsafe impl Sync for Shared {}
 
 /// Behind a handle: the shared state and the subscriber.
 struct Handle {
-    shared: Arc<Shared>,
+    shared: Counted<Shared>,
     subscriber: z_owned_subscriber_t,
 }
 
@@ -520,7 +522,7 @@ impl Drop for SampleClosure {
 
 /// The context of one get's reply closure.
 struct ReplyContext {
-    shared: Arc<Shared>,
+    shared: Counted<Shared>,
     slot: usize,
     request: u64,
 }
@@ -615,8 +617,10 @@ impl State {
             let Some(len) = round.pop_released(&mut self.released) else {
                 return;
             };
-            let frame = self.released.get(..len).unwrap_or_default().to_vec();
-            self.hand_on(&frame, None, now);
+            // Out of the state while the sample in it is handed on, which reads the rest of it.
+            let released = core::mem::take(&mut self.released);
+            self.hand_on(released.get(..len).unwrap_or_default(), None, now);
+            self.released = released;
         }
     }
 
@@ -819,10 +823,10 @@ impl Shared {
     /// # Safety
     /// The session is one the program keeps open while the subscriber lives, and with `in_call` a call
     /// of the watch runs on this thread.
-    unsafe fn watch_again(self: &Arc<Self>, in_call: bool) {
+    unsafe fn watch_again(shared: &Counted<Self>, in_call: bool) {
         loop {
-            let losses = self.losses.load(Ordering::Acquire);
-            let Some(mut watch) = self.watch.try_lock() else {
+            let losses = shared.losses.load(Ordering::Acquire);
+            let Some(mut watch) = shared.watch.try_lock() else {
                 return;
             };
             if watch.over || watch.knows == losses {
@@ -835,13 +839,13 @@ impl Shared {
                 undeclare(old);
                 None
             };
-            if let Some(round) = locked(&self.state).round.as_mut() {
+            if let Some(round) = locked(&shared.state).round.as_mut() {
                 round.read_again();
             }
-            if declare_watch(self, &mut watch.listener) != Z_OK {
+            if declare_watch(shared, &mut watch.listener) != Z_OK {
                 if let Some(old) = old {
                     watch.listener = old;
-                    if let Some(round) = locked(&self.state).round.as_mut() {
+                    if let Some(round) = locked(&shared.state).round.as_mut() {
                         round.not_read_again();
                     }
                 }
@@ -888,7 +892,7 @@ unsafe fn undeclare(mut listener: zext_owned_declaration_listener_t) {
 /// # Safety
 /// `shared.session` is a session the program keeps open while the subscriber lives.
 unsafe fn declare_watch(
-    shared: &Arc<Shared>,
+    shared: &Counted<Shared>,
     listener: &mut zext_owned_declaration_listener_t,
 ) -> ZResult {
     let mut closure: zext_owned_closure_declaration_event_t = core::mem::zeroed();
@@ -897,9 +901,7 @@ unsafe fn declare_watch(
         &mut closure,
         Some(on_declaration),
         Some(on_share_drop),
-        Arc::into_raw(Arc::clone(shared))
-            .cast_mut()
-            .cast::<c_void>(),
+        share_out(shared.clone()),
     );
     crate::ffi::step(|| {
         zext_declare_declaration_listener(
@@ -918,18 +920,28 @@ unsafe fn declare_watch(
 ///
 /// # Safety
 /// `shared.session` is a session the program keeps open while the subscriber lives.
-unsafe fn ask(shared: &Arc<Shared>, ask: Ask) {
+unsafe fn ask(shared: &Counted<Shared>, mut ask: Ask) {
     // The loan is held under its lock for the call, which hands the program nothing. A session that
     // tells nothing ahead tells its declarations as it does, and is asked all the same.
     if let Some(subscriber) = locked(&shared.told_first).as_ref() {
         let _ = crate::ffi::aside(|| zext_interface_tell_subscriber_first(subscriber));
     }
-    let context = Box::into_raw(Box::new(ReplyContext {
-        shared: Arc::clone(shared),
-        slot: ask.slot,
-        request: ask.request,
-    }))
-    .cast::<c_void>();
+    let context = loop {
+        let context = heap_box(|| ReplyContext {
+            shared: shared.clone(),
+            slot: ask.slot,
+            request: ask.request,
+        });
+        if let Ok(context) = context {
+            break Box::into_raw(context).cast::<c_void>();
+        }
+        // A query the heap has no room to ask is over, and the publisher that waited for its place
+        // is asked in turn.
+        match shared.query_ended(ask.slot, ask.request) {
+            Some(next) => ask = next,
+            None => return,
+        }
+    };
     let mut view: z_view_keyexpr_t = core::mem::zeroed();
     let key = &shared.replay_key;
     if crate::ffi::aside(|| {
@@ -1022,7 +1034,7 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, context: *mut c
 
 /// The subscriber's or the watch's drop: release its share of the state.
 unsafe extern "C" fn on_share_drop(context: *mut c_void) {
-    drop(Arc::from_raw(context.cast_const().cast::<Shared>()));
+    drop(share_of::<Shared>(context));
 }
 
 /// What an event of the watch means to the subscriber.
@@ -1073,7 +1085,7 @@ unsafe fn heard<'a>(event: &'a zext_declaration_event_t, replay_key: &[u8]) -> H
 /// `E` is the event as the closure's call names it, which is this record.
 unsafe extern "C" fn on_declaration<E>(event: *const E, context: *mut c_void) {
     // The listener holds the share; this borrows it, to hand a clone to a get.
-    let shared = ManuallyDrop::new(Arc::from_raw(context.cast_const().cast::<Shared>()));
+    let shared = ManuallyDrop::new(share_of::<Shared>(context));
     let event = &*event.cast::<zext_declaration_event_t>();
     let _ = catch(|| {
         let next = match heard(event, shared.replay_key.as_bytes()) {
@@ -1092,7 +1104,7 @@ unsafe extern "C" fn on_declaration<E>(event: *const E, context: *mut c_void) {
         if let Some(next) = next {
             ask(&shared, next);
         }
-        shared.watch_again(true);
+        Shared::watch_again(&shared, true);
     });
 }
 
@@ -1177,8 +1189,8 @@ pub unsafe extern "C" fn zext_replay_subscriber_options_default(
 /// suffixed key that is not a key expression; under `replay-reply-shape = segmented`, `Z_ERR_NULL`
 /// for no segment profile and `_Z_ERR_CONFIG_INVALID_VALUE` for one refused;
 /// `ZEXT_ERR_UNSUPPORTED` for a session whose replay policy has a value this door does not know
-/// (a core of a later extension interface); otherwise what declaring the subscriber or the watch
-/// answers.
+/// (a core of a later extension interface); `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room
+/// for the subscriber; otherwise what declaring the subscriber or the watch answers.
 ///
 /// # Safety
 /// `this_` is writable; `session` and `keyexpr` are null or loans of this library, the session
@@ -1227,19 +1239,19 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
         let (Some(key), Some(suffix)) = (keyexpr_text(keyexpr), utf8_arg(suffix)) else {
             return Z_EINVAL;
         };
-        let replay_key = format!("{key}{suffix}");
-        // Every round asks under this key: a text no view holds is refused now, as the round would
-        // find it, and not left to rounds that ask nothing.
-        let mut asked: z_view_keyexpr_t = core::mem::zeroed();
-        let made = crate::ffi::step(|| {
-            z_view_keyexpr_from_substr(
-                &mut asked,
-                replay_key.as_ptr().cast::<c_char>(),
-                replay_key.len(),
-            )
-        });
-        if made != Z_OK {
-            return made;
+        let Ok(replay_key) = try_sentence![key, suffix] else {
+            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        };
+        // Every round asks under the replay key: a text no view holds is refused now, as the round
+        // would find it, and not left to rounds that ask nothing.
+        let mut view: z_view_keyexpr_t = core::mem::zeroed();
+        for text in [replay_key.as_str(), key] {
+            let made = crate::ffi::step(|| {
+                z_view_keyexpr_from_substr(&mut view, text.as_ptr().cast::<c_char>(), text.len())
+            });
+            if made != Z_OK {
+                return made;
+            }
         }
         let options = match crate::sized_in::read_in(options) {
             Ok(options) => options,
@@ -1256,6 +1268,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
                 };
                 match PieceJoiner::new(profile) {
                     Ok(joiner) => Some(joiner),
+                    Err(why) if why.is_no_room() => return Z_ERR_SYSTEM_OUT_OF_MEMORY,
                     Err(_) => return Z_ERR_CONFIG_INVALID_VALUE,
                 }
             }
@@ -1306,7 +1319,10 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
             Ok(round) => round,
             Err(why) => return create_code(why),
         };
-        let shared = Arc::new(Shared {
+        let Some(released) = zeroed_bytes(options.held_cell) else {
+            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        };
+        let shared = Counted::try_boxed(Shared {
             state: ThreadsMutex::for_threads(State {
                 round: Some(round),
                 receiver,
@@ -1314,7 +1330,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
                 depth: options.depth,
                 clock,
                 callback: Some(callback),
-                released: vec![0u8; options.held_cell],
+                released,
                 dropped: Dropped::default(),
                 joiner,
                 next_request: 0,
@@ -1331,54 +1347,48 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
             }),
             losses: AtomicU32::new(0),
         });
-
-        let mut view: z_view_keyexpr_t = core::mem::zeroed();
-        let made = crate::ffi::step(|| {
-            z_view_keyexpr_from_substr(&mut view, key.as_ptr().cast::<c_char>(), key.len())
+        // Its place is taken before anything is declared, which nothing is refused after.
+        let made = shared.map_err(|_| ()).and_then(|shared| {
+            heap_box(|| Handle {
+                shared,
+                subscriber: core::mem::zeroed(),
+            })
+            .map_err(|_| ())
         });
-        if made != Z_OK {
-            let callback = close(&mut locked(&shared.state));
-            drop(callback);
-            return made;
-        }
+        let Ok(mut handle) = made else {
+            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        };
+        let Handle { shared, subscriber } = &mut *handle;
         let mut sample_closure: z_owned_closure_sample_t = core::mem::zeroed();
         // The closure door refuses only a null closure.
         z_closure_sample(
             &mut sample_closure,
             Some(on_sample),
             Some(on_share_drop),
-            Arc::into_raw(Arc::clone(&shared))
-                .cast_mut()
-                .cast::<c_void>(),
+            share_out(shared.clone()),
         );
-        let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
         let declared = crate::ffi::step(|| {
             z_declare_subscriber(
                 &shared.session,
-                &mut subscriber,
+                subscriber,
                 z_view_keyexpr_loan(&view),
                 z_closure_sample_move(&mut sample_closure),
                 core::ptr::null(),
             )
         });
         if declared != Z_OK {
-            let callback = close(&mut locked(&shared.state));
-            drop(callback);
+            free_replay_subscriber(Box::into_raw(handle).cast::<c_void>());
             return declared;
         }
         // The loan's words, as the session's above, before the watch hears of a publisher to ask.
-        *locked(&shared.told_first) = Some(core::ptr::read(z_subscriber_loan(&subscriber)));
-        let watched = declare_watch(&shared, &mut locked(&shared.watch).listener);
+        *locked(&shared.told_first) = Some(core::ptr::read(z_subscriber_loan(subscriber)));
+        let watched = declare_watch(shared, &mut locked(&shared.watch).listener);
         if watched != Z_OK {
-            let callback = close(&mut locked(&shared.state));
-            *locked(&shared.told_first) = None;
-            crate::ffi::aside(|| z_undeclare_subscriber(z_subscriber_move(&mut subscriber)));
-            drop(callback);
+            free_replay_subscriber(Box::into_raw(handle).cast::<c_void>());
             return watched;
         }
         // For a loss it told of while it was being declared.
-        shared.watch_again(false);
-        let handle = Box::new(Handle { shared, subscriber });
+        Shared::watch_again(shared, false);
         (*this_).handle = Box::into_raw(handle).cast::<c_void>();
         Z_OK
     })
@@ -1408,7 +1418,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_poll(
             return Z_ERR_NULL;
         };
         handle.shared.poll();
-        handle.shared.watch_again(false);
+        Shared::watch_again(&handle.shared, false);
         Z_OK
     })
 }

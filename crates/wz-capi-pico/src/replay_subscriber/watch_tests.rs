@@ -4,6 +4,7 @@
 //! A replay subscriber whose declaration watch told of a loss, on sessions of the simulated world: the
 //! watch is let go of while a publisher comes or goes, and told of the loss as the library tells it.
 
+use alloc::sync::Arc;
 use core::sync::atomic::AtomicUsize;
 use std::sync::Mutex;
 
@@ -59,6 +60,76 @@ unsafe extern "C" fn hear_query(query: *const z_loaned_query_t, context: *mut c_
 }
 
 unsafe extern "C" fn no_sample(_: *const crate::closures::zext_replay_sample_t, _: *mut c_void) {}
+
+/// The samples a subscriber handed on, in their order.
+type Heard = Mutex<Vec<Vec<u8>>>;
+
+/// Keep the frame of a sample, taken from the heap whatever the test refuses the subscriber.
+#[cfg(feature = "config-policy")]
+unsafe extern "C" fn keep_sample(
+    sample: *const crate::closures::zext_replay_sample_t,
+    context: *mut c_void,
+) {
+    let heard = &*context.cast_const().cast::<Heard>();
+    let sample = &*sample.cast::<zext_replay_sample_t>();
+    let frame = bytes_arg(sample.frame, sample.len);
+    crate::test_heap::uncounted(|| {
+        heard
+            .lock()
+            .expect("no test failed in it")
+            .push(frame.to_vec());
+    });
+}
+
+/// The listening session of `world`, its config stating `policy` as `value`.
+#[cfg(feature = "config-policy")]
+fn listening_under(
+    world: &Arc<World>,
+    policy: &'static core::ffi::CStr,
+    value: &'static core::ffi::CStr,
+) -> Node {
+    world.configure_next_open(move |config| {
+        // SAFETY: the config the open is about to consume, loaned, and two C strings.
+        let stated = unsafe {
+            crate::config_policy::zext_config_set_policy(config, policy.as_ptr(), value.as_ptr())
+        };
+        assert_eq!(stated, Z_OK, "a test build's domain holds it");
+    });
+    world.listening()
+}
+
+/// A receiver of [`PROFILE`], of one stream.
+unsafe fn judge() -> zext_owned_e2e_receiver_t {
+    let mut judge: zext_e2e_receiver_options_t = core::mem::zeroed();
+    judge.struct_size = core::mem::size_of::<zext_e2e_receiver_options_t>();
+    zext_e2e_receiver_options_default(&mut judge);
+    judge.streams = 1;
+    let mut receiver: zext_owned_e2e_receiver_t = core::mem::zeroed();
+    assert_eq!(
+        zext_e2e_receiver_new(
+            &mut receiver,
+            PROFILE.as_ptr(),
+            core::ptr::null(),
+            &judge,
+            core::ptr::null_mut(),
+        ),
+        Z_OK
+    );
+    receiver
+}
+
+/// The closure that hands each sample to `call` with `context`.
+unsafe fn hands_to(
+    call: unsafe extern "C" fn(*const crate::closures::zext_replay_sample_t, *mut c_void),
+    context: *mut c_void,
+) -> zext_owned_closure_replay_sample_t {
+    let mut callback: zext_owned_closure_replay_sample_t = core::mem::zeroed();
+    assert_eq!(
+        zext_closure_replay_sample(&mut callback, Some(call), None, context),
+        Z_OK
+    );
+    callback
+}
 
 unsafe extern "C" fn no_event<E>(_: *const E, _: *mut c_void) {}
 
@@ -197,24 +268,38 @@ impl Watched {
     fn listen_by(rows: usize, time: impl FnOnce(&World) -> TimeBaseLoan) -> Self {
         let world = World::new();
         let node = world.listening();
+        // SAFETY: a closure of a function that reads no context.
+        let callback = unsafe { hands_to(no_sample, core::ptr::null_mut()) };
+        Self::over(world, node, rows, time, callback)
+    }
+
+    /// One of a single row whose session states `policy` as `value`, and which keeps each sample it
+    /// hands on in `heard`, whose test keeps it until the subscriber went.
+    #[cfg(feature = "config-policy")]
+    fn hearing(
+        policy: &'static core::ffi::CStr,
+        value: &'static core::ffi::CStr,
+        heard: &Heard,
+    ) -> Self {
+        let world = World::new();
+        let node = listening_under(&world, policy, value);
+        let context = core::ptr::from_ref(heard).cast_mut().cast();
+        // SAFETY: the function reads a `Heard`, which the caller keeps.
+        let callback = unsafe { hands_to(keep_sample, context) };
+        Self::over(world, node, 1, |_| core::ptr::null(), callback)
+    }
+
+    fn over(
+        world: Arc<World>,
+        node: Node,
+        rows: usize,
+        time: impl FnOnce(&World) -> TimeBaseLoan,
+        mut callback: zext_owned_closure_replay_sample_t,
+    ) -> Self {
         // SAFETY: zeroed blocks are the null ones, which the doors write; the storage goes after
         // the subscriber (`Self::end`).
         unsafe {
-            let mut judge: zext_e2e_receiver_options_t = core::mem::zeroed();
-            judge.struct_size = core::mem::size_of::<zext_e2e_receiver_options_t>();
-            zext_e2e_receiver_options_default(&mut judge);
-            judge.streams = 1;
-            let mut receiver: zext_owned_e2e_receiver_t = core::mem::zeroed();
-            assert_eq!(
-                zext_e2e_receiver_new(
-                    &mut receiver,
-                    PROFILE.as_ptr(),
-                    core::ptr::null(),
-                    &judge,
-                    core::ptr::null_mut(),
-                ),
-                Z_OK
-            );
+            let mut receiver = judge();
             let mut slots: Vec<zext_replay_publisher_slot_t> = vec![core::mem::zeroed(); rows];
             let mut held = vec![0_u8; 68];
             let options = zext_replay_subscriber_options_t {
@@ -229,14 +314,6 @@ impl Watched {
                 time_base: time(&world),
                 ..zext_replay_subscriber_options_t::default()
             };
-            let mut callback: zext_owned_closure_replay_sample_t = core::mem::zeroed();
-            let made = zext_closure_replay_sample(
-                &mut callback,
-                Some(no_sample),
-                None,
-                core::ptr::null_mut(),
-            );
-            assert_eq!(made, Z_OK);
             let mut key: z_view_keyexpr_t = core::mem::zeroed();
             assert_eq!(z_view_keyexpr_from_str(&mut key, KEY.as_ptr()), Z_OK);
             let mut subscriber = zext_owned_replay_subscriber_t::null_value();
@@ -262,7 +339,7 @@ impl Watched {
         }
     }
 
-    fn shared(&self) -> &Arc<Shared> {
+    fn shared(&self) -> &Counted<Shared> {
         // SAFETY: the subscriber stands until `Self::end`.
         &unsafe { handle_of(zext_replay_subscriber_loan(&self.subscriber)) }
             .expect("a live subscriber")
@@ -293,7 +370,7 @@ impl Watched {
             phase: 0,
             reserved_tail: [0; 7],
         };
-        let context = Arc::as_ptr(self.shared()).cast_mut().cast::<c_void>();
+        let context = Counted::as_ptr(self.shared()).as_ptr().cast::<c_void>();
         // SAFETY: the share this borrows is the handle's, which stands for the call.
         unsafe { on_declaration(&event, context) };
         self.world.turns_to_rest();
@@ -556,12 +633,12 @@ fn a_watch_refused_a_second_place_is_declared_again_by_a_poll() {
 fn a_watch_is_declared_again_from_inside_its_own_call() {
     let watched = Watched::listen(4);
     let first = Publisher::dial(&watched.world);
-    let shares = Arc::strong_count(watched.shared());
+    let shares = Counted::holders(watched.shared());
     watched.shared().losses.fetch_add(1, Ordering::Relaxed);
     let second = Publisher::dial(&watched.world);
     assert!(watched.knows_all(), "at the event of the second");
     assert_eq!((watched.asks(), second.asked()), (2, 1));
-    assert_eq!(Arc::strong_count(watched.shared()), shares);
+    assert_eq!(Counted::holders(watched.shared()), shares);
     let third = Publisher::dial(&watched.world);
     assert_eq!(
         (watched.asks(), third.asked()),
@@ -569,4 +646,143 @@ fn a_watch_is_declared_again_from_inside_its_own_call() {
         "the new one stands"
     );
     watched.end([first, second, third]);
+}
+
+/// A subscriber of pieces is refused each allocation of its making by the code of a full heap, and
+/// left null, its receiver and its closure dropped. Turned red by an allocation that ends the program
+/// when it is refused.
+#[cfg(feature = "config-policy")]
+#[test]
+fn a_full_heap_is_answered_by_the_making_of_a_subscriber() {
+    let world = World::new();
+    let node = listening_under(&world, c"replay-reply-shape", c"segmented");
+    // SAFETY: zeroed blocks are the null ones, which the doors write; the storage goes after each
+    // subscriber made over it, dropped here.
+    unsafe {
+        let mut slots: Vec<zext_replay_publisher_slot_t> = vec![core::mem::zeroed(); 1];
+        let mut held = vec![0_u8; 68];
+        let options = zext_replay_subscriber_options_t {
+            slots: slots.as_mut_ptr(),
+            slot_count: slots.len(),
+            held: held.as_mut_ptr(),
+            held_len: held.len(),
+            held_cell: 64,
+            progress_ms: 3_000,
+            round_ms: 9_000,
+            segment_profile: SEGMENTS.as_ptr(),
+            time_base: World::time_base(&world),
+            ..zext_replay_subscriber_options_t::default()
+        };
+        let mut key: z_view_keyexpr_t = core::mem::zeroed();
+        assert_eq!(z_view_keyexpr_from_str(&mut key, KEY.as_ptr()), Z_OK);
+        let made = crate::test_heap::each_refused(|given| {
+            let mut receiver = judge();
+            let mut callback = hands_to(no_sample, core::ptr::null_mut());
+            let mut subscriber = zext_owned_replay_subscriber_t::null_value();
+            let answer = crate::test_heap::refused_at(given, || {
+                zext_replay_subscriber_new(
+                    &mut subscriber,
+                    z_session_loan(&*node),
+                    z_view_keyexpr_loan(&key),
+                    c"/ask".as_ptr(),
+                    zext_e2e_receiver_move(&mut receiver),
+                    zext_closure_replay_sample_move(&mut callback),
+                    &options,
+                )
+            });
+            assert_eq!(
+                zext_internal_replay_subscriber_check(&subscriber),
+                answer.0 == Z_OK
+            );
+            zext_replay_subscriber_drop(zext_replay_subscriber_move(&mut subscriber));
+            world.turns_to_rest();
+            answer
+        });
+        assert!(made > 0, "CONTROL: a subscriber is made on the heap");
+    }
+    world.end([node]);
+}
+
+/// A publisher there is no memory to ask is one whose answer is over, so its round ends rather than
+/// waits for a query never sent. Turned red by a query whose context ends the program when it is
+/// refused, or by one refused that tells the round nothing.
+#[test]
+fn a_publisher_the_heap_has_no_room_to_ask_is_done_answering() {
+    let watched = Watched::listen(1);
+    let publisher = Publisher::dial_keeping(&watched.world);
+    assert_eq!(
+        (watched.asks(), publisher.asked()),
+        (1, 1),
+        "CONTROL: asked"
+    );
+    let next = Ask {
+        slot: 0,
+        zid: [0; ZID_MAX],
+        request: 1,
+    };
+    let ends = || {
+        locked(&watched.shared().state)
+            .round
+            .as_ref()
+            .map(ReplaySubscriber::phase)
+    };
+    assert_eq!(ends(), Some(Phase::Asking), "CONTROL: under way");
+    // SAFETY: a live subscriber's state over a session that stands.
+    crate::test_heap::refused(|| unsafe { ask(watched.shared(), next) });
+    assert_eq!(publisher.asked(), 1, "nothing was sent");
+    assert_eq!(ends(), Some(Phase::Live), "the publisher's answer is over");
+    publisher.finish(&watched.world);
+    watched.end([publisher]);
+}
+
+/// A sample held back is handed on once the round is over, with nothing taken from the heap. Turned
+/// red by a sample copied into a place of its own, which ends the program when it is refused.
+#[cfg(feature = "config-policy")]
+#[test]
+fn a_held_sample_is_handed_on_with_the_heap_full() {
+    let heard = Heard::default();
+    let watched = Watched::hearing(c"replay-live-before-answer", c"hold-back", &heard);
+    let publisher = Publisher::dial_keeping(&watched.world);
+    let shared = watched.shared();
+    shared.live(b"held back");
+    let handed = || heard.lock().expect("no test failed in it").clone();
+    assert!(handed().is_empty(), "CONTROL: held for the answer");
+    let next = crate::test_heap::refused(|| shared.query_ended(0, 0));
+    assert!(next.is_none(), "no other publisher waits");
+    assert_eq!(handed(), [b"held back"]);
+    publisher.finish(&watched.world);
+    watched.end([publisher]);
+}
+
+/// A piece there is no memory to join is counted as one that joins nothing, and the frame after it
+/// is joined once there is room. Turned red by a piece's place, or its frame's, taken by an
+/// allocation that ends the program when it is refused.
+#[cfg(feature = "config-policy")]
+#[test]
+fn a_piece_the_heap_has_no_room_for_joins_nothing() {
+    let heard = Heard::default();
+    let watched = Watched::hearing(c"replay-reply-shape", c"segmented", &heard);
+    let shared = watched.shared();
+    // A mark, a source, a number, the whole's length, where the chunk stands, and the chunk.
+    let piece = |number: u8, at: u8, chunk: &[u8]| {
+        let head = [0x7E, 0, 9, 0, number, 0, 6, 0, at];
+        [&head[..], chunk].concat()
+    };
+    let mut refusals: u8 = 0;
+    loop {
+        let (first, last) = (piece(refusals, 0, b"whole"), piece(refusals, 5, b"!"));
+        let unjoined = watched.counts().unjoined_pieces;
+        let ((), reached) =
+            crate::test_heap::refused_at(usize::from(refusals), || shared.live(&first));
+        let joins_nothing = watched.counts().unjoined_pieces - unjoined;
+        assert_eq!(joins_nothing, u64::from(reached), "allocation {refusals}");
+        if !reached {
+            shared.live(&last);
+            break;
+        }
+        refusals += 1;
+    }
+    assert!(refusals > 0, "CONTROL: a frame is joined on the heap");
+    assert_eq!(*heard.lock().expect("no test failed in it"), [b"whole!"]);
+    watched.end([]);
 }

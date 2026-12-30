@@ -9,7 +9,7 @@ commands named, byte figures from the size ledger's explain reports of that day 
 
 ## 1. Why: two defects of one shape, and why nothing caught them
 
-1. `crates/wz-runtime-coop/src/kept.rs` @ `.then_some(Self { value })`: `Shared::retain_live`
+1. `crates/wz-heap/src/kept.rs` @ `.then_some(Self { value })`: `Shared::retain_live`
    built the holder before it knew whether the count was taken. `bool::then_some` evaluates its
    argument eagerly, so on the refused path (the count is 0) a holder that owned no count was made
    and dropped, its drop gave back a count it never took, and the count wrapped from 0 to
@@ -84,7 +84,8 @@ impls.
 The ownership class is the subject of this note: it is where the two defects were, and it is the
 one class whose contract (who owns what, for how long) is the same in every crate and so can be
 written once. The modules of that class with the most unsafe code, as a map for the steps:
-`wz-runtime-coop` `erased_socket.rs`, `link_cells.rs`, `kept.rs`, `executor.rs`, `once_rows.rs`;
+`wz-runtime-coop` `erased_socket.rs`, `link_cells.rs`, `executor.rs`, `once_rows.rs`; `wz-heap`
+`kept.rs`;
 `wz-session-core` `bounded.rs`, `slot_map.rs`, `row_pool.rs`, `id_map.rs`, `on_use.rs`,
 `key_arena.rs`, `byte_cells.rs`, `row_link.rs`; `wz-capi-coop` `engine/direct.rs`, `engine.rs`,
 `engine/group.rs`, `arena.rs`; `wz-capi-port` `lodge.rs`, `lib.rs`, `cancellation.rs`, `column.rs`;
@@ -97,7 +98,7 @@ with 1, or its `Cell` form), with how it treats a count past its bound and a cou
 
 | primitive | where | taken | past the bound | below zero | what the last does |
 |---|---|---|---|---|---|
-| `Kept` / `Shared<T>` / `KeptHold` | `wz-runtime-coop/src/kept.rs` | `retain`, `retain_live` (refuses at 0) | saturates (`MOST_HOLDERS`, kept for ever) | left at 0 by `checked_sub`; a test build stops (the preset-wire fix) | runs `last` (drop in place or free the box, give back the arena's count) |
+| `Kept` / `Shared<T>` / `KeptHold` | `wz-heap/src/kept.rs` | `retain`, `retain_live` (refuses at 0) | saturates (`MOST_HOLDERS`, kept for ever) | left at 0 by `checked_sub`; a test build stops (the preset-wire fix) | runs `last` (drop in place or free the box, give back the arena's count) |
 | `TimeBaseHold` | `wz-node-time/src/time_base.rs` | `clone`: `fetch_add` | not checked | not checked | retires the base, gives it to `POOL` |
 | `ColumnHold` | `wz-capi-port/src/column.rs` | `another` | not checked | not checked | runs the engine's finisher |
 | lodge strong / weak | `wz-capi-port/src/lodge.rs` | `own_hold`, `own_hold_if_standing` (refuses at 0), `own_keep` | strong: refused (`checked_add`); weak: not checked | not checked | strong: drops the value; weak: gives the place back |
@@ -155,7 +156,7 @@ types of the tree with a `Drop` impl. A `.then(|| ..)` is lazy and is not the sh
 
 | site | built eagerly | its drop | verdict |
 |---|---|---|---|
-| `wz-runtime-coop/src/kept.rs` @ `.then_some(Self { value })` | `Shared<T>` | gives back a count | defect 1, fixed by preset-wire |
+| `wz-heap/src/kept.rs` @ `.then_some(Self { value })` | `Shared<T>` | gives back a count | defect 1, fixed by preset-wire |
 | `wz-session-mcu/src/group_drive/lent_tx.rs` @ `free.then_some(PlacedBatch(self))` | `PlacedBatch` | clears the place's `taken` | defect 2, fixed by preset-wire |
 | `wz-runtime-posix/src/interfaces/netlink.rs` @ `(fd >= 0).then_some(Self(fd))` | `Socket` | `close(fd)` | `close(-1)` on the refused path: `EBADF`, no harm, the same shape |
 | `wz-runtime-posix/src/net.rs` @ `(fd >= 0).then_some(Self { read: fd, write: fd })` | `FdWake` | `close` both | as above |

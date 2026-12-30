@@ -89,7 +89,7 @@ type Unmade = Box<NewError>;
 
 impl From<Refused> for Unmade {
     fn from(refused: Refused) -> Self {
-        Unmade::new(NewError::Description(*refused))
+        Unmade::new(NewError::Description(refused.into()))
     }
 }
 
@@ -177,7 +177,7 @@ fn read(
     let body = root.members(&doc, "message, fields, report_interval_ms")?;
     let name = body.string("message")?;
     let message =
-        message_called(messages, enums, name).map_err(|why| body.key("message").refuse_for(why))?;
+        message_called(messages, enums, name).map_err(|why| refusal![body.key("message"), why])?;
     let mut plan = KeyPlan {
         message,
         fields: Vec::new(),

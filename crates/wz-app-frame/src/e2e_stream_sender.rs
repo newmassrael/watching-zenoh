@@ -55,12 +55,13 @@
 //! reference.
 
 use alloc::string::String;
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ffi::CStr;
 
+use wz_session_core::bounded::{heap_rows, heap_text_copy, push_heap_bytes, CapacityFull};
+use wz_session_core::kept::Shared;
+use wz_session_core::put_pieces;
 use wz_session_core::text_out::{show, PieceOut, Pieces};
-use wz_session_core::{put_pieces, sentence};
 
 use wz_app_schema::e2e_values::no_field;
 
@@ -195,6 +196,19 @@ impl SendError {
                 c"a value the frame states does not fit its part of the message cell"
             }
         }
+    }
+}
+
+impl SendError {
+    /// Whether it is the heap's refusal, which says nothing of the values or the body.
+    pub fn is_no_room(&self) -> bool {
+        matches!(self, Self::Build(why) if why.is_no_room())
+    }
+}
+
+impl<T> From<CapacityFull<T>> for SendError {
+    fn from(full: CapacityFull<T>) -> Self {
+        Self::Build(full.into())
     }
 }
 
@@ -352,7 +366,7 @@ fn header_values(
     };
     if values.states(&field.name) {
         return Err(SendError::CounterStated {
-            field: field.name.clone(),
+            field: heap_text_copy(&field.name).ok_or(CapacityFull(()))?,
         });
     }
     let max = field.max_value();
@@ -362,7 +376,10 @@ fn header_values(
             max,
         });
     }
-    Ok((counter_field, max, values.whole(&field.name, 0)))
+    let values = values
+        .try_whole(&field.name, 0)
+        .map_err(|full| SendError::Build(full.into()))?;
+    Ok((counter_field, max, values))
 }
 
 /// The sender of one message under one profile.
@@ -377,7 +394,7 @@ pub struct StreamSender {
 struct Stamp {
     /// Shared, not copied: a profile does not change once read, and a catalog
     /// hands one to every sender and receiver of its message.
-    profile: Arc<Profile>,
+    profile: Shared<Profile>,
     /// The header every frame is stamped from, made when the sender is, up to the header's end:
     /// each field written from the values, the counter, the length and the CRC written again for
     /// each frame, and the message cell for a frame that states its own. The bytes before the
@@ -400,11 +417,12 @@ impl StreamSender {
     /// derived field with no address, are refused now and not at the first
     /// send.
     pub fn new(
-        profile: impl Into<Arc<Profile>>,
+        profile: Profile,
         values: Values,
         options: SenderOptions,
     ) -> Result<Self, SendError> {
-        Self::with_profile(profile.into(), values, options)
+        let profile = Shared::try_boxed(profile).map_err(CapacityFull)?;
+        Self::sharing(profile, values, options)
     }
 
     /// What [`Self::new`] refuses of `values` and `options` under `profile`, judged without
@@ -419,10 +437,10 @@ impl StreamSender {
         check_template(profile, &header_values).map_err(SendError::Build)
     }
 
-    /// [`Self::new`] for a profile already shared: one body, whichever form
-    /// the caller held the profile in.
-    fn with_profile(
-        profile: Arc<Profile>,
+    /// [`Self::new`] for a profile already shared, which the sender holds beside its other
+    /// holders.
+    pub fn sharing(
+        profile: Shared<Profile>,
         values: Values,
         options: SenderOptions,
     ) -> Result<Self, SendError> {
@@ -436,12 +454,11 @@ impl StreamSender {
             .iter()
             .position(|&c| c == Cover::Field(counter_field))
             .unwrap_or(profile.crc().cover.len());
-        let streams = (0..options.streams)
-            .map(|_| Stream {
-                next: Some(options.first_counter),
-                cached: None,
-            })
-            .collect();
+        let mut streams = heap_rows(options.streams)?;
+        streams.resize_with(options.streams, || Stream {
+            next: Some(options.first_counter),
+            cached: None,
+        });
         Ok(Self {
             stamp: Stamp {
                 profile,
@@ -630,7 +647,7 @@ impl Stamp {
                 return Err(SendError::Build(BuildError::PayloadTooLong {
                     payload_bytes: payload.len(),
                     length,
-                    field: length_field.name.clone(),
+                    field: heap_text_copy(&length_field.name).ok_or(CapacityFull(()))?,
                     field_bytes: length_field.bytes,
                     max: length_field.max_value(),
                 }));
@@ -657,17 +674,13 @@ impl Stamp {
                 feed(profile, &mut digest, item, out);
             }
             let register = digest.register();
-            if let Some(cached) = kept {
-                // The buffer the stream kept is written again, so a payload of the size it held
-                // before takes no allocation.
-                cached.frame.clear();
-                cached.frame.extend_from_slice(out);
-                cached.register = register;
-            } else {
-                *kept = Some(Cached {
-                    frame: out.to_vec(),
-                    register,
-                });
+            // The buffer the stream kept is written again, so a payload of the size it held before
+            // takes no allocation. The frame is whole without its copy: where the heap has no room
+            // for one, none is kept and the next frame is computed in full.
+            let mut frame = kept.take().map(|cached| cached.frame).unwrap_or_default();
+            frame.clear();
+            if push_heap_bytes(&mut frame, out).is_ok() {
+                *kept = Some(Cached { frame, register });
             }
         }
         Ok(())
@@ -785,13 +798,24 @@ fn lay(out: &mut [u8], pieces: &[&[u8]]) {
     }
 }
 
-/// The refusal text of a sender that was not made, beginning with what was
-/// refused, for a door that reports it as a string.
-pub fn describe(error: &SendError) -> String {
-    match error {
-        SendError::Build(e) => sentence!["values: ", e],
-        stated @ SendError::CounterStated { .. } => sentence!["values: ", stated],
-        other => sentence![other],
+/// The refusal of a sender that was not made, beginning with what was refused, for a door that
+/// reports it as a text.
+pub struct Unmade<'e>(pub &'e SendError);
+
+wz_session_core::nested_pieces!(Unmade<'_>);
+
+impl Pieces for Unmade<'_> {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        if let SendError::Build(_) | SendError::CounterStated { .. } = self.0 {
+            out.put("values: ");
+        }
+        self.0.put_to(out);
+    }
+}
+
+impl core::fmt::Display for Unmade<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        show(self, f)
     }
 }
 

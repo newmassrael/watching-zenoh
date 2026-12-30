@@ -407,7 +407,7 @@ impl Layout {
                 continue;
             };
             let path = child(&child("", field), member);
-            let mut rest = read_uint(value, &path).map_err(|e| self.refusal(*e))?;
+            let mut rest = read_uint(value, &path).map_err(|e| self.refusal(e.into()))?;
             for (i, name) in run.parts.iter().enumerate().rev() {
                 let width = parts
                     .iter()
@@ -431,7 +431,7 @@ impl Layout {
     fn refusal(&self, e: DocError) -> Refusal {
         let path = match e {
             DocError::Invalid { path, .. } => path,
-            DocError::Syntax { offset, .. } => panic!("a values tree read as text, at {offset}"),
+            other => panic!("a values tree is refused at a value: {other}"),
         };
         for run in &self.runs {
             let word = child("", &run.field);
@@ -486,7 +486,7 @@ impl Layout {
 fn policy_pointer(e: DocError) -> String {
     let path = match e {
         DocError::Invalid { path, .. } => path,
-        DocError::Syntax { offset, .. } => panic!("a profile tree read as text, at {offset}"),
+        other => panic!("a profile tree is refused at a member: {other}"),
     };
     for member in ["/counter", "/judge"] {
         if let Some(rest) = path.strip_prefix(member) {

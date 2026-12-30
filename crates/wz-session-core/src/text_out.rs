@@ -504,6 +504,18 @@ pub fn text_of(text: &str, stated: &[Piece<'_>]) -> alloc::string::String {
     made
 }
 
+/// [`text_of`], or the heap's refusal where it has no room for the text ([`HeapText`]).
+#[cfg(feature = "alloc")]
+#[inline(never)]
+pub fn try_text_of(
+    text: &str,
+    stated: &[Piece<'_>],
+) -> Result<alloc::string::String, crate::bounded::CapacityFull<()>> {
+    let mut made = HeapText::new();
+    put_all(&mut made, text, stated);
+    made.finish()
+}
+
 /// `value` written to a formatter: the `Display` of a type that puts its own pieces, so one body
 /// says its text to a sink and to a `write!`. Width and alignment flags are not applied.
 pub fn show(value: &dyn Pieces, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -535,6 +547,16 @@ impl PieceOut for Shown<'_, '_> {
 macro_rules! sentence {
     ($($pieces:tt)+) => {
         $crate::pieces_call!($crate::text_out::text_of, (), [] [] $($pieces)+)
+    };
+}
+
+/// [`sentence!`], or the heap's refusal where it has no room for the text
+/// ([`crate::text_out::try_text_of`]).
+#[cfg(feature = "alloc")]
+#[macro_export]
+macro_rules! try_sentence {
+    ($($pieces:tt)+) => {
+        $crate::pieces_call!($crate::text_out::try_text_of, (), [] [] $($pieces)+)
     };
 }
 
@@ -1187,6 +1209,16 @@ mod tests {
         assert_eq!(
             std::format!("{}", AddrText(scoped)),
             std::format!("{scoped}")
+        );
+    }
+
+    /// A sentence the heap may refuse says what the one it may not says.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_sentence_that_may_be_refused_says_the_same() {
+        assert_eq!(
+            try_sentence!("at byte ", 12u32, ": ", "expected a name").ok(),
+            Some(sentence!("at byte ", 12u32, ": ", "expected a name"))
         );
     }
 

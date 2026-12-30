@@ -113,7 +113,8 @@ zext_segment_piece_fn(const uint8_t *piece, size_t len, void *context);
  * Z_OK; ZEXT_ERR_NULL for a NULL this_, profile_json or values_json; Z_EINVAL
  * (-75) for text that is not UTF-8 or an unknown rollover;
  * ZEXT_ERR_CONFIG_INVALID_VALUE (-89) for a profile or values text that is
- * refused. */
+ * refused; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY, refusal left null, when the heap has
+ * no room for the sender. */
 #if defined(ZEXT_FEATURE_SEGMENT_SENDER) && ZEXT_FEATURE_SEGMENT_SENDER == 1
 ZEXT_API z_result_t ZEXT_CALL zext_segment_sender_new(
     zext_owned_segment_sender_t *this_, const char *profile_json,

@@ -28,8 +28,9 @@ path = "src/lib.rs"
 [features]
 default = ["heap"]
 # Take every block of the global heap (`alloc`). Off, the build holds no heap and every take is
-# refused; the tables of chunks need none.
-heap = []
+# refused; the tables of chunks need none. With it, a value in a block may be shared by a count of its
+# holders (`kept`), made of the ownership kernel's counts.
+heap = ["dep:wz-own"]
 # A table of chunks over a block reserved whole, whose pages are committed as the table first
 # reaches them (`late_commit`, `ChunkTable::commit`). Off, a take asks nothing.
 commit-rows = []
@@ -45,6 +46,7 @@ model = ["dep:wz-host-sync", "wz-host-sync/model"]
 [dependencies]
 wz-runtime-core = { path = "../wz-runtime-core", default-features = false }
 wz-host-sync = { path = "../wz-host-sync", optional = true }
+wz-own = { path = "../wz-own", optional = true }
 
 [dev-dependencies]
 wz-test-panics = { path = "../wz-test-panics" }

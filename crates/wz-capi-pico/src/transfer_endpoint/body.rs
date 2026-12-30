@@ -16,7 +16,6 @@
 //! carry the pico ABI's C names; the zenoh-c ABI's header gives the same layouts and values its own.
 
 use alloc::boxed::Box;
-use alloc::vec;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_void, CStr};
 use core::mem::MaybeUninit;
@@ -30,9 +29,13 @@ use wz_app_frame::transfer_endpoint::{
 use wz_app_frame::transfer_message::{AbortReason, Class, OfferResult, To};
 use wz_app_frame::transfer_protocol::TransferProtocol;
 use wz_host_sync::ThreadsMutexGuard;
-use wz_session_core::sentence;
+use wz_session_core::bounded::heap_rows;
+use wz_session_core::byte_cells::zeroed_bytes;
+use wz_session_core::try_sentence;
 
-use super::codes::{ZResult, FULL, INVALID, NOT_FOUND, NULL, OK, REFUSED, UNSUPPORTED, WIRE};
+use super::codes::{
+    ZResult, FULL, INVALID, NOT_FOUND, NO_MEMORY, NULL, OK, REFUSED, UNSUPPORTED, WIRE,
+};
 use super::{
     adopt_in, behind, bytes_arg, clear_refusal, guarded, locked, read_in, tell_refusal, utf8_arg,
     write_refusal, z_id_t, z_owned_string_t, Bound, Out, SizedIn, SizedOut,
@@ -844,8 +847,9 @@ pub(super) unsafe fn new_in(
         let Some(text) = utf8_arg(protocol_json) else {
             return INVALID;
         };
-        let Some(held) = read_parts(text, &shape, refusal) else {
-            return REFUSED;
+        let held = match read_parts(text, &shape, refusal) {
+            Ok(held) => held,
+            Err(code) => return code,
         };
         let room = if need == 0 {
             &mut []
@@ -853,10 +857,11 @@ pub(super) unsafe fn new_in(
             core::slice::from_raw_parts_mut(storage, need)
         };
         match made(held, room, options, shape.receivers) {
-            Ok(handle) => {
+            Ok(Some(handle)) => {
                 *this_ = handle;
                 OK
             }
+            Ok(None) => NO_MEMORY,
             Err(why) => {
                 refuse_endpoint(refusal, why);
                 REFUSED
@@ -928,8 +933,8 @@ pub(super) unsafe fn endpoint_options(
     })
 }
 
-/// What an endpoint of the protocol `text` describes borrows, with the slots of `shape`, or `None`
-/// with the reason in `refusal`. Out of line, so the parse's answer, its refusal among them, is in a
+/// What an endpoint of the protocol `text` describes borrows, with the slots of `shape`, or the code
+/// of why there is none, the reason in `refusal` where it is the protocol's. Out of line, so the parse's answer, its refusal among them, is in a
 /// frame of its own and not beside the endpoint made after it.
 ///
 /// # Safety
@@ -939,29 +944,36 @@ unsafe fn read_parts(
     text: &str,
     shape: &zext_transfer_endpoint_shape_t,
     refusal: *mut z_owned_string_t,
-) -> Option<Held> {
+) -> Result<Held, ZResult> {
     match Parts::read(text, shape.messages, shape.receivers, shape.places) {
-        Ok(parts) => Some(Held(Box::into_raw(parts))),
-        Err(why) => {
-            refuse_protocol(refusal, &why);
-            None
-        }
+        Ok(parts) => Ok(Held(Box::into_raw(parts))),
+        Err(why) => Err(refuse_protocol(refusal, &why)),
     }
 }
 
-/// Tell `refusal` why the protocol is refused, in a frame only a refusal takes.
+/// Tell `refusal` why the protocol is refused, in a frame only a refusal takes: the code of the
+/// refusal, or of a heap with no room for what is read or for the reason.
 ///
 /// # Safety
 /// `refusal` is null or writable.
 #[cold]
 #[inline(never)]
-unsafe fn refuse_protocol(refusal: *mut z_owned_string_t, why: &DocError) {
-    write_refusal(refusal, &sentence!["transfer protocol: ", why]);
+unsafe fn refuse_protocol(refusal: *mut z_owned_string_t, why: &DocError) -> ZResult {
+    if why.is_no_room() {
+        return NO_MEMORY;
+    }
+    match try_sentence!["transfer protocol: ", why] {
+        Ok(text) => {
+            write_refusal(refusal, &text);
+            REFUSED
+        }
+        Err(_) => NO_MEMORY,
+    }
 }
 
 /// The endpoint of the protocol `held` keeps, receiving in `room` as `options` says, boxed with
-/// the rest of its state behind a handle word, or why none is made. The box is taken once the
-/// protocol is judged fit, and the endpoint and each other part written in it where it stays
+/// the rest of its state behind a handle word, or why none is made, `None` where the heap has no
+/// room for them. The boxes are taken once the protocol is judged fit, the state's last, and the endpoint and each other part written in it where it stays
 /// (`adopt_in`), so none of them is a value whole in a frame on its way there.
 // `held`'s protocol and slots are the endpoint's until `Held` frees them, after the endpoint is
 // dropped; `room` is the program's, lent until the drop.
@@ -971,23 +983,26 @@ fn made(
     room: &'static mut [u8],
     options: Options,
     receivers: usize,
-) -> Result<*mut c_void, NewRefused> {
+) -> Result<Option<*mut c_void>, NewRefused> {
     // SAFETY: the parts were made in `read_parts` and are let go by the drop of `held` alone, after
     // the endpoint that borrows them.
     let (plan, storage) = unsafe { (*held.0).lend(room) };
     let admitted = Endpoint::fit(plan, options, storage)?;
+    let (Some(sample), Ok(to)) = (zeroed_bytes(admitted.sample_bytes()), heap_rows(receivers))
+    else {
+        return Ok(None);
+    };
     // SAFETY: each field of the state is written once, at the place `adopt_in` hands, before it
     // returns.
     let handle = unsafe {
         adopt_in(|state: *mut State| {
-            let endpoint = Endpoint::new_in(
+            Endpoint::new_in(
                 &mut *addr_of_mut!((*state).endpoint)
                     .cast::<MaybeUninit<Endpoint<'static, 'static>>>(),
                 admitted,
             );
-            let sample = vec![0; endpoint.sample_bytes()];
             addr_of_mut!((*state).sample).write(sample);
-            addr_of_mut!((*state).to).write(Vec::with_capacity(receivers));
+            addr_of_mut!((*state).to).write(to);
             addr_of_mut!((*state).receivers).write(receivers);
             addr_of_mut!((*state).held).write(held);
             addr_of_mut!((*state).bound).write(<Bound as Binding>::UNBOUND);

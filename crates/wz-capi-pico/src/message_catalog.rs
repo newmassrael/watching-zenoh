@@ -474,6 +474,7 @@ pub unsafe extern "C" fn zext_message_catalog_get_supervision_start_delay(
 unsafe fn handle_refused(why: &HandleError, refusal: *mut z_owned_string_t) -> ZResult {
     match why {
         HandleError::NoSuchMessage | HandleError::NoSuchNode => Z_EINVAL,
+        full if full.is_no_room() => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
         other => {
             tell_refusal(refusal, other.sentence());
             Z_ERR_CONFIG_INVALID_VALUE
@@ -522,10 +523,7 @@ pub unsafe extern "C" fn zext_e2e_sender_from_catalog(
             Err(code) => return code,
         };
         match held.catalog.sender(index, node, options) {
-            Ok(sender) => {
-                crate::e2e_sender::adopt_sender(&mut *this_, sender);
-                Z_OK
-            }
+            Ok(sender) => crate::e2e_sender::adopt_sender(&mut *this_, sender),
             Err(why) => handle_refused(&why, refusal),
         }
     })
@@ -589,10 +587,7 @@ pub unsafe extern "C" fn zext_e2e_receiver_from_catalog(
             Err(code) => return code,
         };
         match held.catalog.receiver(index, node, slots) {
-            Ok(receiver) => {
-                crate::e2e_receiver::adopt_receiver(&mut *this_, receiver);
-                Z_OK
-            }
+            Ok(receiver) => crate::e2e_receiver::adopt_receiver(&mut *this_, receiver),
             Err(why) => handle_refused(&why, refusal),
         }
     })

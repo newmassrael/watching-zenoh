@@ -13,20 +13,15 @@ use core::ffi::{c_char, c_void};
 
 use wz_app_frame::e2e_frame::Values;
 use wz_app_frame::e2e_profile::Profile;
-use wz_app_frame::e2e_stream_sender::{describe, Rollover, SenderOptions, StreamSender};
-use wz_session_core::sentence;
+use wz_app_frame::e2e_stream_sender::{Rollover, SenderOptions, StreamSender, Unmade};
 
 use crate::abi::z_owned_string_t;
 pub use crate::e2e::zext_e2e_cell_t;
-use crate::e2e::{
-    adopt, behind, bytes_arg, clear_refusal, free_held, locked, read_cell, utf8_arg, write_refusal,
-};
+use crate::e2e::{adopt, behind, bytes_arg, clear_refusal, free_held, locked, read_cell, utf8_arg};
 use crate::ffi::{guard_val, guarded};
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
-use crate::refusal_slot::tell_refusal;
-use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK,
-};
+use crate::refusal_slot::{refuse_document, tell_refusal};
+use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 
 /// What a stream does after the frame that carried its counter's largest value.
 pub type zext_e2e_rollover_t = u8;
@@ -149,9 +144,9 @@ pub(crate) unsafe fn sender_options(
     })
 }
 
-/// Box a made sender behind the caller's handle word.
-pub(crate) fn adopt_sender(this_: &mut zext_owned_e2e_sender_t, sender: StreamSender) {
-    this_.handle = adopt(sender);
+/// Box a made sender behind the caller's handle word ([`adopt`]).
+pub(crate) fn adopt_sender(this_: &mut zext_owned_e2e_sender_t, sender: StreamSender) -> ZResult {
+    adopt(&mut this_.handle, sender)
 }
 
 /// Take the sender a moved handle holds and leave its gravestone, for a door that keeps the sender
@@ -202,7 +197,8 @@ pub unsafe extern "C" fn zext_e2e_sender_options_default(this_: *mut zext_e2e_se
 /// Returns `Z_ERR_NULL` for a null `this_`, `profile_json` or `values_json`; `Z_EINVAL` for text
 /// that is not UTF-8 or a rollover this library does not know; `ZEXT_ERR_UNSUPPORTED` for a reserved
 /// byte of `options` set; `_Z_ERR_CONFIG_INVALID_VALUE` for a
-/// profile, values or option that is refused; `Z_OK` otherwise.
+/// profile, values or option that is refused; `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, no reason told, when the
+/// heap has no room for the sender; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is writable; `profile_json` and `values_json` are null or NUL-terminated C strings;
@@ -233,27 +229,15 @@ pub unsafe extern "C" fn zext_e2e_sender_new(
         };
         let profile = match Profile::parse(profile) {
             Ok(p) => p,
-            Err(e) => {
-                write_refusal(refusal, &sentence!["profile: ", e]);
-                return Z_ERR_CONFIG_INVALID_VALUE;
-            }
+            Err(e) => return refuse_document(refusal, "profile: ", &e, e.is_no_room()),
         };
         let values = match Values::parse(values) {
             Ok(v) => v,
-            Err(e) => {
-                write_refusal(refusal, &sentence!["values: ", e]);
-                return Z_ERR_CONFIG_INVALID_VALUE;
-            }
+            Err(e) => return refuse_document(refusal, "values: ", &e, e.is_no_room()),
         };
         match StreamSender::new(profile, values, options) {
-            Ok(sender) => {
-                adopt_sender(&mut *this_, sender);
-                Z_OK
-            }
-            Err(why) => {
-                write_refusal(refusal, &describe(&why));
-                Z_ERR_CONFIG_INVALID_VALUE
-            }
+            Ok(sender) => adopt_sender(&mut *this_, sender),
+            Err(why) => refuse_document(refusal, "", &Unmade(&why), why.is_no_room()),
         }
     })
 }

@@ -11,9 +11,18 @@
 use alloc::string::String;
 use core::ffi::c_char;
 
+use wz_session_core::bounded::CapacityFull;
+use wz_session_core::try_sentence;
+
 use crate::abi::z_owned_string_t;
 use crate::bytes::{z_internal_string_null, z_string_copy_from_substr};
 use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+#[cfg(any(
+    feature = "segment-sender",
+    feature = "e2e-sender",
+    feature = "e2e-receiver"
+))]
+use crate::result::{ZResult, Z_ERR_CONFIG_INVALID_VALUE};
 
 /// What a reason cut to fit reads where its middle was.
 const CUT: &str = "...";
@@ -70,8 +79,60 @@ pub(crate) unsafe fn write_refusal(out: *mut z_owned_string_t, text: &str) {
         return;
     }
     let mut room = text.len() / 2;
-    while room >= LEAST && !copy(out, &cut_to(text, room)) {
+    while room >= LEAST && !cut_to(text, room).is_ok_and(|cut| copy(out, &cut)) {
         room /= 2;
+    }
+}
+
+/// Refuse what the program wrote for `why`, told after `heading`, by the code a door answers with:
+/// a document that is refused, its reason in the slot, or a heap that has no room, which says
+/// nothing of the document and leaves the slot as it was. The heap may have refused the reading of
+/// it (`no_room`), or the sentence that would tell why it is refused.
+///
+/// # Safety
+/// `out` is null or writable for a `z_owned_string_t`.
+#[cfg(any(
+    feature = "segment-sender",
+    feature = "e2e-sender",
+    feature = "e2e-receiver"
+))]
+#[cold]
+#[inline(never)]
+pub(crate) unsafe fn refuse_document(
+    out: *mut z_owned_string_t,
+    heading: &str,
+    why: &dyn wz_session_core::text_out::Pieces,
+    no_room: bool,
+) -> ZResult {
+    if no_room {
+        return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+    }
+    let mut told = wz_session_core::text_out::HeapText::new();
+    wz_session_core::put_pieces!(&mut told, heading);
+    why.put_to(&mut told);
+    refuse_told(out, told.finish())
+}
+
+/// Refuse what the program wrote for the reason `told`, or by the heap's refusal of the room it is
+/// told in.
+///
+/// # Safety
+/// As [`refuse_document`]'s.
+#[cfg(any(
+    feature = "segment-sender",
+    feature = "e2e-sender",
+    feature = "e2e-receiver"
+))]
+pub(crate) unsafe fn refuse_told(
+    out: *mut z_owned_string_t,
+    told: Result<String, CapacityFull<()>>,
+) -> ZResult {
+    match told {
+        Ok(text) => {
+            write_refusal(out, &text);
+            Z_ERR_CONFIG_INVALID_VALUE
+        }
+        Err(_) => Z_ERR_SYSTEM_OUT_OF_MEMORY,
     }
 }
 
@@ -84,16 +145,15 @@ unsafe fn copy(out: *mut z_owned_string_t, text: &str) -> bool {
 
 /// The start and the end of `text`, in at most `room` bytes with the mark of the cut between
 /// them, each cut at a character.
-fn cut_to(text: &str, room: usize) -> String {
+fn cut_to(text: &str, room: usize) -> Result<String, CapacityFull<()>> {
     let half = room.saturating_sub(CUT.len()) / 2;
     let head = text.floor_char_boundary(half);
     let tail = text.ceil_char_boundary(text.len().saturating_sub(half));
-    [
+    try_sentence![
         text.get(..head).unwrap_or_default(),
         CUT,
-        text.get(tail..).unwrap_or_default(),
+        text.get(tail..).unwrap_or_default()
     ]
-    .concat()
 }
 
 #[cfg(test)]
@@ -196,6 +256,7 @@ mod tests {
     /// byte count alone, which a text of wider characters has none of.
     #[test]
     fn a_cut_keeps_both_ends_and_splits_no_character() {
+        let cut_to = |text, room| cut_to(text, room).expect("room for the cut");
         assert_eq!(cut_to("abcdefghij", 7), "ab...ij");
         assert_eq!(cut_to("abcdefghij", 0), "...");
         // Each character is three bytes, so a half of four holds one.

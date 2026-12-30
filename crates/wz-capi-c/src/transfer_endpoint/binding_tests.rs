@@ -826,7 +826,7 @@ mod two_links {
 fn a_put_is_settled_by_what_the_fan_out_answered() {
     use wz_session_core::link_report::{LinkOutcome, LinkReport};
     let links = |noted: &[LinkOutcome]| {
-        let links = PutLinks::default();
+        let links = PutLinks::empty().expect("room for a put's links");
         for link in noted {
             // Noted and settled, as the engine notes a put's links.
             let entry = links.note(None, None, LinkOutcome::Dropped);

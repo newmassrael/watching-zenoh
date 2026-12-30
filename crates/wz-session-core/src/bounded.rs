@@ -2045,6 +2045,38 @@ pub fn insert_heap_row<T>(rows: &mut Vec<T>, at: usize, value: T) -> Result<(), 
     Ok(())
 }
 
+/// No rows yet and room for `rows` of them, so as many pushes ask the heap for nothing:
+/// `Vec::with_capacity` with no path that ends the program.
+#[cfg(feature = "alloc")]
+pub fn heap_rows<T>(rows: usize) -> Result<Vec<T>, CapacityFull<()>> {
+    let mut made = Vec::new();
+    made.try_reserve_exact(rows).map_err(|_| CapacityFull(()))?;
+    Ok(made)
+}
+
+/// What `make` answers in a box of its own: `Box::new` with no path that ends the program. The
+/// box's place is taken first, so a refusal runs no `make` and what it answers is written where it
+/// stays.
+#[cfg(feature = "alloc")]
+#[inline]
+pub fn heap_box<T>(make: impl FnOnce() -> T) -> Result<alloc::boxed::Box<T>, CapacityFull<()>> {
+    let layout = core::alloc::Layout::new::<T>();
+    let place = if layout.size() == 0 {
+        NonNull::dangling()
+    } else {
+        wz_heap::take_block(layout, false)
+            .ok_or(CapacityFull(()))?
+            .cast::<T>()
+    };
+    // SAFETY: the place is a `T`'s, aligned and held by nothing else, written here before the box
+    // reads it; a block is the global allocator's at that layout, as a box's is, and a value of no
+    // bytes has none.
+    unsafe {
+        place.as_ptr().write(make());
+        Ok(alloc::boxed::Box::from_raw(place.as_ptr()))
+    }
+}
+
 impl<const N: usize> TextBacking for heapless::String<N> {
     #[inline(always)]
     fn empty() -> Self {
@@ -6041,6 +6073,31 @@ mod tests {
         let wide = [[7u64; 4]; 5];
         assert_eq!(rows_of(&wide).len(), 5);
         assert!(core::ptr::eq(rows_of(&wide).as_ptr(), wide.as_ptr()));
+    }
+
+    /// Room for rows is taken once and holds every row asked for, and more rows than the address
+    /// space holds are refused with no end to the program.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn room_for_rows_is_taken_whole_or_refused() {
+        let mut rows = heap_rows::<u16>(3).expect("room for three");
+        let taken = rows.capacity();
+        rows.extend([1, 2, 3]);
+        assert_eq!((rows.as_slice(), rows.capacity()), (&[1, 2, 3][..], taken));
+        assert!(heap_rows::<u16>(usize::MAX).is_err());
+    }
+
+    /// A box made in its place holds what was made, drops it once, and one of no bytes takes no
+    /// block.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_box_made_in_its_place_is_a_box() {
+        let held = alloc::rc::Rc::new(7u32);
+        let boxed = heap_box(|| held.clone()).expect("room for a word");
+        assert_eq!((**boxed, alloc::rc::Rc::strong_count(&held)), (7, 2));
+        drop(boxed);
+        assert_eq!(alloc::rc::Rc::strong_count(&held), 1);
+        heap_box(|| ()).expect("nothing to have room for");
     }
 
     /// The bodies every column shares reach a row from the first row they are handed alone, never

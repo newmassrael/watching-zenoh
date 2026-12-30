@@ -72,34 +72,32 @@
 //! included, is counted in `answers_short`.
 
 use alloc::boxed::Box;
-use alloc::format;
-use alloc::string::ToString;
-use alloc::sync::Arc;
 use core::cell::{Cell, UnsafeCell};
 use core::ffi::{c_char, c_void, CStr};
 use core::mem::{size_of, ManuallyDrop};
-#[cfg(not(wz_additional_library))]
-use core::ptr::NonNull;
-use core::ptr::{addr_of, addr_of_mut};
+use core::ptr::{addr_of, addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use crate::lent::Lent;
 use wz_app_frame::segment_sender::{Cut, Rollover, SegmentSender, SplitError};
 use wz_host_sync::{Instant, ThreadsMutexGuard};
 use wz_session_core::after_answer::MOST_PUTS;
+use wz_session_core::bounded::heap_box;
+use wz_session_core::kept::Shared as Counted;
 use wz_session_core::policy::ReplayReplyShape;
 use wz_session_core::replay_publisher::{
     each_answer, Answer, AnswerLine, AnswerPlace, Arrives, CreateRefused, Dispatch, EveryFrameWent,
     Lanes, LinedUp, Next, NextAnswer, OfLink, Owed, Phase, RecordRefused, ReplayPublisher,
     SendKind, Shape, Waits, Within, MOST_ANSWERS,
 };
+use wz_session_core::try_sentence;
 
 use crate::abi::{
     z_loaned_keyexpr_t, z_moved_bytes_t, z_owned_bytes_t, z_owned_string_t, z_view_keyexpr_t,
 };
 use crate::bytes::{z_bytes_copy_from_buf, z_bytes_move};
 use crate::e2e::{
-    bytes_arg, clear_refusal, keyexpr_text, locked, session_facts, utf8_arg, write_refusal,
+    bytes_arg, clear_refusal, keyexpr_text, locked, session_facts, share_of, share_out, utf8_arg,
     ReplayPolicies, ThreadsMutex,
 };
 use crate::ext_interface::{
@@ -122,7 +120,7 @@ use crate::query::{
     z_owned_query_t, z_owned_queryable_t, z_query_clone, z_query_drop, z_query_keyexpr,
     z_query_loan, z_query_move, z_query_reply, z_queryable_move, z_undeclare_queryable,
 };
-use crate::refusal_slot::tell_refusal;
+use crate::refusal_slot::{refuse_document, tell_refusal};
 use crate::replay_subscriber::quota_of_count;
 use crate::result::{
     ZResult, ZEXT_ERR_BUSY, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
@@ -398,8 +396,8 @@ struct Cuts {
 /// until the link is owed nothing.
 struct Lane {
     node: UnsafeCell<zext_after_answer_link_t>,
-    /// The state, a share of which the node holds while it stands.
-    shared: Cell<*const Shared>,
+    /// The state as a share of it is handed out, one of which the node holds while it stands.
+    shared: Cell<*mut c_void>,
     /// Its link had no room for the frame put last, which is to be put again first: where its pieces
     /// stopped, once some went.
     waits: Cell<Option<Option<Cut>>>,
@@ -417,7 +415,7 @@ impl Lane {
                 passes_from: 0,
                 gives_up: 0,
             }),
-            shared: Cell::new(core::ptr::null()),
+            shared: Cell::new(core::ptr::null_mut()),
             waits: Cell::new(None),
         }
     }
@@ -764,7 +762,7 @@ fn storage_bytes_of(shape: &Shape) -> Option<usize> {
 /// Behind a handle: the shared state, the session it was made on, and the queryable once it
 /// serves.
 struct Handle {
-    shared: Arc<Shared>,
+    shared: Counted<Shared>,
     session: z_loaned_session_t,
     queryable: ThreadsMutex<Option<z_owned_queryable_t>>,
 }
@@ -995,7 +993,7 @@ impl Shared {
     ///
     /// # Safety
     /// As [`Self::runs_after`]'s.
-    unsafe fn end_answer(self: &Arc<Self>, query: *const z_loaned_query_t, cut: bool) {
+    unsafe fn end_answer(&self, query: *const z_loaned_query_t, cut: bool) {
         self.count_answer_over(cut);
         let owes = locked(&self.cache)
             .as_ref()
@@ -1289,7 +1287,7 @@ impl Shared {
     /// unless it is this one, inside a put of its own, which reads nothing once that put returns. The
     /// thread that sends an answer is waited for the same way. The answers not sent whole are given up
     /// by who has the turn, or takes it once the session has room.
-    fn finish(self: &Arc<Self>) {
+    fn finish(&self) {
         if let Some(cache) = locked(&self.cache).as_mut() {
             cache.close();
         }
@@ -1336,7 +1334,7 @@ impl Shared {
             };
             if code == Z_OK {
                 // SAFETY: the share it held while it stood ([`Self::stand`]).
-                drop(unsafe { Arc::from_raw(lane.shared.get()) });
+                drop(unsafe { share_of::<Self>(lane.shared.get()) });
             }
         }
         // The queries that wait for a place are told that there is none.
@@ -1348,7 +1346,7 @@ impl Shared {
     ///
     /// # Safety
     /// `query` is the loaned query the queryable's callback was handed.
-    unsafe fn stand(self: &Arc<Self>, query: *const z_loaned_query_t, answer: Answer) -> u64 {
+    unsafe fn stand(&self, query: *const z_loaned_query_t, answer: Answer) -> u64 {
         let Some(lane) = self.lanes.get(answer) else {
             return 0;
         };
@@ -1372,17 +1370,27 @@ impl Shared {
     /// # Safety
     /// `query` is a live loaned query.
     unsafe fn runs_after(
-        self: &Arc<Self>,
+        &self,
         query: *const z_loaned_query_t,
         node: *mut zext_after_answer_t,
     ) -> ZResult {
-        let share = Arc::into_raw(Arc::clone(self));
+        let share = self.share();
         let code = crate::ffi::aside(|| zext_interface_after_answer(query, node));
-        if code != Z_OK {
-            // Refused: the share is this one's again.
-            drop(Arc::from_raw(share));
+        if code == Z_OK {
+            // The run's, which may have been made and let go of one by now.
+            core::mem::forget(share);
         }
         code
+    }
+
+    /// Another share of the state.
+    fn share(&self) -> Counted<Self> {
+        // SAFETY: the node's context is the place of the state (`zext_replay_publisher_new`), which
+        // nothing writes after; and whoever borrows the state holds a share of it.
+        unsafe {
+            let state = (*self.after.get()).context.cast::<Self>();
+            Counted::another_of(NonNull::new_unchecked(state))
+        }
     }
 
     /// End the answer to `query` as its requester is `told`: once its final has left, so what was held
@@ -1391,7 +1399,7 @@ impl Shared {
     ///
     /// # Safety
     /// As [`Self::runs_after`]'s.
-    unsafe fn end(self: &Arc<Self>, query: *const z_loaned_query_t, told: Told) -> Settled {
+    unsafe fn end(&self, query: *const z_loaned_query_t, told: Told) -> Settled {
         let whole = told.is_whole();
         let node = if whole { &self.after } else { &self.short };
         if self.runs_after(query, node.get()) != Z_OK {
@@ -1488,12 +1496,7 @@ impl Shared {
     ///
     /// # Safety
     /// As [`Self::runs_after`]'s.
-    unsafe fn over(
-        self: &Arc<Self>,
-        answer: Answer,
-        query: *const z_loaned_query_t,
-        told: Told,
-    ) -> Settled {
+    unsafe fn over(&self, answer: Answer, query: *const z_loaned_query_t, told: Told) -> Settled {
         let has_lane = locked(&self.cache)
             .as_mut()
             .is_some_and(|cache| cache.leave_answer(answer, told.is_whole()));
@@ -1512,7 +1515,7 @@ impl Shared {
     ///
     /// # Safety
     /// `query` is a live loaned query.
-    unsafe fn tells_of_room(self: &Arc<Self>, query: *const z_loaned_query_t) -> bool {
+    unsafe fn tells_of_room(&self, query: *const z_loaned_query_t) -> bool {
         // Refused as waited for already: another link's room came first, and this one's comes yet.
         matches!(self.runs_after(query, self.room.get()), Z_OK | Z_EINVAL)
     }
@@ -1522,7 +1525,7 @@ impl Shared {
     ///
     /// # Safety
     /// The caller sends the answers.
-    unsafe fn wait_for_room(self: &Arc<Self>, answer: Answer, query: Kept, cut: Option<Cut>) {
+    unsafe fn wait_for_room(&self, answer: Answer, query: Kept, cut: Option<Cut>) {
         // Held as the session is asked, so a room told at once finds the row.
         let mut line = locked(&self.line);
         if self.tells_of_room(query.loan()) {
@@ -1548,7 +1551,7 @@ impl Shared {
     ///
     /// # Safety
     /// `query` is a live loaned query.
-    unsafe fn begin(self: &Arc<Self>, answer: Answer, query: *const z_loaned_query_t) {
+    unsafe fn begin(&self, answer: Answer, query: *const z_loaned_query_t) {
         let link = self.stand(query, answer);
         if let Some(cache) = locked(&self.cache).as_mut() {
             let from = cache.begin_answer(answer, link);
@@ -1562,7 +1565,7 @@ impl Shared {
     /// An answer left its place outside the turn of the thread that sends the answers, or the cache was
     /// dropped: go on with the queries that wait for a place, unless another thread, or this one further
     /// up its stack, sends the answers, which looks for them once more before it is through.
-    fn place_came(self: &Arc<Self>) {
+    fn place_came(&self) {
         // Let go of before the answers are gone on with.
         let turn = locked(&self.line).place_came();
         if turn {
@@ -1577,7 +1580,7 @@ impl Shared {
     ///
     /// # Safety
     /// The caller sends the answers.
-    unsafe fn go_on(self: &Arc<Self>, room: &mut [u8]) {
+    unsafe fn go_on(&self, room: &mut [u8]) {
         loop {
             // The line is let go of before a reply.
             let next = locked(&self.line)
@@ -1628,7 +1631,7 @@ impl Shared {
     ///
     /// # Safety
     /// `query` is the loaned query the queryable's callback was handed.
-    unsafe fn answer(self: &Arc<Self>, query: *const z_loaned_query_t) -> Settled {
+    unsafe fn answer(&self, query: *const z_loaned_query_t) -> Settled {
         let arrives = locked(&self.line).arrives(|| self.place(), || Kept::lined_up(query));
         let answer = match arrives {
             Arrives::Begins(answer) => answer,
@@ -1672,7 +1675,7 @@ impl Shared {
 /// The queryable's callback: answer the query.
 unsafe extern "C" fn on_query(query: *const z_loaned_query_t, context: *mut c_void) {
     // The closure's share, which its drop lets go of (`on_query_drop`).
-    let shared = ManuallyDrop::new(Arc::from_raw(context.cast_const().cast::<Shared>()));
+    let shared = ManuallyDrop::new(share_of::<Shared>(context));
     let _ = crate::ffi::catch(|| {
         let _: Settled = shared.answer(query);
     });
@@ -1714,7 +1717,7 @@ unsafe fn after_answer(context: *mut c_void, cut: fn(&Shared) -> bool) {
 /// # Safety
 /// `context` is a share of the state, left to this until its last run.
 unsafe fn puts_held(context: *mut c_void, run: impl FnOnce(&Shared) -> bool) {
-    let shared = ManuallyDrop::new(Arc::from_raw(context.cast_const().cast::<Shared>()));
+    let shared = ManuallyDrop::new(share_of::<Shared>(context));
     let comes = crate::ffi::catch(|| run(&shared));
     // The share is the next run's where the session makes one.
     if !matches!(comes, Some(true)) {
@@ -1725,7 +1728,7 @@ unsafe fn puts_held(context: *mut c_void, run: impl FnOnce(&Shared) -> bool) {
 /// What gives an answer up puts nothing: its lane is told of the end. `context` is a share of the
 /// state, let go of here.
 unsafe extern "C" fn after_giving_up(context: *mut c_void) {
-    drop(Arc::from_raw(context.cast_const().cast::<Shared>()));
+    drop(share_of::<Shared>(context));
 }
 
 /// What the session runs of a [`Lane`], the `context`: once its answer is over, once its link has room
@@ -1733,7 +1736,7 @@ unsafe extern "C" fn after_giving_up(context: *mut c_void) {
 /// of with the lane.
 unsafe extern "C" fn after_link(context: *mut c_void) {
     let lane = &*context.cast_const().cast::<Lane>();
-    let shared = ManuallyDrop::new(Arc::from_raw(lane.shared.get()));
+    let shared = ManuallyDrop::new(share_of::<Shared>(lane.shared.get()));
     let let_go = crate::ffi::catch(|| {
         let place = shared.lanes.place_of(lane);
         let let_go = place.is_some_and(|answer| shared.run_lane(lane, answer));
@@ -1751,7 +1754,7 @@ unsafe extern "C" fn after_link(context: *mut c_void) {
 /// tried again, as the session does not say whose link it is. `context` is a share of the state, let
 /// go of here.
 unsafe extern "C" fn after_room(context: *mut c_void) {
-    let shared = Arc::from_raw(context.cast_const().cast::<Shared>());
+    let shared = share_of::<Shared>(context);
     let _ = crate::ffi::catch(|| {
         let turn = locked(&shared.line).room_came();
         if turn {
@@ -1773,7 +1776,7 @@ fn awaiting(run: unsafe extern "C" fn(*mut c_void), awaits: u32) -> zext_after_a
 
 /// The queryable's drop: release its share of the state.
 unsafe extern "C" fn on_query_drop(context: *mut c_void) {
-    drop(Arc::from_raw(context.cast_const().cast::<Shared>()));
+    drop(share_of::<Shared>(context));
 }
 
 /// How many bytes of storage a cache of `shape` takes, written to `out`, which is 0 on every
@@ -1824,8 +1827,8 @@ pub unsafe extern "C" fn zext_replay_publisher_storage_size(
 /// `Z_ERR_SESSION_CLOSED` for a closed session; `_Z_ERR_CONFIG_INVALID_VALUE` for a shape out of
 /// range (a depth past the session's `REPLAY_DEPTH_MAX` among them) or storage shorter than
 /// `zext_replay_publisher_storage_size`; `ZEXT_ERR_UNSUPPORTED` for a session whose replay
-/// policy has a value this door does not know (a core of a later extension interface); `Z_OK`
-/// otherwise.
+/// policy has a value this door does not know (a core of a later extension interface);
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the cache; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is writable; `session` and `publisher` are null or loans of this library, kept until
@@ -1901,7 +1904,10 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
         };
-        let shared = Arc::new(Shared {
+        let Ok(lanes) = Lanes::new(links, Lane::new) else {
+            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        };
+        let shared = Counted::try_boxed(Shared {
             cache: ThreadsMutex::for_threads(Some(cache)),
             segments: ThreadsMutex::for_threads(None),
             live_segments: ThreadsMutex::for_threads(None),
@@ -1918,7 +1924,7 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
             releasing: AtomicUsize::new(0),
             comes_again: AtomicBool::new(false),
             out_of_time: AtomicBool::new(false),
-            lanes: Lanes::new(links, Lane::new),
+            lanes,
             // The loan's words, copied as a C program copies the struct its header declares.
             publisher: core::ptr::read(publisher),
             after: UnsafeCell::new(awaiting(
@@ -1936,7 +1942,11 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
             gives_up: UnsafeCell::new(awaiting(after_giving_up, ZEXT_AFTER_ANSWER_OVER_SHORT)),
             room: UnsafeCell::new(awaiting(after_room, ZEXT_AFTER_ANSWER_ROOM)),
         });
-        let state = Arc::as_ptr(&shared);
+        let Ok(shared) = shared else {
+            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        };
+        let state = Counted::as_ptr(&shared).as_ptr();
+        let context = state.cast::<c_void>();
         for node in [
             &shared.after,
             &shared.short,
@@ -1944,21 +1954,26 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
             &shared.gives_up,
             &shared.room,
         ] {
-            (*node.get()).context = state.cast_mut().cast();
+            (*node.get()).context = context;
         }
         for lane in shared.lanes.iter() {
-            lane.shared.set(state);
+            lane.shared.set(context);
             let node = lane.node.get();
             (*node).after.context = core::ptr::from_ref(lane).cast_mut().cast();
             (*node).publisher = addr_of!((*state).publisher);
         }
-        let handle = Box::new(Handle {
+        let handle = heap_box(|| Handle {
             shared,
             session: core::ptr::read(session),
             queryable: ThreadsMutex::for_threads(None),
         });
-        (*this_).handle = Box::into_raw(handle).cast::<c_void>();
-        Z_OK
+        match handle {
+            Ok(handle) => {
+                (*this_).handle = Box::into_raw(handle).cast::<c_void>();
+                Z_OK
+            }
+            Err(_) => Z_ERR_SYSTEM_OUT_OF_MEMORY,
+        }
     })
 }
 
@@ -2048,7 +2063,7 @@ pub unsafe extern "C" fn zext_replay_publisher_put(
             _ => return Z_EINVAL,
         };
         // A callback of the put may drop the cache.
-        let shared = Arc::clone(&handle.shared);
+        let shared = handle.shared.clone();
         if !shared.can_send() {
             return Z_EINVAL;
         }
@@ -2106,7 +2121,8 @@ pub unsafe extern "C" fn zext_replay_serve_options_default(
 /// `segmented` for a reserved byte of `options` set; `Z_EINVAL` for a suffix or
 /// text that is not UTF-8, a cache that serves already, or a chunk size of 0 under `segmented`;
 /// `Z_EINVAL` for a suffixed key that is not a key expression; `_Z_ERR_CONFIG_INVALID_VALUE`
-/// for a segment profile or values refused; otherwise what `z_declare_queryable` answers.
+/// for a segment profile or values refused; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room
+/// for the key or a profile; otherwise what `z_declare_queryable` answers.
 ///
 /// # Safety
 /// `this_` is null or a loaned cache; `keyexpr` is null or a loaned keyexpr; `suffix` is null or a
@@ -2131,7 +2147,9 @@ pub unsafe extern "C" fn zext_replay_publisher_serve(
         let (Some(key), Some(suffix)) = (keyexpr_text(keyexpr), utf8_arg(suffix)) else {
             return Z_EINVAL;
         };
-        let served = format!("{key}{suffix}");
+        let Ok(served) = try_sentence![key, suffix] else {
+            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        };
         // The key is made here, of the caller's key and suffix: a text no view holds is refused
         // before anything else is read.
         let mut view: z_view_keyexpr_t = core::mem::zeroed();
@@ -2178,8 +2196,7 @@ pub unsafe extern "C" fn zext_replay_publisher_serve(
                     *locked(&shared.live_segments) = Some(live);
                 }
                 (Err(why), _) | (_, Err(why)) => {
-                    write_refusal(refusal, &why.to_string());
-                    return Z_ERR_CONFIG_INVALID_VALUE;
+                    return refuse_document(refusal, "", &why, why.is_no_room());
                 }
             }
         }
@@ -2189,9 +2206,7 @@ pub unsafe extern "C" fn zext_replay_publisher_serve(
             &mut closure,
             Some(on_query),
             Some(on_query_drop),
-            Arc::into_raw(Arc::clone(shared))
-                .cast_mut()
-                .cast::<c_void>(),
+            share_out(shared.clone()),
         );
         let mut declared: z_owned_queryable_t = core::mem::zeroed();
         // The closure is consumed on every path: a refusal runs its drop, which lets go of the
@@ -2545,6 +2560,7 @@ mod tests {
             z_loaned_reply_t, z_owned_closure_reply_t, z_reply_is_ok, z_session_loan,
             z_view_keyexpr_from_str,
         };
+        use alloc::sync::Arc;
         use alloc::vec::Vec;
 
         const KEY: &CStr = c"demo/replay/one";
@@ -2629,6 +2645,17 @@ mod tests {
             \"stream\":[\"source\"],\"transfer\":\"seq\",\"total\":\"whole\",\"offset\":\"pos\",
             \"total_max\":1024}}";
         const PIECE_HEADER: usize = 9;
+
+        /// Three pieces a frame of eight bytes, so a count of sixteen puts ends inside one.
+        fn pieces() -> zext_replay_serve_options_t {
+            zext_replay_serve_options_t {
+                segment_profile: SEGMENTS.as_ptr(),
+                segment_values: c"{\"source\":9}".as_ptr(),
+                first_transfer: 1,
+                chunk_bytes: 3,
+                ..zext_replay_serve_options_t::default()
+            }
+        }
 
         impl Served {
             /// A cache of the last two frames, one recorded, which holds its puts for an answer.
@@ -2746,14 +2773,7 @@ mod tests {
                     ended: Arc::default(),
                 };
                 this.record();
-                // Three pieces a frame of eight bytes, so a count of sixteen puts ends inside one.
-                let pieces = zext_replay_serve_options_t {
-                    segment_profile: SEGMENTS.as_ptr(),
-                    segment_values: c"{\"source\":9}".as_ptr(),
-                    first_transfer: 1,
-                    chunk_bytes: 3,
-                    ..zext_replay_serve_options_t::default()
-                };
+                let pieces = pieces();
                 let options = if segmented {
                     core::ptr::from_ref(&pieces)
                 } else {
@@ -2789,8 +2809,8 @@ mod tests {
                 assert_eq!(recorded, Z_OK);
             }
 
-            unsafe fn shared(&self) -> Arc<Shared> {
-                Arc::clone(&handle_of(self.loan()).expect("a cache").shared)
+            unsafe fn shared(&self) -> Counted<Shared> {
+                handle_of(self.loan()).expect("a cache").shared.clone()
             }
 
             /// Ask the cache from the peer, and turn the world until it rests.
@@ -2927,6 +2947,72 @@ mod tests {
             }
         }
 
+        /// A cache, and its serving in pieces, are refused each allocation they ask for by the code of a
+        /// full heap, and one refused is made, or serves, once there is room. Turned red by an
+        /// allocation that ends the program when it is refused, or by a refused serve that leaves the
+        /// cache serving.
+        #[test]
+        fn a_full_heap_is_answered_by_the_caches_doors() {
+            use crate::test_heap::{each_refused, refused_at};
+            // SAFETY: handles of this frame, over a session of the world's, let go of below.
+            unsafe {
+                let served = Served::shaped(ReplayReplyShape::Segmented, 1, 1);
+                let shape = zext_replay_shape_t {
+                    struct_size: size_of::<zext_replay_shape_t>(),
+                    frame_max: 8,
+                    depth: 1,
+                    instances: 1,
+                };
+                let mut size = 0;
+                assert_eq!(zext_replay_publisher_storage_size(&shape, &mut size), Z_OK);
+                let mut storage = alloc::vec![0u8; size];
+                let mut cache = zext_owned_replay_publisher_t::null_value();
+                let mut make = |cache: &mut zext_owned_replay_publisher_t| {
+                    zext_replay_publisher_new(
+                        cache,
+                        z_session_loan(served.session.place()),
+                        z_publisher_loan(&served.publisher),
+                        storage.as_mut_ptr(),
+                        storage.len(),
+                        &shape,
+                        core::ptr::null_mut(),
+                    )
+                };
+                let made = each_refused(|given| {
+                    let answer = refused_at(given, || make(&mut cache));
+                    assert_eq!(
+                        zext_internal_replay_publisher_check(&cache),
+                        answer.0 == Z_OK
+                    );
+                    zext_replay_publisher_drop(zext_replay_publisher_move(&mut cache));
+                    answer
+                });
+                assert!(made > 0, "CONTROL: a cache is made on the heap");
+                let (key, options) = (view(KEY), pieces());
+                let serves = each_refused(|given| {
+                    assert_eq!(make(&mut cache), Z_OK);
+                    let serve = || {
+                        zext_replay_publisher_serve(
+                            zext_replay_publisher_loan(&cache),
+                            z_view_keyexpr_loan(&key),
+                            c"/again".as_ptr(),
+                            &options,
+                            core::ptr::null_mut(),
+                        )
+                    };
+                    let answer = refused_at(given, serve);
+                    if answer.0 != Z_OK {
+                        assert_eq!(serve(), Z_OK, "there is room again");
+                    }
+                    zext_replay_publisher_drop(zext_replay_publisher_move(&mut cache));
+                    served.world.turns_to_rest();
+                    answer
+                });
+                assert!(serves > 0, "CONTROL: a cache serves from the heap");
+                served.end();
+            }
+        }
+
         /// The queries a cache has no place for are told nothing until one of its answers is over, and
         /// are answered then in the order they came, each with what the cache holds as it begins and
         /// no error, the place of one the next one's; whoever frees the place answers none of them, a put
@@ -3006,7 +3092,7 @@ mod tests {
 
         /// An answer of a cache, begun for a query of the test's, with frames put before it is over.
         struct ByHand {
-            shared: Arc<Shared>,
+            shared: Counted<Shared>,
             cache: *const zext_loaned_replay_publisher_t,
             now_ms: u64,
             /// Whether the link of the query is told apart, so its lane's run puts them.
@@ -3276,9 +3362,9 @@ mod tests {
                 }
             }
 
-            unsafe fn shared(&self) -> Arc<Shared> {
+            unsafe fn shared(&self) -> Counted<Shared> {
                 let loan = zext_replay_publisher_loan(&self.cache);
-                Arc::clone(&handle_of(loan).expect("a cache").shared)
+                handle_of(loan).expect("a cache").shared.clone()
             }
 
             unsafe fn end(mut self) {
@@ -3385,17 +3471,17 @@ mod tests {
                     let answer = taken().expect("a place");
                     shared.begin(answer, query.loan());
                     let _ = locked(&shared.line).line_up(answer, || None::<(Kept, ())>);
-                    let shares = Arc::strong_count(&shared);
+                    let shares = Counted::holders(&shared);
                     shared.wait_for_room(answer, query, None);
                     shared.with_turn(|room| shared.go_on(room));
-                    assert_eq!(Arc::strong_count(&shared), shares + 1, "CONTROL: it waits");
+                    assert_eq!(Counted::holders(&shared), shares + 1, "CONTROL: it waits");
                     if closes {
                         assert_eq!(served.world.close(&mut served.session), Z_OK);
                     } else {
                         served
                             .world
                             .fault(&served.session, crate::sim_world::Fault::Reset);
-                        let holds = || Arc::strong_count(&shared) < shares;
+                        let holds = || Counted::holders(&shared) < shares;
                         assert!(served.world.turn_until(holds), "nothing ends it");
                     }
                     let free = core::iter::from_fn(taken).count();
@@ -3405,7 +3491,7 @@ mod tests {
                     }
                     z_queryable_drop(z_queryable_move(&mut queryable));
                     served.end();
-                    assert_eq!(Arc::strong_count(&shared), 1, "closes {closes}: its share");
+                    assert_eq!(Counted::holders(&shared), 1, "closes {closes}: its share");
                     drop(node);
                 }
             }

@@ -281,7 +281,7 @@ fn a_profile_read_once_makes_both_ends_of_a_message() {
         .expect("SOUTH subscribes to POSE");
     assert!(core::ptr::eq(sender.profile(), &*profile));
     assert!(core::ptr::eq(receiver.profile(), &*profile));
-    assert_eq!(alloc::sync::Arc::strong_count(&profile), 3);
+    assert_eq!(wz_session_core::kept::Shared::holders(&profile), 3);
     assert_eq!(
         catalog.protection_profile(MAP).unwrap_err(),
         HandleError::Unprotected

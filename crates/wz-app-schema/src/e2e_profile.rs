@@ -194,10 +194,12 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use wz_session_core::bounded::{heap_rows, push_heap_row};
 use wz_session_core::json5::Json5Value;
 use wz_session_core::text_out::{CharDebug, Hex};
 
 use crate::crc_table::{width_mask, Crc, CrcParams, CrcParamsError, SUPPORTED_WIDTHS};
+use crate::json_doc::kept_text;
 use crate::judge_config::{CounterRules, JudgeConfig};
 use crate::refusal;
 
@@ -550,7 +552,7 @@ impl Profile {
         )?;
         let entries = members.entries();
 
-        let name = String::from(read_own_name(&members)?);
+        let name = kept_text(read_own_name(&members)?)?;
         let mut fields = read_fields(doc.required(entries, "fields")?)?;
         let header_bytes = fields.iter().map(|f| f.bytes).sum();
         let frame = match optional(entries, "frame") {
@@ -860,7 +862,7 @@ fn read_fields(value: &Json5Value) -> Result<Vec<Field>, Refused> {
     let path = Pointer::text("/fields");
     let items = path.array(value)?;
     path.check_count(items.len(), MAX_FIELDS, "a profile", "fields")?;
-    let mut fields: Vec<Field> = Vec::with_capacity(items.len());
+    let mut fields: Vec<Field> = heap_rows(items.len())?;
     let mut offset = 0usize;
     for (i, item) in items.iter().enumerate() {
         let here = path.index(i);
@@ -892,14 +894,14 @@ fn read_fields(value: &Json5Value) -> Result<Vec<Field>, Refused> {
         let mut parts = Vec::new();
         if let Some(v) = optional(entries, "split") {
             let mut keep = |_: &Pointer<'_>, part: Part<&str>| {
-                parts.push(Part {
-                    name: String::from(part.name),
+                let part = Part {
+                    name: kept_text(part.name)?,
                     lsb: part.lsb,
                     width: part.width,
                     derive: part.derive,
                     max: part.max,
-                });
-                Ok(())
+                };
+                Ok(push_heap_row(&mut parts, part)?)
             };
             read_split(v, &here.key("split"), bits, SPLIT_KEYS, &mut keep)?;
         }
@@ -924,7 +926,7 @@ fn read_fields(value: &Json5Value) -> Result<Vec<Field>, Refused> {
         }
 
         fields.push(Field {
-            name: String::from(name),
+            name: kept_text(name)?,
             bytes,
             offset,
             xor,
@@ -1162,10 +1164,11 @@ fn read_crc_engine(entries: &Entries, path: &Pointer<'_>) -> Result<Box<Crc>, Re
         refout: flag("refout")?,
         xorout: number("xorout")?,
     };
-    Crc::boxed(params).map_err(|e| match e {
+    let made = Crc::boxed(params).map_err(|e| match e {
         CrcParamsError::UnsupportedWidth(_) => refusal![path.key("width"), e],
         CrcParamsError::DoesNotFit { what, .. } => refusal![path.key(what), e],
-    })
+    })?;
+    made.ok_or(Refused::NO_ROOM)
 }
 
 /// A profile kind's header fields, as its CRC object and its roles read them.
@@ -1336,7 +1339,7 @@ pub(crate) fn read_crc_object(
         return Err(cover_at.refuse("the cover list is empty: the CRC would take no input"));
     }
     let (body, lead) = (fields.body(), fields.lead());
-    let mut cover: Vec<Covered> = Vec::with_capacity(items.len());
+    let mut cover: Vec<Covered> = heap_rows(items.len())?;
     for (i, item) in items.iter().enumerate() {
         let here = cover_at.index(i);
         let name = here.read_string(item)?;
@@ -1377,7 +1380,7 @@ fn read_crc(
 ) -> Result<CrcSpec, Refused> {
     let path = Pointer::text("/crc");
     let crc = read_crc_object(value, &path, &fields)?;
-    let mut cover = Vec::with_capacity(crc.cover.len());
+    let mut cover = heap_rows(crc.cover.len())?;
     for (i, entry) in crc.cover.into_iter().enumerate() {
         cover.push(match entry {
             Covered::Field(index) => Cover::Field(index),
@@ -1430,7 +1433,7 @@ fn read_length(value: &Json5Value, fields: &[Field]) -> Result<LengthSpec, Refus
                 return Err(list_at
                     .refuse("the list is empty: use `frame` for a length that subtracts nothing"));
             }
-            let mut skipped: Vec<usize> = Vec::with_capacity(items.len());
+            let mut skipped: Vec<usize> = heap_rows(items.len())?;
             for (i, item) in items.iter().enumerate() {
                 let here = list_at.index(i);
                 let name = here.read_string(item)?;
@@ -1485,7 +1488,7 @@ fn read_slot(
             if message.contains(&index) {
                 return Err(listed_twice(&here, "`", name));
             }
-            message.push(index);
+            push_heap_row(&mut message, index)?;
         }
     }
     Ok(SlotSpec { message, by_zid })
@@ -1706,13 +1709,14 @@ fn read_expect(
                 if parts.contains(&position) {
                     return Err(listed_twice(&part_at, "the part `", part_name));
                 }
-                parts.push(position);
+                push_heap_row(&mut parts, position)?;
             }
         }
-        expect.push(ExpectedField {
+        let judged = ExpectedField {
             field: index,
             parts,
-        });
+        };
+        push_heap_row(&mut expect, judged)?;
     }
     Ok(expect)
 }
@@ -1804,8 +1808,7 @@ fn read_cell(value: &Json5Value, fields: &[Field]) -> Result<CellSpec, Refused> 
             "` is not split: a cell names parts of a split field"
         ]);
     }
-    let mut taken: Vec<usize> = Vec::with_capacity(3);
-    let mut part = |key: &str| -> Result<Option<usize>, Refused> {
+    let part = |key: &str, taken: &[Option<usize>]| -> Result<Option<usize>, Refused> {
         let Some(v) = optional(entries, key) else {
             return Ok(None);
         };
@@ -1814,7 +1817,7 @@ fn read_cell(value: &Json5Value, fields: &[Field]) -> Result<CellSpec, Refused> 
         let Some(index) = parts.iter().position(|p| p.name == name) else {
             return Err(no_part(&here, field_name, name));
         };
-        if taken.contains(&index) {
+        if taken.contains(&Some(index)) {
             return Err(refusal![
                 here,
                 "the part `",
@@ -1822,12 +1825,11 @@ fn read_cell(value: &Json5Value, fields: &[Field]) -> Result<CellSpec, Refused> 
                 "` is named twice in the cell"
             ]);
         }
-        taken.push(index);
         Ok(Some(index))
     };
-    let kind = part("kind")?;
-    let result = part("result")?;
-    let sender = part("sender")?;
+    let kind = part("kind", &[])?;
+    let result = part("result", &[kind])?;
+    let sender = part("sender", &[kind, result])?;
     if kind.is_none() && result.is_none() && sender.is_none() {
         return Err(path.refuse("a cell names at least one of `kind`, `result` and `sender`"));
     }

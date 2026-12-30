@@ -27,6 +27,7 @@
 
 use alloc::vec::Vec;
 
+use wz_session_core::bounded::push_heap_row;
 use wz_session_core::json5::Json5Value;
 use wz_session_core::text_out::Hex;
 
@@ -59,11 +60,12 @@ impl Form {
                 let wire = read_wire(field)?;
                 let bytes = usize::from(wire.bits() / 8);
                 let equals = read_equals(field, bytes)?;
-                fields.push(NumberedField {
+                let field = NumberedField {
                     number,
                     wire,
                     equals,
-                });
+                };
+                push_heap_row(fields, field)?;
                 bytes
             }
             Self::Record {
@@ -73,12 +75,13 @@ impl Form {
                 let bytes = read_width(field)?;
                 let order = read_order(field)?;
                 let equals = read_equals(field, bytes)?;
-                fields.push(RecordField {
+                let field = RecordField {
                     offset: *header_bytes,
                     bytes,
                     order,
                     equals,
-                });
+                };
+                push_heap_row(fields, field)?;
                 *header_bytes += bytes;
                 bytes
             }
@@ -157,7 +160,7 @@ impl MessageLayout {
             lsb: 0,
             width,
         };
-        self.cells.push(&[name], whole);
+        self.cells.push(&[name], whole)?;
         let Some(split) = stated.get("split") else {
             return Ok(());
         };
@@ -173,7 +176,7 @@ impl MessageLayout {
                 lsb: part.lsb,
                 width: part.width,
             };
-            if cells.push(&[name, ".", part.name], cell) {
+            if cells.push(&[name, ".", part.name], cell)? {
                 return Ok(());
             }
             let called = cells.name(cells.values().len() - 1);

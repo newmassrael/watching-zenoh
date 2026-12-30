@@ -25,8 +25,6 @@
 //! session answers at once (a closed transport reported, a sample of its own) finds it free.
 
 use alloc::boxed::Box;
-use alloc::sync::Arc;
-use alloc::vec;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_void};
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -34,10 +32,13 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use wz_app_frame::transfer_endpoint::{Outcome, ANSWER_SAMPLE_BYTES};
 use wz_app_frame::transfer_message::{Class, To};
 use wz_host_sync::ThreadsMutex;
+use wz_session_core::bounded::{heap_box, heap_rows, push_heap_bytes};
+use wz_session_core::byte_cells::zeroed_bytes;
 use wz_session_core::diag::Doublings;
-use wz_session_core::sentence;
+use wz_session_core::kept::Shared as Counted;
+use wz_session_core::try_sentence;
 
-use super::codes::{ZResult, INVALID, NULL, OK, UNSUPPORTED};
+use super::codes::{ZResult, INVALID, NO_MEMORY, NULL, OK, UNSUPPORTED};
 use super::port::{
     catch, declare_subscriber, facts, link_peer, payload, put, undeclare_subscriber, watch_closed,
     z_closure_sample, z_loaned_sample_t, z_loaned_session_t, z_owned_closure_sample_t,
@@ -233,13 +234,13 @@ impl Shared {
 
 /// The context of one channel's subscriber.
 struct Channel {
-    shared: Arc<Shared>,
+    shared: Counted<Shared>,
     at: usize,
 }
 
 /// What a bound endpoint holds of its session: the declarations, undone before the endpoint goes.
 pub(super) struct Bound {
-    shared: Arc<Shared>,
+    shared: Counted<Shared>,
     subscribers: Vec<z_owned_subscriber_t>,
     /// The watch of the session's transports, which stops as it is let go of.
     closed: Option<ClosedWatch>,
@@ -342,6 +343,23 @@ unsafe fn putting_key<'a>(text: *const c_char) -> Result<&'a str, &'static str> 
     }
 }
 
+/// Refuse a key for `told`, or by the heap's refusal of the room it is told in.
+///
+/// # Safety
+/// `refusal` is null or writable.
+unsafe fn refuse_key(
+    refusal: *mut z_owned_string_t,
+    told: Result<alloc::string::String, wz_session_core::bounded::CapacityFull<()>>,
+) -> ZResult {
+    match told {
+        Ok(text) => {
+            write_refusal(refusal, &text);
+            INVALID
+        }
+        Err(_) => NO_MEMORY,
+    }
+}
+
 /// Bind the endpoint behind the handle word at `this_` to `session`, as each ABI's bind door
 /// states: the endpoint receives every sample of its channels' keys, `keys[n]` the key of the
 /// channel at `n` of the protocol's list, from the node at the far end of the link it came over;
@@ -411,9 +429,9 @@ pub(super) unsafe fn bind(
             (protocol.channels().len(), to_node)
         };
         if count != channels {
-            write_refusal(
+            return refuse_key(
                 refusal,
-                &sentence![
+                try_sentence![
                     "the protocol has ",
                     channels,
                     " channels, and ",
@@ -421,7 +439,6 @@ pub(super) unsafe fn bind(
                     " keys are named"
                 ],
             );
-            return INVALID;
         }
         let keys = if count == 0 {
             &[][..]
@@ -433,14 +450,18 @@ pub(super) unsafe fn bind(
             if key.is_null() {
                 return NULL;
             }
-            match putting_key(*key) {
-                Ok(key) => text.extend_from_slice(key.as_bytes()),
+            let key = match putting_key(*key) {
+                Ok(key) => key,
                 Err(why) => {
-                    write_refusal(refusal, &sentence!["the key of channel ", at, " ", why]);
-                    return INVALID;
+                    return refuse_key(refusal, try_sentence!["the key of channel ", at, " ", why]);
                 }
+            };
+            if [key.as_bytes(), &[0]]
+                .into_iter()
+                .any(|part| push_heap_bytes(&mut text, part).is_err())
+            {
+                return NO_MEMORY;
             }
-            text.push(0);
         }
         if to_node && !facts.targeted_publication {
             return POLICY_OFF;
@@ -449,7 +470,9 @@ pub(super) unsafe fn bind(
             Ok(clock) => clock,
             Err(code) => return code,
         };
-        let mut views = Vec::with_capacity(count);
+        let Ok(mut views) = heap_rows(count) else {
+            return NO_MEMORY;
+        };
         // A C string holds no NUL, so the text falls into the keys as they were named.
         for key in text.split(|byte| *byte == 0).take(count) {
             let mut view: z_view_keyexpr_t = core::mem::zeroed();
@@ -461,36 +484,44 @@ pub(super) unsafe fn bind(
             views.push(view);
         }
         let sample_bytes = locked(state).endpoint.sample_bytes();
-        let shared = Arc::new(Shared {
+        let (Some(bytes), Some(links), Ok(subscribers)) = (
+            zeroed_bytes(sample_bytes),
+            PutLinks::empty(),
+            heap_rows(count),
+        ) else {
+            return NO_MEMORY;
+        };
+        let Ok(shared) = Counted::try_boxed(Shared {
             endpoint: ThreadsMutex::for_threads(core::ptr::from_ref(state)),
-            out: ThreadsMutex::for_threads(Out {
-                bytes: vec![0; sample_bytes],
-                links: PutLinks::default(),
-            }),
+            out: ThreadsMutex::for_threads(Out { bytes, links }),
             times: Times::of(clock),
             session: core::ptr::read(session),
             keys: views,
             text,
-        });
+        }) else {
+            return NO_MEMORY;
+        };
         // A binding whose declarations fail is undone as it is dropped, the ones made with it.
         let mut bound = Bound {
-            shared: Arc::clone(&shared),
-            subscribers: Vec::with_capacity(count),
+            shared: shared.clone(),
+            subscribers,
             closed: None,
             passed_over: Doublings::new(),
         };
         for (at, key) in shared.keys.iter().enumerate() {
-            let context = Box::into_raw(Box::new(Channel {
-                shared: Arc::clone(&shared),
+            let Ok(context) = heap_box(|| Channel {
+                shared: shared.clone(),
                 at,
-            }));
+            }) else {
+                return NO_MEMORY;
+            };
             let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
             // The closure door refuses only a null closure.
             z_closure_sample(
                 &mut closure,
                 Some(on_sample),
                 Some(on_channel_drop),
-                context.cast::<c_void>(),
+                Box::into_raw(context).cast::<c_void>(),
             );
             let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
             let declared = declare_subscriber(&shared.session, &mut subscriber, key, &mut closure);
@@ -499,7 +530,7 @@ pub(super) unsafe fn bind(
             }
             bound.subscribers.push(subscriber);
         }
-        let gone = Arc::clone(&shared);
+        let gone = shared.clone();
         let watched = watch_closed(&shared.session, move |node| {
             let _ = catch(|| {
                 gone.with_state(|state, now_ms| {
@@ -531,7 +562,7 @@ pub(super) unsafe fn drive(this_: *const *mut c_void, next_ms: *mut u64) -> ZRes
         let Some(shared) = locked(state)
             .bound
             .as_ref()
-            .map(|bound| Arc::clone(&bound.shared))
+            .map(|bound| bound.shared.clone())
         else {
             return INVALID;
         };

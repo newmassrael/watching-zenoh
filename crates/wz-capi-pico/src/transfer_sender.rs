@@ -15,26 +15,23 @@
 //! Nothing is allocated per message: the area a segment and its frame are written into is
 //! allocated once, when the sender is made, and kept with it under its lock.
 
-use alloc::vec;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_void};
 
 use wz_app_frame::segment_sender::{Rollover, SegmentSender, Split};
 use wz_app_frame::transfer_sender::{Handout, TransferError, TransferSender};
-use wz_session_core::sentence;
+use wz_session_core::byte_cells::zeroed_bytes;
 
 use crate::abi::{z_owned_bytes_t, z_owned_string_t};
 use crate::bytes::{z_bytes_copy_from_buf, z_bytes_move};
-use crate::e2e::{
-    adopt, behind, bytes_arg, clear_refusal, free_held, locked, utf8_arg, write_refusal,
-};
+use crate::e2e::{adopt, behind, bytes_arg, clear_refusal, free_held, locked, utf8_arg};
 use crate::e2e_sender::{take_sender, zext_moved_e2e_sender_t};
 use crate::ffi::{guard_val, guarded};
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::piece_put::PiecePuts;
 use crate::pubsub::z_loaned_publisher_t;
-use crate::refusal_slot::tell_refusal;
-use crate::result::{ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK};
+use crate::refusal_slot::{refuse_document, tell_refusal};
+use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
 use crate::sized::{Out, SizedOut};
 
 /// What a sender does after the message that carried the largest transfer number its field holds.
@@ -308,7 +305,8 @@ unsafe fn sender_options(
 /// does not know; `ZEXT_ERR_UNSUPPORTED` for a reserved byte of the options set;
 /// `Z_ERR_CONFIG_INVALID_VALUE` for a segment profile or values refused, or a sender
 /// its parts cannot carry (a segment of 0 bytes or of another size than the profile's, a stream
-/// the protection does not keep, a frame its length field cannot state), `refusal` saying why.
+/// the protection does not keep, a frame its length field cannot state), `refusal` saying why;
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the sender.
 ///
 /// # Safety
 /// `this_` is null or writable; `protection` is null or a moved sender of the program's; the texts
@@ -352,22 +350,17 @@ pub unsafe extern "C" fn zext_transfer_sender_new(
         };
         let segments = match SegmentSender::new(profile, values, options.first_transfer, rollover) {
             Ok(segments) => segments,
-            Err(why) => {
-                write_refusal(refusal, &sentence!["segment ", why]);
-                return Z_ERR_CONFIG_INVALID_VALUE;
-            }
+            Err(why) => return refuse_document(refusal, "segment ", &why, why.is_no_room()),
         };
         let sender = match TransferSender::new(segments, protection, options.stream, segment_bytes)
         {
             Ok(sender) => sender,
-            Err(why) => {
-                write_refusal(refusal, &sentence!["transfer: ", why]);
-                return Z_ERR_CONFIG_INVALID_VALUE;
-            }
+            Err(why) => return refuse_document(refusal, "transfer: ", &why, false),
         };
-        let area = vec![0u8; sender.area_bytes()];
-        (*this_).handle = adopt(State { sender, area });
-        Z_OK
+        match zeroed_bytes(sender.area_bytes()) {
+            Some(area) => adopt(&mut (*this_).handle, State { sender, area }),
+            None => Z_ERR_SYSTEM_OUT_OF_MEMORY,
+        }
     })
 }
 
@@ -647,6 +640,8 @@ mod tests {
     use alloc::string::String;
     use alloc::vec;
     use alloc::vec::Vec;
+
+    use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
 
     use wz_app_frame::e2e_frame::Values;
     use wz_app_frame::e2e_profile::Profile;

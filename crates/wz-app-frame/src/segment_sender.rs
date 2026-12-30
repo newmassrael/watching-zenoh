@@ -72,10 +72,11 @@
 //! that area.
 
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 use core::ffi::CStr;
 
+use wz_session_core::bounded::{heap_copy, heap_text_copy};
+use wz_session_core::byte_cells::zeroed_bytes;
 use wz_session_core::put_pieces;
 use wz_session_core::text_out::{show, PieceOut, Pieces};
 
@@ -142,9 +143,19 @@ pub enum Refusal {
         /// The largest value it holds.
         max: u64,
     },
+    /// The heap has no room for the sender, for a piece, or for what a refusal names.
+    NoRoom,
 }
 
 impl Refusal {
+    /// Whether it is the heap's refusal, which says nothing of the texts or the message.
+    pub fn is_no_room(&self) -> bool {
+        matches!(
+            self,
+            Self::NoRoom | Self::Profile(DocError::NoRoom) | Self::Values(DocError::NoRoom)
+        )
+    }
+
     /// The rule that refuses, in words of the program's image: no value of the call is in it, so a
     /// door tells it and takes no memory for it.
     pub fn sentence(&self) -> &'static CStr {
@@ -162,6 +173,7 @@ impl Refusal {
             Self::Spent { .. } => {
                 c"the transfer field has sent its largest value, and this sender does not restart"
             }
+            Self::NoRoom => c"no memory is left for the message's pieces",
         }
     }
 }
@@ -214,6 +226,7 @@ impl Pieces for Refusal {
                 max,
                 ", and this sender does not restart: no piece is written"
             ),
+            Self::NoRoom => out.put("no memory is left for the message's pieces"),
         }
     }
 }
@@ -342,7 +355,7 @@ impl SegmentSender {
         let template = profile
             .stated_header(values_text)
             .map_err(Refusal::Values)?;
-        let header = template.clone();
+        let header = heap_copy(&template).ok_or(Refusal::NoRoom)?;
         Ok(Self {
             profile,
             template,
@@ -399,7 +412,7 @@ impl SegmentSender {
         chunk_bytes: usize,
         emit: impl FnMut(&[u8]) -> Result<(), E>,
     ) -> Result<Split, SplitError<E>> {
-        let mut area = vec![0u8; self.piece_bytes(chunk_bytes.min(message.len()))];
+        let mut area = self.area_for(message, chunk_bytes)?;
         self.split_into(message, chunk_bytes, &mut area, emit)
     }
 
@@ -421,13 +434,19 @@ impl SegmentSender {
         if chunk_bytes == 0 {
             return Err(SplitError::Refused(Refusal::ZeroChunk));
         }
-        let mut area = vec![0u8; self.piece_bytes(chunk_bytes.min(message.len()))];
+        let mut area = self.area_for(message, chunk_bytes)?;
         let mut failed = None;
         let handed = self.hand_out_from(cut, message, chunk_bytes, &mut |header, chunk| {
             failed = emit(join(&mut area, header, chunk)).err();
             failed.is_none()
         });
         handed.ended(failed)
+    }
+
+    /// An area the largest piece of `message` fits.
+    fn area_for<E>(&self, message: &[u8], chunk_bytes: usize) -> Result<Vec<u8>, SplitError<E>> {
+        zeroed_bytes(self.piece_bytes(chunk_bytes.min(message.len())))
+            .ok_or(SplitError::Refused(Refusal::NoRoom))
     }
 
     /// The bytes of a piece that carries `chunk_bytes`: the header and the chunk.
@@ -598,7 +617,7 @@ impl SegmentSender {
         }
         let Some(transfer) = self.next else {
             return Err(Refusal::Spent {
-                field: self.transfer_field().into(),
+                field: heap_text_copy(self.transfer_field()).ok_or(Refusal::NoRoom)?,
                 max: self.transfer_max(),
             });
         };
@@ -622,7 +641,7 @@ impl SegmentSender {
         let max = field.max_value();
         if value > max {
             return Err(Refusal::DoesNotFit {
-                field: field.name.clone(),
+                field: heap_text_copy(&field.name).ok_or(Refusal::NoRoom)?,
                 value,
                 max,
             });

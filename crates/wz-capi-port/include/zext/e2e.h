@@ -219,7 +219,8 @@ typedef struct zext_moved_stream_supervisor_t {
  * in a build without the time base's functions; Z_EINVAL for a slot_count of 0
  * or past 2^32 - 1, a start delay past 2147483647, or under last-value a
  * value_cell of 0; ZEXT_ERR_OVERFLOW for a slot_count past the process's
- * E2E_SUPERVISED_STREAMS. */
+ * E2E_SUPERVISED_STREAMS; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no
+ * room for the supervisor. */
 #if defined(ZEXT_FEATURE_E2E_SUPERVISION) && ZEXT_FEATURE_E2E_SUPERVISION == 1
 ZEXT_API z_result_t ZEXT_CALL zext_stream_supervisor_new(
     zext_owned_stream_supervisor_t *this_, zext_stream_slot_t *slots,
@@ -438,7 +439,8 @@ zext_e2e_sender_options_default(zext_e2e_sender_options_t *this_);
  * (-75) for text that is not UTF-8 or an unknown rollover;
  * ZEXT_ERR_CONFIG_INVALID_VALUE for a profile, values text or option refused (no
  * stream, a first counter the counter field cannot hold, values that state
- * the counter or leave a field out). */
+ * the counter or leave a field out); ZEXT_ERR_SYSTEM_OUT_OF_MEMORY, refusal
+ * left null, when the heap has no room for the sender. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_e2e_sender_new(zext_owned_e2e_sender_t *this_, const char *profile_json,
                     const char *values_json,
@@ -604,7 +606,8 @@ typedef struct zext_e2e_receiver_counts_t {
  * text or option refused (no stream, a gap above the profile's ceiling or for
  * a profile whose counter is not judged, sender keying under a cell with no
  * sender, more slots than E2E_SENDER_SLOTS, a bound list that does not fit),
- * refusal saying why. */
+ * refusal saying why; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY, refusal left null, when
+ * the heap has no room for the receiver. */
 #if defined(ZEXT_FEATURE_E2E_RECEIVER) && ZEXT_FEATURE_E2E_RECEIVER == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_e2e_receiver_new(zext_owned_e2e_receiver_t *this_,

@@ -43,7 +43,6 @@
 //! nothing there (`task_slot`); the payload a loss hands back is valid only during the call.
 
 use alloc::boxed::Box;
-use alloc::sync::Arc;
 use core::ffi::c_void;
 #[cfg(feature = "multi-thread")]
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -53,6 +52,8 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use wz_host_sync::Condvar;
 use wz_host_sync::{ThreadsMutex, ThreadsMutexGuard};
 
+use wz_session_core::bounded::heap_box;
+use wz_session_core::kept::Shared;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::stream_supervisor::{
     AddRefused, CreateRefused, Loss, Notify, Phase, ReceiveRefused, StreamSlot, StreamSupervisor,
@@ -69,7 +70,9 @@ use crate::door_reads::{Clock, TimeBaseLoan};
 use crate::ffi::{guard_val, guarded};
 #[cfg(feature = "multi-thread")]
 use crate::result::Z_ERR_GENERIC;
-use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
+use crate::result::{
+    ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
+};
 
 /// One row of the program's stream table: five 32-bit words the supervisor owns.
 #[repr(C)]
@@ -356,7 +359,7 @@ impl Drop for Held<'_> {
 }
 
 struct Handle {
-    state: Arc<Supervised>,
+    state: Shared<Supervised>,
     #[cfg(feature = "multi-thread")]
     task: ThreadsMutex<Option<TaskThread>>,
 }
@@ -435,7 +438,8 @@ fn create_code(refusal: CreateRefused) -> ZResult {
 /// for a `slot_count` of 0 or past 2^32 - 1, a value area whose length overflows, a start delay
 /// past 2147483647, or under `last-value` a `value_cell` of 0 or past 2^32 - 1; `Z_ERR_OVERFLOW`
 /// for a `slot_count` past the streams the process's `E2E_SUPERVISED_STREAMS` lends one
-/// supervisor; `Z_OK` otherwise.
+/// supervisor; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the supervisor; `Z_OK`
+/// otherwise.
 ///
 /// # Safety
 /// `this_` is writable; `slots` is writable for `slot_count` rows and `values`, under
@@ -505,13 +509,21 @@ pub unsafe extern "C" fn zext_stream_supervisor_new(
             clock,
             callback: None,
         };
-        let handle = Handle {
-            state: Arc::new(Supervised::new(state)),
+        let Ok(state) = Shared::try_boxed(Supervised::new(state)) else {
+            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        };
+        let handle = heap_box(|| Handle {
+            state,
             #[cfg(feature = "multi-thread")]
             task: ThreadsMutex::for_threads(None),
-        };
-        (*this_).handle = Box::into_raw(Box::new(handle)).cast::<c_void>();
-        Z_OK
+        });
+        match handle {
+            Ok(handle) => {
+                (*this_).handle = Box::into_raw(handle).cast::<c_void>();
+                Z_OK
+            }
+            Err(_) => Z_ERR_SYSTEM_OUT_OF_MEMORY,
+        }
     })
 }
 
@@ -817,7 +829,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_start_task(
             return Z_EINVAL;
         }
         *locked(&handle.state.stopped) = false;
-        let state = Arc::clone(&handle.state);
+        let state = handle.state.clone();
         let period = core::time::Duration::from_millis(u64::from(period_ms));
         let spawned = spawn_task(move || {
             while !wait_period(&state.stopped, &state.wake, period) {
@@ -984,6 +996,8 @@ pub unsafe extern "C" fn zext_internal_stream_supervisor_check(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "multi-thread")]
+    use alloc::sync::Arc;
 
     /// The polling task runs on a thread of `wz-host-sync`'s, in a build with `std` as without
     /// it: the body reads itself as the task's thread, and the caller does not. Turned red by a
@@ -1061,7 +1075,7 @@ mod tests {
                 break;
             }
             assert_eq!(code, -78, "allocation {refusals} refused");
-            assert_eq!(Arc::strong_count(&handle.state), 1, "no task holds it");
+            assert_eq!(Shared::holders(&handle.state), 1, "no task holds it");
             assert_eq!(start(), Z_OK, "there is room again");
             assert_eq!(stop_task(handle), Z_OK);
             refusals += 1;

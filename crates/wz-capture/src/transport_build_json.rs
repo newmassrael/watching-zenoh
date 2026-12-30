@@ -80,6 +80,11 @@ fn refuse_text(head: &str, error: &DocError) -> String {
             };
             (position, reason.clone(), message)
         }
+        DocError::NoRoom => {
+            let reason = alloc::format!("{error}");
+            let message = alloc::format!("description: {reason}");
+            (String::new(), reason, message)
+        }
     };
     let mut out = alloc::format!("{{{head},\"ok\":false{position},\"reason\":");
     escape_into(&reason, &mut out);

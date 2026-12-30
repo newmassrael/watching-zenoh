@@ -42,7 +42,7 @@ use core::ffi::{c_char, c_void, CStr};
 use wz_app_frame::segment_sender::{Rollover, SegmentSender, Split, SplitError};
 use wz_host_sync::{ThreadsMutex, ThreadsMutexGuard, ONE_THREAD};
 use wz_platform::sync::ThreadsLock;
-use wz_session_core::sentence;
+use wz_session_core::bounded::heap_box;
 
 use crate::abi::{z_moved_bytes_t, z_owned_bytes_t, z_owned_string_t};
 use crate::bytes::{bytes_copy_from_parts, ByteBuf};
@@ -52,8 +52,8 @@ use crate::prelude::Box;
 use crate::pubsub::{
     z_loaned_publisher_t, z_publisher_put_options_default, z_publisher_put_options_t, z_timestamp_t,
 };
-use crate::refusal_slot::{clear_refusal, tell_refusal, write_refusal};
-use crate::result::{ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK};
+use crate::refusal_slot::{clear_refusal, refuse_document, tell_refusal};
+use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
 use crate::sized::{Out, SizedOut};
 
 /// What a sender does after the message that carried the largest transfer number its field holds.
@@ -179,10 +179,12 @@ impl zext_owned_segment_sender_t {
         }
     }
 
-    fn adopt(sender: SegmentSender) -> Self {
-        Self {
-            handle: Box::into_raw(Box::new(ThreadsMutex::for_threads(sender))).cast::<c_void>(),
-        }
+    /// The handle of `sender`, or none where the heap has no room for it.
+    fn adopt(sender: SegmentSender) -> Option<Self> {
+        let held = heap_box(|| ThreadsMutex::for_threads(sender)).ok()?;
+        Some(Self {
+            handle: Box::into_raw(held).cast::<c_void>(),
+        })
     }
 }
 
@@ -263,7 +265,8 @@ fn rollover_of(value: zext_segment_rollover_t) -> Option<Rollover> {
 ///
 /// Returns `Z_ERR_NULL` for a null `this_`, `profile_json` or `values_json`; `Z_EINVAL` for text
 /// that is not UTF-8 or a `rollover` this library does not know; `_Z_ERR_CONFIG_INVALID_VALUE` for
-/// a profile or values text that is refused; `Z_OK` otherwise.
+/// a profile or values text that is refused; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room
+/// for the sender; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is writable; `profile_json` and `values_json` are null or NUL-terminated C strings;
@@ -293,14 +296,14 @@ pub unsafe extern "C" fn zext_segment_sender_new(
             return Z_EINVAL;
         };
         match SegmentSender::new(profile, values, first_transfer, rollover) {
-            Ok(sender) => {
-                *this_ = zext_owned_segment_sender_t::adopt(sender);
-                Z_OK
-            }
-            Err(why) => {
-                write_refusal(refusal, &sentence![why]);
-                Z_ERR_CONFIG_INVALID_VALUE
-            }
+            Ok(sender) => match zext_owned_segment_sender_t::adopt(sender) {
+                Some(made) => {
+                    *this_ = made;
+                    Z_OK
+                }
+                None => Z_ERR_SYSTEM_OUT_OF_MEMORY,
+            },
+            Err(why) => refuse_document(refusal, "", &why, why.is_no_room()),
         }
     })
 }

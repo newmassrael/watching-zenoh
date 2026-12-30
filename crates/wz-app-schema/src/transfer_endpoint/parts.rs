@@ -10,6 +10,8 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
+use wz_session_core::bounded::{heap_box, heap_rows};
+
 use super::{LastWord, ListenerSlot, MessageSlot, PlaceSlot, ReceiverSlot, Storage};
 use crate::json_doc::DocError;
 use crate::transfer_plan::{Class, To, TransferPlan};
@@ -40,20 +42,23 @@ impl<'w> Parts<'w> {
         receivers: usize,
         places: usize,
     ) -> Result<Box<Self>, DocError> {
-        let mut parts = Box::new(Self {
+        let mut parts = heap_box(|| Self {
             protocol: TransferProtocol::NOTHING,
-            messages: (0..messages).map(|_| None).collect(),
-            receivers: (0..receivers).map(|_| None).collect(),
-            last_words: (0..receivers).map(|_| None).collect(),
+            messages: Vec::new(),
+            receivers: Vec::new(),
+            last_words: Vec::new(),
             listeners: Vec::new(),
-            places: (0..places).map(|_| PlaceSlot::default()).collect(),
-        });
+            places: Vec::new(),
+        })?;
+        parts.messages = free_slots(messages)?;
+        parts.receivers = free_slots(receivers)?;
+        parts.last_words = free_slots(receivers)?;
+        parts.places = free_slots(places)?;
         // The protocol is read where it stays.
         parts.protocol.parse_in(text)?;
         let piece = parts.protocol.plan().class(Class::Piece).map(|row| row.to);
         if piece == Some(To::Key) {
-            let count = messages.saturating_mul(LISTENERS);
-            parts.listeners = (0..count).map(|_| ListenerSlot::default()).collect();
+            parts.listeners = free_slots(messages.saturating_mul(LISTENERS))?;
         }
         Ok(parts)
     }
@@ -74,4 +79,11 @@ impl<'w> Parts<'w> {
     /// Let the parts go: their drop, one body here.
     #[inline(never)]
     pub fn release(self: Box<Self>) {}
+}
+
+/// `count` slots that hold nothing.
+fn free_slots<T: Default>(count: usize) -> Result<Vec<T>, DocError> {
+    let mut slots = heap_rows(count)?;
+    slots.resize_with(count, T::default);
+    Ok(slots)
 }

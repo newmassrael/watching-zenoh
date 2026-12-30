@@ -165,6 +165,11 @@ fn refuse_text_at(head: &str, stage: &str, source: Source, error: &DocError) -> 
             };
             (position, reason.clone(), message)
         }
+        DocError::NoRoom => {
+            let reason = alloc::format!("{error}");
+            let message = alloc::format!("{word}: {reason}");
+            (String::new(), reason, message)
+        }
     };
     let mut out = alloc::format!("{{{head},\"ok\":false{stage}{position},\"reason\":");
     escape_into(&reason, &mut out);
@@ -527,7 +532,7 @@ pub fn open_body_document(profile_text: &str, body_text: &str, frame: &[u8]) -> 
     };
     let tree = match read_json(body_text) {
         Ok(tree) => tree,
-        Err(e) => return refuse_text_at(&head, BODY_STAGE, Source::Body, &e),
+        Err(e) => return refuse_text_at(&head, BODY_STAGE, Source::Body, &e.into()),
     };
     let described = match SchemaRef::read_description(&tree) {
         Ok(d) => d,

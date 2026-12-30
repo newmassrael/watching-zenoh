@@ -477,7 +477,8 @@ ZEXT_API void ZEXT_CALL zext_transfer_endpoint_options_default(
  * piece can be or other than the size the protocol states, a put_bytes
  * shorter than a message of the protocol, an end_ms times ends past a
  * lease_ms not 0, or a decide_ms or judge_ms the program judges by past it,
- * refusal saying why. */
+ * refusal saying why; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY, refusal left null, when
+ * the heap has no room for the endpoint. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_new_in(
     zext_owned_transfer_endpoint_t *this_, uint8_t *storage, size_t len,
     const zext_transfer_endpoint_shape_t *shape, const char *protocol_json,
@@ -727,7 +728,8 @@ ZEXT_API void ZEXT_CALL zext_transfer_binding_options_default(
  * ZEXT_ERR_UNSUPPORTED for a reserved byte of the options set, a session
  * whose library names no link's node, and a time base in a build without the
  * time base; ZEXT_ERR_POLICY_OFF for a protocol that puts to one node on a
- * session whose targeted-publication is off; the code of a declaration the
+ * session whose targeted-publication is off; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY
+ * when the heap has no room for the binding; the code of a declaration the
  * session refused. Nothing is declared on an error. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_bind(
     const zext_loaned_transfer_endpoint_t *this_,
