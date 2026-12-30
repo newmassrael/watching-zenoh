@@ -70,6 +70,8 @@ pub(crate) mod transport {
 
     use crate::api::bytes::ZBytes;
 
+    pub(crate) use wz_shm_host::shm_buffer::let_go;
+
     fn buffer_of(slice: &ZSlice) -> Option<&ShmBufInner> {
         slice.downcast_ref::<ShmBufInner>()
     }
@@ -106,27 +108,6 @@ pub(crate) mod transport {
         let holder = shared.holder().as_any().downcast_ref::<SliceHolder>()?;
         (range == (0..holder.slice.as_slice().len()))
             .then(|| ZBytes::from_shm_slice(holder.slice.clone()))
-    }
-
-    /// Have the engine's bytes let go of the buffer of shared memory they are, once the message
-    /// [`payload_of`] read it into is made, so that the message holds it alone and the application may
-    /// write it in its callback, as upstream moves the message there. Bytes another holds as well, and
-    /// bytes of any other storage, are left as they are.
-    ///
-    /// # Safety
-    /// Neither `view` nor any bytes of it are read after: the engine told the call it handed them in
-    /// as the last that reads them (`wz_session_core::sink::LastCall`).
-    pub(crate) unsafe fn let_go(view: &RxBytes) {
-        if !view.is_sole() {
-            return;
-        }
-        if let Some(received) = view
-            .host_storage()
-            .and_then(|(any, _)| any.downcast_ref::<ReceivedBuffer>())
-        {
-            // SAFETY: the caller's, and no other bytes share the storage.
-            unsafe { received.let_go() };
-        }
     }
 
     /// The buffer a put of `payload` is sent from, when it is one slice of shared memory: the
@@ -328,39 +309,39 @@ pub(crate) mod transport {
             );
         }
 
-        /// Bytes another holds as well keep their buffer, and so do the session's own, whose holder is
-        /// the application's; bytes that are the storage's one holder let go of it, and the message read
-        /// from them holds it alone. Turned red by a let-go that asks nothing of the storage, or does
-        /// nothing.
+        /// Bytes that are their storage's only ones let go of the buffer, one received and one the session
+        /// is handed of its own put alike, and the message read from them holds it alone; bytes another
+        /// holds as well keep it. Turned red by a let-go that asks nothing of the storage, or lets go of
+        /// one kind of bytes alone.
         #[test]
-        fn only_a_received_buffers_sole_bytes_let_go_of_it() {
+        fn a_buffers_sole_bytes_let_go_of_it() {
             let (_provider, payload) = a_shared_payload();
             let handle = send_handle_of(&payload).expect("a handle of the buffer");
             let own = handle
                 .receiver_view()
                 .expect("the session is handed the buffer");
-            // SAFETY: nothing is let go of, which the reading below shows.
-            unsafe { let_go(&own) };
-            assert!(payload_of(&own).is_some(), "the application's own stands");
-
             let reservation = handle.reserve_for_receiver();
             let descriptor = reservation.descriptor();
             reservation.commit();
-            let bytes = ShmReaderResolver::global()
+            let received = ShmReaderResolver::global()
                 .resolve_shared(&descriptor)
                 .expect("the receiver reads the descriptor");
-            let mut message = payload_of(&bytes).expect("the buffer itself");
+            drop(handle);
+            drop(payload);
 
-            let other = bytes.clone();
-            // SAFETY: as above: another holds the storage.
-            unsafe { let_go(&bytes) };
-            assert!(message.as_shm_mut().is_none(), "another holds the bytes");
-            drop(other);
-            // SAFETY: neither `bytes` nor its storage is read below.
-            unsafe { let_go(&bytes) };
-            assert!(message.as_shm_mut().is_some(), "the message alone");
-            drop(bytes);
-            assert_eq!(message.to_bytes().as_ref(), [7u8; 64]);
+            for bytes in [own, received] {
+                let mut message = payload_of(&bytes).expect("the buffer itself");
+                let other = bytes.clone();
+                // SAFETY: nothing is let go of, as another holds the storage.
+                unsafe { let_go(&bytes) };
+                assert!(message.as_shm_mut().is_none(), "another holds the bytes");
+                drop(other);
+                // SAFETY: neither `bytes` nor its storage is read below.
+                unsafe { let_go(&bytes) };
+                assert!(message.as_shm_mut().is_some(), "the message alone");
+                drop(bytes);
+                assert_eq!(message.to_bytes().as_ref(), [7u8; 64]);
+            }
         }
     }
 
