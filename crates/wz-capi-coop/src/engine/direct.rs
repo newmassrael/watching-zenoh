@@ -12021,16 +12021,19 @@ pub(super) fn with_dial_row<
 /// row lies in the session's arena; with the Router `router` makes where faces hold one, kept where
 /// it lies for every face of its place after. The dial role's row, of a session that dials, is made
 /// at the open (`with_dial_row`). `None` past the rows the open lent, which a face's take answers
-/// as a face past `max_faces` and a group's join as memory the open cannot be given. Asked under
-/// the session's lock, where a face or a group is given its row, so no two makes run at once.
+/// as a face past `max_faces` and a group's join as memory the open cannot be given. A row made here
+/// is lent to `before_shared` before any walk reads it as made. Asked under the session's lock,
+/// where a face or a group is given its row, so no two makes run at once.
 #[cfg(any(feature = "listen", feature = "group"))]
 fn make_face_row<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
     rows: &DirectRows<L, C, Abi>,
     at: usize,
     #[cfg(feature = "reassembly-router")] router: impl FnOnce() -> Option<SessionReassembly>,
+    #[cfg(wz_place_waits)] before_shared: impl FnOnce(&DirectFace<L, C, Abi>),
 ) -> Option<&DirectFace<L, C, Abi>> {
     // SAFETY: `init_at` leaves a whole face where the row hands it, kept there until the table is
-    // dropped; the session's lock lets one make run at a time.
+    // dropped; the session's lock lets one make run at a time, and no reader reaches the row until
+    // this returns, so the face lent to `before_shared` is its alone.
     unsafe {
         rows.store().made(at, |place| {
             DirectFace::<L, C, Abi>::init_at(
@@ -12040,6 +12043,8 @@ fn make_face_row<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: 
                 #[cfg(feature = "reassembly-router")]
                 router(),
             );
+            #[cfg(wz_place_waits)]
+            before_shared(place.as_ref());
         })
     }
 }
@@ -13491,10 +13496,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn make_every_face(&self) {
         let core = self.lock();
         for at in 0..self.direct.len() {
-            assert!(
-                make_face_row(&self.direct, at, || core.0.face_router()).is_some(),
-                "the test allocator answers"
-            );
+            assert!(self.make_row(&core.0, at), "the test allocator answers");
         }
     }
 
@@ -13550,6 +13552,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
+    /// Give the place of the dial role's face its reader, as the session is made and before
+    /// anything else reaches it: a session whose open returns before its links has other threads
+    /// call it before its first step, and one of them may hold the place then. A session that dials
+    /// nothing has no such row, and each row made later is told as it is made (`Self::make_row`).
+    #[cfg(wz_place_waits)]
+    pub(super) fn know_dial_reader(&self) {
+        if let Some(face) = self.direct.slots().next().flatten() {
+            face.site.know_reader(self.row_reader(face));
+        }
+    }
+
     /// The first turn of the session's links, made in the reader's seat its caller holds: the
     /// ports bound, the groups joined and the first endpoint's dial begun. Every opening is this
     /// one, the open's own (`Self::open_links`) and that of the first step of a session whose open
@@ -13580,17 +13593,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         }
-        // The dial role's place knows its reader before its first parts come, as a row made
-        // after the open does (`Self::make_row`): no program's call reaches it before the open. A
-        // session that dials nothing has no such place, its first left to the first face that
+        // A session that dials nothing has no such row, its first left to the first face that
         // comes: a walk ends short of it, and its page stays untouched.
-        let mut held = self.direct.slots().next().flatten().map(|face| {
-            #[cfg(wz_place_waits)]
-            if turn.stands_ports() {
-                face.site.know_reader(self.link_reader(0));
-            }
-            (face, face.hold_slot())
-        });
+        let mut held = (self.direct.slots().next().flatten()).map(|face| (face, face.hold_slot()));
         if turn.stands_ports() {
             {
                 let mut core = self.lock_called();
@@ -25848,25 +25853,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(never)]
     pub(super) fn make_row(&self, core: &EngineState<L, C, Abi>, at: usize) -> bool {
-        // A row is made once and kept for every face of its place after; only a row made here is
-        // one no other thread has reached.
-        #[cfg(wz_place_waits)]
-        let first = self.direct.get(at).is_none();
-        #[cfg(feature = "reassembly-router")]
-        let made = make_face_row(&self.direct, at, || core.face_router());
         // A face's fragments rejoin in its link's own buffers: the row holds no Router.
         #[cfg(not(feature = "reassembly-router"))]
-        let made = {
-            let _ = core;
-            make_face_row(&self.direct, at)
-        };
-        // The place knows its reader before its first parts come, so a placing that finds it
-        // held while it holds none is woken all the same (`Self::leave_placing`).
-        #[cfg(wz_place_waits)]
-        if let Some(face) = made.filter(|_| first) {
-            face.site.know_reader(self.link_reader(at));
-        }
-        made.is_some()
+        let _ = core;
+        make_face_row(
+            &self.direct,
+            at,
+            #[cfg(feature = "reassembly-router")]
+            || core.face_router(),
+            // The place knows its reader before its first parts come, so a placing that finds it
+            // held while it holds none is woken all the same (`Self::leave_placing`), and before a
+            // walk of another thread, which reads the made rows with no lock, can hold it.
+            #[cfg(wz_place_waits)]
+            |face| {
+                debug_assert!(
+                    self.direct.get(at).is_none(),
+                    "a row is told its reader before a walk reads it as made"
+                );
+                face.site.know_reader(self.row_reader(face));
+            },
+        )
+        .is_some()
     }
 
     /// The read's row of the face table's free place `at` as a face that would take the place finds
@@ -27274,13 +27281,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn link_reader(&self, at: usize) -> Option<core::task::Waker> {
         #[cfg(wz_owners)]
         {
-            self.direct
-                .get(at)
-                .map(|face| face.words.reader.waker(self))
+            self.direct.get(at).and_then(|face| self.row_reader(face))
         }
         #[cfg(not(wz_owners))]
         {
             let _ = at;
+            self.reader_wake.clone()
+        }
+    }
+
+    /// [`Self::link_reader`] of the row `face`, which the table need not read as made yet.
+    #[cfg(any(wz_place_waits, wz_owners))]
+    fn row_reader(&self, face: &DirectFace<L, C, Abi>) -> Option<core::task::Waker> {
+        #[cfg(wz_owners)]
+        {
+            Some(face.words.reader.waker(self))
+        }
+        #[cfg(not(wz_owners))]
+        {
+            let _ = face;
             self.reader_wake.clone()
         }
     }
@@ -30590,6 +30609,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(put);
         drop(send);
         Some(answer)
+    }
+
+    /// Run `held` while this thread holds the send place of the row at place `at`, whatever the
+    /// place holds: what a send that finds no link there holds for an instant, held for as long as a
+    /// test of a placing beside it asks. `None`, with `held` not run, where the row is not made.
+    #[cfg(all(
+        test,
+        feature = "model",
+        feature = "push",
+        feature = "listen",
+        feature = "interest-answer",
+        feature = "query",
+        feature = "queryable",
+        debug_assertions,
+        wz_place_waits
+    ))]
+    pub(crate) fn holding_the_place_of<U>(&self, at: usize, held: impl FnOnce() -> U) -> Option<U> {
+        let face = self.direct.get(at)?;
+        let _place = face.site.hold_for_placing();
+        let _bar = wz_runtime_coop::sync::NoFaceWait::enter();
+        Some(held())
     }
 
     /// [`Self::holding_the_send_place_of`], whose holder then finds the face's link full, as a send

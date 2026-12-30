@@ -1048,7 +1048,9 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// Give a place that holds no parts the reader of its row's links, `reader`, so a tell left
     /// before its first parts come is carried out (`Self::tell_reader_or_next`). Asked as the
     /// row's place is first made, before any other thread reaches it, so the try finds the place
-    /// free; the parts that come after give the place the same reader as they go.
+    /// free: asked later, it would lose the reader to a place another thread holds, and a tell left
+    /// to an empty place would wake nobody. The parts that come after give the place the same
+    /// reader as they go.
     pub fn know_reader(&self, reader: Option<core::task::Waker>) {
         if !Self::TELLS {
             return;
