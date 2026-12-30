@@ -1906,7 +1906,7 @@ fn a_step_hands_out_all_its_group_holds_within_its_time() {
                     if one {
                         assert_eq!(first.len(), 1, "CONTROL: {case}");
                     } else if slow && time_us.is_some() {
-                        assert!(0 < first.len() && first.len() < all, "{case}: {first:?}");
+                        assert!((1..all).contains(&first.len()), "{case}: {first:?}");
                     } else {
                         if slow {
                             let handed = first.len();
