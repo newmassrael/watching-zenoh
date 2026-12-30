@@ -1412,7 +1412,7 @@ pub(super) struct RowCells {
     /// declaration or an ask found no room within its wait (`GroupTx::owe_telling`), or a member's
     /// answer was cut (`GroupTx::owe_declarations`, marked [`DECLARATIONS_ALONE`]): `0` while the
     /// group is owed none. Beside the place, whether it is owed what it was never told, ahead of that
-    /// walk ([`HELD`]), the walk that members met
+    /// walk ([`HELD`]), whether an answer may have named one of it ([`ANSWERED`]), the walk that members met
     /// since are owed behind this one ([`NEWCOMERS`]), and the kinds this one leaves out
     /// ([`LEAVES_OUT`]). Written under the
     /// session's lock, let go of under the row's send place too, and read without either as the row's due is made. A place
@@ -3318,6 +3318,14 @@ impl<
         self.cells().untold.load(Ordering::Relaxed) & HELD != 0
     }
 
+    /// Whether an answer to a member may have named what the group was never told ([`ANSWERED`]).
+    /// Under the session's lock.
+    #[cfg(not(wz_told_at_once))]
+    #[inline(always)]
+    pub(super) fn answered_untold(&self) -> bool {
+        self.cells().untold.load(Ordering::Relaxed) & ANSWERED != 0
+    }
+
     /// Tell the group what it was never told ([`tell_held_of`]) through `tx`, held as
     /// [`Self::tell_ends`] holds it, for an operation whose declaration went behind it: what it has no
     /// room for stays owed, and is lost only where it is never told ([`Self::count_untold`]).
@@ -3613,6 +3621,8 @@ fn answer_at_once<K: ?Sized + DynSink, C: ClockSource + 'static, Abi: EngineCall
     answering: Answering,
 ) -> Option<usize> {
     let mut progress = AnswerProgress::start(tables);
+    #[cfg(not(wz_told_at_once))]
+    tx.answers_untold();
     let whole = super::replay::answer_member(
         tables,
         ask,
@@ -4084,7 +4094,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// Whether the group is owed a declaration it had no room for (`Self::owe_telling`), or a member
     /// met is one of a key (`GroupNotes::owe_newcomers`), so its members may not know the id of a key.
     fn owes_telling(&self) -> bool {
-        let owed = self.cells().untold.load(Ordering::Relaxed);
+        let owed = self.cells().untold.load(Ordering::Relaxed) & !ANSWERED;
         #[cfg(feature = "interest-answer")]
         let owed = if owed & (HELD | KEYS_KNOWN) == KEYS_KNOWN {
             0
@@ -5000,6 +5010,17 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         self.arm_row();
     }
 
+    /// A member is answered from the session's tables, which may name what the group was not told
+    /// ([`ANSWERED`]): what it is owed, or a declaration decided and not written yet, which the socket
+    /// may refuse behind the answer. Under the row's send place and the session's lock.
+    #[cfg(not(wz_told_at_once))]
+    fn answers_untold(&self) {
+        let untold = &self.cells().untold;
+        if cfg!(wz_plans) || untold.load(Ordering::Relaxed) & HELD != 0 {
+            untold.fetch_or(ANSWERED, Ordering::Release);
+        }
+    }
+
     /// Owe the group the declarations that stand from the place `from` on, where a member's answer
     /// stopped with no Final: told by the row's next walk as they were made, answering no Interest,
     /// so the member hears what its answer left out, and a get, which hears its own answer alone,
@@ -5011,10 +5032,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let owed = untold.load(Ordering::Relaxed);
         let past = walk_place_past(from);
         let owes = if owed & WALK_PLACE == 0 {
-            past | DECLARATIONS_ALONE | (owed & (NEWCOMERS | HELD))
+            past | DECLARATIONS_ALONE | (owed & (NEWCOMERS | HELD | ANSWERED))
         } else {
             // A walk under way goes back no further than the answer it had not told the rest of.
-            past.min(owed & WALK_PLACE) | (owed & (DECLARATIONS_ALONE | NEWCOMERS | HELD))
+            past.min(owed & WALK_PLACE)
+                | (owed & (DECLARATIONS_ALONE | NEWCOMERS | HELD | ANSWERED))
         };
         untold.store(owes, Ordering::Release);
         self.arm_row();
@@ -6298,7 +6320,7 @@ impl<
         let untold = &self.cells().untold;
         let owed = untold.load(Ordering::Relaxed);
         let owes = if owed & WALK_PLACE == 0 {
-            NEWCOMERS | known | (owed & HELD)
+            NEWCOMERS | known | (owed & (HELD | ANSWERED))
         } else {
             owed | NEWCOMERS
         };
@@ -6754,7 +6776,7 @@ impl<
             if owed & HELD != 0 && !tell_held_of(tables, (self.at(), group), told, tx) {
                 return;
             }
-            let owed = owed & !HELD;
+            let owed = owed & !(HELD | ANSWERED);
             untold.store(owed, Ordering::Release);
             if owed == 0 || leaves {
                 return;
@@ -6850,6 +6872,8 @@ impl<
         let Some(kept) = owed.as_mut() else {
             return true;
         };
+        #[cfg(not(wz_told_at_once))]
+        tx.answers_untold();
         let (ask, progress) = kept.member_answer();
         let whole = super::replay::answer_member(
             tables,
@@ -7861,6 +7885,15 @@ const HELD: u32 = 1 << (u32::BITS - 7);
 #[cfg(wz_told_at_once)]
 const HELD: u32 = 0;
 
+/// Beside it: an answer to a member's Interest may have named a declaration the group was never told
+/// (`GroupTx::answers_untold`), so the end of an entity that goes meanwhile is owed though the row was
+/// told to no group (`Replays::hold_answered`), until nothing is owed ahead of the walk. One no
+/// answer named is owed it too: its declaration goes ahead of its end (`tell_group`).
+#[cfg(not(wz_told_at_once))]
+const ANSWERED: u32 = 1 << (u32::BITS - 8);
+#[cfg(wz_told_at_once)]
+const ANSWERED: u32 = 0;
+
 /// The mark on the place the walk of what stands goes on from (`RowCells::untold`) of a group owed
 /// the declarations alone, and nothing the session asks (`GroupTx::owe_declarations`): a bit past
 /// every place of that walk.
@@ -7888,7 +7921,7 @@ const LEAVES_OUT_AT: u32 = u32::BITS - 6;
 const KEYS_KNOWN: u32 = (InterestKinds::KEYEXPRS.bits() as u32) << LEAVES_OUT_AT;
 
 /// The bits of the place such a walk goes on from, past one.
-const WALK_PLACE: u32 = !(DECLARATIONS_ALONE | NEWCOMERS | LEAVES_OUT | HELD);
+const WALK_PLACE: u32 = !(DECLARATIONS_ALONE | NEWCOMERS | LEAVES_OUT | HELD | ANSWERED);
 
 /// The place `at` past one, as the walk's word holds it beside its marks.
 fn walk_place_past(at: usize) -> u32 {

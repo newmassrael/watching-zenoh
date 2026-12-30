@@ -16124,6 +16124,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             }
             history_gates::queryable_gone(self, row);
         }
+        #[cfg(all(feature = "group", not(wz_told_at_once)))]
+        if going == Going::Told {
+            self.hold_answered(row, word);
+        }
         #[cfg_attr(not(feature = "open-plan"), allow(unused_mut))]
         let mut gone = match tables_mut(&mut self.app).undeclare(row, word, going, joins) {
             Some(Undone::Gone(gone)) => gone,
@@ -30731,6 +30735,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             || cfg!(feature = "group") && replay::joins_a_group(&core.faces);
                         #[cfg(not(feature = "router"))]
                         let tells = true;
+                        #[cfg(all(feature = "group", not(wz_told_at_once)))]
+                        core.hold_answered(declared, None);
                         if tells {
                             tables_mut(&mut core.app).owe_withdrawals();
                         }

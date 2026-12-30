@@ -481,3 +481,172 @@ fn an_asks_end_the_full_socket_refuses_is_told_within_the_rows_tick() {
         SessionDrive::close(&*member);
     });
 }
+
+/// An entity the full socket refused the declaration of, and which the answer to a member's Interest
+/// named since, is told to end once it is undeclared: no member that heard the answer holds it for
+/// good, whichever kind it is, and where the socket had room for a part of the answer alone. No end
+/// is told of an entity no message named before, which ends a zenoh-pico member's transport
+/// (`vendor/zenoh-pico/src/session/interest.c` @ `if (prev_decl == NULL) {`). The CONTROL is the
+/// answer, which leaves the members with the entity. Turned red by an end owed to those held as told
+/// alone (`Replays::hold_answered`), or by an answer that leaves no mark (`answer_at_once`).
+#[cfg(all(
+    feature = "app-transport",
+    feature = "interest-answer",
+    feature = "multicast-beside-unicast",
+    feature = "queryable",
+    not(wz_told_at_once)
+))]
+#[test]
+fn an_entity_an_answer_named_while_its_declaration_was_owed_is_told_to_end() {
+    use std::collections::BTreeSet;
+    use std::sync::atomic::Ordering::SeqCst;
+    use std::sync::Arc;
+    use wz_capi_port::{ListenerAsk, QueryableSink, SessionDrive, SubscriberSink, WireKey};
+    use wz_codecs::declare::DeclareVariantIn as V;
+    use wz_session_core::app_link_table::ProgramEvent;
+    use wz_session_core::frame_encode::encode_frame_with_interest;
+    use wz_session_core::interest_build::{build_interest_exact, InterestKinds};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::network_message::NetworkMessage;
+
+    use super::{each_seed, ProgramSocket, Sim};
+    use crate::tests::group_stack::source;
+    use crate::tests::group_wire::{beacon, walk_datagram};
+
+    const ASKING: u8 = 7;
+
+    /// The entities a member that heard all `socket` took holds, each by its kind and id. Panics at
+    /// the end of one it does not hold.
+    fn held(socket: &ProgramSocket) -> BTreeSet<(u8, u64)> {
+        let mut held = BTreeSet::new();
+        for datagram in socket.took.lock().unwrap().iter() {
+            walk_datagram(datagram, |message| {
+                let Some(NetworkMessage::Declare(declare)) = message else {
+                    return;
+                };
+                let (entity, stands) = match &declare.body {
+                    V::CodecZenohDeclSubscriber(d) => ((0, d.id), true),
+                    V::CodecZenohUndeclSubscriber(d) => ((0, d.id), false),
+                    V::CodecZenohDeclQueryable(d) => ((1, d.id), true),
+                    V::CodecZenohUndeclQueryable(d) => ((1, d.id), false),
+                    V::CodecZenohDeclToken(d) => ((2, d.id), true),
+                    V::CodecZenohUndeclToken(d) => ((2, d.id), false),
+                    _ => return,
+                };
+                if stands {
+                    held.insert(entity);
+                } else {
+                    assert!(held.remove(&entity), "the end of one not held: {entity:?}");
+                }
+            });
+        }
+        held
+    }
+
+    /// Fill `socket` as it is offered the datagram after the first that names an entity.
+    fn fill_past_an_answer(socket: &Arc<ProgramSocket>) {
+        let into = Arc::clone(socket);
+        *socket.inside.lock().unwrap() = Some(Box::new(move || {
+            if held(&into).is_empty() {
+                fill_past_an_answer(&into);
+            } else {
+                into.full.store(true, SeqCst);
+            }
+        }));
+    }
+
+    let kinds = [
+        ("subscriber", InterestKinds::SUBSCRIBERS),
+        ("queryable", InterestKinds::QUERYABLES),
+        ("token", InterestKinds::TOKENS),
+    ];
+    // One entity, and as many of long keys as no one datagram names.
+    for (entities, rest) in [(1, 8), (24, 160)] {
+        for (kind, asked) in kinds {
+            each_seed(|seed| {
+                let what = format!("{entities} of {kind}, seed {seed:#x}");
+                let sim = Sim::new(seed);
+                let (socket, transport, member) = super::open_on_program_socket(&sim, false);
+                let step = || {
+                    for _ in 0..8 {
+                        SessionDrive::step_once(&*member, 0).expect("the session steps");
+                    }
+                };
+                step();
+                // The member is met, and hears this session's JOIN, before the socket fills.
+                let link = socket.link.lock().unwrap().expect("the group was joined");
+                let hand_in = |datagram: &[u8]| {
+                    transport
+                        .received(link, datagram, Some(&source(ASKING)))
+                        .expect("the stack takes the datagram");
+                };
+                hand_in(&beacon(ASKING));
+                for _ in 0..4 {
+                    step();
+                    sim.advance_ms(crate::engine::GROUP_TICK_MS.into());
+                }
+                step();
+                socket.full.store(true, SeqCst);
+                let declared: Vec<_> = (0..entities)
+                    .map(|nth| {
+                        let asks = match kind {
+                            "subscriber" => ListenerAsk::subscriber(
+                                Locality::Any,
+                                SubscriberSink::shared(
+                                    |_: &wz_session_core::sink::SampleRef<'_>| {},
+                                ),
+                            ),
+                            "queryable" => ListenerAsk::queryable(
+                                Locality::Any,
+                                false,
+                                false,
+                                QueryableSink::shared(
+                                    |_: &wz_session_core::query_sink::QueryRef<'_>,
+                                     _: wz_capi_port::QueryRow,
+                                     _: wz_capi_port::QblId| {},
+                                ),
+                            ),
+                            _ => ListenerAsk::token(()),
+                        };
+                        let key = format!("demo/answered/{nth}/{}", "k".repeat(rest));
+                        member
+                            .declare_entity_on_wire(&key, WireKey::literal(), None, asks)
+                            .expect("a session with ids left declares")
+                            .id
+                    })
+                    .collect();
+                assert_eq!(held(&socket), BTreeSet::new(), "CONTROL: {what}: none told");
+
+                socket.full.store(false, SeqCst);
+                fill_past_an_answer(&socket);
+                let _ = transport.event(link, ProgramEvent::Writable);
+                let interest = build_interest_exact(
+                    5,
+                    asked,
+                    true,
+                    false,
+                    Some((0, Some("demo/answered/**"))),
+                )
+                .expect("an Interest");
+                hand_in(&encode_frame_with_interest(0, interest, true));
+                step();
+                let named = held(&socket).len();
+                assert!(named > 0, "CONTROL: {what}: the answer names one");
+                assert_eq!(named == entities, entities == 1, "CONTROL: {what}: cut");
+                for entity in declared {
+                    member.undeclare_entity(entity);
+                }
+
+                *socket.inside.lock().unwrap() = None;
+                socket.full.store(false, SeqCst);
+                let _ = transport.event(link, ProgramEvent::Writable);
+                for _ in 0..4 {
+                    step();
+                    sim.advance_ms(crate::engine::GROUP_TICK_MS.into());
+                }
+                assert_eq!(held(&socket), BTreeSet::new(), "{what}: each told to end");
+                SessionDrive::close(&*member);
+            });
+        }
+    }
+}
