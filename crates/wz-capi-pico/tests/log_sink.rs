@@ -1089,7 +1089,8 @@ fn an_advanced_entity_past_the_sessions_limit_is_told_of_by_the_limits_name() {
 
 /// An open of an endpoint whose metadata asks for what no link of the build gives names each of its
 /// keys in the library's log, no value of them, and goes on to dial it; a group's endpoint is told
-/// of the same. CONTROL: the key of its config, told as before. Turned red by a metadata passed
+/// of the same, and of a buffer of its sockets only where the build sizes none, as a scout's always
+/// is. CONTROL: the key of its config, told as before. Turned red by a metadata passed
 /// over with no word (`EndpointView::tell_unread_metadata`).
 #[cfg(all(
     feature = "peer",
@@ -1147,9 +1148,24 @@ fn an_endpoint_whose_metadata_no_link_reads_is_told_of_by_its_keys() {
         "the endpoint was dialled"
     );
     let group = "udp/224.0.0.224:7446";
-    wz_session_core::group_locator::tell_unread_keys("udp/224.0.0.224:7446?rel=1#iface=lo");
+    let sized = "udp/224.0.0.224:7446?rel=1#iface=lo;so_rcvbuf=65536";
+    wz_session_core::group_locator::tell_unread_keys(sized, false);
     wz_session_core::diag::flush();
-    assert_eq!(told(group), [of(group, "rel")]);
+    // A group's sockets take the buffers its endpoint states where the build sizes a link's.
+    let mut unread = vec![of(group, "rel")];
+    if !cfg!(feature = "link-settings") {
+        unread.push(of(group, "so_rcvbuf"));
+    }
+    assert_eq!(told(group), unread);
+    let scout = "udp/224.0.0.225:7446";
+    let sized = "udp/224.0.0.225:7446?rel=1#iface=lo;so_rcvbuf=65536";
+    wz_session_core::group_locator::tell_unread_keys(sized, true);
+    wz_session_core::diag::flush();
+    assert_eq!(
+        told(scout),
+        ["rel", "so_rcvbuf"].map(|key| of(scout, key)),
+        "a scout's sockets are sized by no key"
+    );
     unset();
 }
 
