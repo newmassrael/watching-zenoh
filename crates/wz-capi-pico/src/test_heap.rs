@@ -20,7 +20,9 @@ std::thread_local! {
     #[cfg(any(
     feature = "shared-key-ids",
     all(feature = "e2e-supervision", feature = "multi-thread"),
-    feature = "task-deadlines"
+    feature = "task-deadlines",
+    feature = "tls-mbedtls",
+    feature = "transport-link-tls"
 ))]
     static GIVEN_BEFORE_ONE_REFUSED: Cell<Option<usize>> = const { Cell::new(None) };
 }
@@ -31,7 +33,9 @@ std::thread_local! {
 #[cfg(any(
     feature = "shared-key-ids",
     all(feature = "e2e-supervision", feature = "multi-thread"),
-    feature = "task-deadlines"
+    feature = "task-deadlines",
+    feature = "tls-mbedtls",
+    feature = "transport-link-tls"
 ))]
 pub(crate) fn refused_at<R>(given: usize, run: impl FnOnce() -> R) -> (R, bool) {
     GIVEN_BEFORE_ONE_REFUSED.with(|left| left.set(Some(given)));
@@ -88,7 +92,9 @@ unsafe impl GlobalAlloc for TestHeap {
         #[cfg(any(
             feature = "shared-key-ids",
             all(feature = "e2e-supervision", feature = "multi-thread"),
-            feature = "task-deadlines"
+            feature = "task-deadlines",
+            feature = "tls-mbedtls",
+            feature = "transport-link-tls"
         ))]
         if GIVEN_BEFORE_ONE_REFUSED
             .try_with(|left| match left.get() {

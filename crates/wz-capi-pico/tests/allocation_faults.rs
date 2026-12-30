@@ -155,6 +155,8 @@ enum HostWay {
     DialTcp,
     ListenUdp,
     Group,
+    /// Of the pre-shared key its endpoint states.
+    ListenTls,
 }
 
 /// An open over the host's own sockets: what the pipe of the other calls stands in for, the host's
@@ -168,7 +170,7 @@ struct HostOpen {
 }
 
 impl HostOpen {
-    const ALL: [Self; 8] = {
+    const ALL: [Self; 9] = {
         const fn of(way: HostWay, stated: bool) -> HostOpen {
             HostOpen { way, stated }
         }
@@ -181,6 +183,7 @@ impl HostOpen {
             of(HostWay::ListenUdp, true),
             of(HostWay::Group, false),
             of(HostWay::Group, true),
+            of(HostWay::ListenTls, false),
         ]
     };
 
@@ -190,6 +193,7 @@ impl HostOpen {
             HostWay::ListenTcp | HostWay::DialTcp => true,
             HostWay::ListenUdp => cfg!(all(feature = "link-udp", feature = "udp-listen")),
             HostWay::Group => cfg!(feature = "multicast-transport"),
+            HostWay::ListenTls => cfg!(feature = "link-tls-psk"),
         }) && (!self.stated || cfg!(feature = "link-tasks"))
     }
 
@@ -203,6 +207,8 @@ impl HostOpen {
             (HostWay::ListenUdp, true) => "z_open/listen-udp/stated",
             (HostWay::Group, false) => "z_open/group",
             (HostWay::Group, true) => "z_open/group/stated",
+            (HostWay::ListenTls, false) => "z_open/listen-tls",
+            (HostWay::ListenTls, true) => "z_open/listen-tls/stated",
         }
     }
 
@@ -216,6 +222,12 @@ impl HostOpen {
             HostWay::Group => (
                 Z_CONFIG_LISTEN_KEY,
                 format!("udp/224.0.0.231:{port}#iface=lo"),
+            ),
+            HostWay::ListenTls => (
+                Z_CONFIG_LISTEN_KEY,
+                format!(
+                    "tls/127.0.0.1:{port}#psk=000102030405060708090a0b0c0d0e0f;psk_identity=node"
+                ),
             ),
         };
         let endpoint = CString::new(endpoint).expect("a locator holds no NUL");

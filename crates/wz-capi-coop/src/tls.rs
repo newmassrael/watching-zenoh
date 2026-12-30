@@ -33,6 +33,7 @@ use wz_runtime_coop::stream_link::WallClock;
 use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen, Taken};
 use wz_runtime_coop::tls_stream::{ChannelPolicy, ClockedAccept, TlsDial, TlsListener, TlsStream};
 use wz_runtime_coop::ClockSource;
+use wz_session_core::bounded::heap_text_copy;
 use wz_session_core::transport_refusal::LinkOpenError;
 
 // The `dtls/` link, of Mbed TLS's datagram sessions under its endpoint's pre-shared key.
@@ -92,13 +93,19 @@ pub enum HostTlsError<E, M = Infallible> {
     Tls(E),
     /// A PEM of the material made nothing, which PEM and why as the library's reader found it.
     Material(M),
+    /// The heap had no room for what the channel is made of beside the library's own.
+    NoMemory,
 }
 
 impl<E: wz_runtime_coop::tls_stream::ChannelError, M> HostTlsError<E, M> {
     /// Whether the library refused for want of memory, its arena's own included, and not over the
     /// material: the same config may open once there is room.
     pub fn is_out_of_memory(&self) -> bool {
-        matches!(self, Self::Tls(refused) if refused.link_open() == LinkOpenError::Exhausted)
+        match self {
+            Self::Tls(refused) => refused.link_open() == LinkOpenError::Exhausted,
+            Self::NoMemory => true,
+            Self::Config(_) | Self::Material(_) => false,
+        }
     }
 }
 
@@ -108,6 +115,7 @@ impl<E: Debug, M: Display> Display for HostTlsError<E, M> {
             Self::Config(why) => write!(f, "tls config: {why}"),
             Self::Tls(e) => write!(f, "tls library: {e:?}"),
             Self::Material(m) => write!(f, "tls material: {m}"),
+            Self::NoMemory => f.write_str("the heap has no room for the tls material"),
         }
     }
 }
@@ -164,7 +172,7 @@ type ChannelError<H> = HostTlsError<<H as HostChannel>::Error, <H as HostChannel
 /// A library a host's `tls/` link is sealed by.
 pub trait HostChannel: 'static {
     /// Why the library refused material or could not start.
-    type Error: Copy + Debug;
+    type Error: wz_runtime_coop::tls_stream::ChannelError;
     /// Why a PEM of the material made nothing, where the library tells it apart from [`Self::Error`]
     /// (which PEM and its reader's own error), so that a caller can say what its original says of
     /// it; `Infallible` for a library that does not.
@@ -314,13 +322,16 @@ pub(crate) struct EndpointOwn<T> {
 }
 
 impl<T> EndpointOwn<T> {
-    /// What the material of the endpoint `own` made.
-    pub(crate) fn of(own: &EndpointTls, made: T) -> Self {
-        Self {
+    /// What the material of the endpoint `own` `made`, kept among those `held` of its role; `None`,
+    /// and `made` let go of, where the heap has no room for it.
+    pub(crate) fn keep(held: &mut Vec<Self>, own: &EndpointTls, made: T) -> Option<()> {
+        held.try_reserve(1).ok()?;
+        held.push(Self {
             row: own.row,
-            endpoint: own.endpoint.clone(),
+            endpoint: heap_text_copy(&own.endpoint)?,
             made,
-        }
+        });
+        Some(())
     }
 
     /// What was made for the endpoint in `row` of its role's, whose text is `endpoint`: `None` for
@@ -330,6 +341,21 @@ impl<T> EndpointOwn<T> {
         held.iter()
             .find(|own| row == Some(own.row) && own.endpoint == endpoint)
             .map(|own| &own.made)
+    }
+}
+
+/// The dial `made`, or none for one its material cannot make, `told` why: a dial refused as it is made
+/// (`HostTls::from_config_at_link`). Want of memory says nothing of the material and refuses.
+pub(crate) fn left_out<T: Default, E: wz_runtime_coop::tls_stream::ChannelError, M>(
+    made: Result<T, HostTlsError<E, M>>,
+    told: impl FnOnce(HostTlsError<E, M>),
+) -> Result<T, HostTlsError<E, M>> {
+    match made {
+        Err(refused) if !refused.is_out_of_memory() => {
+            told(refused);
+            Ok(T::default())
+        }
+        made => made,
     }
 }
 
@@ -388,8 +414,8 @@ where
 
     /// [`Self::from_config`] written at `place`, where its maker keeps it, and answered there:
     /// nothing is written where it is refused. Whether a dial `config` cannot make refuses the
-    /// value is `dial`'s; one left out is told in the library's log, since the refusal of the dial
-    /// itself says no more than that the value has none.
+    /// value is `dial`'s, but where memory is why, which always does; one left out is told in the
+    /// library's log, since the refusal of the dial itself says no more than that the value has none.
     fn from_config_in<'p>(
         inner: D,
         config: &CapiTlsConfig,
@@ -403,10 +429,9 @@ where
         }
         let (dialer, dial_roots) = match dial {
             SessionDial::Stated => Self::dial_of(inner.clone(), config)?,
-            SessionDial::Found => Self::dial_of(inner.clone(), config).unwrap_or_else(|refused| {
+            SessionDial::Found => left_out(Self::dial_of(inner.clone(), config), |refused| {
                 wz_session_core::diag_warn!("a tls/ dial is refused as it is made: {refused}");
-                (None, None)
-            }),
+            })?,
             SessionDial::Unread => (None, None),
         };
         let (listener, listen_roots) = Self::listen_of(inner, config, accept_timeout_ms, clock)?
@@ -543,7 +568,8 @@ where
                     let made = if !own.dials {
                         (None, None)
                     } else if at_link {
-                        Self::dial_of(inner.clone(), &own.tls).unwrap_or_default()
+                        left_out(Self::dial_of(inner.clone(), &own.tls), |_| ())
+                            .map_err(LinkRefused::session)?
                     } else {
                         Self::dial_of(inner.clone(), &own.tls).map_err(LinkRefused::session)?
                     };
@@ -551,7 +577,9 @@ where
                         (Some(dial), roots) => Some((dial, roots)),
                         (None, _) => None,
                     };
-                    self.own_dials.push(EndpointOwn::of(own, dial));
+                    EndpointOwn::keep(&mut self.own_dials, own, dial)
+                        .ok_or(HostTlsError::NoMemory)
+                        .map_err(LinkRefused::session)?;
                 }
                 TlsRole::Listen => {
                     let timeout_ms = own.handshake_timeout_ms.unwrap_or(accept_timeout_ms);
@@ -560,7 +588,9 @@ where
                             listener: Some(own.row),
                             refused,
                         })?;
-                    self.own_listens.push(EndpointOwn::of(own, listen));
+                    EndpointOwn::keep(&mut self.own_listens, own, listen)
+                        .ok_or(HostTlsError::NoMemory)
+                        .map_err(LinkRefused::session)?;
                 }
             }
         }
