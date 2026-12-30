@@ -135,13 +135,16 @@ other member of the bundle must then be zero.
   a miss. A timestamped source, under either, waits while its history is out, as every
   such publisher of one node shares it and their caches answer one after another. Once the bytes are full
   the oldest of what the answers brought is delivered for the room, so each publisher's samples keep their
-  order and the order of time across them is given up; a history that fits keeps it. The latest time
-  delivered of each key is noted in the bytes, sixteen of them a key and a little, up to half of them, so
-  one an answer brings again, of a get beside the first or of one asked after a link was cut, is dropped
-  and what it had not brought goes on, whose cost is the same however many went before. Two publishers of
-  one node on one key are one there: where a second get is out as well, a sample of the one that is older
-  than the other's latest is dropped, and the history counted as one that came short where the first get
-  showed that they are two. Once no answer came for a second, nor was a get asked, a full hold-back waits
+  order and the order of time across them is given up; a history that fits keeps it. Each
+  publisher's first and latest time that came are noted in the bytes, twenty-four of them a publisher and a
+  little, up to half of them, by its key and by the entity its cache's answer names, so one an answer brings
+  again, of a get beside the first or of one asked after a link was cut, is dropped and what it had not
+  brought goes on, whose cost is nearly the same however many went before. Where the answers name no entity,
+  as zenoh-pico's do, the key alone tells them: two gets out at once then deliver nothing for the room, and
+  what went is asked for again; one publisher taken for another after a cut has the history counted as one
+  that came short where the first get showed that they are two. One get alone delivers on where the notes
+  have no room for more publishers; one asked after it then drops what it cannot tell, and that is counted
+  too. Once no answer came for a second, nor was a get asked, a full hold-back waits
   for nothing: what its fullest source holds is delivered in order, and what is live after it as it comes. The live ones wait for the last answer. One that finds no room, or an answer once the notes have
   none, is let go of, the newest but the last first, and the history is then asked for again,
   under the subscriber's own bounds, and what was delivered is dropped as it comes, until an answer

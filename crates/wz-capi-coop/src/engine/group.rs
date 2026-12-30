@@ -2678,7 +2678,7 @@ impl<
             false,
             key,
         )
-        .map_or(GroupAsked::Unwritten, |sent| GroupAsked::of(sent, room))
+        .map_or(GroupAsked::Unwritten, GroupAsked::of)
     }
 
     /// Ask the group the query `rid` on `keyexpr`, named to the peers as `wire`, asking what
@@ -2745,7 +2745,7 @@ impl<
         }
         let writer = RequestWriter::new(parts, self.query_form());
         let sent = multicast_tx_request(&writer, query.qos, |message| push.push(message, room));
-        GroupAsked::of(sent, room)
+        GroupAsked::of(sent)
     }
 
     /// The form the group's session writes the Request of a query in: its parameters'
@@ -2784,10 +2784,10 @@ impl<
         match sent {
             Some(sent @ (PushOutcome::Pushed | PushOutcome::Lost)) => {
                 reservation.commit();
-                GroupAsked::of(sent, room)
+                GroupAsked::of(sent)
             }
             Some(PushOutcome::Refused(_)) | None => GroupAsked::Unwritten,
-            Some(sent) => GroupAsked::of(sent, room),
+            Some(sent) => GroupAsked::of(sent),
         }
     }
 
@@ -3733,9 +3733,18 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             } else {
                 queue.wait_before_close_us
             },
-            window_us: queue.no_progress_us,
+            window_us: queue.no_progress_us.unwrap_or(u64::MAX),
             from_us: now_us,
+            until_us: u64::MAX,
         }
+    }
+
+    /// The get that asked under the name `sender` asks this group no more, its own time over: a chain
+    /// the group's link keeps for it is no one's.
+    #[cfg(all(wz_request_waits, wz_owes_answers))]
+    #[cold]
+    pub(super) fn asks_no_more(&self, sender: u64) {
+        self.actions.give_chain(&|kept| kept == sender, 0);
     }
 
     /// What the group, whose row lies at place `at`, answers a pass of the put of `leg` sent to
@@ -5181,6 +5190,18 @@ impl<
         }
     }
 
+    /// The tag of the member that sends from `addr`, of a node that stands at no other address: one
+    /// that does may owe the answers it was asked for there. Under the session's lock.
+    #[cfg(feature = "query")]
+    pub(super) fn met_at(&self, addr: core::net::SocketAddr) -> Option<u64> {
+        let table = self.member_table()?;
+        let row = table.row_of(addr)?;
+        table
+            .row_beside(row, None)
+            .is_none()
+            .then(|| member_tag(row))?
+    }
+
     /// The tags of the member that sends from `addr` and of the other address its node stands at,
     /// where it stands at one (`MulticastDispatcher::row_beside`). Under the session's lock.
     pub(super) fn beside(&self, addr: core::net::SocketAddr) -> Option<(u64, u64)> {
@@ -5301,8 +5322,7 @@ impl<
     }
 
     /// The member whose records are handed under the tag `sender` declared something by the number of
-    /// a key it was not heard to say, or holds what its node declared at an address that ended
-    /// (`MulticastDispatcher::note_unread`). Under the session's lock.
+    /// a key it was not heard to say (`MulticastDispatcher::note_unread`). Under the session's lock.
     #[cold]
     pub(super) fn note_unread(&self, sender: u64) {
         if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
@@ -5310,13 +5330,26 @@ impl<
         }
     }
 
+    /// The member whose records are handed under the tag `sender` holds what its node declared at an
+    /// address that ended, or took back a token by an id that names none: it is asked behind the JOIN
+    /// that is owed for it (`MulticastDispatcher::note_handed_on`). Under the session's lock.
+    #[cold]
+    pub(super) fn note_handed_on(&self, sender: u64) {
+        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
+            table.note_handed_on(row);
+            self.await_join(AWAITS_OWN_ASK);
+        }
+    }
+
     /// The member whose records are handed under the tag `sender` declared a token by the id of
-    /// another it held, or goes on where its node said nothing of what it holds
-    /// (`MulticastDispatcher::note_owed`). Under the session's lock.
+    /// another it held: it is asked as [`Self::note_handed_on`] says, where nothing is asked of it
+    /// yet (`MulticastDispatcher::note_owed`). Under the session's lock.
     #[cold]
     pub(super) fn note_owed(&self, sender: u64) {
         if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
-            table.note_owed(row);
+            if table.note_owed(row) {
+                self.await_join(AWAITS_OWN_ASK);
+            }
         }
     }
 
@@ -6470,22 +6503,18 @@ pub(super) enum GroupAsked {
     Denied,
     /// Nothing was queued: its key names none, or it cannot be written.
     Unwritten,
-    /// The group had no room for it, which its asker waits for with nothing held.
-    #[cfg(all(wz_send_waits, not(wz_one_link)))]
+    /// The group had no room for it: its asker waits for that with nothing held where its ask only
+    /// tried (`RoomAsk::Tries`), and else the group is not asked it.
     NoRoom,
 }
 
 #[cfg(feature = "query")]
 impl GroupAsked {
-    /// What came of a get whose send came to `sent`, the group's room asked for as `room` says.
-    fn of(sent: PushOutcome, room: RoomAsk) -> Self {
-        #[cfg(all(wz_send_waits, not(wz_one_link)))]
-        if room == RoomAsk::Tries && !found_room(sent) {
-            return Self::NoRoom;
-        }
-        #[cfg(not(all(wz_send_waits, not(wz_one_link))))]
-        let _ = room;
-        if unwritable(sent) {
+    /// What came of a get whose send came to `sent`.
+    fn of(sent: PushOutcome) -> Self {
+        if !found_room(sent) {
+            Self::NoRoom
+        } else if unwritable(sent) {
             Self::Unwritten
         } else {
             Self::Written

@@ -4646,6 +4646,14 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
             complete,
         })
     }
+    #[cfg(all(
+        feature = "alloc",
+        feature = "declare-queryable",
+        feature = "declare-undeclare"
+    ))]
+    fn send_undeclare_queryable_reply(&self, queryable_id: u64) -> crate::response_sink::ReplySent {
+        Self::send_undeclare_queryable(self, queryable_id)
+    }
 }
 
 // F3/R311ka — drain target for the registry's staged get

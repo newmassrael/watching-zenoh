@@ -1066,7 +1066,10 @@ fn a_put_kept_for_a_set_is_forgotten_as_a_link_of_the_set_goes_and_comes() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let first = sim.stand_in(CatchAll::Held);
-        let second = sim.stand_in_as(SECOND_AT, 0xc5, CatchAll::Held);
+        // A peer, whose subscriber stands though the set's Interest never asked it: a router says
+        // what it is asked for alone.
+        let peer = wz_session_core::WhatAmI::Peer;
+        let second = sim.stand_in_announcing(SECOND_AT, 0xc5, peer, CatchAll::Held);
         let (engine, filter) = publisher_on_a_row(&sim, 0, &second);
         let put = |payload: &[u8]| {
             assert_eq!(bare_put(&engine, filter, payload), FilteredPut::Sent(Ok(0)));

@@ -92,15 +92,18 @@ pub enum LinkCauseKind {
     StaleHandle = 69,
     /// A call's: the system gave no thread.
     NoThread = 70,
-    /// A call's: a key it states is longer than the session holds.
+    /// A call's: what it states is longer than the library carries: a key past what the session
+    /// holds, or bytes past what a message does.
     TooLong = 71,
+    /// A call's, and an endpoint's: no random bytes were given to open a session or a link with.
+    NoEntropy = 72,
     /// Another failure; its number says which.
     Other = 255,
 }
 
 impl LinkCauseKind {
     /// Every kind, in the order of their numbers.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::Unstated,
         Self::Refused,
         Self::Reset,
@@ -128,6 +131,7 @@ impl LinkCauseKind {
         Self::StaleHandle,
         Self::NoThread,
         Self::TooLong,
+        Self::NoEntropy,
         Self::Other,
     ];
 
@@ -166,6 +170,7 @@ impl LinkCauseKind {
             69 => Self::StaleHandle,
             70 => Self::NoThread,
             71 => Self::TooLong,
+            72 => Self::NoEntropy,
             255 => Self::Other,
             _ => return None,
         })
@@ -220,6 +225,7 @@ impl LinkCauseKind {
             Self::StaleHandle => "stale handle",
             Self::NoThread => "no thread",
             Self::TooLong => "too long",
+            Self::NoEntropy => "no random bytes",
             Self::Other => "other",
         }
     }
@@ -248,11 +254,8 @@ impl LinkCause {
 
     /// The host's number for a local address another socket holds: what a stack that told that in a
     /// word of its own stands for. None on a host this crate reads no numbers of.
-    #[cfg(unix)]
-    pub const ADDRESS_IN_USE: i32 = libc::EADDRINUSE;
-    /// The number as Winsock gives it.
-    #[cfg(windows)]
-    pub const ADDRESS_IN_USE: i32 = windows_sys::Win32::Networking::WinSock::WSAEADDRINUSE;
+    #[cfg(any(unix, windows))]
+    pub const ADDRESS_IN_USE: i32 = host_numbers::EADDRINUSE;
     /// None: the host's numbers are not read.
     #[cfg(not(any(unix, windows)))]
     pub const ADDRESS_IN_USE: i32 = 0;
@@ -329,34 +332,37 @@ impl core::fmt::Display for LinkCause {
     }
 }
 
-/// The kind a POSIX host's `errno` names.
-#[cfg(unix)]
-fn kind_of_os_error(code: i32) -> LinkCauseKind {
-    match code {
-        libc::ECONNREFUSED => LinkCauseKind::Refused,
-        libc::ECONNRESET | libc::ECONNABORTED | libc::EPIPE | libc::ENETRESET => {
-            LinkCauseKind::Reset
-        }
-        libc::ETIMEDOUT => LinkCauseKind::Timeout,
-        libc::ENETUNREACH | libc::EHOSTUNREACH | libc::ENETDOWN | libc::EHOSTDOWN => {
-            LinkCauseKind::Unreachable
-        }
-        _ => LinkCauseKind::Other,
-    }
+/// The host's own numbers of the failures [`kind_of_os_error`] reads, under one name each on every
+/// host, so that one table reads them all and a failure is one kind wherever it happens.
+#[cfg(any(unix, windows))]
+mod host_numbers {
+    #[cfg(unix)]
+    pub(crate) use libc::{
+        EADDRINUSE, ECONNABORTED, ECONNREFUSED, ECONNRESET, EHOSTDOWN, EHOSTUNREACH, ENETDOWN,
+        ENETRESET, ENETUNREACH, EPIPE, ETIMEDOUT,
+    };
+    // Winsock says `WSAESHUTDOWN` of a send on a connection already shut, where a POSIX host says
+    // `EPIPE`.
+    #[cfg(windows)]
+    pub(crate) use windows_sys::Win32::Networking::WinSock::{
+        WSAEADDRINUSE as EADDRINUSE, WSAECONNABORTED as ECONNABORTED,
+        WSAECONNREFUSED as ECONNREFUSED, WSAECONNRESET as ECONNRESET, WSAEHOSTDOWN as EHOSTDOWN,
+        WSAEHOSTUNREACH as EHOSTUNREACH, WSAENETDOWN as ENETDOWN, WSAENETRESET as ENETRESET,
+        WSAENETUNREACH as ENETUNREACH, WSAESHUTDOWN as EPIPE, WSAETIMEDOUT as ETIMEDOUT,
+    };
 }
 
-/// The kind a Winsock code names.
-#[cfg(windows)]
+/// The kind a host's error number names.
+#[cfg(any(unix, windows))]
 fn kind_of_os_error(code: i32) -> LinkCauseKind {
-    use windows_sys::Win32::Networking::WinSock::{
-        WSAECONNABORTED, WSAECONNREFUSED, WSAECONNRESET, WSAEHOSTDOWN, WSAEHOSTUNREACH,
-        WSAENETDOWN, WSAENETRESET, WSAENETUNREACH, WSAETIMEDOUT,
-    };
+    use host_numbers as os;
     match code {
-        WSAECONNREFUSED => LinkCauseKind::Refused,
-        WSAECONNRESET | WSAECONNABORTED | WSAENETRESET => LinkCauseKind::Reset,
-        WSAETIMEDOUT => LinkCauseKind::Timeout,
-        WSAENETUNREACH | WSAEHOSTUNREACH | WSAENETDOWN | WSAEHOSTDOWN => LinkCauseKind::Unreachable,
+        os::ECONNREFUSED => LinkCauseKind::Refused,
+        os::ECONNRESET | os::ECONNABORTED | os::EPIPE | os::ENETRESET => LinkCauseKind::Reset,
+        os::ETIMEDOUT => LinkCauseKind::Timeout,
+        os::ENETUNREACH | os::EHOSTUNREACH | os::ENETDOWN | os::EHOSTDOWN => {
+            LinkCauseKind::Unreachable
+        }
         _ => LinkCauseKind::Other,
     }
 }
@@ -375,13 +381,13 @@ mod tests {
     /// Turned red by a kind renumbered.
     #[test]
     fn each_kind_keeps_the_abis_number() {
-        let codes = (0..=18).chain(64..=71).chain([255u8]);
+        let codes = (0..=18).chain(64..=72).chain([255u8]);
         assert_eq!(codes.clone().count(), LinkCauseKind::ALL.len());
         for (kind, code) in LinkCauseKind::ALL.into_iter().zip(codes) {
             assert_eq!(kind.code(), code);
             assert_eq!(LinkCauseKind::from_code(code), Some(kind));
         }
-        for none in [19, 63, 72, 127, 128, 254] {
+        for none in [19, 63, 73, 127, 128, 254] {
             assert_eq!(LinkCauseKind::from_code(none), None, "{none}");
         }
         assert!(!LinkCause::UNSTATED.is_stated());
@@ -447,22 +453,24 @@ mod tests {
     }
 
     /// The host's numbers of each kind are read as that kind with the number kept, and another
-    /// number as `Other`. Turned red by a number the table reads as the wrong kind.
-    #[cfg(unix)]
+    /// number as `Other`. The one table is read on every host, by that host's
+    /// numbers. Turned red by a number the table reads as the wrong kind.
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_hosts_numbers_are_read_by_their_names() {
+        use host_numbers as os;
         for (code, kind) in [
-            (libc::ECONNREFUSED, LinkCauseKind::Refused),
-            (libc::ECONNRESET, LinkCauseKind::Reset),
-            (libc::ECONNABORTED, LinkCauseKind::Reset),
-            (libc::EPIPE, LinkCauseKind::Reset),
-            (libc::ENETRESET, LinkCauseKind::Reset),
-            (libc::ETIMEDOUT, LinkCauseKind::Timeout),
-            (libc::ENETUNREACH, LinkCauseKind::Unreachable),
-            (libc::EHOSTUNREACH, LinkCauseKind::Unreachable),
-            (libc::ENETDOWN, LinkCauseKind::Unreachable),
-            (libc::EHOSTDOWN, LinkCauseKind::Unreachable),
-            (libc::EBADF, LinkCauseKind::Other),
+            (os::ECONNREFUSED, LinkCauseKind::Refused),
+            (os::ECONNRESET, LinkCauseKind::Reset),
+            (os::ECONNABORTED, LinkCauseKind::Reset),
+            (os::EPIPE, LinkCauseKind::Reset),
+            (os::ENETRESET, LinkCauseKind::Reset),
+            (os::ETIMEDOUT, LinkCauseKind::Timeout),
+            (os::ENETUNREACH, LinkCauseKind::Unreachable),
+            (os::EHOSTUNREACH, LinkCauseKind::Unreachable),
+            (os::ENETDOWN, LinkCauseKind::Unreachable),
+            (os::EHOSTDOWN, LinkCauseKind::Unreachable),
+            (os::EADDRINUSE, LinkCauseKind::Other),
         ] {
             assert_eq!(
                 LinkCause::of_os_error(code),

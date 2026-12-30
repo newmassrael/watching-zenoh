@@ -38,7 +38,7 @@ use wz_session_core::sink::SampleRef;
 
 #[cfg(feature = "advanced-recovery")]
 #[cfg(feature = "advanced-history")]
-use super::held::key_of_notes;
+use super::held::{name_of_notes, Seen};
 use super::held::{Held, Kept, Order, Tree};
 #[cfg(feature = "engine-host")]
 use super::plans::AdvPublisherSource;
@@ -719,7 +719,7 @@ struct SourceState {
     last: u64,
     /// The stamp of the earliest sample of the source's life, where the source was seen to start
     /// again: zero where it was not, or no stamp said so. A timestamped source's: the first block of the
-    /// times it handed on while it waited ([`Self::noted`]).
+    /// notes of what came while it waited ([`Self::noted`]).
     began: u32,
     /// Whether a sample of the source's life was handed on ([`Self::DELIVERS`]), and whether one was let
     /// go of that is to be asked for ([`Self::LET_GO`]).
@@ -829,7 +829,7 @@ impl Attempt {
 
     /// A get of the need ended as `end` says with `out` of it counted, itself among them: how many
     /// are to be counted as the machine takes the end, `None` where the others out still answer for
-    /// it.
+    /// it. An answer that may have a hole ([`GetOutcome::Holed`]) leaves the need to them.
     fn ended(&mut self, out: usize, end: GetOutcome) -> Option<usize> {
         if self.0 & Self::ANY == 0 {
             return Some(out);
@@ -985,10 +985,14 @@ impl SourceState {
     /// it is out still. Of a numbered one, until what went for the room is asked for.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const RELEASED: Marks = Marks(1 << 4);
-    /// Two publishers of this timestamped source's node put on one key, which its notes cannot tell apart
-    /// where a second get brings what they note again.
+    /// Nothing more of this timestamped source goes on for the room while it waits ([`Self::passes`]): an
+    /// answer came that nothing tells from one that comes again, or that its notes have no room for.
     #[cfg(feature = "advanced-history")]
-    const SHARES_KEY: Marks = Marks(1 << 5);
+    const KEEPS_ALL: Marks = Marks(1 << 5);
+    /// An answer of this timestamped source came with no note of it, the one get there was at the time
+    /// bringing nothing twice.
+    #[cfg(feature = "advanced-history")]
+    const UNNOTED: Marks = Marks(1 << 6);
     /// This sequenced source's periodic job was asked to start, where the machine runs one per
     /// source (`State::SOURCE_JOBS`): asked once, as zenoh-pico spawns it once, a refused start not
     /// asked again.
@@ -1052,12 +1056,11 @@ impl SourceState {
         if self.let_go_from().is_some() {
             return (0, true);
         }
-        if let Some(latest) = held.let_go_notes(self.noted()) {
+        if let Some(latest) = self.let_go_notes(held) {
             self.last = self
                 .last_delivered()
                 .map_or(latest, |last| last.max(latest));
             self.went.set(Self::DELIVERS, true);
-            self.began = 0;
         }
         self.marks.set(Self::ASKED_REST, false);
         self.marks.set(Self::BROUGHT, false);
@@ -1068,20 +1071,58 @@ impl SourceState {
     /// is asked for again, which it is until an answer brings none of them back. All before the first
     /// of them went on, so that one goes on as it comes, however little is held.
     #[cfg(feature = "advanced-history")]
-    fn asks_again(&mut self, from: u64) -> bool {
+    fn asks_again(&mut self, from: u64, held: Option<&mut Held>) -> bool {
         let again = !self.marks.has(Self::ASKED_REST) || self.marks.has(Self::BROUGHT);
         self.marks.set(Self::ASKED_REST, again);
         self.marks.set(Self::BROUGHT, false);
         (self.first, self.asked_from) = (0, 0);
         if again {
+            // Past all that is noted, whose room the answers need.
+            if let Some(held) = held {
+                self.let_go_notes(held);
+            }
             self.last = from.saturating_sub(1);
             self.went.set(Self::DELIVERS, true);
         }
         again
     }
 
-    /// The first block of the times this timestamped source handed on for the room while it waited
-    /// ([`How::Pass`]), whose samples an answer may bring again.
+    /// Let go of this timestamped source's notes: the latest time handed on beside them, if any was.
+    #[cfg(feature = "advanced-history")]
+    fn let_go_notes(&mut self, held: &mut Held) -> Option<u64> {
+        let latest = held.let_go_notes(self.noted());
+        self.began = 0;
+        self.went.set(Self::KEEPS_ALL, false);
+        self.went.set(Self::UNNOTED, false);
+        latest
+    }
+
+    /// Note that the sample at `time` that `name` names came by an answer while this timestamped source
+    /// waits, for the answer that brings it again once it went on: one of the gets that are out
+    /// beside each other (`repeats`), or one asked later.
+    #[cfg(feature = "advanced-history")]
+    fn note_came(&mut self, held: &mut Held, of: (u64, u64), repeats: bool) {
+        let Some(noted) = self.noted() else {
+            self.went.set(Self::KEEPS_ALL, true);
+            return;
+        };
+        // Two publishers whose answers name neither may have the one name, and nothing told so yet.
+        if repeats && of.0 as u32 == 0 && !held.notes(noted, of.0) {
+            self.went.set(Self::KEEPS_ALL, true);
+        }
+        if !held.note(noted, of, repeats, self.went.has(Self::KEEPS_ALL)) {
+            let lacks = if repeats {
+                Self::KEEPS_ALL
+            } else {
+                Self::UNNOTED
+            };
+            self.went.set(lacks, true);
+        }
+    }
+
+    /// The first block of the notes of what answers brought of this timestamped source while it waited
+    /// ([`Self::note_came`]), which an answer may bring again once it went on for the room
+    /// ([`How::Pass`]).
     #[cfg(feature = "advanced-history")]
     fn noted(&self) -> Option<core::num::NonZeroU32> {
         core::num::NonZeroU32::new(self.began)
@@ -1090,14 +1131,15 @@ impl SourceState {
     /// Whether the least sample this source holds back goes on for the room though it waits: of one
     /// ordered by time, whose publishers are each handed on in their order while all are out, a sample
     /// that is older than every live one, which only an answer brings again, and older than what was
-    /// let go of. Where its time finds no room to be noted ([`Held::note`]) it waits.
+    /// let go of. Where one that came is not known when it comes again ([`Self::KEEPS_ALL`]) it waits.
     #[cfg(feature = "advanced-history")]
     fn passes(&self, source: &SourceKey, held: &Held, history_pending: bool) -> bool {
         matches!(source, SourceKey::Timestamped(_))
             && (history_pending || self.pending_queries != 0)
             && !self.delivers()
             && self.first_passes(held).is_some()
-            && held.may_note(self.noted())
+            && self.noted().is_some()
+            && !self.went.has(Self::KEEPS_ALL)
     }
 
     /// The time of the least sample this timestamped source holds back, where that may go on before the
@@ -1169,11 +1211,12 @@ impl SourceState {
     }
 
     /// An answer brought the sample at `time` of this timestamped source, which holds none of that
-    /// time: one a full hold-back let go of before, where it was met already, as every one is past the
-    /// last handed on or the first live one ([`Self::waits_live`]).
+    /// time: one a full hold-back let go of before, where it was met already, as its notes may say it was
+    /// (`known`) and as every one is past the last handed on or the first live one
+    /// ([`Self::waits_live`]).
     #[cfg(feature = "advanced-history")]
-    fn came_back(&mut self, time: u64) {
-        let met = self.delivers() || self.last != 0 && time >= self.last;
+    fn came_back(&mut self, time: u64, known: bool) {
+        let met = known || self.delivers() || self.last != 0 && time >= self.last;
         if met && self.untold != 0 {
             self.untold -= 1;
             self.marks.set(Self::BROUGHT, true);
@@ -1920,8 +1963,10 @@ impl Outlet<'_> {
         state: &mut SourceState,
         key: u64,
         sample: Delivery<'_>,
-        live: bool,
+        (live, known): (bool, bool),
     ) -> Hold {
+        #[cfg(not(feature = "advanced-history"))]
+        let _ = known;
         let order = source.order();
         if let Some(held) = self.held.as_mut() {
             match order {
@@ -1934,7 +1979,7 @@ impl Outlet<'_> {
                 Order::Time if held.holds_key(&state.held, order, key) => return Hold::Held,
                 #[cfg(feature = "advanced-history")]
                 Order::Time if state.is_first_of_rest(key) => {
-                    state.came_back(key);
+                    state.came_back(key, known);
                     return Hold::First;
                 }
                 #[cfg(feature = "advanced-history")]
@@ -1951,7 +1996,7 @@ impl Outlet<'_> {
         };
         #[cfg(feature = "advanced-history")]
         if held && !live && !numbered {
-            state.came_back(key);
+            state.came_back(key, known);
         }
         if held {
             return Hold::Held;
@@ -1969,6 +2014,16 @@ impl Outlet<'_> {
         }
         Hold::Overflowed
     }
+}
+
+/// How a sample came to the machine ([`State::admit`]).
+#[cfg(feature = "advanced-recovery")]
+#[derive(Clone, Copy)]
+pub(crate) enum Came {
+    /// As it was put.
+    Live,
+    /// By an answer of the entity this names (`held::answerer_of_notes`), zero for one that names none.
+    Answer(#[cfg_attr(not(feature = "advanced-history"), allow(dead_code))] u32),
 }
 
 /// What a step of the machine hands on, in order, once its host let go of the state: the records
@@ -2110,11 +2165,9 @@ enum How {
     /// ([`SourceState::passes`]).
     #[cfg(feature = "advanced-history")]
     Pass,
-    /// As [`How::Pass`], once the sample of this time was handed on and its room let go of, which the
-    /// note of the time takes.
-    /// By its key ([`key_of_notes`]).
+    /// As [`How::Pass`], once that one was handed on.
     #[cfg(feature = "advanced-history")]
-    Passed(u64, u64),
+    Passed,
 }
 
 #[cfg(feature = "advanced-recovery")]
@@ -2162,29 +2215,13 @@ fn next_of(
         #[cfg(feature = "advanced-history")]
         How::Pass => {
             let time = state.first_passes(held)?;
-            let key = held.first_note_key(&state.held)?;
             let kept = held.take_first(&mut state.held)?;
-            *how = How::Passed(key, time);
+            held.passed(state.noted()?, time);
+            *how = How::Passed;
             Some(Out { miss: None, kept })
         }
         #[cfg(feature = "advanced-history")]
-        How::Passed(key, time) => {
-            let mut noted = state.noted();
-            while !held.note(&mut noted, *key, *time) {
-                // The next of the key's makes the room, and its time tells this one's too.
-                let next = state.first_passes(held);
-                if let Some(next) = next.filter(|_| held.first_note_key(&state.held) == Some(*key))
-                {
-                    *time = next;
-                    let kept = held.take_first(&mut state.held)?;
-                    return Some(Out { miss: None, kept });
-                }
-                let went = held.let_go_newest_but_one(&mut state.held, order, None)?;
-                state.let_go(went);
-            }
-            state.began = noted.map_or(0, core::num::NonZeroU32::get);
-            None
-        }
+        How::Passed => None,
         How::First | How::All | How::Asked | How::Rest => loop {
             let first = held.first(&state.held, order);
             // What went for the room from here on is asked for first.
@@ -2292,14 +2329,14 @@ fn passing(
 
 /// The source `tag` names, which waits, lets go of its newest sample but the last
 /// ([`gives_up`]), the one at `key`, where it is the sample to be held and `live` or an answer's,
-/// counted among them. Whether that one went.
+/// counted among them, one an answer brought before where that is `known`. Whether that one went.
 #[cfg(feature = "advanced-recovery")]
 fn lets_go_newest(
     sources: &mut Sources<SourceKey, SourceState>,
     held: &mut Held,
     tag: SourceTag,
     key: Option<u64>,
-    live: bool,
+    (live, known): (bool, bool),
 ) -> bool {
     let Some((source, state)) = sources.tagged_mut(tag) else {
         return false;
@@ -2308,12 +2345,12 @@ fn lets_go_newest(
     #[cfg(feature = "advanced-history")]
     if let (SourceKey::Timestamped(_), Some(time)) = (source, went) {
         if !live && went == key {
-            state.came_back(time);
+            state.came_back(time, known);
         }
         state.let_go(time);
     }
     #[cfg(not(feature = "advanced-history"))]
-    let _ = live;
+    let _ = (live, known);
     if went.is_some() && matches!(source, SourceKey::Sequenced(_)) {
         state.went.set(SourceState::LET_GO, true);
     }
@@ -2932,7 +2969,7 @@ impl State {
                 let (source, state) = self.sources.tagged_mut(*tag)?;
                 let out = next_of(&mut held, source, state, &mut drain.how);
                 #[cfg(feature = "advanced-history")]
-                if out.is_none() && !matches!(drain.how, How::Pass | How::Passed(..)) {
+                if out.is_none() && !matches!(drain.how, How::Pass | How::Passed) {
                     let (lost, rests) = state.drained(source, &mut held);
                     self.lost = self.lost.saturating_add(lost);
                     self.rests |= rests;
@@ -3079,14 +3116,14 @@ impl State {
                 SourceKey::Timestamped(_) if state.pending_queries == 0 => state.let_go_from(),
                 _ => None,
             };
-            let first =
-                (self.held.as_ref()).and_then(|held| held.first(&state.held, source.order()));
+            let mut held = self.held;
+            let first = (held.as_ref()).and_then(|held| held.first(&state.held, source.order()));
             // A drain that is on its way to the first of them comes here at its end.
             let Some(from) = from.filter(|&from| first.is_none_or(|(key, _)| key >= from)) else {
                 continue;
             };
             state.pending_queries = 1;
-            let again = state.asks_again(from) && asks;
+            let again = state.asks_again(from, held.as_mut()) && asks;
             return Some((tag, again.then(|| source.clone())));
         }
         self.rests = false;
@@ -3101,11 +3138,11 @@ impl State {
     fn step_here(
         &mut self,
         sample: Delivery<'_>,
-        live: bool,
+        came: Came,
         now_ms: u64,
     ) -> Option<RecoveryRequest> {
         loop {
-            let mut run = self.admit(sample, live, now_ms);
+            let mut run = self.admit(sample, came, now_ms);
             if !run.begins_again() {
                 return self.run_here(run, Some(sample));
             }
@@ -3304,7 +3341,7 @@ impl State {
     /// the state lock. `now_ms` is the host's clock reading.
     #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
     pub fn handle_live(&mut self, view: &SampleRef<'_>, now_ms: u64) -> Option<RecoveryRequest> {
-        self.step_here(Delivery(view), true, now_ms)
+        self.step_here(Delivery(view), Came::Live, now_ms)
     }
 
     /// R2554 — THE ONE INGEST ENTRY of a recovery-enabled build, and upstream's
@@ -3319,7 +3356,8 @@ impl State {
     #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
     pub fn ingest(&mut self, sample: Sample, live: bool, now_ms: u64) -> Option<RecoveryRequest> {
         let record = sample.record();
-        self.step_here(Delivery(&record), live, now_ms)
+        let came = if live { Came::Live } else { Came::Answer(0) };
+        self.step_here(Delivery(&record), came, now_ms)
     }
 
     /// Ingest a RECOVERED sample read where its reply lies (a recovery or history get's reply),
@@ -3331,15 +3369,27 @@ impl State {
         view: &SampleRef<'_>,
         now_ms: u64,
     ) -> Option<RecoveryRequest> {
-        self.step_here(Delivery(view), false, now_ms)
+        self.step_here(Delivery(view), Came::Answer(0), now_ms)
+    }
+
+    /// [`Self::ingest`] of an answer that names `by`, a node and an entity of it, its maker.
+    #[cfg(all(test, feature = "advanced-history"))]
+    fn ingest_answer(&mut self, sample: Sample, by: (&[u8], u32), now_ms: u64) {
+        let came = Came::Answer(super::held::answerer_of_notes(by));
+        let _ = self.step_here(Delivery(&sample.record()), came, now_ms);
     }
 
     /// [`Self::ingest`] of a sample lent, held or walked: THE ONE ADMISSION of a sample of either
     /// kind of source (zenoh `handle_sample`, advanced_subscriber.rs:497-540 and its timestamped
-    /// arm), over the order its source's key names ([`ordered_by`]). `live` is
-    /// [`Self::ingest`]'s. What the sample lets go on is handed by its host once it let go of the
+    /// arm), over the order its source's key names ([`ordered_by`]). What the sample lets go on is handed by its host once it let go of the
     /// state ([`Run`]).
-    pub(crate) fn admit(&mut self, sample: Delivery<'_>, live: bool, now_ms: u64) -> Run {
+    pub(crate) fn admit(&mut self, sample: Delivery<'_>, came: Came, now_ms: u64) -> Run {
+        let live = matches!(came, Came::Live);
+        #[cfg(feature = "advanced-history")]
+        let answerer = match came {
+            Came::Live => 0,
+            Came::Answer(answerer) => answerer,
+        };
         let retransmission = self.retransmission;
         #[cfg(feature = "advanced-history")]
         let held_for_history = self.global_pending_queries != 0;
@@ -3483,6 +3533,14 @@ impl State {
         let holds = state.held.len() != 0;
         let waits_its_turn =
             holds && !state.delivers() && !held_for_history && state.pending_queries == 0;
+        // Whether an answer brought the sample before, which is not held now.
+        #[cfg_attr(not(feature = "advanced-history"), allow(unused_mut))]
+        let mut known = false;
+        #[cfg(feature = "advanced-history")]
+        let name = match &source {
+            SourceKey::Timestamped(_) => name_of_notes(sample.0.keyexpr, answerer),
+            SourceKey::Sequenced(_) => 0,
+        };
         let hold_depth = match &source {
             SourceKey::Sequenced(_) => match state.last_sn() {
                 None => (held_for_history || state.pending_queries != 0 || holds)
@@ -3503,15 +3561,18 @@ impl State {
                     return run;
                 }
                 #[cfg(feature = "advanced-history")]
-                if let Some(noted) = state.noted() {
-                    let of = key_of_notes(sample.0.keyexpr);
-                    let noted =
-                        (out.held.as_ref()).is_some_and(|held| held.is_noted(Some(noted), of, key));
-                    if noted && !repeats {
-                        state.went.set(SourceState::SHARES_KEY, true);
-                    } else if noted {
+                // The one get there is brings nothing twice.
+                if let (Some(noted), Some(held), true) =
+                    (state.noted(), out.held.as_ref(), live || repeats)
+                {
+                    let unnoted = state.went.has(SourceState::UNNOTED);
+                    let seen = held.seen(noted, (name, key), live, unnoted);
+                    known = !live && seen == Seen::Known;
+                    if matches!(seen, Seen::Again | Seen::Unsure)
+                        && !held.holds_key(&state.held, Order::Time, key)
+                    {
                         #[cfg(feature = "engine-host")]
-                        if state.went.has(SourceState::SHARES_KEY) {
+                        if seen == Seen::Unsure {
                             self.count_unheard();
                         }
                         return run;
@@ -3530,8 +3591,19 @@ impl State {
             && state
                 .last_sn()
                 .is_none_or(|last| sn_of(key) == last.wrapping_add(1));
+        // An answer to a source ordered by time that waits, noted once it is held or let go of.
+        #[cfg(feature = "advanced-history")]
+        let notes = matches!(source, SourceKey::Timestamped(_))
+            && !state.delivers()
+            && state.waits(&source, held_for_history);
+        #[cfg(feature = "advanced-history")]
+        if let (true, None, Some(held)) = (notes, state.noted(), out.held.as_mut()) {
+            state.began = held.first_notes().map_or(0, core::num::NonZeroU32::get);
+        }
+        #[cfg(feature = "advanced-history")]
+        let notes = notes && !live;
         if let Some(depth) = hold_depth {
-            match out.hold_back(&source, state, key, sample, live) {
+            match out.hold_back(&source, state, key, sample, (live, known)) {
                 // R2503 — upstream inserts FIRST and then checks, so the buffer transiently holds
                 // depth + 1; check, then insert would drop the sample that just arrived instead of
                 // the oldest one. What spills: a sequenced source hands on its least number and
@@ -3540,6 +3612,12 @@ impl State {
                 // timestamped one, with no get of it out, hands on all it holds, as a clock defines
                 // no hole to wait for (`zenoh-ext/src/advanced_subscriber.rs` @
                 // `fn flush_timestamped_source(`).
+                #[cfg(feature = "advanced-history")]
+                Hold::Held if notes => {
+                    if let Some(held) = out.held.as_mut() {
+                        state.note_came(held, (name, key), repeats);
+                    }
+                }
                 Hold::Held if state.held.len() >= depth => {
                     run.then = match source {
                         SourceKey::Sequenced(_) => Some(Drain::one(tag, How::First)),
@@ -3581,7 +3659,13 @@ impl State {
                             };
                             if let Some((newest, None)) = gives {
                                 let mine = (newest == tag).then_some(key);
-                                if lets_go_newest(sources, held, newest, mine, live) {
+                                if lets_go_newest(sources, held, newest, mine, (live, known)) {
+                                    #[cfg(feature = "advanced-history")]
+                                    if let (true, Some((_, state))) =
+                                        (notes, sources.tagged_mut(tag))
+                                    {
+                                        state.note_came(held, (name, key), repeats);
+                                    }
                                     return run;
                                 }
                             }
@@ -3598,9 +3682,12 @@ impl State {
                     if let (None, true, Some((_, state))) = (gives, timed, sources.tagged_mut(tag))
                     {
                         if !live {
-                            state.came_back(key);
+                            state.came_back(key, known);
                         }
                         state.let_go(key);
+                        if let (true, Some(held)) = (notes, out.held.as_mut()) {
+                            state.note_came(held, (name, key), repeats);
+                        }
                         return run;
                     }
                     #[cfg(not(feature = "advanced-history"))]
@@ -4396,7 +4483,7 @@ impl State {
     #[cfg(feature = "engine-host")]
     pub(super) fn admit_first(&mut self, sample: Delivery<'_>, now_ms: u64) -> Run {
         let stops = self.marks.take(Self::STOPS_AT_FIRST);
-        let run = self.admit(sample, true, now_ms);
+        let run = self.admit(sample, Came::Live, now_ms);
         self.marks.set(Self::STOPS_AT_FIRST, stops);
         run
     }
@@ -4542,7 +4629,7 @@ impl State {
         if rest {
             return;
         }
-        self.unheard = Self::UNHEARD;
+        self.unheard.0 = self.unheard.0 & (Self::ASKED.0 | Self::REPEATS.0) | Self::UNHEARD.0;
         self.unheard.set(Self::NUMBERED, numbered && !timed);
         self.lost = self.lost.saturating_add(1);
     }
@@ -4795,7 +4882,7 @@ impl State {
         if state.attempt.need() != need {
             return false;
         }
-        if watched && end == GetOutcome::Answered {
+        if watched && matches!(end, GetOutcome::Answered | GetOutcome::Holed) {
             state.marks.set(SourceState::GOES_ON, true);
         }
         let out = usize::from(state.pending_queries);
