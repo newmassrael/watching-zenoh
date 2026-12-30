@@ -40,6 +40,12 @@ impl Tree {
     }
 }
 
+#[cfg(all(test, feature = "advanced-history"))]
+std::thread_local! {
+    /// How many blocks of notes the thread's [`Held::is_noted`] read, for a test of what they cost.
+    pub(crate) static NOTES_READ: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 /// The words before the times of a block that notes some ([`Held::note`]).
 #[cfg(feature = "advanced-history")]
 const TIMES_HEAD: usize = 4;
@@ -296,6 +302,8 @@ impl Held {
     pub(crate) fn is_noted(&self, first: Option<NonZeroU32>, time: u64) -> bool {
         let mut next = first;
         while let Some(id) = next {
+            #[cfg(test)]
+            NOTES_READ.with(|read| read.set(read.get() + 1));
             let words = self.times_at(id);
             // SAFETY: a block of times, written to its count ([`Self::note`]) and kept until
             // [`Self::let_go_times`].
