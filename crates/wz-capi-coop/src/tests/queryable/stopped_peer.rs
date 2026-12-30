@@ -6,11 +6,12 @@
 //! waited for whole again once the peer took more.
 
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 #[cfg(wz_behind_waiters)]
 use wz_capi_port::SessionDrive;
 use wz_capi_port::{FanoutError, QueryRow, WireKey};
+use wz_host_sync::Mutex;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
@@ -394,13 +395,13 @@ impl Filled {
         let (into, slot) = (handed.clone(), kept.clone());
         declare(&engine, "demo/stopped/**", move |engine, query, row| {
             let nth = {
-                let mut handed = into.lock().unwrap();
+                let mut handed = into.lock();
                 handed.push(row.rid);
                 handed.len()
             };
             if nth <= keeps {
                 let row = engine.keep_query(row).expect("room to keep the query");
-                slot.lock().unwrap().extend(row);
+                slot.lock().extend(row);
             } else if !silent(row.rid) {
                 // A reply past its wait is refused.
                 let _ = reply_own(engine, query, row, &[0x5a; 300]);
@@ -455,7 +456,7 @@ impl Filled {
 
     /// The program lets go of `many` of the queries it keeps, the first kept first.
     fn let_go(&self, many: usize) {
-        let gone: Vec<QueryRow> = self.kept.lock().unwrap().drain(..many).collect();
+        let gone: Vec<QueryRow> = self.kept.lock().drain(..many).collect();
         for row in gone {
             self.engine.release_query(row);
         }
@@ -487,7 +488,7 @@ impl Filled {
             vec![1; self.asked.len()],
             "each ends once, {of}"
         );
-        let handed = self.handed.lock().unwrap().clone();
+        let handed = self.handed.lock().clone();
         let mut in_order = self.asked.iter();
         assert!(
             handed.iter().all(|rid| in_order.any(|asked| asked == rid)),
@@ -602,7 +603,7 @@ fn a_read_goes_on_over_ends_of_every_kind() {
             assert!(!filled.engine.reads_stopped_for_room(), "{of}");
             assert_eq!(filled.sim.waiting_for_the_session(), 0, "all read, {of}");
             filled.ends_each(&of);
-            let handed = filled.handed.lock().unwrap().clone();
+            let handed = filled.handed.lock().clone();
             for (nth, rid) in filled.asked.iter().enumerate() {
                 let (replies, errs, _) = heard_of(&filled.peer, *rid);
                 let whole = nth % 2 == 0 && handed.contains(rid);
@@ -666,7 +667,7 @@ fn queries_wait_unread_only_while_the_program_keeps_every_row() {
                 .steps_until(&filled.engine, 0, "each to be read", || {
                     filled.sim.waiting_for_the_session() == 0
                 });
-            let left = filled.kept.lock().unwrap().len();
+            let left = filled.kept.lock().len();
             filled.let_go(left);
             filled.ends_each(&of);
         }
@@ -739,7 +740,7 @@ fn queries_kept_as_their_link_ends(silent: bool) {
                     ListenerAsk::subscriber(
                         Locality::Any,
                         SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                            into.lock().unwrap().push(sample.payload[0].into());
+                            into.lock().push(sample.payload[0].into());
                         }),
                     ),
                 )
@@ -750,7 +751,7 @@ fn queries_kept_as_their_link_ends(silent: bool) {
                 &*filled.engine,
                 FaceEventSink::of_arc(Arc::new(move |kind: FaceEventKind, _: &FaceSnapshot| {
                     if kind.of_face() && !kind.is_arrival() {
-                        into.lock().unwrap().push(handed.lock().unwrap().len());
+                        into.lock().push(handed.lock().len());
                     }
                 })),
             )
@@ -767,7 +768,7 @@ fn queries_kept_as_their_link_ends(silent: bool) {
                 .steps_until(&filled.engine, 0, "each to be read", || {
                     filled.sim.waiting_for_the_session() == 0
                 });
-            assert_eq!(*filled.handed.lock().unwrap(), [1], "CONTROL: {of}");
+            assert_eq!(*filled.handed.lock(), [1], "CONTROL: {of}");
             let from_us = filled.sim.clock().now_us();
             if closes {
                 filled.peer.send(Command::Close);
@@ -780,7 +781,7 @@ fn queries_kept_as_their_link_ends(silent: bool) {
                 filled
                     .sim
                     .steps_until(&filled.engine, 0, "the link's end to be told", || {
-                        !told.lock().unwrap().is_empty()
+                        !told.lock().is_empty()
                     });
             } else {
                 filled
@@ -788,9 +789,9 @@ fn queries_kept_as_their_link_ends(silent: bool) {
                     .steps_until_closed(&filled.engine, "the session's one link to end");
             }
             let all = Vec::from_iter(1..=1 + BEHIND);
-            assert_eq!(*filled.handed.lock().unwrap(), all, "each in order, {of}");
-            assert_eq!(*puts.lock().unwrap(), all[1..], "each put, {of}");
-            assert_eq!(*told.lock().unwrap(), [all.len()], "the end last, {of}");
+            assert_eq!(*filled.handed.lock(), all, "each in order, {of}");
+            assert_eq!(*puts.lock(), all[1..], "each put, {of}");
+            assert_eq!(*told.lock(), [all.len()], "the end last, {of}");
             assert_eq!(filled.engine.queries_refused(), 0, "{of}");
             assert_eq!(filled.sim.clock().now_us(), from_us, "no wait, {of}");
         }

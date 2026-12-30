@@ -254,16 +254,16 @@ pub(super) fn drawn_schedules_of_the_host(test: impl Fn() + Sync + Send + 'stati
 pub(super) fn in_one_order<T: Send + 'static>(test: impl FnOnce(&Sim) -> T + Send + 'static) -> T {
     use wz_host_test_support::seeds::SEEDS;
 
-    let answered = Arc::new(std::sync::Mutex::new(None));
+    let answered = Arc::new(wz_host_sync::Mutex::new(None));
     let answer = Arc::clone(&answered);
     wz_host_sync::model::simulate(move || {
         #[cfg(wz_owners)]
         search_owners();
         let sim = Sim::new(SEEDS[0]);
         wz_host_sync::model::in_one_order();
-        *answer.lock().unwrap() = Some(test(&sim));
+        *answer.lock() = Some(test(&sim));
     });
-    let answered = answered.lock().unwrap().take();
+    let answered = answered.lock().take();
     answered.expect("a run that ended answered")
 }
 

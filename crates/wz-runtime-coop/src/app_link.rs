@@ -6020,7 +6020,9 @@ mod tests {
         let (script, transport) = bindable();
         *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
         let session = driven(&transport, 64);
-        let stream = dialled_by(&session);
+        let mut stream = dialled_by(&session);
+        // The answer that the link is up marks it as one to read, and a marked one ends a wait.
+        assert!(matches!(stream.try_read(&mut [0u8; 8]), Ok(None)));
         assert_eq!(stream.write(b"abc"), Ok(0));
         assert_eq!(
             transport.with(|table| table.state(stream.held.handle)),
@@ -6033,7 +6035,8 @@ mod tests {
         waits.wake = wait::Waits::heap();
         let on = WaitOn::AppLink(stream.held.handle);
         assert!(!waits.wait_room(on, LONG_MS * 1_000));
-        waits.wait(&[LinkWait::input(on)], LONG_MS * 1_000);
+        let mut asked = [LinkWait::input(on)];
+        assert_eq!(waits.wait_ready(&mut asked, LONG_MS * 1_000), 0);
     }
 
     /// The handle the program was asked to open for a port of `kind`.

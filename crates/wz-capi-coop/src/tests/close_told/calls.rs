@@ -10,7 +10,7 @@
 use std::net::SocketAddr;
 #[cfg(feature = "lease-beside-read")]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 #[cfg(feature = "lease-beside-read")]
 use wz_capi_port::ReadTaskStartRefused;
@@ -19,6 +19,7 @@ use wz_capi_port::{
     QueryableSink, SessionDrive, SubscriberSink, WireKey,
 };
 use wz_host_sync::model::scope;
+use wz_host_sync::Mutex;
 #[cfg(feature = "lease-beside-read")]
 use wz_host_sync::Parker;
 #[cfg(feature = "lease-beside-read")]
@@ -186,7 +187,7 @@ enum Wire {
 
 /// The program of a session whose one link is to the stand-in, over a [`Wire`].
 #[derive(Default)]
-struct Port(wz_host_sync::Mutex<Option<(LinkHandle, Wire)>>);
+struct Port(Mutex<Option<(LinkHandle, Wire)>>);
 
 /// [`Port`] as the session's transport calls it.
 struct Calls(Arc<Port>);
@@ -307,7 +308,7 @@ fn scene<L: CoopLinks + 'static>(
                 false,
                 QueryableSink::shared(move |_, row, _| {
                     let engine = session.upgrade().expect("the session answers its query");
-                    *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+                    *slot.lock() = engine.keep_query(row).expect("room to keep the query");
                 }),
             ),
         )
@@ -332,7 +333,7 @@ fn scene<L: CoopLinks + 'static>(
     rests(&engine);
     assert_eq!(publishers_put(&engine, publisher), Told::Taken);
     rests(&engine);
-    let query = kept.lock().unwrap().take();
+    let query = kept.lock().take();
     Scene {
         router,
         engine,
@@ -353,7 +354,7 @@ struct ReadTask<L: CoopLinks + 'static> {
 impl<L: CoopLinks + 'static> ReadTask<L> {
     /// Start the read task of `engine`, its run left to [`Self::run`].
     fn started(engine: &Session<L, SetClock>) -> Self {
-        let made = wz_host_sync::Mutex::new(None);
+        let made = Mutex::new(None);
         let ended = Arc::<Parker>::default();
         engine
             .start_reader(false, |body| {
@@ -443,6 +444,7 @@ fn made_beside_its_close<L: CoopLinks + 'static>(
 }
 
 /// `call` as its door makes it.
+#[cfg(feature = "lease-beside-read")]
 fn by_door<L: CoopLinks + 'static>(
     engine: &Session<L, SetClock>,
     call: Call,

@@ -1341,9 +1341,11 @@ mod port_tests {
                 files.rlim_cur = files.rlim_max.min(48);
                 assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &files), 0);
             }
+            // The step a pick makes of each number it draws. Nothing binds one of these.
+            let ((first, _), claims) = (super::pick_range(), super::claims_dir());
             let handed = std::panic::catch_unwind(|| {
-                for _ in 0..64 {
-                    super::free_port();
+                for port in (first..).take(64) {
+                    super::pick_in(&claims, port);
                 }
             });
             let last = std::fs::File::open("/dev/null").expect("the refused claim let its file go");
