@@ -47,11 +47,10 @@
 //! what it took on its slots, and dequeues itself once that thread is done, so no completion one
 //! thread takes is lost to the other.
 
-use alloc::sync::Arc;
 use core::cell::UnsafeCell;
 use core::mem::{size_of, ManuallyDrop, MaybeUninit};
 use core::net::SocketAddr;
-use core::ptr;
+use core::ptr::{self, NonNull};
 use core::sync::atomic::{
     AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU8, AtomicUsize, Ordering,
 };
@@ -59,6 +58,7 @@ use core::sync::atomic::{
 use windows_sys::Win32::Foundation::{HANDLE, STATUS_PENDING};
 use windows_sys::Win32::Networking::WinSock as ws;
 use windows_sys::Win32::System::IO::{CancelIoEx, OVERLAPPED, OVERLAPPED_ENTRY};
+use wz_runtime_coop::kept::{HeldWake, Shared};
 use wz_runtime_coop::read_right::ReadRight;
 use wz_runtime_coop::session_drive::LinksRefused;
 
@@ -121,7 +121,7 @@ const OWNER_PORTS: usize = 64;
 /// The owners' ports, each made the first time a set takes its place and kept until the image is
 /// unloaded ([`let_go_of_ports`]), so a socket moved to one never names a port that went, whichever set holds the place now.
 #[cfg(feature = "owner-ports")]
-static OWNERS: [wz_host_sync::OnceLock<Arc<Port>>; OWNER_PORTS] =
+static OWNERS: [wz_host_sync::OnceLock<HeldPort>; OWNER_PORTS] =
     [const { wz_host_sync::OnceLock::new() }; OWNER_PORTS];
 
 /// Whether a set holds each of [`OWNERS`] now.
@@ -327,7 +327,7 @@ pub unsafe fn let_go_of_ports() -> bool {
     for port in OWNERS.iter().filter_map(wz_host_sync::OnceLock::get) {
         // SAFETY: the count [`OWNERS`] holds of the port, let go of once: nothing reads the place
         // after (the caller's contract).
-        unsafe { Arc::decrement_strong_count(Arc::as_ptr(port)) };
+        drop(unsafe { Shared::from_raw(Shared::as_ptr(&port.0)) });
     }
     runs().all(|run| run.busy.load(Ordering::Relaxed) == 0)
 }
@@ -1417,7 +1417,7 @@ impl Posted {
         release(slot);
         // SAFETY: the count the association took of the session's port ([`Port::hold`]), given
         // back once, here, as the socket lets go of its slot.
-        unsafe { Arc::decrement_strong_count(home.cast_const()) };
+        drop(unsafe { Shared::from_raw(NonNull::new_unchecked(home)) });
         ended
     }
 }
@@ -1478,11 +1478,25 @@ impl Ready {
     }
 }
 
-impl Port {
-    /// A port of its own: the system's code where it makes none (`CompletionPort::new`).
-    pub(crate) fn made() -> Result<Arc<Self>, u32> {
-        let port = CompletionPort::new()?;
-        Ok(Arc::new(Self {
+/// A holder of a port: the session's waits, each socket the port holds a slot for, and each waker of
+/// its wake hold it, whichever goes last.
+#[derive(Clone)]
+pub(crate) struct HeldPort(Shared<Port>);
+
+impl core::ops::Deref for HeldPort {
+    type Target = Port;
+
+    fn deref(&self) -> &Port {
+        &self.0
+    }
+}
+
+impl HeldPort {
+    /// A port of its own: the system's code where it makes none (`CompletionPort::new`), or the
+    /// bytes the heap had no room for.
+    pub(crate) fn made() -> Result<Self, LinksRefused> {
+        let port = CompletionPort::new().map_err(|code| LinksRefused::NoWait { code })?;
+        let held = Shared::try_boxed(Port {
             port,
             state: wz_host_sync::Mutex::new(Ready {
                 wake: false,
@@ -1491,18 +1505,26 @@ impl Port {
             turn: wz_host_sync::Condvar::new(),
             wake_posted: AtomicBool::new(false),
             run: AtomicPtr::new(ptr::null_mut()),
-        }))
+        });
+        held.map(Self).map_err(|_| LinksRefused::NoMemory {
+            bytes: Shared::<Port>::layout().size(),
+        })
+    }
+
+    /// A waker that posts the port's wake, from any thread, and holds the port.
+    pub(crate) fn waker(&self) -> core::task::Waker {
+        Shared::into_waker(self.0.clone())
     }
 
     /// Keep a slot for each of `links` handles the session's waits may hold at once: a run a closed
     /// session left, of as many slots or more, or one made now. Asked once, as the session opens;
     /// a later ask keeps what the first kept. The bytes asked for where the system maps none, and
     /// nothing kept: the port then holds no socket, and its waits look at each.
-    pub(crate) fn keep_slots(self: &Arc<Self>, links: usize) -> Result<(), LinksRefused> {
+    pub(crate) fn keep_slots(&self, links: usize) -> Result<(), LinksRefused> {
         if links == 0 || !self.run.load(Ordering::Acquire).is_null() {
             return Ok(());
         }
-        let left = Self::vacant_run(&mut SLOTS.lock(), links);
+        let left = Port::vacant_run(&mut SLOTS.lock(), links);
         let run = match left {
             Some(run) => run,
             None => Run::made(links)?,
@@ -1510,13 +1532,15 @@ impl Port {
         {
             let _slots = SLOTS.lock();
             run.port
-                .store(Arc::as_ptr(self).cast_mut(), Ordering::Release);
+                .store(Shared::as_ptr(&self.0).as_ptr(), Ordering::Release);
         }
         self.run
             .store(ptr::from_ref(run).cast_mut(), Ordering::Release);
         Ok(())
     }
+}
 
+impl Port {
     /// The vacant run of the fewest slots that are at least `links`, out of the vacant ones.
     fn vacant_run(vacant: &mut Vacant, links: usize) -> Option<&'static Run> {
         // The best run so far, and the run before it in the list.
@@ -1679,14 +1703,16 @@ impl Port {
     fn unland(&self, slot: &Slot, landing: u8) {
         self.with_state(|_| slot.set(landing, false));
     }
+}
 
+impl HeldPort {
     /// Associate `socket` with the port, once, in a slot of the port's run: whether the port holds
     /// it. A socket another port holds, a handle that is no stream or datagram socket, one the
     /// system refused and one past the slots the session kept are not held, and their waits look
     /// at them. Every socket a wait names on this platform is one of this module's, whose drop
     /// gives the slot back ([`Posted::end`]). Its first read since is made with the socket held, so
     /// the wait answers it at once.
-    pub(crate) fn hold(self: &Arc<Self>, socket: usize) -> bool {
+    pub(crate) fn hold(&self, socket: usize) -> bool {
         self.hold_with(socket, true)
     }
 
@@ -1694,7 +1720,7 @@ impl Port {
     /// providers allow. The slot is taken and the socket associated with [`SLOTS`]' lock held, which
     /// the socket's drop takes to give the slot back, so the association never names a closed
     /// handle.
-    fn hold_with(self: &Arc<Self>, socket: usize, skip: bool) -> bool {
+    fn hold_with(&self, socket: usize, skip: bool) -> bool {
         // SAFETY: a run is never given back.
         let Some(run): Option<&'static Run> =
             (unsafe { self.run.load(Ordering::Acquire).as_ref() })
@@ -1740,9 +1766,9 @@ impl Port {
             slot.returning.store(false, Ordering::Relaxed);
         }
         slot.life.store(TAKEN, Ordering::Release);
-        // SAFETY: `self` is a live count of the port; the socket keeps one more until its drop
-        // gives it back ([`Posted::end`]), so the port stands while its slot is read.
-        unsafe { Arc::increment_strong_count(Arc::as_ptr(self)) };
+        // The socket keeps a count of the port until its drop gives it back ([`Posted::end`]), so
+        // the port stands while its slot is read.
+        let _ = Shared::into_raw(self.0.clone());
         let in_place = self.port.associate(socket, key, protocol, skip);
         drop(vacant);
         let Ok(in_place) = in_place else {
@@ -1758,7 +1784,9 @@ impl Port {
         self.mark(slot);
         true
     }
+}
 
+impl Port {
     /// [`Self::holds_slot`] of a slot found by its socket: one returning to its session's port
     /// ([`begin_return`]) is held once its return is finished, which this look asks for, and is
     /// looked at until then.
@@ -2173,7 +2201,7 @@ impl OwnerSet {
             .position(|taken| !taken.swap(true, Ordering::AcqRel))?;
         let port = OWNERS.get(place).and_then(|owner| match owner.get() {
             Some(port) => Some(port),
-            None => Port::made().ok().map(|port| owner.get_or_init(|| port)),
+            None => HeldPort::made().ok().map(|port| owner.get_or_init(|| port)),
         });
         let Some(port) = port else {
             if let Some(taken) = OWNERS_TAKEN.get(place) {
@@ -2314,12 +2342,8 @@ impl Drop for OwnerSet {
 }
 
 // The session's waker, which any thread wakes: one packet on the port while one is queued.
-impl alloc::task::Wake for Port {
-    fn wake(self: Arc<Self>) {
-        self.post_wake();
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
+impl HeldWake for Port {
+    fn wake_held(&self) {
         self.post_wake();
     }
 }
@@ -2457,8 +2481,8 @@ mod tests {
     }
 
     /// A port that keeps `slots` slots.
-    pub(super) fn port_keeping(slots: usize) -> Arc<Port> {
-        let port = Port::made().expect("a port");
+    pub(super) fn port_keeping(slots: usize) -> HeldPort {
+        let port = HeldPort::made().expect("a port");
         port.keep_slots(slots).expect("the system has the pages");
         port
     }
@@ -2475,7 +2499,7 @@ mod tests {
     }
 
     /// A datagram socket bound to the loopback, its standing side, and a port that holds it.
-    fn held_datagram_socket() -> (Arc<Port>, Posted, ws::SOCKET) {
+    fn held_datagram_socket() -> (HeldPort, Posted, ws::SOCKET) {
         let (socket, _) = bound_datagram_socket();
         let posted = Posted::datagram(socket);
         let port = port_keeping(4);
@@ -2669,7 +2693,7 @@ mod tests {
         port.release(slot);
         release(slot);
         // SAFETY: the count the association took.
-        unsafe { Arc::decrement_strong_count(Arc::as_ptr(&port)) };
+        drop(unsafe { Shared::from_raw(Shared::as_ptr(&port.0)) });
         assert_eq!(slot.life.load(Ordering::SeqCst), OWING);
         let mut others = Vec::new();
         loop {
@@ -2960,7 +2984,7 @@ mod tests {
     /// A datagram socket bound to the loopback, held by a session's port: the port, the socket's
     /// standing side, the socket and the address it is bound to, and an owner's set.
     #[cfg(feature = "owner-ports")]
-    pub(super) fn session_with_a_set() -> (Arc<Port>, Posted, ws::SOCKET, SocketAddr, OwnerSet) {
+    pub(super) fn session_with_a_set() -> (HeldPort, Posted, ws::SOCKET, SocketAddr, OwnerSet) {
         let (socket, bound) = bound_datagram_socket();
         let posted = Posted::datagram(socket);
         let port = port_keeping(4);

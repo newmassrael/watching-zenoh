@@ -326,8 +326,8 @@ impl LinkWaits for PosixWaits {
     // the session lets go of it, after every holder of its waker.
     type Wake = FdWake;
 
-    fn wake(&self) -> Option<FdWake> {
-        FdWake::open()
+    fn wake(&self) -> Result<Option<FdWake>, wz_session_core::link::HeapRefused> {
+        Ok(FdWake::open())
     }
 
     // The kernel's own set where it registers a socket once (`ready`); elsewhere none, and the
@@ -336,8 +336,12 @@ impl LinkWaits for PosixWaits {
         feature = "alloc",
         any(target_os = "linux", target_os = "android", target_os = "macos")
     ))]
-    fn ready_set(&self) -> Option<wz_runtime_coop::session_drive::AnySet> {
-        ready::KernelSet::made().map(wz_runtime_coop::session_drive::AnySet::new)
+    fn ready_set(
+        &self,
+    ) -> Result<Option<wz_runtime_coop::session_drive::AnySet>, wz_session_core::link::HeapRefused> {
+        ready::KernelSet::made()
+            .map(wz_runtime_coop::session_drive::AnySet::try_new)
+            .transpose()
     }
 
     // The kernel's set is made wherever it registers a socket once; a make the kernel refuses

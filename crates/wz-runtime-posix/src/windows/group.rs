@@ -294,7 +294,8 @@ mod tests {
             let GroupHalves {
                 transport: mut group,
                 receive: mut half,
-            } = HostGroupTransport::halves(read, write, to, rx, 1, Destinations::unjudged());
+            } = HostGroupTransport::halves(read, write, to, rx, 1, Destinations::unjudged())
+                .expect("the heap has room");
             assert!(!half.awaits_input(), "Winsock's joined socket waits on the port");
             let on = LinkWait::input(half.input_wait().expect("the joined socket"));
             waits.attach(on.on);

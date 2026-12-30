@@ -14736,12 +14736,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Make the pool's owners for a start of the session's read that gives its faces to them
-    /// (`OwnerPool::open_owners`), on a stack that makes sets (`Self::makes_owner_sets`): `false`
-    /// where the host gave no thread or the stack no set. Nothing is made, and `true` answered,
-    /// for a session of one reader, whose faces go to no owner.
+    /// (`OwnerPool::open_owners`), on a stack that makes sets (`Self::makes_owner_sets`): refused
+    /// where the heap had no room for one, the host gave no thread or the stack no set. Nothing is
+    /// made, and nothing refused, for a session of one reader, whose faces go to no owner.
     #[cfg(wz_owners)]
-    pub(super) fn open_owners(&self) -> bool {
-        self.sole_reader || self.reached(|of| self.pool().open_owners(of))
+    pub(super) fn open_owners(&self) -> Result<(), wz_platform::os::ThreadRefused> {
+        if self.sole_reader {
+            return Ok(());
+        }
+        self.reached(|of| self.pool().open_owners(of))
     }
 
     /// `with` this session as the pool reaches it: held by a hold of the engine, and an owner made

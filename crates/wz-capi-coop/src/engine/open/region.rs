@@ -94,6 +94,9 @@ pub(in crate::engine) struct OpenReserved<
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 > {
+    /// The session's one wake (`EngineHalf::wake`), made of the waits its rooms hold.
+    #[cfg(any(feature = "time-base", feature = "threads"))]
+    wake: Option<<L::Waits as LinkWaits>::Wake>,
     /// The faces' rooms, written in their place with the session's waits ([`session_rooms`]).
     rooms: PlacedOf<LinkRooms<L::Waits>>,
     /// The chain buffers that grow, with the count the allocator gave them.
@@ -135,6 +138,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         asks: KeepAsks<'_>,
     ) -> (SharedClaim<Session<L, C, Abi>>, OwnPlaces<Abi>) {
         let Self {
+            #[cfg(any(feature = "time-base", feature = "threads"))]
+            wake,
             rooms,
             #[cfg(feature = "grow-with-peers")]
             growing,
@@ -164,6 +169,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // place, valid for writes of a state that stays there: each field below is written once,
         // from the local it was taken in or by its maker, and none is read before it is written.
         unsafe {
+            #[cfg(any(feature = "time-base", feature = "threads"))]
+            addr_of_mut!((*core).engine.wake).write(wake);
             addr_of_mut!((*core).engine.rooms).write(rooms);
             // The faces' rows are lent their Routers, or their links their own buffers, over the
             // session's chain buffers, which the engine keeps apart from its state.
@@ -244,6 +251,8 @@ pub(in crate::engine) fn reserve_session<
         #[cfg(all(feature = "grow-with-peers", feature = "reassembly-router"))]
         policy,
         clock,
+        #[cfg(all(feature = "time-base", not(feature = "threads")))]
+        clock_told,
         handles,
         ahead,
     } = asks;
@@ -408,6 +417,16 @@ pub(in crate::engine) fn reserve_session<
         room_places,
         handles,
     )?;
+    // The session's one wake, the one its reader's seat waits on, taken wherever another thread can
+    // cause the session work: a get asked from another thread wakes its wait through the ledger, and
+    // a clock the program moves wakes it by its word.
+    #[cfg(feature = "threads")]
+    let wake = rooms.waits().wake().map_err(|_| OpenError::HeapRefused)?;
+    #[cfg(all(feature = "time-base", not(feature = "threads")))]
+    let wake = match clock_told {
+        true => rooms.waits().wake().map_err(|_| OpenError::HeapRefused)?,
+        false => None,
+    };
     #[cfg(feature = "app-transport")]
     links.count_rows(plan.links(), crate::arena::ports_of(config));
     // The ports go to the links last: their book is the heap's, the open's last refusal.
@@ -416,6 +435,8 @@ pub(in crate::engine) fn reserve_session<
         links.lend_ports(ports).map_err(heap_refused)?;
     }
     Ok(OpenReserved {
+        #[cfg(any(feature = "time-base", feature = "threads"))]
+        wake,
         rooms,
         #[cfg(feature = "grow-with-peers")]
         growing,

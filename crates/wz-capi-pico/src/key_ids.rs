@@ -28,6 +28,8 @@ use core::ffi::{c_char, CStr};
 
 #[cfg(feature = "key-wire-forms")]
 use wz_session_core::limits::SessionLimits;
+#[cfg(feature = "key-wire-forms")]
+use wz_session_core::link::HeapRefused;
 #[cfg(not(feature = "key-wire-forms"))]
 use wz_session_core::policy::KeyWireForm;
 use wz_session_core::policy::SessionPolicy;
@@ -47,10 +49,10 @@ use crate::config::ConfigState;
 use crate::prelude::*;
 use crate::result::ZResult;
 use crate::result::ZEXT_ERR_UNSUPPORTED;
-#[cfg(feature = "key-wire-forms")]
-use crate::result::{ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_NULL};
 #[cfg(feature = "shared-key-ids")]
-use crate::result::{Z_ERR_OVERFLOW, Z_ERR_SYSTEM_OUT_OF_MEMORY};
+use crate::result::Z_ERR_OVERFLOW;
+#[cfg(feature = "key-wire-forms")]
+use crate::result::{ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
 
 /// Where the block of a dictionary a document states is taken: its place in the process's pools,
 /// where the build has one.
@@ -102,7 +104,10 @@ pub unsafe extern "C" fn zext_config_set_key_ids(
         }
         let ids = core::slice::from_raw_parts(ids, count);
         let keys = core::slice::from_raw_parts(keys, count);
-        let mut entries = Vec::with_capacity(count);
+        let mut entries = Vec::new();
+        entries
+            .try_reserve_exact(count)
+            .map_err(|_| Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
         for (id, key) in ids.iter().zip(keys) {
             if key.is_null() {
                 return Err(Z_ERR_NULL);
@@ -156,8 +161,8 @@ pub unsafe extern "C" fn zext_config_set_key_wire_form(
         if !form_in_domain(form) {
             return Err(ZEXT_ERR_POLICY_OFF);
         }
-        state.beside_mut().key_ids.set_link(locator, form);
-        Ok(())
+        let stated = state.beside_mut().key_ids.set_link(locator, form);
+        stated.map_err(|HeapRefused| Z_ERR_SYSTEM_OUT_OF_MEMORY)
     })
 }
 
@@ -181,7 +186,10 @@ pub(crate) fn admit_at_open(
 ) -> Result<KeyIdsAtOpen, ZResult> {
     let document = cfg.policies.document_key_ids()?;
     let at_open = match cfg.beside() {
-        Some(beside) => beside.key_ids.over(document),
+        Some(beside) => beside
+            .key_ids
+            .over(document)
+            .map_err(|HeapRefused| Z_ERR_SYSTEM_OUT_OF_MEMORY)?,
         None => document,
     };
     at_open.check_under(policy).map_err(form_refused)?;
@@ -211,6 +219,7 @@ fn form_refused(refused: KeyIdsRefused) -> ZResult {
     wz_session_core::diag_warn!("z_open: the open refuses this config: {refused}");
     let code = match refused {
         KeyIdsRefused::OnUseNotCarried => ZEXT_ERR_UNSUPPORTED,
+        KeyIdsRefused::NoRoom => return Z_ERR_SYSTEM_OUT_OF_MEMORY,
         #[cfg(feature = "group-key-form")]
         KeyIdsRefused::GroupsWithoutDictionary => Z_EINVAL,
         #[cfg(feature = "shared-key-ids")]
@@ -365,6 +374,39 @@ mod tests {
         );
     }
 
+    /// Each allocation of the door refused alone: the dictionary is handed over whole, or the
+    /// door answers that memory ran out and the config holds what it held. The CONTROL is the
+    /// call whose every allocation is given. Turned red by a door that ends the program at a
+    /// refusal, that names a fault of the entries for it, or that keeps part of a dictionary.
+    #[test]
+    fn the_door_answers_the_heap_at_each_allocation_refused_alone() {
+        let keys = [c"lab/rig", c"lab/rig/alpha", c"lab/beta"].map(CStr::as_ptr);
+        let ids = [40_u16, 41, 42];
+        let mut given = 0;
+        loop {
+            let mut state = ConfigState::default();
+            let mut config = loaned(&mut state);
+            let (code, reached) = crate::test_heap::refused_at(given, || unsafe {
+                zext_config_set_key_ids(&mut config, ids.as_ptr(), keys.as_ptr(), 3)
+            });
+            let held = state
+                .beside()
+                .is_some_and(|beside| beside.key_ids.ids.is_some());
+            if !reached {
+                assert_eq!((code, held), (Z_OK, true), "CONTROL: every one given");
+                break;
+            }
+            let whole = (Z_OK, true);
+            let refused = (Z_ERR_SYSTEM_OUT_OF_MEMORY, false);
+            assert!(
+                [whole, refused].contains(&(code, held)),
+                "allocation {given}: {code}, a dictionary held: {held}"
+            );
+            given += 1;
+        }
+        assert!(given > 0, "the door asks the heap");
+    }
+
     /// Whether a session opens from `state` under `form`, or the code `z_open` answers.
     fn admits(state: &ConfigState, form: KeyWireForm) -> Result<(), ZResult> {
         admit_at_open(state, &policy_of(form), &SessionLimits::defaults()).map(|_| ())
@@ -380,7 +422,8 @@ mod tests {
         state
             .beside_mut()
             .key_ids
-            .set_link("tcp/192.0.2.7:7447", KeyWireForm::Shared);
+            .set_link("tcp/192.0.2.7:7447", KeyWireForm::Shared)
+            .expect("the heap has room");
         assert_eq!(
             admits(&state, KeyWireForm::Declared),
             Err(Z_EINVAL),
@@ -788,14 +831,16 @@ mod forms_tests {
         state
             .beside_mut()
             .key_ids
-            .set_link("tcp/192.0.2.7:7447", KeyWireForm::Literal);
+            .set_link("tcp/192.0.2.7:7447", KeyWireForm::Literal)
+            .expect("the heap has room");
         let at_open = admit_at_open(&state, &policy_of(KeyWireForm::Declared), &limits)
             .expect("an endpoint stated literal needs no dictionary");
         assert!(!at_open.holds_dictionary());
         state
             .beside_mut()
             .key_ids
-            .set_link("tcp/192.0.2.7:7447", KeyWireForm::Shared);
+            .set_link("tcp/192.0.2.7:7447", KeyWireForm::Shared)
+            .expect("the heap has room");
         assert_eq!(
             admit_at_open(&state, &policy_of(KeyWireForm::Declared), &limits),
             Err(Z_EINVAL),
@@ -840,7 +885,11 @@ mod forms_tests {
                 "a refused call leaves the config as it was"
             );
             assert_eq!(session, Err(ZEXT_ERR_UNSUPPORTED), "the session's form");
-            state.beside_mut().key_ids.set_link(AT, KeyWireForm::OnUse);
+            state
+                .beside_mut()
+                .key_ids
+                .set_link(AT, KeyWireForm::OnUse)
+                .expect("the heap has room");
             assert_eq!(
                 admit_at_open(&state, &policy_of(KeyWireForm::Declared), &limits).map(|_| ()),
                 Err(ZEXT_ERR_UNSUPPORTED),
