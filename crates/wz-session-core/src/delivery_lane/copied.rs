@@ -25,7 +25,6 @@
 //! taken out is counted by how it was sent ([`Overload::of`]).
 
 use alloc::collections::VecDeque;
-use alloc::vec;
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 use core::num::NonZeroUsize;
@@ -161,6 +160,9 @@ pub struct CopiedStats {
     pub dropped_reliable: usize,
 }
 
+/// What a lane keeps its samples in: its byte area, and the record of each event slot.
+type Room<X> = (Vec<u8>, Vec<Option<Kept<X>>>);
+
 /// One lane and the bytes of what waits in it: one subscription's, or, with what a host keeps
 /// beside each sample (`X`), the lane of every sample a set of links delivers.
 pub struct CopiedLane<X = ()> {
@@ -181,14 +183,14 @@ pub struct CopiedLane<X = ()> {
 
 impl CopiedLane {
     /// A lane held to the delivery-lane limits of `limits`, the snapshot of the session (or of the
-    /// sessions) that feed it.
-    pub fn new(limits: &SessionLimits) -> Self {
+    /// sessions) that feed it: every byte it will ever hold is taken here. `None` when the heap
+    /// has no room for them.
+    pub fn try_new(limits: &SessionLimits) -> Option<Self> {
+        let room = Self::room(limits.delivery_lane_bytes())?;
         let mut slot = MaybeUninit::uninit();
-        let area = vec![0; limits.delivery_lane_bytes()];
-        let meta = (0..Lane::SLOTS).map(|_| None).collect();
-        Self::made_in(&mut slot, || Lane::with_limits(limits), (area, meta), false);
+        Self::made_in(&mut slot, || Lane::with_limits(limits), room, false);
         // SAFETY: `made_in` wrote the lane whole in `slot`.
-        unsafe { slot.assume_init() }
+        Some(unsafe { slot.assume_init() })
     }
 
     /// Copy `view` in, hold it, or refuse and count it, as `overload` answers a full lane.
@@ -229,9 +231,7 @@ impl<X> CopiedLane<X> {
         bounds: LaneBounds,
     ) -> Option<&'a mut Self> {
         let bytes = bounds.bytes.get();
-        let mut area = Vec::new();
-        area.try_reserve_exact(bytes).ok()?;
-        area.resize(bytes, 0);
+        let room = Self::room(bytes)?;
         let lane = || {
             Lane::with_bounds(
                 limits,
@@ -240,10 +240,17 @@ impl<X> CopiedLane<X> {
                 bounds.callbacks.map(NonZeroUsize::get),
             )
         };
+        Some(Self::made_in(slot, lane, room, true))
+    }
+
+    /// The room of a lane of `bytes` bytes: its area, and a record for each of its event slots.
+    /// `None` when the heap has none for either.
+    fn room(bytes: usize) -> Option<Room<X>> {
+        let area = crate::byte_cells::zeroed_bytes(bytes)?;
         let mut meta = Vec::new();
         meta.try_reserve_exact(Lane::SLOTS).ok()?;
         meta.resize_with(Lane::SLOTS, || None);
-        Some(Self::made_in(slot, lane, (area, meta), true))
+        Some((area, meta))
     }
 
     /// The lane `lane` makes, empty, whose bytes and records lie in `area` and `meta`, made in `slot`
@@ -251,7 +258,7 @@ impl<X> CopiedLane<X> {
     fn made_in(
         slot: &mut MaybeUninit<Self>,
         lane: impl FnOnce() -> Lane,
-        (area, meta): (Vec<u8>, Vec<Option<Kept<X>>>),
+        (area, meta): Room<X>,
         whole: bool,
     ) -> &mut Self {
         let at = slot.as_mut_ptr();
@@ -580,13 +587,16 @@ impl<'a> LaneSample<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
+
+    /// A lane under the build's limits.
+    fn lane_of_defaults() -> CopiedLane {
+        CopiedLane::try_new(&SessionLimits::defaults()).expect("the heap has room for a lane")
+    }
 
     /// What a lane holds under the build's limits: a sample in each of its admitted slots.
     fn events() -> usize {
-        CopiedLane::new(&SessionLimits::defaults())
-            .stats()
-            .lane
-            .event_capacity
+        lane_of_defaults().stats().lane.event_capacity
     }
 
     /// A sample on key `k` whose payload is `n`, little-endian, sent as `reliability`.
@@ -619,7 +629,7 @@ mod tests {
     /// or adds past the address space.
     #[test]
     fn a_copy_past_the_area_says_so() {
-        let mut lane = CopiedLane::new(&SessionLimits::defaults());
+        let mut lane = lane_of_defaults();
         let end = lane.area.len();
         assert!(lane.copy_in(end - 2, [Some(&b"ab"[..]), None, None, None]));
         assert_eq!(&lane.area[end - 2..], b"ab");
@@ -642,7 +652,7 @@ mod tests {
             source_info: Some(source.view()),
             ..SampleRef::new("demo/k", b"value", SampleKind::Put, Reliability::Reliable)
         };
-        let mut lane = CopiedLane::new(&SessionLimits::defaults());
+        let mut lane = lane_of_defaults();
         assert_eq!(
             lane.admit(&sample, SubscriberOverload::Reject),
             Admission::Admitted
@@ -668,7 +678,7 @@ mod tests {
     /// the bytes that follow.
     #[test]
     fn a_sample_with_no_optional_part_comes_back_with_none() {
-        let mut lane = CopiedLane::new(&SessionLimits::defaults());
+        let mut lane = lane_of_defaults();
         let del = SampleRef::new("demo/k", b"", SampleKind::Del, Reliability::BestEffort);
         let schemaless = SampleRef {
             encoding: Some((9, None)),
@@ -702,7 +712,7 @@ mod tests {
     #[test]
     fn under_reject_a_full_lane_refuses_and_counts_by_reliability() {
         let events = events();
-        let mut lane = CopiedLane::new(&SessionLimits::defaults());
+        let mut lane = lane_of_defaults();
         for n in 0..events as u16 {
             assert_eq!(
                 admit_n(
@@ -743,7 +753,7 @@ mod tests {
     #[test]
     fn under_keep_latest_the_last_sample_admitted_is_the_last_delivered() {
         let events = events();
-        let mut lane = CopiedLane::new(&SessionLimits::defaults());
+        let mut lane = lane_of_defaults();
         let extra = 3u16;
         let last = events as u16 + extra - 1;
         for n in 0..=last {
@@ -773,7 +783,7 @@ mod tests {
     #[test]
     fn under_block_a_sample_with_no_room_waits_and_nothing_overtakes_it() {
         let events = events();
-        let mut lane = CopiedLane::new(&SessionLimits::defaults());
+        let mut lane = lane_of_defaults();
         for n in 0..events as u16 {
             admit_n(
                 &mut lane,
@@ -830,7 +840,7 @@ mod tests {
     /// ever. Turned red by a sample held that can never be admitted.
     #[test]
     fn under_block_a_sample_that_can_never_fit_is_refused() {
-        let mut lane = CopiedLane::new(&SessionLimits::defaults());
+        let mut lane = lane_of_defaults();
         let long = vec![0u8; lane.stats().lane.byte_capacity + 1];
         let sample = SampleRef::new("k", &long, SampleKind::Put, Reliability::Reliable);
         assert_eq!(
@@ -846,7 +856,7 @@ mod tests {
     /// has been delivered. Turned red by a sample admitted after the stop.
     #[test]
     fn a_stopping_lane_refuses_and_is_stopped_once_it_is_empty() {
-        let mut lane = CopiedLane::new(&SessionLimits::defaults());
+        let mut lane = lane_of_defaults();
         admit_n(
             &mut lane,
             1,
@@ -1072,7 +1082,7 @@ mod tests {
     /// holding it, which no drain would ever admit.
     #[test]
     fn a_subscriptions_lane_refuses_a_sample_larger_than_its_area_under_block() {
-        let mut lane = CopiedLane::new(&SessionLimits::defaults());
+        let mut lane = lane_of_defaults();
         let large = vec![0u8; lane.stats().lane.byte_capacity + 1];
         let sample = SampleRef::new("k", &large, SampleKind::Put, Reliability::Reliable);
         assert_eq!(
@@ -1099,7 +1109,7 @@ mod tests {
             ts_stack: Some(&stack),
             ..SampleRef::new("demo/k", b"v", SampleKind::Put, Reliability::Reliable)
         };
-        let mut lane = CopiedLane::new(&SessionLimits::defaults());
+        let mut lane = lane_of_defaults();
         assert_eq!(
             lane.admit(&sample, SubscriberOverload::Reject),
             Admission::Admitted
@@ -1125,7 +1135,7 @@ mod tests {
     /// lane that hands nothing out. Turned red by a broken head answered as an empty lane.
     #[test]
     fn under_block_a_broken_lane_holds_nothing_for_room() {
-        let mut lane = CopiedLane::new(&SessionLimits::defaults());
+        let mut lane = lane_of_defaults();
         for n in 0..events() as u16 {
             assert_eq!(
                 admit_n(

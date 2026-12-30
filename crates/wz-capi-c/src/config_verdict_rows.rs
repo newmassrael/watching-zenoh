@@ -55,9 +55,10 @@
 use std::ffi::{c_char, CStr};
 
 use wz_open_plan::zenoh_config::{
-    positional_node_name, validate_labelled_topology, LabelledNode, ZenohNodeConfig,
+    positional_node_name, validate_labelled_topology, LabelledNode, TopologyDefect, ZenohNodeConfig,
 };
-use wz_open_plan::zenoh_config_finding::{BlamedSite, Finding};
+use wz_open_plan::zenoh_config_finding::{prose_of, BlamedSite, Finding};
+use wz_session_core::bounded::{heap_box, heap_rows, heap_text_copy, push_heap_row, CapacityFull};
 
 use crate::abi::{z_loaned_config_t, z_view_string_t, Handle};
 use crate::config_verdict::{node_config, DoorRefusal, Refusal};
@@ -82,13 +83,12 @@ struct VerdictState {
 impl VerdictState {
     /// Flatten `findings` into rows. A finding always has at least one site
     /// (`Finding::sites` is never empty), so none is dropped by the flattening.
-    fn new(findings: Vec<Finding>) -> Self {
-        let rows = findings
-            .iter()
-            .enumerate()
-            .flat_map(|(finding, f)| (0..f.sites.len()).map(move |site| Row { finding, site }))
-            .collect();
-        Self { findings, rows }
+    fn new(findings: Vec<Finding>) -> Result<Self, CapacityFull<()>> {
+        let mut rows = heap_rows(findings.iter().map(|f| f.sites.len()).sum())?;
+        for (finding, f) in findings.iter().enumerate() {
+            rows.extend((0..f.sites.len()).map(|site| Row { finding, site }));
+        }
+        Ok(Self { findings, rows })
     }
 
     fn row(&self, index: usize) -> Option<(&Finding, &BlamedSite)> {
@@ -126,10 +126,10 @@ impl wz_capi_c_owned_config_verdict_t {
         }
     }
 
-    fn adopt(state: VerdictState) -> Self {
-        Self {
-            handle: Box::into_raw(Box::new(state)) as Handle,
-        }
+    fn adopt(state: VerdictState) -> Result<Self, CapacityFull<()>> {
+        Ok(Self {
+            handle: Box::into_raw(heap_box(|| state)?) as Handle,
+        })
     }
 }
 
@@ -149,16 +149,43 @@ unsafe fn verdict_state<'a>(
 
 /// Park the rows in `out`, and hand `code` back so a door can `return` this.
 ///
+/// Rows the heap has no room for, here or where they were made, leave the
+/// gravestone and no part of the table: a list cut short would read as the
+/// whole one. A clean `code` is then `Z_EINVAL`; a refusal keeps its own, which
+/// is the answer its rows explain.
+///
 /// # Safety
 /// `out` must be valid and writable.
 pub(crate) unsafe fn publish(
     out: *mut wz_capi_c_owned_config_verdict_t,
-    findings: Vec<Finding>,
+    findings: Result<Vec<Finding>, CapacityFull<()>>,
     code: ZResult,
 ) -> ZResult {
+    let made = findings
+        .and_then(VerdictState::new)
+        .and_then(wz_capi_c_owned_config_verdict_t::adopt);
+    let (verdict, code) = match made {
+        Ok(verdict) => (verdict, code),
+        Err(CapacityFull(())) => (
+            wz_capi_c_owned_config_verdict_t::null_value(),
+            if code == Z_OK { Z_EINVAL } else { code },
+        ),
+    };
     // SAFETY: the caller's contract.
-    unsafe { *out = wz_capi_c_owned_config_verdict_t::adopt(VerdictState::new(findings)) };
+    unsafe { *out = verdict };
     code
+}
+
+/// What each of `defects` is as a finding, in their order.
+fn findings_of<D>(
+    defects: &[D],
+    finding: impl Fn(&D) -> Result<Finding, CapacityFull<()>>,
+) -> Result<Vec<Finding>, CapacityFull<()>> {
+    let mut findings = heap_rows(defects.len())?;
+    for defect in defects {
+        findings.push(finding(defect)?);
+    }
+    Ok(findings)
 }
 
 /// The refusals of one call, in the order they were met.
@@ -166,28 +193,69 @@ pub(crate) unsafe fn publish(
 /// The code is the FIRST refusal's, so a caller branching on it sees the same
 /// answer whether it was told about one refusal or eight; the rows carry the
 /// rest.
-struct Refused {
-    findings: Vec<Finding>,
+pub(crate) struct Refused {
+    /// A row for each, or the refusal of the heap when one had no room.
+    findings: Result<Vec<Finding>, CapacityFull<()>>,
+    /// `Z_OK` while nothing is refused; no refusal has that code.
     code: ZResult,
 }
 
 impl Refused {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            findings: Vec::new(),
+            findings: Ok(Vec::new()),
             code: Z_OK,
         }
     }
 
-    fn add(&mut self, refusal: &Refusal, node: Option<&str>) {
+    /// One more refusal: its `code`, and the row that says it.
+    pub(crate) fn add(&mut self, code: ZResult, finding: Result<Finding, CapacityFull<()>>) {
         if self.code == Z_OK {
-            self.code = refusal.code();
+            self.code = code;
         }
-        self.findings.push(refusal.finding(node));
+        let kept = match (&mut self.findings, finding) {
+            (Ok(rows), Ok(finding)) => push_heap_row(rows, finding).is_ok(),
+            _ => false,
+        };
+        if !kept {
+            self.findings = Err(CapacityFull(()));
+        }
     }
 
-    fn any(&self) -> bool {
-        !self.findings.is_empty()
+    /// One more refusal, of node `index`: under `label`, or by its position
+    /// when the caller gave none.
+    fn add_node(&mut self, refusal: &Refusal, label: Option<&str>, index: usize) {
+        let finding = match label {
+            Some(name) => refusal.finding(Some(name)),
+            None => {
+                prose_of(&positional_node_name(index)).and_then(|name| refusal.finding(Some(&name)))
+            }
+        };
+        self.add(refusal.code(), finding);
+    }
+
+    pub(crate) fn any(&self) -> bool {
+        self.code != Z_OK
+    }
+
+    /// Answer the call through `out`: the refusals when there is any, else what
+    /// was `judged`. A heap that ran out while judging leaves no list of the
+    /// refusals met before it either, since it would not be all of them.
+    ///
+    /// # Safety
+    /// `out` must be valid and writable.
+    pub(crate) unsafe fn answer(
+        self,
+        out: *mut wz_capi_c_owned_config_verdict_t,
+        judged: Result<Vec<Finding>, CapacityFull<()>>,
+    ) -> ZResult {
+        let findings = if self.any() {
+            judged.and(self.findings)
+        } else {
+            judged
+        };
+        // SAFETY: the caller's contract.
+        unsafe { publish(out, findings, self.code) }
     }
 }
 
@@ -243,17 +311,17 @@ unsafe fn validate_rows_into(
         match unsafe { node_config(config) } {
             Ok(node) => {
                 let schemes = for_this_build.then(crate::session::link_schemes);
-                let findings = node
-                    .validate_for_build(schemes)
-                    .iter()
-                    .map(|defect| defect.finding(None))
-                    .collect();
+                let findings = findings_of(&node.validate_for_build(schemes), |defect| {
+                    defect.finding(None)
+                });
                 // SAFETY: checked non-null above.
                 unsafe { publish(out, findings, Z_OK) }
             }
             Err(refusal) => {
+                let mut refused = Refused::new();
+                refused.add(refusal.code(), refusal.finding(None));
                 // SAFETY: checked non-null above.
-                unsafe { publish(out, vec![refusal.finding(None)], refusal.code()) }
+                unsafe { refused.answer(out, Ok(Vec::new())) }
             }
         }
     })
@@ -295,91 +363,108 @@ pub unsafe extern "C" fn wz_capi_c_config_validate_topology_rows(
             return Z_ENULL;
         }
         let mut refused = Refused::new();
+        // SAFETY: the caller's contract, with the null arrays answered above.
+        let judged = unsafe {
+            topology_findings(
+                configs,
+                names,
+                count,
+                external,
+                external_count,
+                &mut refused,
+            )
+        };
+        // SAFETY: checked non-null above.
+        unsafe { refused.answer(out, judged) }
+    })
+}
 
-        // The names first, so a refusal about a config can carry the name it
-        // would have had.
-        let mut labels: Vec<Option<String>> = Vec::with_capacity(count);
-        for index in 0..count {
-            let raw = if names.is_null() {
-                std::ptr::null()
-            } else {
-                // SAFETY: the caller's contract bounds `names` at `count`.
-                unsafe { *names.add(index) }
-            };
-            if raw.is_null() {
-                labels.push(None);
+/// The defects of a set of configs as rows, or none of them when anything of
+/// the call is `refused`.
+///
+/// # Safety
+/// As `wz_capi_c_config_validate_topology_rows`, with `configs` and `external`
+/// not null when their counts are not zero.
+unsafe fn topology_findings(
+    configs: *const *const z_loaned_config_t,
+    names: *const *const c_char,
+    count: usize,
+    external: *const *const c_char,
+    external_count: usize,
+    refused: &mut Refused,
+) -> Result<Vec<Finding>, CapacityFull<()>> {
+    // The names first, so a refusal about a config can carry the name it
+    // would have had.
+    let mut labels: Vec<Option<String>> = heap_rows(count)?;
+    for index in 0..count {
+        let raw = if names.is_null() {
+            std::ptr::null()
+        } else {
+            // SAFETY: the caller's contract bounds `names` at `count`.
+            unsafe { *names.add(index) }
+        };
+        if raw.is_null() {
+            labels.push(None);
+            continue;
+        }
+        // SAFETY: a NUL-terminated string, by the caller's contract.
+        let unusable = match unsafe { CStr::from_ptr(raw) }.to_str() {
+            Ok("") => DoorRefusal::NameEmpty { index },
+            Ok(name) => {
+                labels.push(Some(heap_text_copy(name).ok_or(CapacityFull(()))?));
                 continue;
             }
+            Err(_) => DoorRefusal::NameNotUtf8 { index },
+        };
+        refused.add_node(&Refusal::Door(unusable), None, index);
+        labels.push(None);
+    }
+
+    let mut nodes: Vec<ZenohNodeConfig> = heap_rows(count)?;
+    for (index, label) in labels.iter().enumerate() {
+        // SAFETY: the caller's contract bounds `configs` at `count`.
+        let entry = unsafe { *configs.add(index) };
+        // SAFETY: each element is null or a valid loaned config.
+        match unsafe { node_config(entry) } {
+            Ok(node) => nodes.push(node),
+            Err(refusal) => refused.add_node(&refusal, label.as_deref(), index),
+        }
+    }
+
+    let mut outside: Vec<String> = heap_rows(external_count)?;
+    for index in 0..external_count {
+        // SAFETY: the caller's contract bounds `external` at its count.
+        let raw = unsafe { *external.add(index) };
+        let unusable = if raw.is_null() {
+            DoorRefusal::NoExternal { index }
+        } else {
             // SAFETY: a NUL-terminated string, by the caller's contract.
             match unsafe { CStr::from_ptr(raw) }.to_str() {
-                Ok("") => {
-                    refused.add(
-                        &Refusal::Door(DoorRefusal::NameEmpty { index }),
-                        Some(positional_node_name(index).as_str()),
-                    );
-                    labels.push(None);
+                Ok(text) => {
+                    outside.push(heap_text_copy(text).ok_or(CapacityFull(()))?);
+                    continue;
                 }
-                Ok(name) => labels.push(Some(String::from(name))),
-                Err(_) => {
-                    refused.add(
-                        &Refusal::Door(DoorRefusal::NameNotUtf8 { index }),
-                        Some(positional_node_name(index).as_str()),
-                    );
-                    labels.push(None);
-                }
-            }
-        }
-
-        let mut nodes: Vec<Option<ZenohNodeConfig>> = Vec::with_capacity(count);
-        for (index, label) in labels.iter().enumerate() {
-            // SAFETY: the caller's contract bounds `configs` at `count`.
-            let entry = unsafe { *configs.add(index) };
-            // SAFETY: each element is null or a valid loaned config.
-            match unsafe { node_config(entry) } {
-                Ok(node) => nodes.push(Some(node)),
-                Err(refusal) => {
-                    let name = label.clone().unwrap_or_else(|| positional_node_name(index));
-                    refused.add(&refusal, Some(name.as_str()));
-                    nodes.push(None);
-                }
-            }
-        }
-
-        let mut outside: Vec<String> = Vec::with_capacity(external_count);
-        for index in 0..external_count {
-            // SAFETY: the caller's contract bounds `external` at its count.
-            let raw = unsafe { *external.add(index) };
-            if raw.is_null() {
-                refused.add(&Refusal::Door(DoorRefusal::NoExternal { index }), None);
-                continue;
-            }
-            // SAFETY: a NUL-terminated string, by the caller's contract.
-            match unsafe { CStr::from_ptr(raw) }.to_str() {
-                Ok(text) => outside.push(String::from(text)),
                 // NOT lossy-decoded, for the reason the string door records:
                 // an endpoint is matched by STRING.
-                Err(_) => refused.add(&Refusal::Door(DoorRefusal::ExternalNotUtf8 { index }), None),
+                Err(_) => DoorRefusal::ExternalNotUtf8 { index },
             }
-        }
+        };
+        let refusal = Refusal::Door(unusable);
+        refused.add(refusal.code(), refusal.finding(None));
+    }
 
-        if refused.any() {
-            // SAFETY: checked non-null above.
-            return unsafe { publish(out, refused.findings, refused.code) };
-        }
-        let configs: Vec<ZenohNodeConfig> = nodes.into_iter().flatten().collect();
-        let labelled: Vec<LabelledNode<'_>> = configs
-            .iter()
-            .zip(&labels)
-            .map(|(config, label)| LabelledNode::new(label.as_deref(), config))
-            .collect();
-        let findings = validate_labelled_topology(&labelled, &outside)
-            .defects
-            .iter()
-            .map(|defect| defect.finding())
-            .collect();
-        // SAFETY: checked non-null above.
-        unsafe { publish(out, findings, Z_OK) }
-    })
+    if refused.any() {
+        return Ok(Vec::new());
+    }
+    // Nothing was refused, so every label stands beside its own node.
+    let mut labelled: Vec<LabelledNode<'_>> = heap_rows(nodes.len())?;
+    for (config, label) in nodes.iter().zip(&labels) {
+        labelled.push(LabelledNode::new(label.as_deref(), config));
+    }
+    findings_of(
+        &validate_labelled_topology(&labelled, &outside).defects,
+        TopologyDefect::finding,
+    )
 }
 
 /// How many rows the verdict has; 0 for a null verdict.
@@ -641,11 +726,80 @@ mod tests {
 
     use std::ffi::CString;
 
+    use wz_host_test_support::heap_count::refused_at;
+    use wz_open_plan::zenoh_config::ConfigDefect;
+
     use crate::abi::z_owned_config_t;
     use crate::config::z_config_loan;
     use crate::config_verdict::tests::{ask, config_of, topology_verdict_with_external};
     use crate::config_verdict::{wz_capi_c_config_validate, wz_capi_c_config_validate_for_build};
+    use crate::heap_refusal_tests::each_refused;
     use crate::result::Z_EPARSE;
+
+    /// The rows of a verdict, with each allocation they ask for refused alone:
+    /// a gravestone and no part of the table, `Z_EINVAL` where the code was
+    /// clean and the refusal's own code where it was one. The rows are whole
+    /// once nothing is refused.
+    #[test]
+    fn a_full_heap_is_answered_by_the_rows_of_a_verdict() {
+        let defects = [ConfigDefect::Unreachable, ConfigDefect::ZeroLease];
+        let asked = each_refused(|given| {
+            // SAFETY: a zeroed owned verdict is this ABI's gravestone.
+            let mut out = unsafe { null_verdict() };
+            let (code, reached) = refused_at(given, || {
+                let findings = findings_of(&defects, |defect| defect.finding(None));
+                // SAFETY: a writable verdict of the test's own.
+                unsafe { Refused::new().answer(&mut out, findings) }
+            });
+            assert_eq!(out.handle.is_null(), reached, "allocation {given}");
+            // SAFETY: the door wrote a gravestone or a live verdict.
+            let rows = unsafe { rows_of(&out) };
+            // SAFETY: as above.
+            unsafe { drop_verdict(&mut out) };
+            // Three keys could have given the node a peer, one holds the lease.
+            let answer = if reached { (Z_EINVAL, 0) } else { (Z_OK, 4) };
+            assert_eq!((code, rows.len()), answer, "allocation {given}");
+            reached
+        });
+        assert!(asked > 4, "each row's texts are asked for: {asked}");
+
+        let refusal = Refusal::Door(DoorRefusal::NameNotUtf8 { index: 2 });
+        let asked = each_refused(|given| {
+            // SAFETY: a zeroed owned verdict is this ABI's gravestone.
+            let mut out = unsafe { null_verdict() };
+            let (code, reached) = refused_at(given, || {
+                let mut refused = Refused::new();
+                refused.add_node(&refusal, None, 2);
+                refused.add_node(&refusal, Some("edge"), 3);
+                // SAFETY: a writable verdict of the test's own.
+                unsafe { refused.answer(&mut out, Ok(Vec::new())) }
+            });
+            // SAFETY: the door wrote a gravestone or a live verdict.
+            let rows = unsafe { rows_of(&out) };
+            // SAFETY: as above.
+            unsafe { drop_verdict(&mut out) };
+            let nodes: Vec<Option<&str>> = rows.iter().map(|row| row.node.as_deref()).collect();
+            let whole = [Some("node[2]"), Some("edge")];
+            let answer = if reached { &whole[..0] } else { &whole[..] };
+            assert_eq!((code, &nodes[..]), (Z_EPARSE, answer), "allocation {given}");
+            reached
+        });
+        assert!(asked > 4, "each row's texts are asked for: {asked}");
+    }
+
+    /// A heap that ran out after a refusal was met answers the refusal's code
+    /// and none of its rows, since what else was refused is not known.
+    #[test]
+    fn a_judgement_with_no_room_leaves_the_refusals_before_it_without_rows() {
+        let refusal = Refusal::Door(DoorRefusal::NoExternal { index: 0 });
+        let mut refused = Refused::new();
+        refused.add(refusal.code(), refusal.finding(None));
+        // SAFETY: a zeroed owned verdict is this ABI's gravestone.
+        let mut out = unsafe { null_verdict() };
+        // SAFETY: a writable verdict of the test's own.
+        let code = unsafe { refused.answer(&mut out, Err(CapacityFull(()))) };
+        assert_eq!((code, out.handle.is_null()), (Z_ENULL, true));
+    }
 
     /// One row as a C caller reads it, a column at a time.
     #[derive(Debug, PartialEq)]

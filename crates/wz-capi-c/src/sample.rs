@@ -24,6 +24,7 @@
 
 use std::ffi::c_void;
 
+use wz_session_core::bounded::heap_box;
 use wz_session_core::sample::{EncodingHint, QosLevel, SampleKind};
 use wz_session_core::sink::SampleRef;
 
@@ -61,7 +62,7 @@ pub(crate) fn sample_kind_of(kind: SampleKind) -> z_sample_kind_t {
 /// [`SampleMarshal::reload`], so a field added to the record is carried by one edit.
 #[derive(Default)]
 pub(crate) struct SampleMeta {
-    attachment: Option<Vec<u8>>,
+    attachment: Option<Payload>,
     timestamp: Option<crate::timestamp::z_timestamp_t>,
     source_info: Option<wz_session_core::sample::SourceInfo>,
     /// R311y568 — the value encoding (the inner `MsgPut` E-flag), what
@@ -87,7 +88,7 @@ impl SampleMeta {
     /// split differs (a reply's Err arm).
     #[must_use]
     #[cfg(feature = "query")]
-    pub(crate) fn with_attachment(mut self, attachment: Option<Vec<u8>>) -> Self {
+    pub(crate) fn with_attachment(mut self, attachment: Option<Payload>) -> Self {
         self.attachment = attachment;
         self
     }
@@ -200,7 +201,7 @@ impl SampleMarshal {
             me: 0,
             keyexpr: KeyexprState::new(keyexpr),
             payload: BytesState::of(payload.into()),
-            attachment: meta.attachment.map(BytesState::whole),
+            attachment: meta.attachment.map(BytesState::of),
             kind,
             timestamp: meta.timestamp,
             source_info: meta.source_info,
@@ -246,6 +247,14 @@ impl SampleMarshal {
                 None => crate::source_info::z_source_info_t::empty(),
             };
         }
+    }
+
+    /// This marshal with `key` as the key it lends, read where the session holds it for the length
+    /// of one callback: the marshal goes before `key` does, and a holder that keeps the sample
+    /// past the call copies it then ([`Self::deep_copy`]).
+    pub(crate) fn lending_key(mut self, key: &str) -> Self {
+        self.loaned_keyexpr = z_loaned_keyexpr_t::alias(key);
+        self
     }
 
     /// This marshal viewed as the borrowed `z_loaned_sample_t` the C side gets.
@@ -404,11 +413,17 @@ impl MarshalCache {
         view: &SampleRef<'_>,
         body: impl FnOnce(*const z_loaned_sample_t) -> R,
     ) -> R {
-        let marshal = self.0.get_or_insert_with(|| {
-            let mut fresh = Box::new(SampleMarshal::empty());
-            fresh.bind();
-            fresh
-        });
+        if self.0.is_none() {
+            if let Ok(mut fresh) = heap_box(SampleMarshal::empty) {
+                fresh.bind();
+                self.0 = Some(fresh);
+            }
+        }
+        // A heap with no room to keep one loses no sample: this one is read through a marshal of
+        // the call's own.
+        let Some(marshal) = self.0.as_mut() else {
+            return with_marshalled(view, body);
+        };
         // SAFETY: released below, inside the borrow of `view`.
         unsafe { marshal.reload(view) };
         let result = body(marshal.as_loaned());
@@ -762,9 +777,10 @@ pub unsafe extern "C" fn z_keyexpr_as_view_string(
 /// The marshal is a local, so the borrow it hands out ends when this returns —
 /// which is exactly zenoh-c's contract for a callback argument.
 ///
-/// The one-shot form of what [`MarshalCache::with_view`] does with a kept marshal; the tests
-/// use it to read a single sample, and the subscriber's callback uses the kept one.
-#[cfg(test)]
+/// The one-shot form of what [`MarshalCache::with_view`] does with a kept marshal, for a call the
+/// heap has no room to keep one for. Out of line, so a call that has a kept marshal gives this one
+/// no room on its stack.
+#[inline(never)]
 pub(crate) fn with_marshalled<R>(
     view: &SampleRef<'_>,
     body: impl FnOnce(*const z_loaned_sample_t) -> R,
@@ -1317,14 +1333,18 @@ mod tests {
                 let lent = unsafe { crate::keyexpr::keyexpr_str(&m.loaned_keyexpr) };
                 assert_eq!(lent, Some(key), "step {index}: its key");
                 assert_eq!(&*m.payload.payload, want, "step {index}: its payload");
-                let bounds: &[usize] = m.payload.bounds.as_slice();
                 if want.is_empty() {
-                    assert!(
-                        bounds.is_empty(),
+                    assert_eq!(
+                        m.payload.slice_count(),
+                        0,
                         "step {index}: an empty payload has no slice"
                     );
                 } else {
-                    assert_eq!(bounds, [want.len()], "step {index}: one slice, its length");
+                    assert_eq!(
+                        m.payload.bounds.as_slice(),
+                        [want.len()],
+                        "step {index}: one slice, its length"
+                    );
                 }
                 assert_eq!(m.qos, qos, "step {index}: its QoS");
                 assert!(m.attachment.is_none(), "step {index}: a stale attachment");
@@ -1446,7 +1466,9 @@ pub(crate) unsafe fn escape_sample(src: *const z_loaned_sample_t) -> crate::abi:
     let Some(copy) = m.deep_copy() else {
         return std::ptr::null_mut();
     };
-    let mut boxed = Box::new(copy);
+    let Ok(mut boxed) = heap_box(|| copy) else {
+        return std::ptr::null_mut();
+    };
     boxed.bind();
     Box::into_raw(boxed) as crate::abi::Handle
 }
@@ -1489,7 +1511,8 @@ impl EscapedSample {
     pub(crate) unsafe fn copy_of(src: *const z_loaned_sample_t) -> Option<Self> {
         // SAFETY: the caller's contract.
         let source = unsafe { marshal(src) }?;
-        let mut copy = Box::new(source.deep_copy()?);
+        let copy = source.deep_copy()?;
+        let mut copy = heap_box(|| copy).ok()?;
         copy.bind();
         Some(Self(copy))
     }
