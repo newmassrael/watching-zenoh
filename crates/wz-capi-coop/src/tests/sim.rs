@@ -5597,6 +5597,33 @@ impl Sim {
         engine
     }
 
+    /// [`Self::open_under`], the session's block the host's fresh pages, as a host ABI reserves it:
+    /// the open writes the pages it uses and no other, where over the allocator it writes the whole
+    /// block zero first. For a test that opens a world for each of many cases.
+    #[cfg(feature = "replay-cache")]
+    pub(super) fn open_on_fresh_pages(
+        &self,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<SimEngine> {
+        opening(&config);
+        let engine = Session::open_made_in(
+            self.links(),
+            self.clock(),
+            self.entropy(),
+            config,
+            policy,
+            crate::OpenKeyIds::none(),
+            crate::arena::OpenStorage {
+                memory: crate::arena::AnyMemory::of(&crate::arena::HostPages),
+                plan: crate::arena::PlanFrom::config(),
+            },
+        )
+        .expect("the session opens");
+        opened_on(&engine, SESSION_HOST);
+        engine
+    }
+
     /// [`Self::open`] of `config` whose links read the statements `statements`.
     #[cfg(feature = "link-tasks")]
     pub(super) fn open_stating(
