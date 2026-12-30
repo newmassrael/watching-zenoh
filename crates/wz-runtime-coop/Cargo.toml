@@ -474,11 +474,11 @@ link-loss-count = ["wz-session-core?/link-loss-count"]
 # Without it the number goes no further than the log.
 call-cause = ["dep:wz-session-core", "wz-session-core/call-cause"]
 # What each link of a session counted over its life, kept past it (`faces::LinkTotals`): its loss
-# (`link-loss-count`) and its transport counters (`wz-session-core`'s `transport-stats`), read
-# through the count its record keeps and retired into the supervisor's totals when the link is let
-# go of, so a session reads what its links counted since it began. Off by default: a session that
-# keeps no such totals carries none of it.
-lifetime-counts = ["link-loss-count", "dep:wz-session-core", "wz-session-core/transport-stats"]
+# (`link-loss-count`) and, where the build keeps them (`wz-session-core`'s `transport-stats`), its
+# transport counters, read through the count its record keeps and retired into the supervisor's
+# totals when the link is let go of, so a session reads what its links counted since it began. Off
+# by default: a session that keeps no such totals carries none of it.
+lifetime-counts = ["link-loss-count", "dep:wz-session-core"]
 # Of the messages a link lost, the data messages a frame had taken (`faces::LinkLoss`), as
 # `wz-session-core`'s `link-loss-detail` counts them.
 link-loss-detail = ["link-loss-count"]

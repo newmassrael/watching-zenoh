@@ -346,8 +346,13 @@ struct Filled {
 
 impl Filled {
     /// Over a link the session dials, or, where it `listens`, over one its peer dials; its program
-    /// answers with no reply where `silent`, its queries ended alone.
-    fn open(seed: u64, keeps: usize, listens: bool, silent: bool) -> Self {
+    /// answers with no reply the queries of the numbers that are `silent`, ended alone.
+    fn open(
+        seed: u64,
+        keeps: usize,
+        listens: bool,
+        silent: impl Fn(u32) -> bool + Send + Sync + 'static,
+    ) -> Self {
         let sim = Sim::new(seed);
         let dialled = (!listens).then(|| sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held));
         let (dials, port) = if listens {
@@ -396,7 +401,7 @@ impl Filled {
             if nth <= keeps {
                 let row = engine.keep_query(row).expect("room to keep the query");
                 slot.lock().unwrap().extend(row);
-            } else if !silent {
+            } else if !silent(row.rid) {
                 // A reply past its wait is refused.
                 let _ = reply_own(engine, query, row, &[0x5a; 300]);
             }
@@ -514,7 +519,7 @@ fn queries_behind_more_ends_than_the_rows_hold_are_handed_and_each_ends() {
                         "{before} before, {behind} behind, wait spent {spent}, reads first \
                          {reads_first}, seed {seed:#x}"
                     );
-                    let mut filled = Filled::open(seed, 0, false, false);
+                    let mut filled = Filled::open(seed, 0, false, |_| false);
                     for rid in 1..=before as u32 {
                         filled.ask(rid);
                     }
@@ -553,7 +558,7 @@ fn a_query_behind_ends_that_do_not_follow_one_another_still_ends() {
         for first in 0..next_to.len() {
             for behind in [0, 12] {
                 let of = format!("the {first}th first, {behind} behind, seed {seed:#x}");
-                let mut filled = Filled::open(seed, 0, false, false);
+                let mut filled = Filled::open(seed, 0, false, |_| false);
                 for nth in 1..=ROWS as u32 {
                     filled.ask(nth * APART);
                 }
@@ -585,9 +590,8 @@ fn a_read_goes_on_over_ends_of_every_kind() {
     each_seed(|seed| {
         for (apart, times) in [(1, 12), (2, 4), (3, 2)] {
             let of = format!("{apart} apart, seed {seed:#x}");
-            let mut filled = Filled::open(seed, 0, false);
+            let mut filled = Filled::open(seed, 0, false, move |rid| (rid - 1) / apart % 2 == 0);
             for nth in 0..times * ROWS as u32 {
-                filled.silent.store(nth % 2 == 0, Ordering::Relaxed);
                 filled.ask(1 + nth * apart);
                 if nth == 1 {
                     filled.pass(2 * WAIT_US);
@@ -624,7 +628,7 @@ fn queries_wait_unread_only_while_the_program_keeps_every_row() {
     each_seed(|seed| {
         for keeps in [ROWS - 3, ROWS] {
             let of = format!("{keeps} kept, seed {seed:#x}");
-            let mut filled = Filled::open(seed, keeps, false, false);
+            let mut filled = Filled::open(seed, keeps, false, |_| false);
             for rid in 1..=keeps as u32 {
                 filled.ask(rid);
             }
@@ -714,7 +718,7 @@ fn queries_kept_as_their_link_ends(silent: bool) {
                 "its peer closes {closes}, no reply {silent}, its peer dials {listens}, seed \
                  {seed:#x}"
             );
-            let mut filled = Filled::open(seed, 0, listens, silent);
+            let mut filled = Filled::open(seed, 0, listens, move |_| silent);
             let own = if listens {
                 let port = listened(&filled.engine).pop().expect("one port is bound");
                 port.trim_start_matches("tcp/")

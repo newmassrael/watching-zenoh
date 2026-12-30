@@ -150,8 +150,9 @@ fn a_read_that_asks_for_a_publish_is_caught() {
 /// The listener counts each link that came up and went, once a client's link goes and again when
 /// another comes and goes, with no watcher of its faces set, and of them those whose peer it was
 /// telling its declarations where the build tells the detail of a loss, which a build without it
-/// has no room for. The CONTROL is the count with the first link up, which no link's going moved
+/// says it does not keep. The CONTROL is the count with the first link up, which no link's going moved
 /// yet. Turned red by a count kept only where a watcher is told, or one a link's life resets.
+#[cfg(feature = "session-counts")]
 #[test]
 fn links_lost_count_each_link_that_came_up_and_went() {
     use wz_capi_port::{SessionApi, SessionDrive};
@@ -159,9 +160,9 @@ fn links_lost_count_each_link_that_came_up_and_went() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let listener = listening(&sim, |_| {});
-        let lost = || SessionApi::session_link_counts(&*listener).links_lost;
-        #[cfg(feature = "link-loss-detail")]
-        let declared = || SessionApi::session_link_counts(&*listener).declared_links_lost;
+        let counts = || SessionApi::session_counts(&*listener).expect("an open session");
+        let lost = || counts().links_lost;
+        let declared = || counts().declared_links_lost;
         for (life, id) in [(1, 0xc1), (2, 0xc3)] {
             let client = dialling(&sim, id, |_| {});
             sim.turns_until("the client's link to come up", || {
@@ -177,10 +178,13 @@ fn links_lost_count_each_link_that_came_up_and_went() {
                 facts(&listener).is_none()
             });
             assert_eq!(lost(), life, "seed {seed:#x}: life {life}");
-            #[cfg(feature = "link-loss-detail")]
             assert_eq!(
-                u64::from(declared()),
-                life,
+                declared(),
+                if cfg!(feature = "link-loss-detail") {
+                    life
+                } else {
+                    wz_capi_port::SessionCounts::UNREAD
+                },
                 "seed {seed:#x}: life {life}, whose peer was told the declarations"
             );
         }
@@ -188,13 +192,14 @@ fn links_lost_count_each_link_that_came_up_and_went() {
 }
 
 /// A link is counted lost by the read that has it gone from the session's links, whatever is left
-/// of it to end: at no turn of the world does the listener read neither the link nor its loss. Its
+/// of it to end: at no turn of the world does the listener, reading its counts, its links and its
+/// counts again as the header tells a program to, read neither the link nor its loss. Its
 /// peer hangs, its stream full, behind a batch no message begins, which has the listener close the
 /// session of the link: its Close finds no room, and the stream is let go of later. The CONTROL is
 /// that the stream was held past the link's going. Turned red by a loss counted as the link's
 /// stream is let go of (`FaceLinks::note_link_lost`) and not as its session is seen to end
 /// (`Ending::end_closed_facts`).
-#[cfg(feature = "push")]
+#[cfg(all(feature = "push", feature = "session-counts"))]
 #[test]
 fn a_link_gone_from_the_counts_is_counted_lost_by_the_same_read() {
     use core::sync::atomic::Ordering;
@@ -207,10 +212,15 @@ fn a_link_gone_from_the_counts_is_counted_lost_by_the_same_read() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let listener = listening(&sim, |_| {});
-        let counts = || SessionApi::session_link_counts(&*listener);
+        let accepted = || SessionApi::session_link_counts(&*listener).accepted;
+        let lost = || {
+            SessionApi::session_counts(&*listener)
+                .expect("an open session")
+                .links_lost
+        };
         let peer = sim.tcp_stand_in_dialling(DIALLER_HOST, LISTENER_AT, 0xc1, WhatAmI::Client);
-        sim.turns_until("the peer's link to come up", || counts().accepted == 1);
-        assert_eq!(counts().links_lost, 0, "CONTROL, seed {seed:#x}");
+        sim.turns_until("the peer's link to come up", || accepted() == 1);
+        assert_eq!(lost(), 0, "CONTROL, seed {seed:#x}");
         let at = sim
             .dialled_from(DIALLER_HOST, LISTENER_AT)
             .expect("the peer dialled the listener");
@@ -221,20 +231,21 @@ fn a_link_gone_from_the_counts_is_counted_lost_by_the_same_read() {
         let let_go = || listener.takes.losses_noted.load(Ordering::SeqCst) == 1;
         let mut held = 0;
         sim.turns_with_time(STEP_MS, "the listener to let the link go", || {
-            let read = counts();
+            let (before, up, after) = (lost(), accepted(), lost());
+            assert_eq!(before, after, "seed {seed:#x}: nothing moved between");
             assert_eq!(
-                read.accepted as u64 + read.links_lost,
+                up as u64 + after,
                 1,
-                "seed {seed:#x}: {read:?}"
+                "seed {seed:#x}: {up} up, {after} lost"
             );
-            held += usize::from(read.accepted == 0 && !let_go());
+            held += usize::from(up == 0 && !let_go());
             let_go()
         });
         assert_ne!(
             held, 0,
             "CONTROL, seed {seed:#x}: the stream outlived the link"
         );
-        assert_eq!(counts().links_lost, 1, "seed {seed:#x}: counted once");
+        assert_eq!(lost(), 1, "seed {seed:#x}: counted once");
     });
 }
 
@@ -245,7 +256,7 @@ fn a_link_gone_from_the_counts_is_counted_lost_by_the_same_read() {
 /// leaves a moment between the two for a loss, so the second link is put back to it. Turned red by
 /// a mark set as the handshake ends, or only where a declaration was sent, or a loss that counts
 /// every link.
-#[cfg(feature = "link-loss-detail")]
+#[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
 #[test]
 fn declared_links_lost_are_those_whose_peer_was_being_told() {
     use std::sync::{Arc, Mutex};
@@ -259,7 +270,7 @@ fn declared_links_lost_are_those_whose_peer_was_being_told() {
         let session = EngineHold::downgrade(&engine);
         let listener = sim.hand(engine);
         let lost = || {
-            let counts = SessionApi::session_link_counts(&*listener);
+            let counts = SessionApi::session_counts(&*listener).expect("an open session");
             (counts.links_lost, counts.declared_links_lost)
         };
         assert_eq!(lost(), (0, 0), "seed {seed:#x}");

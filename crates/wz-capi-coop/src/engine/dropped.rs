@@ -4,15 +4,17 @@
 //! What the library's log says of the messages of a peer the session dropped and went on
 //! (`wz_session_core::dropped`): the drop, the link or the group it came by, and how many of its
 //! kind came by it since it came up. Read and written under the session's lock, where the count
-//! lies in the face's row, so a link that is lost starts its next count anew. A build whose log is
-//! not compiled in asks none of it (`DroppedLog::WRITES`).
+//! lies in the face's row, so a link that is lost starts its next count anew. The session's own count
+//! of the messages it received and let go of (`SessionCounts::messages_dropped` and `unread_key_dropped`) is made in the same
+//! place, whatever log is compiled in, and only grows. A build with neither asks none of it
+//! ([`HEARD`]).
 
 use super::*;
 #[cfg(feature = "declare")]
 use wz_session_core::declare::remote::DeclKind;
 #[cfg(feature = "declare")]
 use wz_session_core::driver_loop::LentDeclare;
-use wz_session_core::dropped::Dropped;
+use wz_session_core::dropped::{Dropped, DroppedLog};
 #[cfg(wz_group_senders)]
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::text_out::hexadecimal;
@@ -22,14 +24,66 @@ fn zid(bytes: &[u8]) -> u128 {
     u128::from_le_bytes(wz_session_core::zid_hex::zid_to_le_array(bytes))
 }
 
-/// Say in the log that the session dropped `what`, which the peer of face `face` sent, or
-/// `sender`, a member of the group the face is of: at the first such message and at each doubling
-/// of their count (`DroppedLog::count`). The count of a group is its members' together. Nothing for
-/// a face the table no longer holds.
+/// Whether anything is told of a message dropped, the log or the session's own count: what a caller
+/// asks before it looks for one.
+pub(super) const HEARD: bool =
+    DroppedLog::WRITES || cfg!(any(feature = "session-counts", feature = "transport-stats"));
+
+/// Count one message received and let go of (`EngineHalf::received_dropped`), saturating: the one
+/// place each such message is counted, once, whatever let go of it. Nothing in a build that keeps
+/// no such count.
+#[inline(always)]
+pub(super) fn count<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    core: &mut EngineState<L, C, Abi>,
+) {
+    #[cfg(any(feature = "session-counts", feature = "transport-stats"))]
+    {
+        core.engine.received_dropped = core.engine.received_dropped.saturating_add(1);
+    }
+    #[cfg(not(any(feature = "session-counts", feature = "transport-stats")))]
+    let _ = core;
+}
+
+/// The session dropped `what`, which the peer of face `face` sent, or `sender`, a member of the
+/// group the face is of: counted where a message went with it ([`count`]), and told in the log
+/// ([`log`]).
 // Cold and out of line: no message a session takes comes here.
 #[cold]
 #[inline(never)]
 pub(super) fn tell<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    core: &mut EngineState<L, C, Abi>,
+    face: HeldFace,
+    #[cfg(wz_group_senders)] sender: Option<SessionZid>,
+    what: Dropped,
+) {
+    if what.loses_a_message() {
+        count(core);
+    }
+    if DroppedLog::WRITES {
+        log(
+            core,
+            face,
+            #[cfg(wz_group_senders)]
+            sender,
+            what,
+        );
+    }
+}
+
+/// Say in the log that the session dropped `what`, which the peer of face `face` sent, or
+/// `sender`, a member of the group the face is of: at the first such message and at each doubling
+/// of their count (`DroppedLog::count`). The count of a group is its members' together. Nothing for
+/// a face the table no longer holds.
+#[cold]
+pub(super) fn log<
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
@@ -209,9 +263,10 @@ pub(super) fn tell_refused<
 }
 
 /// [`tell`] of `record`, a Response or a ResponseFinal of face `face`, where no query of the
-/// session waits for an answer to its request from that face: the gets' rows are then asked in
-/// vain, and drop it. Asked before the record is handed to them, so one whose key does not resolve
-/// is told of too. Nothing in a build that writes no log.
+/// session waits for an answer to its request from that face: whether that is so, the gets' rows
+/// then having nothing to do with it. Asked before the record is handed to them, so one whose key
+/// does not resolve is told of too, once and as this. Nothing, and `false`, in a build that hears of
+/// no drop ([`HEARD`]), where the rows drop it.
 #[cfg(feature = "query")]
 #[inline(always)]
 pub(super) fn tell_unasked<
@@ -224,20 +279,21 @@ pub(super) fn tell_unasked<
     #[cfg(wz_group_senders)] sender: Option<SessionZid>,
     #[cfg(feature = "group")] names: wz_session_core::wire_id::RequestNames,
     record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
-) {
-    if !wz_session_core::dropped::DroppedLog::WRITES {
-        return;
+) -> bool {
+    if !HEARD {
+        return false;
     }
     let (request, what) = if let Some(end) = record.response_final() {
         (end.request_id, Dropped::RepliesEnd(end.request_id))
     } else if let Some(request) = record.response_id() {
         (request, Dropped::Reply(request))
     } else {
-        return;
+        return false;
     };
     #[cfg(feature = "group")]
     let request = names.turned(request);
-    if !core.app.tables.awaits_answer(request, face.at()) {
+    let unasked = !core.app.tables.awaits_answer(request, face.at());
+    if unasked {
         tell(
             core,
             face,
@@ -246,4 +302,5 @@ pub(super) fn tell_unasked<
             what,
         );
     }
+    unasked
 }

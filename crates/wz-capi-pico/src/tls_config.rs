@@ -564,35 +564,37 @@ fn pem_of(
 ) -> Result<Option<Vec<u8>>, crate::result::ZResult> {
     use crate::result::{Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
     use wz_platform::file::{read_as_fopen, ReadRefused};
+    use wz_session_core::link::LinkCauseKind;
     match source {
         None => Ok(None),
         Some(Source::File(path)) => {
             let bytes = read_as_fopen(path, usize::MAX).map_err(|refused| {
-                let (code, why) = match refused {
-                    ReadRefused::NoMemory => (
-                        Z_ERR_SYSTEM_OUT_OF_MEMORY,
-                        "names a file the heap has no room for",
-                    ),
-                    _ => (Z_EINVAL, "names a file that cannot be read"),
+                let (native, why) = match refused {
+                    ReadRefused::NoMemory => {
+                        let why = "names a file the heap has no room for";
+                        let cause = (LinkCauseKind::NoMemory, 0);
+                        return material_refused(Z_ERR_SYSTEM_OUT_OF_MEMORY, cause, key, why, path);
+                    }
+                    ReadRefused::Unreadable(native) => (native, "names a file that cannot be read"),
+                    ReadRefused::PastBound => (0, "names a file that is too long"),
                 };
-                material_unread(key, why, path);
-                code
+                material_refused(Z_EINVAL, (LinkCauseKind::File, native), key, why, path)
             })?;
             wz_tls_pem::pem_of_file(bytes).map(Some).map_err(|_| {
-                material_unread(key, "names a file that is no PEM text", path);
-                Z_EINVAL
+                let why = "names a file that is empty";
+                material_refused(Z_EINVAL, (LinkCauseKind::File, 0), key, why, path)
             })
         }
         Some(Source::Base64(b64)) => base64_pem(b64).map(Some).ok_or_else(|| {
-            material_unread(key, "holds no base64 text", "");
-            Z_EINVAL
+            let cause = (LinkCauseKind::Config, 0);
+            material_refused(Z_EINVAL, cause, key, "holds no base64 text", "")
         }),
     }
 }
 
-/// Say in the log that the material `key` was given is not read, as it `why`: its open answers one code
-/// for every fault of the twelve keys. `path` is shown but of a private key, where a program may have
-/// written the key itself.
+/// `code`, the answer of an open whose material `key` was given is not read, as it `why`: the log is
+/// told so, and the call's cause is `cause`, as the code is one for every fault of the twelve keys.
+/// `path` is shown but of a private key, where a program may have written the key itself.
 #[cfg(any(
     feature = "transport-link-tls",
     feature = "transport-link-quic",
@@ -600,22 +602,37 @@ fn pem_of(
 ))]
 #[cold]
 #[inline(never)]
-fn material_unread(key: u8, why: &str, path: &str) {
-    if !wz_session_core::diag::Doublings::TELLS {
-        return;
+fn material_refused(
+    code: crate::result::ZResult,
+    cause: (wz_session_core::link::LinkCauseKind, i32),
+    key: u8,
+    why: &str,
+    path: &str,
+) -> crate::result::ZResult {
+    if wz_session_core::diag::Doublings::TELLS {
+        let name = KEY_IDS
+            .iter()
+            .zip(TLS_MATERIAL)
+            .find(|(id, _)| **id == key)
+            .map_or("", |(_, own)| own.name());
+        let private = [LISTENER, CLIENT]
+            .iter()
+            .any(|[_, (named, wrapped)]| [*named, *wrapped].contains(&key));
+        if private || path.is_empty() {
+            wz_session_core::diag_warn!("the key {name} {why}");
+        } else {
+            wz_session_core::diag_warn!("the key {name} {why}: {path}");
+        }
     }
-    let name = KEY_IDS
-        .iter()
-        .zip(TLS_MATERIAL)
-        .find(|(id, _)| **id == key)
-        .map_or("", |(_, own)| own.name());
-    let private = [LISTENER, CLIENT]
-        .iter()
-        .any(|[_, (named, wrapped)]| [*named, *wrapped].contains(&key));
-    if private || path.is_empty() {
-        wz_session_core::diag_warn!("the key {name} {why}");
-    } else {
-        wz_session_core::diag_warn!("the key {name} {why}: {path}");
+    #[cfg(feature = "call-cause")]
+    {
+        use crate::call_cause::{because, Why};
+        because(code, Why::with_native(cause.0, cause.1))
+    }
+    #[cfg(not(feature = "call-cause"))]
+    {
+        let _ = cause;
+        code
     }
 }
 
