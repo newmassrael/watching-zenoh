@@ -1359,12 +1359,10 @@ impl NextAsk {
     }
 
     /// The part of the lease `lease_ms` the word counts in: its reach is four leases either way.
-    const fn part_ms(lease_ms: u64) -> u64 {
-        let part = lease_ms >> 13;
-        if part == 0 {
-            1
-        } else {
-            part
+    const fn part_ms(lease_ms: u64) -> core::num::NonZeroU64 {
+        match core::num::NonZeroU64::new(lease_ms >> 13) {
+            Some(part) => part,
+            None => core::num::NonZeroU64::MIN,
         }
     }
 
@@ -1374,11 +1372,11 @@ impl NextAsk {
         let near = near_ms / part_ms;
         let past = self.at.load(Ordering::Relaxed).wrapping_sub(near as u16) as i16;
         near.saturating_add_signed(i64::from(past))
-            .saturating_mul(part_ms)
+            .saturating_mul(part_ms.get())
     }
 
     fn set_at(&self, at_ms: u64, lease_ms: u64) {
-        let at = at_ms.div_ceil(Self::part_ms(lease_ms));
+        let at = at_ms.div_ceil(Self::part_ms(lease_ms).get());
         self.at.store(at as u16, Ordering::Relaxed);
     }
 
@@ -1386,7 +1384,7 @@ impl NextAsk {
     const fn pause_ms(made: u8, beat_ms: u64) -> u64 {
         match made {
             0 => 0,
-            made if made < Self::PAUSES => beat_ms >> (Self::PAUSES - made),
+            made if made < Self::PAUSES => beat_ms >> Self::PAUSES.saturating_sub(made),
             _ => beat_ms,
         }
     }
@@ -1405,7 +1403,7 @@ impl NextAsk {
             return;
         }
         let since_ms = now_ms.saturating_sub(self.at_ms(now_ms, lease_ms));
-        if since_ms > 2 * (lease_ms / NodeDebt::PAUSE_OF_LEASE) {
+        if since_ms > (lease_ms / NodeDebt::PAUSE_OF_LEASE).saturating_mul(2) {
             self.has(!(Self::MADE - 1), false);
         }
     }
@@ -1415,7 +1413,7 @@ impl NextAsk {
         let made = self.made().saturating_add(1).min(Self::PAUSES);
         let beside = self.word.load(Ordering::Relaxed) & (Self::ANEW | Self::RESUMED);
         self.word
-            .store(beside | made * Self::MADE, Ordering::Relaxed);
+            .store(beside | made.saturating_mul(Self::MADE), Ordering::Relaxed);
         self.set_at(now_ms, lease_ms);
     }
 }
@@ -4433,7 +4431,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             let from_ms = last_ms.saturating_add(NextAsk::pause_ms(next.made(), beat_ms));
             let most_ms = NextAsk::apart_ms(self.members, beat_ms);
             let drawn = crate::text_hash::hash(now_ms, own.as_slice());
-            let apart_ms = drawn % most_ms.saturating_add(1);
+            let apart_ms = drawn % core::num::NonZeroU64::MIN.saturating_add(most_ms);
             next.set_at(from_ms.max(now_ms).saturating_add(apart_ms), lease_ms);
             next.has(NextAsk::SET, true);
             // What the due is read near by ([`NextAsk::at_ms`]); no beat counts from it.
