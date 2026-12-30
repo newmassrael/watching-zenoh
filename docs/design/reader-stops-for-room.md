@@ -129,8 +129,15 @@ walk reads on, and the face is waited on for its input or its room.
   (`FinalHolds::keep_end`): beside one near it in number, or in a row that came free. A row that holds no
   query says how its own ends and, in the two bytes only a held one needs, either how many of those
   numbered next end alike, up to 65,535, or how each of the next eight ends: whole, cut, asked of no
-  queryable, or not a query of the link (`FinalHold::past`). While a Final is owed the last free row is
-  no query's: it is left to those refused, whose Finals share it as they follow one another
+  queryable, or not a query of the link (`FinalHold::past`). Two sessions that ask each other for answers
+  of every kind are owed more than those say: where that leaves fewer than two rows, a row says how each
+  of 48 queries of an earlier row's link ends, two bits a number in the bytes it needs for no query of its
+  own (`FinalHold::is_more`), and lies behind that row, no number further from its own than a byte counts.
+  The first Final a place owes stays its row's own, as a writer may be sending it, and the last of a link
+  does too, which those that end alike behind it join. The read of each goes on so for as many as its rows
+  say, eight rows those of 240; two reads that both stop at an end with no place wait for each other till
+  the lease. While a Final is owed the last
+  free row is no query's: it is left to those refused, whose Finals share it as they follow one another
   (`FinalHolds::admits_query`), so a table of 1,024 answers 1,023 queries at once then.
   Where they have none it waits in one place of the face it came by, named by the
   link's generation, so one sent after the place came to hold another session is let go of and
