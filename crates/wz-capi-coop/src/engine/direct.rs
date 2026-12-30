@@ -16069,7 +16069,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.run_over(Some(run)) || self.shut().is_some() {
             // No callback of the session's runs on this thread again to let go of its hold.
             #[cfg(wz_transmit_hold)]
-            let _ = self.let_go_transmit();
+            let _ = self.hold_transmit(false, 0);
             return super::owners::Pass {
                 gone,
                 wait_ms: None,

@@ -9493,7 +9493,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // No callback runs on this thread again to let go of the hold it keeps.
         #[cfg(wz_transmit_hold)]
-        let _ = self.engine.let_go_transmit();
+        let _ = self.engine.hold_transmit(false, 0);
         // A close from inside a call of the session's waits for no task: one that found this
         // thread in the seat left it the session's links.
         drop(seat);
@@ -28264,9 +28264,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn run_waiting(&self, query: Option<wz_capi_port::QueryRow>, quiet: bool) {
         use wz_session_core::after_answer::OverAsk;
-        // What a run sends waits for the hold of every link this thread keeps: those a link's answer is
-        // named by come with its let go (`Self::hold_transmit`). The end of one no link brought names
-        // it once, here.
+        // What a run sends would wait for the hold of every link this thread keeps, so what waits runs
+        // as it lets go (`Self::hold_transmit`). The end of a query no link brought is named once, so
+        // what waits for that runs here all the same.
         if query.is_none() && self.keeps_transmit() {
             return;
         }

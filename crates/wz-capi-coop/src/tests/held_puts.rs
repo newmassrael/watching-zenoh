@@ -415,6 +415,49 @@ fn puts_held_for_an_own_get_go_behind_those_that_wait_for_room() {
     });
 }
 
+/// What a run left goes on after the hold of every link's transmit a callback keeps: the callback
+/// ends the answer, whose run stops at its most puts, and returns with the hold taken, and the rest
+/// is put from the let go on, each once and in order. The CONTROL is that puts were left as the hold was
+/// taken. Turned red by a run made under the hold (`Session::run_waiting`), whose puts find every
+/// link held by their own thread, or by one no step makes after it (`Session::hold_transmit`).
+#[cfg(wz_transmit_hold)]
+#[test]
+fn puts_left_as_a_callback_keeps_the_hold_go_after_the_let_go() {
+    use wz_capi_port::StepRefused;
+
+    /// The queryable whose callback ends the other's answer and keeps the hold.
+    const KEEPS: &str = "demo/keeps";
+    each_seed(|seed| {
+        let waits = payloads(MANY + 16, 8);
+        let world = Dialled::new(seed);
+        let (sim, engine) = (&world.sim, &world.engine);
+        let program = Program::holding(engine, waits.clone(), CongestionControl::Block);
+        let node = program.node();
+        let _closes = Closes(engine);
+        // SAFETY: both stand until the session is closed.
+        let row = unsafe { asked(sim, engine, &world.kept, &node) };
+        declare(engine, KEEPS, move |engine, _query, _row| {
+            engine.release_query(row);
+            assert_eq!(SessionDrive::hold_transmit(&**engine, true, 0), Ok(()));
+        });
+        sim.rest(engine);
+        let started = sim.clock().now_us();
+        world.router.send(Command::Query(6, KEEPS));
+        let refused = (0..1_000).find_map(|_| {
+            sim.turn();
+            SessionDrive::step_once(&**engine, 0).err()
+        });
+        assert_eq!(refused, Some(StepRefused::ReadUnderWay), "seed {seed}");
+        assert_eq!(program.runs.get(), 1, "seed {seed}: none under the hold");
+        assert!(!program.waits.borrow().is_empty(), "CONTROL: puts are left");
+        assert_eq!(SessionDrive::hold_transmit(&**engine, false, 0), Ok(()));
+        sim.rest(engine);
+        program.assert_all_sent(&waits);
+        assert!(world.heard() == waits, "seed {seed}");
+        assert_eq!(sim.clock().now_us(), started, "no wait was made");
+    });
+}
+
 /// A put of many fragments goes on from the one the link stopped at, each time the link has room
 /// again, and arrives whole, once. Turned red by a chain begun again from its first fragment, which
 /// never ends on a link that holds less than the put, or by a chain another send of the run cuts.

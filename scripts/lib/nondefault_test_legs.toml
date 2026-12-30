@@ -3892,6 +3892,22 @@
 "wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb std" = ""
 "wz-capi-coop:tests::held_puts::answers::a_put_beside_the_reader:8d5263cb threads" = ""
 
+# What a run of them left as a callback keeps the hold of every link's transmit (`transmit-hold`).
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941" = "wz-capi-coop|hook|tests::held_puts::puts_left_as_a_callback_keeps_the_hold|"
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 -default" = ""
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 key-matching-listener" = ""
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 link-facts" = ""
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 listen" = ""
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 local-queryable" = ""
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 push" = ""
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 query" = ""
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 queryable" = ""
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 reader-never-waits" = ""
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 replay-cache" = ""
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 std" = ""
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 threads" = ""
+"wz-capi-coop:tests::held_puts::puts_left_as_a_callback_keeps_the_hold:49e67941 transmit-hold" = ""
+
 # A publisher gated on each link by its history (`link-history-gate`), in the world: the links
 # that come up after the gate, opened by an answer over the link or by the wait, and a put the
 # history makes while it answers, compiled with `listen`, which dials the links beside the first.
