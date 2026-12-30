@@ -473,7 +473,7 @@ enum Ends {
 /// that gives up on the peer's room, whether or not the lease ran out in it, by the lease of a session
 /// that stands, and by the stream's end. The CONTROL is a peer that reads again, whose put arrives and
 /// is told of by no line. Turned red by a link that lets go of what it holds and says so for one of
-/// its ends alone (`EngineState::say_never_left`).
+/// its ends alone (`EngineState::say_never_left`), or that counts a put its caller was told was refused.
 #[cfg(all(wz_runtime_link_owes, feature = "link-facts"))]
 #[test]
 fn a_put_answered_as_sent_that_never_leaves_is_told_however_its_link_ends() {
@@ -514,13 +514,9 @@ fn a_put_answered_as_sent_that_never_leaves_is_told_however_its_link_ends() {
             SessionDrive::close(&*engine);
             sim.turns_to_rest();
             assert_eq!(heard(&router), 0, "CONTROL: {ends:?}");
-            let refused = match ends {
-                Ends::Closed { waited } => waited as u64,
-                _ => 0,
-            };
             let (said, counted) = (said_unwritten(), engine.messages_lost_on_the_books());
             let once = said.len() == 1 && said[0].contains("1 messages of ");
-            if !once || counted != 1 + refused {
+            if !once || counted != 1 {
                 wrong.push(format!(
                     "told {tells} as {whatami:?}, {ends:?}: counted {counted}, said {said:?}"
                 ));
