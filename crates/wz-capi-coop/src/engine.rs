@@ -17026,12 +17026,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .key_forms
                     .form_of(Some(EndpointAt::Group(at)));
                 let holds = tables(&self.app).shared_key_ids().is_some();
-                #[cfg(feature = "group-key-form")]
-                let by_list = self.engine.policy.group_key_form()
-                    == wz_session_core::policy::GroupKeyForm::Shared;
-                #[cfg(not(feature = "group-key-form"))]
-                let by_list = false;
-                Some(match (by_list || form == KeyWireForm::Shared) && holds {
+                // Where a member's JOIN says its list, each member is marked with whether its numbers
+                // are read in the session's (`GroupList`), whatever form names the group's keys.
+                let by_member = cfg!(feature = "group-key-form");
+                Some(match (by_member || form == KeyWireForm::Shared) && holds {
                     true => DictionaryRead::Every,
                     // An id of its reader's space is of no one member's on a group.
                     false => DictionaryRead::Unread,

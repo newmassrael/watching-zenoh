@@ -1511,7 +1511,7 @@ config WZ_CAP_GROUP_KEY_FORM
 	select WZ_CAP_MULTICAST_TRANSPORT
 	select WZ_CAP_SHARED_KEY_IDS
 	help
-	  The shared value of the group-key-form policy (wz-own): what a session says to its groups names a key of the list its nodes share by its number, with no declaration ahead of it, and its JOIN says which list the session holds, by which a member of another list reads no number of its. Off, a session opened with shared is refused, and a group is named each key whole or by a declaration, as zenoh-pico names it there.
+	  The shared value of the group-key-form policy (wz-own): what a session says to its groups names a key of the list its nodes share by its number, with no declaration ahead of it, while every member has shown that it holds the same list, and in full otherwise; its JOIN says which list the session holds. Off, a session opened with shared is refused, and a group is named each key whole or by a declaration, as zenoh-pico names it there.
 	  Exported by: pico.
 
 config WZ_CAP_GROUP_SHARED_PORT

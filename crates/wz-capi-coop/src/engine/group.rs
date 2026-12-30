@@ -1354,6 +1354,12 @@ pub(super) struct RowCells {
     /// word another thread may write while the session steps. What is asked or owed is marked by a holder of the row's send place, as
     /// one that sends the JOIN is; a member met, under the session's lock alone.
     awaits: AtomicU8,
+    /// Whether the group is named keys by the numbers of the session's list: every member that
+    /// stands holds it, as the session's last step and each JOIN since found
+    /// (`wz_session_core::peer_list`). Written under the session's lock, and read by the holder of
+    /// the row's send place for each key it names.
+    #[cfg(feature = "group-key-form")]
+    by_number: crate::atomic::AtomicBool,
     /// Whether a message left the group's frame open for the messages after it
     /// ([`GroupTx::push`]), which the session's next step sends where its try of the row's send
     /// place takes it (`RowSends::tx`): written by holders of that place, so a word another
@@ -1429,6 +1435,8 @@ impl RowCells {
             #[cfg(wz_group_senders)]
             sender: InReadSlot::new(Cell::new(None)),
             awaits: AtomicU8::new(0),
+            #[cfg(feature = "group-key-form")]
+            by_number: crate::atomic::AtomicBool::new(false),
             #[cfg(wz_tx_coalesce)]
             drive_owed: crate::atomic::AtomicBool::new(false),
             #[cfg(any(
@@ -1465,6 +1473,10 @@ impl RowCells {
         }
         self.end.renew();
         *self.awaits.get_mut() = 0;
+        #[cfg(feature = "group-key-form")]
+        {
+            *self.by_number.get_mut() = false;
+        }
         #[cfg(wz_tx_coalesce)]
         {
             *self.drive_owed.get_mut() = false;
@@ -1582,6 +1594,19 @@ impl RowCells {
     /// ahead where `soon` (`MulticastDispatcher::tells_owed_join`).
     fn member_awaits_join(&self, soon: bool) {
         self.await_join(JOIN_AWAITED | if soon { JOIN_SOON } else { 0 });
+    }
+
+    /// Name the group keys by the numbers of the session's list from here on, or in full.
+    #[cfg(feature = "group-key-form")]
+    fn name_by_number(&self, by_number: bool) {
+        self.by_number.store(by_number, Ordering::Release);
+    }
+
+    /// Whether the group is named keys by those numbers.
+    #[cfg(feature = "group-key-form")]
+    #[inline(always)]
+    fn names_by_number(&self) -> bool {
+        self.by_number.load(Ordering::Acquire)
     }
 
     /// Whether any of `what` is marked.
@@ -2220,19 +2245,27 @@ pub(super) trait GroupFaces<
 }
 
 /// The list the numbers of the members of the config's group `row` are read by, where the session
-/// holds one and either form of the group says its members share it: those of a member that says the
-/// list, and of one that says none, as such a list is held by every node of the deployment.
+/// holds one: those of a member that says the list, and of one that says none where either form of
+/// the group says its members share it. `told` is what the session tells the group of its
+/// declarations, and so what it asks its members for.
 #[cfg(feature = "group-key-form")]
 fn group_list<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     state: &super::EngineState<L, C, Abi>,
     row: usize,
+    told: GroupDeclarations,
 ) -> Option<GroupList> {
     use wz_session_core::policy::{GroupKeyForm, KeyWireForm};
+    use wz_session_core::shared_key_ids::GroupForms;
     use wz_session_core::transport_refusal::EndpointAt;
     let ids = super::tables(&state.app).shared_key_ids()?;
     let form = (state.engine.transport.key_forms).form_of(Some(EndpointAt::Group(row)));
     let names = state.engine.policy.group_key_form() == GroupKeyForm::Shared;
-    (names || form == KeyWireForm::Shared).then(|| GroupList::new(ids.clone(), names))
+    let forms = GroupForms {
+        names,
+        reads_silent: names || form == KeyWireForm::Shared,
+        asks_keys: told.declares_keyexprs(),
+    };
+    Some(GroupList::new(ids.clone(), forms))
 }
 
 /// The interface a group is joined on where its endpoint leaves it to the stack (`#iface=auto`):
@@ -2483,7 +2516,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             #[cfg(feature = "transport-shm")]
             shm,
             #[cfg(feature = "group-key-form")]
-            list: group_list(self, row),
+            list: group_list(self, row, declarations),
         };
         // SAFETY: as the cells' above.
         unsafe { slot.row().hold(facts) };
@@ -3545,8 +3578,8 @@ impl<K: ?Sized + DynSink, C: ClockSource> GroupTx<K, C> {
     }
 
     /// How the group is named the key `keyexpr`, which the session's tables name as `names`: by the
-    /// list its nodes share where the session names its keys so (`group-key-form`), and else as
-    /// `told` says (`GroupDeclarations::names`).
+    /// list its nodes share or in full where the session names its keys so (`group-key-form`,
+    /// `GroupList::name`), and else as `told` says (`GroupDeclarations::names`).
     #[inline]
     fn names<'k>(
         &self,
@@ -3555,8 +3588,10 @@ impl<K: ?Sized + DynSink, C: ClockSource> GroupTx<K, C> {
         names: (wz_session_core::wire_id::ExprId, Option<&'k str>),
     ) -> wz_session_core::declare_form::GroupKey<'k> {
         #[cfg(feature = "group-key-form")]
-        if let Some(key) = (self.facts().list.as_ref()).and_then(|list| list.name(keyexpr, names)) {
-            return key;
+        if let Some(list) = &self.facts().list {
+            if let Some(key) = list.name(keyexpr, names, self.cells().names_by_number()) {
+                return key;
+            }
         }
         told.names(keyexpr, names)
     }
@@ -3568,21 +3603,21 @@ impl<K: ?Sized + DynSink, C: ClockSource> GroupTx<K, C> {
         named: wz_session_core::named_key::NamedKey<'p>,
     ) -> wz_session_core::named_key::NamedKey<'p> {
         #[cfg(feature = "group-key-form")]
-        if let Some(by_list) = (self.facts().list.as_ref()).and_then(|list| list.renamed(named)) {
-            return by_list;
+        if let Some(list) = &self.facts().list {
+            if let Some(by_list) = list.renamed(named, self.cells().names_by_number()) {
+                return by_list;
+            }
         }
         wz_session_core::named_key::NamedKey::literal(named.text())
             .filter(|_| !self.declarations().declares_keyexprs())
             .unwrap_or(named)
     }
 
-    /// Whether `id` is one of the list the group is named its keys by, which its nodes hold: no
-    /// declaration of it is told them.
+    /// The list the group is named its keys by, where the session names them so: it is told no key
+    /// expression then, whose number no send names (`GroupList::name`).
     #[cfg(feature = "group-key-form")]
-    fn names_by(&self, id: wz_session_core::wire_id::ExprId) -> bool {
-        (self.facts().list.as_ref())
-            .and_then(GroupList::naming)
-            .is_some_and(|ids| ids.reserves(id))
+    fn naming(&self) -> Option<&wz_session_core::shared_key_ids::KeyIds> {
+        self.facts().list.as_ref()?.naming()
     }
 }
 
@@ -4962,9 +4997,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> StageReplies<'_, K, C> {
             }
         }
         #[cfg(feature = "group-key-form")]
-        let list = (self.0.facts().list.as_ref()).and_then(GroupList::naming);
+        let list = self.0.naming();
         #[cfg(feature = "group-key-form")]
-        if list.is_some_and(|ids| reply.declares_entry(ids)) {
+        if list.is_some() && reply.declares_keyexpr() {
             self.1.set(Ok(()));
             return ReplyOffer::Taken;
         }
@@ -4976,7 +5011,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> StageReplies<'_, K, C> {
             self.0.send(message, RoomAsk::Tries)
         };
         #[cfg(feature = "group-key-form")]
-        let sent = match list {
+        let sent = match list.filter(|_| self.0.cells().names_by_number()) {
             Some(ids) => reply.encoded_by(ids, send),
             None => reply.encoded(send),
         };
@@ -5293,6 +5328,11 @@ where
 
     fn join_awaited(&mut self, soon: bool) {
         self.shared.member_awaits_join(soon);
+    }
+
+    #[cfg(feature = "group-key-form")]
+    fn names_by_list(&mut self, by_number: bool) {
+        self.shared.name_by_number(by_number);
     }
 
     fn joined_beside(&mut self) -> Option<bool> {
@@ -6101,6 +6141,30 @@ impl<
         member_row(sender)
             .zip(self.member_table())
             .is_some_and(|(row, table)| table.doubted_at(row))
+    }
+
+    /// Name the group every key in full from here on: a member has not shown that it holds the list the
+    /// session names keys by. Under the session's lock.
+    #[cfg(feature = "group-key-form")]
+    pub(super) fn name_in_full(&self) {
+        self.cells().name_by_number(false);
+    }
+
+    /// Read `record`, a declaration of the member whose records are handed under its tag, for what it
+    /// shows of the list the session names the group's keys by: one that shows that the member
+    /// lacks it has the group named every key in full. Under the session's lock.
+    #[cfg(feature = "group-key-form")]
+    pub(super) fn hear_shown(&self, record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>) {
+        let names = (self.slot.row().facts().list.as_ref()).is_some_and(|list| list.forms().names);
+        let Some((row, table)) = member_row(record.sender())
+            .filter(|_| names)
+            .zip(self.member_table())
+        else {
+            return;
+        };
+        if table.hear_shown(row, record) {
+            self.name_in_full();
+        }
     }
 
     /// Whether what the member whose records are handed under the tag `sender` says in answer to an
@@ -7528,7 +7592,7 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
     let mut ahead = None;
     let declaration = match *change {
         #[cfg(feature = "group-key-form")]
-        Delta::Keyexpr(id, _) | Delta::KeyexprGone(id) if push.names_by(id) => return true,
+        Delta::Keyexpr(..) | Delta::KeyexprGone(_) if push.naming().is_some() => return true,
         Delta::Keyexpr(id, keyexpr) if told.declares_keyexprs() => {
             let Some(mapping_id) = core::num::NonZero::new(id) else {
                 return true;
