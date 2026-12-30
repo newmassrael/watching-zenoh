@@ -23008,12 +23008,13 @@ PY
         -- --ignored --test-threads=1
     # A member of a group whose endpoint names a device, while that device goes and comes back with
     # another address, loses its address and stays, or leaves its name to another device, gone or
-    # there still: IPv4 and IPv6, on devices the test makes in a network of its own. With
-    # `connectivity`, whose links say which address each member is known by. Serial, for the
-    # devices' names.
+    # there still, and one whose endpoint leaves the device to the host: IPv4 and IPv6, on devices
+    # the test makes in a network of its own. With `connectivity`, whose links say which address
+    # each member is known by, and `config-policy` and `listen-in-background`, by which a session
+    # opens before its group has a device. Serial, for the devices' names.
     wz_test_args wz-capi-pico group_device_returns
     _runci_leg a-pico-c-abi-session-follows-its-group-s-device -- _runci_guarded_test "M a pico C ABI session follows its group's device" \
-        cargo test -p wz-capi-pico --features connectivity "${WZ_TEST_ARGS[@]}" \
+        cargo test -p wz-capi-pico --features connectivity,config-policy,listen-in-background "${WZ_TEST_ARGS[@]}" \
         -- --ignored --test-threads=1
     # A scout by a device the host has not, has down, or gives no descriptor to ask by: a link that
     # did not open, its cause in the thread's record (`call-cause`), and not a wrong locator.
