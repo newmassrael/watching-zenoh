@@ -11381,6 +11381,40 @@ fn end_join_retry<
     let _ = (state, at);
 }
 
+/// Keep why the endpoint the face at `at` stands at came to no link where the memory had no room for
+/// it in the call that opens the session (`EngineHalf::in_open`): what that call answers, whatever
+/// the session makes of an endpoint the network refuses. The first is kept, as an endpoint after it
+/// may be refused by the network.
+#[cold]
+#[inline(never)]
+fn keep_no_room<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    state: &mut EngineState<L, C, Abi>,
+    at: usize,
+) {
+    if !crate::LINK_MEMORY_REFUSES || !state.engine.in_open || state.engine.ended_by.is_some() {
+        return;
+    }
+    let kept = state
+        .faces
+        .get(at)
+        .and_then(|place| place.up.refusal.as_ref());
+    let Some(why) = kept.filter(|why| {
+        matches!(why, TransportRefusal::Unreachable(at) | TransportRefusal::Group(at)
+            if super::is_no_room(at))
+    }) else {
+        return;
+    };
+    #[cfg(feature = "group")]
+    let why = if super::group_at(&state.faces, at).is_some() {
+        group_refusal(at, why.clone())
+    } else {
+        why.clone()
+    };
+    #[cfg(not(feature = "group"))]
+    let why = why.clone();
+    state.engine.ended_by = Some(why.into());
+}
+
 /// The refusal a group's life at place `at` ends its session with, `why` what the look kept of
 /// the group's one endpoint: the group named by its row of the config, as the open names it.
 #[cfg(feature = "group")]
@@ -12501,13 +12535,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return self.join(state, at);
         }
         #[cfg(wz_place_waits)]
-        {
-            self.engine.dial_in_room(self.face, state, row)
-        }
+        let dialled = self.engine.dial_in_room(self.face, state, row);
         #[cfg(not(wz_place_waits))]
-        {
-            self.face.dial_row(state, row)
+        let dialled = self.face.dial_row(state, row);
+        if dialled == LinkInput::DialRefused {
+            keep_no_room(state, at);
         }
+        dialled
     }
 
     // Out of line, for the stack, as `Self::join`: the settings read lie in this frame.
@@ -12859,6 +12893,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 place.life.end_retry();
             }
         }
+        keep_no_room(state, at);
         LinkInput::DialRefused
     }
 
@@ -13585,7 +13620,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ),
             )
             .is_ok()
-        });
+        }) || self.lacks_room();
         Ok(if ended {
             OpenWaits::Ended { partial }
         } else if waits {
@@ -13732,7 +13767,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     continue;
                 }
                 // The row holds no session to step before its look, which reads the clock.
-                if self.group_turn(row, &mut held.0, &mut walk, 0).is_err() {
+                if self.group_turn(row, &mut held.0, &mut walk, 0).is_err() || self.lacks_room() {
                     let why = self.lock_called().0.engine.ended_by.take();
                     return Err(why.unwrap_or(OpenError::NoEndpoint));
                 }
@@ -13792,7 +13827,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     own,
                     most_us,
                 )
-                .is_err();
+                .is_err()
+                || self.lacks_room();
         }
         if ended {
             return Err(self.why_the_open_ended(partial.unwrap_or(false)));
@@ -13824,6 +13860,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn why_the_open_ended(&self, partial: bool) -> OpenError {
         let why = self.lock_called().0.engine.ended_by.take();
         dial_refusal(why.unwrap_or(OpenError::NoEndpoint), partial)
+    }
+
+    /// Whether the memory had no room for an endpoint of the open under way (`keep_no_room`), which
+    /// ends with why.
+    fn lacks_room(&self) -> bool {
+        crate::LINK_MEMORY_REFUSES && self.lock_called().0.engine.ended_by.is_some()
     }
 
     /// Whether the open still waits for a group (`Groups::groups_open`): none in a session that
@@ -20165,6 +20207,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut settled = false;
         #[cfg(test)]
         core.engine.link_polls.set(core.engine.link_polls.get() + 1);
+        // A dial under way whose answer the memory had no room for.
+        if input == LinkInput::DialRefused {
+            keep_no_room(core, face.at());
+        }
         let looked = core.look(
             face.at(),
             input,
@@ -20382,7 +20428,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             why
         };
         tell_ended(&why);
-        core.engine.ended_by = Some(why);
+        // Kept already where the memory had no room for an endpoint of the open (`keep_no_room`).
+        core.engine.ended_by.get_or_insert(why);
     }
 
     /// Have `face`'s life looked at no later than `at_us`: its row's entry, which a wait reads
@@ -25076,6 +25123,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if let Some(place) = state.faces.get_mut(face.at()) {
                     place.up.keep_refused(refused);
                 }
+                keep_no_room(state, face.at());
                 LinkInput::HandshakeRefused(why)
             }
         }

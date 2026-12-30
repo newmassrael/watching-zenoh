@@ -2333,7 +2333,10 @@ impl ToldEntries {
             .is_some_and(|word| word & (1 << (place % 32)) != 0)
     }
 
-    #[cfg(feature = "declare-keyexpr")]
+    #[cfg(all(
+        feature = "declare-keyexpr",
+        any(test, all(feature = "storage-profile", feature = "session-unicast"))
+    ))]
     fn note(&mut self, place: u16) {
         if let Some(word) = self.0.get_mut(usize::from(place / 32)) {
             *word |= 1 << (place % 32);
@@ -2664,7 +2667,11 @@ impl LinkKeys {
     }
 
     /// The link lost something of the peer's reliable channel, a declaration it may be.
-    #[cfg(all(feature = "shared-key-ids", feature = "codec-frame"))]
+    #[cfg(all(
+        feature = "shared-key-ids",
+        feature = "codec-frame",
+        any(test, all(feature = "storage-profile", feature = "session-unicast"))
+    ))]
     pub(crate) fn miss(&mut self) {
         if self.loses {
             self.peer.missed();
@@ -2775,7 +2782,13 @@ impl LinkKeys {
 
     /// [`Self::owes_entry`] of the entry a message names its key by as `wire` says, of a key the
     /// session names whole by the id `named`, 0 where it names it by none.
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(all(
+        feature = "shared-key-ids",
+        any(
+            all(test, feature = "declare-keyexpr"),
+            all(feature = "storage-profile", feature = "session-unicast")
+        )
+    ))]
     pub(crate) fn owed_first(
         &self,
         wire: KeyWire<'_>,
@@ -2791,7 +2804,11 @@ impl LinkKeys {
     }
 
     /// The link sent its peer the declaration of the dictionary's entry `id`.
-    #[cfg(all(feature = "shared-key-ids", feature = "declare-keyexpr"))]
+    #[cfg(all(
+        feature = "shared-key-ids",
+        feature = "declare-keyexpr",
+        any(test, all(feature = "storage-profile", feature = "session-unicast"))
+    ))]
     pub(crate) fn told_entry(&mut self, id: ExprId) {
         if let Some(place) = self.ids.as_ref().and_then(|ids| ids.place_of(id)) {
             self.told.note(place);
