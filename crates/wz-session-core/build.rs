@@ -339,6 +339,19 @@ fn main() {
         println!("cargo:rustc-cfg=wz_data_send");
     }
 
+    // Whether a sender may say several messages to a group in one window that is answered as one
+    // (`SessionLinkActions::begin_told_window`): a build that batches and sends data to groups through
+    // the bundle's own doors, whose senders ask for room once (`RoomAsk`).
+    println!("cargo:rustc-check-cfg=cfg(wz_told_window)");
+    if data_send
+        && unicast_runtime_items
+        && on("CARGO_FEATURE_TRANSPORT_BATCHING")
+        && on("CARGO_FEATURE_SESSION_MULTICAST")
+        && on("CARGO_FEATURE_ALLOC")
+    {
+        println!("cargo:rustc-cfg=wz_told_window");
+    }
+
     // Whether a link keeps its block-first messages for its room, one a priority
     // (`session_actions/first_waits.rs`): a build whose links take their buffers of their
     // pipeline, as upstream's do, and whose send places keep a chain for the sender that comes back

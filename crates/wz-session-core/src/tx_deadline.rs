@@ -175,6 +175,9 @@ const SPENT: u8 = 1 << 5;
 /// No chain of the message begins now ([`PushDeadline::holding_chain`]).
 #[cfg(wz_chain_hold)]
 const HOLDS_CHAIN: u8 = 1 << 6;
+/// The message rides a window answered as one ([`PushDeadline::rides_told`]).
+#[cfg(wz_told_window)]
+const TOLD: u8 = 1 << 7;
 
 /// The bit of a sender's name ([`PushDeadline::of_sender`]) that says more than one message is sent
 /// under it, so the name does not tell which of them a kept chain was cut from and the message's
@@ -375,6 +378,19 @@ impl PushDeadline {
     #[cfg(wz_chain_hold)]
     pub fn holds_chain(&self) -> bool {
         self.marked(HOLDS_CHAIN)
+    }
+
+    /// The message rides a window whose messages are all of its sender, who says them again where one
+    /// of their batches finds no room (`SessionLinkActions::begin_told_window`).
+    #[cfg(wz_told_window)]
+    pub(crate) fn rides_told(&mut self) {
+        self.marks |= TOLD;
+    }
+
+    /// Whether it does ([`Self::rides_told`]).
+    #[cfg(wz_told_window)]
+    pub(crate) fn is_told(&self) -> bool {
+        self.marked(TOLD)
     }
 
     /// Whether a chain of the message goes to its end once begun ([`Self::to_the_end`]).

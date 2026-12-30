@@ -4214,11 +4214,19 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     }
 
     /// Hand `each` every Interest of a member kept owed ([`Self::owe_member_interest`]), with whether
-    /// it asks for the key expressions, and let go of them.
+    /// it asks for the key expressions. They stay owed until let go of
+    /// ([`Self::let_go_owed_members`]).
     #[cfg(wz_owes_interest)]
     pub fn answer_owed_members(&mut self, each: &mut dyn FnMut(&LinkInterest<'_>, bool)) {
         let (table, keys) = self.parts();
         table.interests.answer_owed_members(keys, each);
+    }
+
+    /// Let go of every Interest of a member kept owed, each answered.
+    #[cfg(wz_owes_interest)]
+    pub fn let_go_owed_members(&mut self) {
+        let (table, keys) = self.parts();
+        table.interests.let_go_owed_members(keys);
     }
 
     /// The key of the peer's Interest `id`, whose answer is under way, where a row keeps it for that
@@ -5943,17 +5951,17 @@ impl<P: Storage> InterestSide<P> {
     }
 
     /// `TableViewMut::answer_owed_members`.
-    fn answer_owed_members(
-        &mut self,
-        keys: &P::Keys,
-        each: &mut dyn FnMut(&LinkInterest<'_>, bool),
-    ) {
+    fn answer_owed_members(&self, keys: &P::Keys, each: &mut dyn FnMut(&LinkInterest<'_>, bool)) {
         let owed = |row: &InboundSubInterest<P>| row.owed.asks(OwedCurrent::OWES);
         for row in self.rows_ref(keys).into_rows().filter(|row| owed(row)) {
             let read = row.owed.read(row, AggregateBy::Current);
             each(&read, row.owed.asks(OwedCurrent::KEYEXPRS));
         }
-        Self::rows_mut(&mut self.rows, keys).retain(|row| !owed(row));
+    }
+
+    /// `TableViewMut::let_go_owed_members`.
+    fn let_go_owed_members(&mut self, keys: &P::Keys) {
+        Self::rows_mut(&mut self.rows, keys).retain(|row| !row.owed.asks(OwedCurrent::OWES));
     }
 
     /// Keep the key of `read`, whose answer is under way, until that ends, and count one no row
