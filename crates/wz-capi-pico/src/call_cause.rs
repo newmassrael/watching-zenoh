@@ -59,7 +59,10 @@ impl Why {
         windows,
         feature = "scout",
         feature = "scout-mcu",
-        feature = "config-document"
+        feature = "config-document",
+        feature = "transport-link-tls",
+        feature = "transport-link-quic",
+        feature = "tls-mbedtls"
     ))]
     pub(crate) const fn with_native(kind: LinkCauseKind, native: i32) -> Self {
         let mut why = Self::of(kind);

@@ -132,6 +132,10 @@ pub const ZEXT_CAUSE_NO_ENTROPY: zext_cause_kind_t = LinkCauseKind::NoEntropy as
 /// build or the open takes; the number is the document's line, where one is told.
 #[cfg(feature = "call-cause")]
 pub const ZEXT_CAUSE_CONFIG: zext_cause_kind_t = LinkCauseKind::Config as u8;
+/// A file the program named could not be read, the system's number for it told, or is empty where it
+/// may not be, with no number.
+#[cfg(feature = "call-cause")]
+pub const ZEXT_CAUSE_FILE: zext_cause_kind_t = LinkCauseKind::File as u8;
 /// Another failure; its number says which.
 pub const ZEXT_LINK_CAUSE_OTHER: zext_link_cause_kind_t = LinkCauseKind::Other as u8;
 
@@ -500,6 +504,7 @@ mod tests {
             (ZEXT_CAUSE_TOO_LONG, LinkCauseKind::TooLong),
             (ZEXT_CAUSE_NO_ENTROPY, LinkCauseKind::NoEntropy),
             (ZEXT_CAUSE_CONFIG, LinkCauseKind::Config),
+            (ZEXT_CAUSE_FILE, LinkCauseKind::File),
         ] {
             assert_eq!(kind.code(), code);
         }

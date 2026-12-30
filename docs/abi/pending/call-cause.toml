@@ -7,11 +7,12 @@ what its peer sent (ZEXT_LINK_CAUSE_PROTOCOL, 18). ZEXT_LINK_CAUSE_ANSWER_LOST (
 whose peer opened and whose last answer did not come: another dial is answered anew.
 ZEXT_LINK_CAUSE_OLD_SESSION (20) is one whose peer still held a session of a node that is gone and
 had this node's address: the dial ended it, and another is answered.
-ZEXT_CAUSE_* takes 64 to 73, the causes of a call: among them ZEXT_CAUSE_TOO_LONG (71), what the
+ZEXT_CAUSE_* takes 64 to 74, the causes of a call: among them ZEXT_CAUSE_TOO_LONG (71), what the
 call states is longer than the library carries, a key past what the session holds or bytes past what one message does, and ZEXT_CAUSE_NO_ENTROPY (72),
 no random bytes were given to open a session or a link with, which z_open and an endpoint tell.
 ZEXT_CAUSE_CONFIG (73) is what the program stated and the library does not take, with the line of a
-config's document. zext_transport_failed takes _NAME_NOT_FOUND, _SECURE and _NO_SOCKET of a program's own stack
+config's document, and ZEXT_CAUSE_FILE (74) a file the program named that could not be read, with the
+system's number. zext_transport_failed takes _NAME_NOT_FOUND, _SECURE and _NO_SOCKET of a program's own stack
 and refuses the rest with Z_EINVAL, as it did while no kind had their numbers. The new kinds are told
 in builds with the call-cause capability (ZEXT_FEATURE_CALL_CAUSE), off unless named: without it a
 link's end is told as _CLOSED_BY_PEER or _OTHER, as before.
