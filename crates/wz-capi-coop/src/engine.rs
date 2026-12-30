@@ -26467,7 +26467,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     if over {
                                         #[cfg(wz_owes_answers)]
                                         tx.asks_no_more(sender);
-                                        return group::GroupAsked::Unwritten;
+                                        return asked;
                                     }
                                     again = true;
                                     if asking.is_none() {
@@ -26477,11 +26477,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 }
                                 asked
                             });
-                        // The get no group took by its own deadline is refused as one no link took.
-                        #[cfg(all(wz_send_waits, not(wz_one_link)))]
-                        if over && made == group::GroupAsked::Unwritten {
-                            unsent = Some(unsent_refusal(None));
-                        }
                         // The issue ends by the get's deadline while it waits for a group too.
                         #[cfg(all(wz_send_waits, not(wz_one_link)))]
                         if let Some(wait) = asking.as_mut().filter(|_| again) {
@@ -26519,8 +26514,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             #[cfg(not(all(wz_send_waits, not(wz_one_link))))]
                             let full = made == group::GroupAsked::NoRoom;
                             if full {
-                                // Refused where no other leg goes out, as a link with no room
-                                // refuses it.
+                                // Refused where no other leg goes out, as one no link took by its
+                                // own deadline or within its wait is.
                                 unsent = Some(unsent_refusal(None));
                             }
                             if full || made == group::GroupAsked::Unwritten {
