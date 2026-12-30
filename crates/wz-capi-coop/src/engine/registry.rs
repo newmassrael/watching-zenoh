@@ -4284,7 +4284,7 @@ pub(super) fn name_token<Abi: EngineCallbacks, Rec: RowParts>(
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
 ) -> bool {
     use wz_session_core::declare::remote::{named_token, named_token_key};
-    use wz_session_core::wire_id::{entity_sender, sender_entity_id};
+    use wz_session_core::wire_id::{entity_sender, sender_entity_id, sender_tag};
     use wz_session_core::wireexpr_resolve::ComposeRoom;
     let (sender, declare) = (record.sender(), record.view());
     let (Some(place), Some(node)) = (faces.get(at), Rec::node_at(faces, at, sender)) else {
@@ -4299,7 +4299,7 @@ pub(super) fn name_token<Abi: EngineCallbacks, Rec: RowParts>(
     let spaces = spaces
         .mapping_spaces_of(record, &app.tables)
         .from_sender(sender);
-    let now = sender_entity_id(sender, id);
+    let (now, sender) = (sender_entity_id(sender, id), sender_tag(sender));
     let tokens = place.row.peer.tokens();
     let says = |held: u64| Rec::node_at(faces, at, entity_sender(held)).as_ref() == Some(&node);
     let mut held = tokens.iter();

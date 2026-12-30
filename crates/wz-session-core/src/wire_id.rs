@@ -81,9 +81,9 @@ pub const fn entity_sender(id: u64) -> u64 {
 }
 
 /// The mark on the tag of a group's member that no number of it which it declared no key by is read in
-/// this session's list of keys (`group-key-form`): it said another list, or the group reads the
-/// numbers of no member that says none. A bit past the tag's own, so what a table holds its
-/// declarations under ([`sender_peer_key`], [`sender_entity_id`]) does not change with it.
+/// this session's list of keys (`group-key-form`): it said another list, or nothing yet. A bit past
+/// the tag's own, so what a table holds its declarations under ([`sender_peer_key`],
+/// [`sender_entity_id`]) does not change with it.
 #[cfg(feature = "group-key-form")]
 pub const HOLDS_NO_LIST: u64 = 1 << 32;
 
