@@ -136,6 +136,8 @@ struct Group {
     puts: [usize; 2],
     alive: [bool; 2],
     now_ms: u64,
+    /// When the event that goes on began.
+    from_ms: u64,
     /// Since when a token on each key is held of a node under no name it gave.
     unnamed: [Option<u64>; 2],
     trace: Vec<String>,
@@ -180,6 +182,7 @@ impl Group {
             puts: [0; 2],
             alive: [false; 2],
             now_ms: 0,
+            from_ms: 0,
             unnamed: [None; 2],
             trace: Vec::new(),
             verbose: false,
@@ -313,6 +316,7 @@ impl Group {
     fn does(&mut self, does: Does) -> Result<(), String> {
         self.trace.push(format!("{does:?}"));
         self.turns.passes(1_300);
+        self.from_ms = self.now_ms;
         self.now_ms += EVENT_MS;
         let mut own = [0; 2];
         match does {
@@ -541,8 +545,9 @@ impl Group {
                 let holds = |node: &Node| {
                     node.at.is_some() && !node.unheard && node.tokens.iter().any(|t| t.1 == key)
                 };
-                let over = self.unnamed[key]
-                    .is_some_and(|since| self.now_ms - since >= ANSWERS_IN_MS - EVENT_MS);
+                // One the event itself left without a name had all of it to be named in.
+                let since = self.unnamed[key].unwrap_or(self.from_ms);
+                let over = self.now_ms - since >= ANSWERS_IN_MS - EVENT_MS;
                 let heard = |at: usize| {
                     let node = &self.nodes[at];
                     let ends = |id: &u64| over && node.before.contains(id);

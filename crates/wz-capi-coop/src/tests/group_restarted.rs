@@ -387,8 +387,8 @@ fn what_a_silent_node_declared_stands_where_a_join_of_it_came_late() {
                 turns.turn_of(3, 1);
             };
             let lasts = |ms: u64| {
-                for _ in 0..ms / 250 {
-                    turns.for_ms(250);
+                for _ in 0..ms / 100 {
+                    turns.for_ms(100);
                     says(&[wz_session_core::wire_const::T_MID_KEEP_ALIVE]);
                 }
             };
