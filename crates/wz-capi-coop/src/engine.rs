@@ -4488,6 +4488,14 @@ pub(crate) struct Takes {
     /// The turns of a close's drain that left it waiting for a link's room (`Session::drain_links`).
     #[cfg(all(feature = "std", any(feature = "listen", feature = "group")))]
     pub(crate) drain_waits: core::sync::atomic::AtomicUsize,
+    /// The times a close offered its links and groups what they hold, and looked at what they are owed
+    /// past that (`Session::write_rows_left`).
+    pub(crate) last_offers: core::sync::atomic::AtomicUsize,
+    pub(crate) last_looks: core::sync::atomic::AtomicUsize,
+    /// The links the session counted what it held for as it let go of them
+    /// (`Session::count_what_stays`).
+    #[cfg(feature = "link-facts")]
+    pub(crate) stays_counted: core::sync::atomic::AtomicUsize,
     /// The rounds a thread that let go of the links of a closed session waited for their peers in
     /// (`Session::let_go_links`): a driver's turn waits in none (`Session::driven_close`).
     #[cfg(feature = "std")]

@@ -111,10 +111,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn write_each_left(&self, given_us: u64) -> u64 {
         let mut wait = LinksWait::begun_at(self.read_out_clock_us(), given_us);
         loop {
+            #[cfg(test)]
+            self.takes.last_offers.fetch_add(1, Ordering::Relaxed);
             self.offer_rows();
             if wait.looked && !self.links_owe() {
                 break;
             }
+            #[cfg(test)]
+            self.takes.last_looks.fetch_add(1, Ordering::Relaxed);
             match self.look_at_owed(&mut wait) {
                 NextLook::Now => {}
                 NextLook::After(us) => {
@@ -430,6 +434,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !closes && !Self::face_is_owed(face) {
             return;
         }
+        #[cfg(test)]
+        self.takes.stays_counted.fetch_add(1, Ordering::Relaxed);
         let at = face.at();
         let tx = &actions.link.tx;
         tx.sends_nowhere(|| {
