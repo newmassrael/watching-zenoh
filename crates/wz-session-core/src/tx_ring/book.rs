@@ -501,6 +501,16 @@ mod tests {
         book.hand_back(3, 12, 16, Marked::of(0, Carried::messages(1)));
         book.drop_unwritten(3);
         assert_eq!(book.take_unwritten(), lost(1, 1));
+        for (carried, frames) in [(Carried::NONE, 0), (Carried::messages(0), 1)] {
+            assert_eq!(book.reserve(16, 4), Some((0, 0)));
+            book.hand_back(0, 0, 4, Marked::of(0, carried));
+            book.drop_unwritten(0);
+            assert_eq!(
+                book.take_unwritten(),
+                lost(frames, 0),
+                "a part of a message is lost in its frame, and a KeepAlive is no loss"
+            );
+        }
         assert_eq!(book.reserve(16, 16), Some((0, 0)), "every place is free");
         book.leave(0, 0, 0);
         assert_eq!(

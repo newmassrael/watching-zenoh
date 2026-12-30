@@ -1444,23 +1444,25 @@ fn a_send_through_a_stale_handle_is_writer_gone_and_closes_the_gate() {
 /// and a written one is not: a frame the driver dropped as past what one write holds, which leaves
 /// the link open, and a frame handed over once the link was retired, whose writer reads as gone.
 /// Handed straight to the seam every frame leaves by, so no window or gate of a send stands
-/// between. Turned red by a cause the emit does not count, or by a written frame counted.
+/// between. One that carries nothing of a message, a handshake's, is no loss. Turned red by a cause
+/// the emit does not count, or by a written frame or one of no message counted.
 #[cfg(all(feature = "link-loss-count", feature = "codec-push", wz_emits_bytes))]
 #[test]
 fn a_frame_the_link_did_not_write_is_counted_lost_on_it() {
     let (actions, link) = bundle();
-    let emit = || {
+    let message = crate::link::Carried::messages(1);
+    let emit = |carried| {
         actions.tx.emit_on_link(
             &actions.link.tx,
             &[0x04],
             None,
             Reliability::Reliable,
             crate::qos::Priority::Data,
-            crate::transport_tx::Handover::Queued,
+            crate::transport_tx::Handover::Queued(carried),
             crate::transport_tx::RouteGroup::default(),
         );
     };
-    emit();
+    emit(message);
     assert_eq!(link.written.load(Ordering::SeqCst), 1, "CONTROL: written");
     assert_eq!(
         actions.link_lost_frames_at(0),
@@ -1475,12 +1477,13 @@ fn a_frame_the_link_did_not_write_is_counted_lost_on_it() {
 
     actions.open_without_handshake();
     link.oversize.store(true, Ordering::SeqCst);
-    emit();
+    emit(message);
+    emit(crate::link::Carried::NONE);
     assert_eq!(link.written.load(Ordering::SeqCst), 1, "nothing written");
     assert_eq!(
         actions.link_lost_frames_at(0),
         Some(1),
-        "the frame the driver dropped"
+        "the frame of a message the driver dropped, and not the handshake's"
     );
     assert!(
         actions.link.tx.transport_available.is_open(),
@@ -1489,7 +1492,7 @@ fn a_frame_the_link_did_not_write_is_counted_lost_on_it() {
 
     link.oversize.store(false, Ordering::SeqCst);
     assert!(actions.link.tx.place().retire(), "the live link retired");
-    emit();
+    emit(message);
     assert_eq!(
         actions.link_lost_frames_at(0),
         Some(2),
@@ -1539,7 +1542,7 @@ fn a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone() {
             None,
             Reliability::Reliable,
             crate::qos::Priority::Data,
-            crate::transport_tx::Handover::Queued,
+            crate::transport_tx::Handover::Queued(crate::link::Carried::NONE),
             crate::transport_tx::RouteGroup::default(),
         );
         assert_eq!(
@@ -11327,7 +11330,7 @@ fn hand_frame(
         None,
         class,
         priority,
-        crate::transport_tx::Handover::Queued,
+        crate::transport_tx::Handover::Queued(crate::link::Carried::NONE),
     );
     #[cfg(not(wz_emits_bytes))]
     {
@@ -13680,7 +13683,7 @@ mod link_stamps {
                 None,
                 class,
                 priority,
-                crate::transport_tx::Handover::Queued,
+                crate::transport_tx::Handover::Queued(crate::link::Carried::NONE),
                 crate::transport_tx::RouteGroup::default(),
             );
             actions.link.tx.transmitted.spoke()

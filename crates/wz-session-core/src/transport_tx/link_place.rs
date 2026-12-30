@@ -76,7 +76,8 @@ impl<'r, 'a, R: SessionRuntime> LinkWire<'r, 'a, R> {
     }
 
     /// What the batch offered now carries, for the link that is handed it.
-    #[cfg(wz_link_keeps)]
+    // A build that only lends hands its ring's records alone, which say it themselves.
+    #[cfg(not(all(wz_ring_place, feature = "tx-lend-only")))]
     fn carried(&self) -> crate::link::Carried {
         #[cfg(feature = "link-loss-count")]
         {
@@ -122,7 +123,7 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
             #[cfg(wz_link_keeps)]
             let hand = super::Handover::Offered(self.carried());
             #[cfg(not(wz_link_keeps))]
-            let hand = super::Handover::Queued;
+            let hand = super::Handover::Queued(self.carried());
             let sent = self
                 .route
                 .send_wire(datagram, channel(reliable), priority, hand);
@@ -1079,7 +1080,7 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
                 #[cfg(wz_link_keeps)]
                 let hand = super::Handover::Offered(self.carried());
                 #[cfg(not(wz_link_keeps))]
-                let hand = super::Handover::Queued;
+                let hand = super::Handover::Queued(self.carried());
                 let sent = self.route.emit(
                     link,
                     &[],
@@ -1110,11 +1111,7 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
             {
                 lease.give_back();
                 #[cfg(feature = "link-loss-count")]
-                crate::runtime_cell::WordCell::fetch_add(
-                    &link.lost,
-                    1,
-                    core::sync::atomic::Ordering::Relaxed,
-                );
+                link.count_lost_frame();
                 let _ = self.route.tx.refuse(crate::link::LinkDropCause::NoTxSlot);
                 Ok((PlaceOffer::Failed, Led::Lost))
             }
@@ -1193,7 +1190,7 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
             Some(&mut lease as &mut dyn super::LentFrame),
             reliability,
             priority,
-            super::Handover::Queued,
+            super::Handover::Queued(self.carried()),
         );
         #[cfg(feature = "fragment-pacing")]
         self.route.hold_paced_due(link, &*driver);

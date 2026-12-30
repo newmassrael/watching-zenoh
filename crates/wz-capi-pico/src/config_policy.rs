@@ -1597,13 +1597,17 @@ fn document_refused_for(why: core::fmt::Arguments<'_>) -> ZResult {
     Z_ERR_CONFIG_INVALID_VALUE
 }
 
-/// `code`, the answer of a door whose document's file the system did not read, for its number
-/// `native`, told in the log and in the call's cause.
+/// `code`, the answer of a door whose document's file holds nothing, or which the system did not read
+/// for its number `native`, told in the log and in the call's cause.
 #[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
 #[cold]
 #[inline(never)]
 fn file_unread(code: ZResult, native: i32) -> ZResult {
-    wz_session_core::diag_warn!("the document's file cannot be read (native {native})");
+    if code == Z_ERR_CONFIG_INVALID_VALUE {
+        wz_session_core::diag_warn!("the document's file is empty");
+    } else {
+        wz_session_core::diag_warn!("the document's file cannot be read (native {native})");
+    }
     #[cfg(feature = "call-cause")]
     {
         use crate::call_cause::{because, Why};
@@ -2165,6 +2169,9 @@ pub unsafe extern "C" fn zext_config_apply_file(
             )),
             ReadRefused::NoMemory => Z_ERR_SYSTEM_OUT_OF_MEMORY,
         })?;
+        if bytes.is_empty() {
+            return Err(file_unread(Z_ERR_CONFIG_INVALID_VALUE, 0));
+        }
         apply_document(state, &bytes)
     })
 }
