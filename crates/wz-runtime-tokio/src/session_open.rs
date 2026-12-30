@@ -3151,15 +3151,6 @@ impl MeshDialTarget {
         }
     }
 
-    /// The endpoint's own `#`-tail retry span, where its shape carries one
-    /// (the IP family's; the other shapes re-dial at the global policy).
-    pub fn retry(&self) -> Option<&wz_session_core::locator::LocatorRetry> {
-        match &self.locator {
-            AnyLocator::Ip(parsed) => parsed.retry.as_deref(),
-            _ => None,
-        }
-    }
-
     /// The socket address, for the IP family alone: what a peer tag or a
     /// multilink bind reads where only an address can answer.
     pub fn ip_addr(&self) -> Option<std::net::SocketAddr> {
@@ -7467,7 +7458,7 @@ mod tests {
             let locator = parse_any_locator(stated).expect("parses");
             let plan = mesh_dial_plan(locator).expect("has a key");
             assert_eq!(
-                plan.retry().and_then(|retry| retry.period_init_ms),
+                plan.locator.retry().and_then(|retry| retry.period_init_ms),
                 Some(20),
                 "{stated}"
             );
@@ -7721,7 +7712,11 @@ mod tests {
         assert_eq!(
             parse_any_locator(&advertised),
             Ok(AnyLocator::Unixsock(
-                wz_session_core::locator::UnixsockEndpoint { path, qos: None }
+                wz_session_core::locator::UnixsockEndpoint {
+                    path,
+                    qos: None,
+                    retry: None
+                }
             )),
         );
         drop(listener);

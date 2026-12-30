@@ -1231,7 +1231,45 @@ fn pem_source(
     Ok(None)
 }
 
-/// R2496 — the four per-endpoint retry overrides from the CONFIG span.
+/// A retry key of an endpoint's config whose value does not fit it, for the leaf of each shape to
+/// answer as its own refusal.
+struct UnfitRetry {
+    key: &'static str,
+    value: String,
+}
+
+impl From<UnfitRetry> for LocatorParseError {
+    fn from(UnfitRetry { key, value }: UnfitRetry) -> Self {
+        Self::BadConfigValue { key, value }
+    }
+}
+
+impl From<UnfitRetry> for SerialLocatorError {
+    fn from(UnfitRetry { key, value }: UnfitRetry) -> Self {
+        Self::BadConfigValue { key, value }
+    }
+}
+
+impl From<UnfitRetry> for UnixsockLocatorError {
+    fn from(UnfitRetry { key, value }: UnfitRetry) -> Self {
+        Self::BadConfigValue { key, value }
+    }
+}
+
+impl From<UnfitRetry> for UnixpipeLocatorError {
+    fn from(UnfitRetry { key, value }: UnfitRetry) -> Self {
+        Self::BadConfigValue { key, value }
+    }
+}
+
+impl From<UnfitRetry> for VsockLocatorError {
+    fn from(UnfitRetry { key, value }: UnfitRetry) -> Self {
+        Self::BadConfigValue { key, value }
+    }
+}
+
+/// R2496 — the four per-endpoint retry overrides from the CONFIG span, the one reading of them for
+/// an endpoint of every shape, which each leaf keeps and [`AnyLocator::retry`] answers.
 ///
 /// Each key follows this module's rule: an UNKNOWN key is forward-compat and
 /// dropped, while a KNOWN key whose value does not fit its shape is REFUSED
@@ -1249,7 +1287,7 @@ fn pem_source(
 /// all-`None` (see [`LocatorRetry`]'s size note). This is the ONE place that
 /// can make that decision, because it is the only one that sees the whole span
 /// at once: every consumer downstream would have to re-derive `is_empty`.
-fn parse_retry(config: &str) -> Result<Option<Box<LocatorRetry>>, LocatorParseError> {
+fn parse_retry(config: &str) -> Result<Option<Box<LocatorRetry>>, UnfitRetry> {
     let parsed = LocatorRetry {
         period_init_ms: parse_config_u64(config, LOCATOR_RETRY_PERIOD_INIT_MS_KEY)?,
         period_max_ms: parse_config_u64(config, LOCATOR_RETRY_PERIOD_MAX_MS_KEY)?,
@@ -1268,12 +1306,12 @@ fn parse_retry(config: &str) -> Result<Option<Box<LocatorRetry>>, LocatorParseEr
 
 /// R2950 — `key=<true|false>` from the CONFIG span. Refused otherwise, as its
 /// numeric siblings refuse a value that does not parse.
-fn parse_config_bool(config: &str, key: &'static str) -> Result<Option<bool>, LocatorParseError> {
+fn parse_config_bool(config: &str, key: &'static str) -> Result<Option<bool>, UnfitRetry> {
     match lookup_param(config, key).filter(|v| !v.is_empty()) {
         None => Ok(None),
         Some("true") => Ok(Some(true)),
         Some("false") => Ok(Some(false)),
-        Some(value) => Err(LocatorParseError::BadConfigValue {
+        Some(value) => Err(UnfitRetry {
             key,
             value: value.to_string(),
         }),
@@ -1281,31 +1319,23 @@ fn parse_config_bool(config: &str, key: &'static str) -> Result<Option<bool>, Lo
 }
 
 /// `key=<u64>` from the CONFIG span.
-fn parse_config_u64(config: &str, key: &'static str) -> Result<Option<u64>, LocatorParseError> {
+fn parse_config_u64(config: &str, key: &'static str) -> Result<Option<u64>, UnfitRetry> {
     match lookup_param(config, key).filter(|v| !v.is_empty()) {
         None => Ok(None),
-        Some(value) => {
-            value
-                .parse::<u64>()
-                .map(Some)
-                .map_err(|_| LocatorParseError::BadConfigValue {
-                    key,
-                    value: value.to_string(),
-                })
-        }
+        Some(value) => value.parse::<u64>().map(Some).map_err(|_| UnfitRetry {
+            key,
+            value: value.to_string(),
+        }),
     }
 }
 
 /// `key=<f64>` from the CONFIG span, stored as bits (see [`LocatorRetry`]).
-fn parse_config_factor_bits(
-    config: &str,
-    key: &'static str,
-) -> Result<Option<u64>, LocatorParseError> {
+fn parse_config_factor_bits(config: &str, key: &'static str) -> Result<Option<u64>, UnfitRetry> {
     match lookup_param(config, key).filter(|v| !v.is_empty()) {
         None => Ok(None),
         Some(value) => match value.parse::<f64>() {
             Ok(f) if f.is_finite() => Ok(Some(f.to_bits())),
-            _ => Err(LocatorParseError::BadConfigValue {
+            _ => Err(UnfitRetry {
                 key,
                 value: value.to_string(),
             }),
@@ -1656,6 +1686,8 @@ pub struct SerialEndpoint {
     /// `?`-metadata span, as [`ParsedLocator::qos`]: upstream reads it off any
     /// endpoint, a serial one included, when the link's QoS state is built.
     pub qos: Option<Box<LocatorQosMetadata>>,
+    /// The retry overrides of the endpoint's own config, as [`ParsedLocator::retry`].
+    pub retry: Option<Box<LocatorRetry>>,
 }
 
 impl SerialEndpoint {
@@ -1698,6 +1730,9 @@ pub enum SerialLocatorError {
     // `match` arm for it reads as handling a case that cannot happen.
     /// A config value (the baud rate, or a pin) is not a valid `u32`.
     BadNumber(String),
+    /// A retry key of the config whose value does not fit it, as
+    /// [`LocatorParseError::BadConfigValue`].
+    BadConfigValue { key: &'static str, value: String },
 }
 
 /// Parse a zenoh serial locator into a [`SerialEndpoint`].
@@ -1732,6 +1767,7 @@ pub fn parse_serial_locator(locator: &str) -> Result<SerialEndpoint, SerialLocat
         baudrate: read.baudrate,
         options: read.options,
         qos: parse_qos_metadata(read.metadata),
+        retry: parse_retry(split_locator_parts(locator).config)?,
     })
 }
 
@@ -1766,6 +1802,8 @@ pub struct UnixsockEndpoint {
     pub path: String,
     /// R2945 — the endpoint's QoS metadata, as [`ParsedLocator::qos`].
     pub qos: Option<Box<LocatorQosMetadata>>,
+    /// The retry overrides of the endpoint's own config, as [`ParsedLocator::retry`].
+    pub retry: Option<Box<LocatorRetry>>,
 }
 
 /// Why a `unixsock-stream/...` locator string did not parse.
@@ -1775,6 +1813,9 @@ pub enum UnixsockLocatorError {
     NotUnixsockScheme,
     /// The path (after the scheme) is empty (`unixsock-stream/`).
     EmptyPath,
+    /// A retry key of the config whose value does not fit it, as
+    /// [`LocatorParseError::BadConfigValue`].
+    BadConfigValue { key: &'static str, value: String },
 }
 
 const UNIXSOCK_SCHEME: &str = "unixsock-stream";
@@ -1811,6 +1852,7 @@ pub fn parse_unixsock_locator(locator: &str) -> Result<UnixsockEndpoint, Unixsoc
     Ok(UnixsockEndpoint {
         path: path.to_string(),
         qos: parse_qos_metadata(parts.metadata),
+        retry: parse_retry(parts.config)?,
     })
 }
 
@@ -1855,6 +1897,8 @@ pub struct UnixpipeEndpoint {
     pub file_mask: Option<u32>,
     /// R2945 — the endpoint's QoS metadata, as [`ParsedLocator::qos`].
     pub qos: Option<Box<LocatorQosMetadata>>,
+    /// The retry overrides of the endpoint's own config, as [`ParsedLocator::retry`].
+    pub retry: Option<Box<LocatorRetry>>,
 }
 
 /// Why a `unixpipe/...` locator string did not parse.
@@ -1865,8 +1909,8 @@ pub enum UnixpipeLocatorError {
     /// The path (after the scheme) is empty (`unixpipe/`).
     EmptyPath,
     /// R2363 — a config key whose value this leaf understands the SHAPE of and
-    /// this value does not fit: today only `#file_mask=<n>` (not a `u32`).
-    /// Carries the key so a message can name it; an unknown key is still
+    /// this value does not fit: `#file_mask=<n>` (not a `u32`) and the
+    /// retry keys. Carries the key so a message can name it; an unknown key is still
     /// ignored rather than rejected, which is the forward-compat rule the
     /// shared `lookup_param` states (a private helper, so named in a code span
     /// rather than linked).
@@ -1885,6 +1929,7 @@ pub fn parse_unixpipe_locator(locator: &str) -> Result<UnixpipeEndpoint, Unixpip
         path: read.path.to_string(),
         file_mask: read.file_mask,
         qos: parse_qos_metadata(read.metadata),
+        retry: parse_retry(split_locator_parts(locator).config)?,
     })
 }
 
@@ -1973,6 +2018,8 @@ pub struct VsockEndpoint {
     pub port: u32,
     /// R2945 — the endpoint's QoS metadata, as [`ParsedLocator::qos`].
     pub qos: Option<Box<LocatorQosMetadata>>,
+    /// The retry overrides of the endpoint's own config, as [`ParsedLocator::retry`].
+    pub retry: Option<Box<LocatorRetry>>,
 }
 
 /// Why a `vsock/<CID>:<PORT>` locator string did not parse.
@@ -1987,6 +2034,9 @@ pub enum VsockLocatorError {
     BadCid(String),
     /// The PORT token is neither `VMADDR_PORT_ANY`, `-1`, nor a `u32`.
     BadPort(String),
+    /// A retry key of the config whose value does not fit it, as
+    /// [`LocatorParseError::BadConfigValue`].
+    BadConfigValue { key: &'static str, value: String },
 }
 
 const VSOCK_SCHEME: &str = "vsock";
@@ -2027,6 +2077,7 @@ pub fn parse_vsock_locator(locator: &str) -> Result<VsockEndpoint, VsockLocatorE
         cid: parse_vsock_cid(cid_str)?,
         port: parse_vsock_port(port_str)?,
         qos: parse_qos_metadata(parts.metadata),
+        retry: parse_retry(parts.config)?,
     })
 }
 
@@ -2174,6 +2225,21 @@ impl AnyLocator {
             AnyLocator::Unixsock(unixsock) => unixsock.qos.as_deref(),
             AnyLocator::Unixpipe(unixpipe) => unixpipe.qos.as_deref(),
             AnyLocator::Vsock(vsock) => vsock.qos.as_deref(),
+        }
+    }
+
+    /// The retry overrides this endpoint states in its own config, whatever its shape: upstream
+    /// reads them off every endpoint
+    /// (`commons/zenoh-config/src/connection_retry.rs` @ `if let Some(endpoint) = endpoint {`).
+    /// Exhaustive as [`Self::qos_metadata`] is.
+    pub fn retry(&self) -> Option<&LocatorRetry> {
+        match self {
+            AnyLocator::Ip(ip) => ip.retry.as_deref(),
+            AnyLocator::Named { retry, .. } => retry.as_deref(),
+            AnyLocator::Serial(serial) => serial.retry.as_deref(),
+            AnyLocator::Unixsock(unixsock) => unixsock.retry.as_deref(),
+            AnyLocator::Unixpipe(unixpipe) => unixpipe.retry.as_deref(),
+            AnyLocator::Vsock(vsock) => vsock.retry.as_deref(),
         }
     }
 }
@@ -2338,12 +2404,14 @@ mod tests {
                 baudrate: 115_200,
                 options: SerialOptions::default(),
                 qos: None,
+                retry: None,
             },
             SerialEndpoint {
                 target: SerialTarget::Pins { tx: 12, rx: 13 },
                 baudrate: 9_600,
                 options: SerialOptions::default(),
                 qos: None,
+                retry: None,
             },
             // R2704 — a NON-DEFAULT row, and it is the one that makes this test
             // grade the renderer rather than the parser. With defaults only,
@@ -2359,6 +2427,7 @@ mod tests {
                     release_on_close: false,
                 },
                 qos: None,
+                retry: None,
             },
         ] {
             let locator =
@@ -3587,6 +3656,7 @@ mod tests {
                 baudrate: rate_read(115200),
                 options: SerialOptions::default(),
                 qos: None,
+                retry: None,
             })
         );
     }
@@ -3602,6 +3672,7 @@ mod tests {
                 baudrate: SERIAL_DEFAULT_BAUDRATE,
                 options: SerialOptions::default(),
                 qos: None,
+                retry: None,
             })
         );
         // ...and the ANTI-VACUITY half: a MALFORMED value is still refused, so
@@ -3681,6 +3752,7 @@ mod tests {
             Ok(UnixsockEndpoint {
                 path: "/tmp/zenoh.sock".to_string(),
                 qos: None,
+                retry: None,
             })
         );
     }
@@ -3693,6 +3765,7 @@ mod tests {
                 path: "/tmp/wz.pipe".to_string(),
                 file_mask: None,
                 qos: None,
+                retry: None,
             })
         );
     }
@@ -3710,6 +3783,7 @@ mod tests {
                 path: "/tmp/wz.pipe".to_string(),
                 file_mask: Some(511),
                 qos: None,
+                retry: None,
             })
         );
         // Alongside another config key, in either order — the shared `;` list
@@ -3720,6 +3794,7 @@ mod tests {
                 path: "/tmp/wz.pipe".to_string(),
                 file_mask: Some(416),
                 qos: None,
+                retry: None,
             })
         );
     }
@@ -3735,6 +3810,7 @@ mod tests {
                 path: "/tmp/wz.pipe".to_string(),
                 file_mask: None,
                 qos: None,
+                retry: None,
             })
         );
     }
@@ -3757,6 +3833,7 @@ mod tests {
                 path: "/tmp/wz.pipe".to_string(),
                 file_mask: None,
                 qos: None,
+                retry: None,
             })
         );
     }
