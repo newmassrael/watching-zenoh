@@ -376,7 +376,10 @@ pub(crate) use group::GROUP_CHAINS;
     test,
     feature = "group",
     feature = "app-transport",
-    feature = "liveliness"
+    any(
+        feature = "liveliness",
+        all(feature = "multicast-send-hold", feature = "threads", not(wz_one_lock))
+    )
 ))]
 pub(crate) use group::GROUP_TICK_MS;
 #[cfg(feature = "group")]
