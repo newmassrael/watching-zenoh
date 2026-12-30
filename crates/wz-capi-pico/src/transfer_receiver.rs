@@ -308,6 +308,14 @@ pub struct zext_transfer_counts_t {
 const _: () = {
     use core::mem::{offset_of, size_of};
     assert!(offset_of!(zext_transfer_counts_t, completed) == 8);
+    assert!(offset_of!(zext_transfer_counts_t, superseded) == 16);
+    assert!(offset_of!(zext_transfer_counts_t, timed_out) == 24);
+    assert!(offset_of!(zext_transfer_counts_t, reset) == 32);
+    assert!(offset_of!(zext_transfer_counts_t, duplicates) == 40);
+    assert!(offset_of!(zext_transfer_counts_t, late) == 48);
+    assert!(offset_of!(zext_transfer_counts_t, refused) == 56);
+    assert!(offset_of!(zext_transfer_counts_t, not_intact) == 64);
+    assert!(offset_of!(zext_transfer_counts_t, not_segment) == 72);
     assert!(offset_of!(zext_transfer_counts_t, unslotted) == 80);
     assert!(size_of::<zext_transfer_counts_t>() == 88);
 };
