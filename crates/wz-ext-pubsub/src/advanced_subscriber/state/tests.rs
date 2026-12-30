@@ -2740,17 +2740,18 @@ fn asked_for_the_rest(state: &mut State, mut answer: impl FnMut(&mut State, u64)
 fn histories_longer_than_the_hold_back_are_whole_for_every_publisher_of_a_node() {
     const PUT: u64 = 40;
     let time = |publisher: u64, nth: u64| 10 * nth + publisher + 1;
+    let of = |publisher: u64, nth: u64| on_key(publisher, timestamped(time(publisher, nth), 0));
     // The caches one after another, each from its oldest on.
     let answer = |state: &mut State, put: u64| {
         for publisher in 0..3 {
             for nth in 0..put {
-                let _ = state.ingest(timestamped(time(publisher, nth), 0), false, NOW);
+                let _ = state.ingest(of(publisher, nth), false, NOW);
             }
         }
     };
     let live = |state: &mut State, nth: u64| {
         for publisher in 0..3 {
-            let _ = state.ingest(timestamped(time(publisher, nth), 0), true, NOW);
+            let _ = state.ingest(of(publisher, nth), true, NOW);
         }
     };
     for overflow in [Overflow::EvictOldest, Overflow::RefuseNew] {
@@ -2784,6 +2785,13 @@ fn histories_longer_than_the_hold_back_are_whole_for_every_publisher_of_a_node()
             });
         }
     }
+}
+
+/// `sample` as the publisher `publisher` of its node puts it, on a key of its own.
+#[cfg(feature = "engine-host")]
+fn on_key(publisher: u64, mut sample: Sample) -> Sample {
+    sample.keyexpr = alloc::format!("demo/data/{publisher}");
+    sample
 }
 
 /// Whether `heard` is each of `put` samples of each of `publishers`, once and in its publisher's order.
@@ -2824,7 +2832,7 @@ fn histories_go_on_as_they_come_once_the_hold_back_is_full() {
     // The caches one after another, from the sample `from` to `to` of what they answer in all.
     let answer = |state: &mut State, publishers: u64, from: u64, to: u64| {
         for at in from..to.min(publishers * PUT) {
-            let sample = long(time(at / PUT, at % PUT));
+            let sample = on_key(at / PUT, long(time(at / PUT, at % PUT)));
             let _ = state.ingest(sample, false, NOW);
         }
     };
@@ -2836,6 +2844,7 @@ fn histories_go_on_as_they_come_once_the_hold_back_is_full() {
                 ("one get", |state, answer, all| answer(state, 0, all)),
                 ("two gets at once", |state, answer, all| {
                     state.global_pending_queries += 1;
+                    state.note_get(NOW);
                     for at in 0..all {
                         answer(state, at, at + 1);
                         if at >= all / 4 {
@@ -2848,6 +2857,7 @@ fn histories_go_on_as_they_come_once_the_hold_back_is_full() {
                 ("cut short and asked again", |state, answer, all| {
                     answer(state, 0, all * 2 / 3);
                     state.global_pending_queries += 1;
+                    state.note_get(NOW);
                     let _ = state.ended_beside_others();
                     answer(state, 0, all);
                 }),
@@ -2858,10 +2868,11 @@ fn histories_go_on_as_they_come_once_the_hold_back_is_full() {
                         format!("{overflow:?}, {publishers} publishers, {named}, {live} live");
                     full_of(64, &long(0), |state, _, _| {
                         state.global_pending_queries = 1;
+                        state.note_get(NOW);
                         state.overflow = overflow;
                         let heard = heard_of(state);
                         for nth in PUT - live..PUT {
-                            let _ = state.ingest(long(time(0, nth)), true, NOW);
+                            let _ = state.ingest(on_key(0, long(time(0, nth))), true, NOW);
                         }
                         let answer = |state: &mut State, from, to| {
                             answer(state, publishers, from, to);
@@ -2886,18 +2897,24 @@ fn histories_go_on_as_they_come_once_the_hold_back_is_full() {
     }
 }
 
-/// Where the times handed on outgrow their half of the hold-back the rest is let go of and asked for
-/// again, and all is handed on once. Turned red by a sample handed on with no note of it, by one an
-/// answer to the second asking hands on again, or by notes that take the room of what is held.
+/// Where the keys of the samples handed on outgrow their half of the hold-back the rest is let go of and
+/// asked for again, and all is handed on once. Turned red by a sample handed on with no note of it, by
+/// one an answer to the second asking hands on again, or by notes that take the room of what is held.
 #[cfg(feature = "engine-host")]
 #[test]
-fn a_history_whose_times_outgrow_their_room_is_asked_for_again_and_whole() {
-    const PUT: u64 = 400;
-    let time = |publisher: u64, nth: u64| 10 * nth + publisher + 1;
+fn a_history_whose_keys_outgrow_their_room_is_asked_for_again_and_whole() {
+    const PUBLISHERS: u64 = 600;
+    const PUT: u64 = 2;
+    let time = |publisher: u64, nth: u64| 1000 * nth + publisher + 1;
     let answer = |state: &mut State| {
-        for publisher in 0..3 {
+        for publisher in 0..PUBLISHERS {
             for nth in 0..PUT {
-                let _ = state.ingest(timestamped(time(publisher, nth), 0), false, NOW);
+                let mut sample = on_key(publisher, timestamped(time(publisher, nth), 0));
+                if (publisher, nth) == (PUBLISHERS - 1, PUT - 1) {
+                    // One that takes the room of many, kept for being the last.
+                    sample.payload = Sample::new_put("demo/data", vec![7; 1000]).payload;
+                }
+                let _ = state.ingest(sample, false, NOW);
             }
         }
     };
@@ -2906,10 +2923,11 @@ fn a_history_whose_times_outgrow_their_room_is_asked_for_again_and_whole() {
         let heard = heard_of(state);
         answer(state);
         let early = heard.lock().unwrap().len() as u64;
-        assert!(0 < early && early < 2 * PUT, "{early}");
+        assert!(0 < early && early < PUBLISHERS, "{early}");
         let asked = asked_for_the_rest(state, |state, _| answer(state));
-        assert!(asked > 0);
-        each_publisher_heard_whole(&heard_from(&heard, 0), 3, PUT, time);
+        // Each asking brings about as many as there is room for.
+        assert!((1..PUBLISHERS * PUT / 16).contains(&asked), "{asked}");
+        each_publisher_heard_whole(&heard_from(&heard, 0), PUBLISHERS, PUT, time);
         assert_eq!(state.unattributed_losses(), 0);
     });
 }
