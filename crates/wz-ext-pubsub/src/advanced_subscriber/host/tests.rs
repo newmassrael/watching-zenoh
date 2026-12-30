@@ -5370,7 +5370,8 @@ fn a_publisher_asked_for_a_hole_waits_for_every_history_too() {
 /// A publisher's node that gave all of its answer ends the wait of its own publishers, numbered or not,
 /// while another node's answer to the same get is out: what they kept and put goes on, and one of them
 /// whose token stood and that brought nothing is asked by itself. The CONTROL is another node's answer,
-/// which ends none of it. Turned red by a wait that ends with the get.
+/// which ends none of it. Turned red by a wait that ends with the get, or by a token told after it that
+/// waits for the get again (`State::joins_every`).
 #[test]
 fn a_node_heard_whole_ends_its_own_publishers_wait() {
     let [other, own] = [0x0C, 0x02].map(|zid| SessionZid::new(&[zid]).unwrap());
@@ -5398,6 +5399,13 @@ fn a_node_heard_whole_ends_its_own_publishers_wait() {
         script.answered.lock().unwrap().push(own);
         tell_room(&script, false);
         assert_eq!(*delivered.lock().unwrap(), [5], "numbered {numbered}");
+        // Word of what it declared may come after its answer.
+        let token = if numbered {
+            format!("demo/data/@adv/pub/{}/7/_", publisher_hex())
+        } else {
+            timestamped_token()
+        };
+        token_stood(&script, &token);
         script.callback(0)(&of(6).record());
         assert_eq!(*delivered.lock().unwrap(), [5, 6], "nothing holds it");
         assert_eq!(script.get_count(), gets);
@@ -5420,6 +5428,39 @@ fn a_node_heard_whole_ends_its_own_publishers_wait() {
     script.reply(1, 0, &reply(4, 14));
     script.end_leg(1, 0);
     assert_eq!(*delivered.lock().unwrap(), [14]);
+}
+
+/// What a publisher put goes on within one limit of a get and an eighth, where no node answers for it:
+/// the get it is asked by itself, once every publisher's history ran out of its time, has no whole limit
+/// of its own where samples are held already. Turned red by a get that begins the wait anew (`State::take_detected`).
+#[test]
+fn a_publisher_no_node_answers_for_holds_its_samples_for_one_limit() {
+    let limit = get_timeout();
+    let mut late = Vec::new();
+    for (numbered, first) in [(true, true), (true, false), (false, true), (false, false)] {
+        let script = Script::new(1);
+        let (_subscriber, delivered, _) = told_of_room(&script);
+        let (mut put, mut token) = (sample(5, 15), timestamped_token());
+        if numbered {
+            token = format!("demo/data/@adv/pub/{}/7/_", publisher_hex());
+        } else {
+            put.source_info = None;
+            put.timestamp = wz_session_core::sample::TimestampHint::new(5 << 32, &[0x02]);
+        }
+        if first {
+            token_stood(&script, &token);
+        }
+        script.callback(0)(&put.record());
+        if !first {
+            token_stood(&script, &token);
+        }
+        script.time_comes(limit);
+        script.time_comes(limit + limit / 8);
+        if *delivered.lock().unwrap() != [15] {
+            late.push((numbered, first));
+        }
+    }
+    assert!(late.is_empty(), "numbered, its token first: {late:?}");
 }
 
 /// A source's job whose start its engine refuses is not taken as started: the next history end

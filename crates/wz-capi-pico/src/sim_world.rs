@@ -1828,6 +1828,25 @@ impl World {
         let _ = self.steps_no_more(node);
     }
 
+    /// Step `node`'s session, one [`Self::stops`] stopped, in the turns again: a program whose callback
+    /// stood and returned.
+    #[cfg(all(
+        not(wz_additional_apart),
+        feature = "config-policy",
+        feature = "advanced",
+        feature = "query",
+        feature = "replay-cache",
+        feature = "local-queryable",
+        feature = "local-subscriber"
+    ))]
+    pub(crate) fn steps_again(&self, node: &Node) {
+        self.state().stepped.push(Stepped {
+            session: node.key(),
+            by: None,
+            drives: None,
+        });
+    }
+
     /// Take `node`'s session out of what the turns step: the thread that stepped it.
     fn steps_no_more(&self, node: &Node) -> Option<Hand> {
         let key = node.key();
