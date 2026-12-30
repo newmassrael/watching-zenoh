@@ -237,6 +237,8 @@ fn reply_code(staged: Result<(), wz_session_core::query_sink::ReplyError>) -> ZR
         // No call of the query runs on this thread and no keep of it is held: a loaned query
         // answered from another thread, or after its callback returned.
         Err(wz_session_core::query_sink::ReplyError::NoQuery) => crate::result::Z_ERR_GENERIC,
+        // The session's close came first: answered as every call on a closed session is.
+        Err(wz_session_core::query_sink::ReplyError::SessionClosed) => Z_ERR_SESSION_CLOSED,
         Err(_) => Z_ERR_TRANSPORT_TX_FAILED,
     }
 }
@@ -1875,6 +1877,11 @@ pub(crate) mod tests {
         assert_eq!(
             reply_code(Err(ReplyError::NoQuery)),
             crate::result::Z_ERR_GENERIC
+        );
+        assert_eq!(
+            reply_code(Err(ReplyError::SessionClosed)),
+            Z_ERR_SESSION_CLOSED,
+            "a reply the session's close overtook"
         );
         assert_eq!(reply_code(Ok(())), Z_OK);
     }
