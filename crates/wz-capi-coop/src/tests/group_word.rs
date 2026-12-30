@@ -29,7 +29,7 @@ use wz_session_core::wireexpr_resolve::id_and_suffix;
 use wz_session_core_test_support as fx;
 
 use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP};
-use super::group_wire::{hand_in_from, params, walk_datagram};
+use super::group_wire::{hand_in_from, params, walk_datagram, Ask};
 use crate::engine::GroupRead;
 use crate::EngineHold;
 
@@ -94,11 +94,10 @@ enum Does {
     CutTwice,
 }
 
-/// An ask a node heard and has not answered.
+/// An ask a node heard and has not answered, and the key it is on.
 #[derive(Clone)]
 struct Asked {
-    id: u64,
-    tokens: bool,
+    ask: Ask,
     key: Option<String>,
 }
 
@@ -142,6 +141,9 @@ struct Group {
     nodes: [Node; NODES],
     /// Whose row each address is the last word of, as the session was told it.
     whose: [Option<usize>; 3],
+    /// Whether the nodes are zenoh-pico's: each says the tokens it holds again as it opens its
+    /// transport at an address, and answers the ask for them made where one may be lost
+    /// ([`Ask::again`]) nothing. The others answer that one, and say none as they open.
     replays: bool,
     read: usize,
     seen: usize,
@@ -228,14 +230,14 @@ impl Group {
         self.sends(node, &join);
     }
 
-    fn says(&mut self, node: usize, id: u64, key: usize, asked: Option<u64>) {
+    fn says(&mut self, node: usize, id: u64, key: usize, asked: Option<Ask>) {
         if self.is_heard(node) {
             self.nodes[node].fresh.push(id);
             self.nodes[node].before.retain(|said| *said != id);
         } else if asked.is_none() {
             self.misses(node);
         }
-        self.declares(node, token(id, key, asked));
+        self.declares(node, token(id, key, asked.and_then(Ask::named)));
     }
 
     /// Whether the session reads what `node` says next.
@@ -246,11 +248,11 @@ impl Group {
             && u64::from(self.nodes[node].next) >= self.waits_for(at)
     }
 
-    /// The session does not hear what `node` says of a token now: it is asked for them only where it was
-    /// let go of, and what a loss told gone is not told there again.
+    /// The session does not hear what `node` says of a token now: it asks for them again, which one of
+    /// zenoh-pico's reads nothing of, and what a loss told gone is not told there again.
     fn misses(&mut self, node: usize) {
         let node = &mut self.nodes[node];
-        node.untold |= !node.unheard;
+        node.untold |= self.replays || !node.unheard;
         node.let_go.clear();
     }
 
@@ -576,20 +578,15 @@ impl Group {
                     let Some(NetworkMessage::Interest(interest)) = message else {
                         return;
                     };
-                    let Some(body) =
-                        interest_body(&interest.header_c_or_f).filter(|_| interest.c())
-                    else {
+                    let ask = Ask::of(&interest).filter(|ask| !(self.replays && ask.again));
+                    let Some((ask, body)) = ask.zip(interest_body(&interest.header_c_or_f)) else {
                         return;
                     };
                     let key = body.keyexpr.as_option().map(|key| {
                         let (_, suffix) = id_and_suffix(&key.body);
                         suffix.unwrap_or_default().to_owned()
                     });
-                    node.asked.push(Asked {
-                        id: interest.interest_id,
-                        tokens: body.to(),
-                        key,
-                    });
+                    node.asked.push(Asked { ask, key });
                 });
             }
         }
@@ -597,14 +594,14 @@ impl Group {
     }
 
     fn answers(&mut self, node: usize) {
-        for ask in core::mem::take(&mut self.nodes[node].asked) {
-            if ask.tokens && ask.key.is_none() && self.is_heard(node) {
+        for Asked { ask, key: on } in core::mem::take(&mut self.nodes[node].asked) {
+            if ask.tokens && on.is_none() && self.is_heard(node) {
                 self.nodes[node].untold = false;
             }
             for (id, key) in self.nodes[node].tokens.clone() {
                 let meets = |asked: &String| keyexpr_intersects(asked, KEYS[key]);
-                if ask.tokens && ask.key.as_ref().is_none_or(meets) {
-                    self.says(node, id, key, Some(ask.id));
+                if ask.tokens && on.as_ref().is_none_or(meets) {
+                    self.says(node, id, key, Some(ask));
                 }
             }
             self.declares(node, fx::declare_envelope_decl_final_with_interest(ask.id));
@@ -780,7 +777,7 @@ impl Group {
                 };
                 let whose = whose.map(|node| nodes[node]);
                 let debt = (row.taken, row.step, row.why, row.beats);
-                let debt = (debt, row.doubted);
+                let debt = (debt, row.doubted, row.tokens);
                 (at.map(|at| ats[at]), whose, debt, ahead)
             })
             .collect();
@@ -808,14 +805,16 @@ impl Group {
         }
         (whose, told).hash(&mut into);
         let asks = self.nodes.iter().flat_map(|n| n.asked.iter());
-        let latest = asks.map(|asked| asked.id).max();
+        let latest = asks.map(|asked| asked.ask.id).max();
         let mut said: Vec<_> = self
             .nodes
             .iter()
             .enumerate()
             .map(|(at, node)| {
                 let asked = node.asked.iter();
-                let asked: Vec<_> = asked.map(|a| (latest.unwrap() - a.id, a.tokens)).collect();
+                let asked: Vec<_> = asked
+                    .map(|a| (latest.unwrap() - a.ask.id, a.ask.tokens, a.ask.again))
+                    .collect();
                 let tokens = node.tokens.iter();
                 let tokens: Vec<_> = tokens
                     .map(|t| {
@@ -883,8 +882,7 @@ fn every() -> Vec<Does> {
     every
 }
 
-/// Walk every way: `replays` is whether a node says the tokens it holds again as it opens its
-/// transport at an address, as zenoh-pico's does. A way that goes wrong is walked again, and all of
+/// Walk every way of two nodes, zenoh-pico's or not ([`Group::replays`]). A way that goes wrong is walked again, and all of
 /// it told.
 fn walks_every_way(replays: bool) {
     let every = every();
@@ -932,8 +930,9 @@ fn walks_every_way(replays: bool) {
     assert!(walks > 10_000, "the ways fork: {walks}");
 }
 
-/// Of two nodes that say nothing of what they hold as they open again, the session is told what
-/// stands of what it heard, never one gone that does, and owes nothing at rest. Turned red by a token taken for its
+/// Of two nodes that say nothing of what they hold as they open again, and all of it as they are asked
+/// for what a lost datagram bore, the session is told what stands, never one gone that does, and owes
+/// nothing at rest. Turned red by a token taken for its
 /// node's last where another address or node holds the key (`registry::name_token`), by what
 /// a node declared gone on with no ask for it (`MulticastDispatcher::note_handed_on`), by what it
 /// did not say again kept (`MemberRows::unheard_of`), by what a loss told gone let go of
@@ -943,8 +942,8 @@ fn every_way_of_two_nodes_is_told_as_they_stand() {
     walks_every_way(false);
 }
 
-/// The same of two that say the tokens they hold again as they open their transports, as
-/// zenoh-pico's do. Turned red as the walk beside it is, or by a token said again at another address
+/// The same of two that say the tokens they hold again as they open their transports and to no ask of
+/// what a lost datagram bore, as zenoh-pico's do: what they said in one stays unknown. Turned red as the walk beside it is, or by a token said again at another address
 /// told anew (`pinned::said_by_node`).
 #[test]
 fn every_way_of_two_nodes_that_say_it_all_as_they_open_is_told_as_they_stand() {

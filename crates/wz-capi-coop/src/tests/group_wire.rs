@@ -114,6 +114,45 @@ pub(super) fn asks_what_stands(
     asked.c() && (asked.f() || of_all)
 }
 
+/// An Interest that asks a member to say what it holds.
+#[cfg(feature = "liveliness")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Ask {
+    pub(super) id: u64,
+    /// Whether for its tokens, among others or alone.
+    pub(super) tokens: bool,
+    /// Whether it is the one a session makes its group where it may have missed something of a token:
+    /// zenoh-pico's members answer it nothing, and wz's say their tokens again with no id of an
+    /// Interest, and the end of the answer.
+    pub(super) again: bool,
+}
+
+#[cfg(feature = "liveliness")]
+impl Ask {
+    /// `None` for an Interest of what is to come alone, and for the end of one.
+    pub(super) fn of(
+        asked: &wz_session_core::transport_profile::owned::InterestOwned,
+    ) -> Option<Self> {
+        let body = wz_session_core::interest_build::interest_body(&asked.header_c_or_f)?;
+        let every_token = body.to() && !body.su() && !body.qu() && !body.ke();
+        let again = !asked.c()
+            && asked.f()
+            && every_token
+            && body.keyexpr.as_option().is_none()
+            && asked.interest_id >> 31 == 1;
+        (asked.c() || again).then_some(Self {
+            id: asked.interest_id,
+            tokens: body.to(),
+            again,
+        })
+    }
+
+    /// The Interest a token said in answer names.
+    pub(super) fn named(self) -> Option<u64> {
+        (!self.again).then_some(self.id)
+    }
+}
+
 /// Hand `each` what `datagram` carries: `None` for a JOIN, and each network message of its
 /// frame.
 pub(super) fn walk_datagram(datagram: &[u8], mut each: impl FnMut(Option<NetworkMessage>)) {
