@@ -4555,9 +4555,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// Have the entity `declare` names held under the name its member gives it
-    /// (`registry::name_entity`), before it is read. Whether that member took back a token by an id that
-    /// names none it was heard to say: no word of it says which, so none ends. One that gives another
-    /// token the id of one held is asked for what it declares.
+    /// (`registry::name_entity`), before it is read. Whether that member takes back by it what no word of
+    /// it says it holds, so nothing ends: a token by an id that names none it was heard to say, or what
+    /// its node said at an address it was met at since. Where nothing says what the node holds, it is
+    /// asked for what it declares.
     #[cfg(feature = "group")]
     #[inline]
     fn names_none(
@@ -4585,34 +4586,29 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if !by_key && names(id) {
             return false;
         }
-        let another = if by_key {
-            // Among those of its own address its key finds it.
-            group.notes.stands_beside(sender)
-        } else {
-            names(wz_session_core::declare::remote::nameless(id))
-                || match taken_back {
-                    true => kind == DeclKind::Token,
-                    false => group.notes.stands_beside(sender),
-                }
-        };
+        // One said by its key is found by it among those of its own address, and a token taken back by
+        // an id of none may be one no word of it said.
+        let another = (taken_back && !by_key && kind == DeclKind::Token)
+            || (!by_key && names(wz_session_core::declare::remote::nameless(id)))
+            || group.notes.stands_beside(sender);
         if !another {
             return false;
         }
         #[cfg(feature = "liveliness")]
         let again = group.notes.says_tokens_again(sender);
-        let asks = super::registry::name_entity(
+        let named = super::registry::name_entity(
             &mut core.app,
             &mut core.faces,
             at,
             declare,
+            group.notes.is_met_last(sender),
             #[cfg(feature = "liveliness")]
             again,
         );
-        #[cfg(feature = "liveliness")]
-        if asks && !taken_back {
+        if named.asks {
             group.notes.note_owed(sender);
         }
-        asks && taken_back
+        named.spent
     }
 
     /// Whether the token handed last waits for its id ([`DeclareCame::id_held`]), told once.

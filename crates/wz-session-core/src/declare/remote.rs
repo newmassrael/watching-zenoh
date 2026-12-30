@@ -3829,8 +3829,9 @@ mod tests {
     /// it; one on a key it holds none on goes under the greatest id left it, and what a link's peer
     /// declares so goes past every member's. A member that starts again says none of them till it says
     /// it again. Turned red by the first row on the key found whatever it says
-    /// (`RemoteDeclPeer::sourced_id`), or by one left heard as its member starts again
-    /// (`RemoteDeclPeer::mark_member_unheard`).
+    /// (`RemoteDeclPeer::sourced_id`), by one left heard as its member starts again
+    /// (`RemoteDeclPeer::mark_member_unheard`), or by none given once the least of its ids is held
+    /// (`RemoteDeclPeer::free_id`).
     #[cfg(all(
         feature = "session-multicast",
         feature = "codec-frame",
@@ -3865,6 +3866,13 @@ mod tests {
             "CONTROL: another member's"
         );
         assert_eq!(by_key(&peer, 0, "one"), Err(Some(SOURCED_ID_BASE)));
+        let spare = of(SPARE);
+        assert!(peer.bind(keys, kind, spare, "least", said).is_some());
+        assert_eq!(
+            by_key(&peer, 1, "two"),
+            Err(Some(of(u64::MAX - 1))),
+            "the least of its ids is held, and the greatest that is free is given"
+        );
         peer.mark_member_unheard(keys, 1);
         let unheard = peer.least_unheard(keys, kind, of(u64::MAX)..=of(u64::MAX));
         assert_eq!(unheard, Some(of(u64::MAX)));

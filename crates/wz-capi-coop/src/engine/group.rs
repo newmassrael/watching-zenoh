@@ -6530,6 +6530,15 @@ impl<
         member_tag(table.row_beside(member_row(sender)?, member_row(after))?)
     }
 
+    /// Whether the node of the member tagged `sender` was met last at the address it says this from
+    /// (`MulticastDispatcher::is_met_last`). Under the session's lock.
+    #[cold]
+    pub(super) fn is_met_last(&self, sender: u64) -> bool {
+        member_row(sender)
+            .zip(self.member_table())
+            .is_none_or(|(row, table)| table.is_met_last(row))
+    }
+
     /// The tag of the member that sends from `addr`. Under the session's lock.
     pub(super) fn tag_at(&self, addr: core::net::SocketAddr) -> Option<u64> {
         member_tag(self.member_table()?.row_of(addr)?)
@@ -6769,9 +6778,9 @@ impl<
     }
 
     /// The member whose records are handed under the tag `sender` declared a token by the id of
-    /// another it held: it is asked as [`Self::note_handed_on`] says, where nothing is asked of it
-    /// yet (`MulticastDispatcher::note_owed`). Under the session's lock.
-    #[cfg(feature = "liveliness")]
+    /// another it held, or named what its node said elsewhere at an address that is not its last: it is
+    /// asked as [`Self::note_handed_on`] says, where nothing is asked of it yet
+    /// (`MulticastDispatcher::note_owed`). Under the session's lock.
     #[cold]
     pub(super) fn note_owed(&self, sender: u64) {
         if let Some((row, table)) = member_row(sender).zip(self.member_table()) {

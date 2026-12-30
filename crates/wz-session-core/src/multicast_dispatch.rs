@@ -679,7 +679,7 @@ struct Standing {
     /// The row the debt of the member's node is held in, which it is for as long as the node stands
     /// anywhere, whichever members stand in that row meanwhile ([`MulticastDispatcher::debt_of`]).
     debt: u16,
-    /// [`Self::BESIDE`] and [`Self::OVER`], and in a row that remembers a member let go of what it
+    /// [`Self::BESIDE`], [`Self::OVER`] and [`Self::LAST`], and in a row that remembers a member let go of what it
     /// showed ([`NodeDebt::shown`]).
     kept: AtomicU8,
 }
@@ -697,6 +697,9 @@ impl Standing {
     /// The life the node was in before at this address is over, which the host has yet to act on
     /// ([`MulticastDispatcher::next_overdue`]).
     const OVER: u8 = 1 << 1;
+    /// Of a node that stands at more than one address: it was met here last, or began again here since.
+    /// What it says at any other may be of a life before ([`MulticastDispatcher::is_met_last`]).
+    const LAST: u8 = 1 << 2;
 
     /// Of a row no member stands in, which remembers one that showed `shown`, or none and 0.
     const fn left(shown: u8) -> Self {
@@ -726,11 +729,16 @@ impl Standing {
 
     /// What the member the row remembers showed.
     fn shown(&self) -> u8 {
-        self.kept.load(Ordering::Relaxed) & !(Self::BESIDE | Self::OVER)
+        self.kept.load(Ordering::Relaxed) & !(Self::BESIDE | Self::OVER | Self::LAST)
     }
 
     fn is(&self, word: u8) -> bool {
         self.kept.load(Ordering::Relaxed) & word != 0
+    }
+
+    fn has(&self, word: u8) {
+        let kept = self.kept.load(Ordering::Relaxed) | word;
+        self.kept.store(kept, Ordering::Relaxed);
     }
 
     fn has_no(&self, word: u8) {
@@ -777,8 +785,7 @@ impl Standing {
     /// The life the node was in before is over: the host lets go of what it said here.
     fn former_over(&self) {
         self.former.store(0, Ordering::Relaxed);
-        let kept = self.kept.load(Ordering::Relaxed) | Self::OVER;
-        self.kept.store(kept, Ordering::Relaxed);
+        self.has(Self::OVER);
     }
 
     /// Whether it is over, told once.
@@ -1350,6 +1357,8 @@ pub struct RowRead {
     pub waits: bool,
     /// Whether what its node declared ends by its answer alone.
     pub doubted: bool,
+    /// Whether the member stands and its node was met here last ([`MulticastDispatcher::is_met_last`]).
+    pub last: bool,
 }
 
 /// The next number of the DEFAULT conduit's reliable channel a JOIN states: its own, or that
@@ -3781,6 +3790,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 tokens: debt.histories.load(Ordering::Relaxed),
                 waits: peer.stands() && (debt.owed() || debt.at() == NodeDebt::LOST),
                 doubted: debt.is_doubted(),
+                last: peer.stands() && (!debt.many || peer.standing.is(Standing::LAST)),
             }
         })
     }
@@ -3807,6 +3817,27 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let zid = peer.rx.zid()?;
         let next = |&at: &usize| at != row && after.is_none_or(|after| at > after);
         self.addresses_of(zid).find(next)
+    }
+
+    /// The node that stands at row `row` was met there last of its addresses.
+    fn met_last(&self, row: usize) {
+        let peer = self.standing_at(row).filter(|peer| self.debt_of(peer).many);
+        let Some((peer, zid)) = peer.and_then(|peer| Some((peer, peer.rx.zid()?))) else {
+            return;
+        };
+        for other in self.addresses_of(zid).filter_map(|at| self.peers.get(at)) {
+            other.standing.has_no(Standing::LAST);
+        }
+        peer.standing.has(Standing::LAST);
+    }
+
+    /// Whether what the member at row `row` says is of the life its node is in, as far as the addresses
+    /// tell: the node stands at this one alone, or was met here last. Nothing on the wire says of a word
+    /// from another whether that life said it, or one before whose word came late.
+    #[cold]
+    pub fn is_met_last(&self, row: usize) -> bool {
+        self.standing_at(row)
+            .is_none_or(|peer| !self.debt_of(peer).many || peer.standing.is(Standing::LAST))
     }
 
     /// The rows of the addresses the node `zid` stands at.
@@ -4303,6 +4334,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     if let Some(debt) = self.debt_at(idx) {
                         self.begins(debt, beats, true);
                     }
+                    self.met_last(idx);
                 }
                 let Some(peer) = self.peers.get_mut(idx) else {
                     return JoinMet {
@@ -4453,6 +4485,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 } else if remembers {
                     self.owes_join.next.hears(NextAsk::TOOK_OVER);
                 }
+                self.met_last(idx);
                 if let Some(debt) = self.debt_at(idx) {
                     let asks = debt.asks();
                     let beats = self.owes_join.again.beats();
@@ -5269,7 +5302,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// What the node of the member at row `row` declared is held no more as it said it, and is owed
     /// where it is not in the time it has to answer already: it declared a token by the id of another
-    /// it held, and so numbers them anew. Whether it is asked for as [`Self::note_handed_on`] says.
+    /// it held, and so numbers them anew, or named what it said elsewhere at an address that is not its
+    /// last ([`Self::is_met_last`]). Whether it is asked for as [`Self::note_handed_on`] says.
     #[cold]
     pub fn note_owed(&self, row: usize) -> bool {
         let owes = self
@@ -10229,6 +10263,38 @@ mod tests {
         assert_eq!(beside(&d, SRC_C), None);
         meets(&mut d, SRC_A, lease_ms + 1_002);
         assert_eq!(beside(&d, SRC_C), d.row_of(SRC_A), "met at one more");
+    }
+
+    /// What a node says is of the life it is in at the address it was met at last, or began again at since,
+    /// and at none of the others; at whichever it stands at alone. Where that one ended first and more than
+    /// one is left, none is. The CONTROL is one address. Turned red by a mark left at the address before
+    /// (`MulticastDispatcher::met_last`), or by a JOIN of the life it is in that moves it.
+    #[test]
+    fn a_node_is_in_the_life_it_was_met_in_last() {
+        let lease_ms = sn0().lease_ms;
+        let mut d = running_dispatcher::<3>(lease_ms);
+        let at = |next| JoinBaseline {
+            next_sn_reliable: next,
+            ..sn0()
+        };
+        let last = |d: &MulticastDispatcher<3>| {
+            [SRC_A, SRC_B, SRC_C].map(|src| d.row_of(src).is_some_and(|row| d.is_met_last(row)))
+        };
+        let _ = d.ingest_join(ZID_A, SRC_A, at(0), 0);
+        assert_eq!(last(&d), [true, false, false], "CONTROL");
+        let _ = d.ingest_join(ZID_A, SRC_A, at(4), 100);
+        let _ = d.ingest_join(ZID_A, SRC_B, at(0), 1_000);
+        assert_eq!(last(&d), [false, true, false]);
+        let _ = d.ingest_join(ZID_A, SRC_A, at(4), 1_100);
+        assert_eq!(last(&d), [false, true, false], "it goes on at the first");
+        let _ = d.ingest_join(ZID_A, SRC_A, at(0), 1_200);
+        assert_eq!(last(&d), [true, false, false], "it began again there");
+        let _ = d.ingest_join(ZID_A, SRC_C, at(0), 2_000);
+        assert_eq!(last(&d), [false, false, true]);
+        assert!(d.close_by_src_with(SRC_C, |_| {}));
+        assert_eq!(last(&d), [false; 3], "the last of three ended");
+        assert!(d.close_by_src_with(SRC_A, |_| {}));
+        assert_eq!(last(&d), [false, true, false], "it stands at one");
     }
 
     /// What a node said at an address that ended is asked for again by the lease where no answer ends it,
