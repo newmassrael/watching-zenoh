@@ -453,7 +453,7 @@ impl core::fmt::Display for EndpointRefusalTold<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(self.0.why.cause())?;
         #[cfg(feature = "call-cause")]
-        if self.0.cause.kind != self.0.why.link_cause().kind {
+        if self.0.cause != self.0.why.link_cause() {
             write!(f, " ({})", self.0.cause)?;
         }
         Ok(())
