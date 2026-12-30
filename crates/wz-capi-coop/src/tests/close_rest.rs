@@ -339,7 +339,8 @@ fn a_peer_that_stopped_before_the_close_is_waited_for_from_there() {
 /// Scene A of a close behind a full link: a put that may not be dropped waited in vain for a peer that
 /// takes nothing and says all the while that it lives, for longer than the lease the peer said and for
 /// less, and the close behind it waits for the peer all the same: every put the session took reaches
-/// it, and the Close behind them. The CONTROLs are that wait and the link, which stands after it.
+/// it, and the Close behind them, or the end of the stream alone in a build whose links keep no Close
+/// for a ring that is full (`close-tells-peers`). The CONTROLs are that wait and the link, which stands after it.
 /// The session opened long after its clock began to count, as on a host.
 /// Turned red by a close that reads when its peer last spoke on its clock's own epoch and not on its
 /// session's (`Session::tell_silences`), which counts the peer's silence from the last byte it took, or
@@ -396,10 +397,14 @@ fn scene_a_a_close_behind_a_refused_put_waits_for_a_peer_that_speaks() {
         sim.turns_to_rest();
         let sent: Vec<u32> = (0..).take(took).collect();
         assert_eq!(heard(&router), sent, "{case}, closed in {took_ms} ms");
-        assert!(
-            router.seen(|seen| seen.read_a_close),
-            "{case}, closed in {took_ms} ms"
-        );
+        if cfg!(feature = "close-tells-peers") {
+            assert!(
+                router.seen(|seen| seen.read_a_close),
+                "{case}, closed in {took_ms} ms"
+            );
+        } else {
+            assert!(router.ended(), "{case}, closed in {took_ms} ms");
+        }
         assert!(
             (STOPS_MS..LINGER_MS).contains(&took_ms),
             "{case}: closed in {took_ms} ms"
