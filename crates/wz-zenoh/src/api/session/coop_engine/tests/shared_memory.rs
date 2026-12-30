@@ -486,6 +486,51 @@ fn a_reply_in_shared_memory_is_the_sessions_own_getters_to_write_in_the_callback
     }
 }
 
+/// An error reply whose payload is a buffer of shared memory is the session's own getter's alone as
+/// the buffer while its callback runs, as upstream moves it there (`zenoh/src/api/session.rs` @
+/// `payload: mem::take(&mut e.payload).into(),`), and reaches another session as its bytes, as
+/// upstream's codec writes them (`commons/zenoh-codec/src/zenoh/err.rs` @
+/// `let bodec = Zenoh080Bounded::<u32>::new();`). Turned red by an error reply lent to the engine as its
+/// bytes, or one the getter's callback reads as such.
+#[test]
+fn an_error_reply_in_shared_memory_is_the_sessions_own_getters_as_the_buffer() {
+    const BODY: &[u8] = b"why the session cannot answer itself";
+    const KEY: &str = "lab/shm/own/error";
+    let linked = Linked::over(true, "");
+    let answers = Arc::new(Mutex::new(vec![linked.in_shm(BODY), linked.in_shm(BODY)]));
+    let _queryable = linked
+        .dialler
+        .declare_queryable(KEY)
+        .callback(move |query| {
+            let why = answers.lock().unwrap().pop().expect("one for each get");
+            query.reply_err(why).wait().expect("replies");
+        })
+        .wait()
+        .expect("declares");
+    linked.world.turns_to_rest();
+    for (who, session, as_what) in [
+        ("the session itself", &linked.dialler, Found::Writable),
+        ("its peer", &linked.listener, Found::Bytes),
+    ] {
+        let (teller, heard) = mpsc::channel();
+        let teller = Mutex::new(teller);
+        session
+            .get(KEY)
+            .callback(move |mut reply| {
+                let error = reply.result_mut().expect_err("an error, not a sample");
+                let whole = *error.payload().to_bytes() == *BODY;
+                let _ = teller
+                    .lock()
+                    .unwrap()
+                    .send((whole, found(error.payload_mut())));
+            })
+            .wait()
+            .expect("asks");
+        linked.world.turns_to_rest();
+        assert_eq!(told(&heard), [(true, as_what)], "{who}");
+    }
+}
+
 /// The value of the session's own get in a buffer of shared memory is not its queryable's to write in
 /// the callback, as upstream keeps the query beside every callback it clones it for
 /// (`zenoh/src/api/session.rs` @ `cb.call(query.clone());`), and is once the get returned, of a query its
