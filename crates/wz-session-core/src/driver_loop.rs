@@ -4282,13 +4282,6 @@ pub(crate) struct ChainFace<'a> {
 ))]
 impl<'a> ChainFace<'a> {
     /// The member of a group the chain is from; none for a link's.
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "storage-profile",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close"
-    ))]
     pub(crate) fn source(&self) -> Option<crate::session_zid::SessionZid> {
         self.source
     }
