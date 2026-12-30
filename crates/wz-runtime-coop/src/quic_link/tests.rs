@@ -68,6 +68,10 @@ impl StreamSocket for TestConnection {
 
     const WRITES_NOW: bool = true;
 
+    fn lost_cause_of(_: &()) -> wz_session_core::link::LostCause {
+        wz_session_core::link::LostCause::OsError(0)
+    }
+
     fn ends(&self) -> StreamEnds<'_> {
         StreamEnds::Quic {
             local: self.local,

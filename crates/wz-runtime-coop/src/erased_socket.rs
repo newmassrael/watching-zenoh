@@ -892,12 +892,14 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             #[cfg(any(
                 feature = "app-link",
                 feature = "multicast-send-hold",
+                wz_group_links,
                 wz_room_promises
             ))]
             wait_writable: datagram_wait_to_send::<S>,
             #[cfg(not(any(
                 feature = "app-link",
                 feature = "multicast-send-hold",
+                wz_group_links,
                 wz_room_promises
             )))]
             wait_writable: no_room,
@@ -1536,7 +1538,7 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     }
 
     /// Wait up to `timeout_us` for room on the stream (`StreamSocket::wait_writable`), or for the
-    /// datagram socket a group sends by to take another (`DatagramSocket::wait_to_send`).
+    /// socket a group's datagrams leave by to take another (`DatagramSocket::wait_to_send`).
     pub fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
         // SAFETY: as in `Self::wait_readable`.
         self.with_table(|table| unsafe { (table.wait_writable)(self.place(), timeout_us) })
@@ -2340,12 +2342,11 @@ unsafe fn stream_peer_common_name<S: StreamSocket>(
     unsafe { socket::<S>(place) }.peer_common_name(read);
 }
 
-/// A serial line's failure as the link acts on it: its link ends, for a failure the line names no
-/// number for.
+/// A serial line's failure as the link acts on it: its link ends, for the cause the line names.
 #[cfg(feature = "serial")]
-fn line_fault<S: SerialDevice>(_error: S::Error) -> SocketFault {
+fn line_fault<S: SerialDevice>(error: S::Error) -> SocketFault {
     SocketFault {
-        lost: Some(LostCause::OsError(0)),
+        lost: Some(S::lost_cause_of(&error)),
         lost_datagram: None,
     }
 }
@@ -2521,6 +2522,7 @@ unsafe fn datagram_times_out<S: DatagramSocket>(place: &SocketPlace) -> bool {
 #[cfg(any(
     feature = "app-link",
     feature = "multicast-send-hold",
+    wz_group_links,
     wz_room_promises
 ))]
 unsafe fn datagram_wait_to_send<S: DatagramSocket>(
@@ -2724,6 +2726,7 @@ unsafe fn no_expiry(_: &SocketPlace) -> Option<u64> {
 #[cfg(not(any(
     feature = "app-link",
     feature = "multicast-send-hold",
+    wz_group_links,
     wz_room_promises
 )))]
 unsafe fn no_room(_: &SocketPlace, _: u64) -> (bool, u64) {

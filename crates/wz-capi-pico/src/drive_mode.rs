@@ -59,7 +59,7 @@ pub(crate) enum Drive {
 #[cfg(feature = "config-drive")]
 impl Drive {
     /// The drive a C value names, `None` for one that names neither.
-    fn of(drive: zext_drive_t) -> Option<Self> {
+    pub(crate) fn of(drive: zext_drive_t) -> Option<Self> {
         match drive {
             ZEXT_DRIVE_LIBRARY => Some(Self::Library),
             ZEXT_DRIVE_APPLICATION => Some(Self::Application),

@@ -230,7 +230,7 @@ mod of_a_group {
         fn new(zid: u8) -> Self {
             let host = IpAddr::V4(Ipv4Addr::new(10, 0, 1, zid));
             let socket = SimUdpSocket::bind(SocketAddr::new(host, 7_500)).expect("a free port");
-            socket.send_to_group_of(GROUP_AT, false);
+            socket.send_to_group_of(GROUP_AT);
             Self { socket, zid }
         }
 
