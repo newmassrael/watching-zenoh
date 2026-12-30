@@ -4390,6 +4390,11 @@ pub(crate) struct Takes {
     /// between two of the issue's holds.
     #[cfg(all(feature = "query", feature = "std"))]
     pub(crate) mid_issue: crate::engine::once_call::OnceCall<Box<dyn FnOnce() + Send>>,
+    /// Set by a test: what a walk that hands a snapshot the tokens the session knows runs once after
+    /// the first it handed (`Session::hand_known_tokens`), with no lock held, as another thread may
+    /// between two of them.
+    #[cfg(all(feature = "liveliness-get", feature = "std"))]
+    pub(crate) mid_known_tokens: crate::engine::once_call::OnceCall<Box<dyn FnOnce() + Send>>,
     /// Set by a test: what a look that found the first dials answered runs once before it notes the
     /// opening over (`Session::settle_opening`), with no lock held, as another thread may ask a get
     /// then.
@@ -27690,6 +27695,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             drop(held);
             if let Some(call) = call {
                 self.call_get(pinned::GetHand::Reply(&reply, call));
+            }
+            #[cfg(all(test, feature = "std"))]
+            if let Some(run) = self.takes.mid_known_tokens.take() {
+                run();
             }
         }
     }
