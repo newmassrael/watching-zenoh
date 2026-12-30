@@ -1309,7 +1309,7 @@ impl LinksNotHonoured {
 impl core::fmt::Display for LinksNotHonoured {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(
-            "this engine does not limit an entity or a call to some of its links \
+            "this library does not limit an entity or a call to some of its links \
              (policy entity-link-restriction)",
         )
     }

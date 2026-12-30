@@ -1749,7 +1749,7 @@ fn a_profile_is_refused_in_these_words() {
         (
             r#""width": 32"#,
             r#""width": 24"#,
-            "/crc/width: a CRC width of 24 bits is not supported (the engine implements 8, 16, 32 \
+            "/crc/width: a CRC width of 24 bits is not supported (this library has 8, 16, 32 \
              and 64)",
         ),
         (
@@ -1950,7 +1950,7 @@ fn a_profile_is_refused_in_these_words() {
             refout: false,
             xorout: 0,
         })),
-        "a CRC width of 7 bits is not supported (the engine implements 8, 16, 32 and 64)",
+        "a CRC width of 7 bits is not supported (this library has 8, 16, 32 and 64)",
     ));
     assert_texts(&texts);
 }

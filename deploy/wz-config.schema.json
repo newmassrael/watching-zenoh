@@ -593,7 +593,7 @@
               "x-zext-wire": "visible"
             },
             "held-publish-drop": {
-              "description": "What a droppable publish is dropped on when it finds the session held by a send that waits on one of its faces, in a session that holds every face under one lock.",
+              "description": "What a droppable publish is dropped on when it finds the session held by a send that waits on one of its links, in a session that holds every link under one lock.",
               "enum": [
                 "held-faces",
                 "every-face"
@@ -835,7 +835,7 @@
               "x-zext-wire": "visible"
             },
             "interest-answer": {
-              "description": "Whether a session answers a peer's Interest on a unicast face.",
+              "description": "Whether a session answers a peer's Interest on a unicast link.",
               "enum": [
                 "off",
                 "on"
@@ -1358,7 +1358,7 @@
               "x-zext-wire": "visible"
             },
             "link-refusal": {
-              "description": "What a listening session tells a peer whose connection it has no room for: it holds as many links as max_faces admits, or no place or memory for another.",
+              "description": "What a listening session tells a peer whose connection it has no room for: it holds as many links as it takes, or has no place or memory for another.",
               "enum": [
                 "close-with-reason",
                 "fin"
@@ -1798,7 +1798,7 @@
               "x-zext-wire": "none"
             },
             "PLAN_SLOTS": {
-              "description": "The operations of a session of the C ABI that write to its faces at once: each decides what it sends under the session's lock into one of these slots, reserved when the session opens, and writes it to each face after the lock.",
+              "description": "The operations of a session of the C ABI that write to its links at once: each decides what it sends under the session's lock into one of these slots, reserved when the session opens, and writes it to each link after the lock.",
               "oneOf": [
                 {
                   "type": "integer",
@@ -2194,7 +2194,7 @@
               "x-zext-wire": "none"
             },
             "MAX_FACES": {
-              "description": "The faces a session that listens holds besides the one it dials: the links it accepts, those still in their handshake among them, and those it attaches.",
+              "description": "The links a session that listens holds besides the one it dials: those it accepts, the ones still in their handshake among them, and those it attaches.",
               "oneOf": [
                 {
                   "type": "integer",
@@ -2232,7 +2232,7 @@
               "x-zext-wire": "none"
             },
             "ROUTER_MAX_SUBSCRIBERS": {
-              "description": "The subscribers a node that routes holds for all its faces at once, those its clients declared and those its mesh neighbours sourced.",
+              "description": "The subscribers a node that routes holds for all its links at once, those its clients declared and those its mesh neighbours sourced.",
               "oneOf": [
                 {
                   "type": "integer",
@@ -2251,7 +2251,7 @@
               "x-zext-wire": "none"
             },
             "ROUTER_MAX_QUERYABLES": {
-              "description": "The queryables a node that routes holds for all its faces at once, those its clients declared and those its mesh neighbours sourced.",
+              "description": "The queryables a node that routes holds for all its links at once, those its clients declared and those its mesh neighbours sourced.",
               "oneOf": [
                 {
                   "type": "integer",
@@ -2270,7 +2270,7 @@
               "x-zext-wire": "none"
             },
             "ROUTER_MAX_TOKENS": {
-              "description": "The liveliness tokens a node that routes holds for all its faces at once, those its clients declared and those its mesh neighbours sourced.",
+              "description": "The liveliness tokens a node that routes holds for all its links at once, those its clients declared and those its mesh neighbours sourced.",
               "oneOf": [
                 {
                   "type": "integer",
@@ -2289,7 +2289,7 @@
               "x-zext-wire": "none"
             },
             "ROUTER_MAX_INTERESTS": {
-              "description": "The future interests a node that routes holds for all its faces at once, one row for each kind of declaration an interest asks for.",
+              "description": "The future interests a node that routes holds for all its links at once, one row for each kind of declaration an interest asks for.",
               "oneOf": [
                 {
                   "type": "integer",
@@ -2321,7 +2321,7 @@
               "x-zext-wire": "none"
             },
             "REASSEMBLY_CHAINS": {
-              "description": "How many buffers, each as long as PICO_FRAG_MAX_BYTES, the faces of a session whose policy reassembly-router is on share to rejoin fragmented messages in: one pool for the session, whatever its faces.",
+              "description": "How many buffers, each as long as PICO_FRAG_MAX_BYTES, the links of a session whose policy reassembly-router is on share to rejoin fragmented messages in: one pool for the session, whatever its links.",
               "oneOf": [
                 {
                   "type": "integer",
@@ -2895,7 +2895,7 @@
               "x-zext-wire": "none"
             },
             "HANDED_LEG_BYTES": {
-              "description": "How many bytes a session holds of the droppable publishes it owes its other faces when a publish finds the session held by a send that waits on one face: the publish is dropped on that face and kept, in room the session took at open, until whoever holds the session next sends it to the others.",
+              "description": "How many bytes a session holds of the droppable publishes it owes its other links when a publish finds the session held by a send that waits on one link: the publish is dropped on that link and kept, in room the session took at open, until whoever holds the session next sends it to the others.",
               "type": "integer",
               "minimum": 1,
               "maximum": 4294967295,

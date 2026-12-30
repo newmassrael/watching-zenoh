@@ -1204,7 +1204,7 @@ mod resident {
     fn an_open_leaves_the_rows_of_the_engines_own_tables_unwritten() {
         static ZERO: Recorded = Recorded::new(true);
         static WRITTEN: Recorded = Recorded::new(false);
-        const ROWS: [&str; 1] = ["engine rows"];
+        const ROWS: [&str; 1] = ["session rows"];
         let unwritten = pages_once_opened(&ZERO, &ROWS);
         assert!(unwritten[0].0 > 0, "CONTROL: whole pages: {unwritten:?}");
         assert_eq!(unwritten[0].1, 0, "a page of the rows is resident");

@@ -291,10 +291,10 @@ config WZ_LIMIT_PLAN_SLOTS
 	default 4
 	help
 	  The operations of a session of the C ABI that write to
-	  its faces at once: each decides what it sends under the session's lock into
+	  its links at once: each decides what it sends under the session's lock into
 	  one of these slots, reserved when the session opens, and writes it to each
-	  face after the lock. The program's threads that call the session at once are
-	  what fills them, not its faces. One that finds every slot taken waits for one,
+	  link after the lock. The program's threads that call the session at once are
+	  what fills them, not its links. One that finds every slot taken waits for one,
 	  with no bound and whatever its congestion control: none is refused or dropped
 	  for it.
 
@@ -1077,8 +1077,8 @@ config WZ_LIMIT_MAX_FACES
 	default 10 if WZ_LIMITS_ZENOH_PICO
 	default 1000
 	help
-	  The faces a session that listens holds besides the one it dials: the links it
-	  accepts, those still in their handshake among them, and those it attaches. A
+	  The links a session that listens holds besides the one it dials: those it
+	  accepts, the ones still in their handshake among them, and those it attaches. A
 	  link that arrives past it is closed unread. The cooperative engine lends each
 	  face its tables and each link its buffers from the session's memory when it
 	  opens, so a session may lower this and never raise it. The zenoh-pico
@@ -1102,41 +1102,41 @@ config WZ_LIMIT_ROUTER_MAX_SUBSCRIBERS
 	int "ROUTER_MAX_SUBSCRIBERS"
 	default 64
 	help
-	  The subscribers a node that routes holds for all its faces at once, those its
+	  The subscribers a node that routes holds for all its links at once, those its
 	  clients declared and those its mesh neighbours sourced. A declaration that
 	  would add one more is refused and counted: it is not held, not passed on,
-	  and its withdrawal finds nothing. A declaration of an id the face holds
+	  and its withdrawal finds nothing. A declaration of an id the link holds
 	  already changes no count and is taken.
 
 config WZ_LIMIT_ROUTER_MAX_QUERYABLES
 	int "ROUTER_MAX_QUERYABLES"
 	default 64
 	help
-	  The queryables a node that routes holds for all its faces at once, those its
+	  The queryables a node that routes holds for all its links at once, those its
 	  clients declared and those its mesh neighbours sourced. A declaration that
 	  would add one more is refused and counted: it is not held, not passed on,
-	  and its withdrawal finds nothing. A declaration of an id the face holds
+	  and its withdrawal finds nothing. A declaration of an id the link holds
 	  already changes no count and is taken.
 
 config WZ_LIMIT_ROUTER_MAX_TOKENS
 	int "ROUTER_MAX_TOKENS"
 	default 64
 	help
-	  The liveliness tokens a node that routes holds for all its faces at once, those its
+	  The liveliness tokens a node that routes holds for all its links at once, those its
 	  clients declared and those its mesh neighbours sourced. A declaration that
 	  would add one more is refused and counted: it is not held, not passed on,
-	  and its withdrawal finds nothing. A declaration of an id the face holds
+	  and its withdrawal finds nothing. A declaration of an id the link holds
 	  already changes no count and is taken.
 
 config WZ_LIMIT_ROUTER_MAX_INTERESTS
 	int "ROUTER_MAX_INTERESTS"
 	default 64
 	help
-	  The future interests a node that routes holds for all its faces at once, one
+	  The future interests a node that routes holds for all its links at once, one
 	  row for each kind of declaration an interest asks for. An interest that would
 	  add a row past it is answered with what the node holds now and its final, and
 	  is not kept: nothing declared later is pushed for it, and the refusal is
-	  counted. An interest of an id the face holds already changes no count.
+	  counted. An interest of an id the link holds already changes no count.
 
 config WZ_LIMIT_RX_POOL_BUFFERS
 	int "RX_POOL_BUFFERS"
@@ -1160,9 +1160,9 @@ config WZ_LIMIT_REASSEMBLY_CHAINS
 	int "REASSEMBLY_CHAINS"
 	default 3
 	help
-	  How many buffers, each as long as PICO_FRAG_MAX_BYTES, the faces of a session
+	  How many buffers, each as long as PICO_FRAG_MAX_BYTES, the links of a session
 	  whose policy reassembly-router is on share to rejoin fragmented messages in:
-	  one pool for the session, whatever its faces. A chain holds one from its
+	  one pool for the session, whatever its links. A chain holds one from its
 	  first fragment until it ends, and the message it rejoined keeps it until its
 	  records are handed out. A reliable first fragment that finds none free is
 	  left unread on its link until a buffer is given back; a best-effort one is
@@ -1700,13 +1700,13 @@ config WZ_LIMIT_HANDED_LEG_BYTES
 	default 4096
 	help
 	  How many bytes a session holds of the droppable publishes it owes its other
-	  faces when a publish finds the session held by a send that waits on one face:
-	  the publish is dropped on that face and kept, in room the session took at open,
+	  links when a publish finds the session held by a send that waits on one link:
+	  the publish is dropped on that link and kept, in room the session took at open,
 	  until whoever holds the session next sends it to the others. The room is cut
 	  into places of the batch the session advertises, one publish to a place, its key,
 	  payload and attachment together; a publish longer than a place, or one that
-	  finds every place held, is dropped on every face. The room is reserved only
-	  when the held-publish-drop policy keeps such publishes for the other faces. At
+	  finds every place held, is dropped on every link. The room is reserved only
+	  when the held-publish-drop policy keeps such publishes for the other links. At
 	  least 1; a session may lower it and never raise it.
 
 config WZ_LIMIT_UDP_PORT_SLOTS

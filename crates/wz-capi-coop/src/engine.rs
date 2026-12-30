@@ -128,7 +128,7 @@ type FilterRows = wz_session_core::filter_verdicts::FilterRows<{ crate::arena::F
 const FIRST_PREPARED: usize = {
     #[cfg(all(wz_prepared_puts, wz_rows_apart))]
     let bytes = {
-        const SPANNED: &str = "the engine's rows, which hold these slots, were spanned";
+        const SPANNED: &str = "the rows that hold these slots were spanned";
         let slots = core::mem::size_of::<FilterRows>();
         let span = wz_session_core::bounded::Arena::span(slots).expect(SPANNED);
         let last = FilterRows::FIRST_BYTES + (span - slots);
