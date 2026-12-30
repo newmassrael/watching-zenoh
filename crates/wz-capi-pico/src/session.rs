@@ -9666,8 +9666,9 @@ const fn handshake_code(how: wz_session_core::transport_refusal::HandshakeLoss) 
 /// What `z_open` answers for an endpoint the open came to no link on, by why: one table of the
 /// refusals pico's open answers apart, every other a failed transport, whichever endpoint it was
 /// (one to dial, to listen on, or a group to join), as pico's code names the error, not the
-/// locator. Handed the refusal where it lies, and read in [`coop_open_refusal`]'s frame alone.
-fn endpoint_code(why: &wz_capi_coop::Refusal) -> ZResult {
+/// locator. Handed the refusal where it lies, and read in [`coop_open_refusal`]'s frame and by the
+/// door that tells of an open it does not make (`crate::device_requires`).
+pub(crate) fn endpoint_code(why: &wz_capi_coop::Refusal) -> ZResult {
     use wz_capi_coop::Refusal;
     use wz_session_core::transport_refusal::LinkOpenError;
     match *why {
