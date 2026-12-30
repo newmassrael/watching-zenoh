@@ -24,6 +24,7 @@
  * expect-line: example-open-table: the text of the table names the port the device brings
  * expect-line: example-open-table: a config that states a password made no table
  * expect-line: example-open-table: a sample crossed to the session opened from the table
+ * requires: config-document
  * requires: open-table
  * requires: open-table-tool
  */
