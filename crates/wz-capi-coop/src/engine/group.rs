@@ -672,10 +672,10 @@ const _: () = {
     );
     assert!(size_of::<Option<JoinFacts>>() == 56, "a join's facts");
     assert!(size_of::<RowCells>() == 56, "a group row's cells");
-    // Eight bytes of each of its 32 rows and 48 beside them say what a member's node declared and is
+    // Eight bytes of each of its 32 rows and 40 beside them say what a member's node declared and is
     // still to say again after a loss, and when it is asked: a group with no router holds no other
     // record of it, whatever kinds the build declares.
-    assert!(size_of::<MemberPlace>() == 6_552, "a group's member table");
+    assert!(size_of::<MemberPlace>() == 6_544, "a group's member table");
     assert!(size_of::<MemberRejoin>() == 32, "a group's member buffers");
     assert!(size_of::<Option<GroupPlan>>() == 332, "a group's plan");
 };
@@ -1210,8 +1210,9 @@ pub(super) struct RowCells {
     /// nothing that stands (`GroupFace::owe_ends`). Beside the place, the walk that members met
     /// since are owed behind this one ([`NEWCOMERS`]), and the kinds this one leaves out
     /// ([`LEAVES_OUT`]). Written under the row's send place or the
-    /// session's lock, let go of under both, and read without either as the row's due is made.
-    untold: crate::atomic::AtomicUsize,
+    /// session's lock, let go of under both, and read without either as the row's due is made. A place
+    /// counts rows of the session's tables ([`walk_place_past`]), so 32 bits hold it on every target.
+    untold: crate::atomic::AtomicU32,
     /// The id of the last Interest in what the members declared, asked as the session joined and as
     /// what a member declared is owed (`GroupFace::ask_returned`): `0`, which no Interest has, before the first.
     asked_returned: Cell<wz_session_core::wire_id::InterestId>,
@@ -1255,7 +1256,7 @@ impl RowCells {
             #[cfg(feature = "access-acl-multicast")]
             egress: core::cell::OnceCell::new(),
             owed: core::cell::UnsafeCell::new(None),
-            untold: crate::atomic::AtomicUsize::new(0),
+            untold: crate::atomic::AtomicU32::new(0),
             asked_returned: Cell::new(0),
             put_off: Cell::new(super::replay::PutOff::default()),
             #[cfg(all(test, feature = "app-transport", feature = "threads"))]
@@ -4505,7 +4506,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let owed = untold.load(Ordering::Relaxed);
         #[cfg(not(wz_told_at_once))]
         let owed = if owed == ENDS_ALONE { 0 } else { owed };
-        let past = from.saturating_add(1);
+        let past = walk_place_past(from);
         let owes = if owed & WALK_PLACE == 0 {
             past | DECLARATIONS_ALONE | (owed & NEWCOMERS)
         } else {
@@ -6044,7 +6045,7 @@ impl<
                     return;
                 }
                 Some(kinds) => {
-                    let left_out = (usize::from(!kinds) << LEAVES_OUT_AT) & LEAVES_OUT;
+                    let left_out = (u32::from(!kinds) << LEAVES_OUT_AT) & LEAVES_OUT;
                     1 | DECLARATIONS_ALONE | left_out
                 }
             }
@@ -6052,7 +6053,7 @@ impl<
             owed
         };
         let marks = owed & (DECLARATIONS_ALONE | LEAVES_OUT);
-        let from = (owed & WALK_PLACE).saturating_sub(1);
+        let from = (owed & WALK_PLACE).saturating_sub(1) as usize;
         #[cfg(feature = "interest-answer")]
         let pace = self.slot.row().pace();
         #[cfg(feature = "interest-answer")]
@@ -6075,7 +6076,7 @@ impl<
         });
         let behind = owed & NEWCOMERS;
         untold.store(
-            stopped.map_or(0, |at| at.saturating_add(1) | marks) | behind,
+            stopped.map_or(0, |at| walk_place_past(at) | marks) | behind,
             Ordering::Release,
         );
     }
@@ -7094,38 +7095,43 @@ fn ask(
 /// The mark of a group owed the ends of rows that went alone (`RowCells::untold`): past every place
 /// of the walk of what stands, and with no mark that its members know the keys ([`KEYS_KNOWN`]).
 #[cfg(all(not(wz_told_at_once), feature = "interest-answer"))]
-const ENDS_ALONE: usize = !KEYS_KNOWN;
+const ENDS_ALONE: u32 = !KEYS_KNOWN;
 #[cfg(all(not(wz_told_at_once), not(feature = "interest-answer")))]
-const ENDS_ALONE: usize = usize::MAX;
+const ENDS_ALONE: u32 = u32::MAX;
 
 /// The mark on the place the walk of what stands goes on from (`RowCells::untold`) of a group owed
 /// the declarations alone, and nothing the session asks (`GroupTx::owe_declarations`): a bit past
 /// every place of that walk.
-const DECLARATIONS_ALONE: usize = 1 << (usize::BITS - 1);
+const DECLARATIONS_ALONE: u32 = 1 << (u32::BITS - 1);
 
 /// Beside it: the members met since the walk under way began are owed one of their own behind it
 /// (`GroupNotes::owe_newcomers`), which goes on from no place yet.
 #[cfg(feature = "interest-answer")]
-const NEWCOMERS: usize = 1 << (usize::BITS - 2);
+const NEWCOMERS: u32 = 1 << (u32::BITS - 2);
 #[cfg(not(feature = "interest-answer"))]
-const NEWCOMERS: usize = 0;
+const NEWCOMERS: u32 = 0;
 
 /// Beside those: the kinds that walk leaves out, the bits of `InterestKinds`, as each member it is
 /// for asked for them itself.
 #[cfg(feature = "interest-answer")]
-const LEAVES_OUT: usize = 0xf << LEAVES_OUT_AT;
+const LEAVES_OUT: u32 = 0xf << LEAVES_OUT_AT;
 #[cfg(not(feature = "interest-answer"))]
-const LEAVES_OUT: usize = 0;
+const LEAVES_OUT: u32 = 0;
 #[cfg(feature = "interest-answer")]
-const LEAVES_OUT_AT: u32 = usize::BITS - 6;
+const LEAVES_OUT_AT: u32 = u32::BITS - 6;
 
 /// The bit of those that says the key expressions are none of what the walk tells, so the members
 /// know the id of each key the group is told.
 #[cfg(feature = "interest-answer")]
-const KEYS_KNOWN: usize = (InterestKinds::KEYEXPRS.bits() as usize) << LEAVES_OUT_AT;
+const KEYS_KNOWN: u32 = (InterestKinds::KEYEXPRS.bits() as u32) << LEAVES_OUT_AT;
 
 /// The bits of the place such a walk goes on from, past one.
-const WALK_PLACE: usize = !(DECLARATIONS_ALONE | NEWCOMERS | LEAVES_OUT);
+const WALK_PLACE: u32 = !(DECLARATIONS_ALONE | NEWCOMERS | LEAVES_OUT);
+
+/// The place `at` past one, as the walk's word holds it beside its marks.
+fn walk_place_past(at: usize) -> u32 {
+    u32::try_from(at).map_or(WALK_PLACE, |at| at.saturating_add(1).min(WALK_PLACE))
+}
 
 /// Tell a group `change` as it is made ([`tell_group`], `GroupTx::tells`): one the group
 /// had no room for is owed it, told again by the walk of its row (`GroupTx::owe_telling`). An end is
