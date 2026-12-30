@@ -5172,7 +5172,10 @@ impl<P: Storage> SubscriberPeer<P> {
         keys: &P::Keys,
         ids: core::ops::RangeInclusive<u64>,
     ) -> Option<u64> {
-        crate::id_map::least_bound(self.naming.aliases_ref(keys), ids)
+        self.naming
+            .aliases_ref(keys)
+            .least(ids, &mut |_| true)
+            .map(|(id, _)| id)
     }
 
     /// Every alias the peer declared, by its key in the alias table
