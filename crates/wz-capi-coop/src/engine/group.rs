@@ -3723,11 +3723,14 @@ struct RowSteps {
     dues: Cell<KeptDues>,
 }
 
-// The words of the turn and of the answers lie in what the mark of a first JOIN leaves of its own.
+// The words of the turn and of the answers lie in what the mark of a first JOIN leaves of its own,
+// where a `u64` is aligned to its size. Where it is aligned to less, the mark leaves that much less, and
+// the word of the turn is the row's own.
 #[cfg(feature = "interest-answer")]
 const _: () = assert!(
     core::mem::size_of::<(Cell<bool>, Cell<u64>, Cell<u32>, Cell<u16>)>()
         == core::mem::size_of::<Cell<Option<u64>>>()
+            + (core::mem::size_of::<u64>() - core::mem::align_of::<u64>())
 );
 
 #[cfg(feature = "interest-answer")]
