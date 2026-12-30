@@ -384,7 +384,7 @@ where
 /// The members' fragments rejoined in each member's own buffers, one for each channel, which
 /// lie in the member's row (`crate::face_rejoin::MemberRejoin`), as zenoh-pico's member entries hold
 /// theirs: a datagram the socket keeps is walked from where it stopped, and no chain has a
-/// deadline.
+/// deadline, but what waits for a JOIN in one has.
 #[cfg(feature = "reassembly")]
 impl<const MAX_PEERS: usize, G, W, const SLOTS: usize, const CAP: usize, S>
     GroupChains<MAX_PEERS, G, W> for crate::face_rejoin::MemberRejoin<SLOTS, CAP, S>
@@ -427,7 +427,7 @@ where
     }
 
     fn due_ms(&self) -> u64 {
-        u64::MAX
+        crate::face_rejoin::MemberRejoin::due_ms(self)
     }
 
     fn let_go_every(&mut self) {
@@ -516,8 +516,7 @@ where
     fn due_ms(&self) -> u64 {
         match self {
             Self::Router(router) => router.due_ms(),
-            // A member's own buffers have no deadline.
-            Self::Own(_) => u64::MAX,
+            Self::Own(own) => own.due_ms(),
         }
     }
 
