@@ -75,7 +75,7 @@ use super::current_only;
 use super::sim::StandIn;
 #[cfg(any(feature = "interest-answer", wz_initial_final))]
 use super::sim::STAND_IN_AT;
-use super::sim::{each_seed, Sim, SimEngine};
+use super::sim::{each_seed, Sim};
 #[cfg(any(feature = "interest-answer", wz_initial_final))]
 use super::ROUTER_ZID;
 use super::{CatchAll, Command};
@@ -144,7 +144,7 @@ fn open_answering_as(
     sim: &Sim,
     value: RepeatedCurrentInterest,
     tune: impl FnOnce(&mut super::Stated),
-) -> EngineHold<SimEngine> {
+) -> EngineHold<super::sim::SimEngine> {
     let (mut config, mut policy) = answering(sim);
     tune(&mut config);
     // Both values are in the domain of a build whose policies a document selects, as a test's.
@@ -216,7 +216,7 @@ pub(super) fn answers_to(peer: &StandIn, id: u64) -> (usize, usize) {
     debug_assertions,
     wz_place_waits
 ))]
-pub(super) fn fenced(sim: &Sim, engine: &SimEngine, peer: &StandIn) {
+pub(super) fn fenced(sim: &Sim, engine: &super::sim::SimEngine, peer: &StandIn) {
     const FENCE: u64 = 99;
     peer.send(current_only(FENCE, "demo/**"));
     sim.reads_until(engine, "the fence's Final", || {
