@@ -2940,6 +2940,11 @@
 "z_publisher_options_default 1 member-out-of-range" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_publisher_options_default 1 null" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_publisher_options_default 1 zeroed" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
+
+# What a group's member declared may be lost with nobody told, so none heard of is no proof that none
+# wants the put. zenoh-pico built with its multicast declarations holds a put back from the publisher's
+# declaration on until it hears of a match, answers it as sent and loses it; wz sends it.
+"z_publisher_put 0 scene-group-nobody-declared" = "pico-defect `vendor/zenoh-pico/src/api/api.c` @ `session->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE ||` against `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `* Puts data for the keyexpr bound to the given publisher.` by crates/wz-integration-tests/tests/it/files/pico_peer_multicast_on_wz_capi.rs::upstream_zpub_with_multicast_declarations_puts_on_a_group_as_the_real_library_does"
 "z_publisher_put 0 scene-null-encoding" = "compared crates/wz-integration-tests/tests/system/files/pico_encoding_values_twice_and_diff.rs::an_encoding_that_holds_nothing_is_the_default_one_on_both_libraries"
 
 # A peer that has not said what it holds may have a match on its way. zenoh-pico holds a put back from
