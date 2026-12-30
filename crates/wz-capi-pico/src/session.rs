@@ -8365,8 +8365,11 @@ struct EngineMaking<'a, 't: 'a> {
 /// What the config and the options state of a session beside its engine's making
 /// ([`EngineMaking`]), no step of whose assembly ([`assemble_stated`]) reads the config for more.
 struct OpenStated<'t, 'cfg> {
-    #[cfg(any(feature = "key-set-closed", feature = "entity-link-table"))]
+    #[cfg(feature = "key-set-closed")]
     cfg: &'t ConfigState,
+    /// The sets of links the session numbers, taken of the heap where the open still refuses.
+    #[cfg(feature = "entity-link-table")]
+    link_sets: crate::link_table::LinkSets,
     under: OpenUnder<'t, 'cfg>,
     #[cfg(wz_limits_told)]
     limits_told: crate::session_ext::LimitsTold,
@@ -8536,6 +8539,13 @@ unsafe fn state_open<'a, 't: 'a, 'r: 't, 'cfg: 't>(
         (ValuePlace::new(config_at), ahead),
         ValuePlace::new(place_within(input_at)),
     )?;
+    #[cfg(feature = "entity-link-table")]
+    let link_sets = crate::link_table::LinkSets::of_config(
+        cfg,
+        #[cfg(feature = "named-link-sets")]
+        reading.group,
+    )
+    .ok_or(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
     // The links of a session the application drives are opened as the opening thread's, its drive
     // thread, over whichever transport the program hands it: the transport may carry the links of
     // other sessions, each called for where its own session is driven. A plan calls the transport
@@ -8713,8 +8723,10 @@ unsafe fn state_open<'a, 't: 'a, 'r: 't, 'cfg: 't>(
         storage,
     });
     let stated = stated_at.write(OpenStated {
-        #[cfg(any(feature = "key-set-closed", feature = "entity-link-table"))]
+        #[cfg(feature = "key-set-closed")]
         cfg,
+        #[cfg(feature = "entity-link-table")]
+        link_sets,
         under,
         #[cfg(wz_limits_told)]
         limits_told,
@@ -8744,8 +8756,10 @@ unsafe fn assemble_stated<'a>(
     >,
 ) -> AssembledOpen<'a> {
     let OpenStated {
-        #[cfg(any(feature = "key-set-closed", feature = "entity-link-table"))]
+        #[cfg(feature = "key-set-closed")]
         cfg,
+        #[cfg(feature = "entity-link-table")]
+        link_sets,
         under:
             OpenUnder {
                 reading,
@@ -8831,11 +8845,7 @@ unsafe fn assemble_stated<'a>(
                     #[cfg(wz_limits_told)]
                     limits: *limits_told,
                     #[cfg(feature = "entity-link-table")]
-                    link_sets: crate::link_table::LinkSets::of_config(
-                        cfg,
-                        #[cfg(feature = "named-link-sets")]
-                        reading.group,
-                    ),
+                    link_sets: core::mem::take(link_sets),
                     #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
                     e2e,
                     // Which endpoint pico's one transport is opened on, which its admin space

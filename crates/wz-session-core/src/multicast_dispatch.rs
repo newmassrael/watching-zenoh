@@ -5908,7 +5908,8 @@ mod tests {
     fn a_member_stated_to_hold_the_list_is_met_as_one_that_does() {
         use crate::shared_key_ids::{GroupForms, GroupList, KeyIds, ListHolders};
         let ids = KeyIds::new([(1, "lab/listed")]).expect("a valid list");
-        let holders = ListHolders::new(alloc::vec![u128::from_le_bytes(ZID_A.to_padded())]);
+        let holders = ListHolders::new(alloc::vec![u128::from_le_bytes(ZID_A.to_padded())])
+            .expect("the heap has room");
         for names in [false, true] {
             let mut d = running_with::<2>(MulticastConfig::new(5_000).scoping_members());
             let forms = GroupForms {

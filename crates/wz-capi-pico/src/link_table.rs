@@ -81,6 +81,25 @@ impl StatedSet {
     }
 }
 
+/// The sets `stated` again, or `None` where the heap has no room for them.
+#[cfg(feature = "config-document")]
+pub(crate) fn copy_stated(stated: &[StatedSet]) -> Option<Vec<StatedSet>> {
+    #[cfg(not(feature = "named-link-sets"))]
+    return rows_of(stated, |set| *set);
+    #[cfg(feature = "named-link-sets")]
+    {
+        let mut sets = Vec::new();
+        sets.try_reserve_exact(stated.len()).ok()?;
+        for set in stated {
+            sets.push(StatedSet {
+                slots: set.slots,
+                groups: rows_of(&set.groups, |id| *id)?,
+            });
+        }
+        Some(sets)
+    }
+}
+
 /// The sets of links a config numbers: the sets the program lent, or the sets its config's
 /// document stated.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,6 +128,15 @@ impl Default for LinkSets {
     }
 }
 
+/// What `each` makes of each of `rows`, or `None` where the heap has no room for them.
+#[cfg(feature = "config-document")]
+fn rows_of<T, U>(rows: &[T], each: impl Fn(&T) -> U) -> Option<Vec<U>> {
+    let mut made = Vec::new();
+    made.try_reserve_exact(rows.len()).ok()?;
+    made.extend(rows.iter().map(each));
+    Some(made)
+}
+
 impl LinkSets {
     /// No set: every entity keeps the set its door stated.
     pub(crate) const EMPTY: Self = Self::Lent {
@@ -116,30 +144,38 @@ impl LinkSets {
         count: 0,
     };
 
+    /// These sets again, or `None` where the heap has no room for the config's own.
+    pub(crate) fn try_copy(&self) -> Option<Self> {
+        Some(match self {
+            Self::Lent { sets, count } => Self::Lent {
+                sets: *sets,
+                count: *count,
+            },
+            #[cfg(feature = "config-document")]
+            Self::Read(sets) => Self::Read(rows_of(sets, |set| *set)?),
+        })
+    }
+
     /// The sets a session opened from `cfg` keeps: the sets the program lent it, and for a config
     /// lent none the sets its document states, a copy of the document's; in a build with
     /// `named-link-sets` each group row a set names by id read as the slot of its group, the
-    /// group the session's listen key names being `listened`.
+    /// group the session's listen key names being `listened`. `None` where the heap has no room for
+    /// them.
     pub(crate) fn of_config(
         cfg: &ConfigState,
         #[cfg(feature = "named-link-sets")] listened: Option<&str>,
-    ) -> Self {
+    ) -> Option<Self> {
         #[cfg(feature = "config-document")]
         if cfg.link_sets.is_empty() {
             let stated = cfg.policies.document_link_sets();
             if !stated.is_empty() {
                 #[cfg(not(feature = "named-link-sets"))]
-                return Self::Read(stated.to_vec());
+                return rows_of(stated, |set| *set).map(Self::Read);
                 #[cfg(feature = "named-link-sets")]
-                return Self::Read(
-                    stated
-                        .iter()
-                        .map(|set| set.at_open(cfg, listened))
-                        .collect(),
-                );
+                return rows_of(stated, |set| set.at_open(cfg, listened)).map(Self::Read);
             }
         }
-        cfg.link_sets.clone()
+        cfg.link_sets.try_copy()
     }
 
     /// How many sets a session opened from `cfg` would keep ([`Self::of_config`]), read without
@@ -587,7 +623,7 @@ pub(crate) mod tests {
                 .get()
         };
         // The key's group is the first group's slot, then cell, site and the door's edge.
-        let table = LinkSets::of_config(config.state(), Some(KEYED_GROUP));
+        let table = LinkSets::of_config(config.state(), Some(KEYED_GROUP)).expect("room");
         assert_eq!(table.set(1), set(&[group(1), group(2)]), "two rows");
         assert_eq!(table.set(2), set(&[0, 1, group(2)]), "slots and a row");
         assert_eq!(table.set(3), set(&[2]), "slots alone");
@@ -596,7 +632,7 @@ pub(crate) mod tests {
             set(&[group(3)]),
             "a row the door added after the document's"
         );
-        let table = LinkSets::of_config(config.state(), None);
+        let table = LinkSets::of_config(config.state(), None).expect("room");
         assert_eq!(
             table.set(1),
             set(&[group(0), group(1)]),
