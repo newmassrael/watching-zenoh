@@ -1888,8 +1888,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         let core = &mut core.0;
-        #[cfg(feature = "session-counts")]
-        core.engine.transport.links.retire_lost(legs);
+        let lost = u64::try_from(legs).unwrap_or(u64::MAX);
+        core.engine.transport.links.retire_lost(lost);
         let (mut left, mut from) = (legs, 0);
         while let Some(at) = asked.next_from(from).filter(|_| left != 0) {
             from = at.saturating_add(1);
@@ -2246,7 +2246,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if count_dropped_in(core, at) {
             return;
         }
-        #[cfg(feature = "session-counts")]
         core.engine.transport.links.retire_lost(1);
         if let Some(face) = core.engine.transport.links.face_mut(&mut core.faces, at) {
             face.lost = face.lost.saturating_add(1);

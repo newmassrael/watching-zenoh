@@ -2547,6 +2547,16 @@ impl<
             .saturating_add(u64::try_from(dropped).unwrap_or(u64::MAX))
     }
 
+    /// What of [`Self::messages_lost_this_life`] the session has not kept beside its links yet: nothing
+    /// once the join's end was read, which keeps them (`LinkSupervisor::retire_lost`).
+    #[cfg(feature = "link-facts")]
+    pub(super) fn messages_unretired(&self) -> u64 {
+        if self.finished().is_none() {
+            return 0;
+        }
+        self.messages_lost_this_life()
+    }
+
     /// Count one message for the group that the session dropped before it reached the group's send
     /// part, among those the group's link told it it dropped.
     #[cfg(all(feature = "link-facts", any(wz_behind_waiters, wz_face_writes)))]

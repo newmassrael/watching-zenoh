@@ -945,6 +945,90 @@ fn a_dialled_face_counts_what_it_lost_over_every_life_of_its_link() {
     });
 }
 
+/// What the session's links lost since the open is told whole while a link stands, as the program is
+/// told that a link ended, and after: a listener, which dials nothing again, still reads what its ended
+/// link lost, a client counts each life of the link it dials again once, and neither count ever falls.
+/// The CONTROL is the count of the life a link is in, which starts again. Turned red by an ended link
+/// that takes its count with it (`LinkSupervisor::link_in`), by one counted beside its next life, and by
+/// one kept after its end is told.
+#[cfg(all(feature = "link-facts", feature = "connectivity"))]
+#[test]
+fn what_ended_links_lost_stays_in_the_count_since_the_open() {
+    use wz_capi_port::{BatchStep, EngineHolder, SessionApi, SessionDrive};
+    use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
+    type Holder = crate::EngineHold<IpEngine>;
+    let counts = |side: &IpEngine| {
+        let counts = SessionApi::session_link_counts(side);
+        #[cfg(feature = "session-counts")]
+        assert_eq!(
+            SessionApi::session_counts(side)
+                .expect("an open session reads its counts")
+                .messages_lost,
+            counts.messages_lost_since_open,
+            "one count, asked at two places"
+        );
+        (
+            counts.messages_lost_this_life,
+            counts.messages_lost_since_open,
+        )
+    };
+    each_seed(|seed| {
+        let (sim, (listener, _), (client, _), _) = linked(seed);
+        // What each side's count was as it was told of each link's end.
+        let told = [&listener, &client].map(|side| {
+            let told: Arc<Mutex<Vec<u64>>> = Arc::default();
+            let into = Arc::clone(&told);
+            let session = <Holder as EngineHolder>::downgrade(side.holder());
+            SessionApi::watch_faces(
+                &**side,
+                FaceEventSink::of_arc(Arc::new(move |kind: FaceEventKind, _: &FaceSnapshot| {
+                    if kind.is_arrival() {
+                        return;
+                    }
+                    let engine = <Holder as EngineHolder>::upgrade(&session)
+                        .expect("the session stands while it tells");
+                    let counts = SessionApi::session_link_counts(&*engine);
+                    into.lock().unwrap().push(counts.messages_lost_since_open);
+                })),
+            )
+            .expect("an open session watches its faces");
+            told
+        });
+        assert_eq!([counts(&listener), counts(&client)], [(0, 0); 2]);
+        for life in 1..=2 {
+            for side in [&listener, &client] {
+                assert_eq!(side.batch_all(BatchStep::Start), 1, "the link's window");
+                assert_eq!(put(side, b"held"), Ok(()));
+            }
+            sim.turns_to_rest();
+            let at = sim
+                .dialled_from(DIALLER_HOST, LISTENER_AT)
+                .expect("the client dialled the listener");
+            sim.end_stream_at(at);
+            sim.turns_with_time(10, "the client to dial its link again", || {
+                sim.dialled(DIALLER_HOST, LISTENER_AT).made == life as usize + 1
+                    && both_up(&listener, &client)
+            });
+            sim.turns_to_rest();
+            assert_eq!(
+                [counts(&listener), counts(&client)],
+                [(0, life); 2],
+                "seed {seed:#x}, life {life}"
+            );
+            for side in [&listener, &client] {
+                let _ = side.batch_all(BatchStep::Stop);
+            }
+            sim.turns_to_rest();
+        }
+        for told in told {
+            assert_eq!(*told.lock().unwrap(), [1, 2], "seed {seed:#x}");
+        }
+        SessionDrive::close(&*client);
+        sim.turns_until("the listener to lose the link", || listener.faces_up() == 0);
+        assert_eq!(counts(&listener), (0, 2), "seed {seed:#x}: no link left");
+    });
+}
+
 /// A put too long for a batch, made while the program's batch window holds a put before it, is
 /// heard after that put and before the put made after it: the receiver hands them in the order
 /// they were sent. The CONTROL is the window holding the first put unwritten.
