@@ -227,6 +227,9 @@ carries-connect-joins-group = []
 # A put sent both on a link and to a group told once (`group-link-once`), which the cooperative
 # engine numbers and reads.
 carries-group-link-once = []
+# A group's keys named by the list its nodes share (`group-key-form`), which the cooperative engine
+# names and reads them by.
+carries-group-key-form = []
 carries-access-acl-multicast = []
 carries-link-admission = []
 carries-link-takeover = []
@@ -1188,6 +1191,10 @@ pubsub-ts-stack = ["alloc"]
 # it in `PushMetadata`, its write into the outer chain and its read off a Push received, and the
 # numbers a link keeps (`way_number`). A build without it writes and reads none.
 group-link-once = ["codec-push"]
+# The keys of a group named by the list its members share (`group-key-form`): the list a node says it
+# holds in its JOIN, what a member's row keeps of the one that member said, and the reading of a
+# number no declaration names by it. A build without it says and keeps none.
+group-key-form = ["shared-key-ids", "session-multicast", "codec-declare"]
 
 # R311y307 — the Push QoS extension (network ext id 0x01, ENC_ZINT) is ONE
 # compile unit. `pubsub-qos` gates its encode (`build_push_outer_extensions`)
@@ -2536,6 +2543,8 @@ told-group-faces = "use: A session whose groups lie beside its links tells each 
 told-rows = "use: A peer whose link has no room as a declaration is made or ends is told it once there is room, and only what it was told is taken back from it."
 group-link-once = "use: A program that hears a node on a link and in a group gets each value that node sends both ways once."
 carries-group-link-once = "use: A program that hears a node on a link and in a group gets each value that node sends both ways once."
+group-key-form = "use: Nodes that hold one list of keys name each key of a message to their group by its number, so a datagram of the group carries more messages."
+carries-group-key-form = "use: Nodes that hold one list of keys name each key of a message to their group by its number, so a datagram of the group carries more messages."
 link-write-filter = "use: A session with a slow link beside a fast one keeps the slow one free of writes its peer did not ask for, and sends every write on a link whose peer declares nothing."
 link-capacity = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
 

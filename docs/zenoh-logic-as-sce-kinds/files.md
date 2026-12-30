@@ -512,12 +512,14 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/group_congested.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/owed.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/program_wait.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/group_congested/program_wait/held.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/turns.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_congested/untold.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_held.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_rules.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_pace.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_beside.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/group_key_form.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_members.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_said.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/group_stack.rs` | excluded: test | Test-only file by its name. |
@@ -753,6 +755,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/open_purpose.rs` | S7 | |
 | `crates/wz-capi-pico/src/option_defaults.rs` | S7 | |
 | `crates/wz-capi-pico/src/option_fields.rs` | S12 | |
+| `crates/wz-capi-pico/src/os/answers.rs` | S7 | |
 | `crates/wz-capi-pico/src/os/arith.rs` | S12 | |
 | `crates/wz-capi-pico/src/os/freertos.rs` | S7 | |
 | `crates/wz-capi-pico/src/os/mod.rs` | S7 | |

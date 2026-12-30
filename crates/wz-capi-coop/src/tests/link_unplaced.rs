@@ -4,10 +4,15 @@
 //! What the log says, at either end, of a link that arrives at a listener with no face free for it:
 //! the listener names the peer and the bound it holds, at the first such link and at each doubling,
 //! and the node that dialled tells each of its tries by its endpoint and by how the handshake ended.
+//! A link past the count its address states is told as one past the faces is, and no end of a link the
+//! node did not dial is told as one of an endpoint it dials.
 
 use wz_session_core::policy::LinkRefusal;
 
-use super::listen::{closed_by_peer, host, raw_dial, refusing, world_client, world_listener_under};
+use super::listen::{
+    closed_by_peer, host, raw_dial, refusing, world_client, world_listener_under,
+    world_listening_on,
+};
 use super::sim::{each_seed, HandedSession, Sim, SESSION_HOST};
 use super::{client_config, config_zid, warnings};
 use crate::{CoopConfig, OpenPersistence, OpenRetry};
@@ -239,5 +244,223 @@ fn a_dial_a_full_listener_refuses_is_told_at_each_try_by_how_it_ended() {
                 "{value:?}: CONTROL: the listener told of the first"
             );
         }
+    });
+}
+
+/// All the lines this thread's sessions told of their links and of what they went on without, since
+/// the last look.
+fn told_of_links() -> Vec<String> {
+    let mut told = warnings::take();
+    told.append(&mut warnings::take_of_links());
+    told
+}
+
+/// The one line of `told`, which names the link by the peer on the host `10.0.0.{last}`.
+fn one_link_from(told: &[String], last: u8, of: &str) -> String {
+    let [line] = told else {
+        panic!("{of}: {told:?}");
+    };
+    assert!(
+        line.starts_with(&format!("link from tcp/{}:", host(last))),
+        "{of}: {line}"
+    );
+    line.clone()
+}
+
+/// Each link past the count its address states is told by its peer's locator, by the address and by
+/// `max_links` at the first, the second and the fourth, whichever way the peer is refused, and
+/// nothing else is told of any of them: the node dialled none. Turned red by a refusal told as the
+/// end of an endpoint dialled, by one told at every link (`LinkSupervisor::count_full`), or by one
+/// that names no peer or no count (`tell_taken_ended`).
+#[cfg(all(
+    feature = "link-capacity",
+    any(feature = "connectivity", feature = "listen-set")
+))]
+#[test]
+fn a_link_past_the_count_of_its_address_is_told_at_each_doubling_with_its_peer() {
+    use super::listen::init_syn;
+    use wz_runtime_coop::stream_link::StreamSocket;
+    each_seed(|seed| {
+        for value in [LinkRefusal::Fin, LinkRefusal::CloseWithReason] {
+            let sim = Sim::new(seed);
+            warnings::keep();
+            let (listener, endpoint) = world_listener_under(
+                &sim,
+                SESSION_HOST,
+                |config| config.hold_at_most(Some(1)),
+                |config| refusing(config, value),
+            );
+            let listener = sim.hand(listener);
+            let _held = world_client(&sim, &endpoint, 3, 0xc1);
+            sim.turns_until("the address's one link", || listener.faces_up() == 1);
+            assert_eq!(told_of_links(), [""; 0], "CONTROL: {value:?}: a link taken");
+            for refusals in 1..=5 {
+                let of = format!("{value:?}, link {refusals}");
+                let over = raw_dial(&endpoint, 4);
+                over.write(&init_syn(0xd0)).expect("the InitSyn goes");
+                sim.turns_until("the full address to close the link", || {
+                    closed_by_peer(&over)
+                });
+                sim.turns_to_rest();
+                let told = told_of_links();
+                if ![1, 2, 4].contains(&refusals) {
+                    assert_eq!(told, [""; 0], "{of}");
+                    continue;
+                }
+                let line = one_link_from(&told, 4, &of);
+                assert!(
+                    line.ends_with(&format!(
+                        ": the session does not take it: none of the max_links 1 of \
+                         tcp/{SESSION_HOST}:0 is free; {refusals} so far"
+                    )),
+                    "{of}: {line}"
+                );
+            }
+        }
+    });
+}
+
+/// A link whose address fills while its handshake runs is refused as that ends, and told as one
+/// refused at its first message is. Turned red by a refusal of the OpenSyn alone told otherwise
+/// (`LinkBook::reserve`).
+#[cfg(all(
+    feature = "link-capacity",
+    any(feature = "connectivity", feature = "listen-set")
+))]
+#[test]
+fn a_link_refused_behind_its_answer_is_told_by_the_count_of_its_address() {
+    use super::listen::{answer_init_ack, init_acked};
+    if wz_session_core::caps::MAX_ACCEPT_PENDING < 2 {
+        return;
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        warnings::keep();
+        let (listener, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| {
+                config.accept_pending = 2;
+                config.hold_at_most(Some(1));
+            },
+            |config| refusing(config, LinkRefusal::Fin),
+        );
+        let listener = sim.hand(listener);
+        let mut first = raw_dial(&endpoint, 3);
+        let mut second = raw_dial(&endpoint, 4);
+        let first_ack = init_acked(&sim, &mut first, 0xc1);
+        let second_ack = init_acked(&sim, &mut second, 0xc2);
+        answer_init_ack(&mut first, &first_ack);
+        sim.turns_until("the first link to come up", || listener.faces_up() == 1);
+        assert_eq!(told_of_links(), [""; 0], "CONTROL: a link taken");
+        answer_init_ack(&mut second, &second_ack);
+        sim.turns_until("the link past the count to be refused", || {
+            closed_by_peer(&second)
+        });
+        sim.turns_to_rest();
+        let line = one_link_from(&told_of_links(), 4, "refused at its OpenSyn");
+        assert!(
+            line.contains("none of the max_links 1 of tcp/") && line.ends_with("; 1 so far"),
+            "{line}"
+        );
+    });
+}
+
+/// Two addresses count what they refuse apart: the first link past the second's count is its first,
+/// behind two past the first's. Turned red by one count for the session.
+#[cfg(all(feature = "link-capacity", feature = "listen-set"))]
+#[test]
+fn each_address_tells_the_links_past_its_count_by_itself() {
+    use super::listen::{init_syn, world_listener_on};
+    use wz_runtime_coop::stream_link::StreamSocket;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        warnings::keep();
+        let (engine, _) = world_listener_on(&sim, SESSION_HOST, |config| {
+            config.set_listen([
+                format!("tcp/{SESSION_HOST}:0"),
+                format!("tcp/{SESSION_HOST}:0"),
+            ]);
+            config.max_faces = 3;
+            config.hold_at_most(Some(1));
+        });
+        let [first, second]: [String; 2] = super::listened(&engine)
+            .try_into()
+            .expect("both ports are bound, in their rows' order");
+        let listener = sim.hand(engine);
+        let _held = world_client(&sim, &first, 3, 0xc1);
+        let _beside = world_client(&sim, &second, 4, 0xc2);
+        sim.turns_until("a link on each address", || listener.faces_up() == 2);
+        drop(told_of_links());
+        for (endpoint, so_far) in [(&first, 1), (&first, 2), (&second, 1)] {
+            let past = raw_dial(endpoint, 5);
+            past.write(&init_syn(0xd0)).expect("the InitSyn goes");
+            sim.turns_until("the full address to close the link", || {
+                closed_by_peer(&past)
+            });
+            sim.turns_to_rest();
+            let line = one_link_from(&told_of_links(), 5, endpoint);
+            assert!(
+                line.ends_with(&format!("; {so_far} so far")),
+                "{endpoint}: {line}"
+            );
+        }
+    });
+}
+
+/// The end of a handshake of a link taken off a port is told by its peer, and not as one of an
+/// endpoint the node dials: it dials none. Turned red by an end that names every link's endpoint one
+/// to dial (`SessionState::carry`).
+#[test]
+fn a_taken_link_whose_handshake_ends_is_told_by_its_peer() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        warnings::keep();
+        let (listener, endpoint) =
+            world_listener_under(&sim, SESSION_HOST, |_| {}, crate::engine::resolve_policy);
+        let listener = sim.hand(listener);
+        let gone = raw_dial(&endpoint, 4);
+        sim.turns_until("the listener to take the link", || {
+            listener.links_held() == 1
+        });
+        drop(gone);
+        sim.turns_until("the link that said nothing to go", || {
+            listener.links_held() == 0
+        });
+        sim.turns_to_rest();
+        let line = one_link_from(&told_of_links(), 4, "a peer that left");
+        assert!(line.contains(": its handshake ended: handshake_"), "{line}");
+    });
+}
+
+/// The end of a handshake with an endpoint attached apart from the config is told as one named so,
+/// and not as the first endpoint the config lists: the node here lists none. The CONTROL is the full
+/// listener's own line. Turned red by an end that names every link's endpoint one to dial.
+#[test]
+fn an_attached_endpoint_whose_handshake_ends_is_told_as_named() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_full, _held, endpoint) = full_listener(&sim, LinkRefusal::Fin);
+        let (node, _) = world_listening_on(&sim, host(4), |config| config.zid = config_zid(0xa3));
+        node.attach_face(&endpoint).expect("the dial is begun");
+        let mut told = Vec::new();
+        sim.turns_until("the attached link's end to be told", || {
+            told.append(&mut told_of_links());
+            told.iter().any(|line| line.contains("handshake_"))
+        });
+        assert!(
+            told.iter()
+                .any(|line| line.starts_with("link from tcp/") && line.contains("max_faces 1")),
+            "CONTROL: {told:?}"
+        );
+        assert!(
+            told.iter()
+                .any(|line| line.starts_with("named 0: handshake_")),
+            "{told:?}"
+        );
+        assert!(
+            !told.iter().any(|line| line.starts_with("dial ")),
+            "{told:?}"
+        );
     });
 }

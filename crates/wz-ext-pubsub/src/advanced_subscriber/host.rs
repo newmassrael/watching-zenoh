@@ -460,6 +460,13 @@ impl<E: SubscriberHost> Shared<E> {
         core::ptr::from_ref(self).cast_mut().cast::<c_void>()
     }
 
+    /// The life of the part as the column's place, for what the engine notes there of the column's gets.
+    fn life(&self) -> &ColumnLife {
+        // SAFETY: it lies in the part, and is reached through a shared borrow alone for as long as the
+        // part stands: what the engine writes there lies in cells of its own.
+        unsafe { &*self.column_life.get() }
+    }
+
     /// The subscription's row, once it is declared.
     fn row(&self) -> Option<EntityRow> {
         match self.row.load(Ordering::Acquire) {
@@ -2083,7 +2090,22 @@ unsafe fn ask_history<E: SubscriberHost>(
         (Finish::Link(_), _) => false,
         (_, None) => false,
     };
+    // A node that comes between the count noted for this get and the links it chooses is asked by it.
+    let every = matches!(on, GetOn::History).then(|| {
+        // SAFETY: the caller's.
+        let noted = unsafe { decide(shared, |state| state.nodes_at_ask()) };
+        shared.life().note_nodes_asked(noted);
+        noted
+    });
     let asked = ask(shared, on, &parameters, finish, timeout_ms);
+    if asked != Asked::Done {
+        // SAFETY: the caller's.
+        unsafe { decide(shared, State::asked_nobody) };
+    } else if let Some(noted) = every {
+        let nodes = shared.life().nodes_asked();
+        // SAFETY: the caller's.
+        unsafe { decide(shared, |state| state.every_node_asked(noted, nodes)) };
+    }
     if watched && asked == Asked::Done {
         // SAFETY: the caller's.
         unsafe { decide(shared, |state| state.asked(finish.of())) };

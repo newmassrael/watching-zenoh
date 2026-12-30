@@ -260,6 +260,9 @@ fn main() {
         .allowlist_function("_z_init_encode")
         .allowlist_function("_z_open_encode")
         .allowlist_function("_z_join_encode")
+        // The JOIN reader, whose extension callback passes over an id it does not know:
+        // `layer3_join.rs` hands it a JOIN that carries wz's own.
+        .allowlist_function("_z_join_decode")
         // R45 — hello codec Layer 3. _z_hello_encode is forward-
         // declared in wrapper.h (file-private in zenoh-pico's
         // message.c). The locator array is { _len, _val: *_z_locator_t };

@@ -460,6 +460,10 @@
       "budget": null,
       "ratio_at_most": null
     },
+    "pico-api-windows-x64-with-group-key-form": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
     "pico-api-windows-x64-with-group-link-once": {
       "target": "ratchet",
       "ratio_at_most": null
@@ -848,6 +852,10 @@
     "pico-api-windows-x86-with-entity-link-rules": {
       "target": "budget",
       "budget": null,
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-group-key-form": {
+      "target": "ratchet",
       "ratio_at_most": null
     },
     "pico-api-windows-x86-with-group-link-once": {

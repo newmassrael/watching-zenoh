@@ -80,6 +80,27 @@ pub const fn entity_sender(id: u64) -> u64 {
     id >> 32
 }
 
+/// The mark on the tag of a group's member that no number of it which it declared no key by is read in
+/// this session's list of keys (`group-key-form`): it said another list, or nothing yet. A bit past
+/// the tag's own, so what a table holds its declarations under ([`sender_peer_key`],
+/// [`sender_entity_id`]) does not change with it.
+#[cfg(feature = "group-key-form")]
+pub const HOLDS_NO_LIST: u64 = 1 << 32;
+
+/// The tag of the sender `sender` names, without the mark beside it (`HOLDS_NO_LIST`): what names the
+/// row of a group's member, and what an entity's id gives back ([`entity_sender`]).
+#[inline(always)]
+pub const fn sender_tag(sender: u64) -> u64 {
+    #[cfg(feature = "group-key-form")]
+    {
+        sender & u32::MAX as u64
+    }
+    #[cfg(not(feature = "group-key-form"))]
+    {
+        sender
+    }
+}
+
 /// A request's id, which its responses name
 /// (`commons/zenoh-protocol/src/network/request.rs` @ `pub type RequestId = u32;`).
 pub type RequestId = u32;
