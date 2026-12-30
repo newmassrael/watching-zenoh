@@ -372,6 +372,16 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         }
     }
 
+    /// The answer to `query` is over, and what waits for that is left to the next call of
+    /// [`Self::run`] (`AnswerWaits::end_told`).
+    pub(super) fn end_told(&self, query: QueryRow) {
+        if self.waits.load(Ordering::SeqCst) {
+            self.nodes
+                .lock()
+                .end_told(&|generation, rid| QueryRow { generation, rid } == query);
+        }
+    }
+
     /// Run each node of a query `over` answers for, once for the query, asked with what the node waits
     /// for of it. A run that puts and found links with no room has `ask`
     /// mark their faces, and runs again once `looked` answers that each was looked at; so does one that
