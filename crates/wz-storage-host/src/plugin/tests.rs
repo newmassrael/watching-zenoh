@@ -7,16 +7,7 @@ use zenoh::Wait;
 
 use super::*;
 use crate::tests::{answers, world};
-
-/// The volumes a test's documents declare: the memory backend, and no other.
-fn memory_volumes(volume: &VolumeDecl) -> Result<Box<dyn Volume>, String> {
-    match volume.backend() {
-        "memory" => Ok(Box::new(MemoryVolume)),
-        other => Err(format!(
-            "no storage backend '{other}' is compiled into this build"
-        )),
-    }
-}
+use crate::volumes::volume_build::build_declared_volume;
 
 /// A peer of `world` that listens on its first locator, whose admin space is on and grants the
 /// write, opened with `plugin` as its storage manager's document when it names one.
@@ -47,7 +38,7 @@ fn dialler(world: &Arc<World>) -> Node {
 
 /// The manager started on `session` with no volume of its own; what failed of its document.
 fn start(session: &Session) -> Vec<StepError> {
-    StorageManagerPlugin::start(session, HostedStorageManager::new, memory_volumes)
+    StorageManagerPlugin::start(session, HostedStorageManager::new, build_declared_volume)
         .expect("the manager starts")
 }
 
@@ -229,10 +220,7 @@ fn a_storage_added_without_a_volume_is_placed_on_the_node_s_filesystem_volume() 
     let root_text = serde_json::to_string(&root.path().to_string_lossy()).expect("a path as JSON");
     let world = world();
     let node = admin_peer(&world, None);
-    let failed = StorageManagerPlugin::start(&node, HostedStorageManager::new, |volume| {
-        crate::volumes::volume_build::build_declared_volume(volume).map_err(|e| e.to_string())
-    })
-    .expect("the manager starts");
+    let failed = start(&node);
     assert_eq!(failed, Vec::new());
     node.config()
         .insert_json5(
@@ -501,10 +489,7 @@ fn a_volume_whose_backend_refuses_its_settings_is_loaded() {
         &world,
         Some(r#"{ volumes: { m: { backend: "memory", size: 3 } } }"#),
     );
-    let failed = StorageManagerPlugin::start(&session, HostedStorageManager::new, |volume| {
-        crate::volumes::volume_build::build_declared_volume(volume).map_err(|e| e.to_string())
-    })
-    .expect("the manager starts");
+    let failed = start(&session);
     assert_eq!(
         failed,
         [StepError::Volume {

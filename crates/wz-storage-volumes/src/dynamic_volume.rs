@@ -354,6 +354,10 @@ impl DynamicVolume {
 // `Box<dyn StorageBackend + Send>`, so without it a loaded volume could not
 // satisfy its own trait.
 impl Volume for DynamicVolume {
+    fn admin_path(&self) -> Option<String> {
+        Some(self.path.display().to_string())
+    }
+
     fn capability(&self) -> Capability {
         // SAFETY: the gated vtable's `capability`, a pure getter per the ABI.
         let cap = unsafe { ((*self.vtable).capability)() };
@@ -901,6 +905,38 @@ mod tests {
         assert!(!vol.version().is_empty());
         assert_eq!(vol.path(), so.as_path());
         assert_eq!(vol.admin_path(), Some(so.display().to_string()));
+    }
+
+    /// Turned red by a library that loaded and refused the volume's configuration told as one that
+    /// did not load, or a refusal that does not name the library.
+    #[cfg(feature = "adminspace-config-hotreload")]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test hands a library to the host's dynamic loader, which the interpreter \
+                  does not have"
+    )]
+    fn a_declared_library_that_refuses_its_configuration_is_told_from_one_that_does_not_load() {
+        use crate::volume_build::{build_declared_volume, DeclaredVolumeError};
+        use wz_storage::storage_plugin_config::VolumeDecl;
+
+        let so = example_volume().display().to_string();
+        let _guard = volume_guard();
+        // The example takes a directory, and this declaration states none.
+        let refused = build_declared_volume(&VolumeDecl {
+            name: String::from("v"),
+            backend: None,
+            paths: Some(vec![String::from("/nonexistent/libvolume.so"), so.clone()]),
+            required: true,
+            rest: Vec::new(),
+        });
+        match refused.err() {
+            Some(DeclaredVolumeError::LibraryRefused { path, reason }) => {
+                assert_eq!(path, so);
+                assert!(reason.contains("wzvol_example"), "{reason}");
+            }
+            other => panic!("expected the library's own refusal, got {other:?}"),
+        }
     }
 
     #[test]
