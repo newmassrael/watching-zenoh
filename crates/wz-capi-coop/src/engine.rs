@@ -32023,10 +32023,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The session's [`SessionApi::silence_ms`]: its keep-alive interval while it is in a group with
-    /// a member, whose datagrams alone may be lost with nobody told.
+    /// The session's [`SessionApi::silence_ms`]: a second, or its keep-alive interval where that is
+    /// less, while it is in a group with a member, whose datagrams alone may be lost with nobody told.
     #[cfg(all(feature = "advanced", feature = "query", feature = "group"))]
     pub(crate) fn silence_ms(&self) -> u32 {
+        /// Longer than an answer that comes is silent between two of its samples.
+        const ANSWERS_BETWEEN_MS: u64 = 1_000;
         self.live().map_or(0, |held| {
             let core = &held.0;
             let meets = groups_of(&core.faces)
@@ -32036,7 +32038,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return 0;
             }
             let config = &core.engine.config;
-            u32::try_from(config.keep_alive.interval_ms(config.lease_ms)).unwrap_or(u32::MAX)
+            let interval_ms = config.keep_alive.interval_ms(config.lease_ms);
+            interval_ms.min(ANSWERS_BETWEEN_MS) as u32
         })
     }
 
