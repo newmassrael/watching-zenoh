@@ -8,7 +8,6 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use wz_capi_port::{FanoutError, SessionDrive};
-use wz_runtime_coop::ClockSource;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::WhatAmI;
 
