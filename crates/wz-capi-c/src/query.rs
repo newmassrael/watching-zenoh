@@ -119,25 +119,39 @@ fn reply_promotion(_session: &SessionHandle) -> Option<ReplyPromotion> {
     None
 }
 
-/// The buffer of shared memory a Put reply whose payload is `payload` is sent from: the chunk the
-/// payload is, or the copy `promotion` makes of a large payload of plain bytes, as upstream's
-/// transport makes one for a reply (`io/zenoh-transport/src/common/shm/interop.rs` @
-/// `let p = if policy.reply {`). `None` is a reply sent as its bytes.
+/// The buffer of shared memory an answer whose payload is `payload` gives: the chunk the payload is,
+/// moved into the answer as zenoh-c moves it, or the copy `promotion` makes of a large payload of
+/// plain bytes, as upstream's transport makes one for a reply
+/// (`io/zenoh-transport/src/common/shm/interop.rs` @ `let p = if policy.reply {`). Beside it the
+/// payload the answer's parts name: the bytes of an answer that gives no buffer, and nothing beside
+/// one, which is the payload in their place (`ReplyOut::send_buffer`).
 #[cfg(all(
     feature = "zenoh-c-shared-memory",
     not(feature = "zenoh-c-no-unstable-api")
 ))]
 fn reply_buffer(
-    payload: &Outbound,
+    payload: Outbound,
     promotion: Option<&ReplyPromotion>,
-) -> Option<wz_session_core::extshm::ShmSendHandle> {
-    match payload {
-        Outbound::Chunk(chunk) => Some(chunk.send_handle()),
-        Outbound::Bytes(_) => promotion?.promote(
-            wz_open_plan::session_defaults::PromotedMessage::Reply,
-            payload,
+) -> (Option<wz_session_core::extshm::ShmSendHandle>, Payload) {
+    let (buffer, bytes) = match payload {
+        Outbound::Chunk(chunk) => (
+            Some(wz_shm_host::shm_buffer::IssuedBuffer::into_send_handle(
+                chunk,
+            )),
+            None,
         ),
-    }
+        Outbound::Bytes(bytes) => {
+            let copy = promotion.and_then(|promotion| {
+                promotion.promote_bytes(
+                    wz_open_plan::session_defaults::PromotedMessage::Reply,
+                    &bytes,
+                )
+            });
+            (copy, Some(bytes))
+        }
+    };
+    let named = bytes.filter(|_| buffer.is_none());
+    (buffer, named.unwrap_or_else(|| Payload::Owned(Vec::new())))
 }
 
 // A queryable's `call` runs on the drive task for a peer's query and, for this session's own
@@ -152,8 +166,8 @@ enum PendingReply {
     Put {
         keyexpr: String,
         /// The reply's payload: bytes, or a chunk of shared memory a peer that negotiated it is
-        /// sent the descriptor of (R3062). Kept as taken, so a chunk is not copied out to be
-        /// sent as what it is.
+        /// sent the descriptor of. Kept as taken, so a chunk goes out as what it is and the
+        /// program's hold of it with it.
         payload: Outbound,
         /// R311y547 — the reply's value encoding, from
         /// `z_query_reply_options_t::encoding`. The `ReplyOut` seam has
@@ -201,7 +215,9 @@ enum PendingReply {
     /// `zenoh_protocol::zenoh::Err` whose value has its own encoding field, and
     /// `z_query_reply_err_options_t` declares exactly that one field.
     Err {
-        payload: Payload,
+        /// As a Put's payload: a chunk is the chunk to a get of this session, and its bytes on a
+        /// link.
+        payload: Outbound,
         encoding: Option<wz_session_core::sample::EncodingHint>,
     },
 }
@@ -336,17 +352,6 @@ fn flush_one(
             source_info,
             express,
         } => {
-            // R3062 -- a chunk of shared memory goes out AS the chunk: the session core stages
-            // the buffer, sends its descriptor to a face that negotiated shared memory and its
-            // bytes to one that did not, and hands a requester of this very session the chunk.
-            // A large payload of bytes the session copies goes out as the copy, whose bytes a
-            // requester of this session is handed. The `payload` argument is the bytes either
-            // way, so a sink that cannot stage a buffer answers with them and loses nothing.
-            #[cfg(all(
-                feature = "zenoh-c-shared-memory",
-                not(feature = "zenoh-c-no-unstable-api")
-            ))]
-            let shared = reply_buffer(&payload, promotion);
             let meta = ReplyMeta::new()
                 .with_encoding(
                     encoding
@@ -357,21 +362,32 @@ fn flush_one(
                 .with_source_info(source_info.as_ref())
                 .with_attachment(attachment.as_deref())
                 .with_qos(express_over(express));
+            // A chunk of shared memory goes out AS the chunk: the session core stages the buffer,
+            // sends its descriptor to a face that negotiated shared memory and its bytes to one
+            // that did not, and hands a requester of this very session the chunk, which it then
+            // holds alone. A large payload of bytes the session copies goes out as the copy, whose
+            // bytes a requester of this session is handed.
             #[cfg(all(
                 feature = "zenoh-c-shared-memory",
                 not(feature = "zenoh-c-no-unstable-api")
             ))]
-            let meta = meta.with_shared(shared.as_ref());
-            admitted_at_the_abi(
-                out.send(
-                    wz_session_core::query_sink::AnswerParts::keyed_meta(
-                        &keyexpr,
-                        payload.bytes(),
-                        meta,
-                    )
-                    .of_program(),
-                ),
-            )
+            let (buffer, payload) = reply_buffer(payload, promotion);
+            #[cfg(not(all(
+                feature = "zenoh-c-shared-memory",
+                not(feature = "zenoh-c-no-unstable-api")
+            )))]
+            let Outbound::Bytes(payload) = payload;
+            let parts =
+                wz_session_core::query_sink::AnswerParts::keyed_meta(&keyexpr, &payload, meta)
+                    .of_program();
+            #[cfg(all(
+                feature = "zenoh-c-shared-memory",
+                not(feature = "zenoh-c-no-unstable-api")
+            ))]
+            if let Some(buffer) = buffer {
+                return admitted_at_the_abi(out.send_buffer((&parts).into(), buffer));
+            }
+            admitted_at_the_abi(out.send(parts))
         }
         // The SAME `ReplyMeta` seam, minus the payload and the encoding — so a
         // Del reply and a Put reply cannot drift on how a timestamp or a
@@ -412,9 +428,27 @@ fn flush_one(
                 Some(hint) => (Some(hint.packed_id >> 1), hint.schema.as_deref()),
                 None => (None, None),
             };
-            let _ = out.send_err(wz_session_core::query_sink::ErrParts::new(
-                id, schema, &payload,
-            ));
+            // No promotion: a link carries an error as its bytes, so a copy would serve nobody.
+            #[cfg(all(
+                feature = "zenoh-c-shared-memory",
+                not(feature = "zenoh-c-no-unstable-api")
+            ))]
+            let (buffer, payload) = reply_buffer(payload, None);
+            #[cfg(not(all(
+                feature = "zenoh-c-shared-memory",
+                not(feature = "zenoh-c-no-unstable-api")
+            )))]
+            let Outbound::Bytes(payload) = payload;
+            let parts = wz_session_core::query_sink::ErrParts::new(id, schema, &payload);
+            #[cfg(all(
+                feature = "zenoh-c-shared-memory",
+                not(feature = "zenoh-c-no-unstable-api")
+            ))]
+            if let Some(buffer) = buffer {
+                let _ = out.send_buffer((&parts).into(), buffer);
+                return;
+            }
+            let _ = out.send_err(parts);
         }
     }
 }
@@ -1781,7 +1815,7 @@ pub unsafe extern "C" fn z_query_reply_err(
         // Consumed FIRST and on every path, as on the Put arm: upstream's
         // ownership transfer is unconditional.
         // SAFETY: the caller's contract.
-        let taken = unsafe { crate::bytes::take_payload(payload) };
+        let taken = unsafe { crate::bytes::take_outbound(payload) };
         let encoding = if options.is_null() {
             None
         } else {

@@ -606,7 +606,7 @@ pub(crate) enum Outbound {
 impl Outbound {
     /// The bytes this payload holds, whichever way it is held: what a path that cannot
     /// carry a descriptor sends, and what the descriptor stands in for on one that can.
-    #[cfg(any(test, feature = "queryable"))]
+    #[cfg(test)]
     pub(crate) fn bytes(&self) -> &[u8] {
         match self {
             Outbound::Bytes(bytes) => bytes,
