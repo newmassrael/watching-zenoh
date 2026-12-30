@@ -2747,6 +2747,16 @@ mod tests {
             ("{connect:{timeout_ms:-Infinity}}", false),
             ("{connect:{timeout_ms:NaN}}", false),
             (r"{mode:'\1'}", false),
+            // The grammar's numbers begin with no `0` before a digit, and its strings end on their
+            // line: in a member read, and in one stepped over.
+            ("{scouting:{timeout:100}}", true),
+            ("{scouting:{timeout:0100}}", false),
+            ("{metadata:{x:7}}", true),
+            ("{metadata:{x:007}}", false),
+            ("{metadata:{x:'a\\\nb'}}", true),
+            ("{metadata:{x:'a\nb'}}", false),
+            ("{metadata:{x:\"a\rb\"}}", false),
+            ("{metadata:{'x\n':1}}", false),
             ("{\u{e9}:1}", false),
             ("{connect:{endpoints:['tcp/127.0.0.1:1']}}", true),
             ("{connect:{endpoints:['tcp/127.0.0.1:1#iface=lo']}}", true),

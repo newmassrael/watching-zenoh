@@ -13,6 +13,7 @@ use wz_runtime_coop::udp_link::ReadDatagram;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::scout_responder::{hello_datagram, ResponderIdentity};
+use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::WhatAmI;
 
 use super::*;
@@ -53,12 +54,13 @@ impl ClockSource for Clock {
 struct Held;
 
 impl LookupSockets for Held {
-    fn open(_ask: &ScoutAsk, _sockets: &AskSockets<'_>) -> Option<Self> {
+    fn open(_ask: &ScoutAsk, _sockets: &AskSockets<'_>) -> Result<Self, LinkOpenError> {
         NOW_US.with(|now| now.set(now.get() + OPEN_TAKES_US.with(Cell::get)));
-        OPENS.with(Cell::get).then(|| {
+        let opened = OPENS.with(Cell::get).then(|| {
             LIVE.with(|live| live.set(live.get() + 1));
             Self
-        })
+        });
+        opened.ok_or(LinkOpenError::Refused)
     }
 
     fn send(&mut self, scout: &[u8]) -> bool {

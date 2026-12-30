@@ -92,13 +92,15 @@ pub enum LinkCauseKind {
     StaleHandle = 69,
     /// A call's: the system gave no thread.
     NoThread = 70,
+    /// A call's: a key it states is longer than the session holds.
+    TooLong = 71,
     /// Another failure; its number says which.
     Other = 255,
 }
 
 impl LinkCauseKind {
     /// Every kind, in the order of their numbers.
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::Unstated,
         Self::Refused,
         Self::Reset,
@@ -125,6 +127,7 @@ impl LinkCauseKind {
         Self::WrongState,
         Self::StaleHandle,
         Self::NoThread,
+        Self::TooLong,
         Self::Other,
     ];
 
@@ -162,6 +165,7 @@ impl LinkCauseKind {
             68 => Self::WrongState,
             69 => Self::StaleHandle,
             70 => Self::NoThread,
+            71 => Self::TooLong,
             255 => Self::Other,
             _ => return None,
         })
@@ -215,6 +219,7 @@ impl LinkCauseKind {
             Self::WrongState => "wrong state",
             Self::StaleHandle => "stale handle",
             Self::NoThread => "no thread",
+            Self::TooLong => "too long",
             Self::Other => "other",
         }
     }
@@ -370,13 +375,13 @@ mod tests {
     /// Turned red by a kind renumbered.
     #[test]
     fn each_kind_keeps_the_abis_number() {
-        let codes = (0..=18).chain(64..=70).chain([255u8]);
+        let codes = (0..=18).chain(64..=71).chain([255u8]);
         assert_eq!(codes.clone().count(), LinkCauseKind::ALL.len());
         for (kind, code) in LinkCauseKind::ALL.into_iter().zip(codes) {
             assert_eq!(kind.code(), code);
             assert_eq!(LinkCauseKind::from_code(code), Some(kind));
         }
-        for none in [19, 63, 71, 127, 128, 254] {
+        for none in [19, 63, 72, 127, 128, 254] {
             assert_eq!(LinkCauseKind::from_code(none), None, "{none}");
         }
         assert!(!LinkCause::UNSTATED.is_stated());

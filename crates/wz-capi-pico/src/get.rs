@@ -1590,6 +1590,10 @@ fn issue(
     let _ = ext;
     match engine.issue_get(order, token, callback) {
         Ok(_) => Z_OK,
+        #[cfg(feature = "call-cause")]
+        Err(wz_capi_port::Refusal::Unavailable) if engine.is_in_program_call() => {
+            crate::session::refused_in_call()
+        }
         Err(refused) => refusal_code(refused, Door::Get),
     }
 }

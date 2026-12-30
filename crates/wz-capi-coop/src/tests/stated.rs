@@ -157,7 +157,9 @@ impl Stated {
         let mut statements = LinkStatements::new();
         statements
             .state(
-                &format!("tcp/{}:0", super::sim::SESSION_HOST),
+                self.listen
+                    .first()
+                    .map_or(&format!("tcp/{}:0", super::sim::SESSION_HOST), |at| at),
                 LinkSettings::default().with_max_links(most),
             )
             .expect("a count of links is a statement");
