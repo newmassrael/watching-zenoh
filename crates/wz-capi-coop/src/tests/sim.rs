@@ -8822,6 +8822,7 @@ impl HandedSession {
             feature = "query",
             feature = "link-facts"
         ),
+        all(feature = "push", feature = "listen", feature = "session-counts"),
         all(
             feature = "gossip",
             feature = "push",

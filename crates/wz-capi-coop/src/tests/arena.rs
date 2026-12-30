@@ -3195,13 +3195,19 @@ const HELD_AT_THE_BUILDS: [&str; 3] = ["MAX_SUBSCRIPTIONS", "MAX_QUERYABLES", "M
 /// states one, and the build's where it does not, as for every limit zenoh-pico bounds by no count.
 /// The build's is its default or what the build was told, as a profile states its own.
 fn pico_value(id: &str) -> usize {
-    preset_of(&pico_preset(), id).unwrap_or_else(|| {
-        let entry = SESSION_LIMITS.iter().find(|entry| entry.id() == id);
-        let entry = entry.unwrap_or_else(|| panic!("{id} is a limit of the session"));
-        match entry.value_in(&SessionLimits::BUILD) {
-            LimitValue::Integer(value) => value,
-            LimitValue::Unbounded => panic!("the build bounds {id}"),
-        }
+    preset_of(&pico_preset(), id).unwrap_or_else(|| match id {
+        "MAX_SUBSCRIPTIONS" => caps::MAX_SUBSCRIPTIONS,
+        "MAX_QUERYABLES" => caps::MAX_QUERYABLES,
+        "MAX_PUBLISHERS" => caps::MAX_PUBLISHERS,
+        "MAX_QUERIERS" => caps::MAX_QUERIERS,
+        "MAX_MATCHING_LISTENERS" => caps::MAX_MATCHING_LISTENERS,
+        "MAX_DECLARED_KEYEXPRS" => caps::MAX_DECLARED_KEYEXPRS,
+        "MAX_PENDING_QUERIES" => caps::MAX_PENDING_QUERIES,
+        "KEY_ARENA_BYTES" => caps::KEY_ARENA_BYTES,
+        "SESSION_MAX_REMOTE_DECLS" => caps::SESSION_MAX_REMOTE_DECLS,
+        "SESSION_MAX_PEER_KEYEXPR_ALIASES" => caps::SESSION_MAX_PEER_KEYEXPR_ALIASES,
+        "SESSION_MAX_INBOUND_SUB_INTERESTS" => caps::SESSION_MAX_INBOUND_SUB_INTERESTS,
+        _ => panic!("{id}: name the build's value of it here"),
     })
 }
 
