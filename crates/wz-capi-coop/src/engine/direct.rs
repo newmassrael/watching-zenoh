@@ -23012,8 +23012,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // reply says whether there is any. Past the wait it is met whatever is left, and so where
         // the link keeps the chain of the reply its program comes back with: nothing else leaves
         // before that one.
+        // One asked for from here on is left for the look its asker brings.
         #[cfg(feature = "replay-cache")]
-        let asked = self.answers_owed.take_room(&face.words.owes);
+        let takes = (face.words.owes.asks_room()).then(|| self.answered.takes_room());
+        #[cfg(feature = "replay-cache")]
+        let asked = takes.is_some() && self.answers_owed.take_room(&face.words.owes);
         #[cfg(feature = "replay-cache")]
         let room = asked && ask != RoomAsk::Spent;
         #[cfg(feature = "replay-cache")]
