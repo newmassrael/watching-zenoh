@@ -1111,10 +1111,10 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `static z_result_t _z_transport_tx_flush_buffer(`); only where the session is a client,
     /// whose one link is every destination it has, does a refusal fail it ([`fails_whole`]), where
-    /// its caller takes back a declaration that fails (`whole`): whether it failed under the lock,
-    /// no group told of it then. A refusal a write finds after the lock fails such a one too, which
-    /// the write reports to the caller (`Session::planned_whole`): a plan's, and one of a change a
-    /// link had no room for. Call it once for each declaration.
+    /// its caller takes back a declaration that fails (`whole`). The write of what the operation
+    /// decided finds that refusal and reports it to the caller (`Session::planned_whole`). Whether
+    /// it failed before that, no group told of it then: in a build that tells each change as it is
+    /// made, and where the link was lost to what it was owed. Call it once for each declaration.
     fn announce(
         &mut self,
         declared: DeclaredRow,
@@ -1745,12 +1745,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // One no face is told is refused by none, and what the operation declared before it is
         // written before the operation ends.
         if (handed || legs.made_some()) && self.engine.fails_whole(whole) {
+            // Its write, and what a link's refusal of it comes to, is the operation's once it has
+            // decided, so what it was decided in lies under no send.
             legs.fails_whole_at_write(declared);
-            // Written now where the sends are made under the take, so its refusal takes it back
-            // under the same take: left to a later one, the row would stand owed, and a write that
-            // fails no declaration whole would be refused it and exclude the face.
             #[cfg(not(wz_plans))]
-            if legs.left_view() || self.tell_rows(legs) || self.tell_owed_faces(legs) {
+            if legs.left_view() {
                 return true;
             }
         }
@@ -1805,10 +1804,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.tell_faces_again(declared, legs);
         if self.engine.fails_whole(whole) {
             legs.fails_whole_at_write(declared);
-            // Written now, as [`Self::announce`] writes one made now. One the link was owed was
-            // written before this decision.
+            // One the link was owed was written before this decision.
             #[cfg(not(wz_plans))]
-            if legs.link_failed || self.tell_rows(legs) || self.tell_owed_faces(legs) {
+            if legs.link_failed {
                 return true;
             }
         }
