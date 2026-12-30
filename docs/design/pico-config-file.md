@@ -82,7 +82,10 @@ by the config's rows (`CONFIG_ENTRIES`) and nothing else.
 room, until the peer took one message more, and from then on one is waited for again: a peer slower
 than its sender holds it for one wait at most for each message it takes. One wait in vain is that of
 every such message until the peer takes more, so the first that is refused may come back with no wait:
-the one before it waited the whole of it, found room at its end and answered as sent. While another
+the one before it waited the whole of it, found room at its end and answered as sent. A wait in vain
+of a message that may not be dropped counts for them too: the first droppable one after it is dropped
+there with no wait. The other way round it does not: one that may not be dropped waits its own whole
+wait after such a drop. While another
 thread's put waits for a peer's room, a droppable one may be dropped there at once, and is then counted, whatever
 wait is stated: only a build with `tx-held-wait`, under that policy, has it wait out of its own
 `wait_before_drop`. At a `wait_before_drop` of 0 a message may be dropped behind another thread's put
