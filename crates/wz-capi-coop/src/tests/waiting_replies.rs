@@ -1006,6 +1006,8 @@ struct Cache {
     next: std::sync::atomic::AtomicUsize,
     /// How often its link had no room.
     stops: std::sync::atomic::AtomicUsize,
+    /// The words of eight bytes each value has.
+    words: usize,
 }
 
 #[cfg(feature = "replay-cache")]
@@ -1013,8 +1015,9 @@ impl Cache {
     const KEY: &'static str = "demo/cache/a";
     const VALUES: usize = 600;
 
-    fn new() -> Arc<Self> {
+    fn new(words: usize) -> Arc<Self> {
         Arc::new(Self {
+            words,
             session: std::sync::OnceLock::new(),
             node: std::sync::atomic::AtomicPtr::new(core::ptr::null_mut()),
             row: Mutex::new(None),
@@ -1023,9 +1026,9 @@ impl Cache {
         })
     }
 
-    /// The value `number`, of more bytes than a batch of the link takes.
-    fn value(number: usize) -> Vec<u8> {
-        (number as u64).to_le_bytes().repeat(200)
+    /// The value `number`.
+    fn value(&self, number: usize) -> Vec<u8> {
+        (number as u64).to_le_bytes().repeat(self.words)
     }
 
     /// Answer the query `row` names as far as its link has room: whether the last value went.
@@ -1033,7 +1036,7 @@ impl Cache {
         use std::sync::atomic::Ordering::Relaxed;
         use wz_session_core::query_sink::{AnswerParts, ReplyFrom};
         for number in self.next.load(Relaxed)..Self::VALUES {
-            let value = Self::value(number);
+            let value = self.value(number);
             let parts = AnswerParts::keyed(Self::KEY, &value);
             let from = ReplyFrom {
                 goes_on: true,
@@ -1090,7 +1093,7 @@ impl Cache {
 fn a_cache_that_goes_on_by_itself_waits_in_none_of_its_replies() {
     use std::sync::atomic::Ordering::Relaxed;
     each_seed(|seed| {
-        let cache = Cache::new();
+        let cache = Cache::new(200);
         let context = Arc::as_ptr(&cache).cast_mut().cast();
         let mut node =
             wz_capi_port::AfterAnswer::awaiting(Cache::run, context, wz_capi_port::Awaited::Room);
@@ -1129,11 +1132,114 @@ fn a_cache_that_goes_on_by_itself_waits_in_none_of_its_replies() {
         assert_eq!(sim.clock().now_us(), began, "nor any time spent");
         assert!(cache.stops.load(Relaxed) > 1, "CONTROL: its runs stopped");
         assert_eq!(heard_of(&router, RID), (Cache::VALUES, 0, 1));
-        let values = (0..Cache::VALUES).map(Cache::value);
+        let values = (0..Cache::VALUES).map(|number| cache.value(number));
         assert!(heard(&router).into_iter().eq(values), "seed {seed:#x}");
         #[cfg(feature = "session-counts")]
         assert_eq!(lost(&engine), 0, "a link took each, seed {seed:#x}");
     });
+}
+
+/// While a cache's answer waits for its link's room, the link keeping a chain of it, a query read behind it
+/// brings no turn: each step sleeps its whole bound, however many wait, and a query of another link is
+/// answered meanwhile. A peer that reads slowly brings a turn for each room it gives and no more. Once the
+/// link takes writes again the answer goes on with no time spent, and each query is ended behind the whole
+/// of it, in the order asked. The CONTROLS are the steps with no query behind, which sleep as well, that the
+/// cache was stopped and that the queries wait. Turned red by a reader woken for the queries kept by a run
+/// that left its answer waiting for the room again (`Session::wake_kept`), whose look runs the cache once
+/// more.
+#[cfg(all(feature = "replay-cache", feature = "listen"))]
+#[test]
+fn queries_behind_a_cache_that_waits_for_room_bring_no_turn() {
+    for behind in [0, 1, 24] {
+        each_seed(|seed| stands_still_behind_a_cache(seed, behind));
+    }
+}
+
+/// [`queries_behind_a_cache_that_waits_for_room_bring_no_turn`] of `behind` queries behind the cache's.
+#[cfg(all(feature = "replay-cache", feature = "listen"))]
+fn stands_still_behind_a_cache(seed: u64, behind: u32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    /// The steps made for each room of the link, of a millisecond at most.
+    const STEPS: usize = 20;
+    /// The rooms of one write each that the slow peer gives.
+    const ROOMS: usize = 8;
+    let beside = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
+    // Values longer than a batch, so the link keeps the chain of the one it had no room for.
+    let cache = Cache::new(LONG / 8);
+    let context = Arc::as_ptr(&cache).cast_mut().cast();
+    let mut node =
+        wz_capi_port::AfterAnswer::awaiting(Cache::run, context, wz_capi_port::Awaited::Room);
+    cache.node.store(&raw mut node, Relaxed);
+    let sim = Sim::new(seed);
+    let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+    let other = sim.tcp_stand_in(beside, 0xc9, CatchAll::None);
+    let (engine, _) = answering_with(0, &sim, &[STAND_IN_AT, beside]);
+    let handed = cache.session.set(EngineHold::downgrade(&engine));
+    assert!(handed.is_ok(), "the cache is of one session");
+    let answers = cache.clone();
+    declare(&engine, "demo/cache/**", move |engine, _query, row| {
+        assert!(!answers.sends(engine, row), "CONTROL: its link filled");
+        let kept = wz_capi_port::SessionApi::keep_query(&**engine, row);
+        let row = kept.expect("room to keep the query");
+        answers.waits(engine, row.expect("a query of a link"));
+    });
+    sim.steps_until(&engine, 0, "the routers to see both queryables", || {
+        let sees = |peer: &StandIn| peer.seen(|s| s.declares) >= 2;
+        sees(&router) && sees(&other)
+    });
+    sim.rest(&engine);
+    // The time slept in steps of `most_ms` at most.
+    let steps = |most_ms: u32| {
+        let began = sim.clock().now_us();
+        for _ in 0..STEPS {
+            engine
+                .step_once(most_ms)
+                .expect("a session of its program's");
+            sim.turn();
+        }
+        sim.clock().now_us() - began
+    };
+    sim.withhold_room(STAND_IN_AT);
+    router.send(asks(RID, Cache::KEY));
+    sim.steps_until(&engine, 0, "the callback to return", || {
+        cache.row.lock().unwrap().is_some()
+    });
+    // The first part of a value went, whose rest is a chain the link keeps.
+    room_for_one_write(STAND_IN_AT);
+    steps(0);
+    let behind = RID + 1..=RID + behind;
+    for rid in behind.clone() {
+        router.send(asks(rid, "demo/long/a"));
+    }
+    steps(0);
+    assert!(cache.stops.load(Relaxed) > 1, "CONTROL: its runs stopped");
+    sim.spend_idle_waits();
+    sim.waits_block();
+    let whole = STEPS as u64 * 1_000;
+    assert_eq!(steps(1), whole, "no room, {behind:?}, seed {seed:#x}");
+    for room in 0..ROOMS {
+        room_for_one_write(STAND_IN_AT);
+        let slept_us = steps(1);
+        let most = whole - 2_000;
+        assert!(slept_us >= most, "{slept_us}, room {room}, seed {seed:#x}");
+    }
+    let ended = |rid| heard_of(&router, rid).2;
+    assert!(behind.clone().all(|rid| ended(rid) == 0), "CONTROL");
+    let began = sim.clock().now_us();
+    other.send(asks(RID, "demo/long/b"));
+    sim.steps_until(&engine, 0, "the other link's answer", || {
+        heard_of(&other, RID).2 == 1
+    });
+    sim.steps_until(&engine, 0, "every answer", || {
+        room_for_one_write(STAND_IN_AT);
+        ended(*behind.end()) == 1
+    });
+    assert_eq!(sim.clock().now_us(), began, "no time spent");
+    assert_eq!(heard_of(&router, RID), (Cache::VALUES, 0, 1));
+    let ids = router.seen(|s| s.answer_ids.clone());
+    let (whole, after) = ids.split_at(ids.len() - behind.clone().count());
+    assert!(whole.iter().all(|id| *id == RID), "seed {seed:#x}");
+    assert!(after.iter().copied().eq(behind), "seed {seed:#x}");
 }
 
 /// Where the session has another link and no thread but the one in the callback to read it, a reply
