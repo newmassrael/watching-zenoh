@@ -2321,6 +2321,112 @@ fn a_close_leaves_the_group_through_its_rows_send_place() {
     assert_eq!(closes(), 1, "the Close left once the place was let go of");
 }
 
+/// How many Closes `member` sent on the group.
+#[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
+fn closes_of(network: &Network, member: u8) -> usize {
+    use wz_session_core::wire_const::T_MID_CLOSE;
+    (network.datagrams.lock().unwrap().iter())
+        .filter(|(from, datagram)| {
+            *from == member && (datagram.first()).is_some_and(|head| head & 0x1f == T_MID_CLOSE)
+        })
+        .count()
+}
+
+/// A member whose beacon falls due no more while a test runs, so no step of its own owes a send.
+#[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
+fn quiet_member(network: &Arc<Network>) -> EngineHold<Engine> {
+    let mut config = member_config(1, GROUP);
+    config.groups[0].profile.lease_ms = 180_000;
+    config.groups[0].profile.join_interval_ms = 60_000;
+    open_member(network, 1, config).expect("the member joins")
+}
+
+/// A close that comes while the program's read is in a step of the group, which began before the
+/// close and owed no send, and while another thread sends on the group: the read leaves the group,
+/// waiting for that sender's hold of the row's send place, and its Close is on the group once the
+/// sender lets go of it. The close is made whole between the step's reading of what it owes and
+/// its take of the session's lock (`Takes::group_step_begun`), and the sender's hold begins once the
+/// close marked the session (`Takes::close_marked`), as one a put began before that mark keeps.
+/// CONTROL: no Close before the hold is let go of. Turned red by a step that ends the session at a
+/// stop it did not take the place for (`Session::step_group`).
+#[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
+#[test]
+fn a_close_beside_a_step_and_a_sender_of_the_group_is_said_on_it() {
+    use std::sync::mpsc::channel;
+
+    let network = Arc::new(Network::default());
+    let member = quiet_member(&network);
+    let engine: &Engine = &member;
+    let (stepping, in_the_step) = channel::<()>();
+    let (released, closed) = channel::<()>();
+    let (marked, close_marked) = channel::<()>();
+    let (holds, held) = channel::<()>();
+    engine.takes.group_step_begun.set(Box::new(move || {
+        stepping.send(()).expect("the test waits for the step");
+        closed.recv().expect("the close let go of the session");
+    }));
+    engine.takes.close_marked.set(Box::new(move |_| {
+        marked.send(()).expect("the sender waits for the mark");
+        held.recv().expect("the sender holds the place");
+    }));
+    engine.takes.close_window.set(Box::new(move |_| {
+        released.send(()).expect("the step waits for the close");
+    }));
+    std::thread::scope(|threads| {
+        let reader = threads.spawn(|| SessionDrive::read(engine, false));
+        in_the_step.recv().expect("the read steps the group");
+        let looks = engine.takes.group_looks.load(Ordering::Relaxed);
+        let closer = threads.spawn(|| SessionDrive::close(engine));
+        close_marked.recv().expect("the close marks the session");
+        engine
+            .holding_the_group_place(|| {
+                holds.send(()).expect("the close waits for the hold");
+                // The witness that the step ended: the look after it waits for the place.
+                until("the read to look at the group's life", || {
+                    engine.takes.group_looks.load(Ordering::Relaxed) > looks
+                });
+                assert_eq!(closes_of(&network, 1), 0, "CONTROL: the place is held");
+            })
+            .expect("the group's row holds its send part");
+        assert!(reader.join().is_ok(), "the read returns");
+        assert!(closer.join().is_ok(), "the close returns");
+    });
+    assert_eq!(closes_of(&network, 1), 1, "the member said its Close");
+}
+
+/// A close that finds the program's read in the reader's seat, which ends with no step of the group
+/// after it, as a read of another row does: the read leaves the group as it closes the rows, so its
+/// Close is on the group. The close is made whole while the reader sits
+/// (`Session::sit_as_reader`). CONTROL: no Close while it sits. Turned red by a walk that closes
+/// the group's row and leaves the group to the engine's drop (`Session::close_row`).
+#[cfg(all(
+    feature = "threads",
+    feature = "std",
+    feature = "listen",
+    feature = "connectivity",
+    not(wz_one_lock)
+))]
+#[test]
+fn a_close_beside_a_reader_that_steps_no_group_after_it_is_said_on_it() {
+    use std::sync::mpsc::channel;
+
+    let network = Arc::new(Network::default());
+    let member = quiet_member(&network);
+    let engine: &Engine = &member;
+    std::thread::scope(|threads| {
+        engine.sit_as_reader(|| {
+            let (released, closed) = channel::<()>();
+            engine.takes.close_window.set(Box::new(move |_| {
+                released.send(()).expect("the reader waits for the close");
+            }));
+            threads.spawn(|| SessionDrive::close(engine));
+            closed.recv().expect("the close let go of the session");
+            assert_eq!(closes_of(&network, 1), 0, "CONTROL: the reader sits");
+        });
+    });
+    assert_eq!(closes_of(&network, 1), 1, "the member said its Close");
+}
+
 /// A member whose session tells its peers nothing of a close leaves its group with no Close on
 /// it, as zenoh-pico's close of a group writes nothing, and one whose session tells them leaves it
 /// with one Close (CONTROL): only the queue's tell (`close-tells-peers`) differs between them. Turned
@@ -2356,7 +2462,7 @@ fn a_member_that_tells_its_peers_nothing_leaves_its_group_with_no_close() {
 }
 
 /// A member dropped with no close leaves its group as a close does, with one Close, which its
-/// row's step whose stop is asked writes (`Session::leave_group_row`). CONTROL: no Close before
+/// row's step that stops the session writes (`Session::leave_group_row`). CONTROL: no Close before
 /// the drop. No read task runs, so only the drop steps the row. Turned red by a drop that lets the
 /// group go with no leave (`Session::leave_group_rows` not called at the drop), or a leave that
 /// sends nothing.
