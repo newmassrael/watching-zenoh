@@ -46,25 +46,21 @@ pub(crate) struct BytesState {
     /// count. A payload is immutable once built, which is what makes the cache a copy that can
     /// never go stale; `Self::reset`, the one thing that replaces a payload, drops it.
     share: wz_host_sync::OnceLock<Shared<Vec<u8>>>,
-    /// The `z_loaned_shm_t` this payload answers `z_bytes_as_loaned_shm` with, made the
-    /// first time it is asked and kept for as long as the payload lives, because
-    /// the loan is a pointer the caller holds (R3052). `None` inside is a payload
-    /// that is not a chunk of shared memory.
+    /// What the `z_loaned_shm_t` this payload answers `z_bytes_as_loaned_shm` with points at: it
+    /// lies here because the loan is a pointer the caller holds for as long as the payload lives.
     #[cfg(all(
         feature = "zenoh-c-shared-memory",
         not(feature = "zenoh-c-no-unstable-api")
     ))]
-    pub(crate) shm_loan: wz_host_sync::OnceLock<Option<crate::shm::ReceivedShm>>,
+    pub(crate) shm_loan: crate::shm::ShmLoan,
 }
 
 /// The bytes of a payload: a buffer of its own, or the bytes a session delivered
 /// where it received them (R3052).
 ///
 /// The second is what a sample from the wire is: a range of the frame it arrived in,
-/// or of the chunk of shared memory a peer sent, shared by reference count the way
-/// upstream's `ZBytes` shares its slices. A sample the C side keeps is then a second
-/// reference to that storage and not a copy of it, and a payload that is a chunk of
-/// shared memory can SAY so ([`Payload::shared_memory`]), which a copy cannot.
+/// shared by reference count the way upstream's `ZBytes` shares its slices. A sample the
+/// C side keeps is then a second reference to that storage and not a copy of it.
 /// Every read goes through [`core::ops::Deref`] to `[u8]`, whichever it is.
 pub(crate) enum Payload {
     Owned(Vec<u8>),
@@ -84,15 +80,15 @@ pub(crate) enum Payload {
     /// it, not when the payload is made, which is what zenoh-c does and what a program that
     /// counts its deleter's calls (`z_api_payload_test`) reads.
     External(Shared<ExternalBuf>),
-    /// A chunk of a provider of THIS process, kept as the chunk (R3059): the payload a
-    /// program builds from a buffer with `z_bytes_from_shm`. It reads as its bytes like
-    /// any other, and a put of it sends the chunk's descriptor to a peer that negotiated
-    /// shared memory and the bytes to one that did not, which a copy cannot do.
+    /// A chunk of shared memory, held as the chunk: the payload a program builds from a buffer
+    /// with `z_bytes_from_shm`, and one the session handed over as a chunk. It reads as its bytes
+    /// like any other, and a put of one this process issued sends the chunk's descriptor to a peer
+    /// that negotiated shared memory and the bytes to one that did not, which a copy cannot do.
     #[cfg(all(
         feature = "zenoh-c-shared-memory",
         not(feature = "zenoh-c-no-unstable-api")
     ))]
-    Issued(std::sync::Arc<wz_shm_host::shm_buffer::IssuedBuffer>),
+    Shm(crate::shm::ShmHold),
 }
 
 /// A buffer a C program handed over with its deleter (`z_bytes_from_buf`, `z_bytes_from_str`).
@@ -221,7 +217,7 @@ impl core::ops::Deref for Payload {
                 feature = "zenoh-c-shared-memory",
                 not(feature = "zenoh-c-no-unstable-api")
             ))]
-            Payload::Issued(chunk) => chunk.bytes(),
+            Payload::Shm(hold) => hold.bytes(),
         }
     }
 }
@@ -248,8 +244,32 @@ impl Payload {
                 feature = "zenoh-c-shared-memory",
                 not(feature = "zenoh-c-no-unstable-api")
             ))]
-            Payload::Issued(chunk) => Some(Payload::Issued(chunk.clone())),
+            Payload::Shm(hold) => Some(Payload::Shm(hold.shared())),
         }
+    }
+
+    /// What a callback's marshal holds of `shared`, a payload the session hands it: a hold of its own
+    /// of the chunk of shared memory it is, or a second reference to the storage it lies in. In the
+    /// `last` call that reads it the session's bytes let their chunk go, so the marshal, and what the
+    /// C program takes out of it, holds the chunk alone, as upstream's callback does what is moved to
+    /// it (`zenoh/src/api/session.rs` @ `if let Some((cb, key_expr)) = last {`).
+    ///
+    /// # Safety
+    /// Nothing reads `shared` after when `last`.
+    pub(crate) unsafe fn received(shared: &wz_session_core::link::RxBytes, last: bool) -> Self {
+        #[cfg(all(
+            feature = "zenoh-c-shared-memory",
+            not(feature = "zenoh-c-no-unstable-api")
+        ))]
+        if let Some(hold) = crate::shm::ShmHold::of_received(shared) {
+            if last {
+                // SAFETY: the caller's contract, and the hold is its own.
+                unsafe { wz_shm_host::shm_buffer::let_go(shared) };
+            }
+            return Payload::Shm(hold);
+        }
+        let _ = last;
+        Payload::Shared(shared.clone())
     }
 
     /// How many bytes the payload is, with slices kept apart left apart.
@@ -348,38 +368,32 @@ impl BytesState {
         if self.share.get().is_some() {
             self.share = wz_host_sync::OnceLock::new();
         }
-        // The loan of shared memory made for the previous payload is not this one's.
-        #[cfg(all(
-            feature = "zenoh-c-shared-memory",
-            not(feature = "zenoh-c-no-unstable-api")
-        ))]
-        {
-            if self.shm_loan.get().is_some() {
-                self.shm_loan = wz_host_sync::OnceLock::new();
-            }
-        }
     }
 
     /// Let go of the payload of a state that is kept from one sample to the next, so the frame
     /// it shares goes back to its pool when the callback returns and not when the next sample
     /// arrives: [`Self::reset`] to the empty payload, without working out the boundaries of a
-    /// payload that is known to be empty. A copy made for sharing, or a loan of shared memory,
-    /// is let go too, as `reset` lets it go.
+    /// payload that is known to be empty. A copy made for sharing is let go too, as `reset` lets it
+    /// go.
     pub(crate) fn release(&mut self) {
         self.payload = Payload::Owned(Vec::new());
         self.bounds = Bounds::Empty;
         if self.share.get().is_some() {
             self.share = wz_host_sync::OnceLock::new();
         }
-        #[cfg(all(
-            feature = "zenoh-c-shared-memory",
-            not(feature = "zenoh-c-no-unstable-api")
-        ))]
-        {
-            if self.shm_loan.get().is_some() {
-                self.shm_loan = wz_host_sync::OnceLock::new();
-            }
-        }
+    }
+
+    /// The payload moved out of a callback's marshal, for a holder that keeps it past the call: what
+    /// the session only lent is copied, `None` where the heap has no room for that, and the rest is
+    /// handed on as it is held. The state is left as [`Self::release`] leaves it.
+    pub(crate) fn taken(&mut self) -> Option<Self> {
+        let payload = match &self.payload {
+            lent @ Payload::Lent(_) => lent.kept()?,
+            _ => core::mem::replace(&mut self.payload, Payload::Owned(Vec::new())),
+        };
+        let bounds = core::mem::take(&mut self.bounds);
+        self.release();
+        Some(Self::with_bounds(payload, bounds))
     }
 
     /// This payload's bytes as a payload that SHARES them with it: a reference count, where
@@ -424,7 +438,7 @@ impl BytesState {
                 feature = "zenoh-c-shared-memory",
                 not(feature = "zenoh-c-no-unstable-api")
             ))]
-            shm_loan: wz_host_sync::OnceLock::new(),
+            shm_loan: Default::default(),
         }
     }
 
@@ -523,9 +537,8 @@ impl BytesState {
     /// new one if there is not, and `None` where the heap has no room for one, the payload then
     /// let go of.
     ///
-    /// A box from the slot already holds an empty share and no loan, and a state built by
-    /// [`Self::of`] or [`Self::whole`] holds the same, so only the two fields that describe
-    /// the payload are written.
+    /// A box from the slot already holds an empty share, and a state built by [`Self::of`]
+    /// holds the same, so only the two fields that describe the payload are written.
     pub(crate) fn into_handle(self) -> Option<Handle> {
         debug_assert!(
             self.share.get().is_none(),
@@ -545,19 +558,12 @@ impl BytesState {
 
     /// The payload of a state its consumer reclaimed, the box kept for this thread's next
     /// payload. Nothing else the box holds outlives the payload it described: the cached
-    /// share is a reference to the very bytes taken here, and a loan of shared memory is the
-    /// previous payload's. A box already waiting in the slot is freed for this one.
+    /// share is a reference to the very bytes taken here. A box already waiting in the slot is
+    /// freed for this one.
     fn recycle(mut state: Box<Self>) -> Payload {
         let payload = core::mem::replace(&mut state.payload, Payload::Owned(Vec::new()));
         state.bounds = Bounds::Empty;
         state.share = wz_host_sync::OnceLock::new();
-        #[cfg(all(
-            feature = "zenoh-c-shared-memory",
-            not(feature = "zenoh-c-no-unstable-api")
-        ))]
-        {
-            state.shm_loan = wz_host_sync::OnceLock::new();
-        }
         let _ = SPARE_STATE.try_with(move |slot| drop(slot.replace(Some(state))));
         payload
     }
@@ -627,9 +633,10 @@ pub(crate) unsafe fn take_outbound(moved: *mut z_moved_bytes_t) -> Option<Outbou
             feature = "zenoh-c-shared-memory",
             not(feature = "zenoh-c-no-unstable-api")
         ))]
-        Payload::Issued(chunk) => Some(Outbound::Chunk(chunk)),
+        Payload::Shm(crate::shm::ShmHold::Issued(chunk)) => Some(Outbound::Chunk(chunk)),
         // The payload as it is held: a counted one stays counted, so a put of a clone does
-        // not copy what the clone exists to avoid copying.
+        // not copy what the clone exists to avoid copying. A chunk received from a peer is of no
+        // provider of this process, and goes as its bytes.
         other => Some(Outbound::Bytes(other)),
     }
 }

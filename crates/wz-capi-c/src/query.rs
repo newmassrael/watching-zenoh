@@ -555,14 +555,13 @@ impl QueryMarshal {
             me: 0,
             anyke: parameters_has_anyke(parameters),
             parameters: lent(parameters),
-            // R3061 -- a value the session delivered as a chunk of shared memory stays
-            // that chunk: the marshal holds a second reference to it for the callback,
-            // and a C program that escapes the query keeps it, so
-            // `z_bytes_as_loaned_shm(z_query_payload(..))` answers for a value a peer
-            // sent through shared memory, as it does for a sample's payload. A view with
-            // nothing shareable (a plain wire value, a test's) is lent.
+            // A value the session delivered in storage of its own is held there for the
+            // callback, a chunk of shared memory as the chunk, and a C program that escapes the
+            // query keeps it. It is never the callback's alone: the query is kept beside the
+            // call, as upstream's is. A view with nothing shareable is lent.
             payload: match query.payload_shared {
-                Some(shared) => Some(BytesState::of(Payload::Shared(shared.clone()))),
+                // SAFETY: no last call is said, so nothing is asked of the caller.
+                Some(shared) => Some(BytesState::of(unsafe { Payload::received(shared, false) })),
                 None => query.payload.map(|value| BytesState::of(lent(value))),
             },
             attachment: query
