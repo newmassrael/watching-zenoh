@@ -1077,6 +1077,11 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// sender that answers no error of its own (a reply's) leaves its owner this to learn it by.
     #[cfg(feature = "alloc")]
     room_refused: R::Flag,
+    /// Whether a message was dropped for want of room under a queue profile that tells its sender of
+    /// no drop, since the owner last asked ([`SessionLinkActions::take_untold_drop`]), written and
+    /// read as `room_once` is.
+    #[cfg(feature = "link-report")]
+    drop_untold: R::Flag,
     /// Whether a message that may be dropped is dropped where its link has no room, as zenoh's
     /// queue drops it, or sent as one that may not be ([`SessionLinkActions::set_drops_for_room`]):
     /// written and read as `room_once` is.
@@ -3110,6 +3115,10 @@ macro_rules! answer_no_room {
         if $droppable {
             if $actions.params.tx_queue.held_drop.tells() {
                 return Err(SendWireError::HeldConduit);
+            }
+            #[cfg(feature = "link-report")]
+            {
+                $actions.note_untold_drop();
             }
         } else if $actions.settle_blocking_expiry() == TxExpiry::Kept {
             return Err($actions.kept_expiry());
@@ -5387,6 +5396,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 room_spent: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
                 #[cfg(feature = "alloc")]
                 room_refused: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
+                #[cfg(feature = "link-report")]
+                drop_untold: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
                 #[cfg(feature = "tx-kept-chain")]
                 chain_sender: <R::Word as crate::runtime_cell::WordCell>::new(0),
                 #[cfg(feature = "alloc")]
@@ -7693,6 +7704,26 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             crate::runtime_cell::FlagCell::store(&self.room_refused, false, Ordering::Relaxed);
         }
         refused
+    }
+
+    /// Note a message dropped for want of room whose sender the queue profile tells nothing of it
+    /// (`HeldDrop::tells`): it is answered as one that left, and the owner that reports what became
+    /// of each send reads the drop here ([`Self::take_untold_drop`]).
+    #[cfg(feature = "link-report")]
+    pub fn note_untold_drop(&self) {
+        crate::runtime_cell::FlagCell::store(&self.drop_untold, true, Ordering::Relaxed);
+    }
+
+    /// Whether a message was dropped so since the last call, which forgets it
+    /// ([`Self::note_untold_drop`]): an owner asks once before a send, as a drop from before is
+    /// another send's, and once behind it, with the link's sends its own in between.
+    #[cfg(feature = "link-report")]
+    pub fn take_untold_drop(&self) -> bool {
+        let dropped = crate::runtime_cell::FlagCell::load(&self.drop_untold, Ordering::Relaxed);
+        if dropped {
+            crate::runtime_cell::FlagCell::store(&self.drop_untold, false, Ordering::Relaxed);
+        }
+        dropped
     }
 
     /// The answer to a blocking message whose wait was spent on a session its expiry kept, told
@@ -13731,6 +13762,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 if self.params.tx_queue.held_drop.tells() {
                     return Err(SendWireError::HeldConduit);
                 }
+                #[cfg(feature = "link-report")]
+                self.note_untold_drop();
                 // The link counted the frame's messages lost.
                 Ok(Dispatched::Sent)
             }

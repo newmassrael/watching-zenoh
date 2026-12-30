@@ -922,6 +922,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for Leg<'
         how: FaceSend,
         sender: u64,
     ) -> LegSent {
+        // A drop before this send was another send's.
+        if self.report().is_some() {
+            let _ = actions.take_untold_drop();
+        }
         let sent = self.send_to(actions, how, sender);
         if let Some(report) = self.report() {
             report.settle_on(at, sent.fate, sent.failed, actions);
@@ -953,8 +957,9 @@ impl link_report::ReportedLegs<'_> {
     /// send found them open, or it took nothing; so the link ended within the call that sent the
     /// put, whether it took nothing of it or took it into a batch its end then dropped or left
     /// unwritten, and its reaching the peer is not known. One whose own wait for room was spent is
-    /// dropped though the link ends for it (`link_report::of_closed`). A send left to wait for room is
-    /// not settled here.
+    /// dropped though the link ends for it (`link_report::of_closed`), and so is one its queue profile
+    /// tells no caller of, whatever it answered: its caller forgot the drops before the send
+    /// (`SessionLinkActions::take_untold_drop`). A send left to wait for room is not settled here.
     pub(in crate::engine) fn settle_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
         at: usize,
@@ -962,7 +967,9 @@ impl link_report::ReportedLegs<'_> {
         failed: Option<FanoutError>,
         actions: &LinkActions<C, D>,
     ) {
-        if !matches!(
+        if actions.take_untold_drop() {
+            self.settle(at, link_report::LinkOutcome::Dropped);
+        } else if !matches!(
             (fate, failed),
             (LegFate::NoRoom, _) | (_, Some(FanoutError::Expired))
         ) && !actions.sends_open()
@@ -4747,6 +4754,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return None;
         };
         let at = tx.leg_place().unwrap_or(0);
+        // A drop before this send was another send's.
+        #[cfg(wz_write_reports)]
+        if legs.leg.report().is_some() {
+            let _ = alone.actions.take_untold_drop();
+        }
         #[cfg(wz_keeps_puts)]
         if tx.holds_messages() {
             if let Some((failed, fate)) = self.leg_behind_kept(legs, how, alone, at) {
@@ -4843,8 +4855,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// What a put whose wait was spent behind those kept on the link of `actions` is answered: a drop
-    /// told as the queue profile tells one, or the expiry of one that may not be dropped, settled as
-    /// the session settles it.
+    /// told as the queue profile tells one, and left to the put's report where it tells none, or the
+    /// expiry of one that may not be dropped, settled as the session settles it.
     #[cfg(wz_keeps_puts)]
     fn spent_behind_kept(
         &self,
@@ -4853,7 +4865,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<FanoutError> {
         use wz_session_core::tx_deadline::TxExpiry;
         if droppable {
-            return self.tells_drop().then_some(FanoutError::HeldConduit);
+            let told = self.tells_drop().then_some(FanoutError::HeldConduit);
+            #[cfg(wz_write_reports)]
+            if told.is_none() {
+                actions.note_untold_drop();
+            }
+            return told;
         }
         match actions.settle_blocking_expiry() {
             TxExpiry::Kept => Some(FanoutError::Expired),

@@ -29446,10 +29446,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match self.leg_place_of(row, at, drops) {
             Ok(Some(send)) => Ok(send),
             Ok(None) => Err(self.lost_group(row)),
-            Err(told) => Err(Some(GroupsSent::row(
-                self.dropped_on_face(at, told).map_or(Ok(0), Err),
-                false,
-            ))),
+            Err(told) => {
+                let sent = self.dropped_on_face(at, told).map_or(Ok(0), Err);
+                let sent = GroupsSent::row(sent, false);
+                #[cfg(wz_write_reports)]
+                let sent = sent.dropped_where(true);
+                Err(Some(sent))
+            }
         }
     }
 
