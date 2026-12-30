@@ -225,7 +225,7 @@ fn a_datagram_the_host_refuses_a_group_is_lost_alone_and_its_members_stand() {
 /// that leaves the group moves nothing. Turned red by a join whose end is read with its count let go of
 /// (`EngineState::read_group_end`), or by one counted beside the join after it.
 #[cfg(all(
-    feature = "link-facts",
+    feature = "session-counts",
     feature = "push",
     feature = "query",
     feature = "queryable",
@@ -256,16 +256,10 @@ fn what_a_group_lost_stays_in_the_count_since_the_open() {
         let listed = || [&sender, &other].map(|member| member.group_member_zids().len());
         sim.turns_with_time(10, "the members to list each other", || listed() == [1, 1]);
         let counts = || {
-            let counts = SessionApi::session_link_counts(&*sender);
-            #[cfg(feature = "session-counts")]
-            assert_eq!(
-                SessionApi::session_counts(&*sender).map(|counts| counts.messages_lost),
-                Some(counts.messages_lost_since_open),
-                "one count, asked at two places"
-            );
+            let since_open = SessionApi::session_counts(&*sender).expect("the session is open");
             (
-                counts.messages_lost_this_life,
-                counts.messages_lost_since_open,
+                SessionApi::session_link_counts(&*sender).messages_lost_this_life,
+                since_open.messages_lost,
             )
         };
         let put = || {

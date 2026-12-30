@@ -79,9 +79,9 @@ os-sys = ["wz-platform/os-sys"]
 # keeps the deadlines a program states gives (the C ABIs' capability `task-deadlines`).
 task-deadlines = []
 # The detail of a loss an engine tells beside its counts (`LinkFacts::framed_data_lost_this_life`,
-# `SessionLinkCounts::declared_links_lost` and `framed_data_lost_this_life`): turned on by
-# an engine that keeps it (the cooperative engine's `link-loss-detail`). Without it the facts and
-# the counts carry no room for it, as no engine there has any to tell.
+# `SessionLinkCounts::framed_data_lost_this_life`): turned on by an engine that keeps it (the
+# cooperative engine's `link-loss-detail`). Without it the facts carry no room for it and the count
+# reads as not kept, as no engine there has any to tell.
 link-loss-detail = []
 # What came of each endpoint of a session (`SessionApi::endpoint_facts`): how often it was tried and why
 # the last try came to no link. An engine that keeps no such record answers that it is not built.

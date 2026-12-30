@@ -156,7 +156,8 @@ neither empty nor `read`, the session's own read task. A path gives its links:
     besides bytes, each in place of the session's delivery-lane limit, and state the answer to a
     full lane, `dispatch_overload`: `block` (the default) waits as above; `reject` refuses the
     sample and `keep-latest` takes the newest queued sample out for it, each loss counted and read
-    through the link facts door (`dispatch_lost`), and the path's read never waits for the task.
+    through the link facts door and the session's counts (`dispatch_dropped`), and the path's read
+    never waits for the task.
 
 A listener's own task is a path that bundles the listener alone; a link's own task, a path that
 bundles its endpoint alone; a designated group of dialled links, a path that bundles their

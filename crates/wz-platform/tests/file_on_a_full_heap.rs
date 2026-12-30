@@ -143,26 +143,24 @@ fn a_file_is_read_whole_up_to_the_bound_and_refused_past_it() {
 
 /// A path that names no file that reads is `Unreadable`: none there, a directory, and one that
 /// holds a NUL, which is not the file its start names. A name outside ASCII names its file. Turned
-/// red by a path cut at its NUL, or by a narrow open of the UTF-8 path on Windows.
+/// red by a path cut at its NUL, by a refusal without the system's number where it gave one, or by a
+/// narrow open of the UTF-8 path on Windows.
 #[test]
 fn a_path_that_names_no_file_is_unreadable_and_one_outside_ascii_names_its_file() {
     let directory = TestDirectory::new("names");
     let path = directory.file("a", b"a");
-    for refused in [
-        text_of(&directory.0.join("no-such-file")),
-        text_of(&directory.0),
-        format!("{path}\0b"),
+    for (refused, numbered) in [
+        (text_of(&directory.0.join("no-such-file")), true),
+        (text_of(&directory.0), true),
+        (format!("{path}\0b"), false),
     ] {
-        assert_eq!(
-            read(&refused, 8),
-            Err(ReadRefused::Unreadable),
-            "{refused:?}"
-        );
-        assert_eq!(
-            read_as_fopen(&refused, 8),
-            Err(ReadRefused::Unreadable),
-            "{refused:?}"
-        );
+        for read in [read, read_as_fopen] {
+            let answer = read(&refused, 8);
+            assert!(
+                matches!(answer, Err(ReadRefused::Unreadable(number)) if (number != 0) == numbered),
+                "{refused:?}: {answer:?}"
+            );
+        }
     }
     let named = directory.file("\u{c124}\u{c815}-\u{e9}", b"named");
     assert_eq!(read(&named, 8).as_deref(), Ok(&b"named"[..]));
