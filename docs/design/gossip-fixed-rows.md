@@ -292,10 +292,11 @@ Estimates from the row shapes, about 25 KiB a session that gossips. The landing 
 - The owed span: a list of every node with its locators, twice: about 9.7 KiB at the same
   values.
 - The ring of the publications heard (4.8): 256 cells of 32 bytes, 8 KiB, at any size of the rest.
+- The dials under way: a row for each, `MAX_FACES + 1`, which the open leaves unwritten.
 
 The reservation is made only by a session that gossips (a peer or a router of a build with
-`gossip`, whose document does not turn it off). The plan names it in four rows, `gossip nodes`,
-`gossip links`, `gossip heard` and `gossip owed`; where the tables take their memory on use they are counted
+`gossip`, whose document does not turn it off). The plan names it in five rows, `gossip nodes`,
+`gossip links`, `gossip heard`, `gossip owed` and `gossip dials`; where the tables take their memory on use they are counted
 and taken as the open fills them. A build whose regions are laid out when it is compiled (the
 pico preset's) reserves the rows in each region whose shape may gossip (`PlanShape::gossiping`),
 and such a region admits a session that does not gossip as well; a region without them refuses

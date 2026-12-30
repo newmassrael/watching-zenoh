@@ -5115,6 +5115,20 @@ impl<
             .total(faces.placed().filter_map(|(_, place)| counted(&place.link)))
     }
 
+    /// `resource-snapshot` — keep in [`Self::message_reading`] what a link that is no face's had
+    /// received as it was let go of: a group's join, whose owner reads the joins up beside it.
+    #[cfg(feature = "resource-snapshot")]
+    pub fn retire_reading(&mut self, gone: &BuildMessageReading) {
+        self.receive_ledger.retire(gone);
+    }
+
+    /// `lifetime-counts` — [`Self::retire_reading`] of what such a link had counted, kept in
+    /// [`Self::link_totals`].
+    #[cfg(feature = "lifetime-counts")]
+    pub fn retire_totals(&mut self, gone: &LinkTotals) {
+        self.retired_totals.absorb(gone);
+    }
+
     /// `lifetime-counts` — what the faces' links have counted since the session began, those
     /// held now and those let go of, as totals that only grow. Asked under the lock the links are
     /// let go of under, a link that goes is in the retired totals or among the links held, never

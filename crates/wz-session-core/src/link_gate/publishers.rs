@@ -27,6 +27,7 @@
 use core::num::NonZeroU32;
 
 use super::{key_of_link, Admission, GateKey, GateTicket, LinkGates};
+use crate::bounded::{BoundedVec, SeqsGrow};
 use crate::dues::deadline_after;
 use crate::session_tables::WriteFilterHandle;
 use crate::wire_id::EntityId;
@@ -37,8 +38,9 @@ fn ms(now_us: u64) -> u64 {
 }
 
 /// One gated publisher: its filter, the history queryable that opens its gates, the wait that
-/// opens them without it, and the gates of the links still closed.
-struct Gated<const LINKS: usize> {
+/// opens them without it, and the gates of the links still closed. A row of [`PublisherGates`],
+/// public as its size is what the rows' owner lays them out by.
+pub struct Gated<const LINKS: usize> {
     filter: WriteFilterHandle,
     /// `None` once the queryable was undeclared: the wait alone opens the gates from then on.
     cache: Option<EntityId>,
@@ -57,14 +59,9 @@ pub enum GateRefused {
 
 /// The gated publishers of a session, `PUBLISHERS` at most, each with the gates of `LINKS` links
 /// closed at once. A link that comes up while every gate of a publisher is closed is not gated.
-pub struct PublisherGates<const PUBLISHERS: usize, const LINKS: usize> {
-    rows: [Option<Gated<LINKS>>; PUBLISHERS],
-}
-
-impl<const PUBLISHERS: usize, const LINKS: usize> Default for PublisherGates<PUBLISHERS, LINKS> {
-    fn default() -> Self {
-        Self::new()
-    }
+/// Its rows are held as `P` holds a table's, so a session that gates no publisher writes none.
+pub struct PublisherGates<const PUBLISHERS: usize, const LINKS: usize, P: SeqsGrow> {
+    rows: BoundedVec<Gated<LINKS>, PUBLISHERS, P>,
 }
 
 /// What a put reads of its publisher's gates as it is decided: the publisher and the time, so
@@ -84,23 +81,20 @@ pub struct HistoryHold {
     ticket: GateTicket,
 }
 
-impl<const PUBLISHERS: usize, const LINKS: usize> PublisherGates<PUBLISHERS, LINKS> {
-    /// No publisher gated.
-    pub const fn new() -> Self {
-        Self {
-            rows: [const { None }; PUBLISHERS],
-        }
+impl<const PUBLISHERS: usize, const LINKS: usize, P: SeqsGrow>
+    PublisherGates<PUBLISHERS, LINKS, P>
+{
+    /// The table over `rows`, which holds none: no publisher gated.
+    pub fn over(rows: BoundedVec<Gated<LINKS>, PUBLISHERS, P>) -> Self {
+        Self { rows }
     }
 
     fn row(&self, filter: WriteFilterHandle) -> Option<&Gated<LINKS>> {
-        self.rows.iter().flatten().find(|row| row.filter == filter)
+        self.rows.iter().find(|row| row.filter == filter)
     }
 
     fn row_mut(&mut self, filter: WriteFilterHandle) -> Option<&mut Gated<LINKS>> {
-        self.rows
-            .iter_mut()
-            .flatten()
-            .find(|row| row.filter == filter)
+        self.rows.iter_mut().find(|row| row.filter == filter)
     }
 
     /// Gate the publisher of `filter` by the history queryable `cache`, the links that stand
@@ -114,23 +108,21 @@ impl<const PUBLISHERS: usize, const LINKS: usize> PublisherGates<PUBLISHERS, LIN
         let named = self
             .rows
             .iter()
-            .flatten()
             .any(|row| row.filter == filter || row.cache == Some(cache));
         if named {
             return Err(GateRefused::Named);
         }
-        let free = self
-            .rows
-            .iter_mut()
-            .find(|row| row.is_none())
-            .ok_or(GateRefused::Full)?;
-        *free = Some(Gated {
+        let gated = self.rows.push_with(|| Gated {
             filter,
             cache: Some(cache),
             wait_ms,
             gates: LinkGates::new(),
         });
-        Ok(())
+        if gated {
+            Ok(())
+        } else {
+            Err(GateRefused::Full)
+        }
     }
 
     /// What a put of `filter`'s entity reads of its gates, at the time `now_us` reads: `None`
@@ -164,7 +156,7 @@ impl<const PUBLISHERS: usize, const LINKS: usize> PublisherGates<PUBLISHERS, LIN
     /// publisher's wait has passed. A row that holds no place for it leaves the link open.
     pub fn link_up(&mut self, link: u64, now_us: u64) {
         let (key, now_ms) = (key_of_link(link), ms(now_us));
-        for row in self.rows.iter_mut().flatten() {
+        for row in self.rows.iter_mut() {
             row.gates.retain_closed(now_ms);
             let until = deadline_after(now_ms, u64::from(row.wait_ms.get()));
             let _ = row.gates.close(key, until);
@@ -174,7 +166,7 @@ impl<const PUBLISHERS: usize, const LINKS: usize> PublisherGates<PUBLISHERS, LIN
     /// The link `link` went: no gate names it.
     pub fn link_down(&mut self, link: u64) {
         let key = key_of_link(link);
-        for row in self.rows.iter_mut().flatten() {
+        for row in self.rows.iter_mut() {
             row.gates.forget(&key);
         }
     }
@@ -189,11 +181,7 @@ impl<const PUBLISHERS: usize, const LINKS: usize> PublisherGates<PUBLISHERS, LIN
         link: u64,
         now_us: u64,
     ) -> Option<HistoryHold> {
-        let row = self
-            .rows
-            .iter_mut()
-            .flatten()
-            .find(|row| row.cache == Some(cache))?;
+        let row = self.rows.iter_mut().find(|row| row.cache == Some(cache))?;
         let (key, now_ms) = (key_of_link(link), ms(now_us));
         if row.gates.admission(&key, now_ms) != Admission::Closed {
             return None;
@@ -222,16 +210,12 @@ impl<const PUBLISHERS: usize, const LINKS: usize> PublisherGates<PUBLISHERS, LIN
 
     /// The write filter `filter` went: its publisher is gated no more.
     pub fn filter_gone(&mut self, filter: WriteFilterHandle) {
-        for row in &mut self.rows {
-            if row.as_ref().is_some_and(|row| row.filter == filter) {
-                *row = None;
-            }
-        }
+        self.rows.retain(|row| row.filter != filter);
     }
 
     /// The queryable `cache` went: the gates it opened open by the wait alone from now on.
     pub fn cache_gone(&mut self, cache: EntityId) {
-        for row in self.rows.iter_mut().flatten() {
+        for row in self.rows.iter_mut() {
             if row.cache == Some(cache) {
                 row.cache = None;
             }
@@ -250,7 +234,12 @@ mod tests {
 
     /// The table the cases below gate by.
     const PUBLISHERS: usize = 4;
-    type Gates = super::PublisherGates<PUBLISHERS, 8>;
+    type Gates = super::PublisherGates<PUBLISHERS, 8, crate::bounded::Static>;
+
+    /// The table with no publisher gated.
+    fn none_gated() -> Gates {
+        Gates::over(BoundedVec::new_static())
+    }
 
     fn filter(n: u32) -> WriteFilterHandle {
         WriteFilterHandle::from_bits(NonZeroU32::new(n | (1 << 16)).expect("a word"))
@@ -267,7 +256,7 @@ mod tests {
     /// queryable already named.
     #[test]
     fn a_publisher_is_gated_once_and_the_table_is_bounded() {
-        let mut gates = Gates::new();
+        let mut gates = none_gated();
         assert_eq!(gates.gate(filter(1), 10, WAIT), Ok(()));
         assert_eq!(gates.gate(filter(1), 11, WAIT), Err(GateRefused::Named));
         assert_eq!(gates.gate(filter(2), 10, WAIT), Err(GateRefused::Named));
@@ -285,7 +274,7 @@ mod tests {
     /// sets no deadline.
     #[test]
     fn a_link_that_comes_up_is_closed_to_the_gated_publisher_until_its_history_or_deadline() {
-        let mut gates = Gates::new();
+        let mut gates = none_gated();
         gates.link_up(9, 0);
         gates.gate(filter(1), 10, WAIT).unwrap();
         let (a, b) = (1, 2);
@@ -341,7 +330,7 @@ mod tests {
     fn a_gate_is_closed_for_its_whole_wait_wherever_in_a_millisecond_it_closed() {
         let wait_us = u64::from(WAIT.get()) * 1_000;
         for place_us in [0, 1, 500, 999] {
-            let mut gates = Gates::new();
+            let mut gates = none_gated();
             gates.gate(filter(1), 10, WAIT).unwrap();
             let a = 1;
             let mut closed_us = 1_000_000 + place_us;
@@ -371,7 +360,7 @@ mod tests {
     /// `history_returned` that opens a gate closed again since.
     #[test]
     fn a_callback_holds_the_gate_past_the_first_deadline_and_opens_its_own_closing_alone() {
-        let mut gates = Gates::new();
+        let mut gates = none_gated();
         gates.gate(filter(1), 10, WAIT).unwrap();
         let a = 1;
         gates.link_up(a, 0);
@@ -401,7 +390,7 @@ mod tests {
     /// another link.
     #[test]
     fn a_link_that_comes_up_or_goes_moves_no_gate_of_another() {
-        let mut gates = Gates::new();
+        let mut gates = none_gated();
         gates.gate(filter(1), 10, WAIT).unwrap();
         let (a, b, c) = (1, 2, 3);
         let open =
@@ -430,7 +419,7 @@ mod tests {
     /// keeps it.
     #[test]
     fn a_history_that_goes_leaves_the_deadline_and_a_filter_that_goes_leaves_nothing() {
-        let mut gates = Gates::new();
+        let mut gates = none_gated();
         gates.gate(filter(1), 10, WAIT).unwrap();
         let a = 1;
         gates.link_up(a, 0);

@@ -92,24 +92,33 @@ pub(super) struct ReadRow {
 /// most: each face's place, again for the changes of its own joined link where links join faces,
 /// and each row of a group's member table the build fixes. A table that grows its rows past them
 /// asks room for each as it grows it (`EventSink::room_for_member`).
-pub(super) const FACE_CELLS: usize = crate::arena::MAX_FACE_SETS * PLACE_CELLS + MEMBER_CELLS;
+///
+/// Of a session of `places` places of faces that joins `groups` groups.
+pub(super) const fn cells(places: usize, groups: usize) -> usize {
+    places
+        .saturating_mul(PLACE_CELLS)
+        .saturating_add(groups.saturating_mul(MEMBER_CELLS))
+}
 
 /// The cells of a face's place: its face's, and its own joined link's where links join faces.
 const PLACE_CELLS: usize = if cfg!(wz_face_joins) { 2 } else { 1 };
 
-/// The cells of the rows of the members of the groups a session joins, as the build fixes them.
+/// The cells of the rows of the members of a group a session joins, as the build fixes them.
 #[cfg(feature = "group")]
-const MEMBER_CELLS: usize = crate::arena::GROUP_FACES * crate::arena::GROUP_MEMBERS;
+const MEMBER_CELLS: usize = crate::arena::GROUP_MEMBERS;
 /// See the form of a build that joins groups.
 #[cfg(not(feature = "group"))]
 const MEMBER_CELLS: usize = 0;
 
-/// The seats of the plane's queue of the changes held untold, which the session lends it
-/// (`StatePlaces::faces`): two for each cell ([`SEATS_PER_CELL`]). A cell is given to no other
+/// The seats of the plane's queue of the changes held untold, which the session's plan lends it
+/// (`SessionRows::face_seats`), for a session of `places` places of faces that joins `groups`
+/// groups: two for each cell ([`SEATS_PER_CELL`]). A cell is given to no other
 /// face or member while its departure is untold and takes an arrival only while it holds nothing
 /// untold, so no cell holds more than its arrival and its departure, and the queue, which holds a
 /// seat for each change held, is never full: it has no case for a full one.
-pub(super) const FACE_SEATS: usize = SEATS_PER_CELL * FACE_CELLS;
+pub(crate) const fn face_seats(places: usize, groups: usize) -> usize {
+    cells(places, groups).saturating_mul(SEATS_PER_CELL)
+}
 
 /// The bits a member's row takes of its seat, below the place of its group's face.
 const MEMBER_ROW_BITS: u32 = 20;
@@ -126,7 +135,10 @@ const _: () = assert!(crate::arena::MAX_FACE_SETS <= 1 << (31 - MEMBER_ROW_BITS)
 #[cfg(feature = "group")]
 const _: () = assert!(crate::arena::GROUP_MEMBERS <= 1 << MEMBER_ROW_BITS);
 // The seats lent are as many as the queue holds at most.
-const _: () = assert!(FACE_SEATS <= wz_session_core::face_plane::MOST_SEATS);
+const _: () = assert!(
+    face_seats(crate::arena::MAX_FACE_SETS, crate::arena::GROUP_FACES)
+        <= wz_session_core::face_plane::MOST_SEATS
+);
 
 /// Where a row of the session's faces lies.
 #[derive(Clone, Copy)]

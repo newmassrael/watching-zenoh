@@ -4914,7 +4914,10 @@ pub(super) mod test_faces {
             let plane = unsafe { wz_session_core::placed::Placed::written_at(at, |_| {}) };
             // The queue of the changes of every cell of the session's faces, on the heap.
             assert!(
-                plane.room_for(super::super::told::FACE_CELLS),
+                plane.room_for(super::super::told::cells(
+                    crate::arena::MAX_FACE_SETS,
+                    crate::arena::GROUP_FACES
+                )),
                 "the heap has room for the faces' cells"
             );
             plane

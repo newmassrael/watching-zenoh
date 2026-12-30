@@ -1401,7 +1401,7 @@ pub(super) struct RowCells {
     drops: GroupDrops,
     /// The spacing of the transport messages the session receives (`resource-snapshot`), retired
     /// into the session's reading when the join's end is read or the session closes
-    /// (`EngineHalf::retired_groups`). It takes only differences of the session's clock, read on
+    /// (`LinkSupervisor::retire_reading`). It takes only differences of the session's clock, read on
     /// the session's epoch (`GroupPlace::reads`), and so holds no absolute time.
     #[cfg(feature = "resource-snapshot")]
     meter: wz_session_core::interval_meter::BuildIntervalMeter,
