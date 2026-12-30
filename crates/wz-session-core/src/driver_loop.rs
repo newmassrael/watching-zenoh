@@ -609,7 +609,8 @@ pub enum IterationEvent<'a, 'f> {
     #[cfg(feature = "received-loss-count")]
     FramesMissed(u32),
     /// A `Frame` or a `Fragment` came from an address no member holds while the group's table turns
-    /// nodes away for want of room (`MulticastDispatcher::turns_away`), and was not read. `Copy`.
+    /// nodes away for want of room (`MulticastDispatcher::turns_away`), or from that of a member let go
+    /// of with no Close said, and was not read. `Copy`.
     #[cfg(feature = "received-loss-count")]
     FrameTurnedAway,
 }

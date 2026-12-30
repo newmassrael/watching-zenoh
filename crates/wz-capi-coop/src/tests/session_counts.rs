@@ -202,6 +202,7 @@ fn a_sessions_counts_keep_what_its_lost_links_counted() {
     feature = "push"
 ))]
 mod of_a_group {
+    use wz_capi_port::PeerLists;
     use wz_runtime_coop::udp_link::DatagramSocket;
     use wz_session_core::frame_encode::{build_fragment_wire, encode_frame_with_push};
     use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
@@ -488,6 +489,44 @@ mod of_a_group {
             }
             node.sends(&sim, &member, &frame(sn, true));
             dropped("CONTROL: a put after them", 4);
+            SessionDrive::close(&*member);
+        });
+    }
+
+    /// Each frame and each fragment of a node the session let go of as its lease ran out is counted
+    /// until its next JOIN, whichever node came meanwhile. The CONTROL is the frame of a node never
+    /// met. Turned red by frames counted of a node the table turned away alone
+    /// (`MulticastDispatcher::turned_away_head`).
+    #[test]
+    fn each_frame_of_a_node_let_go_of_by_its_lease_is_counted_until_its_join() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let member = member(&sim, GroupJoinRule::Pico, 2);
+            let [mut silent, mut other] = [7, 8].map(Node::new);
+            let says = |node: &mut Node, datagram: &[u8], refused: u64, what: &str| {
+                node.sends(&sim, &member, datagram);
+                assert_eq!(unread(&member), (0, refused), "{what} (seed {seed:#x})");
+            };
+            let part = build_fragment_wire(2, b"a part", true, true, true, false, None);
+            let join = silent.join(0, 0);
+            says(&mut silent, &join, 0, "a node with a row");
+            says(&mut silent, &frame(0, true), 0, "its frame");
+            sim.advance_ms(params(7).lease_ms + 1_000);
+            sim.rest(&member);
+            assert_eq!(
+                member.group_member_zids().len(),
+                0,
+                "CONTROL: it is let go of"
+            );
+            says(&mut silent, &frame(1, true), 1, "its frame");
+            says(&mut silent, &part, 2, "its fragment");
+            says(&mut other, &frame(0, true), 2, "CONTROL: one not met yet");
+            let join = other.join(0, 0);
+            says(&mut other, &join, 2, "another node takes a row");
+            says(&mut silent, &frame(3, true), 3, "one more of its frames");
+            let join = silent.join(4, 0);
+            says(&mut silent, &join, 3, "it is back");
+            says(&mut silent, &frame(4, true), 3, "its frame is read");
             SessionDrive::close(&*member);
         });
     }

@@ -1128,7 +1128,8 @@ const JOIN_AWAITED: u8 = 16;
 const JOIN_UNTOLD: u8 = 32;
 /// Beside [`JOIN_AWAITED`]: the next message takes the JOIN ahead however lately the last left.
 const JOIN_SOON: u8 = 64;
-/// A JOIN asked of the session since its last step looked (`RowCells::ask_join`).
+/// A JOIN asked of the session (`RowCells::ask_join`) that has not left: the next message or the
+/// session's next step sends it, whichever comes first.
 const JOIN_ASKED: u8 = 128;
 /// The most asks of liveliness subscribers a row counts between two steps: past what the member table
 /// tells apart.
@@ -1682,12 +1683,6 @@ impl RowCells {
     #[cfg(wz_tx_coalesce)]
     fn drove(&self) {
         self.drive_owed.store(false, Ordering::Release);
-    }
-
-    /// Whether a JOIN was asked since the last look; the look answers the ask. The step looks
-    /// before each step of the session.
-    fn take_join_ask(&self) -> bool {
-        self.take_awaits(JOIN_ASKED) != 0
     }
 
     /// The meter the transport messages the session receives are spaced on.
@@ -4216,16 +4211,18 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
     }
 
-    /// Send the JOIN a member met waits for ahead of what the session says next, which the member
-    /// would drop.
+    /// Send the JOIN a member met waits for, or one asked of the session, ahead of what the session says
+    /// next, which the member would drop: a JOIN or a KeepAlive the socket had no room for asks one, and
+    /// a node that had none for its lease was let go of.
     #[inline(always)]
     fn join_if_awaited(&self) {
-        if self.cells().awaits(JOIN_AWAITED) {
+        if self.cells().awaits(JOIN_AWAITED | JOIN_ASKED) {
             self.join_met();
         }
     }
 
-    /// [`Self::join_if_awaited`], where one is: at once for a member never met before, and for those
+    /// [`Self::join_if_awaited`], where one is: at once for one asked of the session and for a member
+    /// never met before, and for those
     /// that open again and again not within `JOIN_APART_MS` of the last that answered a member, so a
     /// program that sends without end beside them sends one an interval. The beacon and the JOIN the
     /// session opened with answer none, and hold it back from nothing.
@@ -4235,7 +4232,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         use wz_session_core::multicast_dispatch::JOIN_APART_MS;
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
         let apart_ms = self.steps.answered_ms.get().saturating_add(JOIN_APART_MS);
-        if self.cells().awaits(JOIN_SOON) || !self.steps.answered.get() || now_ms >= apart_ms {
+        if self.cells().awaits(JOIN_SOON | JOIN_ASKED)
+            || !self.steps.answered.get()
+            || now_ms >= apart_ms
+        {
             // The step's own JOIN, due later, is let go of and what waited behind this one goes.
             self.join_or_owe();
             self.arm_row();
@@ -4766,7 +4766,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// every frame of a node whose JOIN it has not heard.
     fn join_at_once(&self) -> bool {
         // A member met from here on may join the group behind it, and awaits another.
-        let met = self.cells().take_awaits(JOIN_AWAITED | JOIN_SOON);
+        let asked = self
+            .cells()
+            .take_awaits(JOIN_AWAITED | JOIN_SOON | JOIN_ASKED);
         #[cfg(feature = "group-key-form")]
         let sent = self.actions.send_join_of_list(
             self.row.params(),
@@ -4775,12 +4777,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         #[cfg(not(feature = "group-key-form"))]
         let sent = self.actions.send_join(self.row.params());
         if !sent {
-            self.cells().await_join(met);
+            self.cells().await_join(asked);
             return false;
         }
         if !self.actions.is_established() {
             self.actions.enter_established();
         }
+        let met = asked & !JOIN_ASKED;
         self.cells().note_joined(met);
         if met != 0 {
             let clock = &self.actions.clock;
@@ -4808,9 +4811,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
                 *end.next_ms,
             );
             *end.next_ms = tick.next_ms;
-            // A program's transport refuses one behind another thread's call on the link too, whose
-            // end has the session step again: a JOIN is asked of that step, speech as a KeepAlive.
-            #[cfg(feature = "app-transport")]
+            // Silent so for its lease, the group's members let go of this node: a JOIN goes ahead of
+            // what it says next, or at the session's next step, speech as a KeepAlive.
             if tick.refused {
                 self.cells().ask_join();
             }
@@ -5992,7 +5994,9 @@ impl<T: GroupTransport> GroupPlace<T> {
             chains.let_go_every();
         }
         chains.bound_messages(run.params.link_rx.max_message_size);
-        if run.cells.take_join_ask() {
+        // Asked until it leaves (`GroupTx::join_at_once`): a message sent before the step's own sends
+        // takes it ahead.
+        if run.cells.awaits(JOIN_ASKED) {
             step.ask_join();
         }
         let now_ms = clock.ms_at(now_us);
@@ -8522,7 +8526,7 @@ mod row_cells_tests {
         assert!(!row.owes_drive(), "no frame owed");
         assert!(!row.took.at(held).get(), "no input marked");
         assert!(!row.end.written(), "no end");
-        assert!(!row.take_join_ask(), "no JOIN asked");
+        assert!(!row.awaits(JOIN_ASKED), "no JOIN asked");
     }
 
     /// A join renews what the rules govern the join before by: its subject, its egress chain and
@@ -10376,7 +10380,7 @@ mod place_tests {
             "a handle of the join before reaches the join that replaced it"
         );
         assert!(
-            !first.take_join_ask(),
+            !first.awaits(JOIN_ASKED),
             "the join that began renewed the cells"
         );
         assert!(!begun.end.came(), "CONTROL: a join under way");

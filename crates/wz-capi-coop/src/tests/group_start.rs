@@ -1963,6 +1963,89 @@ fn a_history_whose_ask_the_group_lost_is_asked_for_again() {
     });
 }
 
+/// A member whose socket took nothing for longer than its lease, so that the others let go of it,
+/// says a JOIN ahead of the first value it has room for, made before the member steps again: every
+/// value is heard, behind the one JOIN. So where it kept putting all the while and where it did not,
+/// where a beacon came due meanwhile and where the KeepAlives alone did. The CONTROL is the member
+/// let go of. Turned red by a JOIN the socket refused that waits for the next step
+/// (`GroupTx::join_if_awaited`), or by a KeepAlive refused that owes none (`GroupTx::own_sends`). Run
+/// under each seed of `SEEDS`.
+#[cfg(all(feature = "push", feature = "group-host"))]
+#[test]
+fn a_member_that_was_silent_for_its_lease_joins_ahead_of_its_first_value() {
+    use wz_capi_port::PeerLists;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::sink::SampleRef;
+    const LEASE_MS: u64 = 4_000;
+    each_seed(|seed| {
+        for (join_ms, puts_on) in [
+            (LEASE_MS / 4, false),
+            (LEASE_MS / 4, true),
+            (LEASE_MS * 10, false),
+            (LEASE_MS * 10, true),
+        ] {
+            let case = format!("a JOIN each {join_ms} ms, puts all the while {puts_on}");
+            let turns = Turns::new(seed);
+            turns.spend_idle_waits();
+            let network = Arc::new(Network::default());
+            let opened = [1, 2].map(|member| {
+                let mut config = member_config(member, GROUP);
+                config.groups[0].profile.join_interval_ms = join_ms;
+                config.groups[0].profile.lease_ms = LEASE_MS;
+                turns
+                    .open(&network, member, config)
+                    .expect("the member joins")
+            });
+            let [said, hears] = &opened;
+            let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
+            let into = Arc::clone(&heard);
+            let sink = wz_capi_port::SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                into.lock().unwrap().extend_from_slice(sample.payload);
+            });
+            hears
+                .declare_entity_on_wire(
+                    "demo/value",
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::subscriber(Locality::Any, sink),
+                )
+                .expect("a session with ids left declares");
+            let options = PublishOptions::put().with_locality(Locality::Remote);
+            let put = |value: u8| {
+                said.publish_on_wire_all("demo/value", &WireKey::literal(), &[value], &options)
+            };
+            turns.until("the members to meet", || {
+                opened.iter().all(|m| m.group_member_zids().len() == 1)
+            });
+            turns.for_ms(LEASE_MS / 2);
+            network.full.lock().unwrap().push(1);
+            for _ in 0..(2 * LEASE_MS).div_ceil(TURN_MS) {
+                if puts_on {
+                    let _ = put(0);
+                }
+                turns.turn();
+            }
+            assert!(hears.group_member_zids().is_empty(), "CONTROL: {case}");
+            heard.lock().unwrap().clear();
+            let since = network.beacons.lock().unwrap().len();
+            network.full.lock().unwrap().clear();
+            network.writable(1);
+            for value in 1..=3 {
+                put(value).expect("a put the group has room for");
+            }
+            turns.for_ms(LEASE_MS / 8);
+            assert_eq!(*heard.lock().unwrap(), [1, 2, 3], "{case}");
+            let beacons = network.beacons.lock().unwrap();
+            let joins = beacons[since..].iter().filter(|of| **of == 1).count();
+            assert_eq!(joins, 1, "{case}");
+            for session in &opened {
+                SessionDrive::close(&**session);
+            }
+        }
+    });
+}
+
 /// A session that joins a group a member stands in, and is not heard by it for some of its JOINs,
 /// tells a subscriber that asked for no history nothing of the token that stood, however late the
 /// member answers, and each token declared since once. Where one of these was lost before that
