@@ -7700,6 +7700,47 @@ mod tests {
         assert!(d.returned_at(0), "it stays the one that returned");
     }
 
+    /// A member met again goes on in the life it was let go of in where it stands at the address it did
+    /// and numbers on from what was heard of it, however much of it was lost since, and is met in its
+    /// own row then: not one that numbers from before it, that stands elsewhere, or that said it
+    /// goes. The CONTROL is the row each other takes, the first that is free. Turned red by a life told
+    /// by the id alone (`PeerSlot::resumes`), or by the first free row for each
+    /// (`MulticastDispatcher::takes_back`).
+    #[test]
+    fn a_member_met_again_goes_on_where_it_numbers_on_from_what_it_was_heard_to_send() {
+        let next = |next| JoinBaseline {
+            next_sn_reliable: next,
+            ..sn0()
+        };
+        for (src, sent, closes, goes_on) in [
+            (SRC_A, 6, false, true),
+            (SRC_A, 60, false, true),
+            (SRC_A, 5, false, false),
+            (SRC_A, 0, false, false),
+            (SRC_C, 6, false, false),
+            (SRC_A, 6, true, false),
+        ] {
+            let mut d = running_dispatcher::<4>(5_000);
+            for (zid, at) in [(ZID_B, SRC_B), (ZID_A, SRC_A)] {
+                let met = d.ingest_join(zid, at, next(5), 0);
+                assert_eq!(met, JoinOutcome::Admitted);
+                assert!(!d.goes_on(), "met for the first time");
+            }
+            d.admit_member_head(SRC_A, frame_head(true, 5), 0);
+            assert!(d.close_by_src(SRC_B), "the first row is free");
+            if closes {
+                assert!(d.close_by_src(SRC_A));
+            } else {
+                assert_eq!(d.sweep(100_000), 1);
+            }
+            let met = d.ingest_join(ZID_A, src, next(sent), 100_000);
+            assert_eq!(met, JoinOutcome::Admitted);
+            assert_eq!(d.goes_on(), goes_on, "{src} {sent} {closes}");
+            let row = usize::from(goes_on);
+            assert_eq!(d.row_of(src), Some(row), "{src} {sent} {closes}");
+        }
+    }
+
     /// A member never met before is owed a JOIN at once, however lately the session's last left; one
     /// met again is owed one once that is [`JOIN_AGAIN_MS`] old; and none is owed one whose JOIN
     /// answers the one the session opened with, which a member that sent before said so soon; the
