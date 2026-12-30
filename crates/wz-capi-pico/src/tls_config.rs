@@ -230,7 +230,6 @@ impl<'a> LocatorTls<'a> {
     /// Whether the session's keys fill those the locator leaves out: not of a link of a pre-shared
     /// key, whose locator's keys make the whole of it, nor of a `dtls/` one, which is of one or
     /// refused.
-    #[cfg(any(feature = "log-sink", feature = "device-requires"))]
     fn merges(&self) -> bool {
         #[cfg(feature = "link-tls-psk")]
         if self.states_psk() {
@@ -551,9 +550,9 @@ fn source<'a>(keys: &Keys<'a>, path_key: u8, base64_key: u8) -> (u8, Option<Sour
 /// The PEM bytes of `source`: the file its path names to the C library's `fopen`, which is how
 /// Mbed TLS opens it for zenoh-pico (`mbedtls_pk_load_file`, `mbedtls_x509_crt_parse_file`),
 /// through `wz-tls-pem`, or the value base64-decoded ([`base64_pem`]). `key` is the one it was given
-/// by, which a refusal tells the log ([`material_unread`]). A value that is given but cannot be read or decoded is an error,
-/// never `None`: `None` means the config gave no such material, and a corrupt one taken for that
-/// would open a session with less protection than was asked for.
+/// by, which a refusal tells the log ([`material_refused`]). A value that is given but cannot be
+/// read or decoded is an error, never `None`: `None` means the config gave no such material, and a
+/// corrupt one taken for that would open a session with less protection than was asked for.
 #[cfg(any(
     feature = "transport-link-tls",
     feature = "transport-link-quic",
@@ -573,23 +572,41 @@ fn pem_of(
                     ReadRefused::NoMemory => {
                         let why = "names a file the heap has no room for";
                         let cause = (LinkCauseKind::NoMemory, 0);
-                        return material_refused(Z_ERR_SYSTEM_OUT_OF_MEMORY, cause, key, why, path);
+                        return material_refused(
+                            Z_ERR_SYSTEM_OUT_OF_MEMORY,
+                            cause,
+                            key,
+                            &why,
+                            path,
+                        );
                     }
                     ReadRefused::Unreadable(native) => (native, "names a file that cannot be read"),
                     ReadRefused::PastBound => (0, "names a file that is too long"),
                 };
-                material_refused(Z_EINVAL, (LinkCauseKind::File, native), key, why, path)
+                material_refused(Z_EINVAL, (LinkCauseKind::File, native), key, &why, path)
             })?;
             wz_tls_pem::pem_of_file(bytes).map(Some).map_err(|_| {
                 let why = "names a file that is empty";
-                material_refused(Z_EINVAL, (LinkCauseKind::File, 0), key, why, path)
+                material_refused(Z_EINVAL, (LinkCauseKind::File, 0), key, &why, path)
             })
         }
         Some(Source::Base64(b64)) => base64_pem(b64).map(Some).ok_or_else(|| {
             let cause = (LinkCauseKind::Config, 0);
-            material_refused(Z_EINVAL, cause, key, "holds no base64 text", "")
+            material_refused(Z_EINVAL, cause, key, &"holds no base64 text", "")
         }),
     }
+}
+
+/// The name of `key`, one of the twelve, as a locator's config writes it.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+fn key_name(key: u8) -> &'static str {
+    let mut named = KEY_IDS.iter().zip(TLS_MATERIAL);
+    let found = named.find(|(id, _)| **id == key);
+    found.map_or("", |(_, own)| own.name())
 }
 
 /// `code`, the answer of an open whose material `key` was given is not read, as it `why`: the log is
@@ -606,15 +623,11 @@ fn material_refused(
     code: crate::result::ZResult,
     cause: (wz_session_core::link::LinkCauseKind, i32),
     key: u8,
-    why: &str,
+    why: &dyn core::fmt::Display,
     path: &str,
 ) -> crate::result::ZResult {
     if wz_session_core::diag::Doublings::TELLS {
-        let name = KEY_IDS
-            .iter()
-            .zip(TLS_MATERIAL)
-            .find(|(id, _)| **id == key)
-            .map_or("", |(_, own)| own.name());
+        let name = key_name(key);
         let private = [LISTENER, CLIENT]
             .iter()
             .any(|[_, (named, wrapped)]| [*named, *wrapped].contains(&key));
@@ -696,6 +709,9 @@ struct Ends {
     dial: bool,
     /// A link that listens is made of it.
     listen: bool,
+    /// A link that dials is made of it, and trusts no roots but those the keys name: Mbed TLS's,
+    /// as rustls holds the public authorities beside them.
+    rooted: bool,
 }
 
 #[cfg(any(
@@ -711,6 +727,7 @@ impl Ends {
         Self {
             dial,
             listen: !dial,
+            rooted: dial && cfg!(feature = "tls-mbedtls"),
         }
     }
 
@@ -900,6 +917,7 @@ fn session_ends<'a>(
     let mut ends = Ends {
         dial: false,
         listen: false,
+        rooted: false,
     };
     let finds = crate::session::names_no_link(cfg, open);
     #[cfg(feature = "gossip")]
@@ -921,6 +939,7 @@ fn session_ends<'a>(
             let own = Ends::of(role);
             ends.dial |= own.dial;
             ends.listen |= own.listen;
+            ends.rooted |= own.rooted && !quic;
         }
     }
     (ends, finds)
@@ -940,6 +959,7 @@ fn session_ends(
     let ends = Ends {
         dial: true,
         listen: true,
+        rooted: false,
     };
     (ends, false)
 }
@@ -984,8 +1004,194 @@ fn read_session_material(
             }
             Err(refused) => return Err(refused),
         }
+        tell_left_out(&tls.session, stated);
     }
     Ok(())
+}
+
+/// Tell the log each key a link that stands at `ends` is not made without and `tls`, the material
+/// read of its keys, has none of, by the name of the key's path: the link is refused as one the build
+/// has no link for, or its open as one of any other fault of its material.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+#[inline(never)]
+fn tell_left_out(tls: &wz_platform::tls_material::CapiTlsConfig, ends: Ends) {
+    if !wz_session_core::diag::Doublings::TELLS {
+        return;
+    }
+    let mutual = tls.require_client_auth;
+    let roots = (
+        Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY,
+        tls.root_ca_pem.is_none(),
+    );
+    let [own, client] = [&LISTENER, &CLIENT].map(|[(chain, _), (key, _)]| (*chain, *key));
+    for (needed, (key, absent), end) in [
+        (ends.rooted, roots, "dials"),
+        (ends.listen && mutual && !ends.rooted, roots, "listens"),
+        (
+            ends.listen,
+            (own.0, tls.listen_cert_pem.is_none()),
+            "listens",
+        ),
+        (
+            ends.listen,
+            (own.1, tls.listen_key_pem.is_none()),
+            "listens",
+        ),
+        (
+            ends.dial && mutual,
+            (client.0, tls.connect_cert_pem.is_none()),
+            "dials",
+        ),
+        (
+            ends.dial && mutual,
+            (client.1, tls.connect_key_pem.is_none()),
+            "dials",
+        ),
+    ] {
+        if needed && absent {
+            wz_session_core::diag_warn!(
+                "the key {} is not given: a secure link that {end} is not made without it",
+                key_name(key)
+            );
+        }
+    }
+}
+
+/// Tell the log which keys the material the channel `H` refused an open over was given by, and what
+/// each does not hold: of the session's own keys, where a link of an endpoint of `open` is made of them,
+/// and otherwise, where `endpoints` have material of their own in that channel, of the first of those
+/// at fault. Each key's material is read anew, and kept nowhere, as the channel takes the roots of two
+/// keys as one and answers a chain and its key alike.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+#[cold]
+#[inline(never)]
+pub(crate) fn tell_refused_material<'a, H: wz_capi_coop::tls::HostChannel>(
+    cfg: &crate::config::ConfigState,
+    open: &crate::session::OpenConfig<'a>,
+    read: &crate::session::ReadEndpoints<'a>,
+    refuses_empty: bool,
+    endpoints: bool,
+) {
+    if !wz_session_core::diag::Doublings::TELLS {
+        return;
+    }
+    let (stated, _) = session_ends(cfg, open, read);
+    let told = tell_faults::<H>(&Keys::of_session(cfg), stated, refuses_empty);
+    #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
+    if !told && endpoints {
+        let _ = each_own_endpoint(open, read, |role, _, own| {
+            let told = own.merges() && {
+                let keys = Keys::of_endpoint(cfg, own);
+                tell_faults::<H>(&keys, Ends::of(role), refuses_empty)
+            };
+            if told {
+                Err(())
+            } else {
+                Ok(())
+            }
+        });
+    }
+    #[cfg(not(any(feature = "transport-link-tls", feature = "tls-mbedtls")))]
+    let _ = (told, endpoints);
+}
+
+/// Tell the log each of `keys` whose material a link that stands at `ends` is made of and the channel
+/// `H` makes nothing of, and answer whether any is one.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+fn tell_faults<H: wz_capi_coop::tls::HostChannel>(
+    keys: &Keys<'_>,
+    ends: Ends,
+    refuses_empty: bool,
+) -> bool {
+    const FILE: u8 = Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY;
+    const WRAPPED: u8 = Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY;
+    use wz_capi_coop::tls::PemFault;
+    let mutual = keys.mutual();
+    let mut told = false;
+    if ends.dial || ends.listen && mutual {
+        let refuses_empty = refuses_empty || ends.listen && mutual;
+        for (key, source) in [
+            (FILE, keys.get(FILE).map(Source::File)),
+            (WRAPPED, keys.get(WRAPPED).map(Source::Base64)),
+        ] {
+            let Ok(Some(roots)) = pem_of((key, source)) else {
+                continue;
+            };
+            if let Some((fault, refused)) = H::roots_fault(&roots, refuses_empty) {
+                tell_fault(keys, (key, key), fault, &refused);
+                told = true;
+            }
+        }
+    }
+    for (used, pair) in [(ends.listen, &LISTENER), (ends.dial && mutual, &CLIENT)] {
+        let Ok((Some(chain), Some(key))) = pair_pem(keys, used, pair) else {
+            continue;
+        };
+        if let Some((fault, refused)) = H::pair_fault(&chain, &key) {
+            let [chain, key] = pair.map(|(path, base64)| source(keys, path, base64).0);
+            let at_fault = match fault {
+                PemFault::NoKey | PemFault::NotAPair => key,
+                PemFault::NoCertificate | PemFault::Unpresentable => chain,
+            };
+            tell_fault(keys, (at_fault, chain), fault, &refused);
+            told = true;
+        }
+    }
+    told
+}
+
+/// Tell the log that the material `key` was given by has the `fault` the library `refused` it over,
+/// a key that is none of its chain's told beside the key that `chain` was given by.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+#[cold]
+fn tell_fault(
+    keys: &Keys<'_>,
+    (key, chain): (u8, u8),
+    fault: wz_capi_coop::tls::PemFault,
+    refused: &dyn core::fmt::Display,
+) {
+    use wz_capi_coop::tls::PemFault;
+    let wrapped = [LISTENER, CLIENT]
+        .iter()
+        .flatten()
+        .any(|(_, base64)| *base64 == key)
+        || key == Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY;
+    let path = if wrapped { None } else { keys.get(key) };
+    let from = if wrapped { "" } else { "names a file that " };
+    let (what, of) = match fault {
+        PemFault::NoCertificate => ("holds no certificate the library reads", ""),
+        PemFault::NoKey => ("holds no private key the library reads", ""),
+        PemFault::NotAPair => (
+            "holds a private key that is not the certificate's of ",
+            key_name(chain),
+        ),
+        PemFault::Unpresentable => ("holds a certificate chain the library cannot present", ""),
+    };
+    let cause = (wz_session_core::link::LinkCauseKind::Config, 0);
+    let why = format_args!("{from}{what}{of} ({refused})");
+    material_refused(
+        crate::result::Z_EINVAL,
+        cause,
+        key,
+        &why,
+        path.unwrap_or(""),
+    );
 }
 
 /// Hand `each` every `tls/` endpoint of `open` whose locator states keys of its own, and every
@@ -1243,7 +1449,9 @@ fn endpoint_material(
         Ok(None) => {}
         Err(key) => return Err(refused_over(own, key)),
     }
-    resolve(&Keys::of_endpoint(cfg, own), Ends::of(role))
+    let read = resolve(&Keys::of_endpoint(cfg, own), Ends::of(role))?;
+    tell_left_out(&read, Ends::of(role));
+    Ok(read)
 }
 
 /// The refusal of the link of a pre-shared key `own` asks for, told of by the key it is refused
@@ -1429,6 +1637,7 @@ mod tests {
         let ends = Ends {
             dial: true,
             listen: true,
+            rooted: false,
         };
         let read = resolve(&Keys::of_session(&none), ends).expect("no key is refused");
         let tls = session_tls(&none).expect("nothing of TLS is refused");
