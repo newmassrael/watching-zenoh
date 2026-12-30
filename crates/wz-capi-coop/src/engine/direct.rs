@@ -23145,6 +23145,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(test)]
         self.takes.owed_place_waits.fetch_add(1, Ordering::Relaxed);
+        // Goes after the places are let go of, as it tells the other links' readers.
+        #[cfg(feature = "replay-cache")]
+        let wake = || self.wake_kept();
+        #[cfg(feature = "replay-cache")]
+        let takes;
         #[cfg(wz_place_waits)]
         let Some(turn) = self.try_place_turn() else {
             return;
@@ -23173,7 +23178,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // before that one.
         // One asked for from here on is left for the look its asker brings.
         #[cfg(feature = "replay-cache")]
-        let takes = (face.words.owes.asks_room()).then(|| self.answered.takes_room());
+        {
+            takes = (face.words.owes.asks_room()).then(|| self.answered.takes_room(&wake));
+        }
         #[cfg(feature = "replay-cache")]
         let asked = takes.is_some() && self.answers_owed.take_room(&face.words.owes);
         #[cfg(feature = "replay-cache")]
@@ -27567,8 +27574,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// A look for the room of a link, for an answer kept past the table, that is under way until what this
     /// gives goes.
     #[cfg(all(test, feature = "replay-cache", wz_owes_answers))]
-    pub(crate) fn looks_for_room(&self) -> impl Drop + '_ {
-        self.answered.takes_room()
+    pub(crate) fn looks_for_room<'a>(&'a self, went_on: &'a dyn Fn()) -> impl Drop + 'a {
+        self.answered.takes_room(went_on)
     }
 
     /// Have the reader of each link whose Requests wait look at them again, a run that went on with an
@@ -27577,7 +27584,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// runs the same answer again, which brings the next. Nor of one whose answer a run under way goes on
     /// with, this call inside it among them: its room is not asked for anew yet, and that run's end tells.
     #[cfg(all(feature = "replay-cache", wz_owes_answers))]
-    pub(super) fn wake_kept(&self) {
+    pub(crate) fn wake_kept(&self) {
         for (at, face) in self.direct.slots().enumerate() {
             let kept = u32::try_from(at).is_ok_and(|at| self.request_kept_at(at));
             if let Some(face) = face

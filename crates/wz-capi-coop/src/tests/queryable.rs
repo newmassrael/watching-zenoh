@@ -4129,7 +4129,8 @@ fn a_query_held_while_another_links_room_is_looked_for_is_handed_as_the_look_end
         };
         steps("the wait to stand");
         assert_eq!(ran.load(Ordering::SeqCst), 0, "CONTROL: no room");
-        let look = engine.looks_for_room();
+        let wake = || engine.wake_kept();
+        let look = engine.looks_for_room(&wake);
         beside.send(Command::Query(9, "demo/nobody"));
         steps("the query to be read");
         assert_eq!(heard_of(&beside, 9), (0, 0, 0), "CONTROL: seed {seed:#x}");
