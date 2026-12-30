@@ -486,6 +486,50 @@ fn a_member_is_read_by_the_list_its_last_join_said() {
     });
 }
 
+/// What a member of another list says by its numbers is counted at the member that cannot read it, one a
+/// message, a put, a delete, a query, a reply and a declaration each, and none of it as lost on its way
+/// out. The CONTROLs are its key said whole and what a member of the same list says by its number.
+/// Turned red by a count past the turn a group's member takes in `Session::number_unread`.
+#[cfg(feature = "link-facts")]
+#[test]
+fn what_a_member_of_another_list_says_by_number_is_counted_unread() {
+    let counts = |member: &Member| {
+        let counts = SessionApi::session_link_counts(&**member);
+        (counts.unread_key_lost, counts.messages_lost_since_open)
+    };
+    each_seed(|seed| {
+        let world = World::new(seed);
+        let reads = world.open(1, Holds::Same);
+        let same = world.open(2, Holds::Same);
+        let other = world.open(3, Holds::Other);
+        serve(&other, "lab/**", ELSE, b"by the other list");
+        world.meet(&[&reads, &same, &other]);
+        let told = |what: &str, unread: u64| {
+            world.turns.for_ms(200);
+            assert_eq!(counts(&reads), (unread, 0), "{what} (seed {seed:#x})");
+        };
+        told("CONTROL: nothing named by number", 0);
+        put(&other, OUTSIDE, b"whole");
+        put(&same, KEY, b"by the shared list");
+        told("CONTROL: each read", 0);
+        put(&other, ELSE, b"by the other list");
+        told("a put", 1);
+        let del = PublishOptions::del().with_locality(Locality::Remote);
+        other
+            .publish_on_wire_all(ELSE, &WireKey::literal(), &[], &del)
+            .expect("a delete the group carries");
+        told("a delete", 2);
+        let _ = ask(&other, ELSE);
+        told("a query", 3);
+        declare(&other, ELSE, ListenerAsk::token(()));
+        told("a declaration", 4);
+        let replies = ask(&reads, "lab/**");
+        told("a reply", 5);
+        assert!(replies.lock().unwrap().is_empty(), "(seed {seed:#x})");
+        close(&[&reads, &same, &other]);
+    });
+}
+
 /// A value put before a member joined, kept by the publisher's cache, reaches the late member's
 /// subscriber: its reply names the listed key by its number, and the cache's own declarations, on a
 /// key below it, by the number and what follows. The late member asks on a key with a wildcard, which

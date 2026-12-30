@@ -443,6 +443,8 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     half.push(("face_stats", offset_of!(Half, face_stats)));
     #[cfg(feature = "link-facts")]
     half.push(("links_lost", offset_of!(Half, links_lost)));
+    #[cfg(feature = "link-facts")]
+    half.push(("unread_key_lost", offset_of!(Half, unread_key_lost)));
     #[cfg(all(feature = "session-counts", feature = "group"))]
     half.push((
         "retired_group_totals",
