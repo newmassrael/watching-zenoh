@@ -2534,6 +2534,8 @@ fn lend_token<Abi: EngineCallbacks>(
     }
     // A peer's declarations of the initial interest are news to every row, as a live one is.
     let historical = wz_session_core::extbound::answers_current_interest(named);
+    // Those of the initial interest stood before the link did, as those of one asked again did.
+    room.news.answering(named.is_some());
     // What the link may have lost is news as it is said again, whatever asked for it.
     let historical = historical && !set.reask.iter().any(|reask| reask.names(named));
     #[cfg(feature = "group")]

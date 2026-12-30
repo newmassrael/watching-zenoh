@@ -894,6 +894,9 @@ enum Owes {
     /// More of its answer: it is out, and asked once more if it falls silent
     /// ([`State::asks_silent`]).
     Answer,
+    /// The end of every publisher's history, which may bring its own ([`State::joins_every`]).
+    #[cfg(feature = "advanced-history")]
+    Every,
 }
 
 /// What a walk knows of the engine's table of gets, which a recovery owed waits for.
@@ -1496,6 +1499,16 @@ impl SourceState {
                 .is_none_or(|(first, _)| sn_of(first) == sn_of(key)),
         };
         !first && !held.holds_key(&self.held, Order::Sn, u64::from(before))
+    }
+
+    /// The source waits for the end of every publisher's history no more ([`Owes::Every`]): an answer
+    /// brings its own, or it is asked of the next node with every other's.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    fn waits_for_every_no_more(&mut self) {
+        if self.owed == Owes::Every {
+            self.owed = Owes::Nothing;
+            let _ = self.one_less();
+        }
     }
 
     /// A get of the source is over: whether none is out from here on.
@@ -3711,6 +3724,8 @@ impl State {
         state.retention.touch(now_ms);
         if !live && (held_for_history || state.pending_queries != 0) {
             state.marks.set(SourceState::ANSWERS, true);
+            #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+            state.waits_for_every_no_more();
         }
         #[cfg(feature = "engine-host")]
         if !live && patient && state.pending_queries != 0 {
@@ -4759,8 +4774,9 @@ impl State {
 
     /// The late-publisher trigger of either kind ([`Self::handle_late_publisher`],
     /// [`Self::handle_late_timestamped_publisher`]): the source's row, made for it when it has
-    /// none, opens one more get. Every token asks, a get of the source out or not, as both
-    /// upstreams' liveliness callbacks do (`zenoh-ext/src/advanced_subscriber.rs` @
+    /// none, opens one more get. Every token but one every publisher's history answers for
+    /// ([`Self::joins_every`]) asks, a get of the source out or not, as both upstreams' liveliness
+    /// callbacks do (`zenoh-ext/src/advanced_subscriber.rs` @
     /// `// we should query with the appropriate range to avoid unnecessary retransmissions`).
     /// None when no row is left: the history of a source with none is not asked for by a get of its
     /// own.
@@ -4787,6 +4803,78 @@ impl State {
         #[cfg(feature = "engine-host")]
         state.attempt.rest();
         Some(tag)
+    }
+
+    /// Whether the token of `source`, one that stood before the subscriber heard of it, asks for
+    /// nothing, as a get of every publisher's history is out that was asked of its node, the engine
+    /// having come to reach `nodes` nodes, or is owed: the same samples would be sent twice. An answer
+    /// that brings one of the source, before the token or after, answers for all of it, those of
+    /// another publisher under the same name too: what a node puts once it was asked comes live. Where
+    /// none does by the end of every publisher's, a router may not have known of the source's cache as
+    /// it passed the get on, and the source is asked then ([`Self::next_detected`]).
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    pub(super) fn joins_every(&mut self, source: &SourceKey, nodes: u32, now_ms: u64) -> bool {
+        let reached = self.marks.has(Self::HISTORY_OWED) || self.nodes_at_ask == nodes;
+        if self.global_pending_queries == 0 || !reached {
+            return false;
+        }
+        let (sources, mut out) = self.parts();
+        let Some(Met {
+            tag,
+            made,
+            value: state,
+        }) = out.meet(sources, source, now_ms)
+        else {
+            return false;
+        };
+        // As [`Self::late_source`] does.
+        if made && matches!(source, SourceKey::Sequenced(_)) {
+            out.start_job(state, tag);
+        }
+        if !state.marks.has(SourceState::ANSWERS) {
+            match state.owed {
+                Owes::Every => {}
+                // Counted beside the gets of its own that are out.
+                Owes::Nothing => {
+                    state.owed = Owes::Every;
+                    state.pending_queries += 1;
+                }
+                // One of its own is asked again, by an instant of its own.
+                _ => return false,
+            }
+        }
+        state.came_anew();
+        true
+    }
+
+    /// The next source, from the slot `from` on, no answer to every publisher's history brought a
+    /// sample of, though its token stood ([`Self::joins_every`]): `None` past the last, and while such
+    /// a get is out.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    pub(super) fn next_detected(&mut self, from: &mut usize) -> Option<SourceTag> {
+        if self.global_pending_queries != 0 {
+            return None;
+        }
+        loop {
+            let (tag, _, state) = self.sources.next_held(from)?;
+            if state.owed == Owes::Every {
+                return Some(tag);
+            }
+        }
+    }
+
+    /// The source `tag` names, if its history waits for every publisher's to bring it: to be asked for
+    /// by itself, the count it waited by the asking's ([`Self::recovery_ended`]).
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    pub(super) fn take_detected(&mut self, tag: SourceTag) -> Option<SourceKey> {
+        let (source, state) = self.sources.tagged_mut(tag)?;
+        if state.owed != Owes::Every {
+            return None;
+        }
+        state.owed = Owes::Nothing;
+        // It is asked for more than the gets out before it.
+        state.attempt.rest();
+        Some(source.clone())
     }
 
     /// The node `node` is reached by a new link, where none reached it: each of its sources came
@@ -5009,9 +5097,11 @@ impl State {
         let mut slot = 0;
         while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
             if matches!(source, SourceKey::Timestamped(_))
-                && matches!(state.owed, Owes::Nothing | Owes::Answer)
+                && matches!(state.owed, Owes::Nothing | Owes::Answer | Owes::Every)
                 && (state.held.len() != 0 || state.let_go_from().is_some())
             {
+                // What it waited for every publisher's to bring is asked of that node too.
+                state.waits_for_every_no_more();
                 (state.owed, state.owed_by) = (Owes::Node, by as u32);
                 state.pending_queries += 1;
                 waits = true;
@@ -5755,7 +5845,8 @@ impl State {
                 }
                 return Some(Owed::Unanswered(tag));
             }
-            if state.owed == Owes::Nothing {
+            // One that waits for every publisher's history is asked at the end of that.
+            if matches!(state.owed, Owes::Nothing | Owes::Every) {
                 continue;
             }
             let by = state.owed_by;
