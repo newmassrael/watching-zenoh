@@ -14806,7 +14806,7 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// whose links reach it, each read off its row as a link is told it (`SessionTables::declared_as`)
     /// and told in the group's own words (`GroupFace::tell`): what a group that came up is asked. A
     /// subscriber limited to a set asks the groups whose slots it names alone.
-    #[cfg(all(feature = "group", feature = "liveliness"))]
+    #[cfg(all(feature = "group", feature = "liveliness", wz_told_at_once))]
     fn ask_liveliness_of(
         &self,
         group: &GroupFace<SinkOf<L>, C, GroupOf<L>, Abi>,
@@ -15102,10 +15102,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                 group.ask_keyexprs(push, u64::from(interest_id));
             }
         }
-        #[cfg(feature = "liveliness")]
+        #[cfg(all(feature = "liveliness", wz_told_at_once))]
         self.ask_liveliness_of(group, push);
+        // What the session asks of the group is left owed by the hold, and asked here.
         #[cfg(not(wz_told_at_once))]
-        self.hold_on_group(at, nth);
+        {
+            self.hold_on_group(at, nth);
+            if let Some(group) = group_at(&self.faces, at) {
+                group.tell_held(push, tables_mut(&mut self.app));
+            }
+        }
     }
 
     #[cfg(feature = "group")]
@@ -15163,7 +15169,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         asked
     }
 
-    #[cfg(all(feature = "group", feature = "liveliness"))]
+    #[cfg(all(feature = "group", feature = "liveliness", wz_told_at_once))]
     fn ask_liveliness_of(
         &self,
         group: &GroupFace<SinkOf<L>, C, GroupOf<L>, Abi>,
