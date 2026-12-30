@@ -16,12 +16,15 @@ use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
 };
 use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport, TransportHold};
+use wz_session_core::multicast_join::encode_join;
+use wz_session_core::multicast_params::MulticastParams;
 #[cfg(any(
     feature = "queryable",
     all(feature = "liveliness", not(feature = "group-answer-resume"))
 ))]
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::policy::MulticastSendHold;
+use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
 
 use crate::tests::app_links;
 use crate::tests::group_said::{
@@ -35,7 +38,7 @@ use crate::tests::group_stack::{
     all(feature = "liveliness", not(feature = "group-answer-resume"))
 ))]
 use crate::tests::group_wire::walk_datagram;
-use crate::tests::group_wire::{beacon, hand_in};
+use crate::tests::group_wire::{hand_in, params};
 use crate::tests::sim::each_seed;
 use crate::EngineHold;
 
@@ -128,6 +131,16 @@ fn long(of: &str, name: &str) -> String {
     format!("{of}/{}/{name}", "k".repeat(usize::from(BATCH) / 2))
 }
 
+/// The JOIN of the member that asks, of the group's batch.
+fn join() -> Vec<u8> {
+    let asking = MulticastParams {
+        batch_size: BATCH,
+        ..params(ASKING)
+    };
+    let sns = MulticastTxConduits::new(mask_from_res(asking.seq_num_res));
+    encode_join(&asking, &sns)
+}
+
 /// A session of member 1, telling the group its entities, over a stack behind `gate`,
 /// whose group keeps what its full socket refuses; and its transport.
 fn open_refusing(
@@ -158,7 +171,7 @@ fn open_refusing_under(
     let member = turns
         .open_links_under(links, config, policy)
         .expect("the member joins");
-    hand_in(network, 1, ASKING, &beacon(ASKING));
+    hand_in(network, 1, ASKING, &join());
     for _ in 0..1_000 / TURN_MS {
         turns.turn();
     }
@@ -334,7 +347,7 @@ fn an_answer_the_socket_refuses_part_of_is_owed_and_goes_on_with_one_final() {
         let _second = subscribe(&session, &long("demo/owed", "b"));
         let since = network.datagrams.lock().unwrap().len();
         let drops = session.group_drops();
-        ask(&network, subscribers_on(INTEREST, "demo/owed/**"));
+        ask(&network, join(), subscribers_on(INTEREST, "demo/owed/**"));
         turns.until("the socket to refuse the second declaration", || {
             gate.full.load(SeqCst)
         });
@@ -396,7 +409,7 @@ fn an_interest_that_comes_while_an_answer_is_owed_is_dropped_and_counted() {
         let _second = subscribe(&session, &long("demo/owed", "b"));
         let since = network.datagrams.lock().unwrap().len();
         let drops = session.group_drops();
-        ask(&network, subscribers_on(FIRST, "demo/owed/**"));
+        ask(&network, join(), subscribers_on(FIRST, "demo/owed/**"));
         turns.until("the socket to refuse the first answer", || {
             gate.full.load(SeqCst)
         });
@@ -466,7 +479,7 @@ fn an_answer_the_socket_refuses_part_of_stops_there_with_no_final() {
         let _third = subscribe(&session, &long("demo/cut", "c"));
         let since = network.datagrams.lock().unwrap().len();
         let drops = session.group_drops();
-        ask(&network, subscribers_on(INTEREST, "demo/cut/**"));
+        ask(&network, join(), subscribers_on(INTEREST, "demo/cut/**"));
         turns.until("the socket to refuse the second declaration", || {
             gate.full.load(SeqCst)
         });
@@ -541,7 +554,7 @@ fn what_a_cut_answer_left_out_is_declared_again_once_the_socket_has_room() {
             let (session, transport) = open_refusing_under(&turns, &network, &gate, hold);
             let _heard = keys.each_ref().map(|key| subscribe(&session, key));
             let since = network.datagrams.lock().unwrap().len();
-            ask(&network, subscribers_on(INTEREST, "demo/again/**"));
+            ask(&network, join(), subscribers_on(INTEREST, "demo/again/**"));
             turns.until("the socket to refuse the second declaration", || {
                 gate.full.load(SeqCst)
             });
@@ -611,7 +624,7 @@ fn a_cut_answer_has_the_session_ask_the_members_nothing_again() {
         assert_eq!(asked(joined), 1, "CONTROL: asked as it was declared");
         let _heard = keys.each_ref().map(|key| subscribe(&session, key));
         let since = network.datagrams.lock().unwrap().len();
-        ask(&network, subscribers_on(INTEREST, "demo/again/**"));
+        ask(&network, join(), subscribers_on(INTEREST, "demo/again/**"));
         turns.until("the socket to refuse the second declaration", || {
             gate.full.load(SeqCst)
         });
@@ -677,7 +690,7 @@ fn a_final_the_socket_refuses_stays_in_its_row_and_leaves_on_a_later_walk() {
                 .expect("a key"),
         )
         .expect("a query");
-        let mut datagram = beacon(ASKING);
+        let mut datagram = join();
         datagram.extend_from_slice(&encode_frame_with_request(0, request, true));
         hand_in(&network, 1, ASKING, &datagram);
         turns.until("the Final kept in its group's row", || {

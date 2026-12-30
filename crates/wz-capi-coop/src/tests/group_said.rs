@@ -21,7 +21,7 @@ use wz_session_core::transport_profile::owned::InterestOwned;
 #[cfg(feature = "threads")]
 use super::group_stack::Engine;
 use super::group_stack::Network;
-use super::group_wire::{beacon, hand_in, walk_datagram};
+use super::group_wire::{hand_in, walk_datagram};
 use crate::{CoopLinks, Session};
 
 /// Declare a subscriber on `keyexpr` of `engine`, a member on the host's clock or on the world's,
@@ -62,9 +62,9 @@ pub(super) enum Said {
     Other,
 }
 
-/// Hand the session the asking member's beacon with `interest` behind it, its first frame.
-pub(super) fn ask(network: &Network, interest: InterestOwned) {
-    let mut datagram = beacon(ASKING);
+/// Hand the session `join`, the asking member's, with `interest` behind it, its first frame.
+pub(super) fn ask(network: &Network, join: Vec<u8>, interest: InterestOwned) {
+    let mut datagram = join;
     datagram.extend_from_slice(&encode_frame_with_interest(0, interest, true));
     hand_in(network, 1, ASKING, &datagram);
 }

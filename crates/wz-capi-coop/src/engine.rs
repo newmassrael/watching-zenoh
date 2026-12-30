@@ -378,7 +378,14 @@ pub(crate) use group::GROUP_CHAINS;
     feature = "app-transport",
     any(
         feature = "liveliness",
-        all(feature = "multicast-send-hold", feature = "threads", not(wz_one_lock))
+        all(
+            feature = "multicast-send-hold",
+            any(
+                feature = "listen",
+                feature = "multicast-beside-unicast",
+                feature = "threads"
+            )
+        )
     )
 ))]
 pub(crate) use group::GROUP_TICK_MS;
