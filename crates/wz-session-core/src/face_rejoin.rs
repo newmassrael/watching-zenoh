@@ -35,6 +35,7 @@ use crate::chain_staging::ChainBytes;
 use crate::chain_staging::ChainClaims;
 use crate::chain_staging::ChainStaging;
 use crate::chain_staging::ReclaimsChains;
+#[cfg(any(feature = "session-unicast", test))]
 use crate::driver_loop::IterationEvent;
 use crate::driver_loop::ReassemblyDropReason;
 use crate::extfragment::FragmentMarkers;
@@ -119,7 +120,8 @@ impl Rejoined {
     }
 
     /// What whoever asked is told of the message, before its drop: that a part of the answer came, or
-    /// that it was lost past the bound.
+    /// that it was lost past the bound. Asked by the read of a link alone (`crate::drive`).
+    #[cfg(any(feature = "session-unicast", test))]
     pub(crate) fn told(&self) -> Option<IterationEvent<'static, 'static>> {
         self.answers.map(|answered| match self.rejoin {
             Rejoin::Staged => IterationEvent::AnswerComes(answered),
