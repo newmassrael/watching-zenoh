@@ -811,6 +811,55 @@ fn a_write_left_owed_on_an_owned_face_wakes_its_owner_and_takes_no_heap() {
     });
 }
 
+/// The seat wakes an owner for a face it gave once the face's read slot is free: the owner's one turn
+/// at the wake, made before the seat goes on, as on a host whose one processor runs the owner first,
+/// takes the face in and steps it. Turned red by a wake made while the seat holds the slot
+/// (`Session::give_owner`), at which the owner finds it held and, where that leaves it no wait
+/// (`Session::owned_wait_ms`), looks again without end. Run under each seed of `SEEDS`.
+#[test]
+fn an_owner_woken_for_a_given_face_takes_it_in_that_turn() {
+    use std::cell::RefCell;
+
+    use crate::engine::owners::PooledSession;
+
+    /// The turns an owner that looks again with no wait is given.
+    const ENOUGH: usize = 8;
+    /// The one listened row a link is taken into first.
+    const AT: usize = 0;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listening_team(&sim, 1, ConcurrentReads::On);
+        // At each wake that finds the face an owner's: the turns until one leaves the owner a wait,
+        // and whether the face was stepped in them.
+        let seen: Rc<RefCell<Vec<(usize, bool)>>> = Rc::default();
+        let (session, note) = (listener.engine_hold(), Rc::clone(&seen));
+        let mut owner = listener.owner_beside(&sim);
+        sim.beside_set_wakes(move || {
+            let steps = || session.takes.owner_steps[1].load(Ordering::SeqCst);
+            let before = steps();
+            let mut turns = 0;
+            while turns < ENOUGH {
+                let Some(again) = owner() else { break };
+                turns += 1;
+                if !again {
+                    break;
+                }
+            }
+            if turns > 0 && PooledSession::owners(&*session).owner_of(AT).is_some() {
+                note.borrow_mut().push((turns, steps() > before));
+            }
+        });
+        let _peer = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("CONTROL: the face owned", || owned(&listener) == 1);
+        assert_eq!(
+            seen.borrow().first(),
+            Some(&(1, true)),
+            "the wake of the give (seed {seed:#x})"
+        );
+    });
+}
+
 /// A face whose read finds its send place held by another thread's send stays its owner's: what the
 /// read leaves to that send's holder the holder wakes the owner for, so the peer's next put is
 /// handed out by the owner too, where a callback may block. The peer's two puts are read beside a
