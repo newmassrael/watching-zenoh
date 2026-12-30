@@ -70,6 +70,7 @@ use wz_host_sync::atomic::AtomicUsize as RcCount;
 use wz_platform::os::{condvar_in, mutex_in, Condvar, Mutex};
 #[cfg(feature = "multi-thread")]
 use wz_platform::sync::Lock;
+use wz_session_core::diag::Doublings;
 
 use crate::abi::TakeFacts;
 use crate::bytes::NoRoom;
@@ -295,12 +296,13 @@ enum FullPolicy {
     /// pico `_z_fifo_mt_push` (`Z_FEATURE_MULTI_THREAD == 0`) →
     /// `_z_fifo_push_drop`: a single-threaded program has nobody to wait for, so
     /// the NEW element is freed and the collection keeps what it holds. A reply dropped so is
-    /// told of behind the last one held ([`ChannelState::lost`]), and the first element of a
-    /// channel dropped so, whatever it is, in the program's log ([`drop_newest`]).
+    /// told of behind the last one held ([`ChannelState::lost`]), and every element dropped so is
+    /// counted for the program's log ([`ChannelState::dropped`]).
     #[cfg(not(feature = "multi-thread"))]
     DropNewest,
     /// pico `_z_ring_mt_push` → `_z_ring_push_force_drop`: evict the OLDEST
-    /// element and free it, so the newest `capacity` are always retained.
+    /// element and free it, so the newest `capacity` are always retained. Counted for the
+    /// program's log ([`ChannelState::dropped`]).
     EvictOldest,
 }
 
@@ -322,9 +324,9 @@ struct ChannelState {
     /// the last element of the closed channel ([`Self::next`]).
     #[cfg(feature = "query")]
     lost: AtomicPtr<c_void>,
-    /// Whether the program's log was told that this fifo dropped an element it had no place for.
-    #[cfg(not(feature = "multi-thread"))]
-    told_full: bool,
+    /// How many elements this channel dropped for want of a place, each doubling of which the
+    /// program's log is told: a push answers its caller nothing of it.
+    dropped: Doublings,
 }
 
 impl ChannelState {
@@ -514,8 +516,7 @@ impl Channel {
                     closed: false,
                     #[cfg(feature = "query")]
                     lost: AtomicPtr::new(core::ptr::null_mut()),
-                    #[cfg(not(feature = "multi-thread"))]
-                    told_full: false,
+                    dropped: Doublings::new(),
                 })
             });
             condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).not_empty)));
@@ -1017,10 +1018,8 @@ unsafe fn evict_for_memory(
 
 /// Let go of `elem`, which the full fifo `channel` has no place for. zenoh-pico's channel macro
 /// answers its caller nothing of a push, and the program is told of a reply as of one lost for want
-/// of memory ([`lose`]). What the element is, its handle says, by the pool it lies in. A sample or a
-/// query has no such word, and neither names a session to count it, so the program's log says the
-/// first element a channel drops. The drop of a query is the end of its answer, which its asker
-/// hears then.
+/// of memory ([`lose`]). What the element is, its handle says, by the pool it lies in. The drop of a
+/// query is the end of its answer, which its asker hears then.
 ///
 /// # Safety
 /// As [`push`]'s, the element this call's to release.
@@ -1038,19 +1037,24 @@ unsafe fn drop_newest(channel: &Channel, elem: *mut c_void, free_f: z_element_fr
     };
     #[cfg(not(feature = "query"))]
     let reply = false;
-    let (told, capacity) = {
-        let mut state = channel.state.lock();
-        let told = core::mem::replace(&mut state.told_full, true);
-        (told, state.items.places.len())
-    };
-    if !told {
-        wz_session_core::diag_warn!(
-            "a fifo of {capacity} is full and its library has no thread to wait for a receive: it \
-             drops what comes until the program receives, and says so once"
-        );
-    }
     // SAFETY: the caller's.
     unsafe { lose(channel, reply, elem, free_f) };
+}
+
+/// Tell the program's log that a full channel of `places` has dropped `dropped` elements by now, as
+/// `policy` drops them.
+#[cold]
+#[inline(never)]
+fn tell_dropped(policy: FullPolicy, places: usize, dropped: u32) {
+    let (kind, which) = if policy == FullPolicy::EvictOldest {
+        ("ring", "oldest")
+    } else {
+        ("fifo", "newest")
+    };
+    wz_session_core::diag_warn!(
+        "a {kind} of {places} is full and drops its {which} element (dropped so far: {dropped}): the \
+         program receives slower than they come"
+    );
 }
 
 /// Tell the program's log of `gone` more elements its channels lost for want of memory: the first,
@@ -1124,7 +1128,16 @@ unsafe fn push(
     } else {
         state.items.push_back(elem.cast_mut()).err()
     };
+    let dropped = if !closed && (evicted.is_some() || refused.is_some()) {
+        state.dropped.count()
+    } else {
+        None
+    };
+    let places = state.items.places.len();
     drop(state);
+    if let Some(dropped) = dropped {
+        tell_dropped(policy, places, dropped);
+    }
     if refused.is_none() {
         channel.not_empty.notify_one();
     }
@@ -1270,8 +1283,7 @@ unsafe fn clear(slot: *mut c_void, free_f: z_element_free_f) {
             closed: true,
             #[cfg(feature = "query")]
             lost: AtomicPtr::new(core::ptr::null_mut()),
-            #[cfg(not(feature = "multi-thread"))]
-            told_full: false,
+            dropped: Doublings::new(),
         },
     );
     drop(channel);
