@@ -33,9 +33,11 @@
 //! each socket keeping one overlapped receive standing into the buffer its link owns, and a
 //! thread's own wait on one socket polls it (`WSAPoll`). With `owner-ports` each owner of the
 //! process's pool waits on a port of its own, its faces' sockets moved there from their sessions'.
-//! Each socket holds a start of Winsock from its making to its close, so the process's last close
-//! leaves Winsock as it was found, and a library a program unloads leaves nothing of it behind:
-//! the system allows no clean-up as an image is unloaded.
+//! Each socket holds a start of Winsock from its making to its close, and the process holds one more
+//! from the first of them on (`WINSOCK_KEPT`): the last close would else take Winsock down under a
+//! call another thread is in. The one is not let go of: the system allows no `WSACleanup` as an image
+//! is unloaded, so a library a program unloads leaves one start behind for each load that opened a
+//! socket.
 //!
 //! What the POSIX half has and this one does not: the console and panic glue of a `#![no_std]`
 //! `#![no_main]` program, the control line, the file reads, and the interface lookup a group
@@ -46,6 +48,7 @@
 
 use core::mem::size_of;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::Networking::WinSock as winsock;
 use wz_runtime_coop::stream_link::WriteWake;
@@ -294,31 +297,75 @@ impl crate::group::CallFailure for WindowsNetError {
     }
 }
 
+/// Whether the process holds the start of Winsock that is let go of by nobody ([`keep_a_start`]).
+///
+/// A wait for a socket's room names the socket by its value and holds nothing of it
+/// ([`wait_for_room`]), so another thread may close the socket, the process's last, as the wait
+/// begins. `WSACleanup` that finds no start left ends Winsock for every thread of the process, a
+/// thread inside a call of it among them; while one is held, that call meets a handle that is no
+/// socket and answers so.
+///
+/// Not let go of as the image is unloaded either: that runs in `DllMain` under the loader's lock,
+/// where the system allows no `WSACleanup`, which may unload the libraries of its providers.
+static WINSOCK_KEPT: AtomicBool = AtomicBool::new(false);
+
 /// Take a start of Winsock (version 2.2, which every Windows since 98 has), which the system counts:
-/// each is let go of by one [`cleanup`].
+/// each is let go of by one [`cleanup`]. The process's first takes the one that is kept too.
 pub(crate) fn startup() -> Result<(), WindowsNetError> {
+    keep_a_start(&WINSOCK_KEPT, take_start, let_go_of_start)?;
+    take_start()?;
+    #[cfg(test)]
+    STARTS_HERE.with(|starts| starts.set(starts.get() + 1));
+    Ok(())
+}
+
+/// Have one start held past every other, told in `kept`: taken by `take` where none is, and let go
+/// of again by `let_go` where another thread told of its own meanwhile. `kept` is told after the
+/// start is held, so whoever reads it told may let go of every start of its own.
+#[inline(always)]
+fn keep_a_start<E>(
+    kept: &AtomicBool,
+    take: impl FnOnce() -> Result<(), E>,
+    let_go: impl FnOnce(),
+) -> Result<(), E> {
+    if kept.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    take()?;
+    if kept.swap(true, Ordering::AcqRel) {
+        let_go();
+    }
+    Ok(())
+}
+
+/// The system's count of the starts, one more.
+fn take_start() -> Result<(), WindowsNetError> {
     let mut data = winsock::WSADATA::default();
     // SAFETY: `data` is a live `WSADATA` the call writes.
     let rc = unsafe { winsock::WSAStartup(0x0202, &mut data) };
     if rc != 0 {
         return Err(WindowsNetError::Startup(rc));
     }
-    #[cfg(test)]
-    STARTS_HERE.with(|starts| starts.set(starts.get() + 1));
     Ok(())
 }
 
-/// Let go of a start [`startup`] took. A failure leaves nothing for the caller to do.
-pub(crate) fn cleanup() {
-    #[cfg(test)]
-    STARTS_HERE.with(|starts| starts.set(starts.get() - 1));
+/// The system's count of the starts, one less: a start [`take_start`] took. A failure leaves nothing
+/// for the caller to do.
+fn let_go_of_start() {
     // SAFETY: no argument; the start let go of is the caller's own.
     unsafe { winsock::WSACleanup() };
 }
 
+/// Let go of a start [`startup`] took.
+pub(crate) fn cleanup() {
+    #[cfg(test)]
+    STARTS_HERE.with(|starts| starts.set(starts.get() - 1));
+    let_go_of_start();
+}
+
 #[cfg(test)]
 std::thread_local! {
-    /// The starts of Winsock this thread took and has not let go of.
+    /// The starts of Winsock this thread took by [`startup`] and has not let go of.
     static STARTS_HERE: core::cell::Cell<i64> = const { core::cell::Cell::new(0) };
 }
 
@@ -1464,5 +1511,58 @@ mod tests {
         let mut found = [at; 1];
         resolve(&crate::resolve::named("tcp/localhost:7447"), &mut found);
         assert_eq!(held(), 0, "a name's asking keeps none");
+    }
+
+    /// The close of a socket leaves Winsock started whatever other socket the process holds: a call
+    /// made after it is told its handle is no socket, not that Winsock is not started. The one start
+    /// kept is one, whichever thread takes it, and none is told of where the system gave none. Turned
+    /// red by a start that keeps none, by one kept for each socket, by a thread that keeps a second
+    /// beside another's, or by `kept` told before the start is held.
+    #[test]
+    fn the_last_close_leaves_winsock_started() {
+        let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        close(open_socket(&at, winsock::SOCK_DGRAM, winsock::IPPROTO_UDP).expect("a socket"));
+        assert!(WINSOCK_KEPT.load(Ordering::Acquire));
+        let mut kind = 0_i32;
+        let mut len = size_of::<i32>() as i32;
+        // SAFETY: a live `i32` of the length passed; the handle is never a socket's.
+        let answer = unsafe {
+            winsock::getsockopt(
+                winsock::INVALID_SOCKET,
+                winsock::SOL_SOCKET,
+                winsock::SO_TYPE,
+                (&mut kind as *mut i32).cast(),
+                &mut len,
+            )
+        };
+        let code = last_error();
+        assert_eq!(
+            (answer, code),
+            (winsock::SOCKET_ERROR, winsock::WSAENOTSOCK)
+        );
+
+        let kept = AtomicBool::new(false);
+        let starts = core::cell::Cell::new(0);
+        let let_go = || starts.set(starts.get() - 1);
+        assert_eq!(keep_a_start(&kept, || Err(1), let_go), Err(1));
+        assert!(!kept.load(Ordering::Acquire), "none was taken");
+        for _ in 0..2 {
+            let take = || {
+                assert!(!kept.load(Ordering::Acquire), "told of once held");
+                starts.set(starts.get() + 1);
+                Ok::<(), i32>(())
+            };
+            assert_eq!(keep_a_start(&kept, take, let_go), Ok(()));
+            assert_eq!(starts.get(), 1, "one, by the first alone");
+        }
+        let kept = AtomicBool::new(false);
+        let beside = || {
+            // Another thread's, told of while this one takes its own.
+            kept.store(true, Ordering::Release);
+            starts.set(starts.get() + 1);
+            Ok::<(), i32>(())
+        };
+        assert_eq!(keep_a_start(&kept, beside, let_go), Ok(()));
+        assert_eq!(starts.get(), 1, "the second is let go of");
     }
 }
