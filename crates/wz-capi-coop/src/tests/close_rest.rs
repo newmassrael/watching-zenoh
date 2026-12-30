@@ -838,7 +838,7 @@ fn a_token_an_ended_stream_refused_is_counted_lost_once() {
         let counted = engine.messages_lost_on_the_books() - before;
         let of = format!("driven {driven}, {puts} puts: counted {counted}, told {told:?}");
         assert_eq!(tokens_told(&router), 0, "CONTROL: {of}");
-        assert_eq!(counted, u64::from(puts) + 1, "{of}");
+        assert_eq!(counted, puts as u64 + 1, "{of}");
         assert_eq!(said_left(&told).0, 1, "{of}");
     }
 }
