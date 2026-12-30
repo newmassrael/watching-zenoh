@@ -1266,11 +1266,102 @@ type RecordsLend<'a, X, Abi> = (&'a mut (), X, fn() -> Abi);
 
 /// The read slot of a face's row, held under its rank where reads lead and follow each other
 /// (`leader_seat`): what such a read keeps of the faces it claimed once it stood up.
-#[cfg(any(wz_leaders, test, debug_assertions))]
+#[cfg(all(not(wz_owners), any(wz_leaders, test, debug_assertions)))]
 type HeldSlot<'a, L, C, Abi> = RankedGuard<StateGuard<'a, Confined<RowRead<L, C, Abi>>>>;
+/// The read slot of a face's row, held under its rank, its let go telling the owner that found it held.
+#[cfg(wz_owners)]
+type HeldSlot<'a, L, C, Abi> = SlotHold<'a, L, C, Abi>;
 /// The read slot of a face's row, reached in the reader's seat.
 #[cfg(not(any(wz_leaders, test, debug_assertions)))]
 type HeldSlot<'a, L, C, Abi> = SeatSlot<'a, L, C, Abi>;
+
+/// The note an owner leaves to the holder of a read slot it found held (`Session::owners_slot`): the
+/// holder wakes the row's reader once it let go of the slot.
+#[cfg(wz_owners)]
+const SLOT_TELL: u8 = 1;
+
+/// A hold of the read slot of a face's row where threads of the read team own faces: the lock's own
+/// notes (`wz_host_sync::NotedRawMutex`) say which holder wakes an owner that found the slot held, so no
+/// owner looks at a slot again by the time. The hold keeps the row in the place of the lock's guard,
+/// which it makes again as it lets go, and so takes no more room than the guard.
+#[cfg(wz_owners)]
+struct SlotHold<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+{
+    face: &'a DirectFace<L, C, Abi>,
+    rank: RankHeld,
+    held: PhantomData<StateGuard<'a, Confined<RowRead<L, C, Abi>>>>,
+}
+
+#[cfg(wz_owners)]
+impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    SlotHold<'a, L, C, Abi>
+{
+    /// The hold `guard` has of the slot of `face`.
+    #[inline(always)]
+    fn of(
+        face: &'a DirectFace<L, C, Abi>,
+        guard: RankedGuard<StateGuard<'a, Confined<RowRead<L, C, Abi>>>>,
+    ) -> Self {
+        Self {
+            face,
+            rank: guard.keep(),
+            held: PhantomData,
+        }
+    }
+
+    /// End the hold here.
+    #[cfg(feature = "group")]
+    #[inline(always)]
+    fn end(self) {}
+}
+
+#[cfg(wz_owners)]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    core::ops::Deref for SlotHold<'_, L, C, Abi>
+{
+    type Target = Confined<RowRead<L, C, Abi>>;
+
+    #[inline(always)]
+    fn deref(&self) -> &Self::Target {
+        // SAFETY: the slot is held from the hold's making to its drop, so no other thread reaches the
+        // value, and this borrow of the hold keeps the one that changes it out.
+        unsafe { &*self.face.slot.data_ptr() }
+    }
+}
+
+#[cfg(wz_owners)]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    core::ops::DerefMut for SlotHold<'_, L, C, Abi>
+{
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        // SAFETY: as in `Self::deref`, this borrow of the hold being the only one.
+        unsafe { &mut *self.face.slot.data_ptr() }
+    }
+}
+
+#[cfg(wz_owners)]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Drop
+    for SlotHold<'_, L, C, Abi>
+{
+    #[inline]
+    fn drop(&mut self) {
+        // SAFETY: the guard this hold was made of was forgotten (`RankedGuard::keep`), and it is made
+        // again here alone.
+        let mut held = unsafe { self.face.slot.held_again() };
+        let mut told = false;
+        while let Err((back, _tell)) = os::MutexGuard::unlock_noted(held) {
+            held = back;
+            told = true;
+        }
+        if told {
+            cold_path();
+            // The slot is let go of: a wake may take a lock of any rank.
+            self.rank = RankHeld::none();
+            Session::<L, C, Abi>::wake_slots_reader(self.face);
+        }
+    }
+}
 
 /// One value for each face of a session, made as it becomes a node: a session of no more than eight
 /// takes nothing of the heap for it.
@@ -8087,7 +8178,9 @@ unsafe impl<L, C, Abi> Send for ClaimRoom<L, C, Abi> {}
 unsafe impl<L, C, Abi> Sync for ClaimRoom<L, C, Abi> {}
 
 #[cfg(wz_leaders)]
-impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> ClaimRoom<L, C, Abi> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    ClaimRoom<L, C, Abi>
+{
     /// The bytes of the place of one claim, which a plan lays out a place of for each set of face
     /// tables (`crate::arena::claim_rows`).
     pub(super) const CLAIM_BYTES: usize = core::mem::size_of::<ClaimPlace<'static, L, C, Abi>>();
@@ -8182,7 +8275,12 @@ pub(super) fn held_link<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: E
 
 /// The place of one row's claim (`ClaimRoom`).
 #[cfg(wz_leaders)]
-struct ClaimPlace<'s, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
+struct ClaimPlace<
+    's,
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+> {
     claim: core::mem::MaybeUninit<Claim<'s, L, C, Abi>>,
     /// The thread that claims the row, as a word, zero while none does.
     #[cfg(wz_replies_wait)]
@@ -8195,7 +8293,7 @@ struct ClaimPlace<'s, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Eng
 /// once at most. Its claims are let go of, each face's read slot with it, as it is cleared or
 /// dropped.
 #[cfg(wz_leaders)]
-struct Claims<'s, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
+struct Claims<'s, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> {
     room: &'s ClaimRoom<L, C, Abi>,
     /// The rows whose places hold a claim of this read's.
     rows: LentSet,
@@ -8205,7 +8303,7 @@ struct Claims<'s, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
 }
 
 #[cfg(wz_leaders)]
-impl<'s, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
+impl<'s, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Claims<'s, L, C, Abi>
 {
     /// No claim, in `room`.
@@ -8289,7 +8387,7 @@ impl<'s, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
 }
 
 #[cfg(wz_leaders)]
-impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Drop
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Drop
     for Claims<'_, L, C, Abi>
 {
     fn drop(&mut self) {
@@ -8300,7 +8398,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dro
 /// A face a read claimed in the pass it led (`Session::lead`), its read slot held from the
 /// claim to the give-back.
 #[cfg(wz_leaders)]
-struct Claim<'s, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
+struct Claim<'s, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> {
     face: &'s DirectFace<L, C, Abi>,
     held: HeldSlot<'s, L, C, Abi>,
     /// Whether the face could go to a thread of the read team as it was claimed
@@ -9909,12 +10007,19 @@ trait DirectRowOwn<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
 
     fn at(&self) -> usize;
 
-    fn hold_slot(&self) -> HeldSlot<'_, L, C, Abi>;
-
     #[cfg(all(feature = "router", wz_router_resource_snapshot))]
     fn kept_reading_slot(
         &self,
     ) -> wz_host_sync::MutexGuard<'_, Option<wz_session_core::resource_snapshot::BuildMessageReading>>;
+
+    fn end_handle(&self) -> DirectEnd;
+}
+
+/// The takes of a face's read slot, apart from what its holder does (`DirectRowOwn`): a hold's let go
+/// reaches the session (`SlotHold`), whose clock is one it may copy.
+trait DirectRowSlot<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+{
+    fn hold_slot(&self) -> HeldSlot<'_, L, C, Abi>;
 
     #[cfg(any(
         wz_leaders,
@@ -9928,8 +10033,62 @@ trait DirectRowOwn<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
         )
     ))]
     fn try_slot(&self) -> Option<HeldSlot<'_, L, C, Abi>>;
+}
 
-    fn end_handle(&self) -> DirectEnd;
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    DirectRowSlot<L, C, Abi> for DirectFace<L, C, Abi>
+{
+    /// The face's read slot, taken in the reader's seat or by the session's drop. Where reads lead
+    /// and follow each other a read that stood up may hold it: it is a lock there, the first of a
+    /// session's (`HoldRank::ReadSlot`), held until the guard drops and waited for, and a debug
+    /// build fails the take before its wait where the calling thread holds the face's send place or
+    /// the session's lock. Elsewhere the seat is its guard and nothing is taken; a debug build
+    /// takes the lock all the same, as the check that no other holder reaches it.
+    #[inline]
+    fn hold_slot(&self) -> HeldSlot<'_, L, C, Abi> {
+        #[cfg(wz_owners)]
+        {
+            SlotHold::of(self, lock_ranked(&self.slot, HoldRank::ReadSlot))
+        }
+        #[cfg(all(not(wz_owners), any(wz_leaders, test, debug_assertions)))]
+        {
+            lock_ranked(&self.slot, HoldRank::ReadSlot)
+        }
+        #[cfg(not(any(wz_leaders, test, debug_assertions)))]
+        // SAFETY: every caller sits in the session's seat or owns the session whole, so no other
+        // thread reaches a slot, and the seat's word orders each sitter after the last; and none
+        // calls while a slot it was lent lives (`Session::seat_slot`).
+        unsafe {
+            lend_guarded(&self.slot, HoldRank::ReadSlot)
+        }
+    }
+
+    /// [`Self::hold_slot`], without waiting: `None` while another holds it, which only a read that
+    /// stood up with the face claimed does. Made under any of the session's locks. A session of one
+    /// reader has no such read, so its callers hold the slot under the seat; a test asks it there to
+    /// see the slot a read lent. Compiled with the reads that lead and the tests that ask it.
+    #[cfg(any(
+        wz_leaders,
+        all(
+            test,
+            feature = "std",
+            any(
+                all(feature = "group", feature = "app-transport"),
+                all(feature = "listen", feature = "reassembly-router")
+            )
+        )
+    ))]
+    #[inline]
+    fn try_slot(&self) -> Option<HeldSlot<'_, L, C, Abi>> {
+        #[cfg(wz_owners)]
+        {
+            try_lock_ranked(&self.slot, HoldRank::ReadSlot).map(|held| SlotHold::of(self, held))
+        }
+        #[cfg(not(wz_owners))]
+        {
+            try_lock_ranked(&self.slot, HoldRank::ReadSlot)
+        }
+    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> DirectRowOwn<L, C, Abi>
@@ -10347,53 +10506,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         }
     }
 
-    /// The face's read slot, taken in the reader's seat or by the session's drop. Where reads lead
-    /// and follow each other a read that stood up may hold it: it is a lock there, the first of a
-    /// session's (`HoldRank::ReadSlot`), held until the guard drops and waited for, and a debug
-    /// build fails the take before its wait where the calling thread holds the face's send place or
-    /// the session's lock. Elsewhere the seat is its guard and nothing is taken; a debug build
-    /// takes the lock all the same, as the check that no other holder reaches it.
-    #[inline]
-    fn hold_slot(&self) -> HeldSlot<'_, L, C, Abi> {
-        #[cfg(any(wz_leaders, test, debug_assertions))]
-        {
-            lock_ranked(&self.slot, HoldRank::ReadSlot)
-        }
-        #[cfg(not(any(wz_leaders, test, debug_assertions)))]
-        // SAFETY: every caller sits in the session's seat or owns the session whole, so no other
-        // thread reaches a slot, and the seat's word orders each sitter after the last; and none
-        // calls while a slot it was lent lives (`Session::seat_slot`).
-        unsafe {
-            lend_guarded(&self.slot, HoldRank::ReadSlot)
-        }
-    }
-
     #[cfg(all(feature = "router", wz_router_resource_snapshot))]
     fn kept_reading_slot(
         &self,
     ) -> wz_host_sync::MutexGuard<'_, Option<wz_session_core::resource_snapshot::BuildMessageReading>>
     {
         self.words.last_reading.lock()
-    }
-
-    /// [`Self::hold_slot`], without waiting: `None` while another holds it, which only a read that
-    /// stood up with the face claimed does. Made under any of the session's locks. A session of one
-    /// reader has no such read, so its callers hold the slot under the seat; a test asks it there to
-    /// see the slot a read lent. Compiled with the reads that lead and the tests that ask it.
-    #[cfg(any(
-        wz_leaders,
-        all(
-            test,
-            feature = "std",
-            any(
-                all(feature = "group", feature = "app-transport"),
-                all(feature = "listen", feature = "reassembly-router")
-            )
-        )
-    ))]
-    #[inline]
-    fn try_slot(&self) -> Option<HeldSlot<'_, L, C, Abi>> {
-        try_lock_ranked(&self.slot, HoldRank::ReadSlot)
     }
 
     /// The end of the session of the face's link.
@@ -10499,16 +10617,24 @@ impl LinkReader {
         waker.data() == core::ptr::from_ref(self).cast()
     }
 
+    /// Name `session`, whose rows hold the record, as the one whose reader it wakes.
+    fn serves<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+        &self,
+        session: &Session<L, C, Abi>,
+    ) {
+        self.session.store(
+            core::ptr::from_ref(session).cast_mut().cast(),
+            Ordering::Release,
+        );
+    }
+
     /// A waker of the record, for `session`, whose rows hold it, that does what `does` says.
     fn waker_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
         &self,
         session: &Session<L, C, Abi>,
         does: &'static core::task::RawWakerVTable,
     ) -> core::task::Waker {
-        self.session.store(
-            core::ptr::from_ref(session).cast_mut().cast(),
-            Ordering::Release,
-        );
+        self.serves(session);
         let raw = core::task::RawWaker::new(core::ptr::from_ref(self).cast(), does);
         // SAFETY: the word is the record's place, which lies in its row for the engine's life
         // (`DirectFace::init_at`), and every function of the table reads it as a record shared
@@ -10627,6 +10753,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
+    /// Wake the reader of the row `face`, whose slot the calling thread let go of with an owner's tell
+    /// left to it (`Self::owners_slot`): the owner the row has by now, or the session's reader where it
+    /// went back.
+    #[cfg(wz_owners)]
+    #[cold]
+    #[inline(never)]
+    fn wake_slots_reader(face: &DirectFace<L, C, Abi>) {
+        let record = core::ptr::from_ref(&face.words.reader).cast();
+        // SAFETY: the row's own record, which the owner that left the tell named its session to
+        // (`LinkReader::serves`) ahead of the tell this thread was handed. That session holds the row,
+        // which the caller's borrow of it keeps.
+        if let Some((session, at)) = unsafe { Self::record_of(record) } {
+            session.wake_reader_of(at);
+        }
+    }
+
     /// Wake the thread that waits on the link of row `at`: the owner of the face where one owns
     /// it, the session's reader otherwise. On a closed session the thread that lets the rows go waits
     /// for the row's send place too, on the session's wake whoever owns the face
@@ -17003,6 +17145,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.owners.owns(at, member, run) && !self.run_over(Some(run))
     }
 
+    /// The read slot of `face` for a turn its owner makes on the calling thread. `None` where another
+    /// holds it, which is left a tell in the slot's lock and wakes the owner as it lets go
+    /// (`SlotHold`): the owner's next wait, however long, ends for it. A slot let go of between the try
+    /// and the tell has no holder to wake for it, and is tried again.
+    #[cfg(wz_owners)]
+    fn owners_slot<'f>(&self, face: &'f DirectFace<L, C, Abi>) -> Option<HeldSlot<'f, L, C, Abi>> {
+        loop {
+            if let Some(held) = face.try_slot() {
+                return Some(held);
+            }
+            cold_path();
+            face.words.reader.serves(self);
+            if face.slot.leave_held(SLOT_TELL) {
+                return None;
+            }
+        }
+    }
+
     /// One turn of the faces of the run `run` that the owner `member` holds (`mine`), `set` its
     /// set and `base` plus a row the key its wait answers the row by: a turn of each face the wait
     /// found ready (`came`), that holds input or owes its stack a write, or whose due came, made as
@@ -17040,8 +17200,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
         }
         let mut pending = false;
-        // The faces whose slot was held elsewhere, looked at again soon or as the holder wakes this
-        // owner.
+        // The faces whose slot was held elsewhere, turned as the holder wakes this owner.
         let mut elsewhere = LentSet::new();
         let due = &self.due;
         let mut now_us = due.now_us();
@@ -17066,7 +17225,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if !(came || now_us >= self.row_due_us(face)) {
                     continue;
                 }
-                let Some(mut held) = face.try_slot() else {
+                let Some(mut held) = self.owners_slot(face) else {
                     owned.left_to_the_holder(face.words.gate.link(), came, set);
                     elsewhere.lend(owned.at);
                     continue;
@@ -17159,7 +17318,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(test)]
             self.takes.read_slot_takes.fetch_add(1, Ordering::Relaxed);
-            let Some(held) = face.try_slot() else {
+            let Some(held) = self.owners_slot(face) else {
                 owned.left_to_the_holder(face.words.gate.link(), came, set);
                 elsewhere.lend(owned.at);
                 continue;
@@ -17278,9 +17437,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How long an owner's next wait may be for the faces `mine`: none where one is owed a turn or
-    /// holds input already taken from its stack, a millisecond where `pending` or a face's slot was
-    /// held elsewhere, whatever that face is owed (`elsewhere`): with no wait between its looks the
-    /// owner may keep the holder from ever running. Else until the earliest of its faces' dues, at most the session's idle bound.
+    /// holds input already taken from its stack, a millisecond where `pending`. Else until the earliest
+    /// of its faces' dues, at most the session's idle bound. A face whose slot was held elsewhere
+    /// (`elsewhere`) bounds nothing, whatever it is owed: its holder wakes the owner as it lets go
+    /// (`Self::owners_slot`).
     #[cfg(wz_owners)]
     fn owned_wait_ms(
         &self,
@@ -17323,7 +17483,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         }
-        if pending || !elsewhere.none() {
+        if pending {
             return 1;
         }
         // The next pass turns the faces in their order, and one ahead of the face whose time came may
