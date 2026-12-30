@@ -12,10 +12,12 @@
 \* both ways: the dialler draws a new one for each try, and the four messages of the handshake and
 \* each Close carry it between two ends that know it. An end takes a message that carries a tag only
 \* where it is its link's, and one that carries none only until it knows that its peer carries them:
-\* the dialler by the InitAck, the listener by the OpenSyn.
+\* the dialler by the InitAck, the listener by the OpenSyn. A listener that opens a link for an OpenSyn
+\* whatever cookie it echoes learns nothing by one, so it answers no tag, and both ends then read each
+\* message as ends that know none.
 \*
 \* What it keeps:
-\*   SessionKept    where both ends know the tag, no Close of one session ends another that is under
+\*   SessionKept    where both ends know the tag and the listener answers it, no Close of one session ends another that is under
 \*                  way, but for one the dialler asked of a try before it heard an InitAck, which may
 \*                  let a later half-open link go: that dialler dials again;
 \*   ConfirmedKept  an end that knows its peer to carry the tag is ended by no Close of another session,
@@ -44,7 +46,8 @@ CONSTANTS
     Refuses,        \* a message with no tag is refused of a peer known to carry it
     LearnsFirst,    \* and of no other
     JudgesAnswer,   \* the dialler judges the listener's two answers as it judges a Close
-    OpenCarries     \* the listener learns by the OpenSyn, and not by the InitSyn, that its peer does
+    OpenCarries,    \* the listener learns by the OpenSyn, and not by the InitSyn, that its peer does
+    BindsFirst      \* the listener answers a tag only where CookieFresh ties the OpenSyn to its link
 
 NoTag == 0
 Sessions == 1..Tries
@@ -69,7 +72,7 @@ VARIABLES
 vars == <<net, cur, dial, dKnows, dRow, row, rTag, rKnows, rPeer, lost, deaf>>
 
 DiallerKnows == Tags /\ cur \in Tagging
-ListenerKnows == Tags /\ Listens
+ListenerKnows == Tags /\ Listens /\ (BindsFirst => CookieFresh)
 
 \* The one judgement of a message that carries the tag got (NoTag for none), by an end that knows
 \* tags or not, whose link holds the tag held, its peer known to carry it or not.
