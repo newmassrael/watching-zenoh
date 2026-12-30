@@ -536,6 +536,18 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         }
     }
 
+    /// Whether a face the standing get was to be asked of was not asked, or a reply of one was lost or
+    /// may have been: what a face that owes it no Final sent may not be all it had to say.
+    #[cfg(feature = "storage-profile")]
+    pub(super) fn lacks_some(&self) -> bool {
+        let byte = self.fate.0.load(Ordering::Relaxed);
+        byte & CUT != 0
+            && matches!(
+                GetFate::of(byte & !CUT),
+                GetFate::Unasked | GetFate::Short | GetFate::Holed
+            )
+    }
+
     /// The fate a standing get with no leg left ends with, what cut it on the way read off its byte.
     pub(super) fn over(&self) -> GetFate {
         self.fate.over()

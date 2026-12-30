@@ -861,6 +861,7 @@ fn a_session_says_when_its_links_may_name_keys_their_own_way() {
             "upstream's form with no dictionary names every key as the ABI does"
         );
         let stated = OpenKeyIds::new(KeyIdsAtOpen {
+            holders: Default::default(),
             ids: None,
             links: vec![(listen_at(), KeyWireForm::Literal)],
         });
@@ -894,6 +895,7 @@ fn alpha_from_a_shared_listener(
 ) -> PutKey {
     sim.stand_ins_hold(dictionary());
     let at_open = KeyIdsAtOpen {
+        holders: Default::default(),
         ids: Some(dictionary()),
         links: endpoint_form
             .map(|form| vec![(listen_at(), form)])
@@ -983,6 +985,7 @@ fn a_filtered_plain_put_names_its_key_as_the_links_form_says() {
         let sim = Sim::new(seed);
         sim.stand_ins_hold(dictionary());
         let at_open = KeyIdsAtOpen {
+            holders: Default::default(),
             ids: Some(dictionary()),
             links: stated
                 .map(|form| vec![(listen_at(), form)])
@@ -1065,6 +1068,7 @@ fn a_dialled_link_stated_declared_keeps_the_abis_form_under_a_shared_session() {
             let peer =
                 sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
             let at_open = KeyIdsAtOpen {
+                holders: Default::default(),
                 ids: Some(dictionary()),
                 links: stated
                     .map(|form| vec![(dialled.clone(), form)])
@@ -1099,6 +1103,7 @@ fn an_endpoint_stated_twice_is_refused_at_the_open() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let at_open = KeyIdsAtOpen {
+            holders: Default::default(),
             ids: Some(dictionary()),
             links: vec![
                 (listen_at(), KeyWireForm::Literal),
@@ -1116,6 +1121,7 @@ fn an_endpoint_stated_twice_is_refused_at_the_open() {
             Some(OpenError::KeyWireForm(KeyWireFormRefused::LinkStatedTwice))
         );
         let shared_without = KeyIdsAtOpen {
+            holders: Default::default(),
             ids: None,
             links: vec![(listen_at(), KeyWireForm::Shared)],
         };
@@ -1149,6 +1155,7 @@ fn omitting_the_key_expressions_opens_under_every_form() {
     };
     let stated = |form: KeyWireForm| {
         OpenKeyIds::new(KeyIdsAtOpen {
+            holders: Default::default(),
             ids: Some(dictionary()),
             links: vec![(listen_at(), form)],
         })
@@ -1857,6 +1864,7 @@ fn answering(form: KeyWireForm) -> SessionPolicy {
 #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
 fn shared_but_at_the_endpoint(form: Option<KeyWireForm>) -> OpenKeyIds {
     OpenKeyIds::new(KeyIdsAtOpen {
+        holders: Default::default(),
         ids: Some(dictionary()),
         links: form
             .map(|form| vec![(listen_at(), form)])
@@ -2003,6 +2011,7 @@ fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_whole_by_an_id(
             (KeyWireForm::Shared, "lab/rig/beta", false),
         ] {
             let at_open = KeyIdsAtOpen {
+                holders: Default::default(),
                 ids: Some(dictionary()),
                 links: vec![(listen_at(), stated)],
             };

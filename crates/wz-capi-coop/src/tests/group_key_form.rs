@@ -26,7 +26,7 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::push_build::{build_push_aliased, build_push_literal};
 use wz_session_core::query_options::QueryOptions;
 use wz_session_core::reply_sink::ReplyRef;
-use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
+use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen, ListHolders};
 use wz_session_core::sink::SampleRef;
 use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
 use wz_session_core::wire_id::ExprId;
@@ -81,6 +81,8 @@ struct World {
     network: Arc<Network>,
     /// Whether each member tells what it declared, and answers an Interest, one declaration a turn.
     paced: bool,
+    /// The nodes the deployment states to hold the list.
+    holders: ListHolders,
 }
 
 type Member = EngineHold<WorldMember>;
@@ -97,6 +99,7 @@ impl World {
             turns: Turns::new(seed),
             network: Arc::default(),
             paced: false,
+            holders: ListHolders::NONE,
         }
     }
 
@@ -134,7 +137,11 @@ impl World {
             member,
             config,
             policy,
-            OpenKeyIds::new(KeyIdsAtOpen { ids, links }),
+            OpenKeyIds::new(KeyIdsAtOpen {
+                ids,
+                links,
+                holders: self.holders.clone(),
+            }),
         )
     }
 
@@ -562,6 +569,154 @@ fn a_listed_key_goes_by_number_while_every_member_holds_the_list() {
             "it declared the listed key whole"
         );
         close(&[&says, &same]);
+    });
+}
+
+/// The node of member `member` as the deployment states one that holds the list.
+fn stated(member: u8) -> ListHolders {
+    ListHolders::new(vec![u128::from_le_bytes(params(member).zid.to_padded())])
+}
+
+/// A node that holds the list, says none and only listens leaves the group named by number where the
+/// deployment states it by its zid: from its first JOIN on, in a session that names keys by the list.
+/// What it says against the statement, a key expression of its own, the listed key in full or another
+/// list, has the group named in full for as long as it lives, and the log says which node it was,
+/// once. The CONTROL is the same node with nothing stated of it, and another node stated. Turned red
+/// by a statement read by no JOIN (`MulticastDispatcher::hear_list`), or by one that outlives what the
+/// node said (`MulticastDispatcher::hear_shown`).
+#[test]
+fn a_listening_member_stated_to_hold_the_list_leaves_the_group_by_number() {
+    use crate::tests::warnings;
+    use wz_session_core::frame_encode::encode_frame_with_declare;
+    use wz_session_core_test_support as fx;
+    const LISTENS: u8 = 9;
+    let own = |declares| encode_frame_with_declare(0, fx::stamped(declares), true);
+    let against = [
+        own(fx::declare_envelope_decl_kexpr(fx::decl_kexpr(1, ELSE))),
+        own(fx::declare_envelope_decl_token(fx::decl_token(
+            1,
+            0,
+            Some(KEY),
+        ))),
+        beacon_of(LISTENS, Holds::Other.ids().expect("a list").digest()),
+    ];
+    each_seed(|seed| {
+        for (holders, holds) in [
+            (ListHolders::NONE, false),
+            (stated(LISTENS + 1), false),
+            (stated(LISTENS), true),
+        ] {
+            for says_against in against.iter().take(if holds { 3 } else { 1 }) {
+                let mut world = World::new(seed);
+                world.holders = holders.clone();
+                let says = world.open(1, Holds::Same);
+                world.turns.for_ms(200);
+                world.opened();
+                hand_in(&world.network, 1, LISTENS, &beacon_of(LISTENS, None));
+                world.turns.for_ms(20);
+                assert_eq!(world.by_number(&says, 1), holds, "{holders:?}");
+                warnings::keep();
+                drop(warnings::take());
+                hand_in(&world.network, 1, LISTENS, says_against);
+                world.turns.for_ms(20);
+                assert!(!world.by_number(&says, 1), "it showed otherwise");
+                world.turns.for_ms(200);
+                assert!(!world.by_number(&says, 1), "while it lives");
+                let told = warnings::take();
+                let of_node = |line: &&String| line.contains("node 9090909 is stated to hold");
+                assert_eq!(
+                    told.iter().filter(of_node).count(),
+                    usize::from(holds),
+                    "{told:?}"
+                );
+                close(&[&says]);
+            }
+        }
+    });
+}
+
+/// A session that names its group whole reads the numbers of a member that says no list where the
+/// deployment states that it holds this one, until it declares a key of its own. The CONTROL is the
+/// member with nothing stated of it. Turned red by a statement no reader asks for (`PeerList::is_read`),
+/// or by a member not listened to in a group named whole (`MulticastDispatcher::awaits_shown`).
+#[test]
+fn a_member_stated_to_hold_the_list_is_read_where_the_group_is_named_whole() {
+    use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_push};
+    use wz_session_core_test_support as fx;
+    each_seed(|seed| {
+        for (holders, reads) in [(ListHolders::NONE, false), (stated(9), true)] {
+            let mut world = World::new(seed);
+            world.holders = holders;
+            let told = GroupDeclarations::Entities;
+            let session = world
+                .try_open(1, GroupKeyForm::Whole, Holds::Same.ids(), Vec::new(), told)
+                .expect("the member joins");
+            let heard = hear(&session, "lab/**");
+            hand_in(&world.network, 1, 9, &beacon_of(9, None));
+            let says = |sn| {
+                let by_number = build_push_aliased(NUMBER, None, b"number").expect("a put");
+                let frame = encode_frame_with_push(sn, by_number, true);
+                hand_in(&world.network, 1, 9, &frame);
+                world.turns.for_ms(20);
+                core::mem::take(&mut *heard.lock().unwrap())
+            };
+            let own = fx::declare_envelope_decl_token(fx::decl_token(1, 0, Some(KEY)));
+            let own = encode_frame_with_declare(0, fx::stamped(own), true);
+            if reads {
+                assert_eq!(says(0), [of(KEY, b"number")]);
+                let next = fx::declare_envelope_decl_token(fx::decl_token(1, 0, Some(KEY)));
+                let next = encode_frame_with_declare(1, fx::stamped(next), true);
+                hand_in(&world.network, 1, 9, &next);
+                assert_eq!(says(2), [], "it declared a listed key in full");
+            } else {
+                assert_eq!(says(0), []);
+            }
+            close(&[&session]);
+
+            let session = world
+                .try_open(2, GroupKeyForm::Whole, Holds::Same.ids(), Vec::new(), told)
+                .expect("the member joins");
+            let heard = hear(&session, "lab/**");
+            hand_in(&world.network, 2, 9, &beacon_of(9, None));
+            hand_in(&world.network, 2, 9, &own);
+            let by_number = build_push_aliased(NUMBER, None, b"number").expect("a put");
+            hand_in(
+                &world.network,
+                2,
+                9,
+                &encode_frame_with_push(1, by_number, true),
+            );
+            world.turns.for_ms(20);
+            assert_eq!(
+                *heard.lock().unwrap(),
+                [],
+                "it declared a listed key in full before any number"
+            );
+            close(&[&session]);
+        }
+    });
+}
+
+/// An open is refused, by name and with nothing joined, for a node stated to hold the list that is of
+/// zid 0 or stated twice. The CONTROL is one stated once. Turned red by an open that goes on
+/// (`KeyIdsAtOpen::forms_under`).
+#[test]
+fn a_holder_that_names_no_node_or_one_twice_opens_nothing() {
+    each_seed(|seed| {
+        for (zids, refused) in [(vec![0], true), (vec![7, 7], true), (vec![7], false)] {
+            let mut world = World::new(seed);
+            world.holders = ListHolders::new(zids.clone());
+            let told = GroupDeclarations::Entities;
+            let opened = world
+                .try_open(1, GroupKeyForm::Shared, Holds::Same.ids(), Vec::new(), told)
+                .map(|member| close(&[&member]));
+            let expected = match refused {
+                true => Err(OpenError::KeyWireForm(KeyWireFormRefused::Holders)),
+                false => Ok(()),
+            };
+            assert_eq!(opened, expected, "{zids:?}");
+            assert_eq!(world.network.joins_of(1) == 0, refused, "{zids:?}");
+        }
     });
 }
 

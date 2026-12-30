@@ -44,19 +44,25 @@ pub use log as __log;
 /// A peer by its id in a record, as zenoh prints one, so a record of either end names the peer the
 /// other end's records do; `none` where the handshake told of no id. Written through the core's one
 /// writer of hexadecimal digits: a slice's `Debug` brings the formatter's builders into the library.
-// Under the condition of its readers, the session's own modules: a build that reads a Close and
-// runs no session names no peer.
-#[cfg(all(
-    feature = "codec-close",
-    feature = "storage-profile",
-    feature = "session-unicast"
+// Under the condition of its readers, the session's own modules and a group's: a build that reads a
+// Close and runs no session names no peer.
+#[cfg(any(
+    all(
+        any(feature = "codec-close", feature = "shared-key-ids"),
+        feature = "storage-profile",
+        feature = "session-unicast"
+    ),
+    feature = "group-key-form"
 ))]
 pub(crate) struct PeerId<'a>(pub(crate) Option<&'a [u8]>);
 
-#[cfg(all(
-    feature = "codec-close",
-    feature = "storage-profile",
-    feature = "session-unicast"
+#[cfg(any(
+    all(
+        any(feature = "codec-close", feature = "shared-key-ids"),
+        feature = "storage-profile",
+        feature = "session-unicast"
+    ),
+    feature = "group-key-form"
 ))]
 impl core::fmt::Display for PeerId<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

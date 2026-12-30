@@ -1394,7 +1394,7 @@ pub trait BoxedLinkDriver {
     /// session tells it a time at or past its due ([`Self::pace_to`]); a sender waits only while
     /// that queue is full. The default paces nothing: a link whose writer
     /// keeps a clock of its own paces by its own snapshot, and a link that is not a datagram link
-    /// has no datagram to pace. A driver that WRAPS another must forward this and the two below.
+    /// has no datagram to pace. A driver that WRAPS another must forward this and the three below.
     #[cfg(feature = "fragment-pacing")]
     fn pace_fragments(&self, pacer: Option<crate::fragment_pacing::FragmentPacer>) -> bool {
         let _ = pacer;
@@ -1413,10 +1413,19 @@ pub trait BoxedLinkDriver {
     /// where it keeps none, or where what it keeps waits behind a frame
     /// its session has not handed it yet, whose hand-over tells the link the time. One that waits
     /// for its socket's room alone is due at no time (`due_word::NO_DUE`): a step made once the
-    /// socket has room writes it.
+    /// socket has room writes it. Asked under what the link's sends are made under, as
+    /// [`Self::pace_to`] is: a send moves what the answer is read from.
     #[cfg(feature = "fragment-pacing")]
     fn paced_due_us(&self) -> Option<u64> {
         None
+    }
+
+    /// Whether the link keeps a frame [`Self::paced_due_us`] is to be asked of, asked with nothing
+    /// held that its sends are made under: a link that several threads send on answers off an atomic
+    /// word. The default is of a link one thread reaches.
+    #[cfg(feature = "fragment-pacing")]
+    fn keeps_paced(&self) -> bool {
+        self.paced_due_us().is_some()
     }
 
     /// Give the link's receive memory the pool its established session keeps

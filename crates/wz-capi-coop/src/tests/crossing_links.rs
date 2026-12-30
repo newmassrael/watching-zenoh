@@ -224,8 +224,9 @@ fn what_a_link_holds_is_handed_though_another_is_kept_in_its_place() {
     use wz_session_core::WhatAmI;
 
     const KEY: &str = "demo/crossed";
-    /// More than several passes take.
+    /// More than several reads take, whose time the callbacks of a few fill.
     const HELD: usize = 200;
+    const CALL_US: u64 = 10_000;
     static VALUES: [u8; HELD] = {
         let mut values = [0; HELD];
         let mut at = 0;
@@ -255,7 +256,7 @@ fn what_a_link_holds_is_handed_though_another_is_kept_in_its_place() {
                 engine.faces_up() == 1 && old.established()
             });
             let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
-            let into = Arc::clone(&heard);
+            let (into, clock) = (Arc::clone(&heard), sim.clock());
             engine
                 .declare_entity_on_wire(
                     KEY,
@@ -264,6 +265,7 @@ fn what_a_link_holds_is_handed_though_another_is_kept_in_its_place() {
                     ListenerAsk::subscriber(
                         Locality::Any,
                         SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            clock.advance_us(CALL_US);
                             into.lock().unwrap().push(sample.payload[0]);
                         }),
                     ),

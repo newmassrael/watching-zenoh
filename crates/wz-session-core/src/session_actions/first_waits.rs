@@ -314,6 +314,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             droppable: true,
             told: message.told,
             messages: 1,
+            sender_counts: false,
         )
     }
 

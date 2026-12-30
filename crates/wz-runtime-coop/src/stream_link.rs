@@ -315,6 +315,11 @@ pub trait StreamSocket: Sized {
     /// every byte it takes.
     const TAKES_UNCOUNTED: bool = false;
 
+    /// Whether a read short of its room says nothing of what the stream holds behind it, as a secure
+    /// channel's does: it opens one record, however many the stream below delivered. The link reads on
+    /// until a read finds none. The provided answer is `false`, a stream whose read takes all there is.
+    const READS_RECORDS: bool = false;
+
     /// Write `bytes`, in order, as far as the stream takes them: how many it took. A stream that
     /// writes without waiting ([`Self::WRITES_NOW`]) takes what it has room for, `0` when
     /// it has none and fewer than all when it has some; one that does not returns once it has
@@ -3191,7 +3196,9 @@ enum Behind {
     /// As `Part`, and the last read of the stream filled the room it was given, so the stack may
     /// hold more, which the next read takes with no wait (a socket's readiness read off its last
     /// read, as an edge-triggered wait is consumed); a read short of its room, or one that found
-    /// nothing, says the stack held no more.
+    /// nothing, says the stack held no more. So too behind a datagram or a secure channel's record: each
+    /// read takes one, however many the socket holds, and only a read that finds none says it holds no
+    /// more.
     PartMore,
     /// As `Part`, which the receive read more of: the peer spoke, though no unit says so yet.
     /// Told once (`StreamFlow::part_came`).
@@ -3216,9 +3223,14 @@ impl Behind {
         }
     }
 
-    /// Whether the last read of the stream filled its room (`Self::PartMore`).
+    /// Whether the last read of the stream filled its room (`Self::PartMore`), or took a datagram.
     fn more(self) -> bool {
         matches!(self, Self::PartMore | Self::WholeMore)
+    }
+
+    /// Whether the next receive takes a unit with no read (`Self::Whole`).
+    fn whole(self) -> bool {
+        matches!(self, Self::Whole | Self::WholeMore)
     }
 }
 
@@ -4686,7 +4698,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         // A read fills at most the room after `held`.
                         Ok(Some(n)) => {
                             held = held.wrapping_add(n);
-                            more = n == asked;
+                            // A datagram or a record says nothing of those behind it, a read alone
+                            // does.
+                            more = n == asked
+                                || self.datagram().is_some()
+                                || self.stream_socket().reads_records();
                             #[cfg(feature = "handshake-sieve")]
                             if self.reading_through() {
                                 cold_path();
