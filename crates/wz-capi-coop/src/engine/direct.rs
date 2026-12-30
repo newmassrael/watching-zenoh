@@ -27206,6 +27206,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// The link the query of `row` came by did not take a reply to it, which its maker was refused
+    /// for: noted as that link ended, or for want of room where it stands. No other link is read, as
+    /// none was asked. A query of the session's own came by none.
+    #[cfg(all(feature = "call-cause", feature = "queryable"))]
+    #[cold]
+    #[inline(never)]
+    pub fn note_refused_reply(&self, row: wz_capi_port::QueryRow) {
+        use wz_session_core::link::{LinkCause, LinkCauseKind};
+        wz_session_core::write_failure::forget();
+        if row.generation == wz_session_core::query_plane::LOCAL_QUERY {
+            return;
+        }
+        let found = self
+            .plane
+            .with_holds(|holds| holds.answer_of(row.generation, row.rid));
+        let Some(at) = found.map(|found| found.at) else {
+            return;
+        };
+        let room = LinkCause::new(LinkCauseKind::SendRoom, 0);
+        #[cfg(feature = "group")]
+        if (self.direct.get(at)).is_some_and(|row| row.words.read.marks.kind() == RowKind::Group) {
+            return self.note_link_at(at, room);
+        }
+        let takes = self.live().and_then(|core| {
+            core.0.answer_wire(at, row.generation)?;
+            self.of_waited_link(&core.0, at, |link| {
+                let takes = link.sends_open();
+                if !takes {
+                    link.note_send_failed(LinkCauseKind::Other);
+                }
+                takes
+            })
+        });
+        match (takes, self.end_at(at)) {
+            (Some(true), _) => self.note_link_at(at, room),
+            (None, Some(ended)) => self.note_link_at(at, ended),
+            _ => {}
+        }
+    }
+
     /// `refusal`, the answer of a message no link of the session took, the links noted for it
     /// ([`Self::note_refusing_links`]).
     #[inline(always)]
