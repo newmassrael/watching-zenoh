@@ -2305,9 +2305,9 @@ mod tests {
     /// (`BATCHING_KEY`), which the open judged before a link reads its text, are taken beside the
     /// keys of a `tcp/`, a `udp/`, a `tls/` or a `ws/` link and alone; a pair the link does not
     /// read beside them, and a key with no `=`, are refused as before, and a value its row refuses
-    /// names no link, as a buffer's does. Turned red by a reader that refuses either key on any of
-    /// those links (`link_keys`), takes another key because one of them is there, or reads a
-    /// refused value as none.
+    /// opens no link, as a buffer's does. Turned red by a reader that refuses either key on any of
+    /// those links (`link_keys`), takes another key because one of them is there, reads a
+    /// refused value as none, or tells it as an address it cannot read.
     #[cfg(feature = "link-settings")]
     #[test]
     fn an_ip_text_takes_the_batch_of_its_endpoints_links() {
@@ -2351,14 +2351,14 @@ mod tests {
                 "{text}"
             );
         }
-        for text in [
-            "tcp/127.0.0.1:7447#batch_size",
-            "tcp/127.0.0.1:7447#batching",
-            "tcp/127.0.0.1:7447#batch_size=0",
-            "udp/127.0.0.1:7447#batch_size=2k",
-            "tls/127.0.0.1:7447#batching=on",
+        for (text, why) in [
+            ("tcp/127.0.0.1:7447#batch_size", DialRefused::BadAddress),
+            ("tcp/127.0.0.1:7447#batching", DialRefused::BadAddress),
+            ("tcp/127.0.0.1:7447#batch_size=0", DialRefused::BadValue),
+            ("udp/127.0.0.1:7447#batch_size=2k", DialRefused::BadValue),
+            ("tls/127.0.0.1:7447#batching=on", DialRefused::BadValue),
         ] {
-            std::assert_eq!(parse_locator(text), Err(DialRefused::BadAddress), "{text}");
+            std::assert_eq!(parse_locator(text), Err(why), "{text}");
         }
     }
 

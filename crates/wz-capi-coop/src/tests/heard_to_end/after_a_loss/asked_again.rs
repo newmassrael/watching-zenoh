@@ -309,6 +309,62 @@ fn a_key_whose_number_the_link_lost_is_learnt_over_a_new_link() {
     });
 }
 
+/// The recovery of a number the link lost takes no longer for the messages that name it: a peer that
+/// answers no ask for its key, as zenoh's node answers none, has the link closed for a new one as soon
+/// with them as without, whether the first comes with the loss, before or after it; and the key is
+/// asked for as the first comes. Turned red by an ask for what the peer declares that waits for the
+/// asks for a number to end (`Reask::unread`, `Reask::gap`).
+#[test]
+fn a_number_named_meanwhile_holds_back_no_recovery() {
+    const NUMBER: wz_session_core::wire_id::ExprId = 1;
+    each_seed(|seed| {
+        let let_go_of = |values: Option<u64>, before_loss: bool| {
+            let what = format!("{values:?}, before {before_loss} (seed {seed:#x})");
+            let (sim, engine, peer) = dialled_by_under(
+                ReliableGapReconnect::UntilDeclarationsSynced,
+                seed,
+                "udp",
+                WhatAmI::Peer,
+            );
+            let (_, told) = filtered(&engine);
+            declares(&sim, &engine, &peer, &[]);
+            let put = || {
+                peer.send(Command::PushById(NUMBER, None, b"x"));
+                sim.rest(&engine);
+            };
+            if before_loss {
+                put();
+            }
+            loses_numbered_keys(&sim, &engine, &peer);
+            let asked = || {
+                let ask = wz_session_core::reask::key_ask(NUMBER);
+                peer.seen(|seen| seen.interest_ids.iter().filter(|id| **id == ask).count())
+            };
+            let mut waited = 0;
+            while engine.faces_up() != 0 {
+                assert!(waited < 2 * LONG_MS, "the link stands, {what}");
+                if values.is_some_and(|from| waited >= from) {
+                    put();
+                    assert!(asked() >= 1, "at once, {what}");
+                }
+                passes_by(&sim, &engine, 100, FINE_STEP_MS);
+                waited += 100;
+            }
+            assert_eq!(told.lock().unwrap().last(), Some(&false), "{what}");
+            waited
+        };
+        let without = let_go_of(None, false);
+        for (from, before_loss) in [(0, false), (500, false), (0, true)] {
+            let with = let_go_of(Some(from), before_loss);
+            assert!(
+                with <= without + 100,
+                "{with} ms with values from {from}, {without} without, {before_loss} \
+                 (seed {seed:#x})"
+            );
+        }
+    });
+}
+
 /// A token a peer of a link that lost nothing says again and again, under the id and the key it said
 /// it by, is told once, and said by a second id once more. Turned red by a repeat of an id bound
 /// anew (`RemoteTokens::told_declared`).

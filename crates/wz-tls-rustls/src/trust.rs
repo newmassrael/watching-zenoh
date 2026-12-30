@@ -67,6 +67,14 @@ impl MaterialError {
     fn of(part: MaterialPart, cause: MaterialCause) -> Self {
         Self { part, cause }
     }
+
+    /// Whether the key was read, and is another certificate's than the chain's first.
+    pub fn is_unpaired(&self) -> bool {
+        matches!(
+            self.cause,
+            MaterialCause::Unusable(rustls::Error::InconsistentKeys(_))
+        )
+    }
 }
 
 impl fmt::Display for MaterialError {

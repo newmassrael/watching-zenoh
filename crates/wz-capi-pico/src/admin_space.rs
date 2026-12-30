@@ -59,9 +59,9 @@
 //!   type's own; an endpoint carrying neither (every plain `tcp/`, `udp/` and
 //!   `tls/` locator) reports `{}` in pico too.
 //! - A link kind pico does not have (QUIC, unixpipe, ...) reports its protocol
-//!   name as its `type`, where pico could not encode the document at all.
-//! - A query whose documents did not all leave is answered with one error behind those that did;
-//!   pico logs the refusal alone, so its asker cannot tell a lost document from none.
+//!   name as its `type`, for which pico has no document.
+//! - A query whose documents did not all leave is answered with one error behind those that did,
+//!   so its asker tells a lost document from none; pico logs the refusal.
 
 use alloc::sync::Arc;
 

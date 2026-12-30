@@ -63,6 +63,9 @@ cache-heap = []
 # a host whose engine tells it so (`SessionApi::after_answer`); off, a sample refused is warned about and
 # the answer goes on to the next, as upstream's does.
 owed-answers = ["wz-session-core/replay-cache"]
+# What the caches of a memory lost is counted for the session they are of too, where its keeper says so
+# (`CacheMemory::count_in`).
+history-counts = ["wz-session-core/history-counts"]
 # Which upstream's advanced rules an image links (`docs/design/advanced-bytes-by-part.md`,
 # D-S9-1): each door crate turns on the contract it hands (`AdvancedContract`), zenoh's for the
 # Rust and zenoh-c hosts and zenoh-pico's for the zenoh-pico C ABI. With one alone on, every rule
@@ -269,3 +272,4 @@ says = "the advanced publisher and subscriber take a lock"
 
 [package.metadata.wz.basis]
 owed-answers = "use: A subscriber on a slow link is given the whole of what a cache keeps for it, the answer going on as its link has room."
+history-counts = "use: A program reads how many samples its publishers' caches could not keep for a subscriber that asks later, without reading a log."

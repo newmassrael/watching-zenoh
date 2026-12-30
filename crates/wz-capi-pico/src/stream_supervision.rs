@@ -242,17 +242,23 @@ struct State {
 #[cfg(feature = "multi-thread")]
 type TaskThread = wz_host_sync::Thread;
 
+/// Start the polling task's thread running `body`, or why there is none.
 #[cfg(feature = "multi-thread")]
-struct Task {
-    stop: Arc<(ThreadsMutex<bool>, Condvar)>,
-    thread: TaskThread,
+fn spawn_task(
+    body: impl FnOnce() + Send + 'static,
+) -> Result<TaskThread, wz_host_sync::ThreadRefused> {
+    static POLLING: wz_host_sync::ThreadRole = wz_host_sync::ThreadRole::new("zext-stream");
+    wz_host_sync::spawn_as(&POLLING, body)
 }
 
-/// Start the polling task's thread running `body`; `None` when the host gave none.
+/// The code a start of the polling task answers for a thread that was not started, as the read
+/// task's start answers each.
 #[cfg(feature = "multi-thread")]
-fn spawn_task(body: impl FnOnce() + Send + 'static) -> Option<TaskThread> {
-    static POLLING: wz_host_sync::ThreadRole = wz_host_sync::ThreadRole::new("zext-stream");
-    wz_host_sync::spawn_as(&POLLING, body).ok()
+fn refusal_code(refused: wz_host_sync::ThreadRefused) -> ZResult {
+    match refused {
+        wz_host_sync::ThreadRefused::NoRoom => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+        wz_host_sync::ThreadRefused::NoThread => crate::os::answers::NO_THREAD,
+    }
 }
 
 /// Wait for the task's thread to end.
@@ -278,6 +284,14 @@ struct Supervised {
     /// order with another thread's reads is asked of it.
     #[cfg(feature = "multi-thread")]
     holder: AtomicUsize,
+    /// Whether the polling task is told to end, and its wake. They lie here, where the task holds
+    /// them with the state it polls, so a start asks the heap for its thread's record alone. One
+    /// pair serves every start: a task is started only after the one before it was joined
+    /// ([`stop_task`]).
+    #[cfg(feature = "multi-thread")]
+    stopped: ThreadsMutex<bool>,
+    #[cfg(feature = "multi-thread")]
+    wake: Condvar,
 }
 
 impl Supervised {
@@ -286,6 +300,10 @@ impl Supervised {
             state: ThreadsMutex::for_threads(state),
             #[cfg(feature = "multi-thread")]
             holder: AtomicUsize::new(0),
+            #[cfg(feature = "multi-thread")]
+            stopped: ThreadsMutex::for_threads(false),
+            #[cfg(feature = "multi-thread")]
+            wake: Condvar::new(),
         }
     }
 
@@ -340,7 +358,7 @@ impl Drop for Held<'_> {
 struct Handle {
     state: Arc<Supervised>,
     #[cfg(feature = "multi-thread")]
-    task: ThreadsMutex<Option<Task>>,
+    task: ThreadsMutex<Option<TaskThread>>,
 }
 
 /// The lock, taken as a panic left it: a panic inside a call was caught at the door, and the
@@ -773,8 +791,9 @@ pub unsafe extern "C" fn zext_stream_supervisor_get_notify(
 ///
 /// Returns `Z_ERR_NULL` for a null supervisor or the gravestone; `Z_EINVAL` for a period of 0
 /// or when a task already polls this supervisor; `Z_ERR_SYSTEM_TASK_FAILED` when the host gave no
-/// thread, as `z_task_init` answers; `Z_ERR_GENERIC` from the callback or the time base while another
-/// thread starts or stops the task, which is not waited for there; `Z_OK` otherwise.
+/// thread, as `z_task_init` answers; `Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the
+/// thread's record; `Z_ERR_GENERIC` from the callback or the time base while another thread starts
+/// or stops the task, which is not waited for there; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is null or a loaned supervisor.
@@ -797,22 +816,20 @@ pub unsafe extern "C" fn zext_stream_supervisor_start_task(
         if task.is_some() {
             return Z_EINVAL;
         }
-        let stop = Arc::new((ThreadsMutex::for_threads(false), Condvar::new()));
-        let stop_of_task = Arc::clone(&stop);
+        *locked(&handle.state.stopped) = false;
         let state = Arc::clone(&handle.state);
         let period = core::time::Duration::from_millis(u64::from(period_ms));
         let spawned = spawn_task(move || {
-            let (stopped, wake) = &*stop_of_task;
-            while !wait_period(stopped, wake, period) {
+            while !wait_period(&state.stopped, &state.wake, period) {
                 poll_state(&state);
             }
         });
         match spawned {
-            Some(thread) => {
-                *task = Some(Task { stop, thread });
+            Ok(thread) => {
+                *task = Some(thread);
                 Z_OK
             }
-            None => crate::os::answers::NO_THREAD,
+            Err(refused) => refusal_code(refused),
         }
     })
 }
@@ -842,7 +859,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_stop_task(
 /// base or the closure while another thread holds it: that thread may wait for a task which is this
 /// thread or waits for it, so nothing is waited for there.
 #[cfg(feature = "multi-thread")]
-fn task_slot(handle: &Handle) -> Option<ThreadsMutexGuard<'_, Option<Task>>> {
+fn task_slot(handle: &Handle) -> Option<ThreadsMutexGuard<'_, Option<TaskThread>>> {
     if handle.state.held_here() {
         handle.task.try_lock()
     } else {
@@ -860,11 +877,10 @@ fn stop_task(handle: &Handle) -> ZResult {
     if slot.is_some() && handle.state.held_here() {
         return Z_ERR_GENERIC;
     }
-    if let Some(task) = slot.take() {
-        let (stopped, wake) = &*task.stop;
-        *locked(stopped) = true;
-        wake.notify_all();
-        join_task(task.thread);
+    if let Some(thread) = slot.take() {
+        *locked(&handle.state.stopped) = true;
+        handle.state.wake.notify_all();
+        join_task(thread);
     }
     Z_OK
 }
@@ -993,6 +1009,66 @@ mod tests {
             Some(id),
             "the body ran on the task's own thread"
         );
+    }
+
+    /// A start whose thread the host did not give and one whose record the heap has no room for are
+    /// two answers, by zenoh-pico's own numbers. Turned red by either answered as the other or as a
+    /// generic failure.
+    #[cfg(feature = "multi-thread")]
+    #[test]
+    fn each_refusal_of_the_tasks_thread_answers_its_code() {
+        use wz_host_sync::ThreadRefused;
+        assert_eq!(refusal_code(ThreadRefused::NoThread), -79);
+        assert_eq!(refusal_code(ThreadRefused::NoRoom), -78);
+    }
+
+    /// Each allocation a start of the task asks for, refused alone, is answered as the header says a
+    /// full heap is: the code, no task that holds the supervisor's state, and a start that has room
+    /// then runs one. Turned red by an allocation that ends the program when it is refused, one
+    /// answered by another code, or a refused start that leaves its task's slot taken.
+    #[cfg(feature = "multi-thread")]
+    #[test]
+    fn a_start_of_the_task_answers_each_allocation_it_is_refused() {
+        let mut slots = [zext_stream_slot_t { _opaque: [0; 5] }; 1];
+        let mut values = [0u8; 8];
+        let mut owned = zext_owned_stream_supervisor_t::null_value();
+        // SAFETY: the storage and the supervisor outlive every use of them here.
+        let handle = unsafe {
+            assert_eq!(
+                zext_stream_supervisor_new(
+                    &mut owned,
+                    slots.as_mut_ptr(),
+                    slots.len(),
+                    values.as_mut_ptr(),
+                    values.len(),
+                    0,
+                    core::ptr::null(),
+                ),
+                Z_OK
+            );
+            &*owned.handle.cast_const().cast::<Handle>()
+        };
+        // SAFETY: as above.
+        let start = || unsafe {
+            zext_stream_supervisor_start_task(zext_stream_supervisor_loan(&owned), 1000)
+        };
+        let mut refusals = 0;
+        loop {
+            let (code, reached) = crate::test_heap::refused_at(refusals, start);
+            if !reached {
+                assert_eq!(code, Z_OK, "every allocation was given");
+                assert_eq!(stop_task(handle), Z_OK);
+                break;
+            }
+            assert_eq!(code, -78, "allocation {refusals} refused");
+            assert_eq!(Arc::strong_count(&handle.state), 1, "no task holds it");
+            assert_eq!(start(), Z_OK, "there is room again");
+            assert_eq!(stop_task(handle), Z_OK);
+            refusals += 1;
+        }
+        assert!(refusals > 0, "the thread's record is the heap's");
+        // SAFETY: as above.
+        unsafe { zext_stream_supervisor_drop(zext_stream_supervisor_move(&mut owned)) };
     }
 
     /// While a thread holds the state, as the time base and the closure do on whichever thread calls

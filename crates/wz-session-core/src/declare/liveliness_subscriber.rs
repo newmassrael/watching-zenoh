@@ -313,6 +313,10 @@ pub struct TokenNews {
     given: crate::wire_id::EntityId,
     /// Whether a row stands to hear it ([`Self::heard`]).
     heard: bool,
+    /// Whether the row of a token retracted stays ([`Self::keeps`]).
+    keeps: bool,
+    /// Whether the token names an Interest ([`Self::answers`]).
+    answers: bool,
     /// How many other tokens' rows held its key ([`Self::others`]), [`UNCOUNTED`] where none counts.
     others: u8,
 }
@@ -351,6 +355,8 @@ impl Default for TokenNews {
             link: FaceLink::UNNAMED,
             given: 0,
             heard: true,
+            keeps: false,
+            answers: false,
             others: UNCOUNTED,
         }
     }
@@ -380,6 +386,25 @@ impl TokenNews {
     /// one does.
     pub fn heard(&mut self, heard: bool) {
         self.heard = heard;
+    }
+
+    /// Whether the token goes with a group's member that said of none that it is over, and may be met
+    /// again: its row stays, as one that says nothing till then
+    /// (`super::remote::RowSaid::LET_GO`). Said as [`Self::heard`] is; unsaid, the row goes.
+    pub fn keeps(&mut self, keeps: bool) {
+        self.keeps = keeps;
+    }
+
+    /// Whether the token names an Interest it is told for, one this session asked or the initial one of
+    /// a link, whatever rows are to hear it: what a new link tells is news to all of them
+    /// ([`Self::historical`]). Said as [`Self::heard`] is; unsaid, it names none.
+    pub fn answering(&mut self, answers: bool) {
+        self.answers = answers;
+    }
+
+    /// What [`Self::answering`] said: the token stood before this session heard of it.
+    pub fn answers(&self) -> bool {
+        self.answers
     }
 
     /// Whether the token answers a CURRENT interest, which only the rows that asked for history
@@ -750,13 +775,59 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn take_back(&mut self, id: u64, key: &str) -> bool {
         let (table, keys) = self.parts();
-        let stood = table.holds(keys, id, key, crate::wire_id::EntityId::MAX);
-        if stood {
-            table
-                .0
-                .say(keys, TOKEN, id, super::remote::RowSaid::TAKEN_BACK);
+        let row = table.tokens(keys).find(id);
+        let Some(said) = row
+            .filter(|row| row.keyexpr.as_ref() == key)
+            .map(|row| row.said)
+        else {
+            return false;
+        };
+        table
+            .0
+            .say(keys, TOKEN, id, super::remote::RowSaid::TAKEN_BACK);
+        !said.is_gone()
+    }
+
+    /// The next token of the group's member tagged `sender` told gone with it
+    /// ([`super::remote::RowSaid::LET_GO`]), there again in the life it goes on with: held as one it
+    /// has yet to say again, its `Put` written into `news`. `None` once none is left, and else
+    /// whether there is any news of it.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    #[cold]
+    pub fn take_let_go(&mut self, sender: u64, news: &mut TokenNews) -> Option<bool> {
+        let (table, lent) = self.lent_parts();
+        let (keys, link) = lent.parts();
+        let id = table.0.least_let_go(keys, ids_of(sender))?;
+        let said = super::remote::RowSaid::token(news.given).marked(true);
+        table.0.say(keys, TOKEN, id, said);
+        let row = table.tokens(keys).find(id)?;
+        Some(news.write(
+            LivelinessSampleKind::Put,
+            row.keyexpr.as_ref(),
+            crate::bounded::KeyBacking::held(&row.keyexpr),
+            id,
+            false,
+            link,
+        ))
+    }
+
+    /// Let go of the tokens of the group's member tagged `sender` that were told gone with it: the
+    /// member said all it holds, or another life of its stands there, or another node.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    #[cold]
+    pub fn forget_let_go(&mut self, sender: u64) {
+        let (table, keys) = self.parts();
+        while let Some(id) = table.0.least_let_go(keys, ids_of(sender)) {
+            let _ = table.0.unbind(keys, TOKEN, id);
         }
-        stood
     }
 
     /// Free the id `id` of a token of a group's member for the one it declares by it now
@@ -1019,11 +1090,22 @@ fn tell_other_key() {
     crate::diag_warn!("a peer said a liveliness token again on another key: the first is kept");
 }
 
+/// The ids what the group's member tagged `sender` declared is held under.
+#[cfg(all(
+    feature = "session-multicast",
+    feature = "codec-declare",
+    feature = "storage-profile"
+))]
+fn ids_of(sender: u64) -> core::ops::RangeInclusive<u64> {
+    use crate::wire_id::sender_entity_id;
+    sender_entity_id(sender, 0)..=sender_entity_id(sender, u64::MAX)
+}
+
 /// Whether a token whose row says `said` stood for a reader told of every token bound after `given`
-/// as news: bound after no later entity id, and not taken back over another link of its node.
+/// as news: bound after no later entity id, and not told gone.
 #[cfg(feature = "storage-profile")]
 fn stands(said: super::remote::RowSaid, given: crate::wire_id::EntityId) -> bool {
-    said.given() <= given && !said.taken_back()
+    said.given() <= given && !said.is_gone()
 }
 
 /// Every row of `rows`, in no order: the one scan a walk in ascending id makes.
@@ -2119,7 +2201,7 @@ impl<P: Storage> RemoteTokens<P> {
             keys,
             body,
             peer_keyexpr_table.into(),
-            BEFORE_EVERY_ROW,
+            (BEFORE_EVERY_ROW, false),
             (&mut composed).into(),
             &mut |kind, key, held, id| tell_reached(subs, cx, kind, key, held, id, from) > 0,
         );
@@ -2268,7 +2350,7 @@ impl<P: Storage> RemoteTokens<P> {
             keys,
             body,
             peer_keyexpr_table.into(),
-            news.given,
+            (news.given, news.keeps),
             composed,
             &mut |holding, key, held, id| news.write(holding, key, held, id, historical, link),
         )
@@ -2314,7 +2396,7 @@ impl<P: Storage> RemoteTokens<P> {
         keys: &P::Keys,
         body: &DeclareVariant<'_>,
         peer_keyexpr_table: MappingSpaces<'_, PS, OS>,
-        given: crate::wire_id::EntityId,
+        (given, keeps): (crate::wire_id::EntityId, bool),
         composed: KeyexprOut<'_>,
         told: &mut TokenTold<'_>,
     ) -> DeclareCame {
@@ -2328,6 +2410,12 @@ impl<P: Storage> RemoteTokens<P> {
                 self.told_declared(keys, decl.id, resolved, given, told)
             }
             DeclareVariant::CodecZenohUndeclToken(undecl) => {
+                #[cfg(feature = "session-multicast")]
+                if let Some(told) = keeps.then(|| self.let_go(keys, undecl.id, told)).flatten() {
+                    return DeclareCame::moving(told);
+                }
+                #[cfg(not(feature = "session-multicast"))]
+                let _ = keeps;
                 // The key the undeclaration names is the entry its view kept.
                 let told = self.told_undeclared(
                     keys,
@@ -2416,9 +2504,23 @@ impl<P: Storage> RemoteTokens<P> {
             Err(came) => return came,
         };
         let said = crate::declare::remote::RowSaid::token(given);
-        let Some(bound) = self.0.bind(keys, TOKEN, id, resolved, said) else {
-            self.0.miss(TOKEN);
-            return DeclareCame::REFUSED;
+        let bound = loop {
+            let gone = |row: &crate::id_map::PeerDeclaration<P>| {
+                row.said == crate::declare::remote::RowSaid::LET_GO
+            };
+            match self.0.bind(keys, TOKEN, id, resolved, said) {
+                Some(bound) if !bound.row.is_some_and(gone) => break bound,
+                // Its loss told it gone, and it is there again.
+                Some(_) => {
+                    let _ = self.0.unbind(keys, TOKEN, id);
+                }
+                None => {
+                    if !self.makes_room(keys) {
+                        self.0.miss(TOKEN);
+                        return DeclareCame::REFUSED;
+                    }
+                }
+            }
         };
         // The first declaration of an id wins and a repeat is silent: firing again would tell an
         // application that counts presence that the same token appeared twice, and the bind kept
@@ -2458,10 +2560,53 @@ impl<P: Storage> RemoteTokens<P> {
         DeclareCame::moving(told(LivelinessSampleKind::Put, resolved, held, id))
     }
 
+    /// Let go of the row of one token told gone with its member, for one that is there and that the
+    /// rows refused: whether there was one. The refusal stays counted.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[cold]
+    fn makes_room(&mut self, keys: &P::Keys) -> bool {
+        #[cfg(feature = "session-multicast")]
+        let gone = self.0.least_let_go(keys, 0..=u64::MAX);
+        #[cfg(not(feature = "session-multicast"))]
+        let gone = None;
+        gone.is_some_and(|id| self.0.unbind(keys, TOKEN, id).is_some())
+    }
+
+    /// Hand `told` the `Delete` of the token `id` of a group's member that was let go of and may be
+    /// met again, and keep its row (`super::remote::RowSaid::LET_GO`): `told`'s answer, `false` for one
+    /// told gone with it before, and `None` for one that is not kept, as its node took it back or
+    /// said it in a life or at an address that is over.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    #[cold]
+    #[inline(never)]
+    fn let_go(&mut self, keys: &P::Keys, id: u64, told: &mut TokenTold<'_>) -> Option<bool> {
+        use super::remote::RowSaid;
+        if id & u64::from(u32::MAX) >= super::remote::NAMELESS {
+            return None;
+        }
+        let said = self.tokens(keys).find(id)?.said;
+        if said.is_gone() {
+            return (said == RowSaid::LET_GO).then_some(false);
+        }
+        self.0.say(keys, TOKEN, id, RowSaid::LET_GO);
+        let row = self.tokens(keys).find(id)?;
+        let held = crate::bounded::KeyBacking::held(&row.keyexpr);
+        Some(told(
+            LivelinessSampleKind::Delete,
+            row.keyexpr.as_ref(),
+            held,
+            id,
+        ))
+    }
+
     /// Unbind the token a retraction of `id` names and hand `told` its `Delete`, under the
     /// keyexpr the table held for the id or, for an id it never held, the one the retraction
     /// carries (`named` against `peer_keyexpr_table`): `told`'s answer, and `false` when it
-    /// names no key, or a token told gone as its node took it back over another link.
+    /// names no key, or a token told gone before.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     fn told_undeclared<'k, PS: Storage, OS: Storage>(
         &mut self,
@@ -2475,7 +2620,7 @@ impl<P: Storage> RemoteTokens<P> {
         let (id, removed) =
             self.unbind_undeclared(keys, id, named, peer_keyexpr_table, composed.lent());
         let removed = match removed {
-            Some((_, said)) if said.taken_back() => return false,
+            Some((_, said)) if said.is_gone() => return false,
             removed => removed.map(|(key, _)| key),
         };
         Self::retracted_key(removed.as_ref(), named, peer_keyexpr_table, composed).is_some_and(
@@ -2522,8 +2667,8 @@ impl<P: Storage> RemoteTokens<P> {
 
     /// The token of the lowest id, taken out of the table: the order a lost link's tokens are
     /// retracted in, whether the rows are told at once or by a caller handed each. `after` is an id
-    /// every token held is above, if one is known. A token its node took back over another link was
-    /// told gone then, and is let go of and passed over.
+    /// every token held is above, if one is known. A token told gone before, as its node took it back
+    /// over another link or with its member, is let go of and passed over.
     #[cfg(feature = "storage-profile")]
     fn unbind_lowest(
         &mut self,
@@ -2538,7 +2683,7 @@ impl<P: Storage> RemoteTokens<P> {
                 None => scanned(tokens).map(|(id, _)| id).min()?,
             };
             let row = self.0.unbind(keys, TOKEN, id)?;
-            if !row.said.taken_back() {
+            if !row.said.is_gone() {
                 return Some((id, row.keyexpr));
             }
             after = Some(id);
@@ -4215,6 +4360,104 @@ mod tests {
         }
         assert!(!tokens.take_unheard(&mut news));
         assert_eq!(tokens.shared().count(), 3, "2, 4 taken back, and 5");
+    }
+
+    /// A token told gone with its member keeps its row, which says nothing: told there again where the
+    /// member goes on, the lowest first, news where the member says it again, and let go of for
+    /// another life of it, or for a token the rows have no room for. The CONTROLs are a second
+    /// retraction, which tells nothing, and another member's ask. Turned red by a retraction that
+    /// lets go of the row (`TokenNews::keeps`), by one said again read as a repeat
+    /// (`RemoteTokens::told_declared`), or by a row kept against a token that is there
+    /// (`RemoteTokens::makes_room`).
+    #[cfg(all(feature = "session-multicast", feature = "storage-profile"))]
+    #[test]
+    fn a_token_gone_with_its_member_is_there_again_where_that_one_goes_on() {
+        use crate::limit_binding::Quota;
+        use crate::wire_id::{sender_entity_id, EntityId};
+        use LivelinessSampleKind::{Delete, Put};
+        const NAMES: [&str; 4] = ["", "t/1", "t/2", "t/3"];
+        let mut limits = crate::limits::SessionLimits::defaults();
+        if limits.select_max_remote_decls(Quota::at_most(2)).is_err() {
+            // A build whose domain is one value states no lower quota.
+            return;
+        }
+        let mut peers = crate::peer_tables::PeerTables::<crate::bounded::Static>::boxed_static();
+        let aliases: HashMap<u64, String> = HashMap::new();
+        let mut room = KeyexprRow::new_static();
+        let mut tokens = peers.views_mut().remote.into_tokens();
+        tokens.limit_to(limits.max_remote_decls_held());
+        let mut news = TokenNews::default();
+        news.keeps(true);
+        let id = |nth: usize| sender_entity_id(1, nth as u64);
+        macro_rules! reads {
+            ($declare:expr) => {{
+                let owned = $declare;
+                let wire = owned.try_as_borrowed().expect("a view").encode_to_vec();
+                let declare = wz_codecs::declare::DeclareView::decode(
+                    &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+                )
+                .expect("it decodes");
+                tokens.take_token_view(
+                    &declare.body,
+                    &aliases,
+                    false,
+                    (&mut room).into(),
+                    &mut news,
+                )
+            }};
+        }
+        macro_rules! declares {
+            ($nth:expr) => {
+                reads!(declare_envelope_decl_token(decl_token(
+                    id($nth),
+                    0,
+                    Some(NAMES[$nth])
+                )))
+            };
+        }
+        macro_rules! goes {
+            ($nth:expr) => {
+                reads!(declare_envelope_undecl_token(undecl_token(id($nth))))
+            };
+        }
+        let told = |news: &TokenNews, kind, nth: usize| {
+            let sample = news.sample();
+            (sample.kind, sample.keyexpr, sample.token_id) == (kind, NAMES[nth], id(nth))
+        };
+        assert_eq!(declares!(1), DeclareCame::MOVED);
+        assert_eq!(declares!(2), DeclareCame::MOVED);
+        for nth in [2, 1] {
+            assert_eq!(goes!(nth), DeclareCame::MOVED, "{nth}");
+            assert!(told(&news, Delete, nth), "{nth}");
+            assert_eq!(goes!(nth), DeclareCame::NOTHING, "CONTROL: told once");
+            assert!(!tokens.shared().holds(id(nth), NAMES[nth], EntityId::MAX));
+        }
+        assert_eq!(tokens.take_let_go(2, &mut news), None, "CONTROL: another's");
+        for nth in [1, 2] {
+            assert_eq!(tokens.take_let_go(1, &mut news), Some(true), "{nth}");
+            assert!(told(&news, Put, nth), "the lowest first: {nth}");
+            assert!(tokens.shared().holds(id(nth), NAMES[nth], EntityId::MAX));
+        }
+        assert_eq!(tokens.take_let_go(1, &mut news), None, "each once");
+        assert_eq!(declares!(1), DeclareCame::NOTHING, "it was told there");
+        assert!(tokens.take_unheard(&mut news), "its answer leaves one out");
+        assert!(told(&news, Delete, 2));
+        assert!(!tokens.take_unheard(&mut news), "and no other");
+
+        assert_eq!(goes!(1), DeclareCame::MOVED);
+        assert_eq!(declares!(1), DeclareCame::MOVED, "said again");
+        assert!(told(&news, Put, 1));
+
+        assert_eq!(declares!(2), DeclareCame::MOVED);
+        assert_eq!(goes!(2), DeclareCame::MOVED);
+        assert_eq!(declares!(3), DeclareCame::MOVED, "in the row of the second");
+        assert_eq!(tokens.take_let_go(1, &mut news), None, "which went");
+
+        assert_eq!(goes!(1), DeclareCame::MOVED);
+        assert_eq!(tokens.shared().count(), 2, "CONTROL: its row stands");
+        tokens.forget_let_go(1);
+        assert_eq!(tokens.take_let_go(1, &mut news), None, "another life");
+        assert_eq!(tokens.shared().count(), 1);
     }
 
     /// A token's row keeps the last entity id handed out as it was bound, and a walk of what a

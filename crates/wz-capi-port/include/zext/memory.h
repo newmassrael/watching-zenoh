@@ -1050,10 +1050,25 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * history's answers bring as they come once the bytes are full: each
  * publisher's in order, though no longer in one order of time across them.
  * Its live samples wait for the last answer; one let go of for the room is
- * asked for again as the wait ends, and what no answer brings back is lost,
- * and counted (zext_advanced_subscriber_get_losses). The
+ * asked for again as the wait ends, from its time on, and what no answer brings
+ * back is lost, and counted (zext_advanced_subscriber_get_losses). The
  * history's max_samples bounds what each cache gives of such a source, not
  * what is held of it meanwhile.
+ *
+ * WHERE NO ANSWER COMES. All that is of a history that began to come. Where the
+ * bytes are full and no sample of it came, the subscriber waits for it no
+ * more, under either: what it holds is delivered in order and each live sample
+ * after it as it comes, none of them lost, as live samples have no end and a
+ * history is no longer than its cache is deep. That history is lost, and that
+ * cache is asked nothing more for want of room. A sample of it that comes
+ * after all is not delivered: a sequenced source's is told to the miss
+ * listeners, any other is counted (zext_advanced_subscriber_get_losses), and
+ * where its query ends with none, by query_timeout_ms, the history counts one.
+ * So does a program that keeps the query past that much of live samples, or a
+ * link with that much queued ahead of the answer. The bytes that set how much
+ * is waited for are storage's len, and where the program lends none the
+ * build's ADVANCED_SUBSCRIBER_PENDING_BYTES. Since revision
+ * @abi-revision(history-let-go-for-live).
  *
  * The queries of an advanced subscriber end once no answer came for
  * query_timeout_ms, counted from the last answer that did, or the last fragment
@@ -1112,7 +1127,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_advanced_subscriber(
  * its queries: where sub asked every cache and one it came to know, and
  * neither ended, it counts one. Where the publishers number their samples and
  * those numbers tell all that is missing, the miss listeners are told it and
- * this counts none. A history asked for later (of a publisher that comes late,
+ * this counts none. One the subscriber waited for no more, its bytes full
+ * (WHERE NO ANSWER COMES, zext_declare_advanced_subscriber), counts each
+ * sample of no source that came after. A history asked for later (of a publisher that comes late,
  * of a link that is back) that comes short too is another, and counts one more.
  *
  * Z_OK and the count; ZEXT_ERR_NULL for a NULL out or sub; Z_EINVAL for a

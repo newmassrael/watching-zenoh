@@ -76,8 +76,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let sample = match &mut push {
             Ok(sample) => sample,
             Err(OwedToProjection) => {
-                if COMPOSES_LONG_KEYS && !again {
-                    return self.hand_long_push_held(held, face, record);
+                if COMPOSES_LONG_KEYS {
+                    return if again {
+                        self.push_unreadable(held, face)
+                    } else {
+                        self.hand_long_push_held(held, face, record)
+                    };
                 }
                 return self.hand_projected_push_held(
                     held,
@@ -127,7 +131,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// [`Self::hand_lent_push_held`] of a Push the lent form does not represent, in a build with no
     /// owned projection to hand it through: one whose key is past the row that body composes keys in
     /// is handed by it again, the key composed in the longer row of this frame; one whose key is past
-    /// that too is told in the log; one it does not represent for another reason goes to nobody.
+    /// that too, or that it does not represent for another reason, goes to nobody, which is told.
     // Cold and out of line: the longer row is in this frame, which no shorter key enters.
     #[cold]
     #[inline(never)]
@@ -142,7 +146,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let sender = record.sender();
         let Some(len) = held.0.hand().composed_key_len(face, sender, &parts) else {
-            return self.key_unread(&mut held.0, face, sender, &parts);
+            if !self.key_unread(&mut held.0, face, sender, &parts) {
+                self.push_unreadable(held, face);
+            }
+            return;
         };
         if len > LongKeyexprRow::CAPACITY {
             super::super::dropped::tell(
@@ -156,7 +163,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else if len > KeyexprRow::CAPACITY {
             let mut room = LongKeyexprRow::new_static();
             self.hand_lent_push_held(held, &face, record, Some(&mut room));
+        } else {
+            self.push_unreadable(held, face);
         }
+    }
+
+    /// A Push of face `face`, read under `held` on a key the session knows, was handed to nobody for
+    /// what it says, which the build does not read (a value in shared memory it does not map): told
+    /// as one dropped.
+    #[cold]
+    #[inline(never)]
+    fn push_unreadable(&self, mut held: LiveCore<'_, L, C, Abi>, face: HeldFace) {
+        super::super::dropped::tell(
+            &mut held.0,
+            face,
+            // As in `Self::hand_long_push_held`.
+            #[cfg(wz_group_senders)]
+            None,
+            wz_session_core::dropped::Dropped::Unread,
+        );
     }
 
     /// Hand the Push `record` of face `face` that the lent form does not represent

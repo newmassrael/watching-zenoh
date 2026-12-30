@@ -14,7 +14,7 @@
 //! sent and nothing waits.
 
 use crate::connectivity::{facts_of_link, z_loaned_link_t};
-use crate::result::{ZResult, ZEXT_ERR_LINK_UNKNOWN, ZEXT_ERR_UNSUPPORTED, Z_ERR_NULL, Z_OK};
+use crate::result::{ZResult, ZEXT_ERR_LINK_UNKNOWN, Z_ERR_NULL, Z_OK};
 use crate::session::{engine_ref, session_handle, z_loaned_session_t, PicoSessionHandle};
 use crate::sized::{Out, SizedOut};
 pub use wz_capi_port::SessionLinkCounts;
@@ -30,22 +30,15 @@ pub const ZEXT_LINK_ROLE_DIALLED: zext_link_role_t = LinkRole::Dialled as zext_l
 pub const ZEXT_LINK_ROLE_ACCEPTED: zext_link_role_t = LinkRole::Accepted as zext_link_role_t;
 /// The link is a member of a multicast group the session joined.
 pub const ZEXT_LINK_ROLE_GROUP: zext_link_role_t = LinkRole::Group as zext_link_role_t;
-/// `zext_link_facts_t::lost_frames` of a link whose count the session does not keep: a group's
-/// member, whose frames the group's link sends.
-pub const ZEXT_LINK_LOST_FRAMES_UNREAD: u64 = u64::MAX;
-/// `zext_link_facts_t::messages_lost_this_life` of a link whose count the session does not keep.
-pub const ZEXT_LINK_LOST_MESSAGES_UNREAD: u64 = u64::MAX;
-/// `zext_session_links_t::links_lost` of a session whose engine keeps no such count.
-pub const ZEXT_LINKS_LOST_UNREAD: u64 = SessionLinkCounts::UNREAD;
-/// `zext_link_facts_t::dispatch_lost` of a link whose path runs no dispatch task, and
-/// `zext_session_links_t::dispatch_lost` of a session whose engine runs none.
-pub const ZEXT_DISPATCH_LOST_UNREAD: u64 = u64::MAX;
+/// A count the library does not keep, or that the link or session read has none of
+/// (`zext_link_facts_t`, `zext_session_links_t`, `zext_session_counts_t`): never 0, which says that
+/// nothing was counted.
+pub const ZEXT_COUNT_UNREAD: u64 = SessionLinkCounts::UNREAD;
 
 /// What the session says of one of its links (`zext_link_get_facts`). Sized by the program: a later
 /// build appends its fields at the end, and the door writes no further than `struct_size`. 48
-/// bytes on every target; a program sized before `lost_frames` hands 16, one sized before
-/// `messages_lost_this_life` 24, one sized before `dispatch_lost` 32, and one sized before
-/// `messages_lost_every_life` 40, which the door still writes.
+/// bytes on every target; the base is the whole struct, so its size alone says whether the door
+/// takes it.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct zext_link_facts_t {
@@ -62,23 +55,23 @@ pub struct zext_link_facts_t {
     /// appends lies past every byte this build's `struct_size` covers.
     pub reserved: [u8; 6],
     /// The frames the session handed the link that it did not write, counted since the link
-    /// came up; `ZEXT_LINK_LOST_FRAMES_UNREAD` for a link whose count the session does not keep.
-    pub lost_frames: u64,
+    /// came up; `ZEXT_COUNT_UNREAD` for a link whose count the session does not keep.
+    pub frames_lost_this_life: u64,
     /// The network messages sent for the link that the session did not put on the wire in the
     /// link's current life, for any cause on its own side and whatever the calls that sent them
     /// answered: every message of a frame the link did not write or a batch given up, one dropped
-    /// for want of room, and one sent in fragments once. A group's member reports its group's link's. `ZEXT_LINK_LOST_MESSAGES_UNREAD` for a link
+    /// for want of room, and one sent in fragments once. A group's member reports its group's link's. `ZEXT_COUNT_UNREAD` for a link
     /// whose count the session does not keep.
     pub messages_lost_this_life: u64,
     /// The samples the dispatch lane of the link's path lost since the session opened: refused,
     /// taken out for a newer one, or left waiting when the session ended, every link of the path
-    /// reporting its path's lane. `ZEXT_DISPATCH_LOST_UNREAD` for a link whose path runs no
-    /// dispatch task.
-    pub dispatch_lost: u64,
+    /// reporting its path's lane. 0 for a link whose path runs no dispatch task, which lets go of
+    /// none.
+    pub dispatch_dropped: u64,
     /// `messages_lost_this_life` of the link and of each link before it that the same dial of the
     /// session brought up, summed, saturating: a link dialled again goes on from the count the one
     /// before it ended at, while its current life's count starts at 0, and an accepted link counts
-    /// its own life alone. `ZEXT_LINK_LOST_MESSAGES_UNREAD` for a count the session does not
+    /// its own life alone. `ZEXT_COUNT_UNREAD` for a count the session does not
     /// keep, a group's member's among them.
     pub messages_lost_every_life: u64,
 }
@@ -92,14 +85,10 @@ impl zext_link_facts_t {
             role: facts.role as zext_link_role_t,
             declarations_synced: facts.declarations_synced,
             reserved: [0; 6],
-            lost_frames: facts.lost_frames.unwrap_or(ZEXT_LINK_LOST_FRAMES_UNREAD),
-            messages_lost_this_life: facts
-                .messages_lost_this_life
-                .unwrap_or(ZEXT_LINK_LOST_MESSAGES_UNREAD),
-            dispatch_lost: facts.dispatch_lost.unwrap_or(ZEXT_DISPATCH_LOST_UNREAD),
-            messages_lost_every_life: facts
-                .messages_lost_every_life
-                .unwrap_or(ZEXT_LINK_LOST_MESSAGES_UNREAD),
+            frames_lost_this_life: facts.frames_lost_this_life.unwrap_or(ZEXT_COUNT_UNREAD),
+            messages_lost_this_life: facts.messages_lost_this_life.unwrap_or(ZEXT_COUNT_UNREAD),
+            dispatch_dropped: facts.dispatch_dropped,
+            messages_lost_every_life: facts.messages_lost_every_life.unwrap_or(ZEXT_COUNT_UNREAD),
         }
     }
 }
@@ -111,65 +100,40 @@ const _: () = {
     assert!(offset_of!(zext_link_facts_t, role) == 8);
     assert!(offset_of!(zext_link_facts_t, declarations_synced) == 9);
     assert!(offset_of!(zext_link_facts_t, reserved) == 10);
-    assert!(offset_of!(zext_link_facts_t, lost_frames) == 16);
+    assert!(offset_of!(zext_link_facts_t, frames_lost_this_life) == 16);
     assert!(offset_of!(zext_link_facts_t, messages_lost_this_life) == 24);
-    assert!(offset_of!(zext_link_facts_t, dispatch_lost) == 32);
+    assert!(offset_of!(zext_link_facts_t, dispatch_dropped) == 32);
     assert!(offset_of!(zext_link_facts_t, messages_lost_every_life) == 40);
     assert!(size_of::<zext_link_facts_t>() == 48);
     assert!(offset_of!(zext_session_links_t, counts.dialled) == 8);
     #[cfg(target_pointer_width = "64")]
-    assert!(offset_of!(zext_session_links_t, counts.lost_frames) == 40);
+    assert!(offset_of!(zext_session_links_t, counts.frames_lost_this_life) == 40);
     #[cfg(target_pointer_width = "64")]
     assert!(offset_of!(zext_session_links_t, counts.messages_lost_this_life) == 48);
     #[cfg(target_pointer_width = "64")]
-    assert!(offset_of!(zext_session_links_t, counts.links_lost) == 56);
+    assert!(offset_of!(zext_session_links_t, counts.framed_data_lost_this_life) == 56);
     #[cfg(target_pointer_width = "64")]
-    assert!(offset_of!(zext_session_links_t, counts.framed_data_lost_this_life) == 64);
-    #[cfg(target_pointer_width = "64")]
-    assert!(offset_of!(zext_session_links_t, counts.declared_links_lost) == 72);
+    assert!(size_of::<zext_session_links_t>() == 64);
     #[cfg(target_pointer_width = "32")]
-    assert!(offset_of!(zext_session_links_t, counts.lost_frames) == 24);
+    assert!(offset_of!(zext_session_links_t, counts.frames_lost_this_life) == 24);
     #[cfg(target_pointer_width = "32")]
     assert!(offset_of!(zext_session_links_t, counts.messages_lost_this_life) == 32);
     #[cfg(target_pointer_width = "32")]
-    assert!(offset_of!(zext_session_links_t, counts.links_lost) == 40);
+    assert!(offset_of!(zext_session_links_t, counts.framed_data_lost_this_life) == 40);
     #[cfg(target_pointer_width = "32")]
-    assert!(offset_of!(zext_session_links_t, counts.framed_data_lost_this_life) == 48);
-    #[cfg(target_pointer_width = "32")]
-    assert!(offset_of!(zext_session_links_t, counts.declared_links_lost) == 56);
-    #[cfg(target_pointer_width = "64")]
-    assert!(offset_of!(zext_session_links_t, counts.loss_detail_result) == 76);
-    #[cfg(target_pointer_width = "32")]
-    assert!(offset_of!(zext_session_links_t, counts.loss_detail_result) == 60);
-    #[cfg(target_pointer_width = "64")]
-    assert!(offset_of!(zext_session_links_t, counts.dispatch_lost) == 80);
-    #[cfg(target_pointer_width = "32")]
-    assert!(offset_of!(zext_session_links_t, counts.dispatch_lost) == 64);
-    #[cfg(target_pointer_width = "64")]
-    assert!(offset_of!(zext_session_links_t, counts.unread_key_lost) == 88);
-    #[cfg(target_pointer_width = "32")]
-    assert!(offset_of!(zext_session_links_t, counts.unread_key_lost) == 72);
-    #[cfg(target_pointer_width = "64")]
-    assert!(offset_of!(zext_session_links_t, counts.messages_lost_since_open) == 96);
-    #[cfg(target_pointer_width = "32")]
-    assert!(offset_of!(zext_session_links_t, counts.messages_lost_since_open) == 80);
-    #[cfg(target_pointer_width = "64")]
-    assert!(size_of::<zext_session_links_t>() == 104);
-    #[cfg(target_pointer_width = "32")]
-    assert!(size_of::<zext_session_links_t>() == 88);
+    assert!(size_of::<zext_session_links_t>() == 48);
 };
 
-// SAFETY: `#[repr(C)]`, `struct_size` first. The base is the struct before `lost_frames`, the size
-// a program sized before it hands, which is still written.
+// SAFETY: `#[repr(C)]`, `struct_size` first.
 unsafe impl SizedOut for zext_link_facts_t {
-    const BASE: usize = core::mem::offset_of!(Self, reserved) + core::mem::size_of::<[u8; 6]>();
+    const BASE: usize = core::mem::size_of::<Self>();
 }
 
 /// The session's unicast links counted by the end that opened each and by whether its
 /// declarations are synced, with the frames they did not write summed, and the messages its links
 /// lost in their current lives, each group's link once (`zext_session_get_links`). A group's
 /// members, and a link whose role the engine cannot say, are counted in none. Sized by the program
-/// as [`zext_link_facts_t`] is: the base is the struct before `lost_frames`.
+/// as [`zext_link_facts_t`] is: the base is the whole struct.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct zext_session_links_t {
@@ -179,13 +143,8 @@ pub struct zext_session_links_t {
     /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// What the engine counted, written where the program reads it: the header's fields after
-    /// `struct_size`, in the header's order. `links_lost` is `ZEXT_LINKS_LOST_UNREAD` where the
-    /// session keeps no such count, `dispatch_lost` `ZEXT_DISPATCH_LOST_UNREAD` where its engine
-    /// runs no dispatch task, `unread_key_lost` and `messages_lost_since_open`
-    /// `ZEXT_LINK_LOST_MESSAGES_UNREAD` where it keeps none, and `loss_detail_result` says whether the two counts of a loss's
-    /// detail, `framed_data_lost_this_life` and `declared_links_lost`, were read: `Z_OK`, or
-    /// `ZEXT_ERR_UNSUPPORTED` where the session keeps neither (a build without
-    /// `link-loss-detail`), which leaves both 0.
+    /// `struct_size`, in the header's order. `framed_data_lost_this_life` is `ZEXT_COUNT_UNREAD` in a
+    /// build without `link-loss-detail`.
     pub counts: SessionLinkCounts,
 }
 
@@ -197,13 +156,9 @@ impl Default for zext_session_links_t {
 }
 
 impl zext_session_links_t {
-    /// What the engine counted, as the program is told it. An engine that keeps no count of the
-    /// links it lost keeps none of the detail of a loss.
+    /// What the engine counted, in a struct of this build's size.
     #[inline(always)]
-    fn of(mut counts: SessionLinkCounts) -> Self {
-        let kept =
-            cfg!(feature = "link-loss-detail") && counts.links_lost != ZEXT_LINKS_LOST_UNREAD;
-        counts.loss_detail_result = if kept { Z_OK } else { ZEXT_ERR_UNSUPPORTED };
+    fn of(counts: SessionLinkCounts) -> Self {
         Self {
             struct_size: core::mem::size_of::<Self>(),
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],
@@ -212,11 +167,9 @@ impl zext_session_links_t {
     }
 }
 
-// SAFETY: `#[repr(C)]`, `struct_size` first. The base is the struct before `lost_frames`, the size
-// a program sized before it hands, which is still written.
+// SAFETY: `#[repr(C)]`, `struct_size` first.
 unsafe impl SizedOut for zext_session_links_t {
-    const BASE: usize =
-        core::mem::offset_of!(Self, counts.accepted_synced) + core::mem::size_of::<usize>();
+    const BASE: usize = core::mem::size_of::<Self>();
 }
 
 /// The session `session` names, while it is open: `Z_ERR_NULL` for a null one,
@@ -323,10 +276,10 @@ mod tests {
         LinkFacts {
             role,
             declarations_synced,
-            lost_frames: Some(0),
+            frames_lost_this_life: Some(0),
             messages_lost_this_life: Some(0),
             messages_lost_every_life: Some(0),
-            dispatch_lost: None,
+            dispatch_dropped: 0,
             #[cfg(feature = "link-loss-detail")]
             framed_data_lost_this_life: Some(0),
         }
@@ -363,78 +316,79 @@ mod tests {
     #[test]
     fn a_link_is_written_with_its_lost_frames_or_the_unread_mark() {
         let lost = LinkFacts {
-            lost_frames: Some(5),
+            frames_lost_this_life: Some(5),
             ..facts(LinkRole::Dialled, true)
         };
-        assert_eq!(zext_link_facts_t::of(lost).lost_frames, 5);
+        assert_eq!(zext_link_facts_t::of(lost).frames_lost_this_life, 5);
         let unread = LinkFacts {
-            lost_frames: None,
+            frames_lost_this_life: None,
             ..facts(LinkRole::Dialled, true)
         };
         assert_eq!(
-            zext_link_facts_t::of(unread).lost_frames,
-            ZEXT_LINK_LOST_FRAMES_UNREAD
+            zext_link_facts_t::of(unread).frames_lost_this_life,
+            ZEXT_COUNT_UNREAD
         );
-        assert_eq!(ZEXT_LINK_LOST_FRAMES_UNREAD, u64::MAX);
+        assert_eq!(ZEXT_COUNT_UNREAD, u64::MAX);
     }
 
-    /// Each struct's base is the size a program sized before `lost_frames` hands, so that program
-    /// is still written, and no byte past its size is. Turned red by a base of the struct's whole
-    /// size, which refuses that program.
+    /// A struct that ends before any of its counts is refused untouched, a link's facts as the links'
+    /// counts, and one a later build grew is written this build's fields alone. Turned red by a base
+    /// short of the struct, or a write past this build's.
     #[test]
-    fn a_program_sized_before_the_lost_frames_is_still_written_to_its_size() {
-        let word = core::mem::size_of::<usize>();
-        assert_eq!(zext_link_facts_t::BASE, 16);
-        assert_eq!(zext_session_links_t::BASE, 8 + 4 * word);
-        assert!(zext_link_facts_t::BASE < core::mem::size_of::<zext_link_facts_t>());
-        assert!(zext_session_links_t::BASE < core::mem::size_of::<zext_session_links_t>());
-
-        let mut held = zext_link_facts_t {
-            struct_size: zext_link_facts_t::BASE,
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
-            role: 0,
-            declarations_synced: false,
-            reserved: [0; 6],
-            lost_frames: 0xA5A5,
-            messages_lost_this_life: 0xA5A5,
-            dispatch_lost: 0xA5A5,
-            messages_lost_every_life: 0xA5A5,
-        };
-        // SAFETY: `held` is a live struct of more bytes than its `struct_size`.
-        let out = unsafe { Out::of(&mut held) }.expect("a struct of the base is written");
-        let value = LinkFacts {
-            lost_frames: Some(3),
-            ..facts(LinkRole::Accepted, true)
-        };
-        out.put(&zext_link_facts_t::of(value));
-        assert_eq!(held.struct_size, zext_link_facts_t::BASE);
-        assert_eq!(held.role, ZEXT_LINK_ROLE_ACCEPTED);
-        assert!(held.declarations_synced);
-        assert_eq!(held.lost_frames, 0xA5A5, "nothing past the program's size");
-        assert_eq!(held.messages_lost_this_life, 0xA5A5);
-
-        // A program sized before the messages lost is written its lost frames and no further.
-        let mut held = zext_link_facts_t {
-            struct_size: core::mem::offset_of!(zext_link_facts_t, messages_lost_this_life),
-            ..held
-        };
-        // SAFETY: `held` is a live struct of more bytes than its `struct_size`.
-        let out = unsafe { Out::of(&mut held) }.expect("a struct past the base is written");
-        out.put(&zext_link_facts_t::of(LinkFacts {
-            messages_lost_this_life: Some(4),
-            ..value
-        }));
-        assert_eq!(held.struct_size, 24);
-        assert_eq!(held.lost_frames, 3);
+    fn a_program_is_written_every_count_of_a_link_or_nothing() {
         assert_eq!(
-            held.messages_lost_this_life, 0xA5A5,
-            "nothing past the program's size"
+            [zext_link_facts_t::BASE, zext_session_links_t::BASE],
+            [
+                core::mem::size_of::<zext_link_facts_t>(),
+                core::mem::size_of::<zext_session_links_t>()
+            ]
         );
+        let untold = zext_link_facts_t::of(facts(LinkRole::Unstated, false));
+        for short in [
+            core::mem::offset_of!(zext_link_facts_t, frames_lost_this_life),
+            core::mem::offset_of!(zext_link_facts_t, messages_lost_this_life),
+            core::mem::offset_of!(zext_link_facts_t, dispatch_dropped),
+            core::mem::offset_of!(zext_link_facts_t, messages_lost_every_life),
+        ] {
+            let mut held = zext_link_facts_t {
+                struct_size: short,
+                ..untold
+            };
+            let before = held;
+            // SAFETY: `held` is a live struct of more bytes than its `struct_size`.
+            assert_eq!(unsafe { Out::of(&mut held) }.err(), Some(Z_EINVAL));
+            assert_eq!(held, before, "{short}: a refused struct is left as it was");
+        }
+
+        #[repr(C)]
+        struct Later {
+            facts: zext_link_facts_t,
+            later: u64,
+        }
+        let mut held = Later {
+            facts: zext_link_facts_t {
+                struct_size: core::mem::size_of::<Later>(),
+                ..untold
+            },
+            later: 0xA5A5,
+        };
+        // SAFETY: `held` holds `struct_size` bytes from its first field on.
+        let out = unsafe { Out::of(core::ptr::addr_of_mut!(held).cast::<zext_link_facts_t>()) }
+            .expect("a longer struct is written");
+        let told = zext_link_facts_t::of(LinkFacts {
+            frames_lost_this_life: Some(3),
+            messages_lost_this_life: Some(4),
+            messages_lost_every_life: Some(5),
+            dispatch_dropped: 6,
+            ..facts(LinkRole::Accepted, true)
+        });
+        out.put(&told);
+        assert_eq!(held.facts, told);
+        assert_eq!(held.later, 0xA5A5, "past this build's struct");
     }
 
-    /// The engine's counts reach the program as they are, but for the answer of a loss's detail,
-    /// which is this ABI's. Their places are the layout's above. Turned red by a count changed on
-    /// its way.
+    /// The engine's counts reach the program as they are. Their places are the layout's above.
+    /// Turned red by a count changed on its way.
     #[test]
     fn the_engines_counts_reach_the_program_as_they_are() {
         let counts = SessionLinkCounts {
@@ -442,72 +396,17 @@ mod tests {
             accepted: 2,
             dialled_synced: 3,
             accepted_synced: 4,
-            lost_frames: 5,
+            frames_lost_this_life: 5,
             messages_lost_this_life: 6,
-            links_lost: 7,
-            framed_data_lost_this_life: 8,
-            declared_links_lost: 9,
-            loss_detail_result: 0,
-            reserved: [0; 3],
-            dispatch_lost: 10,
-            unread_key_lost: 11,
-            messages_lost_since_open: 12,
+            framed_data_lost_this_life: 7,
         };
         let written = zext_session_links_t::of(counts);
-        assert_eq!(
-            written.counts,
-            SessionLinkCounts {
-                loss_detail_result: written.counts.loss_detail_result,
-                ..counts
-            }
-        );
+        assert_eq!(written.counts, counts);
         assert_eq!(
             written.struct_size,
             core::mem::size_of::<zext_session_links_t>()
         );
         assert!(written.reserved_size.iter().all(|byte| *byte == 0));
-    }
-
-    /// A program sized before the messages of an unread key is written up to `dispatch_lost`, and
-    /// nothing past what it sized; one sized before those lost since the open is written the first
-    /// alone. Turned red by a door that writes past the program's size.
-    #[test]
-    fn a_program_sized_before_a_count_is_written_up_to_it() {
-        use core::mem::offset_of;
-        let counts = SessionLinkCounts {
-            dispatch_lost: 10,
-            unread_key_lost: 11,
-            messages_lost_since_open: 12,
-            ..SessionLinkCounts::default()
-        };
-        const HELD: u64 = 0xA5A5;
-        let written = |struct_size: usize| {
-            let mut held = zext_session_links_t {
-                struct_size,
-                ..zext_session_links_t::of(SessionLinkCounts {
-                    dispatch_lost: HELD,
-                    unread_key_lost: HELD,
-                    messages_lost_since_open: HELD,
-                    ..SessionLinkCounts::default()
-                })
-            };
-            // SAFETY: `held` is a live struct of no fewer bytes than its `struct_size`.
-            let out = unsafe { Out::of(&mut held) }.expect("a struct past the base is written");
-            out.put(&zext_session_links_t::of(counts));
-            assert_eq!(held.struct_size, struct_size);
-            let counts = held.counts;
-            (
-                counts.dispatch_lost,
-                counts.unread_key_lost,
-                counts.messages_lost_since_open,
-            )
-        };
-        let before = offset_of!(zext_session_links_t, counts.unread_key_lost);
-        assert_eq!(written(before), (10, HELD, HELD));
-        let between = offset_of!(zext_session_links_t, counts.messages_lost_since_open);
-        assert_eq!(written(between), (10, 11, HELD));
-        let whole = core::mem::size_of::<zext_session_links_t>();
-        assert_eq!(written(whole), (10, 11, 12));
     }
 
     /// A link's lost messages are written as the engine read them, and a count it does not keep as
@@ -516,13 +415,16 @@ mod tests {
     #[test]
     fn lost_messages_of_a_link_are_written_or_the_unread_mark() {
         let lost = LinkFacts {
-            lost_frames: Some(1),
+            frames_lost_this_life: Some(1),
             messages_lost_this_life: Some(6),
             ..facts(LinkRole::Dialled, true)
         };
         let written = zext_link_facts_t::of(lost);
         assert_eq!(
-            (written.lost_frames, written.messages_lost_this_life),
+            (
+                written.frames_lost_this_life,
+                written.messages_lost_this_life
+            ),
             (1, 6)
         );
         let unread = LinkFacts {
@@ -531,16 +433,13 @@ mod tests {
         };
         assert_eq!(
             zext_link_facts_t::of(unread).messages_lost_this_life,
-            ZEXT_LINK_LOST_MESSAGES_UNREAD
+            ZEXT_COUNT_UNREAD
         );
-        assert_eq!(ZEXT_LINK_LOST_MESSAGES_UNREAD, u64::MAX);
     }
 
     /// A link's messages lost over every life are written as the engine read them, apart from its
-    /// current life's, and a count it does not keep as the unread mark, never as none lost; a
-    /// program sized before them is written up to the dispatch lane's losses and no further.
-    /// Turned red by the current life's count written in their place, an unkept count written as
-    /// 0, or a write past the program's size.
+    /// current life's, and a count it does not keep as the unread mark, never as none lost. Turned
+    /// red by the current life's count written in their place, or an unkept count written as 0.
     #[test]
     fn lost_messages_over_every_life_are_written_or_the_unread_mark() {
         let lost = LinkFacts {
@@ -562,85 +461,37 @@ mod tests {
         };
         assert_eq!(
             zext_link_facts_t::of(unread).messages_lost_every_life,
-            ZEXT_LINK_LOST_MESSAGES_UNREAD
-        );
-
-        let mut held = zext_link_facts_t {
-            struct_size: core::mem::offset_of!(zext_link_facts_t, messages_lost_every_life),
-            dispatch_lost: 0xA5A5,
-            messages_lost_every_life: 0xA5A5,
-            ..zext_link_facts_t::of(unread)
-        };
-        // SAFETY: `held` is a live struct of more bytes than its `struct_size`.
-        let out = unsafe { Out::of(&mut held) }.expect("a struct past the base is written");
-        out.put(&zext_link_facts_t::of(LinkFacts {
-            dispatch_lost: Some(2),
-            ..lost
-        }));
-        assert_eq!(held.struct_size, 40);
-        assert_eq!(held.dispatch_lost, 2);
-        assert_eq!(
-            held.messages_lost_every_life, 0xA5A5,
-            "nothing past the program's size"
+            ZEXT_COUNT_UNREAD
         );
     }
 
-    /// The samples a link's path's dispatch lane lost are written as the engine read them, and a
-    /// link of no such lane, or a session whose engine runs none, as the unread mark, never as
-    /// none lost. Turned red by an unread count written as 0.
+    /// The samples a link's path's dispatch lane lost are written as the engine read them, and none
+    /// for a link of no such lane, which lost none: never the unread mark. Turned red by a link of
+    /// no lane written as unread.
     #[test]
-    fn dispatch_losses_are_the_lanes_count_or_the_unread_mark() {
+    fn dispatch_losses_are_the_lanes_count_and_none_without_a_lane() {
         let lost = LinkFacts {
-            dispatch_lost: Some(3),
+            dispatch_dropped: 3,
             ..facts(LinkRole::Accepted, true)
         };
-        assert_eq!(zext_link_facts_t::of(lost).dispatch_lost, 3);
+        assert_eq!(zext_link_facts_t::of(lost).dispatch_dropped, 3);
         assert_eq!(
-            zext_link_facts_t::of(facts(LinkRole::Accepted, true)).dispatch_lost,
-            ZEXT_DISPATCH_LOST_UNREAD
-        );
-        assert_eq!(ZEXT_DISPATCH_LOST_UNREAD, u64::MAX);
-        assert_eq!(
-            zext_session_links_t::default().counts.dispatch_lost,
-            ZEXT_DISPATCH_LOST_UNREAD,
-            "an engine that says nothing of its lanes"
+            zext_link_facts_t::of(facts(LinkRole::Accepted, true)).dispatch_dropped,
+            0
         );
     }
 
-    /// The links lost of an engine that says nothing of them read as the unread mark, never as none
-    /// lost. Turned red by an unkept count written as 0.
+    /// The data a frame had taken reads as not kept in a build that keeps no such count, never as
+    /// none lost. Turned red by an unkept count written as 0.
     #[test]
-    fn links_lost_an_engine_does_not_count_are_the_unread_mark() {
+    fn framed_data_the_build_does_not_count_is_the_unread_mark() {
         assert_eq!(
-            zext_session_links_t::default().counts.links_lost,
-            ZEXT_LINKS_LOST_UNREAD
+            zext_session_links_t::default()
+                .counts
+                .framed_data_lost_this_life
+                == ZEXT_COUNT_UNREAD,
+            !cfg!(feature = "link-loss-detail")
         );
-        assert_eq!(ZEXT_LINKS_LOST_UNREAD, u64::MAX);
-    }
-
-    /// The detail of a loss is read where the build keeps it, a count at its ceiling a count too,
-    /// and refused where the build keeps none or the engine counts no link lost, whatever its links
-    /// said: never as none lost. Turned red by a refusal a session's counts overwrite, or an unkept
-    /// count that reads as none lost.
-    #[test]
-    fn the_detail_of_a_loss_is_read_or_refused() {
-        let answer = |links_lost, declared_links_lost| {
-            zext_session_links_t::of(SessionLinkCounts {
-                links_lost,
-                declared_links_lost,
-                ..SessionLinkCounts::default()
-            })
-            .counts
-            .loss_detail_result
-        };
-        let kept = if cfg!(feature = "link-loss-detail") {
-            Z_OK
-        } else {
-            ZEXT_ERR_UNSUPPORTED
-        };
-        assert_eq!(answer(3, 2), kept);
-        assert_eq!(answer(3, u32::MAX), kept);
-        assert_eq!(answer(ZEXT_LINKS_LOST_UNREAD, 0), ZEXT_ERR_UNSUPPORTED);
     }
 
     /// A struct short of its base is refused before anything else is looked at, untouched; a NULL
@@ -716,21 +567,6 @@ mod world_tests {
     use crate::sim_world::{Node, World};
     use crate::{z_owned_session_t, z_session_loan};
 
-    /// What a session of this build answers of a loss's detail: read where the build keeps it.
-    const DETAIL_READ: ZResult = if cfg!(feature = "link-loss-detail") {
-        Z_OK
-    } else {
-        ZEXT_ERR_UNSUPPORTED
-    };
-
-    /// What a session of this build answers of its paths' dispatch losses: none lost where its
-    /// engine runs a dispatch task, and the unread mark where it runs none.
-    const DISPATCH_LOST: u64 = if cfg!(feature = "link-dispatch") {
-        0
-    } else {
-        ZEXT_DISPATCH_LOST_UNREAD
-    };
-
     /// What one walk of a session's links read: each link's answer and facts.
     struct Read {
         session: *const z_owned_session_t,
@@ -744,10 +580,10 @@ mod world_tests {
         let mut out = zext_link_facts_t::of(LinkFacts {
             role: LinkRole::Unstated,
             declarations_synced: false,
-            lost_frames: None,
+            frames_lost_this_life: None,
             messages_lost_this_life: None,
             messages_lost_every_life: None,
-            dispatch_lost: None,
+            dispatch_dropped: ZEXT_COUNT_UNREAD,
             #[cfg(feature = "link-loss-detail")]
             framed_data_lost_this_life: None,
         });
@@ -828,10 +664,13 @@ mod world_tests {
         assert_eq!(dialled[0].1.role, ZEXT_LINK_ROLE_DIALLED);
         // The world's links write every frame: each count is read, and nothing is lost.
         assert_eq!(
-            accepted[0].1.lost_frames, 0,
+            accepted[0].1.frames_lost_this_life, 0,
             "the listener's link lost none"
         );
-        assert_eq!(dialled[0].1.lost_frames, 0, "the dialler's link lost none");
+        assert_eq!(
+            dialled[0].1.frames_lost_this_life, 0,
+            "the dialler's link lost none"
+        );
         assert_eq!(
             (
                 accepted[0].1.messages_lost_this_life,
@@ -842,17 +681,21 @@ mod world_tests {
         );
 
         assert_eq!(
+            (
+                accepted[0].1.dispatch_dropped,
+                dialled[0].1.dispatch_dropped
+            ),
+            (0, 0),
+            "neither link's path runs a dispatch task, so none was let go of"
+        );
+
+        assert_eq!(
             counts_of(&listener),
             (
                 Z_OK,
                 SessionLinkCounts {
                     accepted: 1,
                     accepted_synced: 1,
-                    links_lost: 0,
-                    loss_detail_result: DETAIL_READ,
-                    dispatch_lost: DISPATCH_LOST,
-                    unread_key_lost: 0,
-                    messages_lost_since_open: 0,
                     ..SessionLinkCounts::default()
                 }
             )
@@ -864,11 +707,6 @@ mod world_tests {
                 SessionLinkCounts {
                     dialled: 1,
                     dialled_synced: 1,
-                    links_lost: 0,
-                    loss_detail_result: DETAIL_READ,
-                    dispatch_lost: DISPATCH_LOST,
-                    unread_key_lost: 0,
-                    messages_lost_since_open: 0,
                     ..SessionLinkCounts::default()
                 }
             )
@@ -878,10 +716,10 @@ mod world_tests {
         let mut out = zext_link_facts_t::of(LinkFacts {
             role: LinkRole::Unstated,
             declarations_synced: false,
-            lost_frames: None,
+            frames_lost_this_life: None,
             messages_lost_this_life: None,
             messages_lost_every_life: None,
-            dispatch_lost: None,
+            dispatch_dropped: ZEXT_COUNT_UNREAD,
             #[cfg(feature = "link-loss-detail")]
             framed_data_lost_this_life: None,
         });

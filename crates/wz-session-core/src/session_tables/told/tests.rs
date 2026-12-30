@@ -332,6 +332,36 @@ fn a_face_is_owed_the_standing_declarations_in_order_and_each_once() {
     );
 }
 
+/// A declaration a face was held as told and had no room for is owed to it again, and to no other face;
+/// one that goes meanwhile owes that face no retraction, and its slot is let go of. The CONTROL is the
+/// face held as told both. Turned red by `unsettle` that leaves the row told, or that leaves the slot of
+/// a row told to nobody.
+#[cfg(feature = "declare-subscriber")]
+#[test]
+fn a_declaration_a_face_had_no_room_for_after_all_is_owed_to_it_and_no_retraction_of_it() {
+    let mut tables = faces_up();
+    let [stands, goes] = ["demo/a", "demo/b"].map(|key| subscribe(&mut tables, key));
+    tell_all(&mut tables, 0);
+    assert_eq!(owed_to(&tables, 0), None, "CONTROL");
+    for row in [&stands, &goes] {
+        tables.unsettle(0, sub_row(row));
+        assert!(!tables.is_told(sub_row(row), 0));
+        assert!(tables.owes_row(0, FACE, sub_row(row)), "owed again");
+    }
+    retract(&mut tables, &goes);
+    assert!(
+        tables.owed_retraction(sub_row(&goes)).is_none(),
+        "told to nobody, it owes no end"
+    );
+    tables.settle_owed(0, Owed::Declared(sub_row(&stands)));
+    let end = retract(&mut tables, &stands);
+    tables.unsettle(0, sub_row(&stands));
+    assert!(
+        tables.owed_retraction(sub_row(&stands)).is_none(),
+        "nor one that went before: {end:?}"
+    );
+}
+
 /// A key declared under the id the dictionary every node holds names it by is told to a face whose
 /// link names keys by those ids by no walk and no question of the row, so its undeclaration owes
 /// that face nothing; a second declaration of the key apart, under another id, and a key outside

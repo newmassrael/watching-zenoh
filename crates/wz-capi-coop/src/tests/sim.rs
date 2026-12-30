@@ -243,6 +243,39 @@ pub(super) fn drawn_schedules_of_the_host(test: impl Fn() + Sync + Send + 'stati
     search_schedules(false, test);
 }
 
+/// Run `test` in a world once, its threads' turns in the one order it names
+/// (`wz_host_sync::model::stand_back_after`): what it answered.
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    feature = "lease-beside-read",
+    feature = "model"
+))]
+pub(super) fn in_one_order<T: Send + 'static>(test: impl FnOnce(&Sim) -> T + Send + 'static) -> T {
+    use wz_host_test_support::seeds::SEEDS;
+
+    let answered = Arc::new(std::sync::Mutex::new(None));
+    let answer = Arc::clone(&answered);
+    wz_host_sync::model::simulate(move || {
+        #[cfg(wz_owners)]
+        search_owners();
+        let sim = Sim::new(SEEDS[0]);
+        wz_host_sync::model::in_one_order();
+        *answer.lock().unwrap() = Some(test(&sim));
+    });
+    let answered = answered.lock().unwrap().take();
+    answered.expect("a run that ended answered")
+}
+
+/// Give the calling thread's run a pool of owners of its own (`owned_in_the_search`).
+#[cfg(all(wz_owners, feature = "threads", feature = "model"))]
+fn search_owners() {
+    WORLD.with(|world| {
+        let pool = Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
+        world.searched_pool.set(Some(pool));
+    });
+}
+
 /// `test` of a world made for the run.
 #[cfg(all(feature = "threads", feature = "model"))]
 fn in_a_world(test: impl Fn(&Sim) + Sync + Send + 'static) -> impl Fn() + Sync + Send + 'static {
@@ -269,10 +302,7 @@ fn search_schedules(bounded: bool, test: impl Fn() + Sync + Send + 'static) {
     };
     check_with(search, move || {
         #[cfg(wz_owners)]
-        WORLD.with(|world| {
-            let pool = Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
-            world.searched_pool.set(Some(pool));
-        });
+        search_owners();
         test();
     });
 }
@@ -8822,6 +8852,7 @@ impl HandedSession {
             feature = "query",
             feature = "link-facts"
         ),
+        all(feature = "push", feature = "listen", feature = "session-counts"),
         all(
             feature = "gossip",
             feature = "push",

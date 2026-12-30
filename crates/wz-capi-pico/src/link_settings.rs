@@ -823,7 +823,11 @@ fn admit_stated(
             || listened(locator)
             || joined(locator)
     };
-    if statements.first_unnamed(named).is_some() {
+    if let Some(unnamed) = statements.first_unnamed(named) {
+        let shown = wz_session_core::endpoint::ShownEndpoint(unnamed);
+        wz_session_core::diag_warn!(
+            "z_open: the config states a link to {shown} and names no such endpoint"
+        );
         return Err(Z_ERR_CONFIG_INVALID_VALUE);
     }
     // What else is read of the config is read in these builds alone.
@@ -832,6 +836,9 @@ fn admit_stated(
     // A path's carrier is read by its endpoints as their own.
     #[cfg(feature = "app-transport")]
     if cfg.transport.is_none() && statements.states_carrier(LinkCarrier::Program) {
+        wz_session_core::diag_warn!(
+            "z_open: the config states a link carried by the program and holds no transport of its"
+        );
         return Err(Z_ERR_CONFIG_INVALID_VALUE);
     }
     Ok(())

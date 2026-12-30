@@ -482,8 +482,15 @@ unsafe fn cache_of(
 ) -> Result<MadeCache, ZResult> {
     #[cfg(feature = "advanced-lent-storage")]
     if let Some(storage) = storage {
+        #[cfg(feature = "session-counts")]
+        let value = crate::session_value::SessionValue::of(engine)?;
         // SAFETY: the caller's.
         let (memory, overflow, back) = unsafe { memory_over_lent(storage, lent_at) }?;
+        // SAFETY: the memory lies in a place of the session's, which stands no longer than its value.
+        #[cfg(feature = "session-counts")]
+        unsafe {
+            memory.get().count_in(NonNull::from(value.history()))
+        };
         return cache_in(memory, config, overflow, Some(back), Z_EINVAL);
     }
     let memory = EngineHold::as_ref(engine)
@@ -675,7 +682,7 @@ unsafe fn answer_cache_with(
     };
     let now = wz_node_time::timestamp_source::wall_clock_ntp64();
     #[cfg(not(feature = "replay-cache"))]
-    let _ = answer_by(&**engine, row, view.keyexpr, by, &mut |out| {
+    let _ = answer_by(engine, row, view.keyexpr, by, &mut |out| {
         cache.answer(key, view, &mut *out, now, filter);
     });
     #[cfg(feature = "replay-cache")]

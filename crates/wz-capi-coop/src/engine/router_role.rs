@@ -1896,7 +1896,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.call_pinned(
                     &mut calls,
                     FirstPin::Made(true),
-                    &mut Walk::Token(sample, None),
+                    &mut Walk::Token(sample, None, false),
                     false,
                 );
             });
@@ -1957,13 +1957,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let reply =
             wz_session_core::declare::liveliness_get::token_reply(u64::from(interest_id), keyexpr);
-        let call = held.0.hand().admit_token(
+        let admitted = held.0.hand().admit_token(
             get,
             (registry::ROUTER_PLACE, 0),
             &reply,
             #[cfg(wz_leaves_answers)]
             &mut None,
         );
+        let call = admitted.call();
         drop(held);
         if let Some(call) = call {
             self.call_get(GetHand::Reply(&reply, call));

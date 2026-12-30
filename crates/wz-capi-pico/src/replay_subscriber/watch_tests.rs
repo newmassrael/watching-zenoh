@@ -5,6 +5,7 @@
 //! watch is let go of while a publisher comes or goes, and told of the loss as the library tells it.
 
 use core::sync::atomic::AtomicUsize;
+use std::sync::Mutex;
 
 use super::*;
 use crate::closures::zext_closure_replay_sample;
@@ -14,10 +15,14 @@ use crate::e2e_receiver::{
 };
 use crate::query::{
     z_closure_query, z_closure_query_move, z_declare_queryable, z_loaned_query_t,
-    z_owned_closure_query_t, z_owned_queryable_t, z_queryable_move, z_undeclare_queryable,
+    z_owned_closure_query_t, z_owned_query_t, z_owned_queryable_t, z_query_clone, z_query_drop,
+    z_query_loan, z_query_move, z_query_reply, z_query_reply_err, z_queryable_move,
+    z_undeclare_queryable,
 };
 use crate::sim_world::{Node, World};
-use crate::{z_session_loan, z_view_keyexpr_from_str};
+use crate::{
+    z_bytes_copy_from_buf, z_bytes_move, z_owned_bytes_t, z_session_loan, z_view_keyexpr_from_str,
+};
 
 const KEY: &core::ffi::CStr = c"demo/replay/watched";
 const REPLAY_KEY: &core::ffi::CStr = c"demo/replay/watched/ask";
@@ -34,8 +39,23 @@ const SEGMENTS: &core::ffi::CStr = cr#"{"name":"watched-pieces","segments":{"fie
   {"name":"whole","bytes":2},{"name":"pos","bytes":2}],
   "stream":["source"],"transfer":"seq","total":"whole","offset":"pos","total_max":1024}}"#;
 
-unsafe extern "C" fn count_query(_: *const z_loaned_query_t, context: *mut c_void) {
-    (*context.cast_const().cast::<AtomicUsize>()).fetch_add(1, Ordering::Relaxed);
+/// What a publisher's queryable was asked: how often, and, of one that keeps its queries, each until
+/// the test lets go of it.
+#[derive(Default)]
+struct Asked {
+    times: AtomicUsize,
+    keeps: bool,
+    kept: Mutex<Vec<z_owned_query_t>>,
+}
+
+unsafe extern "C" fn hear_query(query: *const z_loaned_query_t, context: *mut c_void) {
+    let asked = &*context.cast_const().cast::<Asked>();
+    asked.times.fetch_add(1, Ordering::Relaxed);
+    if asked.keeps {
+        let mut kept: z_owned_query_t = core::mem::zeroed();
+        assert_eq!(z_query_clone(&mut kept, query), Z_OK);
+        asked.kept.lock().expect("no test failed in it").push(kept);
+    }
 }
 
 unsafe extern "C" fn no_sample(_: *const crate::closures::zext_replay_sample_t, _: *mut c_void) {}
@@ -46,23 +66,39 @@ unsafe extern "C" fn no_event<E>(_: *const E, _: *mut c_void) {}
 struct Publisher {
     node: Node,
     queryable: z_owned_queryable_t,
-    asked: Arc<AtomicUsize>,
+    asked: Box<Asked>,
 }
 
 impl Publisher {
     /// One that dials the listener of `world`, its declaration told once this returns.
     fn dial(world: &Arc<World>) -> Self {
+        Self::hearing(world, Asked::default())
+    }
+
+    /// One whose queryable keeps the queries it is asked, whose answers the test sends and ends.
+    fn dial_keeping(world: &Arc<World>) -> Self {
+        let keeps = true;
+        Self::hearing(
+            world,
+            Asked {
+                keeps,
+                ..Asked::default()
+            },
+        )
+    }
+
+    fn hearing(world: &Arc<World>, asked: Asked) -> Self {
         let node = world.dialling();
-        let asked = Arc::new(AtomicUsize::new(0));
+        let asked = Box::new(asked);
         // SAFETY: zeroed blocks are the null ones, which the doors write; the count outlives the
         // queryable (`Self::leave`).
         let queryable = unsafe {
             let mut key: z_view_keyexpr_t = core::mem::zeroed();
             assert_eq!(z_view_keyexpr_from_str(&mut key, REPLAY_KEY.as_ptr()), Z_OK);
             let mut closure: z_owned_closure_query_t = core::mem::zeroed();
-            let context = Arc::as_ptr(&asked).cast_mut().cast::<c_void>();
+            let context = core::ptr::from_ref(&*asked).cast_mut().cast::<c_void>();
             assert_eq!(
-                z_closure_query(&mut closure, Some(count_query), None, context),
+                z_closure_query(&mut closure, Some(hear_query), None, context),
                 Z_OK
             );
             let mut queryable: z_owned_queryable_t = core::mem::zeroed();
@@ -87,7 +123,48 @@ impl Publisher {
     }
 
     fn asked(&self) -> usize {
-        self.asked.load(Ordering::Relaxed)
+        self.asked.times.load(Ordering::Relaxed)
+    }
+
+    /// Answer the query it keeps with a sample, or with `error`; told once this returns.
+    fn answer(&self, world: &World, error: Option<&[u8]>) {
+        {
+            let kept = self.asked.kept.lock().expect("no test failed in it");
+            let of = error.unwrap_or(b"a sample");
+            // SAFETY: zeroed blocks are the null ones, which the doors write; the query is kept.
+            let replied = unsafe {
+                let query = z_query_loan(kept.first().expect("a kept query"));
+                let mut payload: z_owned_bytes_t = core::mem::zeroed();
+                assert_eq!(
+                    z_bytes_copy_from_buf(&mut payload, of.as_ptr(), of.len()),
+                    Z_OK
+                );
+                if error.is_some() {
+                    z_query_reply_err(query, z_bytes_move(&mut payload), core::ptr::null())
+                } else {
+                    let mut key: z_view_keyexpr_t = core::mem::zeroed();
+                    assert_eq!(z_view_keyexpr_from_str(&mut key, REPLAY_KEY.as_ptr()), Z_OK);
+                    z_query_reply(
+                        query,
+                        z_view_keyexpr_loan(&key),
+                        z_bytes_move(&mut payload),
+                        core::ptr::null(),
+                    )
+                }
+            };
+            assert_eq!(replied, Z_OK);
+        }
+        world.turns_to_rest();
+    }
+
+    /// Let go of the queries it keeps, their ends told once this returns.
+    fn finish(&self, world: &World) {
+        let kept = core::mem::take(&mut *self.asked.kept.lock().expect("no test failed in it"));
+        for mut query in kept {
+            // SAFETY: a query kept by `hear_query`, let go of once.
+            unsafe { z_query_drop(z_query_move(&mut query)) };
+        }
+        world.turns_to_rest();
     }
 
     /// Undeclare the queryable, the undeclaration told once this returns.
@@ -109,6 +186,15 @@ struct Watched {
 
 impl Watched {
     fn listen(rows: usize) -> Self {
+        Self::listen_by(rows, |_| core::ptr::null())
+    }
+
+    /// One whose deadlines are the time's of its world, as its session's are.
+    fn listen_on_world_time(rows: usize) -> Self {
+        Self::listen_by(rows, World::time_base)
+    }
+
+    fn listen_by(rows: usize, time: impl FnOnce(&World) -> TimeBaseLoan) -> Self {
         let world = World::new();
         let node = world.listening();
         // SAFETY: zeroed blocks are the null ones, which the doors write; the storage goes after
@@ -140,6 +226,7 @@ impl Watched {
                 progress_ms: 3_000,
                 round_ms: 9_000,
                 segment_profile: SEGMENTS.as_ptr(),
+                time_base: time(&world),
                 ..zext_replay_subscriber_options_t::default()
             };
             let mut callback: zext_owned_closure_replay_sample_t = core::mem::zeroed();
@@ -247,6 +334,19 @@ impl Watched {
         counts
     }
 
+    /// The abandoned rounds, and those of them that no progress, the round's time, a full hold and an
+    /// answer that was an error ended.
+    fn abandoned(&self) -> [u64; 5] {
+        let counts = self.counts();
+        [
+            counts.abandoned,
+            counts.abandoned_no_progress,
+            counts.abandoned_round_time,
+            counts.abandoned_hold_full,
+            counts.abandoned_query_failed,
+        ]
+    }
+
     /// Declare listeners on the subscriber's session until it admits no more.
     fn fill(&self) -> Vec<zext_owned_declaration_listener_t> {
         let mut others = Vec::new();
@@ -327,15 +427,6 @@ fn a_publisher_the_watch_lost_is_asked_once_the_loss_is_told() {
 #[test]
 fn an_abandoned_round_is_told_by_what_ended_it() {
     let watched = Watched::listen(1);
-    let by = |counts: zext_replay_subscriber_counts_t| {
-        [
-            counts.abandoned,
-            counts.abandoned_no_progress,
-            counts.abandoned_round_time,
-            counts.abandoned_hold_full,
-            counts.abandoned_query_failed,
-        ]
-    };
     // The subscriber's round never gives its storage back, which it may read until it is dropped.
     let round = ReplaySubscriber::new(
         Box::leak(Box::new([PublisherSlot::EMPTY])),
@@ -350,7 +441,7 @@ fn an_abandoned_round_is_told_by_what_ended_it() {
         None,
     );
     locked(&watched.shared().state).round = Some(round.expect("storage enough"));
-    assert_eq!(by(watched.counts()), [0; 5], "CONTROL: none was lost");
+    assert_eq!(watched.abandoned(), [0; 5], "CONTROL: none was lost");
     let drive = |rounds: u32, end: &dyn Fn(&mut ReplaySubscriber<'static>, u32)| {
         for round in 0..rounds {
             let from = 100_000 * (round + 1);
@@ -373,8 +464,59 @@ fn an_abandoned_round_is_told_by_what_ended_it() {
     });
     drive(4, &|sub, _| sub.reply_failed(0));
     drive(1, &|_, _| ());
-    assert_eq!(by(watched.counts()), [10, 2, 3, 1, 4]);
+    assert_eq!(watched.abandoned(), [10, 2, 3, 1, 4]);
     watched.end([]);
+}
+
+/// A round whose replies come all the while is ended by its time, whenever the program polls: as its
+/// time passed, a little later, or later than the time a round waits for a reply too, before the
+/// session steps or after its get timed out. A get that hears no reply is ended by no progress the same.
+/// The CONTROL is a peer's error, ended by it before the time passed though it says what a get's own
+/// deadline says. Turned red by a get's own deadline read as an error a peer answered, or by a cause
+/// read from the time of the poll.
+#[test]
+fn a_round_is_counted_under_its_time_whenever_the_program_polls() {
+    // The round lasts 9 s and waits 3 s for a reply; the last reply comes 8 s in, or none does.
+    for (replies, counted) in [(4, [1, 0, 1, 0, 0]), (0, [1, 1, 0, 0, 0])] {
+        for (late, polled_first) in [
+            (0, true),
+            (90, false),
+            (90, true),
+            (3_500, false),
+            (3_500, true),
+        ] {
+            let watched = Watched::listen_on_world_time(1);
+            let publisher = Publisher::dial_keeping(&watched.world);
+            assert_eq!((watched.asks(), publisher.asked()), (1, 1));
+            for _ in 0..4 {
+                watched.world.advance_ms(2_000);
+                if replies > 0 {
+                    publisher.answer(&watched.world, None);
+                } else {
+                    watched.world.turns_to_rest();
+                }
+            }
+            assert_eq!(watched.abandoned(), [0; 5], "CONTROL: nothing judged it");
+            watched.world.advance_ms(1_000 + late);
+            if !polled_first {
+                // A step acts on the get's deadline, which a world at rest is not turned for.
+                watched.world.turn();
+            }
+            watched.poll();
+            let of = (replies, late, polled_first);
+            assert_eq!(watched.abandoned(), counted, "{of:?}");
+            publisher.finish(&watched.world);
+            assert_eq!(watched.abandoned(), counted, "{of:?}: once");
+            watched.end([publisher]);
+        }
+    }
+
+    let watched = Watched::listen_on_world_time(1);
+    let publisher = Publisher::dial_keeping(&watched.world);
+    publisher.answer(&watched.world, Some(b"Timeout"));
+    publisher.finish(&watched.world);
+    assert_eq!(watched.abandoned(), [1, 0, 0, 0, 1], "CONTROL: a peer's");
+    watched.end([publisher]);
 }
 
 /// Where the session admits no listener more, a loss told keeps the watch that told it, and the next

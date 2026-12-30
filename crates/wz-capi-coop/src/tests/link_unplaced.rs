@@ -196,17 +196,32 @@ fn a_udp_source_the_port_lets_go_of_is_told_with_its_cause() {
 }
 
 /// A node that dials a full listener, and again while its open's retry lasts, tells each try by its
-/// endpoint and by how the handshake ended: closed by the peer where the listener says why, and its
-/// link lost where it ends the link alone; the last, which the open's end may cut, by that. The CONTROL is the listener's own line of the first.
-/// Turned red by a try told of nowhere (`FaceUp::keep`), or by one word for every end of a handshake
-/// (`Refusal::cause`).
+/// endpoint and by how the handshake ended: closed by the peer where the listener says why, with what
+/// it said, and its link lost where it ends the link alone; the last, which the open's end may cut, by that. The CONTROL is the listener's own line of the first.
+/// Turned red by a try told of nowhere (`FaceUp::keep`), by one word for every end of a handshake
+/// (`Refusal::cause`), or by a Close's reason left out (`EndpointRefusal::told`).
 #[test]
 fn a_dial_a_full_listener_refuses_is_told_at_each_try_by_how_it_ended() {
     each_seed(|seed| {
-        for (value, how) in [
-            (LinkRefusal::Fin, "handshake_link_lost"),
-            (LinkRefusal::CloseWithReason, "handshake_closed_by_peer"),
+        for (value, how, said) in [
+            (
+                LinkRefusal::Fin,
+                "handshake_link_lost",
+                ": closed by the peer",
+            ),
+            (
+                LinkRefusal::CloseWithReason,
+                "handshake_closed_by_peer",
+                ": the peer is full (native 4)",
+            ),
         ] {
+            // What the link was told of the end is read where a build tells causes.
+            let said = if cfg!(feature = "call-cause") {
+                said
+            } else {
+                ""
+            };
+            let how = &*format!("{how}{said}");
             let sim = Sim::new(seed);
             let (_full, _held, endpoint) = full_listener(&sim, value);
             // The open waits between two tries with nothing of the world due.

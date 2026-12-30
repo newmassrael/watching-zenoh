@@ -121,6 +121,12 @@ fn main() {
     );
     // Whether the scheme of the DTLS link is a tag of the grammar (`link-dtls`), likewise.
     println!("cargo:dtls={}", u8::from(on("CARGO_FEATURE_LINK_DTLS")));
+    // Whether a link's session keeps the transport counters (`transport-stats`), for a dependent
+    // that sums them past the link's life.
+    println!(
+        "cargo:transport_stats={}",
+        u8::from(on("CARGO_FEATURE_TRANSPORT_STATS"))
+    );
     // Which default the limits that a zenoh preset takes upstream's value of were compiled with
     // (`limits-zenoh`, `caps_generated.rs`), for a C ABI crate's conformance statement.
     println!(
@@ -285,6 +291,22 @@ fn main() {
         && on("CARGO_FEATURE_STORAGE_PROFILE");
     if group_frames {
         println!("cargo:rustc-cfg=wz_group_frames");
+    }
+
+    // Whether that arm counts the frames of a group's nodes it does not read
+    // (`received-loss-count`): of a member's numbers its table read past, and of a node the table
+    // turned away. The condition of what the table keeps for it.
+    println!("cargo:rustc-check-cfg=cfg(wz_group_counts_loss)");
+    if group_frames && on("CARGO_FEATURE_RECEIVED_LOSS_COUNT") {
+        println!("cargo:rustc-cfg=wz_group_counts_loss");
+    }
+
+    // Whether the build reads what a group's members say for what it shows of the list of keys the
+    // session names the group's keys by (`peer_list`): it reads a group's Frame, and the facts of a
+    // record are read with an allocator alone.
+    println!("cargo:rustc-check-cfg=cfg(wz_hears_lists)");
+    if group_frames && on("CARGO_FEATURE_GROUP_KEY_FORM") && on("CARGO_FEATURE_ALLOC") {
+        println!("cargo:rustc-cfg=wz_hears_lists");
     }
 
     // Whether the build walks a link's datagram and a group member's (`unit_walk`): the link's

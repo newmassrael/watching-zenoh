@@ -18,7 +18,9 @@ use wz_session_core::app_link_table::{
 };
 use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport, TransportHold};
 use wz_session_core::inbound::{parse_inbound, InboundFrame};
+use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
+use wz_session_core::policy::SessionPolicy;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::TxQueueConf;
@@ -123,6 +125,15 @@ impl Member {
     /// A member whose session the calling thread steps where `thread` reads its word, and the library
     /// drives otherwise.
     fn over(seed: u64, thread: Option<fn() -> usize>) -> Self {
+        Self::under(seed, thread, |_, _| {})
+    }
+
+    /// [`Self::over`], its limits and its policies changed by `select`.
+    fn under(
+        seed: u64,
+        thread: Option<fn() -> usize>,
+        select: impl FnOnce(&mut SessionLimits, &mut SessionPolicy),
+    ) -> Self {
         let sim = Sim::new(seed);
         // A wait nothing ends spends the world's clock, as a host's does.
         sim.spend_idle_waits();
@@ -142,7 +153,8 @@ impl Member {
         };
         config.groups[0].profile.lease_ms = 180_000;
         config.groups[0].profile.join_interval_ms = 60_000;
-        let policy = crate::engine::resolve_policy(&config);
+        let mut policy = crate::engine::resolve_policy(&config);
+        select(&mut config.limits, &mut policy);
         let session = SessionTransport::new(transport.clone(), &config.limits);
         let links: Links = app_links(match thread {
             Some(word) => session.driven_on(word()),

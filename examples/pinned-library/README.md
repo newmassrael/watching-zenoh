@@ -61,7 +61,7 @@ It makes no package without them.
 
 `--product-version` names the DLL by the library's own version, here `pinned_pico-0_1.dll`
 (`<name>-<major>.dll` from 1.0 on, `<name>-0_<minor>.dll` before it), and the DLL's version resource
-states that version; without it the DLL is named by wz's ABI major (`pinned_pico-1.dll`). It is the
+states that version; without it the DLL is named by wz's ABI major (`pinned_pico-<major>.dll`). It is the
 version in `Cargo.toml`, which the package's name carries, and another is refused.
 The manifest states the ABI major and revision the library is of apart from it.
 

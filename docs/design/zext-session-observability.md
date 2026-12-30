@@ -97,14 +97,14 @@ nor what the link failed to write. zenoh 1.10.2 is the same.
 #define ZEXT_LINK_ROLE_ACCEPTED 2 /* the peer opened it, on a port the session listens on */
 #define ZEXT_LINK_ROLE_GROUP 3    /* a member of a multicast group the session joined */
 
-#define ZEXT_LINK_LOST_FRAMES_UNREAD UINT64_MAX /* the session keeps no count for the link */
+#define ZEXT_COUNT_UNREAD UINT64_MAX /* the session keeps no such count */
 
 typedef struct zext_link_facts_t {
   size_t struct_size;
   uint8_t role;                /* ZEXT_LINK_ROLE_* */
   uint8_t declarations_synced; /* 1 once both ends told each other what they held */
   uint8_t reserved[6];         /* zero */
-  uint64_t lost_frames;        /* handed to the link and not written; past the base */
+  uint64_t frames_lost_this_life; /* handed to the link and not written */
 } zext_link_facts_t;
 
 z_result_t zext_link_get_facts(const z_loaned_session_t *session, const z_loaned_link_t *link,
@@ -116,7 +116,7 @@ typedef struct zext_session_links_t {
   size_t accepted;         /* unicast links up that it accepted */
   size_t dialled_synced;   /* of those, the ones whose declarations are synced */
   size_t accepted_synced;
-  uint64_t lost_frames;    /* summed over the counted links, saturating; past the base */
+  uint64_t frames_lost_this_life; /* summed over the counted links, saturating */
 } zext_session_links_t;
 
 z_result_t zext_session_get_links(const z_loaned_session_t *session, zext_session_links_t *out);
@@ -156,11 +156,9 @@ a link's ends to compare them, as `z_info_links` answers a link it has no room f
   after it was encoded for the link. A send the session refused before it handed a frame over is
   its sender's error and the transport's refusal count, not the link's loss. Kept across a
   reconnect's placement, as the link's place is. A group's member reads
-  `ZEXT_LINK_LOST_FRAMES_UNREAD`: the group's link sends its frames, not the member's. The session
-  count sums the counted links and stays at its ceiling. Both members lie past the struct's base,
-  which is the size of the struct before them (16 bytes for `zext_link_facts_t` and 40 for
-  `zext_session_links_t` on a 64-bit target), so a program compiled before them is still written,
-  to its size.
+  `ZEXT_COUNT_UNREAD`: the group's link sends its frames, not the member's. The session
+  count sums the counted links and stays at its ceiling. A link's lies past the struct's base, the
+  first 16 bytes of `zext_link_facts_t`; the base of `zext_session_links_t` is the whole struct.
 
 **Engines.** The facts are read where each engine reads a link's row for `z_info_links`, beside it
 (`SessionEngine::face_link_facts_at`, whose provided answer states no fact), so both engines

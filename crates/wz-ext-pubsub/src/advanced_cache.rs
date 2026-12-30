@@ -49,7 +49,13 @@
 #[cfg(any(test, feature = "cache-heap"))]
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
+#[cfg(feature = "owed-answers")]
+use core::cell::Cell;
+#[cfg(feature = "owed-answers")]
+use core::num::NonZeroU32;
 use wz_session_core::query_sink::AnswerParts;
+#[cfg(feature = "owed-answers")]
+use wz_session_core::query_sink::AnswersAfter;
 
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::qos::{CongestionControl, Priority};
@@ -166,6 +172,8 @@ pub(crate) mod records;
 use core::ptr::NonNull;
 
 pub use memory::{lent_span_bytes, CacheIn, CacheMemory, CacheMemoryAt, Overflow};
+#[cfg(feature = "owed-answers")]
+use records::Chain;
 use records::{CacheTable, Record, RecordQueue, Reserved};
 use wz_session_core::byte_run::ReplyRun;
 #[cfg(feature = "owed-answers")]
@@ -287,22 +295,36 @@ impl HeldSamples for QueuedSamples<'_> {
 
 #[cfg(feature = "owed-answers")]
 impl QueuedSamples<'_> {
-    /// Call `each` with the samples kept past the `first` oldest, oldest first, until it answers
-    /// `false`.
-    fn each_from(&self, first: u32, each: &mut dyn FnMut(&Answered<'_>) -> bool) {
-        let mut before = first;
-        self.queue.each_while(self.table, &mut |record| {
-            if before > 0 {
-                before -= 1;
-                return true;
-            }
+    /// The record of the sample kept past the `first` oldest.
+    fn nth(&self, first: u32) -> Option<NonZeroU32> {
+        let mut at = self.queue.first(self.table);
+        for _ in 0..first {
+            at = Chain::next(self.table.area(), at?);
+        }
+        at
+    }
+
+    /// Call `each` with the samples kept from the record `from` on, oldest first, each beside the
+    /// record after its own, until it answers `false`.
+    fn each_from(
+        &self,
+        from: Option<NonZeroU32>,
+        each: &mut dyn FnMut(&Answered<'_>, Option<NonZeroU32>) -> bool,
+    ) {
+        let area = self.table.area();
+        let mut at = from;
+        while let Some(id) = at {
+            at = Chain::next(area, id);
             // SAFETY: as `Self::for_each_held`'s.
-            let kept = unsafe { Answered::at(record) };
-            each(&Answered {
+            let kept = unsafe { Answered::at(records::at(area, id)) };
+            let sample = Answered {
                 keyexpr: self.keyexpr,
                 ..kept
-            })
-        });
+            };
+            if !each(&sample, at) {
+                return;
+            }
+        }
     }
 }
 
@@ -689,8 +711,8 @@ impl CacheRows {
 
     /// Admit `body` to the cache in `table` ([`CacheIn::check_room`], `RecordQueue::admit`). Under
     /// [`Overflow::EvictOldest`] a sample the cache has no room for even with its own samples let go
-    /// of is admitted with no room, so its put goes out, nothing is kept and the log is told, as zenoh-pico's put
-    /// goes on when its cache cannot keep the sample (`vendor/zenoh-pico/src/api/api.c` @
+    /// of is admitted with no room, so its put goes out and [`Self::keep`] keeps nothing where there is none
+    /// then either, as zenoh-pico's put goes on when its cache cannot keep the sample (`vendor/zenoh-pico/src/api/api.c` @
     /// `_Z_ERROR("Failed to add sample to advanced publisher cache: %i", res);`).
     pub(crate) fn check_room(
         &self,
@@ -699,16 +721,14 @@ impl CacheRows {
     ) -> Result<CacheRoom, PublishError> {
         match self.queue.admit(table, body, self.overflow) {
             Ok(reserved) => Ok(CacheRoom(Some(reserved))),
-            Err(_) if self.overflow == Overflow::EvictOldest => {
-                records::tell_unkept(table, &self.queue, body, false);
-                Ok(CacheRoom::unreserved())
-            }
+            Err(_) if self.overflow == Overflow::EvictOldest => Ok(CacheRoom::unreserved()),
             Err(refused) => Err(refused),
         }
     }
 
     /// Keep a sample in the room it was admitted to in `table` ([`CacheIn::keep`]). A room that
-    /// reserved nothing is taken now, and a sample with no room then is not kept.
+    /// reserved nothing is taken now, and a sample with no room then is not kept, which is
+    /// counted and told here: its put goes out, where one admitted may still be refused its time.
     pub(crate) fn keep(
         &self,
         table: &mut CacheTable,
@@ -721,7 +741,7 @@ impl CacheRows {
             Some(reserved) => reserved,
             None => match self.queue.admit(table, body, self.overflow) {
                 Ok(reserved) => reserved,
-                Err(_) => return,
+                Err(_) => return records::tell_unkept(table, &self.queue, body, false),
             },
         };
         self.queue
@@ -857,7 +877,9 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
             skip -= 1;
             return;
         }
-        warn_refused(send_sample(s, out, replies_config));
+        with_reply(s, replies_config, &mut |parts| {
+            warn_refused(out.send(parts))
+        });
     });
 }
 
@@ -885,6 +907,7 @@ fn read_query<R: HeldSamples + ?Sized, F: TimeFilter>(
     let asked = Asked::<F> {
         sn: sn_range,
         time: time_range,
+        since: (params.since).map_or(0, |value| value.parse().unwrap_or(0)),
     };
 
     // `_max`: keep the newest `m` (the ring tail), still replied oldest-first. The ring is walked
@@ -917,7 +940,7 @@ fn send_span<F: TimeFilter>(
 ) -> bool {
     let mut stopped = false;
     out.goes_on(stops);
-    ring.each_from(span.next, &mut |s| {
+    ring.each_from(ring.nth(span.next), &mut |s, next| {
         if span.next >= span.end {
             return false;
         }
@@ -925,8 +948,20 @@ fn send_span<F: TimeFilter>(
             if skip > 0 {
                 skip -= 1;
             } else {
-                let sent = send_sample(s, out, replies_config);
-                if stops && sent == Err(ReplyError::NoRoom) {
+                let after = After {
+                    ring,
+                    asked,
+                    next,
+                    left: span.end - span.next - 1,
+                    replies_config,
+                    went: Cell::new(0),
+                };
+                let mut sent = Ok(());
+                with_reply(s, replies_config, &mut |parts| {
+                    sent = out.send(parts.before(&after));
+                });
+                skip = after.went.get();
+                if stops && matches!(sent, Err(ReplyError::NoRoom | ReplyError::SessionClosed)) {
                     stopped = true;
                     return false;
                 }
@@ -940,16 +975,53 @@ fn send_span<F: TimeFilter>(
     stopped
 }
 
+/// The answers of a span after the one it is at, which leave with that one where they may
+/// ([`AnswersAfter`]).
+#[cfg(feature = "owed-answers")]
+struct After<'r, F: TimeFilter> {
+    ring: &'r QueuedSamples<'r>,
+    asked: &'r Asked<F>,
+    /// The record after the one the span is at, and how many are left of the span from it on.
+    next: Option<NonZeroU32>,
+    left: u32,
+    replies_config: RepliesConfig,
+    /// How many of them left with it.
+    went: Cell<usize>,
+}
+
+#[cfg(feature = "owed-answers")]
+impl<F: TimeFilter> AnswersAfter for After<'_, F> {
+    fn each(&self, each: &mut dyn FnMut(&AnswerParts<'_>) -> bool) {
+        let mut left = self.left;
+        self.ring.each_from(self.next, &mut |s, _| {
+            if left == 0 {
+                return false;
+            }
+            left -= 1;
+            let mut on = true;
+            if self.asked.holds(s) {
+                with_reply(s, self.replies_config, &mut |parts| on = each(&parts));
+            }
+            on
+        });
+    }
+
+    fn went(&self, count: usize) {
+        self.went.set(count);
+    }
+}
+
 /// What a query asks of a cache's samples: the ranges of its `_sn` and its `_time`, each `None` for no
-/// filter.
+/// filter, and the earliest time it asks for, zero for every sample.
 struct Asked<F: TimeFilter> {
     sn: Option<(Option<u32>, Option<u32>)>,
     time: Option<F::Range>,
+    since: u64,
 }
 
 impl<F: TimeFilter> Asked<F> {
     fn holds(&self, s: &Answered<'_>) -> bool {
-        held_matches::<F>(&s.sample, self.sn, self.time.as_ref())
+        held_matches::<F>(&s.sample, self.sn, self.time.as_ref(), self.since)
     }
 }
 
@@ -1002,12 +1074,12 @@ fn warn_refused(sent: Result<(), ReplyError>) {
     }
 }
 
-/// Reply the sample `s` with the QoS of `replies_config`.
-fn send_sample(
+/// Call `hand` once, with the reply of the sample `s` with the QoS of `replies_config`.
+fn with_reply(
     s: &Answered<'_>,
-    out: &mut dyn ReplyOut,
     replies_config: RepliesConfig,
-) -> Result<(), ReplyError> {
+    hand: &mut dyn FnMut(AnswerParts<'_>),
+) {
     // Both arms carry the sample's source_info (the inner-body ext id 0x01)
     // so a recovery subscriber re-keys / reorders it. The emission is gated
     // `reply-source-info` at the codec (default OFF = the recovery reply is
@@ -1048,8 +1120,8 @@ fn send_sample(
     // either way, for a sink that cannot stage one.
     #[cfg(feature = "transport-shm")]
     let meta = meta.with_shared(s.shared);
-    match sample.kind {
-        SampleKind::Put => out.send(AnswerParts::keyed_meta_run(
+    let parts = match sample.kind {
+        SampleKind::Put => AnswerParts::keyed_meta_run(
             s.keyexpr,
             ReplyRun::of(sample.payload),
             meta.with_encoding_run(sample.encoding.map(|(packed_id, schema)| ReplyEncoding {
@@ -1057,12 +1129,14 @@ fn send_sample(
                 schema: schema.map(ReplyRun::of),
             }))
             .with_attachment(sample.attachment),
-        )),
-        SampleKind::Del => out.send(AnswerParts::keyed_del_meta(s.keyexpr, meta)),
-    }
+        ),
+        SampleKind::Del => AnswerParts::keyed_del_meta(s.keyexpr, meta),
+    };
+    hand(parts);
 }
 
-/// Whether `held` lies in a query's `_sn` range and its `_time` range, each `None` for no filter.
+/// Whether `held` lies in a query's `_sn` range and its `_time` range, each `None` for no filter, and
+/// was put no earlier than `since`, zero for no bound.
 // Out of line: an answer's count and its replies read each sample through this one body, and
 // each closure that calls it is reached through a vtable whose shim would lay the test again.
 #[inline(never)]
@@ -1070,14 +1144,15 @@ fn held_matches<F: TimeFilter>(
     held: &SampleRef<'_>,
     sn_range: Option<(Option<u32>, Option<u32>)>,
     time_range: Option<&F::Range>,
+    since: u64,
 ) -> bool {
     sample_matches_sn(held.source_info.map(SourceRef::sn), sn_range)
-        && held.timestamp.map_or(time_range.is_none(), |(time, _)| {
-            time_range.is_none_or(|range| F::contains(range, time))
+        && (held.timestamp).map_or(time_range.is_none() && since == 0, |(time, _)| {
+            time >= since && time_range.is_none_or(|range| F::contains(range, time))
         })
 }
 
-/// The values of `_sn`, `_max` and `_time` a cache answers by, each the first occurrence of
+/// The values of `_sn`, `_max`, `_time` and `_since` a cache answers by, each the first occurrence of
 /// its key in the raw parameter bytes a query carries (`_sn=10..20;_max=5;_anyke`), read in one
 /// walk of the list as zenoh-pico's handler reads its three
 /// (`vendor/zenoh-pico/src/collections/advanced_cache.c` @
@@ -1097,6 +1172,7 @@ fn cache_params(params: Option<&[u8]>) -> CacheParams<'_> {
             "_sn" => &mut found.sn,
             "_max" => &mut found.max,
             "_time" => &mut found.time,
+            wz_session_core::selector_params::SINCE_PARAM => &mut found.since,
             _ => continue,
         };
         if slot.is_none() {
@@ -1112,6 +1188,7 @@ struct CacheParams<'a> {
     sn: Option<&'a str>,
     max: Option<&'a str>,
     time: Option<&'a str>,
+    since: Option<&'a str>,
 }
 
 /// Parse an `_sn` range string into inclusive `(lo, hi)` bounds, mirroring

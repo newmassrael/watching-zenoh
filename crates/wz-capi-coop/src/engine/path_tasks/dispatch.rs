@@ -22,7 +22,7 @@
 //! A path may bound its lane by events and callbacks besides bytes, and state what a full lane
 //! does (`dispatch_overload`): `block`, the default, holds the sample and the read waits as above;
 //! `reject` refuses it and `keep-latest` takes the newest queued sample out for it, each lost
-//! sample counted (`Session::dispatch_lost_of`), and the path's read never waits for the task.
+//! sample counted (`Session::dispatch_dropped_of`), and the path's read never waits for the task.
 
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
@@ -185,19 +185,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The samples the dispatch lane of the path `path` lost since the open
-    /// (`DispatchHeld::lost`): `None` where it asks no dispatch task. Read by the link facts door
+    /// (`DispatchHeld::lost`): none where it asks no dispatch task. Read by the link facts door
     /// alone.
     #[cfg(feature = "link-facts")]
-    pub(crate) fn dispatch_lost_of(&self, path: u8) -> Option<u64> {
-        let task = self.paths.dispatch_of(path)?;
-        let held = lock(&task.held);
-        held.dispatch.as_ref().map(|lane| lane.lost())
+    pub(crate) fn dispatch_dropped_of(&self, path: u8) -> u64 {
+        self.paths
+            .dispatch_of(path)
+            .and_then(|task| lock(&task.held).dispatch.as_ref().map(|lane| lane.lost()))
+            .unwrap_or(0)
     }
 
     /// The samples the dispatch lanes of every path of the session lost since the open, summed,
-    /// saturating. Read by the link facts door, and by a test of a lane that refuses.
-    #[cfg(any(feature = "link-facts", all(test, wz_owners, wz_host_listen_tests)))]
-    pub(crate) fn dispatch_lost(&self) -> u64 {
+    /// saturating. Read by the session's counts, and by a test of a lane that refuses.
+    #[cfg(any(feature = "session-counts", all(test, wz_owners, wz_host_listen_tests)))]
+    pub(crate) fn dispatch_dropped(&self) -> u64 {
         self.paths
             .tasks
             .get(self.paths.leases_end()..)

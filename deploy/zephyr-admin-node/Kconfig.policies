@@ -64,6 +64,9 @@ config WZ_POLICY_DECLARATION_SYNC_PACING
 	  alone, which counts it lost, and goes to every other. Where the
 	  replay ends with the DeclareFinal of the initial interest, the
 	  declaration-sync-final-in-burst policy says which turn sends it.
+	  On, the answers a replay cache gives a group are sent in the same turns, each
+	  reply counted as a declaration: no member tells how much its socket holds, and
+	  one that joined late would lose what a long answer sends past it.
 	  Upstream: Replays every declaration it holds to a new peer in one call, as
 	  soon as the session is open again.
 

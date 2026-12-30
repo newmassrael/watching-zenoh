@@ -5939,7 +5939,7 @@ fn path_task_dispatch_runs_the_callbacks_apart_and_holds_back_the_read() {
 /// counted, the path's read never waits for the task, and once the callback returns the lane takes
 /// the next put again. Turned red by a lane admitted under `block` whatever the path states
 /// (`Session::dispatch_sample`), a lane bounded by the session's events rather than the path's
-/// (`DispatchHeld::of`), a refusal left uncounted (`Session::dispatch_lost`), or a link's facts that
+/// (`DispatchHeld::of`), a refusal left uncounted (`Session::dispatch_dropped`), or a link's facts that
 /// read another place's path (`Session::face_link_facts_at`).
 #[cfg(all(feature = "link-dispatch", wz_owners))]
 #[test]
@@ -5957,7 +5957,7 @@ fn path_task_dispatch_refuses_and_counts_past_its_events_and_never_holds_back_th
     };
     let (listener, endpoint) = listening_on_a_path(tasks, |config| config.lease_ms = 60_000);
     assert_eq!(path_task_names(&listener), [c"own", c"own/dispatch"]);
-    assert_eq!(listener.dispatch_lost(), 0);
+    assert_eq!(listener.dispatch_dropped(), 0);
     // Entered, and released: the first callback waits for the release, up to STALL.
     let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
     let heard: Arc<Mutex<Vec<u32>>> = Arc::default();
@@ -6027,14 +6027,27 @@ fn path_task_dispatch_refuses_and_counts_past_its_events_and_never_holds_back_th
     until_reporting(
         "every put past the first refused",
         &[("listener", &listener)],
-        || listener.dispatch_lost() == u64::from(PUTS),
+        || listener.dispatch_dropped() == u64::from(PUTS),
     );
     // The listener's one link, the first of its rows, whose face no dial's place is.
     #[cfg(feature = "link-facts")]
     {
         let (_, _, facts) = listener.face_link_facts_at(0).expect("the client's link");
-        assert_eq!(facts.dispatch_lost, Some(u64::from(PUTS)));
+        assert_eq!(facts.dispatch_dropped, u64::from(PUTS));
         assert!(listener.face_link_facts_at(1).is_none(), "CONTROL: one row");
+    }
+    // What a lane let go of is in the session's counts apart from every other cause.
+    #[cfg(feature = "session-counts")]
+    {
+        let counts = listener.session_counts().expect("the session is open");
+        assert_eq!(
+            (
+                counts.messages_dropped,
+                counts.dispatch_dropped,
+                counts.unread_key_dropped
+            ),
+            (0, u64::from(PUTS), 0)
+        );
     }
     assert_eq!(
         listener.takes.dispatch_waits.load(Ordering::SeqCst),
@@ -6067,7 +6080,7 @@ fn path_task_dispatch_refuses_and_counts_past_its_events_and_never_holds_back_th
         "a refused put was heard: {heard:?}"
     );
     // A put after the release that met the head not yet completed is refused and counted too.
-    assert!(listener.dispatch_lost() >= u64::from(PUTS));
+    assert!(listener.dispatch_dropped() >= u64::from(PUTS));
     drop(heard);
     drop(peer);
     drop(listener);

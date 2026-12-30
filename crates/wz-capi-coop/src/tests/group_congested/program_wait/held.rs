@@ -286,31 +286,157 @@ fn deletes_and_gets_of_another_thread_past_a_batch_leave_the_group_what_it_took(
     });
 }
 
-/// The declarations of another thread, which a session never refuses, all leave in the next step in
-/// their order: those the batch held, and behind them all that stand, told again for the ones past
-/// it. CONTROL: more than a batch was declared, so some were told again. Turned red as the puts above
-/// are.
+/// The session is stepped by the test's thread, and tells what it tells again in turns of one every ten
+/// milliseconds where `paced`.
+fn declaring(seed: u64, paced: bool) -> Member {
+    let member = Member::under(seed, Some(this_thread), |limits, policy| {
+        if paced {
+            use wz_session_core::policy::DeclarationSyncPacing;
+            policy
+                .select_declaration_sync_pacing(DeclarationSyncPacing::On)
+                .expect("a build with the pacing admits it on");
+            limits
+                .select_declaration_sync_burst_messages(1)
+                .expect("a test build takes a burst of one");
+            limits
+                .select_declaration_sync_interval_ms(10)
+                .expect("a test build takes the interval");
+        }
+    });
+    let _ = member.engine.step_reported(0).expect("the member steps");
+    member
+}
+
+/// Declare the token of the number `nth` on `member`.
+fn declares(member: &Member, nth: usize) {
+    member
+        .engine
+        .declare_entity_on_wire(
+            &key_of(nth, LONG),
+            WireKey::literal(),
+            None,
+            ListenerAsk::token(()),
+        )
+        .expect("a session refuses no token");
+}
+
+/// The declarations of another thread, which a session never refuses, all leave in the next step, or in
+/// a close with no step after them, each once and in their order: those the batch held, and behind them
+/// the ones past it, in no turns though what is told again goes in some. A declaration of the thread that
+/// steps, made before that step, goes at once behind them all, and ahead of the put after it. CONTROL:
+/// nothing leaves before, and a batch holds fewer. Turned red by the group told again what it was told
+/// (`replay::tell_group_held` that walks each row), by what it had no room for told in the turns of what
+/// is told again, of which a close makes one (`GroupNotes::tell_untold`), by a close that tells the
+/// group none of it, and by a declaration that overtakes them (`Replays::tell_groups`).
 #[test]
-fn declarations_of_another_thread_past_a_batch_all_leave_the_group() {
-    stepped(|member| {
-        let before = member.stack.took.lock().unwrap().len();
-        elsewhere(|| {
-            for nth in 0..MANY {
-                let (key, ask) = (key_of(nth, LONG), ListenerAsk::token(()));
-                member
-                    .engine
-                    .declare_entity_on_wire(&key, WireKey::literal(), None, ask)
-                    .expect("a session refuses no token");
+fn declarations_of_another_thread_past_a_batch_all_leave_the_group_once() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Then {
+        Steps,
+        Closes,
+        DeclaresAndPuts,
+    }
+    for paced in [false, true] {
+        for then in [Then::Steps, Then::Closes, Then::DeclaresAndPuts] {
+            each_seed(|seed| {
+                let case = format!("{then:?}, paced: {paced}");
+                let member = declaring(seed, paced);
+                let took = |from: usize| member.stack.took.lock().unwrap()[from..].to_vec();
+                let before = took(0).len();
+                elsewhere(|| (0..MANY).for_each(|nth| declares(&member, nth)));
+                assert_eq!(took(0).len(), before, "CONTROL: {case}");
+                let mut many = MANY;
+                match then {
+                    Then::Steps => {
+                        let _ = member.engine.step_reported(0).expect("the member steps");
+                    }
+                    Then::Closes => SessionDrive::close(&*member.engine),
+                    Then::DeclaresAndPuts => {
+                        declares(&member, MANY);
+                        let (options, congestion) = (PublishOptions::put(), CLASSES[0].0);
+                        let put = MANY + 1;
+                        assert!(
+                            publishes(&member.engine, put, LONG, b"", options, congestion),
+                            "{case}"
+                        );
+                        many += 2;
+                    }
+                }
+                let left = took(before);
+                assert_eq!(numbers_in(&left), (0..many).collect::<Vec<_>>(), "{case}");
+                let first = numbers_in(&left[..1]).len();
+                assert!((1..MANY).contains(&first), "CONTROL: {case}: {first}");
+                for _ in 0..4 * usize::from(then != Then::Closes) {
+                    member.sim.advance_ms(10);
+                    let _ = member.engine.step_reported(0).expect("the member steps");
+                }
+                assert_eq!(
+                    numbers_in(&took(before)).len(),
+                    many,
+                    "{case}: and never again"
+                );
+                SessionDrive::close(&*member.engine);
+                member.transport.end_drive(this_thread());
+            });
+        }
+    }
+}
+
+/// The declarations of another thread past a batch are lost by nobody where they leave in the next step,
+/// or in a close with no step before it, though each found no room as it was made; where the stack takes
+/// nothing of the close, each past the batch is counted once, and those of the batch as the link ends with
+/// it. CONTROL: more than one batch leaves. Turned red by a declaration counted as its group had no room
+/// for it (`GroupFace::tell_held`), and by a close that counts none of what it left untold
+/// (`GroupFace::count_untold`).
+#[test]
+fn a_declaration_held_past_a_batch_is_counted_lost_only_where_it_never_leaves() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Then {
+        Steps,
+        Closes,
+        ClosesFull,
+    }
+    for paced in [false, true] {
+        each_seed(|seed| {
+            let mut batch = 0;
+            for then in [Then::Steps, Then::Closes, Then::ClosesFull] {
+                let case = format!("{then:?}, paced: {paced}");
+                let member = declaring(seed, paced);
+                let took = || member.stack.took.lock().unwrap();
+                let (before, lost) = (took().len(), member.lost());
+                elsewhere(|| (0..MANY).for_each(|nth| declares(&member, nth)));
+                assert_eq!(took().len(), before, "CONTROL: {case}");
+                assert_eq!(member.lost(), lost, "{case}: as they were made");
+                if then == Then::Steps {
+                    for _ in 0..4 {
+                        let _ = member.engine.step_reported(0).expect("the member steps");
+                    }
+                    batch = numbers_in(&took()[before..=before]).len();
+                    assert!((1..MANY).contains(&batch), "CONTROL: {case}: {batch}");
+                    assert_eq!(member.lost(), lost, "{case}: as they left");
+                }
+                if then == Then::ClosesFull {
+                    *member.stack.room.lock().unwrap() = 0;
+                }
+                let counted = Arc::new(std::sync::OnceLock::new());
+                let into = Arc::clone(&counted);
+                let count = move |session: &dyn core::any::Any| {
+                    let session = session.downcast_ref::<Engine>().expect("the session");
+                    let _ = into.set(session.link_counts_as_closed().messages_lost_this_life);
+                };
+                member.engine.takes.close_marked.set(Box::new(count));
+                SessionDrive::close(&*member.engine);
+                let never = if then == Then::ClosesFull {
+                    MANY - batch
+                } else {
+                    0
+                };
+                let after = *counted.get().expect("the close wrote what was left");
+                assert_eq!(after - lost, never as u64, "{case}: as the session closed");
+                member.transport.end_drive(this_thread());
             }
         });
-        assert_eq!(member.stack.took.lock().unwrap().len(), before, "CONTROL");
-        let _ = member.engine.step_reported(0).expect("the member steps");
-        let left = numbers_in(&member.stack.took.lock().unwrap()[before..]);
-        let again = left.len().checked_sub(MANY).expect("each of them left");
-        assert!((1..MANY).contains(&again), "CONTROL: {left:?}");
-        let whole: Vec<usize> = (0..again).chain(0..MANY).collect();
-        assert_eq!(left, whole);
-    });
+    }
 }
 
 /// The replies another thread makes to a member's query past a batch, as the puts above.
@@ -421,7 +547,7 @@ fn a_close_sends_the_group_each_put_delete_and_get_it_took() {
 /// The replies another thread makes, each to a query of its own that it then lets go of, leave as the
 /// session closes with no step after them, and the end of each answer with them: a member that holds the
 /// replies of its get until the answer ends would hear none of an answer whose end stayed behind.
-/// Turned red by a close that leaves the Finals in their queries' rows (`Session::write_group_rows`).
+/// Turned red by a close that leaves the Finals in their queries' rows (`Session::write_rows_left`).
 #[test]
 fn a_close_sends_the_group_each_reply_it_took_and_the_end_of_its_answer() {
     closes_behind(
@@ -466,9 +592,8 @@ fn a_close_sends_the_group_each_reply_it_took_and_the_end_of_its_answer() {
 }
 
 /// The declarations another thread makes, which a session never refuses, all leave as the session closes
-/// with no step after them: those the batch held, and behind them all that stand, told again for the ones
-/// past it. Turned red by a close that leaves what its group had no room for untold
-/// (`Session::write_group_rows`).
+/// with no step after them, each once: those the batch held, and behind them the ones past it. Turned
+/// red by a close that leaves what its group had no room for untold (`Session::write_rows_left`).
 #[test]
 fn a_close_tells_the_group_each_declaration_it_took() {
     closes_behind(
@@ -482,13 +607,9 @@ fn a_close_tells_the_group_each_declaration_it_took() {
         },
         |case, answered, left| {
             assert!(!answered.contains(&false), "{case}: {answered:?}");
-            let left = numbers_in(left);
-            let again = left.len().checked_sub(answered.len());
-            let again = again.unwrap_or_else(|| panic!("{case}: only {left:?} left"));
-            assert!(again < answered.len(), "{case}: {left:?}");
-            let whole: Vec<usize> = (0..again).chain(0..answered.len()).collect();
-            assert_eq!(left, whole, "{case}");
-            again == 0
+            let whole: Vec<usize> = (0..answered.len()).collect();
+            assert_eq!(numbers_in(left), whole, "{case}");
+            numbers_in(&left[..1]) == whole
         },
     );
 }

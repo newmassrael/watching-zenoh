@@ -321,6 +321,57 @@ struct Run {
     /// The locks whose words are the run's now, by address: how many of its threads hold each or
     /// wait for it.
     locks: BTreeMap<usize, usize>,
+    /// The one order the run's turns go in, where its scenario states it ([`in_one_order`]).
+    order: Option<OneOrder>,
+}
+
+/// The one order a run's turns go in ([`in_one_order`]).
+#[derive(Default)]
+struct OneOrder {
+    /// The threads that stood back, by their place, the first to have done it first, each with the
+    /// time of the run's clock before which it does not go on at all.
+    back: Vec<(usize, u64)>,
+    /// The threads that are to stand back, each with the points it passes before and how long it
+    /// then stands still.
+    due: Vec<(usize, usize, u64)>,
+}
+
+impl OneOrder {
+    /// The thread `reaching` reached a point at `now_ns`: where it passed those it was to, it
+    /// stands back.
+    fn reached(&mut self, reaching: usize, now_ns: u64) {
+        let Some(at) = self.due.iter().position(|(place, ..)| *place == reaching) else {
+            return;
+        };
+        match self.due.get_mut(at) {
+            Some((_, points @ 1.., _)) => *points -= 1,
+            Some((_, _, still_ns)) => {
+                let until_ns = now_ns.saturating_add(*still_ns);
+                self.due.remove(at);
+                self.back.retain(|(place, _)| *place != reaching);
+                self.back.push((reaching, until_ns));
+            }
+            None => {}
+        }
+    }
+
+    /// Until when the thread at `place` stands still, if it does at `now_ns`.
+    fn still_until(&self, place: usize, now_ns: u64) -> Option<u64> {
+        let mut back = self.back.iter();
+        let until = back.find_map(|(back, until)| (*back == place).then_some(*until))?;
+        (until > now_ns).then_some(until)
+    }
+
+    /// The one of `options` whose turn it is.
+    fn pick(&self, options: &[usize]) -> Option<usize> {
+        let mut back = self.back.iter().map(|(place, _)| place);
+        let ahead = options
+            .iter()
+            .find(|option| self.back.iter().all(|(place, _)| place != *option));
+        ahead
+            .or_else(|| back.find(|place| options.contains(place)))
+            .copied()
+    }
 }
 
 /// What a thread's fences order.
@@ -363,6 +414,7 @@ impl Run {
             locations: BTreeMap::new(),
             fences: Vec::new(),
             locks: BTreeMap::new(),
+            order: None,
         }
     }
 
@@ -390,7 +442,13 @@ impl Run {
             .enumerate()
             .filter(|(_, status)| matches!(status, Status::Ready))
             .map(|(place, _)| place)
+            .filter(|place| self.still_until(*place).is_none())
             .collect()
+    }
+
+    /// Until when the thread at `place` stands still in a run of one order, if it does now.
+    fn still_until(&self, place: usize) -> Option<u64> {
+        self.order.as_ref()?.still_until(place, self.now_ns)
     }
 
     /// Wake at most `most` threads asleep on `on`, the first to sleep first.
@@ -412,15 +470,17 @@ impl Run {
         }
     }
 
-    /// Every thread sleeps: move the clock to the earliest deadline one sleeps to and wake each
-    /// that sleeps to it.
+    /// Every thread sleeps or stands still: move the clock to the earliest deadline one sleeps to
+    /// or stands still until, and wake each that sleeps to it.
     fn pass_time(&mut self) {
         let Some(next_ns) = self
             .threads
             .iter()
-            .filter_map(|status| match *status {
+            .enumerate()
+            .filter_map(|(place, status)| match *status {
                 Status::Asleep { deadline_ns, .. } => deadline_ns,
-                _ => None,
+                Status::Ready => self.still_until(place),
+                Status::Ended => None,
             })
             .min()
         else {
@@ -462,6 +522,10 @@ impl Run {
             ));
             return None;
         }
+        let (reaching, now_ns) = (self.current, self.now_ns);
+        if let Some(order) = self.order.as_mut() {
+            order.reached(reaching, now_ns);
+        }
         let mut options = self.ready();
         if let Some(me) = continuing.filter(|_| yields) {
             let others = |run: &Self| -> Vec<usize> {
@@ -499,6 +563,9 @@ impl Run {
         if let Some(at) = continuing.and_then(|me| options.iter().position(|&o| o == me)) {
             let me = options.remove(at);
             options.insert(0, me);
+        }
+        if let Some(next) = (self.order.as_ref()).and_then(|order| order.pick(&options)) {
+            options = std::vec![next];
         }
         let chosen = if options.len() == 1 {
             0
@@ -980,7 +1047,8 @@ impl Run {
     /// Which of `count` stores a load reads, the latest first: a decision of the search, as a
     /// choice of thread is.
     fn choose_store(&mut self, count: usize) -> usize {
-        if count <= 1 {
+        // A run in one order is one schedule: each load reads the latest store.
+        if count <= 1 || self.order.is_some() {
             return 0;
         }
         let at = self.decisions.len();
@@ -1920,6 +1988,37 @@ fn wait_for_good() -> ! {
 /// writes that it means to be taken apart.
 pub fn switch_point() {
     point();
+}
+
+/// From here on the turns of the calling thread's run go in one order, so a scenario of several
+/// threads is one schedule and [`simulate`] runs it: the thread that reached a point goes on while it
+/// can, then the first started that can, and those that stood back ([`stand_back_after`]) only where
+/// no other can. What a test names an order of steps by that it was found to need.
+pub fn in_one_order() {
+    let _ = in_run(|run, _| run.order.get_or_insert_with(OneOrder::default).due.len());
+}
+
+/// Once it has passed `points` more, the calling thread stands back: it does not go on for `still_ns`
+/// of the run's clock, as a thread the host keeps off its processors, and then only where every
+/// thread that does not stand back sleeps or has ended, behind each that stood back before it. In a
+/// run in one order ([`in_one_order`]).
+pub fn stand_back_after(points: usize, still_ns: u64) {
+    let _ = in_run(|run, place| {
+        if let Some(order) = run.order.as_mut() {
+            order.due.retain(|(due, ..)| *due != place);
+            order.due.push((place, points, still_ns));
+        }
+    });
+}
+
+/// Whether the calling thread passed the points it was to stand back after
+/// ([`stand_back_after`]).
+pub fn stood_back() -> bool {
+    in_run(|run, place| {
+        let order = run.order.as_ref();
+        order.is_some_and(|order| order.due.iter().all(|(due, ..)| *due != place))
+    })
+    .unwrap_or(false)
 }
 
 /// The clock of the calling thread's run, or the host's monotonic clock on a thread of none: what

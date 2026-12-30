@@ -109,6 +109,7 @@ fn with_no_descriptor(scouts: impl FnOnce()) {
 #[test]
 #[ignore = "builds a network of its own (Layer M runs it)"]
 fn a_scout_by_a_device_that_cannot_be_asked_by_is_no_wrong_locator() {
+    let _program = crate::programs::admit();
     if enter_network(
         "multicast-loopback",
         &libtest_name!(a_scout_by_a_device_that_cannot_be_asked_by_is_no_wrong_locator),
@@ -117,7 +118,6 @@ fn a_scout_by_a_device_that_cannot_be_asked_by_is_no_wrong_locator() {
     {
         return;
     }
-    let _program = crate::programs::admit();
     assert_eq!(scout(NAMED), Z_OK, "CONTROL: the device is up");
     refused(c"udp/224.0.0.224:7446#iface=wz-none", (UNREACHABLE, 0));
     with_no_descriptor(|| {
@@ -140,6 +140,7 @@ fn a_scout_by_a_device_that_cannot_be_asked_by_is_no_wrong_locator() {
 #[test]
 #[ignore = "builds a network of its own (Layer M runs it)"]
 fn a_scout_leaves_its_device_to_the_host_where_its_locator_says_auto() {
+    let _program = crate::programs::admit();
     if enter_network(
         "multicast-loopback",
         &libtest_name!(a_scout_leaves_its_device_to_the_host_where_its_locator_says_auto),
@@ -148,7 +149,6 @@ fn a_scout_leaves_its_device_to_the_host_where_its_locator_says_auto() {
     {
         return;
     }
-    let _program = crate::programs::admit();
     const AUTO: &CStr = c"udp/224.0.0.224:7446#iface=auto";
     let node = UdpSocket::bind("224.0.0.224:7446").expect("bind the group's address");
     node.join_multicast_v4(

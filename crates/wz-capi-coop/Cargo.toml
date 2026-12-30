@@ -1544,23 +1544,31 @@ call-cause = [
     "wz-session-core/call-cause",
     "wz-runtime-coop/call-cause",
 ]
-# What a session counted since its open, read with no callback (`Session::session_counts`): the
-# transport counters of every link it held and every join of a group, those up and those let go of
-# (`wz-runtime-coop`'s `lifetime-counts`, a join's retired where its end is read), the messages and
-# frames its links lost in every life, and the links it lost. Upstream keeps a transport's counters
-# for the transport's life and reads them through its admin space; this keeps them for the
-# session's. Off, which is pico's build, the engine answers the port's `None`.
-session-counts = ["link-facts", "transport-stats", "wz-runtime-coop/lifetime-counts"]
+# What a session counted since its open, read with no callback (`Session::session_counts`), over
+# every link it held and every join of a group, those up and those let go of (`wz-runtime-coop`'s
+# `lifetime-counts`, a join's retired where its end is read): the messages and frames its links lost
+# in every life, the links it lost, and the messages it received and let go of, counted where each is
+# dropped, so a message sent or handed on costs nothing. With `transport-stats`, the transport
+# counters too, which upstream keeps for the transport's life and reads through its admin space;
+# without it each reads as not kept. The frames it did not read, missed on the way or of a node a
+# group's table turned away, are the session core's to tell (`received-loss-count`). Off, which is
+# pico's build, the engine answers the port's `None`.
+session-counts = [
+    "link-facts",
+    "wz-runtime-coop/lifetime-counts",
+    "wz-session-core/received-loss-count",
+]
 # Where a session is in its life (`Session::phase`: prepared, starting, open, closing, closed)
 # and a close begun with nothing closed (`Session::begin_closing`), which a close that stops at a
 # failed step or at what is still owed leaves the session in. Upstream reads only whether a
 # session is closed. Off, which is pico's build, neither is in the library.
 session-state = []
-# `link-loss-detail`: beside those facts, two counts of a loss's detail
-# (`wz_capi_port::SessionLinkCounts`): the data messages each link and each group's link lost after
-# a frame had taken them (`wz-session-core`'s `link-loss-detail`), and, of the links lost, those
-# whose peer the session had begun to tell its declarations, read off a mark each face keeps of its
-# replay's first turn. The pico ABI's `link-loss-detail`; without it the engine answers neither.
+# `link-loss-detail`: beside those facts, two counts of a loss's detail: the data messages each link
+# and each group's link lost after a frame had taken them
+# (`wz_capi_port::SessionLinkCounts`, `wz-session-core`'s `link-loss-detail`), and, with
+# `session-counts`, of the links lost, those whose peer the session had begun to tell its
+# declarations, read off a mark each face keeps of its replay's first turn. The pico ABI's
+# `link-loss-detail`; without it the engine says it keeps neither.
 link-loss-detail = [
     "link-facts",
     "wz-capi-port/link-loss-detail",
@@ -2182,6 +2190,7 @@ listen-set = "use: A program bounds the handshakes of one address its session li
 session-close-ingress = "use: A supervisor of a plant closes or resets the sessions a node holds with one peer, and reads what it holds, from its own session and by the node's grant, with no program on the node written for it."
 replay-cache = "use: A subscriber that arrives late is given what a publisher last sent, and what the publisher sends while it answers comes behind that answer."
 group-link-once = "use: A program that hears a node on a link and in a group gets each value that node sends both ways once."
+group-key-form = "use: Nodes that hold one list of keys name each key of a message to their group by its number, so a datagram of the group carries more messages."
 link-write-filter = "use: A session with a slow link beside a fast one keeps the slow one free of writes its peer did not ask for, and sends every write on a link whose peer declares nothing."
 link-capacity = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
 call-cause = "use: A program whose session is to hold several links learns which of its endpoints is none and why, without reading a log."

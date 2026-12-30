@@ -51,12 +51,16 @@ mod models {
         z_loaned_transport_event_t, z_loaned_transport_t, z_transport_event_kind,
         z_transport_events_listener_options_default,
     };
-    use wz_capi_pico::get::z_loaned_reply_t;
+    use wz_capi_pico::get::{
+        z_loaned_reply_t, z_query_consolidation_none, z_reply_err, z_reply_is_ok,
+    };
     #[cfg(feature = "link-tcp")]
     use wz_capi_pico::handlers::{
         _z_fifo_mt_free, _z_fifo_mt_new, _z_fifo_mt_push, _z_fifo_mt_t, _z_rc_decrease_strong,
         _z_rc_increase_strong, _z_rc_init, _z_rc_strong_count,
     };
+    use wz_capi_pico::lent_query::z_query_keyexpr;
+    use wz_capi_pico::lent_reply::z_reply_err_payload;
     use wz_capi_pico::liveliness::{
         z_liveliness_declare_subscriber, z_liveliness_declare_token, z_liveliness_token_drop,
         z_liveliness_token_move, z_owned_liveliness_token_t,
@@ -94,13 +98,14 @@ mod models {
         z_loaned_session_t, z_open, z_open_options_default, z_open_options_t, z_owned_config_t,
         z_owned_publisher_t, z_owned_query_t, z_owned_session_t, z_owned_subscriber_t,
         z_publisher_drop, z_publisher_loan, z_publisher_move, z_publisher_put, z_put,
-        z_put_options_default, z_put_options_t, z_query_clone, z_query_drop, z_query_move,
-        z_queryable_move, z_sample_payload, z_session_drop, z_session_is_closed, z_session_loan,
-        z_session_loan_mut, z_session_move, z_subscriber_move, z_undeclare_publisher,
-        z_undeclare_queryable, z_undeclare_subscriber, z_view_keyexpr_from_str,
-        z_view_keyexpr_loan, z_view_keyexpr_t, zp_batch_start, zp_batch_stop, zp_config_insert,
-        zp_read_task_is_running, zp_start_read_task, zp_stop_read_task, ZResult,
-        Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_EINVAL, Z_OK,
+        z_put_options_default, z_put_options_t, z_query_clone, z_query_drop, z_query_loan,
+        z_query_move, z_query_reply, z_query_reply_del, z_query_reply_err, z_queryable_move,
+        z_sample_payload, z_session_drop, z_session_is_closed, z_session_loan, z_session_loan_mut,
+        z_session_move, z_subscriber_move, z_undeclare_publisher, z_undeclare_queryable,
+        z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
+        zp_batch_start, zp_batch_stop, zp_config_insert, zp_read_task_is_running,
+        zp_start_read_task, zp_stop_read_task, ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
+        Z_CONFIG_MODE_KEY, Z_EINVAL, Z_OK,
     };
     use wz_host_sync::model::{self, Sampled, Search};
     use wz_host_sync::Mutex;
@@ -2138,6 +2143,117 @@ mod models {
         });
     }
 
+    /// What a thread that answers a kept query beside its session's close shares with the program.
+    struct Replying {
+        query: z_owned_query_t,
+        /// What each reply answered, in the order they were made.
+        codes: Mutex<Vec<ZResult>>,
+    }
+
+    impl Replying {
+        /// Answer the query by each door of a reply: a value, an error, a delete, and a value again.
+        ///
+        /// # Safety
+        /// On a thread of a model's run, with no other thread at the query.
+        unsafe fn answers(&self) {
+            // SAFETY: the caller's; every payload is made here.
+            unsafe {
+                let query = z_query_loan(&self.query);
+                let at = z_query_keyexpr(query);
+                let payload = || {
+                    let mut bytes = std::mem::zeroed();
+                    assert_eq!(z_bytes_copy_from_str(&mut bytes, SAID.as_ptr()), Z_OK);
+                    bytes
+                };
+                let value =
+                    || z_query_reply(query, at, z_bytes_move(&mut payload()), std::ptr::null());
+                let mut codes = vec![value()];
+                codes.push(z_query_reply_err(
+                    query,
+                    z_bytes_move(&mut payload()),
+                    std::ptr::null(),
+                ));
+                codes.push(z_query_reply_del(query, at, std::ptr::null()));
+                codes.push(value());
+                *self.codes.lock() = codes;
+            }
+        }
+    }
+
+    /// Each reply made on one thread while another closes the session reaches the peer that asked, or
+    /// is told that the session closed, whichever door it is made by, and none after one so told is
+    /// answered taken: in every schedule of the close against the thread that answers, those among
+    /// them where the close takes the session's row from the table of engines between a door's look
+    /// at the session and its reach of it, and where the door waits for the hold the close does so
+    /// in. The CONTROL is that some reply of the search reaches the peer and some is told of the
+    /// close. Turned red by a reach that finds the row over answered as a reply sent
+    /// (`Route::reply`).
+    #[test]
+    fn a_reply_beside_a_close_is_sent_or_told_of_it() {
+        let sent = Arc::new(AtomicUsize::new(0));
+        let refused = Arc::new(AtomicUsize::new(0));
+        let (of_sent, of_refused) = (Arc::clone(&sent), Arc::clone(&refused));
+        model::check_with(SEARCH, move || {
+            let streams = Streams::new();
+            // SAFETY: every object is the test's own, alive while it is used; contexts are leaked.
+            unsafe {
+                let asking = open(&streams, Z_CONFIG_LISTEN_KEY);
+                let mut far = open(&streams, Z_CONFIG_CONNECT_KEY);
+                let (keeper, queryable) = keep_queries(&far);
+                let mut asks = Vec::new();
+                let asked = until(|| {
+                    asks.push(ask_with(&asking, |options| {
+                        options.consolidation = z_query_consolidation_none();
+                    }));
+                    !keeper.kept.lock().is_empty()
+                });
+                assert!(asked, "CONTROL: no get reached the far end's queryable");
+                let query = keeper.kept.lock().remove(0);
+                let mut replying = Replying {
+                    query,
+                    codes: Mutex::new(Vec::new()),
+                };
+                let at = core::ptr::from_ref(&replying) as usize;
+                model::scope(|scope| {
+                    // The query is this thread's until the scope ends.
+                    scope.spawn(move || (*(at as *const Replying)).answers());
+                    let closed = z_close(z_session_loan_mut(&mut far), std::ptr::null());
+                    assert_eq!(closed, Z_OK);
+                });
+                let codes = core::mem::take(&mut *replying.codes.lock());
+                let taken = codes.iter().take_while(|code| **code == Z_OK).count();
+                assert!(
+                    codes[taken..]
+                        .iter()
+                        .all(|code| *code == Z_ERR_SESSION_CLOSED),
+                    "each reply behind the first refused is told of the close: {codes:?}"
+                );
+                assert!(
+                    until(|| asks
+                        .iter()
+                        .all(|asked| asked.completions.load(Ordering::SeqCst) != 0)),
+                    "each get ends"
+                );
+                let heard: usize = asks
+                    .iter()
+                    .map(|asked| asked.said.load(Ordering::SeqCst))
+                    .sum();
+                assert_eq!(heard, taken, "what the peer got of {codes:?}");
+                of_sent.fetch_add(taken, Ordering::SeqCst);
+                of_refused.fetch_add(codes.len() - taken, Ordering::SeqCst);
+                z_query_drop(z_query_move(&mut replying.query));
+                let_queries_go(keeper, queryable);
+                z_session_drop(z_session_move(&mut far));
+                close(asking);
+            }
+        });
+        let of = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+        assert!(
+            of(&sent) > 0 && of(&refused) > 0,
+            "CONTROL: replies fell on both sides of the close"
+        );
+    }
+
     /// An open whose peer takes the connection and never says a word, and one whose peer never takes
     /// it, each fail when the time an open gives an endpoint (`PICO_CONNECT_TIMEOUT_MS`) has passed
     /// on the model's clock and not before: the first with the code of a read nobody answered in
@@ -2225,14 +2341,25 @@ mod models {
     #[derive(Default)]
     struct Asked {
         replies: AtomicUsize,
+        /// Those of the replies the far end made, and not the get's own end: a sample, or an error
+        /// that says [`SAID`].
+        said: AtomicUsize,
         completions: AtomicUsize,
         ended_ns: AtomicU64,
     }
 
-    unsafe extern "C" fn on_answer(_reply: *mut z_loaned_reply_t, context: *mut c_void) {
-        // SAFETY: the context the test made, leaked.
-        let asked = unsafe { &*context.cast::<Asked>() };
+    /// What a reply of the far end's says.
+    const SAID: &CStr = c"r";
+
+    unsafe extern "C" fn on_answer(reply: *mut z_loaned_reply_t, context: *mut c_void) {
+        // SAFETY: the context the test made, leaked; the reply is the call's.
+        let (asked, says) = unsafe {
+            let says = z_reply_is_ok(reply)
+                || z_bytes_len(z_reply_err_payload(z_reply_err(reply))) == SAID.count_bytes();
+            (&*context.cast::<Asked>(), says)
+        };
         asked.replies.fetch_add(1, Ordering::SeqCst);
+        asked.said.fetch_add(usize::from(says), Ordering::SeqCst);
     }
 
     unsafe extern "C" fn on_ended(context: *mut c_void) {
@@ -2248,6 +2375,18 @@ mod models {
     /// # Safety
     /// `session` is an open session of the test's, on a thread of a model's run.
     unsafe fn ask(session: &z_owned_session_t) -> &'static Asked {
+        // SAFETY: the caller's.
+        unsafe { ask_with(session, |_| ()) }
+    }
+
+    /// [`ask`], `state` writing what more the get's options state.
+    ///
+    /// # Safety
+    /// As [`ask`].
+    unsafe fn ask_with(
+        session: &z_owned_session_t,
+        state: impl FnOnce(&mut z_get_options_t),
+    ) -> &'static Asked {
         let asked: &'static Asked = Box::leak(Box::default());
         // SAFETY: the caller's; the context is leaked, every other object made here.
         unsafe {
@@ -2265,6 +2404,7 @@ mod models {
             let mut options: z_get_options_t = std::mem::zeroed();
             z_get_options_default(&mut options);
             options.timeout_ms = GET_TIMEOUT_MS;
+            state(&mut options);
             assert_eq!(
                 z_get(
                     z_session_loan(session),

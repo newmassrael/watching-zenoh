@@ -11,11 +11,24 @@
 //! In every other form the place is a lock of its own, or a flag of the program's one thread: the
 //! proof says nothing, and the place's own doors ([`FaceSite`]) are reached through it as well.
 
-#[cfg(all(wz_one_lock, any(wz_owes_answers, wz_keeps_between, feature = "group")))]
+#[cfg(all(
+    wz_one_lock,
+    any(
+        wz_owes_answers,
+        wz_keeps_between,
+        feature = "group",
+        feature = "app-transport"
+    )
+))]
 use super::super::CoreGuard;
 #[cfg(all(
     wz_send_lock,
-    any(wz_owes_answers, wz_keeps_between, feature = "group")
+    any(
+        wz_owes_answers,
+        wz_keeps_between,
+        feature = "group",
+        feature = "app-transport"
+    )
 ))]
 use super::super::SendHeld;
 use super::*;
@@ -168,7 +181,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     }
 
     /// [`FaceSite::hold_send`], the send let go of before the hold `_key` names ends.
-    #[cfg(any(feature = "group", wz_owes_answers))]
+    #[cfg(any(feature = "group", feature = "app-transport", wz_owes_answers))]
     #[inline(always)]
     pub(super) fn hold_send_under<'h>(
         &'h self,
@@ -239,7 +252,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> cor
 /// of the session held: the session's send lock where the faces share one (`wz_send_lock`), the
 /// session's lock where it keeps every place (`wz_one_lock`), nothing elsewhere. Let go of after
 /// the place.
-#[cfg(any(wz_owes_answers, wz_keeps_between, feature = "group"))]
+#[cfg(any(
+    wz_owes_answers,
+    wz_keeps_between,
+    feature = "group",
+    feature = "app-transport"
+))]
 pub(in crate::engine) struct PlaceTurn<
     's,
     L: CoopLinks + 'static,
@@ -254,10 +272,16 @@ pub(in crate::engine) struct PlaceTurn<
     _of: PhantomData<&'s Session<L, C, Abi>>,
     #[cfg(wz_send_lock)]
     _send: Option<SendHeld<'s>>,
-    #[cfg(all(wz_one_lock, any(wz_owes_answers, feature = "group")))]
+    #[cfg(all(
+        wz_one_lock,
+        any(wz_owes_answers, feature = "group", feature = "app-transport")
+    ))]
     core: CoreGuard<'s, L, C, Abi>,
     // Held alone where nothing asks the turn what the place is taken with ([`Self::key`]).
-    #[cfg(all(wz_one_lock, not(any(wz_owes_answers, feature = "group"))))]
+    #[cfg(all(
+        wz_one_lock,
+        not(any(wz_owes_answers, feature = "group", feature = "app-transport"))
+    ))]
     _core: CoreGuard<'s, L, C, Abi>,
 }
 
@@ -308,15 +332,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             _of: PhantomData,
             #[cfg(wz_send_lock)]
             _send: send,
-            #[cfg(all(wz_one_lock, any(wz_owes_answers, feature = "group")))]
+            #[cfg(all(
+                wz_one_lock,
+                any(wz_owes_answers, feature = "group", feature = "app-transport")
+            ))]
             core: self.lock(),
-            #[cfg(all(wz_one_lock, not(any(wz_owes_answers, feature = "group"))))]
+            #[cfg(all(
+                wz_one_lock,
+                not(any(wz_owes_answers, feature = "group", feature = "app-transport"))
+            ))]
             _core: self.lock(),
         }
     }
 }
 
-#[cfg(any(wz_owes_answers, feature = "group"))]
+#[cfg(any(wz_owes_answers, feature = "group", feature = "app-transport"))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     PlaceTurn<'_, L, C, Abi>
 {
