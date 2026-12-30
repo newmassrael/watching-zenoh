@@ -11831,6 +11831,18 @@ layer_c1pc_capi_pico_engines() {
     # The unit tests of the profile's library on this host. Layer C1p32 runs them for a 32-bit target,
     # which leaves out each one a 64-bit target alone compiles: a length past 32 bits, a layout.
     _runci_leg host-profile-tests --after provision-kconfiglib -- pico_host_profile_tests C1pc --lib
+    # The C ABI's tests over pages that fault until they are committed, which Windows gives every
+    # session's block: there a row laid over pages the open left waiting ends the program, and here
+    # reads as zero, so no other leg sees it. The switch is cargo's word on the command (no feature, so
+    # no library can carry it); the first leg is red in a build that lost it, as one whose environment
+    # names `RUSTFLAGS` does.
+    local commits='build.rustflags=["--cfg","wz_commit_faults"]'
+    _runci_leg commit-faults-switch -- _runci_guarded_test "C1pc the host's pages fault until committed" \
+        cargo test -p wz-host-sync --config "$commits" --target-dir "$WZ_ARTIFACTS/target/commit-faults" \
+        --lib -- a_page_no_one_committed_ends_who_writes_it
+    _runci_leg commit-faults --after provision-kconfiglib,commit-faults-switch -- \
+        pico_host_profile_tests C1pc --config "$commits" --target-dir "$WZ_ARTIFACTS/target/commit-faults" \
+        --features object-pool,link-times --lib --test wz_capi_pico_it
     _runci_leg release-profiles -- _c1pc_release_profiles
     for release in $releases; do
         _runci_leg "clippy-release.$release" --after provision-kconfiglib,release-profiles -- \

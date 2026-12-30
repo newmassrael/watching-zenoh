@@ -781,19 +781,31 @@ impl Turns {
         Ok(engine)
     }
 
-    /// [`Self::open`], the session's arena taken of `memory`.
-    #[cfg(all(
-        feature = "host-pages",
-        feature = "threads",
-        feature = "push",
-        any(target_os = "linux", target_os = "android")
+    /// [`Self::open`], the session's block taken of `storage`.
+    #[cfg(any(
+        all(
+            feature = "host-pages",
+            feature = "threads",
+            feature = "push",
+            any(target_os = "linux", target_os = "android")
+        ),
+        all(
+            wz_rows_late,
+            feature = "memory-rows",
+            unix,
+            feature = "push",
+            any(
+                feature = "threads",
+                all(feature = "liveliness", feature = "multicast-beside-unicast")
+            )
+        )
     ))]
     pub(super) fn open_over(
         &self,
         network: &Arc<Network>,
         member: u8,
         config: crate::tests::Stated,
-        memory: crate::arena::AnyMemory,
+        storage: crate::arena::OpenStorage<impl crate::arena::RegionSet + ?Sized>,
     ) -> Result<EngineHold<WorldMember>, OpenError> {
         let policy = crate::engine::resolve_policy(&config);
         let engine = WorldMember::open_made_in(
@@ -803,10 +815,7 @@ impl Turns {
             config,
             policy,
             crate::OpenKeyIds::none(),
-            crate::arena::OpenStorage {
-                memory,
-                plan: crate::arena::PlanFrom::config(),
-            },
+            storage,
         )?;
         self.members.borrow_mut().push(engine.clone());
         Ok(engine)

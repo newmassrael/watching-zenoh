@@ -138,6 +138,40 @@ mod tests {
         unsafe { release(base, bytes) };
     }
 
+    /// In a build whose pages fault until they are committed, a write to one no one committed ends the
+    /// process that makes it, and one to a page committed by any byte of it stands. The lane of that
+    /// build runs this first, so a build that lost its switch is red, not green over nothing. Turned
+    /// red by a block mapped open, or by a commit of the bytes asked and not of their pages.
+    #[cfg(all(unix, wz_commit_faults))]
+    #[test]
+    fn a_page_no_one_committed_ends_who_writes_it() {
+        let page = page_bytes();
+        let base = reserve_addresses(4 * page).expect("the system has the addresses");
+        let write = |at: usize| {
+            // SAFETY: the child writes one byte of the block, or faults, and ends there with no code
+            // of the test's run; the parent waits for it alone.
+            unsafe {
+                let child = libc::fork();
+                assert!(child >= 0, "a child");
+                if child == 0 {
+                    libc::signal(libc::SIGSEGV, libc::SIG_DFL);
+                    libc::signal(libc::SIGBUS, libc::SIG_DFL);
+                    base.as_ptr().add(at).write_volatile(1);
+                    libc::_exit(0);
+                }
+                let mut ended = 0;
+                assert_eq!(libc::waitpid(child, &mut ended, 0), child);
+                libc::WIFEXITED(ended) && libc::WEXITSTATUS(ended) == 0
+            }
+        };
+        // SAFETY: two bytes of the block, the last of its second page and the first of its third.
+        assert!(unsafe { commit(base.add(2 * page - 1), 2) });
+        let written = [0, page, 2 * page, 3 * page].map(write);
+        assert_eq!(written, [false, true, true, false]);
+        // SAFETY: given back once.
+        unsafe { release(base, 4 * page) };
+    }
+
     /// A block kept is zero up to the host's note at its end, and holds what is written there
     /// while a block kept after it is linked. Turned red by a note laid over the owner's bytes.
     #[test]
