@@ -12287,7 +12287,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Out of line, for the stack, as `Self::dial`.
     #[inline(never)]
     fn lose(&mut self, state: &mut EngineState<L, C, Abi>, at: usize, _ends_session: bool) {
-        // A close left the group before it closes the row (`Session::leave_group_rows`).
+        // A closed session left the group before this (`Session::close_row`).
         #[cfg(feature = "group")]
         if self.is_group() {
             if !state.engine.released {
@@ -17348,6 +17348,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.standing.closes() {
             return false;
         }
+        // A close that found the reader's seat taken left the group to the read in it, which may have
+        // stepped it no more. The leave takes the row's place and the session's lock itself, so it
+        // comes before both.
+        #[cfg(feature = "group")]
+        if slot.rx().group().is_some() && self.lock_called().0.engine.released {
+            self.leave_group_row(face, slot);
+        }
         #[cfg(wz_close_waits_place)]
         let Some(places) = self.places_to_close(face, wait) else {
             return true;
@@ -18151,7 +18158,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 walk.gave = true;
                 return Ok(heard);
             }
-            heard |= self.group_step(face, slot, walk, now_us);
+            // A closed session's group is left with no read before it, which might wait.
+            if self.shut().is_none() {
+                heard |= self.group_step(face, slot, walk, now_us);
+            }
             let looks = now_us >= face.words.read.due.life_us()
                 || slot.rx().group().is_some_and(|pump| pump.brings())
                 || self.shut().is_some();
@@ -18364,7 +18374,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let units = self.step_group(
             face,
             slot,
-            most,
+            Some(most),
             now_us,
             deadline_us,
             #[cfg(not(feature = "threads"))]
@@ -18512,28 +18522,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Leave the group whose session `face`'s row holds, `slot` its read slot, which the caller
-    /// holds: a step of the row whose stop is asked, the walk every step of the row is
+    /// holds: a step of the row that stops the session, the walk every step of the row is
     /// (`Self::step_group`), whose begin tells the group it leaves, and the group let go of after
     /// it. A stop owes its own sends (a batch window's open frames, then the Close), so the step
     /// waits for the row's send place before the session's lock, as every send on the row takes
     /// them, and they leave behind whatever another holder sends there. Out of line: a turn that
     /// finds the session closed before its step and one that finds it closed after, and the
-    /// close's walk of the rows, leave through this one body.
+    /// close's walk of the rows, and the walk that closes the rows of a session its close released,
+    /// leave through this one body: the one place a group's session is stopped at.
     #[cfg(feature = "group")]
     #[inline(never)]
     fn leave_group_row(&self, face: &DirectFace<L, C, Abi>, slot: &mut RowRead<L, C, Abi>) {
         #[cfg(test)]
         self.takes.group_leave_waits.fetch_add(1, Ordering::Relaxed);
-        let stopped = slot.rx().group().map(super::group::GroupPump::ask_stop);
-        if let Some(now_us) = stopped {
-            let _ = self.step_group(
-                face,
-                slot,
-                core::num::NonZeroUsize::MIN,
-                now_us,
-                now_us,
-                false,
-            );
+        let read = slot.rx().group().map(|pump| pump.clock().now_us());
+        if let Some(now_us) = read {
+            let _ = self.step_group(face, slot, None, now_us, now_us, false);
         }
         let_group_go(slot);
     }
@@ -18541,7 +18545,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Leave each group whose session a row holds at the session's close, before it takes the
     /// session's lock: each row's slot taken in the reader's seat, and the row left as its read
     /// would leave it (`Self::leave_group_row`). Where a reader sits in the seat, that read leaves
-    /// the rows, finding the session closed after its step (`Session::look`). A session a step
+    /// the rows, finding the session closed after its step (`Session::look`) or as it closes them
+    /// (`Self::close_row`). A session a step
     /// closed and let go of already (`EngineHalf::released`) has no group to leave.
     #[cfg(feature = "group")]
     pub(super) fn leave_group_rows(&self) {
@@ -18648,12 +18653,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// step before the due waits for nothing: it tries the place, once for all it sends, and one
     /// another holder has leaves its frames to that holder's sends and its beacon to a step at the
     /// due.
+    ///
+    /// With no `most` the step is the leave's (`Self::leave_group_row`): it stops the session, whose
+    /// Close is a send of its own, so the place is held for it. No step finds a stop another thread
+    /// asked meanwhile, which it might hold no place to say.
     #[cfg(feature = "group")]
     fn step_group(
         &self,
         face: &DirectFace<L, C, Abi>,
         slot: &mut RowRead<L, C, Abi>,
-        most: core::num::NonZeroUsize,
+        most: Option<core::num::NonZeroUsize>,
         now_us: u64,
         deadline_us: u64,
         #[cfg(not(feature = "threads"))] leaves: bool,
@@ -18689,7 +18698,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // place, as a step before the due does: a droppable put that meets its hold waits for it
         // (`Self::group_leg`), and a try that meets a sender's hold leaves the frame owed, the
         // group due again within its tick (`group::GroupPump::due_us`).
-        let owes = pump.owes_sends(now_us);
+        let owes = pump.owes_sends(now_us, most.is_none());
         // Ahead of the place and the lock, so no sender waits for what the system is asked.
         let laid_again = pump.look_at_interface(now_us);
         #[cfg(test)]
@@ -18698,6 +18707,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(wz_one_lock))]
         let held = owes.then(|| self.group_row_place(face)).flatten();
+        #[cfg(all(test, feature = "std"))]
+        if let Some(run) = self.takes.group_step_begun.take() {
+            run();
+        }
         #[cfg(feature = "threads")]
         let core = self.lock();
         #[cfg(feature = "connectivity")]
@@ -30116,7 +30129,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.step_group(
             row,
             &mut held.0,
-            core::num::NonZeroUsize::MIN,
+            Some(core::num::NonZeroUsize::MIN),
             now_us,
             now_us.saturating_add(5_000_000),
             true,

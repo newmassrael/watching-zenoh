@@ -1583,16 +1583,4 @@ impl<T: TransportFaces> TransportState<T> {
     ) -> impl Iterator<Item = LinkWait> {
         groups.into_iter().filter_map(GroupRecord::input)
     }
-
-    /// Ask each group's session to stop, so that its next step tells the group it leaves and lets
-    /// the group's link go; whether the session joined any (`group`).
-    #[cfg(feature = "group")]
-    pub fn stop_groups<'g>(groups: impl IntoIterator<Item = &'g GroupOf<T>>) -> bool {
-        let mut joined = false;
-        for group in groups {
-            group.stop();
-            joined = true;
-        }
-        joined
-    }
 }
