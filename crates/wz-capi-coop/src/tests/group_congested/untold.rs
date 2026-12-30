@@ -471,6 +471,73 @@ fn a_close_says_what_its_group_was_never_told() {
     }
 }
 
+/// A token a session that no step of the program's drives declared while the program's stack was full
+/// leaves once, as the session closes, where the program makes room while the close waits; where it
+/// makes none the close ends all the same. The CONTROLs are the token told with room, and nothing taken
+/// while the stack is full. Turned red by a close that waits for the room of its links and not of
+/// its groups (`Session::write_rows_left`).
+#[cfg(feature = "app-transport")]
+#[test]
+fn a_close_waits_for_the_room_the_programs_stack_makes_for_its_group() {
+    use std::sync::atomic::Ordering::SeqCst;
+    use std::sync::Arc;
+    use wz_capi_port::{ListenerAsk, SessionDrive, WireKey};
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::app_link_table::ProgramEvent;
+
+    use super::{each_seed, Sim};
+
+    const KEYS: [&str; 2] = ["demo/untold/standing", "demo/untold/refused"];
+    for makes_room in [true, false] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (socket, transport, member) = super::open_on_program_socket(&sim, false);
+            let step = || {
+                for _ in 0..8 {
+                    SessionDrive::step_once(&*member, 0).expect("the session steps");
+                }
+            };
+            let told = || {
+                let took = socket.took.lock().unwrap();
+                KEYS.map(|key| {
+                    let names = |datagram: &&Vec<u8>| {
+                        let mut texts = datagram.windows(key.len());
+                        texts.any(|bytes| bytes == key.as_bytes())
+                    };
+                    took.iter().filter(names).count()
+                })
+            };
+            let declare = |key: &str| {
+                member
+                    .declare_entity_on_wire(key, WireKey::literal(), None, ListenerAsk::token(()))
+                    .expect("the token is declared");
+            };
+            declare(KEYS[0]);
+            step();
+            assert_eq!(told(), [1, 0], "CONTROL: told as it was declared");
+            socket.full.store(true, SeqCst);
+            declare(KEYS[1]);
+            assert_eq!(told(), [1, 0], "CONTROL: the full stack takes nothing");
+            sim.spend_idle_waits();
+            if makes_room {
+                let socket = Arc::clone(&socket);
+                sim.beside_idle_wait(
+                    || true,
+                    move || {
+                        socket.full.store(false, SeqCst);
+                        let link = socket.link.lock().unwrap().expect("the group was joined");
+                        let _ = transport.event(link, ProgramEvent::Writable);
+                    },
+                );
+            }
+            let began_us = sim.clock().now_us();
+            SessionDrive::close(&*member);
+            assert_eq!(told(), [1, usize::from(makes_room)], "room: {makes_room}");
+            assert!(sim.clock().now_us() > began_us, "CONTROL: the close waited");
+        });
+    }
+}
+
 /// The end of what a session asked its group, a liveliness subscriber's Interest, which its full
 /// socket refuses and keeps none of, is told within the row's tick of the socket's room, once. The
 /// CONTROLs are the same end told at once while the socket has room, and nothing taken while it has
