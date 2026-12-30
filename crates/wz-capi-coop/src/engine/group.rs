@@ -1940,6 +1940,16 @@ impl GroupRow {
         unsafe { (*self.params.get()).as_ref().unwrap_unchecked() }
     }
 
+    /// Whether the group was asked by `id` by this session, and not by a member whose ask it took as
+    /// its own (`GroupFace::takes_anothers`).
+    fn asked_by(&self, id: wz_session_core::wire_id::InterestId) -> bool {
+        use wz_session_core::multicast_dispatch::{group_ask_id, group_asker};
+        // A build that answers no Interest takes none as its own.
+        !cfg!(feature = "interest-answer")
+            || group_asker(id.into()).is_none()
+            || id == group_ask_id(&self.params().zid, id)
+    }
+
     /// Renew the row's cells for a join that begins.
     ///
     /// # Safety
@@ -3428,7 +3438,7 @@ impl<
         };
         let over = table.ends_ask();
         let id = self.cells().asked_returned.at(self.held()).get();
-        if !push.asked_by(id) {
+        if !push.row.asked_by(id) {
             table.note_ask_ended();
             return over;
         }
@@ -3600,7 +3610,7 @@ impl<
         let made = if table.awaits_tokens() { tokens()? } else { 0 };
         let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&push.actions.clock);
         let asked = &self.cells().asked_returned;
-        let own = table.asking() && push.asked_by(asked.at(self.held()).get());
+        let own = table.asking() && push.row.asked_by(asked.at(self.held()).get());
         if !table.takes_anothers(now_ms) {
             return None;
         }
@@ -3920,13 +3930,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             Left::None
         };
         (said, left)
-    }
-
-    /// Whether the group was asked by `id` by this session, and not by a member whose ask it took as
-    /// its own (`GroupFace::takes_anothers`).
-    fn asked_by(&self, id: wz_session_core::wire_id::InterestId) -> bool {
-        use wz_session_core::multicast_dispatch::{group_ask_id, group_asker};
-        group_asker(id.into()).is_none() || id == group_ask_id(&self.row.params().zid, id)
     }
 
     /// The members were answered `since_ms` ago.
@@ -6480,13 +6483,15 @@ impl<
     /// The member whose records are handed under the tag `sender` ended its answer to the Interest
     /// `id`: the last ask of `GroupFace::ask_returned`, or another's, which ends nothing. Whether
     /// it so said again all it declares (`MulticastDispatcher::note_answered`, which `unsaid` is
-    /// for). Under the session's lock, which `held` proves.
+    /// for, and `left` of another member's ask, `MulticastDispatcher::note_anothers_answered`). Under
+    /// the session's lock, which `held` proves.
     pub(super) fn note_answered(
         &self,
         held: Hold<'_>,
         sender: u64,
         id: u64,
         unsaid: impl FnOnce() -> bool,
+        left: impl FnOnce() -> bool,
     ) -> bool {
         let Some((row, table)) = member_row(sender).zip(self.member_table()) else {
             return false;
@@ -6495,9 +6500,10 @@ impl<
         if self.cells().awaits(AWAITS_OWN_ASK) {
             return false;
         }
-        let last = u64::from(self.cells().asked_returned.at(held).get());
-        match last.checked_sub(id) {
-            Some(0) => table.note_answered(row, unsaid),
+        let last = self.cells().asked_returned.at(held).get();
+        match u64::from(last).checked_sub(id) {
+            Some(0) if self.slot.row().asked_by(last) => table.note_answered(row, unsaid),
+            Some(0) => table.note_anothers_answered(row, unsaid, left),
             Some(ahead) if ahead <= u64::from(table.tokens_asked()) => {
                 table.note_tokens_answered(row);
                 false

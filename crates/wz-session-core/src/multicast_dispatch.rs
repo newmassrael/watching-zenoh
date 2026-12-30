@@ -1043,16 +1043,17 @@ impl NodeDebt {
 
     /// The member ended its answer to the last ask: whether that was the whole of what is owed. One
     /// that ended no answer to an ask made ahead of it did not hear that ask. `unsaid` is whether
-    /// its node said a token at another address that it did not at this one. Where the ask for it is
-    /// yet to leave, the last was for none of it.
-    fn answered(&self, unsaid: impl FnOnce() -> bool) -> bool {
+    /// its node said a token at another address that it did not at this one, and `left`, asked of an
+    /// answer with nothing of it lost, whether it is none of the whole all the same. Where the ask for
+    /// it is yet to leave, the last was for none of it.
+    fn answered(&self, unsaid: impl FnOnce() -> bool, left: impl FnOnce() -> bool) -> bool {
         if self.is(Self::NOW) {
             return false;
         }
         if self.why() & Self::WHY_BESIDE != 0 && self.at() == Self::OWED && !unsaid() {
             self.set_tokens(0);
         }
-        let whole = self.at() == Self::OWED && self.tokens() == 0;
+        let whole = self.at() == Self::OWED && self.tokens() == 0 && !left();
         let to = if whole { Self::HEARD } else { Self::HOLED };
         if whole {
             // The beats of a subscriber's ask go on.
@@ -1418,6 +1419,10 @@ impl NextAsk {
     const RESUMED: u8 = 1 << 3;
     /// One made, in the bits of how many were.
     const MADE: u8 = 1 << 4;
+    const MADES: u8 = 0b111 << 4;
+    /// The next is this session's own, whatever the others ask
+    /// ([`MulticastDispatcher::note_anothers_answered`]).
+    const OWN: u8 = 1 << 7;
     /// How many pauses there are before the longest, a beat.
     const PAUSES: u8 = 5;
 
@@ -1439,7 +1444,7 @@ impl NextAsk {
     }
 
     fn made(&self) -> u8 {
-        self.word.load(Ordering::Relaxed) / Self::MADE
+        (self.word.load(Ordering::Relaxed) & Self::MADES) / Self::MADE
     }
 
     /// The part of the lease `lease_ms` the word counts in: its reach is four leases either way.
@@ -1488,7 +1493,7 @@ impl NextAsk {
         }
         let since_ms = now_ms.saturating_sub(self.at_ms(now_ms, lease_ms));
         if since_ms > (lease_ms / NodeDebt::PAUSE_OF_LEASE).saturating_mul(2) {
-            self.has(!(Self::MADE - 1), false);
+            self.has(Self::MADES, false);
         }
     }
 
@@ -1513,7 +1518,7 @@ const _: () = {
         assert!(NextAsk::pause_ms(made + 1, beat_ms) == twice);
         made += 1;
     }
-    assert!(NextAsk::PAUSES as u32 * NextAsk::MADE as u32 <= u8::MAX as u32);
+    assert!(NextAsk::PAUSES * NextAsk::MADE <= NextAsk::MADES);
 };
 
 /// The JOIN a session owes the members it met since its last left: one debt, however many they are.
@@ -4315,12 +4320,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// Another member asked the group at `now_ms` for what this session would ask: whether the ask is
     /// taken as this session's own, whose answers end what the members owe it as theirs do
     /// ([`Self::note_asked`]). Where one is wanted, or the last is long enough ago that a beat of the
-    /// lease has the next made soon: an ask whose answers are on their way is not given up for it.
+    /// lease has the next made soon: an ask whose answers are on their way is not given up for it, nor
+    /// is one that is to end what another's could not ([`Self::note_anothers_answered`]).
     pub fn takes_anothers(&self, now_ms: u64) -> bool {
         let lease_ms = self.config.lease_ms;
         let half_ms = lease_ms / (2 * NodeDebt::PAUSE_OF_LEASE);
         let soon = now_ms.saturating_add(half_ms) >= self.asks_from_ms;
-        let takes = self.owes() && (soon || self.asks_returned());
+        let own = self.owes_join.next.is(NextAsk::OWN);
+        let takes = !own && self.owes() && (soon || self.asks_returned());
         if takes {
             self.owes_join.next.makes(now_ms, lease_ms);
         }
@@ -4584,7 +4591,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             return self.owes_join.again.tells();
         }
         if !self.owes() {
-            self.owes_join.next.has(EITHER, false);
+            self.owes_join.next.has(EITHER | NextAsk::OWN, false);
             return self.owes_join.again.tells();
         }
         let lease_ms = self.config.lease_ms;
@@ -4698,7 +4705,36 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// declares no more. `unsaid` is whether its node said a token at another address it stands at
     /// that it did not at this one, asked for only of a member met beside one.
     pub fn note_answered(&self, row: usize, unsaid: impl FnOnce() -> bool) -> bool {
-        let whole = self.debt_at(row).is_some_and(|debt| debt.answered(unsaid));
+        self.answered(row, unsaid, || false)
+    }
+
+    /// As [`Self::note_answered`], where the last ask was another member's
+    /// ([`Self::takes_anothers`]). Its answer may have begun ahead of this session's hearing the ask,
+    /// so what it left out may stand yet: where `left`, whether it left out any that the member is held
+    /// to declare, it ends nothing, and this session asks next by itself.
+    pub fn note_anothers_answered(
+        &self,
+        row: usize,
+        unsaid: impl FnOnce() -> bool,
+        left: impl FnOnce() -> bool,
+    ) -> bool {
+        self.answered(row, unsaid, || {
+            let left = left();
+            if left {
+                (self.owes_join.next).has(NextAsk::WANTED | NextAsk::OWN, true);
+            }
+            left
+        })
+    }
+
+    fn answered(
+        &self,
+        row: usize,
+        unsaid: impl FnOnce() -> bool,
+        left: impl FnOnce() -> bool,
+    ) -> bool {
+        let debt = self.debt_at(row);
+        let whole = debt.is_some_and(|debt| debt.answered(unsaid, left));
         #[cfg(feature = "group-key-form")]
         if whole && (self.key_list.as_ref()).is_some_and(|list| list.forms().asks_keys) {
             if let Some(slot) = self.standing_at(row) {
@@ -8423,6 +8459,42 @@ mod tests {
         d.note_tokens_answered(0);
         assert!(d.note_answered(0, || true), "CONTROL: the whole of it");
         assert!(!d.takes_anothers(100_003), "nothing is owed any more");
+    }
+
+    /// An answer to another member's ask that left something out, which the member may have said ahead
+    /// of the ask's hearing, ends nothing: the session's own ask leaves next, however often the others
+    /// ask, and its answer ends what is owed. The CONTROLs are the same answer that left nothing out,
+    /// which ends it, and another's ask taken anew after the session's own. Turned red by one that ends
+    /// what is owed (`NodeDebt::answered`), or by another's ask taken in the place of the session's own
+    /// (`MulticastDispatcher::takes_anothers`).
+    #[test]
+    fn anothers_answer_that_left_something_out_has_the_session_ask_by_itself() {
+        for left in [false, true] {
+            let mut d = running_dispatcher::<2>(8_000);
+            d.ingest_join(ZID_A, SRC_A, sn0(), 0);
+            assert_eq!(d.sweep(100_000), 1, "its lease ran out");
+            d.ingest_join(ZID_A, SRC_A, sn0(), 100_000);
+            assert!(d.takes_anothers(100_001), "CONTROL: wanted");
+            d.note_asked(1, 1);
+            d.note_tokens_answered(0);
+            assert_eq!(d.note_anothers_answered(0, || true, || left), !left);
+            assert_eq!(d.asks_returned(), left);
+            if !left {
+                assert!(!d.takes_anothers(200_000), "nothing is owed any more");
+                continue;
+            }
+            assert!(!d.takes_anothers(200_000), "its own is next");
+            let mut now_ms = 200_000;
+            while !d.takes_ask(now_ms, &ZID_B) {
+                now_ms += 1;
+                assert!(now_ms < 202_000, "within a beat of the lease or two");
+            }
+            d.note_asked(1, 1);
+            assert!(d.takes_anothers(now_ms + 8_000), "CONTROL: owed still");
+            d.note_asked(1, 1);
+            d.note_tokens_answered(0);
+            assert!(d.note_answered(0, || true), "the whole of it");
+        }
     }
 
     /// The asks of a session's group are named by whose they are, one after another by ids one after

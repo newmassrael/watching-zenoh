@@ -2901,10 +2901,18 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     false
                 }
             };
-            if group
-                .notes
-                .note_answered(super::group::lock_held(core), sender, id, unsaid)
-            {
+            let notes = &group.notes;
+            let left = || {
+                let member = wz_session_core::wire_id::sender_tag(sender);
+                let beside = |after: &u64| {
+                    let after = if *after == member { 0 } else { *after };
+                    notes.next_beside(member, after)
+                };
+                core::iter::successors(Some(member), beside)
+                    .any(|member| super::registry::leaves_unheard(&core.faces, at, member))
+            };
+            let held = super::group::lock_held(core);
+            if notes.note_answered(held, sender, id, unsaid, left) {
                 group.answered =
                     u32::try_from(wz_session_core::wire_id::sender_tag(sender)).unwrap_or_default();
             }
