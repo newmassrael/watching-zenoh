@@ -1103,7 +1103,7 @@ jobs:
   # reuses its last pass.
   #
   # Its apt list: valgrind, which zenoh-pico's leak script runs its programs under; the cmake that
-  # builds zenoh-pico's control and Mbed TLS is the runner image's. The router is the one the `interop`
+  # builds zenoh-pico's control and Mbed TLS is the runner image's. The router is the one the `router`
   # job of ci.yml built at the pin and cached; the run provides Mbed TLS and kconfiglib itself.
   #
   # NO BUDGET GATE YET, on the precedent of `pico-client-only`: the hosted runs are the
@@ -1154,15 +1154,15 @@ jobs:
 
       - name: Install the Rust toolchain the pinned zenoh release declares
         # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
-        # read from the release record, as the interop job reads it.
+        # read from the release record, as the router job reads it.
         run: |
           set -euo pipefail
           channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
           echo "zenoh's pinned release declares $channel"
           rustup toolchain install "$channel" --profile minimal
 
-      - name: Restore the zenohd the interop job built
-        # A READER of the entry `interop` of ci.yml saves: its paths and its key, whole, since a cache
+      - name: Restore the zenohd the router job built
+        # A READER of the entry `router` of ci.yml saves: its paths and its key, whole, since a cache
         # is found by both. Where none is kept the lane below builds the router as that job does,
         # and nothing here saves it.
         uses: actions/cache/restore@v4
@@ -1703,15 +1703,15 @@ jobs:
 
       - name: Install the Rust toolchain the pinned zenoh release declares
         # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
-        # read from the release record, as the interop job reads it.
+        # read from the release record, as the router job reads it.
         run: |
           set -euo pipefail
           channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
           echo "zenoh's pinned release declares $channel"
           rustup toolchain install "$channel" --profile minimal
 
-      - name: Restore the zenohd the interop job built
-        # A READER of the entry `interop` of ci.yml saves, as `pico-upstream-linux` reads it: the
+      - name: Restore the zenohd the router job built
+        # A READER of the entry `router` of ci.yml saves, as `pico-upstream-linux` reads it: the
         # router a test here asks for is then the tree's own, and is built only where none is kept.
         uses: actions/cache/restore@v4
         with:
@@ -1815,15 +1815,15 @@ jobs:
 
       - name: Install the Rust toolchain the pinned zenoh release declares
         # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
-        # read from the release record, as the interop job reads it.
+        # read from the release record, as the router job reads it.
         run: |
           set -euo pipefail
           channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
           echo "zenoh's pinned release declares $channel"
           rustup toolchain install "$channel" --profile minimal
 
-      - name: Restore the zenohd the interop job built
-        # A READER of the entry `interop` of ci.yml saves, as `pico-upstream-linux` reads it: the
+      - name: Restore the zenohd the router job built
+        # A READER of the entry `router` of ci.yml saves, as `pico-upstream-linux` reads it: the
         # router a test here asks for is then the tree's own, and is built only where none is kept.
         uses: actions/cache/restore@v4
         with:
@@ -1923,15 +1923,15 @@ jobs:
 
       - name: Install the Rust toolchain the pinned zenoh release declares
         # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
-        # read from the release record, as the interop job reads it.
+        # read from the release record, as the router job reads it.
         run: |
           set -euo pipefail
           channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
           echo "zenoh's pinned release declares $channel"
           rustup toolchain install "$channel" --profile minimal
 
-      - name: Restore the zenohd the interop job built
-        # A READER of the entry `interop` of ci.yml saves, as `pico-upstream-linux` reads it: the
+      - name: Restore the zenohd the router job built
+        # A READER of the entry `router` of ci.yml saves, as `pico-upstream-linux` reads it: the
         # router a test here asks for is then the tree's own, and is built only where none is kept.
         uses: actions/cache/restore@v4
         with:
@@ -2447,15 +2447,15 @@ jobs:
 
       - name: Install the Rust toolchain the pinned zenoh release declares
         # scripts/build-zenohd.sh builds the router with this channel and refuses another; it is
-        # read from the release record, as the interop job reads it.
+        # read from the release record, as the router job reads it.
         run: |
           set -euo pipefail
           channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
           echo "zenoh's pinned release declares $channel"
           rustup toolchain install "$channel" --profile minimal
 
-      - name: Restore the zenohd the interop job built
-        # A READER of the entry `interop` of ci.yml saves, as `pico-upstream-linux` reads it: the
+      - name: Restore the zenohd the router job built
+        # A READER of the entry `router` of ci.yml saves, as `pico-upstream-linux` reads it: the
         # router a test here asks for is then the tree's own, and is built only where none is kept.
         uses: actions/cache/restore@v4
         with:
@@ -3236,6 +3236,11 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
+      - name: Set up Python (the parser of Python is held to CPython 3.12's own)
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: .github/python-version
+
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
@@ -3601,8 +3606,8 @@ jobs:
           path: target/zenohd-shm
           key: ${{ steps.zenohd-shm-cache.outputs.cache-primary-key }}
 
-      - name: Restore the zenohd the interop job built
-        # A READER of the entry `interop` of ci.yml saves: its paths and its key, whole, since a cache
+      - name: Restore the zenohd the router job built
+        # A READER of the entry `router` of ci.yml saves: its paths and its key, whole, since a cache
         # is found by both. One leg of Layer C1cc dials this router; where none is kept the lane
         # builds it as that job does, and it is saved after the lane.
         id: zenohd-cache
