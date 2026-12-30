@@ -204,7 +204,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _core = self.lock_called();
         let mut taken = 0_u32;
         for (_, face) in self.owed_rows() {
-            let mut held = match hold_written(face, false) {
+            let mut held = match wz_runtime_coop::faces::hold_written(face, false) {
                 Lend::Lent(held) => held,
                 Lend::Held => return None,
                 Lend::Empty => continue,
