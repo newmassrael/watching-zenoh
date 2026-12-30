@@ -373,7 +373,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand the liveliness subscribers the tokens of the group's member tagged `member`, of the face at
     /// `at`, that its loss told gone, as ones that are there again: it goes on in the life it said them
-    /// in, and sent nothing since that this node did not hear.
+    /// in, and sent nothing since that this node did not hear, or says its tokens again to no ask.
     #[cfg(all(feature = "liveliness", feature = "group"))]
     #[cold]
     #[inline(never)]

@@ -3777,7 +3777,7 @@ impl MemberAsk<'_> {
     }
 
     /// The kinds it asks for, the bits of `InterestKinds`.
-    #[cfg(feature = "interest-answer")]
+    #[cfg(any(feature = "interest-answer", feature = "liveliness"))]
     pub(super) fn kinds(&self) -> u8 {
         let kind = |asked, kind: InterestKinds| if asked { kind.bits() } else { 0 };
         kind(self.keyexprs, InterestKinds::KEYEXPRS)
@@ -4291,6 +4291,13 @@ impl MemberAnswer<'_, '_> {
         }
     }
 
+    /// The ask the tokens said in answer to this one name, `None` where they name none.
+    #[cfg(feature = "liveliness")]
+    fn named_ask(&self) -> Option<u64> {
+        let (id, kinds) = (self.asked.id, self.asked.kinds());
+        (!wz_session_core::interest_build::says_tokens_unnamed(id, kinds)).then_some(id)
+    }
+
     fn entity(&mut self, met: Met<'_>) {
         let what = met.kind.on_group(met.complete);
         let reply = self
@@ -4304,6 +4311,8 @@ impl MemberAnswer<'_, '_> {
                     announced,
                     met.key,
                     self.asked.id,
+                    #[cfg(feature = "liveliness")]
+                    self.named_ask(),
                 )
             });
         if let Some(reply) = reply {
@@ -4322,7 +4331,8 @@ impl MemberAnswer<'_, '_> {
 }
 
 /// The answer to Interest `interest_id` that declares the entity a group is told as `what`, by
-/// `id` on `keyexpr`, written in `form`: `None` for a kind this build keeps no row of.
+/// `id` on `keyexpr`, written in `form`: `None` for a kind this build keeps no row of. That of a
+/// token names `token_ask` for the Interest.
 #[cfg(feature = "group")]
 fn entity_reply(
     form: wz_session_core::policy::DeclareQosExt,
@@ -4330,6 +4340,7 @@ fn entity_reply(
     id: u64,
     keyexpr: &str,
     interest_id: u64,
+    #[cfg(feature = "liveliness")] token_ask: Option<u64>,
 ) -> Option<MulticastReply<'_>> {
     match what {
         GroupDeclaration::Subscriber => Some(MulticastReply::Declaration(
@@ -4355,7 +4366,7 @@ fn entity_reply(
             LentDeclaration::TokenReply {
                 token_id: id,
                 keyexpr,
-                interest_id,
+                interest_id: token_ask,
             },
             form,
         )),
