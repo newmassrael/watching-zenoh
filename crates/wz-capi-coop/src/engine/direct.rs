@@ -27564,6 +27564,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .is_some_and(|face| self.answers_owed.take_room(&face.words.owes))
     }
 
+    /// A look for the room of a link, for an answer kept past the table, that is under way until what this
+    /// gives goes.
+    #[cfg(all(test, feature = "replay-cache", wz_owes_answers))]
+    pub(crate) fn looks_for_room(&self) -> impl Drop + '_ {
+        self.answered.takes_room()
+    }
+
     /// Have the reader of each link whose Requests wait look at them again, a run that went on with an
     /// answer having returned. Not of a link whose room is asked for still, by an answer that goes on
     /// there: that room brings the look (`Self::ask_room`), and one before it finds the Requests waiting and
