@@ -35,6 +35,14 @@ use crate::{CloseUnsettled, CoopConfig, CoopLinks, EngineHold, Session};
     wz_peer_progress
 ))]
 mod stopped_peer;
+// The order in which what a peer sent behind a query that waits is handed on.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    wz_owes_answers
+))]
+mod line_in_order;
 
 /// Declare a queryable on `keyexpr` whose callback is `answer`, handed the session, which the
 /// queryable reaches without holding it, the query and its row.
