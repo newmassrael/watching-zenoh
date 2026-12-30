@@ -18593,6 +18593,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         Some(self.key_table_reading())
     }
 
+    /// Take the peer's declaration of a subscriber on `key`, named whole, by which a peer vouched for
+    /// over a link that may lose a declaration shows that it holds no dictionary
+    /// (`crate::shared_key_ids::LinkKeys::hear_key_whole`): as [`Self::hear_key_declared`].
+    #[cfg(feature = "shared-key-ids")]
+    pub fn hear_key_whole(&self, key: &str) -> Option<crate::driver_loop::KeyTableReading> {
+        if !self.with_facts(|facts| facts.link_keys.hear_key_whole(key)) {
+            return None;
+        }
+        crate::diag_warn!(
+            target: crate::diag::LINK_TARGET,
+            "{} declared a subscriber on a key of the dictionary by its text: the link reads no id \
+             in the dictionary",
+            crate::diag::PeerId(self.peer_session_zid().as_deref())
+        );
+        Some(self.key_table_reading())
+    }
+
     /// Whether the peer announced the key table the build was made with
     /// (`Self::admit_peer_key_table`): `false` until an Init that did is admitted.
     #[cfg(feature = "static-key-ids")]

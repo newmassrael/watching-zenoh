@@ -2083,17 +2083,18 @@ impl LinkKeys {
         self.loses |= loses;
     }
 
-    /// Whether an id the peer declared no key by is read in the dictionary: where the peer
-    /// announced the same one, or is vouched for ([`Self::vouches`]). Any other peer numbers its own
-    /// keys, from 1 as every dictionary may, so an id whose declaration was lost would be read as a
-    /// key the peer did not name.
+    /// Whether an id the peer declared no key by is read in the dictionary in a message of any kind:
+    /// where the peer announced the same one, or is vouched for ([`Self::vouches`]) over a link that
+    /// loses nothing. Any other peer numbers its own keys, from 1 as every dictionary may, so an id
+    /// whose declaration was lost would be read as a key the peer did not name.
     #[cfg(feature = "shared-key-ids")]
     pub fn reads_by_ids(&self) -> bool {
-        self.peer == PeerIds::Same || self.vouches()
+        self.peer == PeerIds::Same || (self.vouches() && !self.loses)
     }
 
     /// Which ids of the peer's messages, that no declaration names, are read in the dictionary: every
-    /// one where the peer holds it ([`Self::reads_by_ids`]), and those of this node's own space
+    /// one where the peer holds it ([`Self::reads_by_ids`]), those of what it declares alone where it
+    /// is vouched for over a link that may lose a declaration, and those of this node's own space
     /// whatever the peer numbers its keys: it answers by the ids it was declared
     /// ([`Self::owes_entry`]).
     #[cfg(feature = "shared-key-ids")]
@@ -2102,8 +2103,28 @@ impl LinkKeys {
         match self.ids {
             None => DictionaryRead::Unread,
             Some(_) if self.reads_by_ids() => DictionaryRead::Every,
+            Some(_) if self.vouches() => DictionaryRead::Said,
             Some(_) => DictionaryRead::Ours,
         }
+    }
+
+    /// Take the peer's declaration of a subscriber on `key`, named whole: whether the peer is known
+    /// from this one on to number keys of its own, as it was vouched for ([`Self::vouches`]) over a
+    /// link that may lose a declaration and the dictionary names the key. A node of the dictionary
+    /// that never announces it names each of its keys by its id there, and a peer that numbers its own
+    /// may have lost the declaration that would have said so ([`Self::hear_key_declared`]).
+    #[cfg(feature = "shared-key-ids")]
+    pub fn hear_key_whole(&mut self, key: &str) -> bool {
+        let against = self.loses
+            && self.vouches()
+            && self
+                .ids
+                .as_ref()
+                .is_some_and(|ids| ids.id_of(key).is_some());
+        if against {
+            self.peer = PeerIds::Numbers;
+        }
+        against
     }
 
     /// Whether the dictionary is taken to be the peer's on the deployment's word alone: the link is

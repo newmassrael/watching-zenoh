@@ -8999,7 +8999,7 @@ impl<
                     InboundFace::Held(s) => s,
                     InboundFace::SourceOnly | InboundFace::Gone => return None,
                 };
-                keyexpr_of(s.key_spaces())
+                keyexpr_of(s.key_spaces().in_declarations())
                     .and_then(|text| held_declared_key(self.policy.router_declared_key(), text))
                     .map(|key| Declared::Face(self.tables.keys.hashed_owned(key)))
             }
@@ -9128,7 +9128,7 @@ impl<
             };
             let keyexpr = held_declared_key(
                 self.policy.router_declared_key(),
-                keyexpr_of(s.key_spaces())?,
+                keyexpr_of(s.key_spaces().in_declarations())?,
             )?;
             (s.runtime.peer_zid, s.facts.link, keyexpr)
         };
@@ -9948,7 +9948,9 @@ impl<
                 Some(
                     body.keyexpr
                         .as_option()
-                        .and_then(|w| resolve_wireexpr_in(&w.body, s.key_spaces()))
+                        .and_then(|w| {
+                            resolve_wireexpr_in(&w.body, s.key_spaces().in_declarations())
+                        })
                         .and_then(into_canon_form)?,
                 )
             } else {

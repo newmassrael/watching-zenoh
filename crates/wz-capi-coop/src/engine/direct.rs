@@ -571,6 +571,12 @@ pub(crate) trait RecordActions {
         key: &str,
     ) -> Option<wz_session_core::driver_loop::KeyTableReading>;
 
+    /// Tell the face's session of the subscriber its peer declared on `key`, named whole
+    /// (`SessionLinkActions::hear_key_whole`): as [`Self::hear_key_declared`]. Asked over a link that
+    /// may lose a declaration ([`Self::loses_declarations`]).
+    #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
+    fn hear_key_whole(&self, key: &str) -> Option<wz_session_core::driver_loop::KeyTableReading>;
+
     /// The face's peer as the session's ingress rules read it, `None` for a face they do not
     /// govern.
     #[cfg(feature = "interceptors")]
@@ -657,6 +663,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
         key: &str,
     ) -> Option<wz_session_core::driver_loop::KeyTableReading> {
         LinkActions::hear_key_declared(self, id, key)
+    }
+
+    #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
+    fn hear_key_whole(&self, key: &str) -> Option<wz_session_core::driver_loop::KeyTableReading> {
+        LinkActions::hear_key_whole(self, key)
     }
 
     #[cfg(feature = "interceptors")]
@@ -781,6 +792,14 @@ where
     ) -> Option<wz_session_core::driver_loop::KeyTableReading> {
         match self {
             FaceSink::Link(link) => link.hear_key_declared(id, key),
+            _ => None,
+        }
+    }
+
+    #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
+    fn hear_key_whole(&self, key: &str) -> Option<wz_session_core::driver_loop::KeyTableReading> {
+        match self {
+            FaceSink::Link(link) => link.hear_key_whole(key),
             _ => None,
         }
     }
@@ -3627,7 +3646,33 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             }
         }
         self.tell_refused(core, declare, came.refused());
+        #[cfg(feature = "shared-key-ids")]
+        let came = came | self.hear_key_whole(core, declare);
         came.moved()
+    }
+
+    /// What a subscriber the peer of a link that may lose a declaration declared, its key named whole,
+    /// says of the dictionary its link is read in (`RecordActions::hear_key_whole`): as
+    /// `Self::hear_key_declared`.
+    #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
+    #[inline(always)]
+    fn hear_key_whole(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        declare: LentDeclare<'_, '_, '_>,
+    ) -> wz_session_core::declare::remote::DeclareCame {
+        use wz_session_core::declare::remote::DeclareCame;
+        let answer = &self.records.answer;
+        let spelt = declare
+            .subscriber_spelt_out()
+            .filter(|_| answer.loses_declarations());
+        let Some(reading) = spelt.and_then(|key| answer.hear_key_whole(key)) else {
+            return DeclareCame::NOTHING;
+        };
+        core.hand()
+            .control()
+            .read_ids_by(self.records.face, reading);
+        DeclareCame::moving(true)
     }
 
     /// Tell the log of a declaration the face's rows `refused`.
@@ -4250,12 +4295,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let face = self.records.face;
         let rules = &self.engine.ingress;
+        let loses = self.records.answer.loses_declarations();
+        let admission = |core: &mut EngineState<L, C, Abi>| {
+            let came = super::ingress::admission(rules, core, face, facts, peer);
+            if loses && came == wz_session_core::driver_loop::Admission::Drop {
+                self.engine.refused_unread(core, face, facts);
+            }
+            came
+        };
         #[cfg(feature = "threads")]
         if let Some(held) = self.held.as_mut() {
-            return super::ingress::admission(rules, &mut held.0, face, facts, peer);
+            return admission(&mut held.0);
         }
         match self.engine.live() {
-            Some(mut held) => super::ingress::admission(rules, &mut held.0, face, facts, peer),
+            Some(mut held) => admission(&mut held.0),
             // A closed session hands no record out.
             None => wz_session_core::driver_loop::Admission::Drop,
         }
@@ -23011,6 +23064,47 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             && core.hand().composed_key_len(face, tag, parts).is_none()
         {
             self.number_unread(core, face, tag, Some(parts.id), Unread::Message);
+        }
+    }
+
+    /// The rules refused the message of face `face` whose facts are `facts`: where it named its key by
+    /// a number nobody said the key of, which no rule could judge, it goes on to
+    /// [`Self::number_unread`].
+    #[cfg(feature = "interceptors")]
+    #[cold]
+    #[inline(never)]
+    fn refused_unread(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        face: HeldFace,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) {
+        use wz_session_core::judged::{JudgedKey, JudgedKind};
+        let Some(JudgedKey::Wire {
+            id,
+            suffix,
+            senders,
+        }) = facts.key()
+        else {
+            return;
+        };
+        let parts = wz_session_core::wireexpr_resolve::ViewedParts {
+            id,
+            suffix,
+            senders,
+        };
+        let unread = senders && id != 0 && core.hand().composed_key_len(face, 0, &parts).is_none();
+        match facts.kind() {
+            _ if !unread => {}
+            #[cfg(any(feature = "push", feature = "queryable", feature = "query"))]
+            JudgedKind::Push(_) | JudgedKind::Request(_) | JudgedKind::Response(_) => {
+                self.number_unread(core, face, 0, Some(id), Unread::Message);
+            }
+            #[cfg(feature = "declare")]
+            JudgedKind::Declare { .. } => {
+                self.number_unread(core, face, 0, Some(id), Unread::Declaration(None));
+            }
+            _ => {}
         }
     }
 
