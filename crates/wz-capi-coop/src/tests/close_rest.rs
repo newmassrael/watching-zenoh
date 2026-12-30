@@ -26,8 +26,8 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::sim::{
-    is_turning, turn_beside, write_beside, Beside, IpEngine, SetClock, Sim, StandIn, SESSION_HOST,
-    SPOKEN_KEEP_ALIVE, STAND_IN_AT,
+    is_turning, speak_beside, turn_beside, write_beside, Beside, IpEngine, SetClock, Sim, StandIn,
+    SESSION_HOST, SPOKEN_KEEP_ALIVE, STAND_IN_AT,
 };
 use super::{client_config, config_zid, warnings, CatchAll, ROUTER_ZID};
 use crate::{CoopConfig, EngineHold};
@@ -192,6 +192,21 @@ fn read_slowly(sim: &Sim, peer: Rc<StandIn>, every_ms: u64, until_ms: u64) -> Be
     })
 }
 
+/// Have the peer whose stream ends at `at` say each `every_ms` of the world's clock from now on that
+/// it lives, whether or not it reads: a node whose program holds the thread that reads while another
+/// thread sends its KeepAlives.
+fn speaks_on(sim: &Sim, at: SocketAddr, every_ms: u64) -> Beside {
+    let clock = sim.clock();
+    let next_us = Cell::new(clock.now_us());
+    sim.beside_each_turn(move || {
+        let now_us = clock.now_us();
+        if now_us >= next_us.get() {
+            next_us.set(now_us + every_ms * 1_000);
+            speak_beside(at);
+        }
+    })
+}
+
 /// How long the close of `engine` took by the world's clock, in milliseconds.
 fn closed_in_ms(clock: &SetClock, engine: &IpEngine) -> u64 {
     let from = clock.now_us();
@@ -316,6 +331,61 @@ fn a_peer_that_stopped_before_the_close_is_waited_for_from_there() {
         let took_ms = closed_in_ms(&clock, &engine);
         assert!(
             (holds_ms..holds_ms + 10).contains(&took_ms),
+            "{case}: closed in {took_ms} ms"
+        );
+    }
+}
+
+/// Scene A of a close behind a full link: a put that may not be dropped waited in vain for a peer that
+/// takes nothing and says all the while that it lives, for longer than the lease the peer said and for
+/// less, and the close behind it waits for the peer all the same: every put the session took reaches
+/// it, and the Close behind them. The CONTROLs are that wait and the link, which stands after it.
+/// The session opened long after its clock began to count, as on a host.
+/// Turned red by a close that reads when its peer last spoke on its clock's own epoch and not on its
+/// session's (`Session::tell_silences`), which counts the peer's silence from the last byte it took.
+#[test]
+fn scene_a_a_close_behind_a_refused_put_waits_for_a_peer_that_speaks() {
+    const HOST_UP_MS: u64 = 1_000_000;
+    const PUT_MS: u64 = 5_000;
+    const STOPS_MS: u64 = 2_000;
+    const SPEAKS_EACH_MS: u64 = 200;
+    for lease_ms in [1_000, 4_000, 10_000] {
+        let case = format!("lease {lease_ms}");
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        sim.clock().advance_ms(HOST_UP_MS);
+        let (router, engine) = dialled_with(&sim, lease_ms, |config| {
+            let mut config = queued_for_slow_peers(config);
+            config.tx_queue.wait_before_close_us = PUT_MS * 1_000;
+            config
+        });
+        sim.reset_takes_unread();
+        sim.bound_streams(WINDOW);
+        router.freeze();
+        let clock = sim.clock();
+        let from_us = clock.now_us();
+        let took = (0..MOST)
+            .take_while(|&n| put(&engine, n, 700, &blocking()))
+            .count();
+        assert!((1..MOST).contains(&took), "CONTROL {case}: {took} taken");
+        let waited_ms = (clock.now_us() - from_us) / 1_000;
+        assert_eq!(waited_ms, PUT_MS, "CONTROL {case}: the last put waited");
+        // The session's reader hears the peer as the put gives up.
+        let _speaks = speaks_on(&sim, STAND_IN_AT, SPEAKS_EACH_MS);
+        turn_beside();
+        SessionDrive::step_once(&*engine, 0).expect("the session steps");
+        assert_eq!(engine.faces_up(), 1, "CONTROL {case}: the link stands");
+        let _reads = read_again(&sim, vec![Rc::clone(&router)], STOPS_MS);
+        let took_ms = closed_in_ms(&clock, &engine);
+        router.thaw();
+        sim.turns_to_rest();
+        let sent: Vec<u32> = (0..).take(took).collect();
+        assert_eq!(heard(&router), sent, "{case}, closed in {took_ms} ms");
+        assert!(
+            router.seen(|seen| seen.read_a_close),
+            "{case}, closed in {took_ms} ms"
+        );
+        assert!(
+            (STOPS_MS..LINGER_MS).contains(&took_ms),
             "{case}: closed in {took_ms} ms"
         );
     }
