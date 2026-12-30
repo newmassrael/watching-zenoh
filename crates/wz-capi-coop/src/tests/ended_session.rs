@@ -421,12 +421,13 @@ fn a_session_its_links_ended_is_let_go_of_at_its_close() {
     });
 }
 
-/// A session whose close was called and waits still reads closed to its program, by its doors and by
-/// its phase, while nothing of it has ended: what it holds is not let go of, and what of it runs goes
+/// A session whose close was called and waits still reads closed to its program and closing by its
+/// phase, while nothing of it has ended: what it holds is not let go of, and what of it runs goes
 /// on, a step of it among them, until the close is past its waits. The CONTROL is the open session.
 /// Turned red by a session that reads closed only as it ends (`Session::is_closed` read as
-/// `Session::has_ended`), or one that ends as its close is called (`Session::has_ended` read as
-/// `Session::is_closed`).
+/// `Session::has_ended`), one that ends as its close is called (`Session::has_ended` read as
+/// `Session::is_closed`), or a phase that says the session ended while its close waits
+/// (`Session::phase` reading `Session::is_closed`).
 #[test]
 fn a_session_whose_close_waits_reads_closed_and_has_not_ended() {
     each_seed(|seed| {
@@ -456,8 +457,8 @@ fn a_session_whose_close_waits_reads_closed_and_has_not_ended() {
         #[cfg(feature = "session-state")]
         assert_eq!(
             client.phase(),
-            crate::SessionPhase::Closed,
-            "seed {seed:#x}: the phase says what the door says"
+            crate::SessionPhase::Closing,
+            "seed {seed:#x}: what of it runs may run still"
         );
         assert!(
             SessionDrive::step_once(&*client, 0).is_ok(),
@@ -468,6 +469,12 @@ fn a_session_whose_close_waits_reads_closed_and_has_not_ended() {
             marks(),
             (true, true, true, true),
             "seed {seed:#x}: past its waits"
+        );
+        #[cfg(feature = "session-state")]
+        assert_eq!(
+            client.phase(),
+            crate::SessionPhase::Closed,
+            "seed {seed:#x}: ended"
         );
         assert!(
             SessionDrive::step_once(&*client, 0).is_err(),
