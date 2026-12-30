@@ -615,10 +615,11 @@ config WZ_LIMIT_MAX_REMOTE_DECLS
 	  one peer may hold open to this session at a time. One more is refused and
 	  counted, and the application is not told of it. Until that peer's link is
 	  lost, writes and queries to it are then sent past its filter rather than lost.
-	  The default is SESSION_MAX_REMOTE_DECLS, so one peer may take what the
-	  session has: a router tells a client of the tokens of every node behind it.
-	  The cooperative engine keeps 16 rows of each kind for every peer, and the
-	  rows past them are shared by its peers: address space a host reserves at
+	  The default is SESSION_MAX_REMOTE_DECLS, so the peer of a session of one
+	  link may take what the session has: a router tells a client of the tokens of
+	  every node behind it. The cooperative engine keeps 16 rows of each kind for
+	  every peer, and the rows past them are shared by its peers, none of which
+	  takes them all (SESSION_MAX_REMOTE_DECLS): address space a host reserves at
 	  the open and touches only as a peer declares. A build whose sessions lie in
 	  a static block or a heap's, or whose faces keep their rows in themselves,
 	  lays rows out for 256 where this is more than 1024: there each is memory
@@ -1193,7 +1194,8 @@ config WZ_LIMIT_SESSION_MAX_PEER_KEYEXPR_ALIASES
 	  a time, each peer also held to MAX_PEER_KEYEXPR_ALIASES. One more is
 	  refused and counted as one past a peer's own bound is. The cooperative
 	  engine keeps them in one pool its faces share: 16 rows for every face, and
-	  more that any face takes for what its peer declares past them. The pool
+	  more for what a peer declares past them, of which a face takes one while it
+	  holds fewer than eight times what is left. The pool
 	  holds the fewer of this and as many as its faces could hold. The default
 	  is the most rows one pool names, and a microcontroller's image has 16 for
 	  each face of the default MAX_FACES and the dial's.
@@ -1209,11 +1211,14 @@ config WZ_LIMIT_SESSION_MAX_REMOTE_DECLS
 	  peer's own bound is, and the application is not told of it. The
 	  cooperative engine keeps the three kinds in one pool its faces share: 16
 	  rows of each kind for every face, which no other face takes, and four
-	  times MAX_REMOTE_DECLS rows past them for whichever face's peer declares
-	  more, first come first served, or this many less the kept rows where that
-	  is fewer. The default is the most rows the pool names, so a session of one
-	  face takes 65503 of a kind and one of the default MAX_FACES shares 17487
-	  past the kept rows.
+	  times MAX_REMOTE_DECLS rows past them for the faces whose peers declare
+	  more, or this many less the kept rows where that is fewer. A face takes one
+	  of those while it holds fewer than eight times what is left of them, so
+	  whatever one peer declares some are left for the next; the face of a session
+	  of one takes them all. The default is the most rows the pool names, so a
+	  session of one face takes 65503 of a kind, and one of the default MAX_FACES
+	  shares 17487 past the kept rows, of which one peer takes 15544 of a kind at
+	  most.
 
 config WZ_LIMIT_SESSION_MAX_INBOUND_SUB_INTERESTS
 	int "SESSION_MAX_INBOUND_SUB_INTERESTS"
@@ -1224,9 +1229,10 @@ config WZ_LIMIT_SESSION_MAX_INBOUND_SUB_INTERESTS
 	  it remember at a time, each peer also held to MAX_INBOUND_SUB_INTERESTS.
 	  One more is one past a peer's own bound. The cooperative engine keeps them
 	  in one pool its faces share: 16 rows for every face, which no other face
-	  takes, and four times MAX_INBOUND_SUB_INTERESTS rows past them for whichever
-	  face's peer asks more, first come first served, or this many less the kept
-	  rows where that is fewer. The default is the most rows the pool names, so
+	  takes, and four times MAX_INBOUND_SUB_INTERESTS rows past them for the faces
+	  whose peers ask more, or this many less the kept rows where that is fewer. A
+	  face takes one of those while it holds fewer than eight times what is left
+	  of them, and the face of a session of one takes them all. The default is the most rows the pool names, so
 	  it refuses nothing the pool of the default MAX_FACES holds.
 
 config WZ_LIMIT_QUERIER_MAX_PENDING_QUERIES

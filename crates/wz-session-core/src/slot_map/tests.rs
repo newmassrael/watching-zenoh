@@ -2237,11 +2237,11 @@ fn a_chain_table_steps_down_among_other_tables_slots() {
         ChainSlots::over(head, first, -(STEP as i32), 4)
     };
     for at in 0..4_u16 {
-        assert_eq!(chain.take(false), Some(at));
+        assert_eq!(chain.take(None), Some(at));
         let place = rows + (3 - usize::from(at)) * STEP + MARK_BYTES;
         assert_eq!(chain.row(at, ROW).as_ptr() as usize, place, "row {at}");
     }
-    assert_eq!(chain.take(false), None, "its four rows are all it has");
+    assert_eq!(chain.take(None), None, "its four rows are all it has");
     let (strides, []) = memory[CHAIN_HEAD_BYTES / 16..].as_chunks::<{ STEP / 16 }>() else {
         panic!("the rows are whole strides");
     };
@@ -2265,7 +2265,7 @@ fn a_run_noted_at_a_chains_row_goes_with_the_row() {
         let first = head.add(CHAIN_HEAD_BYTES);
         ChainSlots::over(head, first, slot_stride(ROW) as i32, 2)
     };
-    let (first, second) = (chain.take(false).unwrap(), chain.take(false).unwrap());
+    let (first, second) = (chain.take(None).unwrap(), chain.take(None).unwrap());
     chain.set_next(first, Some(second));
     // SAFETY: the slot is held whenever this is asked.
     let run = |at| unsafe { chain.run(at) };
@@ -2278,7 +2278,7 @@ fn a_run_noted_at_a_chains_row_goes_with_the_row() {
     );
     // SAFETY: the row is held, holds no item, and no chain links to it.
     unsafe { chain.release(first, false) };
-    assert_eq!(chain.take(false), Some(first), "the one free slot");
+    assert_eq!(chain.take(None), Some(first), "the one free slot");
     assert_eq!((run(first), chain.next(first)), (0, None));
 }
 
@@ -2298,7 +2298,7 @@ fn an_emptied_chain_table_hands_its_slots_out_from_the_first() {
     };
     let take = |rows: u16| {
         (0..rows)
-            .map(|_| chain.take(false).expect("a slot"))
+            .map(|_| chain.take(None).expect("a slot"))
             .collect::<std::vec::Vec<_>>()
     };
     let release = |at: u16| {
@@ -2314,7 +2314,57 @@ fn an_emptied_chain_table_hands_its_slots_out_from_the_first() {
     assert_eq!(take(3), [0, 1, 2], "emptied: from the first");
     assert_eq!(chain.counts().untouched, 2, "touched before");
     assert_eq!(take(3), [3, 4, 5]);
-    assert_eq!((chain.take(false), chain.counts().untouched), (None, 0));
+    assert_eq!((chain.take(None), chain.counts().untouched), (None, 0));
+}
+
+/// A chain is lent slots the chains share while it holds fewer of them than the table's weight times
+/// what is left, so each chain that asks as much as it can leaves some for the next until the last
+/// slot is lent; one given back goes to the chain that holds few, not to the one that holds many,
+/// and the room asked about is the slot a take hands out. The CONTROL is a table that states no
+/// weight, whose one chain takes every one. Turned red by a take that asks only whether a slot is
+/// left (`ChainHead::lends`), or by room told by another rule than the take's.
+#[cfg(feature = "peer-row-pools")]
+#[test]
+fn a_chain_leaves_some_of_the_shared_slots_whatever_it_asks() {
+    const ROW: usize = 8;
+    const SHARED: usize = 9;
+    let mut memory = std::vec![0_u128; (CHAIN_HEAD_BYTES + SHARED * slot_stride(ROW)) / 16];
+    let head = NonNull::from(&mut *memory).cast::<u8>();
+    let made = || {
+        // SAFETY: the head and the slots lie one after another in the memory, aligned, which the
+        // table made last alone reaches.
+        unsafe {
+            let first = head.add(CHAIN_HEAD_BYTES);
+            ChainSlots::over(head, first, slot_stride(ROW) as i32, SHARED)
+        }
+    };
+    // Every slot a chain that holds `past` of them is lent, asked for until it is refused.
+    let fill = |chain: ChainSlots, mut past: u16| {
+        let mut taken = std::vec::Vec::new();
+        loop {
+            let room = chain.has_room(Some(past));
+            let slot = chain.take(Some(past));
+            assert_eq!(room, slot.is_some(), "at {past} held");
+            let Some(slot) = slot else { return taken };
+            taken.push(slot);
+            past += 1;
+        }
+    };
+    let unweighed = made();
+    assert_eq!(fill(unweighed, 0).len(), SHARED, "CONTROL: every slot");
+
+    let chain = made();
+    chain.share(SHARED, 2);
+    let many = fill(chain, 0);
+    assert_eq!(many.len(), 6, "six held is twice the three left");
+    let few = fill(chain, 0);
+    assert_eq!(few.len(), 2, "two held is twice the one left");
+    assert_eq!(fill(chain, 0).len(), 1, "the last");
+    assert!(fill(chain, 0).is_empty(), "none is left");
+    // SAFETY: the row is held, holds no item, and no chain links to it.
+    unsafe { chain.release(many[0], true) };
+    assert!(fill(chain, 5).is_empty(), "the chain that holds five");
+    assert_eq!(fill(chain, 0).len(), 1, "one that holds none");
 }
 
 /// A table's one-call read (`SlotMap::get_in`) finds what a read through its lend finds, on every

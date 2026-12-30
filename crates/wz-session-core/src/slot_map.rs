@@ -968,9 +968,21 @@ struct ChainHead {
     /// How many more slots the chains may take past what the table keeps for each of them
     /// ([`ChainSlots::take`]).
     shared: u16,
+    /// How many times what is left of those slots one chain may hold of them ([`Self::lends`]).
+    weight: u16,
 }
 
 impl ChainHead {
+    /// Whether a chain that holds `past` of the slots the chains share is lent one more: while that
+    /// is fewer than `weight` times what is left of them. The threshold falls as they are taken and
+    /// rises as they come back, so whatever one chain asks for some are left for a chain that comes
+    /// later, with no count kept of any chain here (Choudhury and Hahne, Dynamic Queue Length
+    /// Thresholds for Shared-Memory Packet Switches, 1998).
+    fn lends(&self, past: u16) -> bool {
+        // A product of two `u16` fits a `u32`.
+        u32::from(past) < u32::from(self.weight).wrapping_mul(u32::from(self.shared))
+    }
+
     /// Where the metadata of the slots made lies.
     fn marks_at(&self) -> MarksAt {
         self.cols.marks_from(self.column)
@@ -1130,16 +1142,21 @@ impl ChainSlots {
                 refused: 0,
                 touched: 0,
                 shared: rows.min(MAX_SLOTS) as u16,
+                weight: u16::MAX,
             });
         }
         Self { base: head }
     }
 
-    /// Let the chains take at most `shared` slots past what the table keeps for each of them; every
-    /// slot of the table until this is said.
+    /// Let the chains take at most `shared` slots past what the table keeps for each of them, one
+    /// chain fewer than `weight` times what is left of them ([`Self::take`]); every slot of the table
+    /// until this is said.
     #[cfg(feature = "peer-row-pools")]
-    pub(crate) fn share(self, shared: usize) {
-        self.with(|head| head.shared = shared.min(MAX_SLOTS) as u16);
+    pub(crate) fn share(self, shared: usize, weight: u16) {
+        self.with(|head| {
+            head.shared = shared.min(MAX_SLOTS) as u16;
+            head.weight = weight;
+        });
     }
 
     /// Leave the slots to be committed as one is first made, as `late` says.
@@ -1167,13 +1184,14 @@ impl ChainSlots {
     /// slot added after the last; `None`, counted, when the table holds every row it may. The row
     /// holds no item, and nothing is written of it. No handle names the slot, so none is made.
     ///
-    /// `shared` for a chain that holds what the table keeps for it: refused, counted, where the
-    /// slots the chains share are all taken, however many the others have left of their own.
+    /// `past` for a chain that holds what the table keeps for it: how many it holds of the slots the
+    /// chains share, of which it is refused one more, counted, past its part of them
+    /// ([`Self::share`]), however many the others have left of their own.
     #[inline(never)]
-    pub fn take(self, shared: bool) -> Option<u16> {
+    pub fn take(self, past: Option<u16>) -> Option<u16> {
         self.with(|head| {
             // A table's slots are each added once and served off the free list from then on.
-            let taken = if shared && head.shared == 0 {
+            let taken = if past.is_some_and(|past| !head.lends(past)) {
                 core::hint::cold_path();
                 None
             } else if head.core.free == NIL {
@@ -1188,7 +1206,7 @@ impl ChainSlots {
             match taken {
                 // Below `MAX_CHAIN_SLOTS`, a `u16`.
                 Some(at) => {
-                    head.shared = head.shared.saturating_sub(u16::from(shared));
+                    head.shared = head.shared.saturating_sub(u16::from(past.is_some()));
                     head.peak = head.peak.max(head.core.held);
                     Some(at as u16)
                 }
@@ -1201,10 +1219,10 @@ impl ChainSlots {
         })
     }
 
-    /// Whether [`Self::take`] of `shared` finds a slot now, the memory of one never made aside.
-    pub fn has_room(self, shared: bool) -> bool {
+    /// Whether [`Self::take`] of `past` finds a slot now, the memory of one never made aside.
+    pub fn has_room(self, past: Option<u16>) -> bool {
         self.with(|head| {
-            (!shared || head.shared != 0)
+            past.is_none_or(|past| head.lends(past))
                 && (head.core.free != NIL || head.cols.slots < head.cols.room)
         })
     }

@@ -71,10 +71,12 @@
 //! # Rows kept and rows shared
 //!
 //! A pool keeps [`OWN_ROWS`] rows for each table its owner counts, and a table takes any past
-//! them of the rows all the tables share, first come first served
-//! ([`ChainSlots::take`](crate::slot_map::ChainSlots)): what one peer declares past its own
-//! takes nothing another peer was kept. Tables of several kinds whose rows are laid out alike lie in
-//! one pool, whose rows none of them then holds back from the others.
+//! them of the rows all the tables share, while it holds fewer than eight times what is left of
+//! those ([`ChainSlots::take`](crate::slot_map::ChainSlots)): what one peer declares past its own
+//! takes nothing another peer was kept, and leaves some of the shared rows whatever it declares. A
+//! pool of one peer's tables alone, which leave them to no one, holds none back. Tables of several
+//! kinds whose rows are laid out alike lie in one pool, whose rows none of them then holds back from
+//! the others.
 //!
 //! # Refusal
 //!
@@ -120,6 +122,10 @@ const WALKED_ROWS: u16 = 16;
 /// The rows a pool keeps for each table: one past them comes of the rows the tables share
 /// ([`ChainSlots::take`]), so no peer that declares much takes what another was kept.
 pub const OWN_ROWS: usize = WALKED_ROWS as usize;
+
+/// How many times what is left of the rows a pool's tables share one table may hold of them: of a
+/// pool of one table asking, eight ninths.
+const SHARED_WEIGHT: u16 = 8;
 
 /// Whether a peer may hold more rows in one table of this build than a walk is cheap over.
 /// The tests hang rows in every build.
@@ -305,10 +311,7 @@ impl RawRows {
 
     /// Whether the table, of `bound` rows at most, finds a row of `space` for one more item.
     fn has_room(&self, space: RawSpace, bound: usize) -> bool {
-        self.len() < bound
-            && space
-                .0
-                .is_some_and(|pool| pool.has_room(SHARES && self.len() >= OWN_ROWS))
+        self.len() < bound && space.0.is_some_and(|pool| pool.has_room(self.past_kept()))
     }
 
     /// The first row, `None` while the table holds none.
@@ -373,8 +376,6 @@ impl RawRows {
         if self.len() >= bound {
             return None;
         }
-        // Past those the pool keeps for the table, one of those its tables share.
-        let shared = SHARES && self.len() >= OWN_ROWS;
         // Whether the row's id is the next of the last run's, told before the slot is taken, beside
         // what the find of the row's place read of that run.
         let follows = match last {
@@ -386,7 +387,7 @@ impl RawRows {
             }
             _ => false,
         };
-        let at = pool.take(shared)?;
+        let at = pool.take(self.past_kept())?;
         match last {
             None => self.set_first_row(Some(at)),
             Some(Hang::Under { under, side }) => Self::hang(pool, under, side, at),
@@ -720,6 +721,16 @@ impl RawRows {
             // SAFETY: the caller's, the shape a keyed kind's.
             unsafe { self.hang_past_run(space, shape) };
         }
+    }
+
+    /// How many the table holds of the rows its pool's tables share, where its next is one of them:
+    /// `None` while it holds fewer than the pool keeps for it.
+    #[inline(always)]
+    fn past_kept(&self) -> Option<u16> {
+        if !SHARES {
+            return None;
+        }
+        self.len.checked_sub(WALKED_ROWS)
     }
 
     /// Whether a row the table gives back is one of those its pool's tables share: it holds more
@@ -2455,11 +2466,13 @@ impl SlotSpace {
     }
 
     /// Let the tables take at most `shared` rows past those the pool keeps for each
-    /// ([`OWN_ROWS`]).
-    pub(crate) fn share(&self, shared: usize) {
+    /// ([`OWN_ROWS`]), `kept` of a kind: one table fewer than [`SHARED_WEIGHT`] times what is left of
+    /// them, or, where `kept` is no more than one table's, every one.
+    pub(crate) fn share(&self, shared: usize, kept: usize) {
         // A build whose tables hold no more than their own rows takes none of the shared.
         if let Some(pool) = self.raw.0.filter(|_| SHARES) {
-            pool.share(shared);
+            let alone = kept <= OWN_ROWS;
+            pool.share(shared, if alone { u16::MAX } else { SHARED_WEIGHT });
         }
     }
 
@@ -2657,14 +2670,14 @@ mod tests {
     fn a_pool_reuses_the_last_slot_given_back_before_an_untouched_one() {
         let pool = pool_of::<Seq<u32>>(3).pool;
         // A row of `Seq<u32>` is four bytes.
-        assert_eq!(pool.take(false), Some(0));
-        assert_eq!(pool.take(false), Some(1));
+        assert_eq!(pool.take(None), Some(0));
+        assert_eq!(pool.take(None), Some(1));
         // SAFETY: slot 0 is held, its row holds no item (none was written), and no chain links it.
         unsafe { pool.release(0, false) };
         assert_eq!(pool.counts().untouched, 1);
-        assert_eq!(pool.take(false), Some(0), "the slot given back, again");
-        assert_eq!(pool.take(false), Some(2), "then the untouched one");
-        assert_eq!(pool.take(false), None);
+        assert_eq!(pool.take(None), Some(0), "the slot given back, again");
+        assert_eq!(pool.take(None), Some(2), "then the untouched one");
+        assert_eq!(pool.take(None), None);
         let counts = pool.counts();
         assert_eq!(
             (counts.used, counts.peak, counts.untouched, counts.refused),
