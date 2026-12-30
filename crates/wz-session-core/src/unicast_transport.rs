@@ -237,6 +237,17 @@ impl<Router: RxReassembly> InputTurn<'_, Router> {
         self.transport.rx.ends_datagram(len)
     }
 
+    /// Whether `datagram`, read on from that stop or from its start, goes on with the end of what the
+    /// host asked and no more ([`UnicastRx::ends_ahead`]).
+    #[cfg(feature = "rx-in-place")]
+    pub fn ends_ahead<R: SessionRuntime, T: TimeSource>(
+        &self,
+        datagram: &[u8],
+        actions: &SessionLinkActions<R, T>,
+    ) -> bool {
+        self.transport.rx.ends_ahead(datagram, actions)
+    }
+
     /// The link is gone (`cause`): the session is told, and `on_event` the outcome, after
     /// everything the link held before its end was read. The turn ends here: a session told its
     /// link is lost is not handed the time in the same turn.

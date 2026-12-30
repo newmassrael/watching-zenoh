@@ -2683,8 +2683,8 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
         self.each.sender()
     }
 
-    fn takes(&mut self, follows: bool, request: Option<usize>) -> bool {
-        self.each.takes(follows, request)
+    fn takes(&mut self, ahead: &[u8], follows: bool, request: bool) -> bool {
+        self.each.takes(ahead, follows, request)
     }
 
     fn leaves_answer(&mut self, ahead: &[u8]) -> bool {
@@ -2814,8 +2814,8 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
         self.each.sender()
     }
 
-    fn takes(&mut self, follows: bool, request: Option<usize>) -> bool {
-        self.each.takes(follows, request)
+    fn takes(&mut self, ahead: &[u8], follows: bool, request: bool) -> bool {
+        self.each.takes(ahead, follows, request)
     }
 
     fn leaves_answer(&mut self, ahead: &[u8]) -> bool {
@@ -3004,11 +3004,12 @@ pub(crate) trait EachRecord<'f> {
         None
     }
 
-    /// Whether the consumer takes the record at the walk's front, which follows one the walk read
-    /// before it or not (`follows`), a Request of so many bytes at most or not one (`request`): one it does not take stays unread where it lies, for
-    /// a later walk of the same bytes. Asked before the record is read, of each that follows
-    /// another and of each Request: of the first of any other kind a walk asks nothing.
-    fn takes(&mut self, _follows: bool, _request: Option<usize>) -> bool {
+    /// Whether the consumer takes the record at the front of `ahead`, every byte left of the walk,
+    /// which follows one the walk read before it or not (`follows`) and is a Request or not
+    /// (`request`): one it does not take stays unread where it lies, for a later walk of the same bytes.
+    /// Asked before the record is read, of each that follows another and of each Request: of the first
+    /// of any other kind a walk asks nothing.
+    fn takes(&mut self, _ahead: &[u8], _follows: bool, _request: bool) -> bool {
         true
     }
 
@@ -3143,6 +3144,11 @@ where
     )
 ))]
 mod pull;
+#[cfg(all(
+    feature = "codec-frame",
+    any(feature = "session-unicast", wz_group_frames)
+))]
+pub(crate) use pull::ends_an_ask;
 
 #[cfg(all(
     feature = "codec-frame",
@@ -5744,7 +5750,7 @@ mod record_walk_tests {
             Ok(())
         }
 
-        fn takes(&mut self, follows: bool, _request: Option<usize>) -> bool {
+        fn takes(&mut self, _ahead: &[u8], follows: bool, _request: bool) -> bool {
             !follows
         }
     }
@@ -6127,8 +6133,8 @@ mod record_walk_tests {
                 ) -> Result<(), InboundParseError> {
                     Ok(())
                 }
-                fn takes(&mut self, follows: bool, request: Option<usize>) -> bool {
-                    self.asked.push((follows, request));
+                fn takes(&mut self, ahead: &[u8], follows: bool, request: bool) -> bool {
+                    self.asked.push((follows, request.then_some(ahead.len())));
                     !self.refuses
                 }
             }
