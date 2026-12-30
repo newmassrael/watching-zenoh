@@ -1139,4 +1139,20 @@ mod link_peer_tests {
         );
         assert_eq!(linked.stating_link_peer(None).link_peer, None);
     }
+
+    /// A sample kept whole past its record names the link's peer the record stated, a Put and a
+    /// Del alike, and none where the record stated none. Turned red by `Sample::from_record` or
+    /// `Sample::record` leaving the peer behind.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_kept_sample_carries_the_link_peer_of_its_record() {
+        use crate::sample::Sample;
+        for kind in [SampleKind::Put, SampleKind::Del] {
+            let bare = SampleRef::new("a/b", b"", kind, Reliability::Reliable);
+            for peer in [Some(node(6)), None] {
+                let kept = Sample::from_record(&bare.stating_link_peer(peer));
+                assert_eq!(kept.record().link_peer, peer, "{kind:?}");
+            }
+        }
+    }
 }

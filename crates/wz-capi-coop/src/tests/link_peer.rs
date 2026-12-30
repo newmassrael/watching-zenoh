@@ -176,6 +176,67 @@ fn a_message_names_the_node_at_the_far_end_of_its_link() {
     });
 }
 
+/// A session that became a node at its first client names the link's peer of each message its
+/// router hands it, as a session with no router does: the client's sample and query, and the reply
+/// the client's queryable sent. A second client's put and query name that client and not the first.
+/// The CONTROL is that the router is made. Turned red by a sample, a query or a reply the router
+/// hands the session with no word of its link (`FaceRouter::deliver_push_to_hosted`,
+/// `QueryJob::link_peer`, `LocalFaceEvent::Reply`).
+#[cfg(feature = "router")]
+#[test]
+fn a_message_through_a_nodes_router_names_the_far_end_of_its_link() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, at) = world_listening(&sim, |config| {
+            config.node_at_south = Some(super::router_role::node_ask());
+        });
+        let first = world_client(&sim, &at, 3, 0xc1);
+        let second = world_client(&sim, &at, 4, 0xc2);
+        sim.turns_until("the node to hold both faces", || listener.faces_up() == 2);
+        sim.turns_to_rest();
+        assert!(listener.router_made(), "CONTROL: it is a node");
+        let heard = subscribing(&*listener);
+        let asked = answering(&listener);
+        sim.turns_to_rest();
+        let mut remote = QueryOptions::get();
+        remote.allowed_destination = Locality::Remote;
+        for (client, id) in [(&first, 0xc1), (&second, 0xc2)] {
+            client
+                .publish_on_wire_all(
+                    "demo/t/put",
+                    &WireKey::literal(),
+                    b"p",
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                )
+                .expect("a put the link carries");
+            sim.turns_to_rest();
+            assert_eq!(heard.lock().unwrap().pop(), Some(node(id)), "the sample");
+            assert!(heard.lock().unwrap().is_empty(), "once");
+            let replies = asking(&sim, &**client, &remote);
+            assert!(!replies.is_empty(), "CONTROL: the client is answered");
+            assert!(
+                replies.iter().all(|peer| *peer == node(0xa1)),
+                "the client hears every reply over its one link: {replies:?}"
+            );
+            assert_eq!(asked.lock().unwrap().pop(), Some(node(id)), "the query");
+            assert!(asked.lock().unwrap().is_empty(), "once");
+        }
+        // Declared now, so that each get above had one queryable to choose.
+        let first_asked = answering(&first);
+        sim.turns_to_rest();
+        assert_eq!(
+            asking(&sim, &*listener, &remote),
+            [node(0xc1)],
+            "the client's reply to the node's own get"
+        );
+        assert_eq!(
+            *first_asked.lock().unwrap(),
+            [node(0xa1)],
+            "the node's query at the client"
+        );
+    });
+}
+
 /// A query the session asks of its own queryable came over no link and names no node, beside the
 /// peer's that names its client. The CONTROL is the peer's query. Turned red by a local leg that
 /// states a face's peer.

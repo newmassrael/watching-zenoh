@@ -55,6 +55,11 @@ const ASKED: Kind = Kind {
 /// A peer of `world` on its first locator, listening or dialling it, its `targeted-publication`
 /// stated `targeted`.
 fn peer(world: &Arc<World>, listening: bool, targeted: &str) -> Node {
+    session(world, "peer", listening, targeted)
+}
+
+/// [`peer`] in `mode`.
+fn session(world: &Arc<World>, mode: &str, listening: bool, targeted: &str) -> Node {
     let key = if listening {
         "listen/endpoints"
     } else {
@@ -62,14 +67,14 @@ fn peer(world: &Arc<World>, listening: bool, targeted: &str) -> Node {
     };
     world.opened(
         &[
-            ("mode", "\"peer\"".to_owned()),
+            ("mode", format!("\"{mode}\"")),
             (key, format!("[\"{}\"]", World::locator(0))),
             (
                 "zext/policies/targeted-publication",
                 format!("\"{targeted}\""),
             ),
         ],
-        &format!("the peer that listens: {listening}, targeted-publication {targeted}"),
+        &format!("the {mode} that listens: {listening}, targeted-publication {targeted}"),
     )
 }
 
@@ -327,7 +332,7 @@ fn message() -> Vec<u8> {
 /// a put the session took settled as another outcome.
 #[test]
 fn bound_endpoints_move_a_message_over_their_sessions() {
-    a_bound_message_moves(End::zid);
+    a_bound_message_moves(End::zid, ["peer"; 2]);
 }
 
 /// The same with a receiver whose node the sender does not say: the answer comes from the node at
@@ -335,17 +340,37 @@ fn bound_endpoints_move_a_message_over_their_sessions() {
 /// that node, or a zero node put to.
 #[test]
 fn a_bound_sender_learns_its_receiver_s_node() {
-    a_bound_message_moves(|_| z_id_t { id: [0; 16] });
+    a_bound_message_moves(|_| z_id_t { id: [0; 16] }, ["peer"; 2]);
 }
 
-/// A message moves between two bound endpoints, its receiver said to be at `node` of it.
-fn a_bound_message_moves(node: fn(&End) -> z_id_t) {
+/// The same between a listening peer and the client that made it a node, whose router hands the
+/// peer's session each message of the client: the peer sends, then the client. Turned red by a
+/// sample the router hands on with no word of its link, to which a bound endpoint is deaf.
+#[cfg(feature = "router-node")]
+#[test]
+fn bound_endpoints_move_a_message_between_a_node_and_its_client() {
+    for modes in [["peer", "client"], ["client", "peer"]] {
+        a_bound_message_moves(End::zid, modes);
+    }
+}
+
+/// A message moves between two bound endpoints, its receiver said to be at `node` of it, between
+/// sessions of the modes `from` and `to`: one that is no client listens, the sender where neither
+/// is one, and the other dials it.
+fn a_bound_message_moves(node: fn(&End) -> z_id_t, [from, to]: [&str; 2]) {
     let world = World::new();
     // SAFETY: every endpoint is dropped before its session, and every session before the world
     // ends.
     unsafe {
-        let sender = End::bound(peer(&world, true, "on"), 1);
-        let receiver = End::bound(peer(&world, false, "on"), 2);
+        let sender = |world| End::bound(session(world, from, from != "client", "on"), 1);
+        let receiver = |world| End::bound(session(world, to, from == "client", "on"), 2);
+        // The one that listens is opened first.
+        let (sender, receiver) = if from == "client" {
+            let receiver = receiver(&world);
+            (sender(&world), receiver)
+        } else {
+            (sender(&world), receiver(&world))
+        };
         ready(&world, &sender, &receiver);
         let whole = message();
         sender.send_to(&whole, node(&receiver));
