@@ -254,14 +254,9 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
     #[cfg(wz_rows_apart)]
     pub(super) const BYTES: usize = {
         let spans: &[usize] = &[
+            Self::HELD_AT,
             #[cfg(feature = "queryable")]
             HELD_SPAN,
-            #[cfg(feature = "ticker")]
-            super::TickerRows::SPAN,
-            #[cfg(feature = "replay-cache")]
-            super::answered::WaitedRows::SPAN,
-            #[cfg(wz_pushes_apart)]
-            (2 * super::push::published::NamedRows::<super::CoopSubscriber<Abi>>::SPAN),
             #[cfg(wz_plans)]
             super::plan::PlanRows::SPAN,
             #[cfg(wz_owners)]
@@ -276,27 +271,57 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
         bytes
     };
 
+    /// Where in the row the queries' held lie ([`Self::held_finals`]): past the tables
+    /// [`Self::laid`] lays ahead of them.
+    #[cfg(wz_rows_apart)]
+    const HELD_AT: usize = {
+        let spans: &[usize] = &[
+            #[cfg(feature = "ticker")]
+            super::TickerRows::SPAN,
+            #[cfg(wz_pushes_apart)]
+            (2 * super::push::published::NamedRows::<super::CoopSubscriber<Abi>>::SPAN),
+            #[cfg(feature = "replay-cache")]
+            super::answered::WaitedRows::SPAN,
+        ];
+        let (mut bytes, mut left) = (0, spans);
+        while let Some((span, rest)) = left.split_first() {
+            bytes += *span;
+            left = rest;
+        }
+        bytes
+    };
+
     /// The rows of every table, none written, at `at` of `laid`, where the session's plan laid
     /// [`Self::BYTES`] out for them: a table after another, the one a session seldom uses first.
-    /// The plans lie past the lists a subscriber's declaration writes: their slots are written by a
-    /// change told to a group alone; the owners' marks past them, as a session of a few faces writes
-    /// none. The write filters' lie last and are taken from their end
+    /// The lists a subscriber's declaration writes and the queries' held, handed to their own maker
+    /// ([`Self::held_finals`]), follow each other with the short table of the queries waited for
+    /// between, so a session that declares both kinds writes one page of the two. That table keeps
+    /// the first query held, which the thread that answers writes, off the cache line of the lists,
+    /// which a reader's thread reads for each message. The plans lie past them: their slots are
+    /// written by a change told to a group alone; the owners' marks past them, as a session of a few
+    /// faces writes none. The write filters' lie last and are taken from their end
     /// (`wz_session_core::filter_verdicts::FilterRows`), so the first puts kept write beside the first
     /// link's queue, which the open writes.
-    /// The queries' held lie before them all, handed to their own maker
-    /// ([`Self::held_finals`]).
     #[cfg(all(wz_rows_handed, wz_rows_apart))]
     pub(super) fn laid(laid: &Laid, at: At) -> Self {
-        #[cfg(feature = "queryable")]
-        let at = at.past(HELD_SPAN);
         let mut next = at;
+        #[cfg(feature = "ticker")]
+        let jobs = next_rows(laid, &mut next);
+        #[cfg(wz_pushes_apart)]
+        let published = [next_rows(laid, &mut next), next_rows(laid, &mut next)];
+        #[cfg(feature = "replay-cache")]
+        let waited = next_rows(laid, &mut next);
+        #[cfg(feature = "queryable")]
+        {
+            next = next.past(HELD_SPAN);
+        }
         Self {
             #[cfg(feature = "ticker")]
-            jobs: next_rows(laid, &mut next),
+            jobs,
             #[cfg(feature = "replay-cache")]
-            waited: next_rows(laid, &mut next),
+            waited,
             #[cfg(wz_pushes_apart)]
-            published: [next_rows(laid, &mut next), next_rows(laid, &mut next)],
+            published,
             #[cfg(wz_plans)]
             plans: next_rows(laid, &mut next),
             #[cfg(wz_owners)]
@@ -308,14 +333,15 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
     }
 
     /// The tables of the queries the session holds unanswered and of the replies refused of them, each
-    /// of `rows` rows of the build's, over the rows laid out for them at `at` of `laid`, where
-    /// [`Self::laid`] lays the others' out after them.
+    /// of `rows` rows of the build's, over the rows laid out for them among the others' that
+    /// [`Self::laid`] lays out at `at` of `laid`.
     #[cfg(all(feature = "queryable", wz_rows_apart))]
     pub(super) fn held_finals(
         laid: &Laid,
         at: At,
         rows: usize,
     ) -> super::state_places::PlacedTables {
+        let at = at.past(Self::HELD_AT);
         super::state_places::PlacedTables {
             held_finals: laid.table(at, rows),
             refused_replies: laid.table(at.past(HELD_ROWS_SPAN), rows),
@@ -388,6 +414,14 @@ mod tests {
         #[cfg(wz_pushes_apart)]
         let [first, second] = rows.published;
         let spans: &[(usize, usize)] = &[
+            #[cfg(feature = "ticker")]
+            span(rows.jobs),
+            #[cfg(wz_pushes_apart)]
+            span(first),
+            #[cfg(wz_pushes_apart)]
+            span(second),
+            #[cfg(feature = "replay-cache")]
+            span(rows.waited),
             #[cfg(feature = "queryable")]
             (
                 held.held_finals.as_ptr() as usize,
@@ -399,14 +433,6 @@ mod tests {
                 held.refused_replies.capacity()
                     * core::mem::size_of::<super::super::RefusedReplies>(),
             ),
-            #[cfg(feature = "ticker")]
-            span(rows.jobs),
-            #[cfg(feature = "replay-cache")]
-            span(rows.waited),
-            #[cfg(wz_pushes_apart)]
-            span(first),
-            #[cfg(wz_pushes_apart)]
-            span(second),
             #[cfg(wz_plans)]
             span(rows.plans),
             #[cfg(all(wz_owners, wz_rows_apart))]
