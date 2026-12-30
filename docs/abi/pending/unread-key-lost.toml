@@ -1,10 +1,10 @@
 summary = '''
-`zext_session_links_t` appends `unread_key_lost` (the `link-facts` capability): the messages a session
-received since it opened and let go of because it could not read the number that names their key, one of
-a group's member that says another list of keys or one no declaration it heard and no list it holds
-names. A put, a delete, a query, a reply and a declaration count one each, of the session's links and
-groups alike, saturating, reset by no link's life, and none is in a count of messages lost on their way
-out. An Interest, and what a session that routes hands its router, are not counted. A program sized
-before it is written up to `dispatch_lost`.
+`zext_session_counts_t` appends `unread_key_lost` (the `session-counts` capability): of `rx_n_dropped`,
+the messages a session received since it opened and let go of because it could not read the number that
+names their key, one of a group's member that says another list of keys or one no declaration it heard and
+no list it holds names. A put, a delete, a query, a reply to a get that still waits for it and a
+declaration count one each, of the session's links and groups alike, saturating, reset by no link's life,
+and none is in a count of messages lost on their way out. An Interest, and what a session that routes
+hands its router, are not counted. A program sized before it is written up to `links_lost`.
 '''
 change = "addition"

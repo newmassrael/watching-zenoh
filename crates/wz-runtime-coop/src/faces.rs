@@ -269,20 +269,27 @@ pub trait MessageCount {
     #[cfg(feature = "link-loss-count")]
     fn count_lost(&self);
 
-    /// `lifetime-counts` — the link's transport counters. Required, so no link is left out of
-    /// the session's totals by a provided zero.
-    #[cfg(feature = "lifetime-counts")]
+    /// `lifetime-counts` — the link's transport counters, in a build whose links keep them
+    /// (`transport-stats` of `wz-session-core`). Required, so no link is left out of the session's
+    /// totals by a provided zero.
+    #[cfg(wz_link_stats)]
     fn stats(&self) -> wz_session_core::stats::TransportStatsReport;
 
     /// `lifetime-counts` — what the link counted so far, its loss and its counters read at once.
     #[cfg(feature = "lifetime-counts")]
     fn totals(&self) -> LinkTotals {
-        LinkTotals::of(self.loss(), self.stats())
+        let lost = LinkTotals::lost(self.loss());
+        #[cfg(wz_link_stats)]
+        let lost = LinkTotals {
+            stats: self.stats(),
+            ..lost
+        };
+        lost
     }
 }
 
 /// What a link counted over its life, kept past it (`lifetime-counts`): what the session handed
-/// it that it did not carry, and its transport counters. Summed over a session's links, those up
+/// it that it did not carry, and its transport counters where the build keeps them. Summed over a session's links, those up
 /// and those let go of, it is what the session counted since its open, which no link's life ends.
 #[cfg(feature = "lifetime-counts")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -293,17 +300,19 @@ pub struct LinkTotals {
     /// life's count added as it ends.
     pub lost_messages: u64,
     /// The transport counters (`commons/zenoh-stats/src/stats.rs` @ `fn init_stats`).
+    #[cfg(wz_link_stats)]
     pub stats: wz_session_core::stats::TransportStatsReport,
 }
 
 #[cfg(feature = "lifetime-counts")]
 impl LinkTotals {
-    /// What one link counted: its loss and its transport counters, read at once.
-    pub fn of(loss: LinkLoss, stats: wz_session_core::stats::TransportStatsReport) -> Self {
+    /// What one link lost, with no transport counter read.
+    pub fn lost(loss: LinkLoss) -> Self {
         Self {
             lost_frames: loss.frames,
             lost_messages: loss.messages_this_life,
-            stats,
+            #[cfg(wz_link_stats)]
+            stats: wz_session_core::stats::TransportStatsReport::default(),
         }
     }
 
@@ -311,6 +320,7 @@ impl LinkTotals {
     pub fn absorb(&mut self, other: &Self) {
         self.lost_frames = self.lost_frames.saturating_add(other.lost_frames);
         self.lost_messages = self.lost_messages.saturating_add(other.lost_messages);
+        #[cfg(wz_link_stats)]
         self.stats.absorb(&other.stats);
     }
 }
@@ -374,7 +384,7 @@ pub trait LinkCounts {
         false
     }
 
-    /// `lifetime-counts` — what the link counted so far (its loss and its transport counters),
+    /// `lifetime-counts` — what the link counted so far ([`LinkTotals`]),
     /// `None` where it could not be read: provided as that, for a record that keeps no count.
     #[cfg(feature = "lifetime-counts")]
     fn link_totals(&self) -> Option<LinkTotals> {
@@ -10928,7 +10938,7 @@ mod tests {
             self.fetch_add(1, Ordering::SeqCst);
         }
 
-        #[cfg(feature = "lifetime-counts")]
+        #[cfg(wz_link_stats)]
         fn stats(&self) -> wz_session_core::stats::TransportStatsReport {
             counted_totals(u64::from(self.load(Ordering::SeqCst))).stats
         }
@@ -13542,15 +13552,18 @@ mod tests {
     }
 
     /// What a test's link that counted `counted` reads as its totals: as many frames lost, twice
-    /// as many messages, and as many bytes sent.
+    /// as many messages, and as many bytes sent where its transport counters are kept.
     #[cfg(feature = "lifetime-counts")]
     fn counted_totals(counted: u64) -> LinkTotals {
-        let mut stats = wz_session_core::stats::TransportStatsReport::default();
-        stats.tx.bytes = usize::try_from(counted).unwrap_or(usize::MAX);
         LinkTotals {
             lost_frames: counted,
             lost_messages: counted * 2,
-            stats,
+            #[cfg(wz_link_stats)]
+            stats: {
+                let mut stats = wz_session_core::stats::TransportStatsReport::default();
+                stats.tx.bytes = usize::try_from(counted).unwrap_or(usize::MAX);
+                stats
+            },
         }
     }
 

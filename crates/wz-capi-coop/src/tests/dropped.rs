@@ -57,17 +57,24 @@ fn opened_under(
         [""; 0],
         "CONTROL: nothing dropped yet"
     );
+    counted(&engine, 0);
     (router, engine)
 }
 
-/// A get the peer answers is answered and ends, and the log is told nothing of it.
+/// A get the peer answers is answered and ends, with the log told nothing of it and nothing counted.
 fn answers_on(sim: &Sim, engine: &EngineHold<SimEngine>) {
+    let before = received_dropped(&**engine);
     let (issued, leg) = ask(engine, "demo/dropped/a", &remote_get(), None);
     assert_eq!(issued, Ok(1), "one leg: the link's peer");
     sim.reads_until(engine, "CONTROL: the get to end", || {
         leg.lock().unwrap().ended
     });
     assert_eq!(leg.lock().unwrap().replies.len(), 1, "CONTROL: its reply");
+    assert_eq!(
+        received_dropped(&**engine),
+        before,
+        "CONTROL: nothing let go of"
+    );
     assert_eq!(warnings::take(), [""; 0], "CONTROL: an answer waited for");
     assert_eq!(
         warnings::take_errors(),
@@ -93,7 +100,7 @@ fn told(error: bool, what: &str) {
 }
 
 /// A message of each of two ids that name no kind is told as an error with its id and its bytes,
-/// and the link reads on. Turned red by a walk that passes over the message and tells nothing
+/// and counted, and the link reads on. Turned red by a walk that passes over the message and tells nothing
 /// (`EachRecord::leave_undecoded`), by an engine that hands the event to its planes
 /// (`DirectSink::event`), or by one that tells it as a warning (`dropped::tell`).
 #[test]
@@ -101,21 +108,23 @@ fn an_id_that_names_no_kind_is_told_as_an_error_with_the_link_it_came_by() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (router, engine) = opened(&sim);
-        for kind in [0x17, 0x18] {
+        for (so_far, kind) in (1..).zip([0x17, 0x18]) {
             sim.rewrite_next(&FINAL, &[kind, FINAL[1], FINAL[2]]);
             settle(&sim, &router, &engine, Command::EndReplies(UNASKED));
             told(
                 true,
                 &format!("a network message of id {kind:#04x}, which names no kind"),
             );
+            counted(&engine, so_far);
         }
         answers_on(&sim, &engine);
     });
 }
 
 /// A reply and the end of the replies to a request no get carries are each told with the request,
-/// as a warning, and the link reads on. Turned red by a session that drops them with no word
-/// (`dropped::tell_unasked`), or tells them as errors.
+/// as a warning, the reply alone counted, and the link reads on. Turned red by a session that drops
+/// them with no word (`dropped::tell_unasked`), or tells them as errors, or by one that counts an
+/// end, with which nothing is lost.
 #[test]
 fn an_answer_nobody_waits_for_is_told_with_its_request() {
     each_seed(|seed| {
@@ -123,15 +132,17 @@ fn an_answer_nobody_waits_for_is_told_with_its_request() {
         let (router, engine) = opened(&sim);
         settle(&sim, &router, &engine, Command::TellTimeout(UNASKED));
         told(false, "a reply to request 999,");
+        counted(&engine, 1);
         settle(&sim, &router, &engine, Command::EndReplies(UNASKED));
         told(false, "the end of the replies to request 999,");
+        counted(&engine, 1);
         answers_on(&sim, &engine);
     });
 }
 
 /// A declaration past the rows of its kind is told as a warning that names the kind, and the one
-/// they hold is told of nowhere; a peer that declares on is told of at each doubling, and the link
-/// reads on. Turned red by an engine that hands on no refusal of the rows
+/// they hold is told of nowhere; a peer that declares on is told of at each doubling, each past them
+/// is counted, and the link reads on. Turned red by an engine that hands on no refusal of the rows
 /// (`ControlParts::dispatch_declare_record`), or tells one of a declaration that was kept
 /// (`dropped::tell_refused`).
 #[test]
@@ -161,12 +172,15 @@ fn a_declaration_past_the_rows_is_told_with_its_kind() {
             });
             settle(&sim, &router, &engine, declares(1, "demo/held"));
             assert_eq!(warnings::take(), [""; 0], "CONTROL: {named}, held");
+            counted(&engine, 0);
             settle(&sim, &router, &engine, declares(2, "demo/past"));
             told(false, &format!("kept no row of a peer's {named} ("));
+            counted(&engine, 1);
             settle(&sim, &router, &engine, declares(3, "demo/past/more"));
             told(false, "; 2 so far");
             settle(&sim, &router, &engine, declares(4, "demo/past/again"));
             assert_eq!(warnings::take(), [""; 0], "{named}: between two doublings");
+            counted(&engine, 3);
             answers_on(&sim, &engine);
         }
     });
@@ -195,10 +209,13 @@ fn a_query_past_those_kept_is_told_with_its_request_and_the_limit() {
         settle(&sim, &router, &engine, Command::Query(1, "demo/kept"));
         assert!(kept.lock().unwrap().is_some(), "CONTROL: kept");
         assert_eq!(warnings::take(), [""; 0], "CONTROL: told of nowhere");
+        counted(&engine, 0);
         settle(&sim, &router, &engine, Command::Query(2, "demo/kept"));
         told(false, "refused the query of request 2,");
+        counted(&engine, 1);
         settle(&sim, &router, &engine, Command::Query(3, "demo/kept"));
         told(false, "(MAX_PENDING_FINALS)");
+        counted(&engine, 2);
         let row = kept.lock().unwrap().take().expect("the kept query");
         engine.release_query(row);
         sim.rest(&engine);
@@ -239,6 +256,7 @@ fn a_reply_past_those_held_is_told_with_the_limit() {
             warned.len() == 1 && warned[0].contains("(MAX_PENDING_REPLIES); 1 so far"),
             "{warned:?}"
         );
+        counted(&engine, 0);
         answers_on(&sim, &engine);
     });
 }
@@ -283,6 +301,7 @@ fn a_key_past_the_shared_rows_is_told_with_its_limits() {
             .find(|(_, warned)| !warned.is_empty())
             .expect("a key past every row is told");
         assert!(past > OWN_ROWS, "key {past} is refused a row kept for it");
+        counted(&engine, 1);
         assert_eq!(warned.len(), 1, "{warned:?}");
         for named in [
             "kept no row of a peer's key id (",
@@ -296,6 +315,7 @@ fn a_key_past_the_shared_rows_is_told_with_its_limits() {
             "{again:?}"
         );
         assert_eq!(declares(past + 2), [""; 0], "between two doublings");
+        counted(&engine, 3);
         assert_eq!(warnings::take_errors(), [""; 0]);
         answers_on(&sim, &engine);
     });
@@ -371,6 +391,7 @@ fn a_put_on_a_long_key_named_by_an_id_is_heard_or_told() {
             let (base, rest) = long_key(len);
             settle(&sim, &router, &engine, Command::DeclareKeyexpr(7, base));
             assert_eq!(warnings::take(), [""; 0], "{len}: the key declared is kept");
+            let mut dropped = 0;
             let push = Command::PushById(7, Some(rest), b"v");
             settle(&sim, &router, &engine, push);
             let whole = format!("{base}{rest}");
@@ -380,15 +401,20 @@ fn a_put_on_a_long_key_named_by_an_id_is_heard_or_told() {
             } else {
                 assert_eq!(*heard.lock().unwrap(), [""; 0], "{len}");
                 told(false, &format!("{PAST_THE_KEY}{len} bytes"));
+                dropped += 1;
             }
+            counted(&engine, dropped);
 
             heard.lock().unwrap().clear();
             let whole: &'static str = Box::leak(whole.into_boxed_str());
             settle(&sim, &router, &engine, Command::DeclareKeyexpr(8, whole));
             if len > PEER_KEYEXPR_BYTES {
                 told(false, "kept no row of a peer's key id");
+                // The declaration, and the put that names what it said.
+                dropped += 2;
             }
             settle(&sim, &router, &engine, Command::PushById(8, None, b"v"));
+            counted(&engine, dropped);
             let expected = if len <= PEER_KEYEXPR_BYTES {
                 vec![whole]
             } else {
@@ -441,7 +467,9 @@ fn a_query_on_a_long_key_named_by_an_id_is_asked_or_refused_with_an_err() {
                     "{len}: the Err says why"
                 );
                 told(false, &format!("{PAST_THE_KEY}{len} bytes"));
+                counted(&engine, 1);
             } else {
+                counted(&engine, 0);
                 assert_eq!(*asked.lock().unwrap(), [whole.as_str()], "{len}");
                 assert_eq!(answers, ["final"], "{len}");
                 assert_eq!(warnings::take(), [""; 0], "{len}: told of nowhere");
@@ -483,6 +511,125 @@ fn a_repeated_drop_is_told_at_each_doubling() {
     });
 }
 
+/// A message whose key the session knows and whose body it does not read is counted once and told as a
+/// warning, and the link reads on: a put and a reply whose values lie in shared memory the build does
+/// not map, and a query whose parameters are past the session's bound, each of them counted beside one
+/// the session reads, the CONTROL. The get the reply answers is told that one was lost. Turned red by a
+/// message let go of with no word (`Session::hand_long_push_held`, `Session::hand_reply`,
+/// `DirectSink::request_in`).
+#[cfg(all(
+    wz_owes_answers,
+    not(wz_one_lock),
+    feature = "shared-key-ids",
+    feature = "push",
+    feature = "listen",
+    feature = "declare",
+    feature = "query",
+    feature = "queryable",
+    feature = "liveliness-get"
+))]
+#[test]
+fn a_message_the_build_does_not_read_is_told_and_counted_once() {
+    use super::queryable::declare;
+    use std::sync::{Arc, Mutex};
+    use wz_session_core::limit_binding::Quota;
+    use wz_session_core::network_message::NetworkMessage;
+    use wz_session_core::reply_sink::ReplyKind;
+    use wz_session_core::wire::parts::ReplyOwnedVariant;
+    use wz_session_core::wire::{ResponseOwnedVariant, WireStorage};
+    use wz_session_core::wire_key::WireKey;
+    const UNREAD: &str = "dropped a put, a query or a reply it cannot read";
+    const DESCRIPTOR: [u8; 6] = [0x35, 0xCA, 0xC3, 0x01, 0x00, 0x00];
+    // A build that projects a message the lent form does not represent hands it, or counts it where
+    // it projects it.
+    if wz_session_core::driver_loop::OwedToProjection::BUILT {
+        return;
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened_with(&sim, |config| {
+            config.limits = super::entity_tables::lowered(|l| {
+                l.select_query_parameters_max_bytes(Quota::at_most(4))
+            });
+        });
+        let heard = lengths_heard(&engine);
+        let asked = Arc::new(Mutex::new(0));
+        let into = asked.clone();
+        declare(&engine, "demo/asked", move |_, _query, _row| {
+            *into.lock().unwrap() += 1;
+        });
+        sim.rest(&engine);
+        let sliced = || {
+            wz_session_core::put_payload::shm::<WireStorage>(&DESCRIPTOR).expect("one slice fits")
+        };
+
+        settle(&sim, &router, &engine, Command::Push("demo/in", b"v"));
+        assert_eq!(*heard.lock().unwrap(), [1], "CONTROL: read");
+        let mut push = wz_session_core::push_build::build_push_literal("demo/in", b"")
+            .expect("a put of a few bytes");
+        push.body = wz_session_core::wire::PushOwnedVariant::CodecZenohMsgPut(sliced());
+        let push = NetworkMessage::Push(Box::new(push));
+        settle(&sim, &router, &engine, Command::Say(Box::new(push)));
+        assert_eq!(*heard.lock().unwrap(), [1], "not read");
+        told(false, UNREAD);
+        counted(&engine, 1);
+
+        settle(
+            &sim,
+            &router,
+            &engine,
+            Command::QueryLong(1, "demo/asked", 4),
+        );
+        assert_eq!(*asked.lock().unwrap(), 1, "CONTROL: at the bound");
+        counted(&engine, 1);
+        settle(
+            &sim,
+            &router,
+            &engine,
+            Command::QueryLong(2, "demo/asked", 5),
+        );
+        assert_eq!(*asked.lock().unwrap(), 1, "past the bound");
+        told(false, "; 2 so far");
+        counted(&engine, 2);
+
+        settle(&sim, &router, &engine, Command::Silence);
+        let (issued, leg) = ask(&engine, "demo/unread/**", &remote_get(), None);
+        assert_eq!(issued, Ok(1), "one leg: the link's peer");
+        sim.rest(&engine);
+        let rid = router
+            .seen(|seen| seen.request_ids.last().copied())
+            .expect("the peer was asked");
+        settle(
+            &sim,
+            &router,
+            &engine,
+            Command::ReplyBatch(rid, "demo/unread/a", 1),
+        );
+        let key = WireKey::literal("demo/unread/b").expect("a literal key");
+        let mut reply = wz_session_core::response_build::build_response_reply(rid, key, b"")
+            .expect("a reply of a few bytes");
+        let ResponseOwnedVariant::CodecZenohReply(said) = &mut reply.body else {
+            panic!("a Reply");
+        };
+        said.body = ReplyOwnedVariant::CodecZenohMsgPut(sliced());
+        let reply = NetworkMessage::Response(Box::new(reply));
+        settle(&sim, &router, &engine, Command::Say(Box::new(reply)));
+        assert_eq!(warnings::take(), [""; 0], "between two doublings");
+        counted(&engine, 3);
+        settle(&sim, &router, &engine, Command::EndReplies(rid));
+        let leg = leg.lock().unwrap();
+        assert!(leg.ended, "the end came");
+        assert_eq!(
+            leg.replies,
+            [
+                (ReplyKind::Put, "demo/unread/a".to_owned(), b"v".to_vec()),
+                (ReplyKind::Err, String::new(), b"Reply lost".to_vec())
+            ]
+        );
+        counted(&engine, 3);
+    });
+}
+
 /// The longest message the sessions below rejoin: past a stand-in's batch, so each message of the
 /// tests crosses in fragments, and within the build's own bound.
 const LONGEST: usize = 3_000;
@@ -500,17 +647,34 @@ fn bounded(config: &mut Stated) {
 
 /// The line of a message past the bound names the limit that states it, and `dropped` messages
 /// received were dropped in all.
-fn told_overlong(engine: &EngineHold<SimEngine>, dropped: usize) {
+fn told_overlong(engine: &EngineHold<SimEngine>, dropped: u64) {
     told(false, "(PICO_FRAG_MAX_BYTES, ");
     counted(engine, dropped);
 }
 
-/// The session counts `dropped` messages received and dropped, in a build that counts them.
-fn counted(engine: &EngineHold<SimEngine>, dropped: usize) {
+/// The session counts `dropped` messages received and let go of, in a build that counts them.
+fn counted(engine: &EngineHold<SimEngine>, dropped: u64) {
+    if let Some(so_far) = received_dropped(&**engine) {
+        assert_eq!(so_far, dropped, "messages received and let go of");
+    }
+}
+
+/// How many messages `engine` received and let go of, in a build that counts them, the same at each
+/// place that is asked.
+fn received_dropped(engine: &SimEngine) -> Option<u64> {
     #[cfg(feature = "transport-stats")]
-    assert_eq!(engine.transport_stats().rx.n_dropped, dropped);
+    let reported = Some(engine.transport_stats().rx.n_dropped as u64);
     #[cfg(not(feature = "transport-stats"))]
-    let _ = (engine, dropped);
+    let reported = None;
+    #[cfg(feature = "session-counts")]
+    let reported = {
+        let counts = engine.session_counts().expect("the session is open");
+        assert_eq!(reported.unwrap_or(counts.rx_n_dropped), counts.rx_n_dropped);
+        Some(counts.rx_n_dropped)
+    };
+    #[cfg(not(any(feature = "session-counts", feature = "transport-stats")))]
+    let _ = engine;
+    reported
 }
 
 /// What a subscriber of `engine` on `demo/in` hears: the length of each payload.
@@ -540,7 +704,7 @@ fn lengths_heard(engine: &EngineHold<SimEngine>) -> std::sync::Arc<std::sync::Mu
 /// names the limit, at the first and at each doubling, and counted each time; one just within it is
 /// heard, told of nowhere and not counted, before and after. Turned red by a drop said nowhere
 /// (`DirectSink::event` asking for the chains refused a buffer alone), not counted
-/// (`DirectSink::hand`), or by a bound that counts the payload alone.
+/// (`dropped::tell`), or by a bound that counts the payload alone.
 #[cfg(feature = "push")]
 #[test]
 fn a_put_past_the_longest_rejoined_is_told_and_counted_and_one_within_is_heard() {
@@ -631,6 +795,7 @@ fn a_reply_on_a_key_the_session_cannot_read_is_told_to_its_get() {
         let told = warnings::take();
         assert_eq!(told.len(), 1, "{told:?}");
         assert!(told[0].contains("whose key it does not know"), "{told:?}");
+        counted(&engine, 1);
         answers_on(&sim, &engine);
     });
 }
@@ -692,6 +857,12 @@ fn a_reply_a_datagram_link_lost_is_told_to_its_get() {
             }
             assert_eq!(answers(Some(lost)), told, "stream {stream}, {lost} lost");
             assert_eq!(answers(None), both, "stream {stream}: asked after the loss");
+            #[cfg(feature = "session-counts")]
+            assert_eq!(
+                engine.session_counts().map(|counts| counts.rx_n_dropped),
+                Some(0),
+                "what the network lost was not received"
+            );
             warnings::take();
         }
     });

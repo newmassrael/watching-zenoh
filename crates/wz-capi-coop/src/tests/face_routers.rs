@@ -420,10 +420,10 @@ fn two_faces_rejoin_every_reliable_message_over_a_pool_of_one() {
 /// one chain buffer: the face whose first fragment finds the buffer held drops its message and its
 /// staging counts the refusal, while the other's message reaches the subscriber whole. A
 /// best-effort message is the channel's to lose, so nothing is held back for it. With
-/// `transport-stats` the session counts the drop in its received drops, and the count stays once
-/// the face that dropped it is gone. Turned red by a best-effort start held as a reliable one is,
+/// `session-counts` the session counts the drop among the messages it let go of, and the count stays
+/// once the face that dropped it is gone. Turned red by a best-effort start held as a reliable one is,
 /// a refusal its staging does not count, or a drop counted by the face alone
-/// (`DirectSink::hand`).
+/// (`dropped::tell`).
 #[cfg(not(feature = "grow-with-peers"))]
 #[test]
 fn a_best_effort_message_that_finds_the_pool_held_is_dropped_and_counted() {
@@ -452,13 +452,10 @@ fn a_best_effort_message_that_finds_the_pool_held_is_dropped_and_counted() {
             "one message dropped and counted, the other whole"
         );
         drop(rejoined);
-        #[cfg(feature = "transport-stats")]
+        #[cfg(feature = "session-counts")]
         {
-            assert_eq!(
-                engine.transport_stats().rx.n_dropped,
-                1,
-                "the session counts the dropped message"
-            );
+            let dropped = || engine.session_counts().map(|counts| counts.rx_n_dropped);
+            assert_eq!(dropped(), Some(1), "the session counts the dropped message");
             // The face whose message was dropped goes; what the session counted stays.
             let dropping = if one.unwrap_or(0) > 0 {
                 &first
@@ -468,12 +465,12 @@ fn a_best_effort_message_that_finds_the_pool_held_is_dropped_and_counted() {
             dropping.send(Command::Close);
             sim.reads_until(&engine, "the dropping face to go", || engine.faces_up() < 2);
             assert_eq!(
-                engine.transport_stats().rx.n_dropped,
-                1,
+                dropped(),
+                Some(1),
                 "the count outlives the face that dropped the message"
             );
         }
-        #[cfg(not(feature = "transport-stats"))]
+        #[cfg(not(feature = "session-counts"))]
         let _ = (first, second);
     });
 }

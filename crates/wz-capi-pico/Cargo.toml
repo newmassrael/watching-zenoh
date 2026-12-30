@@ -1742,10 +1742,11 @@ log-sink = ["unstable-api", "wz-session-core/log"]
 # default, as zenoh-pico's link has no room for either.
 link-facts = ["connectivity", "wz-capi-coop?/link-facts"]
 # `session-counts`: `zext_session_get_counts`, what a session counted since it opened, read with no
-# callback: the transport counters of every link it held (upstream's names, which upstream keeps
-# for a transport's life and reads through its admin space) and what its links lost, a link's
-# life resetting none of them. Off by default, as zenoh-pico keeps no such counts; it reads the
-# link facts' losses, so it names `link-facts`.
+# callback: what its links and groups lost and what it received and let go of, a link's life
+# resetting none of them, and the transport counters of every link it held where the build keeps
+# them (upstream's names, which upstream keeps for a transport's life and reads through its admin
+# space). Off by default, as zenoh-pico keeps no such counts; it reads the link facts' losses, so
+# it names `link-facts`.
 session-counts = ["link-facts", "wz-capi-coop?/session-counts"]
 # `session-state`: `zext_session_get_state`, where a session is in its life (prepared, starting,
 # open, closing, closed) and whether it still owes its program a get's end or a query's Final,

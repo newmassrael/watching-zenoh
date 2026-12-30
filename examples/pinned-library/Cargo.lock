@@ -1220,7 +1220,6 @@ version = "0.1.0"
 dependencies = [
  "portable-atomic",
  "sce-forge-runtime",
- "wz-admin",
  "wz-capi-port",
  "wz-heap",
  "wz-host-sync",

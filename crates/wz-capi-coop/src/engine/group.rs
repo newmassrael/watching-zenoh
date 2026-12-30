@@ -2583,16 +2583,6 @@ impl<
             .saturating_add(u64::try_from(dropped).unwrap_or(u64::MAX))
     }
 
-    /// What of [`Self::messages_lost_this_life`] the session has not kept beside its links yet: nothing
-    /// once the join's end was read, which keeps them (`LinkSupervisor::retire_lost`).
-    #[cfg(feature = "link-facts")]
-    pub(super) fn messages_unretired(&self) -> u64 {
-        if self.finished().is_none() {
-            return 0;
-        }
-        self.messages_lost_this_life()
-    }
-
     /// Count one message for the group that the session dropped before it reached the group's send
     /// part, among those the group's link told it it dropped.
     #[cfg(all(feature = "link-facts", any(wz_behind_waiters, wz_face_writes)))]
@@ -2658,16 +2648,19 @@ impl<
         self.ended_totals()
     }
 
-    /// What this join of the group counted, whatever its state: its transport counters, as the
-    /// session's transport counters sum them (`Session::transport_stats`), and what its link lost
-    /// in the join's life. Read as its end is read, for the session to retire, before a join of
+    /// What this join of the group counted, whatever its state: what its link lost in the join's
+    /// life, and its transport counters where the build keeps them, as the session's transport
+    /// counters sum them (`Session::transport_stats`). Read as its end is read, for the session to retire, before a join of
     /// the group again places fresh counters in the group's row.
     #[cfg(feature = "session-counts")]
     pub(super) fn ended_totals(&self) -> wz_runtime_coop::faces::LinkTotals {
         wz_runtime_coop::faces::LinkTotals {
-            lost_frames: self.link_loss().frames,
-            lost_messages: self.messages_lost_this_life(),
+            #[cfg(feature = "transport-stats")]
             stats: self.stats_report(),
+            ..wz_runtime_coop::faces::LinkTotals::lost(wz_runtime_coop::faces::LinkLoss {
+                messages_this_life: self.messages_lost_this_life(),
+                ..self.link_loss()
+            })
         }
     }
 

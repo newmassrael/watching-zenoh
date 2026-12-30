@@ -143,16 +143,6 @@ pub struct SessionLinkCounts {
     /// saturating; [`Self::UNREAD`] where the engine runs no dispatch task. Each link of a path
     /// reports its path's lane, so no sum over the links is this.
     pub dispatch_lost: u64,
-    /// The messages the session received since it opened and let go of for naming their key by a
-    /// number it could not read: one of a group's member that says another list of keys, or one its
-    /// sender is not known to have declared nor the session's list to hold. Of a link's peer and of a
-    /// group's member alike, saturating, reset by no link's life. [`Self::UNREAD`] where the engine
-    /// keeps no such count. None of them is in a count of what was lost on its way out.
-    pub unread_key_lost: u64,
-    /// The messages of [`Self::messages_lost_this_life`] of every link and every group's join the
-    /// session had since it opened, those that ended among them, each once, saturating: a count that
-    /// never falls. [`Self::UNREAD`] where the engine keeps no such count.
-    pub messages_lost_since_open: u64,
 }
 
 impl Default for SessionLinkCounts {
@@ -171,8 +161,6 @@ impl Default for SessionLinkCounts {
             loss_detail_result: 0,
             reserved: [0; 3],
             dispatch_lost: Self::UNREAD,
-            unread_key_lost: Self::UNREAD,
-            messages_lost_since_open: Self::UNREAD,
         }
     }
 }
@@ -222,10 +210,12 @@ impl SessionLinkCounts {
 /// it held and every join of a group, those up and those let go of: no link's life resets a count,
 /// and each saturates. The transport counters carry upstream's names and quantities
 /// (`commons/zenoh-stats/src/stats.rs` @ `fn init_stats`), which upstream keeps for a
-/// transport's life alone. The body of the struct an ABI writes (`zext_session_counts_t`), as
-/// [`SessionLinkCounts`] is of its own: the fields keep their order.
+/// transport's life alone. A count the engine does not keep reads [`Self::UNREAD`], never as none:
+/// the first five are kept by a build with `transport-stats` alone. The body of the struct an ABI
+/// writes (`zext_session_counts_t`), as [`SessionLinkCounts`] is of its own: the fields keep their
+/// order.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionCounts {
     /// The bytes written on the links, as they went on the wire.
     pub tx_bytes: u64,
@@ -238,7 +228,10 @@ pub struct SessionCounts {
     /// The messages the transport did not put on the wire: those dropped for want of room, and
     /// the writes a link refused.
     pub tx_n_dropped: u64,
-    /// The messages received and dropped.
+    /// The messages the session received whole or in part and let go of, each once, whatever the
+    /// cause: for a limit of its own (a key, a value or a query longer than it reads, a message in
+    /// more fragments than it holds, rows that were full), or for what it could not read. Those of
+    /// [`Self::unread_key_lost`] are among them.
     pub rx_n_dropped: u64,
     /// The network messages sent for a link that the session did not put on the wire, for any
     /// cause on its own side, summed over every life of every link and every join of a group.
@@ -247,6 +240,41 @@ pub struct SessionCounts {
     pub frames_lost: u64,
     /// The unicast links of the session that came up and went (`SessionLinkCounts::links_lost`).
     pub links_lost: u64,
+    /// The messages the session let go of for naming their key by a number it could not read: one of
+    /// a group's member that says another list of keys, or one its sender is not known to have
+    /// declared nor the session's list to hold. Of a link's peer and of a group's member alike.
+    pub unread_key_lost: u64,
+    /// The numbers of a peer's messages the session never received.
+    pub numbers_missed: u64,
+    /// The frames received of a group's member the session refuses.
+    pub refused_member_frames: u64,
+    /// The samples of a history a cache let go of before its subscriber heard them.
+    pub history_dropped: u64,
+    /// The puts a cache sent and did not keep.
+    pub history_not_kept: u64,
+}
+
+impl SessionCounts {
+    /// A count the engine does not keep.
+    pub const UNREAD: u64 = SessionLinkCounts::UNREAD;
+
+    /// No count kept: what an engine starts from, which writes each one it keeps.
+    pub const NONE_KEPT: Self = Self {
+        tx_bytes: Self::UNREAD,
+        rx_bytes: Self::UNREAD,
+        tx_n_msgs: Self::UNREAD,
+        rx_n_msgs: Self::UNREAD,
+        tx_n_dropped: Self::UNREAD,
+        rx_n_dropped: Self::UNREAD,
+        messages_lost: Self::UNREAD,
+        frames_lost: Self::UNREAD,
+        links_lost: Self::UNREAD,
+        unread_key_lost: Self::UNREAD,
+        numbers_missed: Self::UNREAD,
+        refused_member_frames: Self::UNREAD,
+        history_dropped: Self::UNREAD,
+        history_not_kept: Self::UNREAD,
+    };
 }
 
 #[cfg(test)]

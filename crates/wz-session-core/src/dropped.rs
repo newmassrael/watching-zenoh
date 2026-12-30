@@ -9,8 +9,8 @@
 //! no query of the session waits for. A third is read and not kept: a declaration the rows of the
 //! face have no place for. So is an Interest past those a session keeps of a peer, whose
 //! publisher is told that a subscriber stands. A message that names its key by a number whose
-//! declaration never came is handed to nobody. And a query past those a session keeps unanswered is handed to no
-//! queryable, its requester answered with an error. A node past the members a session holds of a
+//! declaration never came is handed to nobody, and so is one whose value or parts the build does not read. And a query past
+//! those a session keeps unanswered is handed to no queryable, its requester answered with an error. A node past the members a session holds of a
 //! group is heard no further, and a message sent in fragments that finds no buffer to rejoin in, or
 //! is longer than the longest the session rejoins, is lost: its sender cannot know the bound and is
 //! told nothing. Nothing else tells a program of any, so the library's log
@@ -65,6 +65,10 @@ pub enum Dropped {
     /// A put or a query on a key of this many bytes, named by an id with more after it, past the
     /// longest a session composes ([`PEER_KEYEXPR_BYTES`](crate::caps::PEER_KEYEXPR_BYTES)).
     KeyLength(usize),
+    /// A put, a query or a reply on a key the session knows whose value or parts it does not read: a
+    /// value that lies in shared memory, for a build that maps none, or a part past the longest the
+    /// session takes.
+    Unread,
     /// The first Interest of the peer's link in the session's later subscribers that found no room:
     /// the peer's rows or those its session's peers share are full, the keys' arena is, or its key
     /// is longer than one a session keeps.
@@ -96,6 +100,17 @@ impl Dropped {
             ReassemblyDropReason::CapacityOverflow => Some(Self::Overlong),
             _ => None,
         }
+    }
+
+    /// Whether a message the peer sent goes with it, as a count of the messages received and let go
+    /// of counts them. None does with an Interest past the rows, which is answered all the same, with
+    /// an end of replies no query waits for, which carries nothing, nor with a node turned away, whose
+    /// frames are never opened.
+    pub const fn loses_a_message(&self) -> bool {
+        !matches!(
+            self,
+            Self::RepliesEnd(_) | Self::Interest | Self::Member { .. }
+        )
     }
 
     /// Whether the log is told of it as an error rather than a warning: a message whose id names
@@ -170,6 +185,10 @@ impl core::fmt::Display for Dropped {
                  of a peer, {}",
                 crate::caps::PEER_KEYEXPR_BYTES
             ),
+            Self::Unread => f.write_str(
+                "dropped a put, a query or a reply it cannot read: its value lies in shared memory \
+                 this build does not map, or its parameters, its attachment or its key are too long",
+            ),
             Self::Interest => f.write_str(
                 "kept no row of a peer's Interest (MAX_INBOUND_SUB_INTERESTS, \
                  SESSION_MAX_INBOUND_SUB_INTERESTS, KEY_ARENA_BYTES or a long key): puts may go \
@@ -213,8 +232,8 @@ pub struct DroppedLog {
     /// The kinds no reader was found for so far, a bit each: a kind has five bits on the wire.
     #[cfg(feature = "log")]
     kinds: u32,
-    /// The messages of a kind not read, the replies and the ends of replies dropped so far, then
-    /// the subscribers, the queryables, the tokens, the keys and the queries refused a row.
+    /// The messages of a kind or a value not read, the replies and the ends of replies dropped so
+    /// far, then the subscribers, the queryables, the tokens, the keys and the queries refused a row.
     #[cfg(feature = "log")]
     dropped: [u32; 8],
     /// The messages sent in fragments that were refused a buffer, and those past the longest a
@@ -244,6 +263,8 @@ impl DroppedLog {
                     self.kinds |= kind;
                     (0, first)
                 }
+                // Beside the kinds not read, whose own bits say the first of each.
+                Dropped::Unread => (0, false),
                 Dropped::Reply(_) => (1, false),
                 Dropped::RepliesEnd(_) => (2, false),
                 Dropped::Declaration(DeclKind::Subscriber) => (3, false),
@@ -320,6 +341,10 @@ mod tests {
             let told: alloc::vec::Vec<u32> = (0..9).filter_map(|_| log.count(&what)).collect();
             assert_eq!(told, [1, 2, 4, 8], "{what}");
         }
+        let mut log = DroppedLog::default();
+        let told = [Dropped::Unread; 9].map(|what| log.count(&what));
+        let told: alloc::vec::Vec<u32> = told.into_iter().flatten().collect();
+        assert_eq!(told, [1, 2, 4, 8], "{}", Dropped::Unread);
         let told: alloc::vec::Vec<u32> = (1..10)
             .filter_map(|so_far| log.count(&turned_away(so_far)))
             .collect();
@@ -334,6 +359,27 @@ mod tests {
         let mut log = DroppedLog::default();
         let told = [0x17, 0x17, 0x17, 0x18, 0x18, 0x00].map(|id| log.count(&kind(id)));
         assert_eq!(told, [Some(1), Some(2), None, Some(4), None, Some(6)]);
+    }
+
+    /// A message that is read and lost is counted; an Interest that is answered, an end that carries
+    /// nothing and a node that is no member are none. Turned red by a kind on the wrong side.
+    #[test]
+    fn a_message_goes_with_each_drop_but_an_end_an_interest_and_a_node() {
+        let lost = [
+            kind(0x17),
+            Dropped::Reply(999),
+            Dropped::KeyId,
+            Dropped::KeyNumber(9),
+            Dropped::KeyLength(1025),
+            Dropped::Unread,
+            Dropped::Query(999),
+            Dropped::Fragments,
+            Dropped::Overlong,
+        ];
+        assert!(lost.iter().chain(&REFUSED).all(Dropped::loses_a_message));
+        for none in [Dropped::RepliesEnd(999), Dropped::Interest, turned_away(1)] {
+            assert!(!none.loses_a_message(), "{none}");
+        }
     }
 
     /// A build that writes no log counts nothing and keeps nothing for it.
@@ -365,6 +411,7 @@ mod tests {
         assert!(!Dropped::KeyLength(1025).is_error());
         assert!(!Dropped::Interest.is_error());
         assert!(!Dropped::Query(999).is_error());
+        assert!(!Dropped::Unread.is_error());
         assert!(!turned_away(1).is_error());
         assert!(!Dropped::Fragments.is_error());
         assert!(!Dropped::Overlong.is_error());
@@ -448,6 +495,7 @@ mod tests {
             Dropped::Reply(RequestId::MAX),
             Dropped::RepliesEnd(RequestId::MAX),
             Dropped::KeyId,
+            Dropped::Unread,
             Dropped::Interest,
             Dropped::Query(RequestId::MAX),
             Dropped::Member {

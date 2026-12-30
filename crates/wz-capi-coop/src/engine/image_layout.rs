@@ -199,8 +199,6 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("handed_limits", offset_of!(Engine, handed_limits)));
     #[cfg(feature = "transport-stats")]
     engine.push(("unsent_drops", offset_of!(Engine, unsent_drops)));
-    #[cfg(feature = "transport-stats")]
-    engine.push(("reassembly_drops", offset_of!(Engine, reassembly_drops)));
     #[cfg(wz_owes_answers)]
     engine.push(("answers_owed", offset_of!(Engine, answers_owed)));
     #[cfg(wz_owes_answers)]
@@ -443,7 +441,9 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     half.push(("face_stats", offset_of!(Half, face_stats)));
     #[cfg(feature = "link-facts")]
     half.push(("links_lost", offset_of!(Half, links_lost)));
-    #[cfg(feature = "link-facts")]
+    #[cfg(any(feature = "session-counts", feature = "transport-stats"))]
+    half.push(("received_dropped", offset_of!(Half, received_dropped)));
+    #[cfg(feature = "session-counts")]
     half.push(("unread_key_lost", offset_of!(Half, unread_key_lost)));
     #[cfg(all(feature = "session-counts", feature = "group"))]
     half.push((

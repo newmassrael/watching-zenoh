@@ -3580,14 +3580,6 @@ pub struct Session<
     /// [`Self::transport_stats`], where a link's session charges its own.
     #[cfg(feature = "transport-stats")]
     unsent_drops: AtomicU64,
-    /// The messages dropped on receive because their first fragment found no buffer in the
-    /// session's pool of chain buffers (a best-effort message, or a reliable one on a link that
-    /// keeps no datagram to read on from), or because their fragments took them past the longest
-    /// message the session rejoins: counted by the session and not by the face, so a drop
-    /// is still read after the face that made it is gone. Charged to the transport's received
-    /// drops in [`Self::transport_stats`].
-    #[cfg(feature = "transport-stats")]
-    reassembly_drops: AtomicU64,
     /// What the session's reader owes a link it found no room on, past the Finals the rows hold:
     /// the replies its callbacks made there and the Finals of the Requests refused for want of a
     /// row (`owed`).
@@ -9859,9 +9851,15 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// (`SessionLinkCounts::links_lost`), counted whether or not a watcher of the faces is set.
     #[cfg(feature = "link-facts")]
     links_lost: u64,
+    /// The messages the session received whole or in part and let go of, saturating
+    /// (`SessionCounts::rx_n_dropped`, and the transport's received drops in
+    /// [`Session::transport_stats`]): each counted once, by [`dropped::count`] alone, by the session
+    /// and not by the face, so a drop is still read after the face that made it is gone.
+    #[cfg(any(feature = "session-counts", feature = "transport-stats"))]
+    received_dropped: u64,
     /// The messages of the session's links and groups that were let go of for naming their key by a
-    /// number the session could not read, saturating (`SessionLinkCounts::unread_key_lost`).
-    #[cfg(feature = "link-facts")]
+    /// number the session could not read, saturating (`SessionCounts::unread_key_lost`).
+    #[cfg(feature = "session-counts")]
     unread_key_lost: u64,
     /// What the joins of the groups had counted when their ends were read or they were let go of
     /// at the close (`session-counts`), so the session's totals never fall when one ends.
@@ -10835,27 +10833,23 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
     }
 }
 
-/// What a session counted since its open, as the port says it: the transport counters of
-/// `totals` under upstream's names (`commons/zenoh-stats/src/stats.rs` @ `fn init_stats`), each
-/// direction's network messages over every medium, and what the links lost.
-#[cfg(feature = "session-counts")]
-fn session_counts_of(
-    totals: &wz_runtime_coop::faces::LinkTotals,
-    links_lost: u64,
-) -> wz_capi_port::SessionCounts {
+/// The transport counters of `stats` in `counts` under upstream's names
+/// (`commons/zenoh-stats/src/stats.rs` @ `fn init_stats`), each direction's network messages over
+/// every medium, with `unsent`, the publishes the engine dropped before they reached a link. What was
+/// dropped on receive is not among them: no link counts it, the session does.
+#[cfg(all(feature = "session-counts", feature = "transport-stats"))]
+fn write_transport_counts(
+    counts: &mut wz_capi_port::SessionCounts,
+    stats: &wz_session_core::stats::TransportStatsReport,
+    unsent: u64,
+) {
     let wide = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
-    let wz_session_core::stats::TransportStatsReport { tx, rx } = &totals.stats;
-    wz_capi_port::SessionCounts {
-        tx_bytes: wide(tx.bytes),
-        rx_bytes: wide(rx.bytes),
-        tx_n_msgs: wide(tx.n_msgs_total()),
-        rx_n_msgs: wide(rx.n_msgs_total()),
-        tx_n_dropped: wide(tx.n_dropped),
-        rx_n_dropped: wide(rx.n_dropped),
-        messages_lost: totals.lost_messages,
-        frames_lost: totals.lost_frames,
-        links_lost,
-    }
+    let wz_session_core::stats::TransportStatsReport { tx, rx } = stats;
+    counts.tx_bytes = wide(tx.bytes);
+    counts.rx_bytes = wide(rx.bytes);
+    counts.tx_n_msgs = wide(tx.n_msgs_total());
+    counts.rx_n_msgs = wide(rx.n_msgs_total());
+    counts.tx_n_dropped = wide(tx.n_dropped).saturating_add(unsent);
 }
 
 /// The session's half of a link of the stack `L` ([`LinkSession`]).
@@ -19308,7 +19302,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             #[cfg(feature = "link-facts")]
             left_empty(addr_of_mut!((*at).engine.links_lost));
-            #[cfg(feature = "link-facts")]
+            #[cfg(any(feature = "session-counts", feature = "transport-stats"))]
+            left_empty(addr_of_mut!((*at).engine.received_dropped));
+            #[cfg(feature = "session-counts")]
             left_empty(addr_of_mut!((*at).engine.unread_key_lost));
             #[cfg(all(feature = "session-counts", feature = "group"))]
             addr_of_mut!((*at).engine.retired_group_totals)
@@ -19463,7 +19459,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             face_stats: _,
                         #[cfg(feature = "link-facts")]
                             links_lost: _,
-                        #[cfg(feature = "link-facts")]
+                        #[cfg(any(feature = "session-counts", feature = "transport-stats"))]
+                            received_dropped: _,
+                        #[cfg(feature = "session-counts")]
                             unread_key_lost: _,
                         #[cfg(all(feature = "session-counts", feature = "group"))]
                             retired_group_totals: _,
@@ -19932,8 +19930,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).handed_limits).write(handed_limits);
             #[cfg(feature = "transport-stats")]
             addr_of_mut!((*at).unsent_drops).write(AtomicU64::new(0));
-            #[cfg(feature = "transport-stats")]
-            addr_of_mut!((*at).reassembly_drops).write(AtomicU64::new(0));
             addr_of_mut!((*at).held_back_puts).write(core::sync::atomic::AtomicUsize::new(0));
             #[cfg(feature = "link-history-gate")]
             addr_of_mut!((*at).gated_once).write(core::sync::atomic::AtomicBool::new(false));
@@ -20173,8 +20169,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     handed_limits: _,
                 #[cfg(feature = "transport-stats")]
                     unsent_drops: _,
-                #[cfg(feature = "transport-stats")]
-                    reassembly_drops: _,
                 held_back_puts: _,
                 #[cfg(feature = "link-history-gate")]
                     gated_once: _,
@@ -22558,9 +22552,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// joined, summed, and in
     /// `tx.n_dropped`, where a link's session charges the messages it dropped for congestion,
     /// the droppable publishes this engine dropped before they reached a link (one each,
-    /// whatever the number of links), and in `rx.n_dropped` the messages dropped for want of a
-    /// chain buffer in the session's pool or past the longest the session rejoins, whichever face
-    /// dropped them. A link's counters leave
+    /// whatever the number of links), and in `rx.n_dropped` the messages the session received and
+    /// let go of, whichever face they came by. A link's counters leave
     /// with it, as a tokio session's
     /// leave with that session; a closed session reports the engine's drops alone.
     #[cfg(feature = "transport-stats")]
@@ -22581,11 +22574,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .tx
             .n_dropped
             .saturating_add(usize::try_from(unsent).unwrap_or(usize::MAX));
-        let rejoined = self.reassembly_drops.load(Ordering::Relaxed);
+        let received = self.lock_called().0.engine.received_dropped;
         report.rx.n_dropped = report
             .rx
             .n_dropped
-            .saturating_add(usize::try_from(rejoined).unwrap_or(usize::MAX));
+            .saturating_add(usize::try_from(received).unwrap_or(usize::MAX));
         report
     }
 
@@ -28059,7 +28052,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             let reply =
                 wz_session_core::declare::liveliness_get::token_reply(interest_id, walk.key());
-            let call = core.hand().admit_known_token(
+            let admitted = core.hand().admit_known_token(
                 get,
                 walk.at(),
                 &reply,
@@ -28067,7 +28060,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 &mut None,
             );
             drop(held);
-            if let Some(call) = call {
+            if let Some(call) = admitted.call() {
                 self.call_get(pinned::GetHand::Reply(&reply, call));
             }
             #[cfg(all(test, feature = "std"))]
@@ -32467,37 +32460,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// it closed. Its links' totals, those up and those let go of
     /// (`LinkSupervisor::link_totals`), and its groups', those joined and those whose joins
     /// ended (`EngineHalf::retired_group_totals`), are read under the session's lock, the one a
-    /// link or a join is let go of under, so one that goes meanwhile is counted once; to them
-    /// are added the drops the engine counts itself, as [`Self::transport_stats`] adds them.
+    /// link or a join is let go of under, so one that goes meanwhile is counted once. What the build
+    /// keeps no count of is said so (`SessionCounts::NONE_KEPT`): the transport counters, without
+    /// `transport-stats`.
     #[cfg(feature = "session-counts")]
     pub fn session_counts(&self) -> Option<wz_capi_port::SessionCounts> {
-        let (mut totals, links_lost) = {
-            let core = self.live()?;
-            let links = core.0.engine.transport.links.link_totals(&core.0.faces);
-            #[cfg(feature = "group")]
-            let links = {
-                let mut totals = links;
-                totals.absorb(&core.0.engine.retired_group_totals);
-                for group in groups_of(&core.0.faces).joins() {
-                    totals.absorb(&group.totals());
-                }
-                totals
-            };
-            (links, core.0.engine.links_lost)
+        let core = self.live()?;
+        let engine = &core.0.engine;
+        let totals = engine.transport.links.link_totals(&core.0.faces);
+        #[cfg(feature = "group")]
+        let totals = {
+            let mut totals = totals;
+            totals.absorb(&engine.retired_group_totals);
+            for group in groups_of(&core.0.faces).joins() {
+                totals.absorb(&group.totals());
+            }
+            totals
         };
-        let unsent = self.unsent_drops.load(Ordering::Relaxed);
-        totals.stats.tx.n_dropped = totals
-            .stats
-            .tx
-            .n_dropped
-            .saturating_add(usize::try_from(unsent).unwrap_or(usize::MAX));
-        let rejoined = self.reassembly_drops.load(Ordering::Relaxed);
-        totals.stats.rx.n_dropped = totals
-            .stats
-            .rx
-            .n_dropped
-            .saturating_add(usize::try_from(rejoined).unwrap_or(usize::MAX));
-        Some(session_counts_of(&totals, links_lost))
+        let counts = wz_capi_port::SessionCounts {
+            rx_n_dropped: engine.received_dropped,
+            messages_lost: totals.lost_messages,
+            frames_lost: totals.lost_frames,
+            links_lost: engine.links_lost,
+            unread_key_lost: engine.unread_key_lost,
+            ..wz_capi_port::SessionCounts::NONE_KEPT
+        };
+        #[cfg(feature = "transport-stats")]
+        let counts = {
+            let mut counts = counts;
+            let unsent = self.unsent_drops.load(Ordering::Relaxed);
+            write_transport_counts(&mut counts, &totals.stats, unsent);
+            counts
+        };
+        Some(counts)
     }
 
     /// What the link whose row names `said` (`FaceLinkRow::said`) said of itself as it came up,

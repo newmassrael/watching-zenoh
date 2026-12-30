@@ -693,8 +693,6 @@ fn lost_messages_of_a_group_member_are_its_group_links() {
                 } else {
                     wz_capi_port::SessionLinkCounts::UNREAD
                 },
-                unread_key_lost: 0,
-                messages_lost_since_open: 0,
                 ..wz_capi_port::SessionLinkCounts::default()
             },
             "the group's link counted by the session"
@@ -3182,6 +3180,7 @@ fn what_a_group_counted_stays_in_the_session_counts_across_a_join_again() {
             heard.lock().unwrap().len() >= 3
         });
         let before = counts(&second);
+        #[cfg(feature = "transport-stats")]
         assert!(
             before.rx_n_msgs >= 3 && before.rx_bytes > 0,
             "the first's puts were received on the group and counted: {before:?}"
@@ -3194,12 +3193,19 @@ fn what_a_group_counted_stays_in_the_session_counts_across_a_join_again() {
         );
         members_know_each_other(&turns, &first, &second);
         let again = counts(&second);
+        #[cfg(feature = "transport-stats")]
         assert!(
             again.rx_bytes > before.rx_bytes && again.rx_n_msgs >= before.rx_n_msgs,
             "the join replaced kept its counts, and the new join counted on: {again:?} after \
              {before:?}"
         );
-        assert_eq!(again.links_lost, 0, "a group's join is no unicast link");
+        for counts in [&before, &again] {
+            assert_eq!(
+                (counts.links_lost, counts.messages_lost, counts.rx_n_dropped),
+                (0, 0, 0),
+                "a group's join is no unicast link, and none was lost: {counts:?}"
+            );
+        }
 
         SessionDrive::close(&*second);
         assert_eq!(

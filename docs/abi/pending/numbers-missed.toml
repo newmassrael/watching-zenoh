@@ -1,0 +1,7 @@
+summary = '''
+`zext_session_counts_t` appends `numbers_missed` (the `session-counts` capability): the numbers of
+frames of the session's peers and of its groups' members that never arrived, read off the gap the next
+one left. `ZEXT_LINK_LOST_MESSAGES_UNREAD` in a library that keeps no such count. A program sized before
+it is written up to `unread_key_lost`.
+'''
+change = "addition"
