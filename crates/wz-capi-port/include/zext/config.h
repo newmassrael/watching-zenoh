@@ -267,6 +267,8 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * member, and so does a runtime document.
  * ZEXT_ERR_CONFIG_INVALID_VALUE: a member of zext/e2e of a refused form, a
  * catalog the catalog function refuses, a node it does not name.
+ * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY, here and from z_open: the heap has no room
+ * for the member or for the protection it states.
  * ZEXT_ERR_UNSUPPORTED: a catalog of a shape this form does not take yet (an
  * instance key, a segment profile, senders named for a message the node
  * receives in a build without e2e-sender-demux, a protection with no frame

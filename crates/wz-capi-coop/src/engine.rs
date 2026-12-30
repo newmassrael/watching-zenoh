@@ -2226,8 +2226,20 @@ pub enum SessionPeerSlots {}
 /// What [`CoopConfig::sample_judge`] holds: the judge a session asks once for each sample it
 /// receives (`sample-verdict`).
 #[cfg(feature = "sample-verdict")]
-#[derive(Clone)]
-pub struct SessionSampleJudge(pub alloc::sync::Arc<dyn wz_session_core::sink::SampleJudge>);
+pub struct SessionSampleJudge(pub alloc::boxed::Box<dyn wz_session_core::sink::SampleJudge>);
+
+#[cfg(feature = "sample-verdict")]
+impl SessionSampleJudge {
+    /// The session's judge `judge`, or the refusal of a heap with no room to keep it. A program that
+    /// asks the judge itself too keeps a share of it (`wz_session_core::kept::Shared`) and hands
+    /// another here.
+    pub fn of(
+        judge: impl wz_session_core::sink::SampleJudge + 'static,
+    ) -> Result<Self, wz_session_core::bounded::CapacityFull<()>> {
+        let held = wz_session_core::bounded::heap_box(|| judge)?;
+        Ok(Self(held))
+    }
+}
 
 #[cfg(feature = "sample-verdict")]
 impl core::fmt::Debug for SessionSampleJudge {

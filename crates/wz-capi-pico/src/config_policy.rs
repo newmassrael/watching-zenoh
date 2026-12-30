@@ -792,7 +792,7 @@ struct DocumentTables {
     /// What `zext/e2e` states, read and judged once (`crate::config_e2e`), which the config's
     /// clones share.
     #[cfg(feature = "config-e2e")]
-    e2e: Option<alloc::sync::Arc<crate::config_e2e::E2eStatement>>,
+    e2e: Option<wz_session_core::kept::Shared<crate::config_e2e::E2eStatement>>,
 }
 
 #[cfg(all(
@@ -1490,7 +1490,8 @@ impl DocumentRows {
             return Err(Refused::Value);
         };
         let statement = crate::config_e2e::E2eStatement::read(&node, catalog)?;
-        self.tables_mut().e2e = Some(alloc::sync::Arc::new(statement));
+        let shared = wz_session_core::kept::Shared::try_boxed(statement);
+        self.tables_mut().e2e = Some(shared.map_err(|_| Refused::NoRoom)?);
         Ok(())
     }
 }

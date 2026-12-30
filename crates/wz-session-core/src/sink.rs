@@ -179,6 +179,23 @@ pub trait SampleJudge: Send + Sync {
     ) -> Result<(), crate::frame_verdict::ProtectRefused>;
 }
 
+/// A holder's share of a judge is the judge: the program keeps one and hands the session the other.
+#[cfg(all(feature = "sample-verdict", feature = "alloc"))]
+impl<J: SampleJudge> SampleJudge for crate::kept::Shared<J> {
+    fn judge(&self, sample: &SampleRef<'_>) -> Option<crate::frame_verdict::Verdict> {
+        (**self).judge(sample)
+    }
+
+    fn protect(
+        &self,
+        keyexpr: &str,
+        payload: &[u8],
+        send: &mut dyn FnMut(&[u8]),
+    ) -> Result<(), crate::frame_verdict::ProtectRefused> {
+        (**self).protect(keyexpr, payload, send)
+    }
+}
+
 /// The range of a received frame a payload is, as [`SampleRef::frame`] names it.
 #[cfg(feature = "alloc")]
 #[derive(Clone, Copy)]

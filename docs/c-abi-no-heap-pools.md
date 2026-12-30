@@ -1524,7 +1524,7 @@ library so that no `alloc` is left to link.
   (`engine.rs` 12361); `LookSockets::interface: Option<String>` (`look_up.rs` 97);
   `GroupRx<Vec<u8>, L>` (`host_group.rs` 176).
 - `ClockMovesWord`'s and the link clock's `Arc` (`engine.rs` 1669, `time_base.rs` 90, 130);
-  `SessionSampleJudge`'s `Arc` (`engine.rs` 2034); `HostTls`'s `Vec`s and
+  `SessionSampleJudge`'s `Box` (`engine.rs` 2034); `HostTls`'s `Vec`s and
   `EndpointOwn::endpoint: String` (`tls.rs` 209-403); `OpenKeyIds::links` (`engine.rs` 2925).
 - The test seams of the T rows: into the tests that call them.
 - Last, `extern crate alloc` of `lib.rs` and the prelude's `Box`, `String`, `ToString`
