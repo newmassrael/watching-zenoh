@@ -651,7 +651,7 @@ impl PoolSeat {
     }
 
     /// The place of the run in `slot`, unique among the sessions in the list: what keys its faces
-    /// in an owner's set and names its run to an owner (`Entry::place`).
+    /// in an owner's set and names its run to an owner (`HeldRun::place`).
     fn place(&self, slot: usize) -> usize {
         self.number.saturating_mul(RUN_PLACES).saturating_add(slot)
     }
@@ -797,9 +797,7 @@ impl OwnedRun {
 /// The rows of one session's run an owner was given and the heap had no room for it to take in
 /// (`OwnerPool::sync`), which go back to the session's seat.
 struct NotTaken {
-    reach: Reach,
-    place: usize,
-    run: usize,
+    of: HeldRun,
     rows: LentSet,
 }
 
@@ -1169,13 +1167,19 @@ enum EnvironmentRead {
     Read(Result<(), RuntimeVariableRefused>) = 1,
 }
 
-/// A face as an owner keeps it, with the session's run it is of.
-struct Entry {
+/// A session's run as an owner names it past the pool's lock: its place (`PoolSeat::place`), its
+/// number, and a hold of the session.
+struct HeldRun {
     place: usize,
-    session: usize,
     run: usize,
-    base: usize,
     reach: Reach,
+}
+
+/// The faces an owner keeps of one session's run.
+struct Entry {
+    of: HeldRun,
+    session: usize,
+    base: usize,
     mine: OwnedRun,
     over: bool,
 }
@@ -1274,7 +1278,7 @@ impl Drop for PoolOwner {
 impl Drop for Entry {
     fn drop(&mut self) {
         if self.mine.waiting {
-            self.reach.wait_ended();
+            self.of.reach.wait_ended();
         }
     }
 }
@@ -2286,10 +2290,14 @@ impl OwnerPool {
                 if let Some(turning) = self.place(me).map(|place| &place.turning) {
                     turning.store(entry.session, Ordering::Release);
                 }
-                let pass =
-                    entry
-                        .reach
-                        .own_pass(me, entry.run, entry.base, &mut entry.mine, came, set);
+                let pass = entry.of.reach.own_pass(
+                    me,
+                    entry.of.run,
+                    entry.base,
+                    &mut entry.mine,
+                    came,
+                    set,
+                );
                 if let Some(turning) = self.place(me).map(|place| &place.turning) {
                     turning.store(0, Ordering::Release);
                 }
@@ -2351,8 +2359,8 @@ impl OwnerPool {
         };
         unmarked(&mut state, |_, _| true);
         for entry in entries.iter_mut() {
-            let (owners, run) = (entry.reach.owners(), entry.run);
-            let same = owners.seat(&state).holds(entry.place, run);
+            let (owners, run) = (entry.of.reach.owners(), entry.of.run);
+            let same = owners.seat(&state).holds(entry.of.place, run);
             entry.mine.faces.retain(|owned| {
                 if same && owners.owns(owned.at, me, run) {
                     return true;
@@ -2372,17 +2380,21 @@ impl OwnerPool {
                 .filter(|&at| owners.owns(at, me, held.run))
             {
                 let index = match entries.iter().position(|entry| {
-                    entry.place == place && entry.session == seat.session && entry.run == held.run
+                    entry.of.place == place
+                        && entry.session == seat.session
+                        && entry.of.run == held.run
                 }) {
                     Some(index) => Some(index),
                     None if entries.try_reserve(1).is_err() => None,
                     None => {
                         entries.push(Entry {
-                            place,
+                            of: HeldRun {
+                                place,
+                                run: held.run,
+                                reach: reach.clone(),
+                            },
                             session: seat.session,
-                            run: held.run,
                             base: place.saturating_mul(MAX_FACE_SETS),
-                            reach: reach.clone(),
                             mine: OwnedRun::default(),
                             over: false,
                         });
@@ -2398,12 +2410,14 @@ impl OwnerPool {
                     continue;
                 }
                 let back = not_taken.get_or_insert_with(|| NotTaken {
-                    reach: reach.clone(),
-                    place,
-                    run: held.run,
+                    of: HeldRun {
+                        place,
+                        run: held.run,
+                        reach: reach.clone(),
+                    },
                     rows: LentSet::new(),
                 });
-                if back.place == place {
+                if back.of.place == place {
                     back.rows.lend(at);
                 } else {
                     more = true;
@@ -2426,9 +2440,7 @@ impl OwnerPool {
     #[cold]
     fn hand_back(&'static self, me: usize, back: &NotTaken) {
         let NotTaken {
-            reach,
-            place,
-            run,
+            of: HeldRun { place, run, reach },
             rows,
         } = back;
         let owners = reach.owners();
@@ -2469,7 +2481,7 @@ impl OwnerPool {
         let mut back = LentSet::new();
         let (mut left, mut released) = (0usize, 0usize);
         let set = self.set(me);
-        let (owners, run) = (entry.reach.owners(), entry.run);
+        let (owners, run) = (entry.of.reach.owners(), entry.of.run);
         {
             // Released under the pool's lock with the run's count of rows on their way back, so a
             // run is never seen with neither a mark nor a row on its way (`given_back`).
@@ -2478,7 +2490,7 @@ impl OwnerPool {
             };
             // A run leaves its place once no row is marked its own, so a mark that reads as its
             // run's after that is a later run's (`marked_alike`), not this owner's to release.
-            let placed = owners.seat(&state).holds(entry.place, run);
+            let placed = owners.seat(&state).holds(entry.of.place, run);
             entry.mine.faces.retain(|owned| {
                 if !which(owned.at) {
                     return true;
@@ -2493,7 +2505,7 @@ impl OwnerPool {
                 left = left.saturating_add(1);
                 false
             });
-            let held = owners.seat_mut(&mut state).run_at(entry.place, run);
+            let held = owners.seat_mut(&mut state).run_at(entry.of.place, run);
             if let Some(held) = held.and_then(Option::as_mut) {
                 held.leaving = held.leaving.saturating_add(released);
             }
@@ -2504,10 +2516,10 @@ impl OwnerPool {
         // A row taken back by its session rather than released here is the seat's already; the
         // run may have no row marked left all the same.
         if released > 0 {
-            entry.reach.give_back(back);
+            entry.of.reach.give_back(back);
         }
         if let Some(mut state) = self.lock() {
-            given_back(&mut state, owners, (entry.place, run), released);
+            given_back(&mut state, owners, (entry.of.place, run), released);
             state.changed();
         }
         self.release_unneeded();
@@ -2575,9 +2587,9 @@ impl OwnerPool {
                 let kept = entries
                     .iter_mut()
                     .filter(|entry| {
-                        entry.place == place
+                        entry.of.place == place
                             && entry.session == seat.session
-                            && entry.run == held.run
+                            && entry.of.run == held.run
                     })
                     .flat_map(|entry| entry.mine.faces.iter_mut())
                     .find(|owned| owned.at == at);
@@ -3025,9 +3037,9 @@ mod tests {
     #[cfg(feature = "driven-reader")]
     use super::CallerSpan;
     use super::{
-        CallbackWait, CallbackWaitRefused, Entry, HoldSession, LaterMarks, LentSet, MakeSet,
-        OwnedRun, OwnerLoop, OwnerPool, Owners, Pass, Place, PooledSession, Reach, RowOwner,
-        RuntimeVariableRefused, Seen, SessionReach, SpinGate, MOST_OWNERS, STUCK_US,
+        CallbackWait, CallbackWaitRefused, Entry, HeldRun, HoldSession, LaterMarks, LentSet,
+        MakeSet, OwnedRun, OwnerLoop, OwnerPool, Owners, Pass, Place, PooledSession, Reach,
+        RowOwner, RuntimeVariableRefused, Seen, SessionReach, SpinGate, MOST_OWNERS, STUCK_US,
     };
     use crate::arena::MAX_FACE_SETS;
 
@@ -4521,11 +4533,13 @@ mod tests {
         let asked = AnySet::try_new(set).expect("the heap has room");
         let mut owner = OwnerLoop::new(0);
         owner.entries.push(Entry {
-            place: 0,
+            of: HeldRun {
+                place: 0,
+                run: RUN,
+                reach: Reach::of(fake.clone()),
+            },
             session: fake.at(),
-            run: RUN,
             base: 0,
-            reach: Reach::of(fake.clone()),
             mine: OwnedRun::default(),
             over: false,
         });
@@ -5018,11 +5032,13 @@ mod tests {
             "CONTROL: the mark alone reads it as the earlier run's"
         );
         let entry = |run: usize| Entry {
-            place,
+            of: HeldRun {
+                place,
+                run,
+                reach: Reach::of(session.clone()),
+            },
             session: session.at(),
-            run,
             base: 0,
-            reach: Reach::of(session.clone()),
             mine: OwnedRun {
                 faces: std::vec![super::Owned {
                     at: 1,
