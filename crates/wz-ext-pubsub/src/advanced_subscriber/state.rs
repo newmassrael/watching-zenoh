@@ -4495,6 +4495,17 @@ impl State {
         self.nodes_at_ask = nodes;
     }
 
+    /// The get of every publisher's history asked at `noted` ([`Self::note_nodes`]) chose its links once
+    /// the engine had come to reach `asked` nodes: one that came between is asked by it, and none is
+    /// waited for. Not where the get's end, made within its asking, noted others.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn every_node_asked(&mut self, noted: u32, asked: u32) {
+        if self.nodes_at_ask == noted && asked != noted {
+            self.nodes_at_ask = asked;
+            self.waits_for_no_node();
+        }
+    }
+
     /// What the last [`Self::note_nodes`] noted.
     #[cfg(feature = "engine-host")]
     pub(super) fn nodes_at_ask(&self) -> u32 {
@@ -4581,15 +4592,24 @@ impl State {
     /// live is held back for it.
     #[cfg(feature = "engine-host")]
     pub(super) fn node_came(&mut self) {
-        if self.marks.take(Self::AWAITS_NODE) {
+        if self.marks.has(Self::AWAITS_NODE) {
             self.owe_history(false);
-            // What each held back for the node waits for that history from here.
-            let mut slot = 0;
-            while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
-                if matches!(source, SourceKey::Timestamped(_)) && state.owed == Owes::Node {
-                    state.owed = Owes::Nothing;
-                    let _ = state.one_less();
-                }
+            self.waits_for_no_node();
+        }
+    }
+
+    /// No history waits for a node: what each source held back for one waits for the history that is
+    /// asked or owed from here.
+    #[cfg(feature = "engine-host")]
+    fn waits_for_no_node(&mut self) {
+        if !self.marks.take(Self::AWAITS_NODE) {
+            return;
+        }
+        let mut slot = 0;
+        while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
+            if matches!(source, SourceKey::Timestamped(_)) && state.owed == Owes::Node {
+                state.owed = Owes::Nothing;
+                let _ = state.one_less();
             }
         }
     }
@@ -4708,6 +4728,13 @@ impl State {
         let repeats = self.unheard.has(Self::ASKED);
         self.unheard.set(Self::REPEATS, repeats);
         self.unheard.set(Self::ASKED, true);
+    }
+
+    /// The get last noted ([`Self::note_get`]) asked nobody, so none brings what another does for it.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn asked_nobody(&mut self) {
+        let before = self.unheard.has(Self::REPEATS);
+        self.unheard.set(Self::ASKED, before);
     }
 
     /// Whether nothing is on its way at `now_ms` of what the sources wait for: no answer came for longer

@@ -165,6 +165,10 @@ pub(crate) struct Script {
     /// Whether the session reaches no node, whose gets have no leg, and tells its columns once it
     /// does.
     lone: AtomicBool,
+    /// How many more questions of the subscriber's of its nodes and gets the engine is asked before
+    /// a `lone` session comes to its first node, of its opening; zero for a script that reaches none
+    /// so.
+    comes_in: AtomicU32,
     /// The nodes the session came to reach past the first, which it reaches while not `lone`.
     came: AtomicU32,
     /// The instant a column that waits for a node asked last to be told by.
@@ -272,6 +276,19 @@ impl Script {
         };
         sink.call(&query, row, id);
         (id, core::mem::take(&mut *self.repliers.lock().unwrap()))
+    }
+
+    /// The subscriber asks the engine of its nodes, or a get: its first node comes before the answer
+    /// where that is when it does ([`Self::comes_in`]).
+    fn is_asked(&self) {
+        let left = (self.comes_in).try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+            left.checked_sub(1)
+        });
+        if left == Ok(1) {
+            let first = SessionZid::new(&[0x0B]).unwrap();
+            self.opening.lock().unwrap().push((1, Some(first)));
+            self.lone.store(false, Ordering::SeqCst);
+        }
     }
 
     /// The next id the script hands out, for every kind it records.
@@ -791,6 +808,7 @@ impl wz_capi_port::SessionApi for Script {
         _token: Option<TokenRef>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
+        self.is_asked();
         // The script asks queries alone, as the subscriber does.
         let wz_capi_port::GetOf::Query(query) = &order.of else {
             return Err(Refusal::NotBuilt);
@@ -809,6 +827,10 @@ impl wz_capi_port::SessionApi for Script {
         // A get a column owns holds the column until its callback is let go of, after its end, as
         // an engine holds it.
         let column = self.column_at(callback.owned_context().map(|at| at as usize));
+        if let Some(column) = column.as_ref() {
+            let came = self.came.load(Ordering::SeqCst);
+            (column._hold).note_nodes_asked(came + u32::from(!self.lone.load(Ordering::SeqCst)));
+        }
         // The get's callback goes with its last share: a get of no leg is over as this returns.
         let (line, over) = mpsc::channel();
         let callback = Arc::new(GetCallback {
@@ -861,10 +883,12 @@ impl wz_capi_port::SessionApi for Script {
     }
 
     fn awaits_node(&self) -> bool {
+        self.is_asked();
         self.lone.load(Ordering::SeqCst)
     }
 
     fn nodes_came(&self) -> u32 {
+        self.is_asked();
         self.came.load(Ordering::SeqCst) + u32::from(!self.lone.load(Ordering::SeqCst))
     }
 
@@ -886,6 +910,7 @@ impl wz_capi_port::SessionApi for Script {
     }
 
     fn node_after(&self, since: u32, later: bool) -> NextNode {
+        self.is_asked();
         let opening = self.opening.lock().unwrap();
         let after = self.after_opening.lock().unwrap();
         match opening
@@ -4784,6 +4809,87 @@ fn a_node_of_the_opening_is_asked_its_history_as_it_comes() {
     assert_eq!(script.get_count(), before, "one that comes late");
 }
 
+/// A subscriber declared as its session's first link comes up asks the link's node its history once,
+/// wherever in the declaration the link comes, before it or after it, and what is live waits for that
+/// one answer, which goes on as it comes however much longer than the hold-back it is and names no
+/// publisher. Turned red by a node that came before the startup get chose its links and is taken for
+/// one that came after (`State::every_node_asked`), whose second answer has a full hold-back ask for a
+/// third, by one that came after and is asked by none, or by a get that found no node taken for one
+/// whose answer the next brings again (`State::asked_nobody`).
+#[test]
+fn a_link_that_comes_up_as_the_subscriber_is_declared_is_asked_once() {
+    const LONG: u8 = 60;
+    let brought = |v: u8| {
+        let mut reply = reply(0, v);
+        if let InboundReplyBody::Put {
+            payload,
+            source_info,
+            timestamp,
+            ..
+        } = &mut reply.body
+        {
+            *payload = RxBytes::from(vec![v; 400]);
+            *source_info = None;
+            *timestamp = Some(TimestampHint::new(u64::from(v), &[0x02]).unwrap());
+        }
+        reply
+    };
+    let mut live = sample(0, LONG + 1);
+    live.source_info = None;
+    live.timestamp = Some(TimestampHint::new(u64::from(LONG) + 1, &[0x02]).unwrap());
+    let mut among = 0;
+    for comes_in in 1..=16 {
+        let given = AtomicU64::new(0);
+        let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+        let mut words = Vec::new();
+        let script = Script::new(1);
+        script.tells_room.store(true, Ordering::SeqCst);
+        script.opens.store(true, Ordering::SeqCst);
+        script.lone.store(true, Ordering::SeqCst);
+        script.comes_in.store(comes_in, Ordering::SeqCst);
+        let mut one = sample(0, 0);
+        one.payload = RxBytes::from(vec![0; 400]);
+        let lent = lent_core_over(
+            &mut core,
+            &mut words,
+            bytes_of_records(16, &one.record()),
+            crate::advanced_cache::Overflow::EvictOldest,
+            &given,
+        );
+        let (subscriber, delivered) = asking_history_in(&script, lent);
+        let after = script.lone.load(Ordering::SeqCst);
+        if after {
+            script.comes_in.store(1, Ordering::SeqCst);
+        }
+        tell_room(&script, false);
+        script.callback(0)(&live.record());
+        assert!(delivered.lock().unwrap().is_empty(), "held, {comes_in}");
+        tell_room(&script, false);
+        let mut answered = 0;
+        while !script.gets_over() {
+            let out: Vec<_> = script.gets_out().collect();
+            answered += out.len();
+            assert!(answered < 8, "asked on and on, {comes_in}");
+            for v in 1..=LONG {
+                for &get in &out {
+                    script.reply(get, 0, &brought(v));
+                }
+            }
+            for get in out {
+                script.answer_leg(get, 0);
+            }
+            tell_room(&script, false);
+        }
+        let whole: Vec<u8> = (1..=LONG + 1).collect();
+        assert_eq!(*delivered.lock().unwrap(), whole, "{comes_in}");
+        let asked = script.asked_of(0);
+        assert_eq!(answered, 1, "one get asks the node, {comes_in}: {asked:?}");
+        drop(subscriber);
+        among += u32::from(!after);
+    }
+    assert!((3..16).contains(&among), "CONTROL: within {among} of them");
+}
+
 /// An engine that names no node is asked for every node's history again, and a subscriber that asks
 /// its own session alone asks nothing. Turned red by a node of no name passed over, or by a get
 /// asked past the subscriber's locality (`asks_nodes`).
@@ -4794,6 +4900,7 @@ fn a_node_of_the_opening_without_a_name_has_every_node_asked() {
         let options = AdvancedSubscriberOptions::new().with_get_locality(locality);
         let _recorded = declared_in_opening(&script, options);
         script.opening.lock().unwrap().push((2, None));
+        script.came.fetch_add(1, Ordering::SeqCst);
         tell_room(&script, false);
         tell_room(&script, false);
         assert_eq!(script.get_count(), gets, "{locality:?}");
