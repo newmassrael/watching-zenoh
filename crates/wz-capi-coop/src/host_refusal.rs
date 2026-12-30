@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What the library's log says of a place a session goes on without, a group it did not join, a port
-//! it does not listen on or a link it had no face for: nothing else tells the program of one. One
-//! body writes them all, so the formatting is linked once.
+//! it does not listen on, a link it had no face for or one taken off a port whose handshake ended:
+//! nothing else tells the program of one. One body writes them all, so the formatting is linked once.
 
 /// Say in the log that `place`, a group, a port or a link of the session, came to `what`, for `why`. A
 /// caller asks whether the build's log is told at all first (`diag::Doublings::TELLS`), so a build

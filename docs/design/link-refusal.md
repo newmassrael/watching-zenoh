@@ -106,8 +106,16 @@ endpoint.
 The log of a build that has one says both ends of it. The listener tells a link it has no face for
 by its peer's locator and by `max_faces`, at the first and at each doubling
 (`link from tcp/10.0.0.4:40001: the session does not take it: none of its max_faces 10 is free; 1 so
-far`), and the node that dialled tells each of its tries (`dial 0: handshake_closed_by_peer`, or
-`handshake_link_lost` where the link's end is all it reads).
+far`). A link past the count its address states is told in the same words and as rarely, by the
+address and its `max_links` (`... the session does not take it: none of the max_links 2 of
+tcp/0.0.0.0:7447 is free; 4 so far`), each address counting its own. The end of any other handshake
+of a link taken off a port is told by its peer too (`link from tcp/10.0.0.4:40001: its handshake
+ended: handshake_unanswered`).
+
+The node that dialled tells each of its tries by the endpoint's row of its config (`dial 0:
+handshake_closed_by_peer`, or `handshake_link_lost` where the link's end is all it reads). `dial` is
+said of those endpoints alone: one attached apart from the config is `named 0`, and a group whose
+join did not open is `group` and its row.
 
 ### 3.2 What a client of zenoh-pico does with it
 
@@ -153,7 +161,7 @@ taken as well.
 ## 4. Costs
 
 Four bytes on the stack at the refusal; no table, row or allocation. A build whose log is told
-keeps one count for the session.
+keeps one count for the session and, with `link-capacity`, one in each listened port's row.
 
 ## 5. Tests
 
@@ -171,4 +179,5 @@ keeps one count for the session.
   (what the refused node does with it, as a client and as a peer).
 - `wz-capi-coop` `psk_sessions`: `a_full_dtls_listener_under_fin_says_only_that_the_channel_ends`.
 - `wz-capi-coop` `link_unplaced`: what the log says of a refused link at the listener and at the
-  node that dialled.
+  node that dialled, by the faces of the session and by the count of an address, and of a handshake
+  that ended at either.
