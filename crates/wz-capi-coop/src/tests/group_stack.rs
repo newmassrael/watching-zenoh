@@ -72,12 +72,20 @@ pub(super) struct Network {
     pub(super) keeps: AtomicBool,
     /// What the members' stacks keep, in the order it was sent.
     pub(super) kept: Mutex<Vec<Kept>>,
+    /// The bytes of its receive buffer each stack that keeps holds datagrams in, each taking
+    /// [`SOCKET_ROOM_BYTES`] at least: 0 for one without end.
+    pub(super) socket_bytes: AtomicUsize,
+    /// How many datagrams the stacks dropped for want of that room.
+    pub(super) dropped: AtomicUsize,
     /// What the network does with each datagram, asked as it is sent; it carries each where a test
     /// says nothing.
     pub(super) fate: Mutex<Option<Fates>>,
     /// The datagrams that go behind the next one sent, with the member that sent each.
     late: Mutex<Vec<(u8, Vec<u8>)>>,
 }
+
+/// What the least datagram takes of a socket's receive buffer, as Linux counts its room.
+const SOCKET_ROOM_BYTES: usize = 768;
 
 /// Answers what becomes of a datagram ([`Network::fate`]).
 pub(super) type Fates = Box<dyn FnMut() -> Fate + Send>;
@@ -205,18 +213,21 @@ impl Network {
         let keeps = self.keeps.load(Ordering::SeqCst);
         for (member, link, transport) in others {
             // Behind what the member's stack keeps already, or it would overtake it.
-            let waits = self
-                .kept
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|kept| kept.member == member && kept.link == link);
+            let room = |bytes: &[u8]| bytes.len().max(SOCKET_ROOM_BYTES);
+            let held: usize = (self.kept.lock().unwrap().iter())
+                .filter(|kept| kept.member == member && kept.link == link)
+                .map(|kept| room(&kept.bytes))
+                .sum();
+            let waits = held != 0;
             // Of a stack that keeps nothing, a member that cannot take it now drops it, as a group
             // socket does.
             let full = waits
                 || transport.received(link, bytes, Some(from.as_str()))
                     == Err(InboundRefusal::Full);
-            if full && keeps {
+            let most = self.socket_bytes.load(Ordering::SeqCst);
+            if full && keeps && most != 0 && held + room(bytes) > most {
+                self.dropped.fetch_add(1, Ordering::SeqCst);
+            } else if full && keeps {
                 self.kept.lock().unwrap().push(Kept {
                     member,
                     link,
