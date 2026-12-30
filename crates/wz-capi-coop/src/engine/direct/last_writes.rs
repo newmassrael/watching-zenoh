@@ -100,11 +100,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// end with the session.
     #[inline(always)]
     pub(in crate::engine) fn write_rows_left(&self, given_us: u64) -> u64 {
-        if !self.joins_any_group() && !self.program_drives() && !self.links_owe() {
+        let writes = self.joins_any_group() || self.program_drives() || self.links_owe();
+        if !writes || self.was_released() {
             return given_us;
         }
         cold_path();
         self.write_each_left(given_us)
+    }
+
+    /// Whether a close before this one released the session, whose links hold nothing of it since.
+    fn was_released(&self) -> bool {
+        #[cfg(feature = "threads")]
+        {
+            self.standing.released()
+        }
+        #[cfg(not(feature = "threads"))]
+        {
+            self.lock_called().0.engine.released
+        }
     }
 
     #[inline(never)]
@@ -114,7 +127,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(test)]
             self.takes.last_offers.fetch_add(1, Ordering::Relaxed);
             self.offer_rows();
-            if wait.looked && !self.links_owe() {
+            // What a group is owed no row says: it is looked at once.
+            if (wait.looked || !self.joins_any_group()) && !self.links_owe() {
                 break;
             }
             #[cfg(test)]
