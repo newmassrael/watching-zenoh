@@ -9938,6 +9938,33 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// Take the deadline of the standing get `handle` names, so no sweep times it out
+    /// ([`Self::time_out_gets`]) until it is given one back ([`Self::give_deadline`]): for an issue
+    /// that waits to send its request, and ends by that deadline itself. `u64::MAX` of one that has
+    /// none, and `None` of a get that stands no more.
+    #[cold]
+    pub fn take_deadline(&mut self, handle: PendingGetHandle) -> Option<u64> {
+        let row = self.kept_pending_get_mut(handle)?;
+        if row.fate() != GetFate::Standing {
+            return None;
+        }
+        Some(core::mem::replace(&mut row.until, u64::MAX))
+    }
+
+    /// Give the standing get `handle` names the deadline taken of it ([`Self::take_deadline`]), which
+    /// may have passed: the next sweep times it out then. Whether it stood; one that ended keeps the
+    /// number of its end.
+    #[cold]
+    pub fn give_deadline(&mut self, handle: PendingGetHandle, deadline: u64) -> bool {
+        let row = self.kept_pending_get_mut(handle);
+        let Some(row) = row.filter(|row| row.fate() == GetFate::Standing) else {
+            return false;
+        };
+        row.until = deadline;
+        self.lower_get_due(deadline);
+        true
+    }
+
     /// At or before the nearest deadline of a standing get: what a driver's wait is cut short to.
     /// Read with no walk of the gets. A get that stopped standing leaves it where it was, so it may
     /// name a deadline no get has now; the wake it makes walks the gets ([`Self::time_out_gets`])

@@ -4792,6 +4792,33 @@ fn a_verdicts_pin_says_whether_another_listener_is_owed() {
     assert_eq!(pinned(), (Vec::new(), true), "CONTROL: none is owed");
 }
 
+/// A get whose deadline its issue took is timed out by no sweep until it is given one back, which may
+/// have passed, and is walked for then; one that ended meanwhile takes none, and neither lends one.
+#[test]
+fn a_get_whose_deadline_is_taken_is_swept_once_it_has_it_back() {
+    use crate::get_legs::LegOwes;
+    let mut tables = of_build::<Calls>();
+    let ask = PendingGetAsk {
+        kind: GetKind::Query,
+        accept: ReplyAcceptance::Matching("k"),
+        mode: ConsolidationMode::Latest,
+        deadline: 100,
+    };
+    let get = tables.begin_get(ask, 7).unwrap().handle;
+    assert!(tables.owe_leg(get, 0, LegOwes::Final));
+    assert_eq!(tables.take_deadline(get), Some(100));
+    tables.time_out_gets(200);
+    let fate = |tables: &SessionTables<_, _>| tables.kept_pending_get(get).map(GetRow::fate);
+    assert_eq!(fate(&tables), Some(GetFate::Standing));
+    assert_eq!(tables.next_get_deadline(), None);
+    assert!(tables.give_deadline(get, 100));
+    assert_eq!(tables.next_get_deadline(), Some(100));
+    tables.time_out_gets(200);
+    assert_eq!(fate(&tables), Some(GetFate::TimedOut));
+    assert_eq!(tables.take_deadline(get), None);
+    assert!(!tables.give_deadline(get, 300), "an ended get stays ended");
+}
+
 #[test]
 fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
     use crate::get_legs::LegOwes;

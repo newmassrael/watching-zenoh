@@ -216,9 +216,10 @@ fn a_put_behind_a_begun_all_or_none_put_waits_its_own_wait() {
 /// A declaration made behind a begun all-or-none put waits for none of the group's room, as the group
 /// is owed what it had no room for: its leg would keep the turn of every change after it, the
 /// session's reader's among them. A get, whose query is told once, waits there as a blocking put does,
-/// with the group's place let go of. CONTROL: the put found no room past its first datagram, so both
+/// with the group's place let go of, and no longer than to its own deadline: one that ends by it is
+/// refused by its call, as one no link took. CONTROL: the put found no room past its first datagram, so both
 /// came behind it. Turned red by a plan's leg that waits at its turn (`Session::write_leg`), or by a
-/// get's query dropped with nothing waited (`Session::rest_for_group`).
+/// get's query dropped with nothing waited or waited for past its get (`Session::rest_for_group`).
 #[cfg(all(
     feature = "multicast-send-hold",
     feature = "query",
@@ -235,7 +236,9 @@ fn a_get_behind_a_begun_all_or_none_put_waits_for_the_groups_room_and_a_declarat
     use wz_session_core::query_options::QueryOptions;
     use wz_session_core::reply_sink::ReplyRef;
 
-    for asks in [false, true] {
+    /// Within the group's wait.
+    const SHORT_MS: u32 = 50;
+    for asks in [None, Some(0), Some(SHORT_MS)] {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let sender = sender(&sim, false, true);
@@ -250,8 +253,11 @@ fn a_get_behind_a_begun_all_or_none_put_waits_for_the_groups_room_and_a_declarat
             sender.takes.found_no_room.set(Box::new(move || {
                 let session = session.upgrade().expect("the session that puts");
                 let began_us = clock.now_us();
-                if asks {
+                if let Some(timeout_ms) = asks {
                     let mut opts = QueryOptions::get();
+                    if timeout_ms != 0 {
+                        opts.timeout_ms = timeout_ms;
+                    }
                     opts.allowed_destination = Locality::Remote;
                     let issued = session.issue_get(
                         &GetOrder::plain(
@@ -262,7 +268,12 @@ fn a_get_behind_a_begun_all_or_none_put_waits_for_the_groups_room_and_a_declarat
                         None,
                         ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
                     );
-                    assert_eq!(issued, Ok(1), "CONTROL: the get asks the group");
+                    let answer = if timeout_ms == 0 {
+                        Ok(1)
+                    } else {
+                        Err(wz_capi_port::Refusal::Unavailable)
+                    };
+                    assert_eq!(issued, answer, "a get of {timeout_ms} ms");
                 } else {
                     let _ = counting(&session, "lab/told");
                 }
@@ -273,12 +284,16 @@ fn a_get_behind_a_begun_all_or_none_put_waits_for_the_groups_room_and_a_declarat
                 .lock()
                 .take()
                 .expect("CONTROL: the put to every link or none found no room past its first");
-            let waits = if asks {
-                WAIT_US..WAIT_US + DROP_WAIT_US
-            } else {
-                0..1
+            let short_us = u64::from(SHORT_MS) * 1_000;
+            let waits = match asks {
+                None => 0..1,
+                Some(0) => WAIT_US..WAIT_US + DROP_WAIT_US,
+                Some(_) => short_us..short_us + DROP_WAIT_US,
             };
-            assert!(waits.contains(&took_us), "asks {asks}: waited {took_us} us");
+            assert!(
+                waits.contains(&took_us),
+                "asks {asks:?}: waited {took_us} us"
+            );
             sim.turns_until("the member to hear the put whole", || {
                 heard.load(Ordering::SeqCst) == 1
             });
