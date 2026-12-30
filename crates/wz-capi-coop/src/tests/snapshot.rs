@@ -1794,3 +1794,137 @@ fn a_snapshot_is_handed_a_token_its_node_tells_over_two_links_once() {
         }
     });
 }
+
+/// What the checker searches of a snapshot the session's own tokens answer beside a peer's
+/// (`wz_host_sync::model`), every schedule of the thread that asks it and of the one that reads the
+/// link the peer answers on.
+#[cfg(all(feature = "threads", feature = "model", feature = "liveliness-to-self"))]
+mod searches {
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+    use wz_host_sync::model::{scope, switch_point};
+
+    use super::super::sim::{every_schedule, IpEngine};
+    use super::*;
+
+    /// The tokens the session holds itself, the last of them on a key the peer holds one on too.
+    const OWN: [&str; 3] = ["demo/snap/a", "demo/snap/b", "demo/snap/both"];
+    const PEERS: [&str; 2] = ["demo/snap/both", "demo/snap/peer"];
+
+    /// A session told each of its own tokens, under the config `tune` made, that holds [`OWN`],
+    /// dialling a router that holds [`PEERS`]: asked on one thread and read on another. Its keys as
+    /// they were handed, each with whether the thread that reads handed it; no call of the get's ran
+    /// beside another.
+    fn asked_beside_a_read(
+        sim: &Sim,
+        tune: impl FnOnce(CoopConfig) -> CoopConfig,
+    ) -> Vec<(ReplyKind, String, bool)> {
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config().with(|config| {
+            tune(CoopConfig {
+                liveliness_to_self: Some(crate::LivelinessToSelf::EachToken),
+                ..config
+            })
+        }));
+        for key in OWN {
+            engine
+                .declare_entity_on_wire(
+                    key,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::token(()),
+                )
+                .expect("the engine has liveliness");
+        }
+        for (id, key) in (10..).zip(PEERS) {
+            router.send(Command::HoldToken(id, key));
+        }
+        sim.reads_until(&engine, "the router to hold its tokens", || {
+            router.seen(|s| s.held == PEERS.len())
+        });
+        let (inside, overlapped) = (Arc::<AtomicBool>::default(), Arc::<AtomicBool>::default());
+        let by: Arc<Mutex<Vec<std::thread::ThreadId>>> = Arc::default();
+        let session: &IpEngine = &engine;
+        let leg = scope(|threads| {
+            let (within, beside, by) = (inside.clone(), overlapped.clone(), by.clone());
+            let asking = threads.spawn(move || {
+                let (issued, leg) =
+                    ask_running(session, "demo/snap/**", GetOf::tokens(0), None, move || {
+                        if within.swap(true, Ordering::SeqCst) {
+                            beside.store(true, Ordering::SeqCst);
+                        }
+                        by.lock().unwrap().push(std::thread::current().id());
+                        switch_point();
+                        within.store(false, Ordering::SeqCst);
+                    });
+                assert_eq!(issued, Ok(2), "the peer and the session itself");
+                leg
+            });
+            let mut reads = 0;
+            sim.reads_until(&engine, "four reads", || {
+                reads += 1;
+                reads > 4
+            });
+            asking.join()
+        });
+        sim.reads_until(&engine, "the snapshot to end", || leg.lock().unwrap().ended);
+        let (leg, by) = (leg.lock().unwrap(), by.lock().unwrap());
+        assert!(!overlapped.load(Ordering::SeqCst), "{:?}", leg.replies);
+        let reader = std::thread::current().id();
+        leg.replies
+            .iter()
+            .zip(by.iter())
+            .map(|((kind, key, _), by)| (*kind, key.clone(), *by == reader))
+            .collect()
+    }
+
+    /// The session's own tokens and the peer's are handed each key once, one call after another,
+    /// whichever of the two threads comes to each own token first, and the get is told of none lost.
+    /// CONTROL: in some schedule the thread that asks handed an own token, and in some the one that
+    /// reads. Turned red by own tokens both threads hand (`GetRow::own_tokens_ahead`), or by a
+    /// peer's token admitted before each own one was (`Session::hand_token`).
+    #[test]
+    fn a_snapshot_is_handed_each_key_once_beside_a_read_of_its_answer() {
+        let handed_by: [Arc<AtomicUsize>; 2] = Default::default();
+        let count = handed_by.clone();
+        every_schedule(move |sim| {
+            let handed = asked_beside_a_read(sim, |config| config);
+            let mut keys: Vec<_> = handed
+                .iter()
+                .map(|(kind, key, _)| (*kind, &**key))
+                .collect();
+            keys.sort_by_key(|&(_, key)| key);
+            let each = [OWN[0], OWN[1], OWN[2], PEERS[1]].map(|key| (ReplyKind::Put, key));
+            assert_eq!(keys, each, "handed as {handed:?}");
+            for (_, key, by_reader) in &handed {
+                if OWN.contains(&key.as_str()) {
+                    count[usize::from(*by_reader)].fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        });
+        assert!(
+            handed_by.iter().all(|by| by.load(Ordering::SeqCst) > 0),
+            "CONTROL: {handed_by:?}"
+        );
+    }
+
+    /// Where the session has room for one reply to wait, each key is handed all the same, or the get
+    /// is told that one was lost: no token goes without a word. Turned red by an own token let go of
+    /// where it finds no room (`Session::hand_own_tokens`), its walk moved past it.
+    #[test]
+    fn a_snapshot_with_room_for_one_waiting_reply_loses_none_unsaid() {
+        every_schedule(|sim| {
+            let limits = super::super::entity_tables::lowered(|l| {
+                l.select_max_pending_replies(Quota::at_most(1))
+            });
+            let handed = asked_beside_a_read(sim, move |config| CoopConfig { limits, ..config });
+            let told_short = handed.iter().any(|(kind, ..)| *kind != ReplyKind::Put);
+            for key in OWN.into_iter().chain(PEERS) {
+                assert!(
+                    told_short || handed.iter().any(|(_, held, _)| held == key),
+                    "{key} is neither handed nor told lost: {handed:?}"
+                );
+            }
+        });
+    }
+}
