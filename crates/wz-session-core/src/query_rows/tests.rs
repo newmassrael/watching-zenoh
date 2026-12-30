@@ -733,6 +733,129 @@ fn the_finals_of_queries_a_few_apart_are_owed_by_one_row() {
     }
 }
 
+/// Every end a table is told of is owed once, as its own query ends, whatever the order its queries come,
+/// end, lose a reply and are refused in, over two links and past the last number there is, with some
+/// kept by their program all the while: against a list of them, over many draws. The CONTROL is that the
+/// table came to hold more ends than its rows say in their own words, a row for each nine. Turned red by an
+/// end lost, owed twice or said as another's by a row more ([`FinalHold::is_more`]), or by one that
+/// stays behind its row or follows another's.
+#[cfg(feature = "query-reply-err")]
+#[test]
+fn every_end_is_owed_once_as_its_query_ends_whatever_row_says_so() {
+    use std::collections::BTreeMap;
+    const ROWS: usize = 8;
+    const REFUSED: u8 = 2;
+    let end = |link: u64, rid| UnsentFinal::of(link, rid, 3, QosLevel::DEFAULT);
+    let mut most = 0;
+    for draw in 1..=60u32 {
+        let mut bits = draw.wrapping_mul(0x9e37_79b9);
+        let mut next = |of: u32| {
+            bits ^= bits << 13;
+            bits ^= bits >> 17;
+            bits ^= bits << 5;
+            bits % of
+        };
+        let mut holds = holds(ROWS);
+        // Each end owed: 0 whole, 1 cut, 2 refused.
+        let mut owed = BTreeMap::<(u64, u32), u8>::new();
+        let mut open = std::vec::Vec::<(u64, u32)>::new();
+        let mut rids = [u32::MAX - next(400), next(1 << 30)];
+        // Some draws leave more than they are owed, some the other way about.
+        let (kept, leaves, one_link) = (next(4) as usize, 1 + next(3), next(3) > 0);
+        for step in 0..600 {
+            let of = std::format!("draw {draw}, step {step}");
+            match next(9 + leaves) {
+                0..=6 => {
+                    let link = if one_link { 0 } else { next(2) as usize };
+                    let rid = &mut rids[link];
+                    *rid = rid.wrapping_add(1 + next(3));
+                    let query = (link as u64 + 1, *rid);
+                    if holds.arrive(query.0, query.1, 3) {
+                        open.push(query);
+                    } else if holds.keep_end(&end(query.0, query.1).refusal()) {
+                        owed.insert(query, REFUSED);
+                    }
+                }
+                7 if !owed.is_empty() => {
+                    let nth = next(owed.len() as u32) as usize;
+                    let (&(link, rid), says) = owed.iter_mut().nth(nth).expect("one owed");
+                    // One whole alone is told apart: an end of a long run may say too much.
+                    if *says == 0 && holds.more_with(LinkQuery::of(link, rid)).is_some() {
+                        holds.fall_short(&end(link, rid));
+                        *says = 1;
+                    }
+                }
+                8.. => {
+                    if let Some(row) = holds.row_final_at(3) {
+                        let link = if row.of.is_of(1) { 1 } else { 2 };
+                        let says = owed.remove(&(link, row.of.rid()));
+                        let said = if row.of.is_refusal() {
+                            REFUSED
+                        } else {
+                            u8::from(row.untold)
+                        };
+                        assert_eq!(says, Some(said), "{of}");
+                        assert!(holds.final_left(&row.of), "{of}");
+                    }
+                }
+                _ => {}
+            }
+            while open.len() > kept {
+                let (link, rid) = open.remove(next(open.len() as u32) as usize);
+                let cut = next(3) == 0;
+                if cut {
+                    holds.refuse_reply(link, rid, REPLY);
+                }
+                holds.keeping_finals(|holds| holds.end_owing(link, rid, QosLevel::DEFAULT));
+                owed.insert((link, rid), u8::from(cut));
+            }
+            for &(link, rid) in owed.keys() {
+                assert!(holds.has_row(link, rid), "{link} {rid}, {of}");
+            }
+            most = most.max(owed.len());
+        }
+        for (link, rid) in open {
+            assert!(
+                holds.place_of(link, rid).is_some(),
+                "answered still, draw {draw}"
+            );
+            holds.close(link, rid);
+        }
+        let mut ends = std::collections::BTreeSet::new();
+        while let Some(row) = holds.row_final_at(3) {
+            let link = if row.of.is_of(1) { 1 } else { 2 };
+            assert!(ends.insert((link, row.of.rid())), "twice, draw {draw}");
+            assert!(holds.final_left(&row.of));
+        }
+        assert!(ends.iter().eq(owed.keys()), "draw {draw}");
+        assert!(holds.is_empty(), "no row stays, draw {draw}");
+    }
+    assert!(most > 9 * ROWS, "CONTROL: {most} at once");
+}
+
+/// A link's peer that asks for answers of every kind at once and reads none is owed the end of each in a
+/// row for every 48 of its queries, however they end and whichever numbers between are no query of the
+/// link's: eight rows owe those of 240. The CONTROL is that no two that follow one another end alike.
+/// Turned red by a refused Request with no place, at which both of two sessions that ask each other stop
+/// reading until the lease ends their link.
+#[test]
+fn the_ends_of_a_links_many_queries_are_owed_by_a_row_for_every_48() {
+    let mut holds = holds(8);
+    let mut owed = std::vec::Vec::new();
+    for rid in (0..240).filter(|rid| rid % 4 != 2) {
+        let end = UnsentFinal::of(1, rid, 3, QosLevel::DEFAULT);
+        let end = if rid % 4 == 1 {
+            end.refusal()
+        } else {
+            end.cut()
+        };
+        assert!(holds.keep_end(&end), "{rid} in {} rows", holds.len());
+        owed.push((rid, rid % 4 == 1, rid % 4 != 1));
+    }
+    assert_eq!(take_ends(&mut holds), owed);
+    assert!(holds.is_empty());
+}
+
 /// While a Final is owed, the last row free is no query's: the Finals of the queries refused from then on
 /// share it, however many follow one another. The CONTROL is a table that owes none, whose last row a
 /// query takes. Turned red by a query that takes the last row, behind which the Final of one refused has
