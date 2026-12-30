@@ -1255,13 +1255,22 @@ typedef struct zext_session_counts_t {
                                   waits for (messages_dropped), and what a
                                   session that routes hands its router */
   uint64_t frames_missed; /* the frames of the session's peers and of its
-                             groups' members that never arrived, read off the
-                             gap in their numbers the next one left. A frame
-                             carries one message or more; a message sent in
-                             fragments takes a frame for each, so it counts as
-                             many as its fragments that did not arrive */
-  uint64_t frames_refused; /* the frames received of a group's nodes the session
-                              turned away, its table of members full */
+                             groups' members that did not arrive before a later
+                             one did, read off the gap in their numbers: by the
+                             next frame, by a group member's JOIN, or, on a
+                             datagram link, by the keep-alive of a peer that
+                             says its last number again in it. One that comes
+                             behind that is not read, and is counted here alone. A frame carries one message or more; a
+                             message sent in fragments takes a frame for each,
+                             so it counts as many as its fragments that did not
+                             arrive. NOT counted: the last frames of a peer that
+                             says nothing after them, and a number its sender
+                             says it left out */
+  uint64_t frames_refused; /* the frames, and the fragments, received of a
+                              group's nodes the session turned away, its table
+                              of members full, until they are members; the
+                              frames of a node whose JOIN has not come are none,
+                              as the session has not met it */
 
   /* Of a history: what the caches of the session's advanced publishers, those
      undeclared since too, no longer have or never had for a subscriber that asks

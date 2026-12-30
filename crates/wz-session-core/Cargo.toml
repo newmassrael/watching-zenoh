@@ -2108,6 +2108,13 @@ link-loss-count = []
 # more; off by default, named by the engines that tell a program the detail of a link's loss (the
 # pico ABI's `link-loss-detail`).
 link-loss-detail = ["link-loss-count"]
+# `received-loss-count`: what a session is told of the frames it did not read, as each loss is seen: the
+# numbers a peer's or a group member's channel jumped over (`driver_loop::IterationEvent::FramesMissed`),
+# and each frame of a node its group's table turned away (`IterationEvent::FrameTurnedAway`). Nothing is
+# asked of a frame that is the next on its channel. zenoh-pico's session tells nobody of either: off by
+# default, named by the engines that tell a program what its session counted (the pico ABI's
+# `session-counts`).
+received-loss-count = []
 
 # `link-end-names`: a link's end may be a name (`link::LinkEnd::Named`: a socket path, a vsock
 # address, a pipe, a device), which a face's record keeps beside its row, in place
@@ -2553,6 +2560,7 @@ group-key-form = "use: Nodes that hold one list of keys name each key of a messa
 carries-group-key-form = "use: Nodes that hold one list of keys name each key of a message to their group by its number, so a datagram of the group carries more messages."
 link-write-filter = "use: A session with a slow link beside a fast one keeps the slow one free of writes its peer did not ask for, and sends every write on a link whose peer declares nothing."
 link-capacity = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
+received-loss-count = "use: A program that misses values reads whether their frames never arrived or came from a node its group had no room for."
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made
