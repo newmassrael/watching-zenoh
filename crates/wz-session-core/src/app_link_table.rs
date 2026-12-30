@@ -7438,7 +7438,7 @@ mod tests {
 
         let handle = open(&mut table, "udp/239.10.0.1:7450#iface=lo").expect("CONTROL: room");
         table.rows.free(handle);
-        let joining = "udp/239.10.0.1:7450#iface=lo;join=239.10.0.8 239.10.0.9 239.10.0.10";
+        let joining = "udp/239.10.0.1:7450#iface=lo;join=239.10.0.8|239.10.0.9|239.10.0.10";
         let refused = crate::test_heap::refused(|| open(&mut table, joining));
         assert_eq!(refused, Err(LinkOpenError::NoMemory), "its destinations");
         assert_eq!(table.rows.heap_free(), 1, "the row is free again");
