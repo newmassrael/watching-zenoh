@@ -1998,6 +1998,10 @@ pub(crate) enum OpenRefused {
     /// session admits, one joined twice, or an option the session or its stack cannot carry out.
     #[cfg(feature = "session-groups")]
     Groups(ZResult),
+    /// A session the application drives asked for what waits or for a task of the library's
+    /// ([`judge_drive`]).
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+    Drive(ZResult),
 }
 
 impl OpenRefused {
@@ -2017,6 +2021,8 @@ impl OpenRefused {
             Self::LinkSettings(code) => code,
             #[cfg(feature = "session-groups")]
             Self::Groups(code) => code,
+            #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+            Self::Drive(code) => code,
             #[cfg(any(
                 feature = "tls-mbedtls",
                 feature = "transport-link-tls",
@@ -2573,7 +2579,53 @@ fn read_open_in<'a, 'r, 'cfg>(
         judge_open(cfg, &mut reading, resolved, stated.limits),
         |refused| refused
     );
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+    or_refuse!(judge_drive(cfg, &mut reading), |refused| refused);
     Ok(reading)
+}
+
+/// What a session the application drives may not be asked for, judged of a config the rest of the
+/// reading admits, and the policy such a session runs under left in `reading`.
+#[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+#[inline(always)]
+fn judge_drive(cfg: &ConfigState, reading: &mut OpenReading<'_, '_>) -> Result<(), OpenRefused> {
+    if cfg.drive != crate::drive_mode::Drive::Application {
+        return Ok(());
+    }
+    // A config that names no locator is opened on what a scout finds, and a scout waits for its
+    // answers, which a session the application drives may not: nothing of its open waits.
+    if reading.scouts {
+        cold_path();
+        return Err(OpenRefused::Drive(crate::result::ZEXT_ERR_UNSUPPORTED));
+    }
+    // A session the application drives has one reader, the program's steps on its drive thread,
+    // and starts no read task: what its config states of `concurrent-reads` has nothing to hear,
+    // so the engine is handed the policy off, its reads and writes take no reader's seat, and a
+    // path that asks a receive task, which nothing would start, is refused at the open.
+    #[cfg(all(feature = "concurrent-reads", feature = "config-drive"))]
+    {
+        let mut off = *reading.policy.get();
+        or_refuse!(
+            off.select_concurrent_reads(wz_session_core::policy::ConcurrentReads::Off),
+            |_| OpenRefused::Drive(crate::result::Z_ERR_CONFIG_INVALID_VALUE)
+        );
+        reading.policy = OpenPolicy::Composed(off);
+    }
+    // Nor does it start a path's lease task, which runs beside the read task alone: a path that
+    // asks one is refused at the open rather than never run.
+    #[cfg(all(feature = "link-tasks", feature = "config-drive"))]
+    if cfg.beside().is_some_and(|beside| {
+        beside
+            .link_settings
+            .paths()
+            .any(|path| path.tasks().lease_apart)
+    }) {
+        cold_path();
+        return Err(OpenRefused::Drive(
+            crate::result::Z_ERR_CONFIG_INVALID_VALUE,
+        ));
+    }
+    Ok(())
 }
 
 /// [`read_open_in`] for a caller that opens nothing of its answer.
@@ -8454,38 +8506,6 @@ unsafe fn state_open<'a, 't: 'a, 'r: 't, 'cfg: 't>(
         feature = "scout-mcu"
     )))]
     let _ = reading.scouts;
-    // A config that names no locator is opened on what a scout finds, and a scout waits for its
-    // answers, which a session the application drives may not: nothing of its open waits.
-    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
-    if drive == crate::drive_mode::Drive::Application && reading.scouts {
-        cold_path();
-        return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
-    }
-    // A session the application drives has one reader, the program's steps on its drive thread,
-    // and starts no read task: what its config states of `concurrent-reads` has nothing to hear,
-    // so the engine is handed the policy off, its reads and writes take no reader's seat, and a
-    // path that asks a receive task, which nothing would start, is refused at the open.
-    #[cfg(all(feature = "concurrent-reads", feature = "config-drive"))]
-    if drive == crate::drive_mode::Drive::Application {
-        let mut off = *reading.policy.get();
-        off.select_concurrent_reads(wz_session_core::policy::ConcurrentReads::Off)
-            .map_err(|_| crate::result::Z_ERR_CONFIG_INVALID_VALUE)?;
-        reading.policy = OpenPolicy::Composed(off);
-    }
-    // Nor does it start a path's lease task, which runs beside the read task alone: a path that
-    // asks one is refused at the open rather than never run.
-    #[cfg(all(feature = "link-tasks", feature = "config-drive"))]
-    if drive == crate::drive_mode::Drive::Application
-        && cfg.beside().is_some_and(|beside| {
-            beside
-                .link_settings
-                .paths()
-                .any(|path| path.tasks().lease_apart)
-        })
-    {
-        cold_path();
-        return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
-    }
     #[cfg(feature = "app-transport")]
     let app_transport = cfg.transport.clone();
     // A session whose statements move its links to the system's sockets opens over those, the
