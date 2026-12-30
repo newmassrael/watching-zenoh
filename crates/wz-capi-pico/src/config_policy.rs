@@ -1519,12 +1519,16 @@ fn document_refused_for(why: core::fmt::Arguments<'_>) -> ZResult {
     Z_ERR_CONFIG_INVALID_VALUE
 }
 
-/// `code`, the answer of a door that took a document or refused it, once what the log was told
-/// meanwhile is handed on: the program waits for no later call to read why.
+/// Hands on what the log was told while a door took a document or refused it, as it is dropped at the
+/// door's end, when the config is let go of: the program waits for no later call to read why.
 #[cfg(feature = "config-document")]
-fn told(code: ZResult) -> ZResult {
-    wz_session_core::diag::flush();
-    code
+struct HandsOn;
+
+#[cfg(feature = "config-document")]
+impl Drop for HandsOn {
+    fn drop(&mut self) {
+        wz_session_core::diag::flush();
+    }
 }
 
 /// The mark an editor may write before a document's text.
@@ -1840,9 +1844,8 @@ pub unsafe extern "C" fn zext_config_apply_document(
     config: *mut z_loaned_config_t,
     json5: *const c_char,
 ) -> ZResult {
-    told(stating(config, |state| {
-        apply_document(state, bytes_of(json5)?)
-    }))
+    let _told = HandsOn;
+    stating(config, |state| apply_document(state, bytes_of(json5)?))
 }
 
 /// The document `text` applied to `state` whole or not at all: read where the config holds its
@@ -2051,7 +2054,8 @@ pub unsafe extern "C" fn zext_config_apply_file(
 ) -> ZResult {
     use crate::result::{Z_ERR_SYSTEM_GENERIC, Z_ERR_SYSTEM_OUT_OF_MEMORY};
     use wz_platform::file::ReadRefused;
-    told(stating(config, |state| {
+    let _told = HandsOn;
+    stating(config, |state| {
         if path.is_null() {
             return Err(Z_ERR_NULL);
         }
@@ -2068,7 +2072,7 @@ pub unsafe extern "C" fn zext_config_apply_file(
             ReadRefused::NoMemory => Z_ERR_SYSTEM_OUT_OF_MEMORY,
         })?;
         apply_document(state, &bytes)
-    }))
+    })
 }
 
 /// The runtime's limits the `zext/limits` of the zenoh document `text` states, over the build's, or
