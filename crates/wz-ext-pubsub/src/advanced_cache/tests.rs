@@ -1202,6 +1202,52 @@ fn a_sample_longer_than_its_caches_share_is_told() {
     assert_eq!(span.table().count_unkept(), told);
 }
 
+/// A sample is counted as never kept where its put goes out and its cache keeps nothing, once: not as
+/// it is asked for room, which it may have by the time it is kept, or whose put may be refused its time,
+/// and so for one longer than the room it was admitted to. Turned red by a count at the ask, or a sample
+/// not kept that goes by uncounted.
+#[cfg(feature = "history-counts")]
+#[test]
+fn a_sample_is_counted_never_kept_as_its_put_keeps_nothing() {
+    let counts = wz_session_core::cache_arena::HistoryCounts::new();
+    let mut span = Span::of(2 * QUEUE + PLAIN);
+    // SAFETY: the counts stand to the end of the test, past the arena.
+    unsafe { span.table().count_in(core::ptr::NonNull::from(&counts)) };
+    let (first, second) = (declared(&mut span, 4), declared(&mut span, 4));
+    let time = TimestampHint::new(100, &[1]).unwrap();
+    let room = first
+        .check_room(span.table(), &plain_body(0))
+        .expect("a block free");
+    let none = second.check_room(span.table(), &plain_body(1));
+    assert_eq!(none, Ok(CacheRoom::unreserved()));
+    first.withdraw(span.table(), room);
+    let none = none.expect("admitted with no room");
+    second.keep(span.table(), none, &plain_body(1), None, &time);
+    assert_eq!(second.live(span.table()), 1, "the room came back");
+    assert_eq!((counts.dropped(), counts.not_kept()), (0, 0));
+
+    let long = [0u8; 2048];
+    let none = second
+        .check_room(span.table(), &numbered_body(&long))
+        .expect("admitted with no room");
+    second.withdraw(span.table(), none);
+    assert_eq!(counts.not_kept(), 0, "its put was refused");
+    assert_eq!(
+        rows_put(&second, &mut span, 2, numbered_body(&long)),
+        Ok(())
+    );
+    assert_eq!((counts.dropped(), counts.not_kept()), (0, 1));
+
+    second.retract(span.table());
+    let third = declared(&mut span, 4);
+    let room = third
+        .check_room(span.table(), &plain_body(3))
+        .expect("a block free");
+    third.keep(span.table(), room, &numbered_body(&long), None, &time);
+    assert_eq!(third.live(span.table()), 0);
+    assert_eq!((counts.dropped(), counts.not_kept()), (0, 2));
+}
+
 /// A sample let go of for want of room below its cache's depth is counted lost, and one let go of past
 /// the depth is not, nor one never kept, which is counted apart. Turned red by a cache that says nothing of what it lost,
 /// or that counts what its depth lets go.

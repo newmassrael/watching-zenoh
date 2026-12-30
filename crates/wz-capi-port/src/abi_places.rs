@@ -273,6 +273,14 @@ pub trait AbiPlaces: Sized + Send + Sync + 'static {
     fn take_orphan(&mut self, _: ()) -> Option<Orphan> {
         None
     }
+
+    /// Write in `counts` what these places count of the session since it opened, a history's: read
+    /// under the session's lock with what the engine counts
+    /// ([`SessionApi::session_counts`](crate::SessionApi::session_counts)). None for places that keep
+    /// no history, whose counts read as not kept.
+    fn write_counts(&self, counts: &mut crate::SessionCounts) {
+        let _ = counts;
+    }
 }
 
 /// An object of an ABI's places whose owner still held it as its engine's last holder let go,
@@ -339,6 +347,14 @@ mod tests {
         orphan.retire();
         assert_eq!(retired.get(), 1);
         assert!(().take_orphan(()).is_none());
+    }
+
+    /// Places that keep no history write no count. Turned red by counts of none read as nothing lost.
+    #[test]
+    fn places_of_no_history_leave_the_counts_as_not_kept() {
+        let mut counts = crate::SessionCounts::NONE_KEPT;
+        ().write_counts(&mut counts);
+        assert_eq!(counts, crate::SessionCounts::NONE_KEPT);
     }
 
     /// A row for the session holds one place, and a row of a kind as many as the session keeps rows

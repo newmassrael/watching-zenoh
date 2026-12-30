@@ -1384,6 +1384,11 @@ e2e-supervision = ["dep:sce-rust-runtime"]
 # pulls the SCE runtime and nothing else.
 replay-cache = ["dep:sce-rust-runtime"]
 
+# history-counts (what the caches of a session's advanced publishers lost) — the samples a cache let go
+# of for want of room and those it never kept, counted for the session over every arena its caches lie
+# in, those let go of among them (`cache_arena::HistoryCounts`). Off, an arena counts for the log alone.
+history-counts = []
+
 # transfer-endpoint (a message larger than a sample, moved by a transfer protocol) — the three
 # machines of the procedure (`sources/session/transfer_{peer,sending,receiving}.scxml`): one
 # receiver of a message being sent, the message over all of its receivers, and a place a message
@@ -2539,6 +2544,7 @@ liveliness-by-key = "upstream: zenoh's tables tell a key's end only where no reg
 quic-tuning-keys = "upstream: zenoh's quic links read three keys of their endpoint's config (`io/zenoh-link-commons/src/quic/utils.rs` @ `pub const QUIC_INITIAL_MTU: &str = \"initial_mtu\";`)"
 reader-never-waits = "use: A session whose peer speaks and never reads can be given a bound on how long that may last, apart from the lease."
 replay-cache = "use: A subscriber that arrives late asks each publisher for what it last sent, and takes that and the live samples in one order."
+history-counts = "use: A program reads how many samples its publishers' caches could not keep for a subscriber that asks later, without reading a log."
 told-group-faces = "use: A session whose groups lie beside its links tells each group its declarations and their ends as it tells each link, and knows which of them holds one."
 told-rows = "use: A peer whose link has no room as a declaration is made or ends is told it once there is room, and only what it was told is taken back from it."
 group-link-once = "use: A program that hears a node on a link and in a group gets each value that node sends both ways once."
