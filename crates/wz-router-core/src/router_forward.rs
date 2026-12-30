@@ -532,6 +532,9 @@ mod peer_differential_tests;
 mod peer_network_tests;
 #[cfg(test)]
 mod policy_tests;
+mod replay_turns;
+#[cfg(test)]
+mod replay_turns_tests;
 #[cfg(test)]
 mod schedule_tests;
 mod shed;
@@ -3845,6 +3848,8 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine, C = TablesCell<F, L>> {
     /// When the pending recomputes are due by the engine's clock, a window after the first change
     /// that made one, and `u64::MAX` while none is pending. Written under the tables' write.
     trees_due_us: std::sync::atomic::AtomicU64,
+    /// The faces told their declarations in turns, and when.
+    replay_turns: replay_turns::ReplayTurns<L>,
     /// The engine's monotonic clock, the one time the router reads: the pending-query deadlines
     /// are stamped from it and reaped against it, a held message is aged on it, the interceptors
     /// measure their rates on it and a slow path is timed on it. The engine hands it in
@@ -6564,6 +6569,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             recomputes: Counter::new(),
             trees_delay: Self::DEFAULT_TREES_DELAY,
             trees_due_us: std::sync::atomic::AtomicU64::new(u64::MAX),
+            replay_turns: replay_turns::ReplayTurns::default(),
             clock,
             epoch_us,
             policy: *policy,
@@ -8383,33 +8389,12 @@ impl<
             return true;
         };
         self.declares_behind_question(state.runtime, &msg);
-        let context = RouterFaceContext {
-            face: state,
-            known,
-            clock: &*self.clock,
-        };
         for other in others {
             if let Some(other) = taken_over::withdrawal_under(&msg, other) {
-                self.egress_through(
-                    id,
-                    state.runtime,
-                    &context,
-                    other,
-                    reliable,
-                    express,
-                    priority,
-                );
+                self.egress_in_turn(id, state, other, reliable, express, priority, known);
             }
         }
-        self.egress_through(
-            id,
-            state.runtime,
-            &context,
-            msg,
-            reliable,
-            express,
-            priority,
-        )
+        self.egress_in_turn(id, state, msg, reliable, express, priority, known)
     }
 
     /// Send a literal Put to a face a route names, through the same egress as
@@ -11919,9 +11904,6 @@ impl<
         // `tick_re_advertises_a_native_sub_to_a_late_joining_child` stayed green
         // under a rule it contradicts. The self cross-tier re-advertise at the end
         // is the `other_info` case and stays.
-        if !self.tables.face_based(tier) {
-            self.re_advertise_natives_into(tier, &new_children);
-        }
         // R2890 (751 rule 8c) — a peer-hat region has no tree to take a delta of;
         // a peer that joins it is told self's derived declarations when its FACE
         // registers (`replay_declarations_to_new_face`), the pin's
@@ -11929,11 +11911,16 @@ impl<
         if self.tables.face_based(tier) {
             return;
         }
+        let told = self.begin_replays_to(tier, &new_children);
+        self.re_advertise_natives_into(tier, &new_children);
         // C2: also re-advertise self's DERIVED cross-tier subs (from client_subs)
         // to self's NEW tree children — the derive's OBLIGATION-2 re-advertise feed
         // (a distinct self-sourced declaration), so a late-joining mesh node learns
         // to route toward this router for a keyexpr a local client subscribes.
         self.re_advertise_self_cross_tier(tier, &new_children);
+        for id in told {
+            self.end_replay(id);
+        }
     }
 
     /// The native re-advertise of [`recompute_and_advertise_tier`](Self::recompute_and_advertise_tier):
@@ -17373,6 +17360,7 @@ impl<
             taken_over::Coming::TakenOver(before) => Some(before),
         };
         self.begin_handing_over(id, before);
+        self.begin_replay(id, replay_turns::Replayed::ComingUp);
         let graph_done = self.now_us();
         // Self gained a routing link in this tier's net (its link-state changed):
         // bootstrap the new face + delta the existing same-tier faces NOW
@@ -17406,6 +17394,10 @@ impl<
         #[cfg(feature = "routing-interest-pending-gc")]
         if self.tables.routes_interest_north() && self.gateway_faces().contains(&id) {
             self.repropagate_brokered_interests(id);
+        }
+        // A face taken over is told what the node hosts too ([`settle`](Self::settle)).
+        if coming == taken_over::Coming::New {
+            self.end_replay(id);
         }
         // A node being dialled is connected: it is a face now, and the face is what is waited on.
         if let Some(zid) = peer_zid_routing(actions) {
@@ -17666,6 +17658,7 @@ impl<
         // R311y512 — and the interests this node brokered, past their deadline.
         #[cfg(feature = "routing-interest-pending-gc")]
         self.reap_timed_out_interests();
+        self.take_replay_turns();
         // What destinations hold back: offered the room they have, and a destination that has
         // not taken its oldest message in `wait_before_close` is closed, as a send that waited
         // that long would have closed it.
@@ -23821,6 +23814,55 @@ mod tests {
             1,
             "A's subscription re-advertised to the late-joining child C"
         );
+    }
+
+    /// A node a tree gains is told what the tree tells it in turns where the session paces its
+    /// declarations. The CONTROL is the test above, which tells it at once. Turned red by a tree's
+    /// delta that begins no replay (`OnTables::begin_replays_to`), or ends none.
+    #[test]
+    fn a_late_joining_child_is_re_advertised_to_in_turns() {
+        use std::sync::atomic::Ordering;
+        use wz_session_core::limits::SessionLimits;
+        use wz_session_core::policy::{DeclarationSyncPacing, SessionPolicy};
+        if !wz_session_core::replay_pacing::ReplayPacing::REACHABLE {
+            return;
+        }
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_declaration_sync_pacing(DeclarationSyncPacing::On)
+            .expect("a build that reaches a pace");
+        let mut limits = SessionLimits::defaults();
+        limits
+            .select_declaration_sync_burst_messages(1)
+            .expect("a test build takes a burst of one");
+        let (clock, now_us) = super::test_engine::scripted_clock();
+        let fwd = RouterForwarder::for_node_with_clock_keyed(
+            WhatAmI::Router,
+            zid(0x01),
+            clock,
+            wz_node_time::node_clock::TimestampingEnabled::default(),
+            &policy,
+            &wz_session_core::limits::RuntimeLimits::BUILD,
+            TEST_KEYS,
+        )
+        .with_limits(&limits);
+        let (a, _sa) = face(zid(0xAA), WIRE_ROUTER);
+        let (c, sink_c) = face(zid(0xCC), WIRE_ROUTER);
+        fwd.register(FaceId(0), &a);
+        advertise_link_back(&fwd, FaceId(0), 0x01, 0xAA, 5);
+        fwd.tick();
+        forward_one(&fwd, FaceId(0), declare_sub("demo/one"));
+        forward_one(&fwd, FaceId(0), declare_sub("demo/two"));
+        fwd.register(FaceId(1), &c);
+        advertise_link_back(&fwd, FaceId(1), 0x01, 0xCC, 6);
+        sink_c.reset();
+        fwd.tick();
+        assert_eq!(sink_c.frame_count(), 1, "one a turn");
+        let due_us = fwd.replay_due_us().expect("the other waits");
+        now_us.store(due_us, Ordering::SeqCst);
+        fwd.tick();
+        assert_eq!(sink_c.frame_count(), 2, "the other in its turn");
+        assert_eq!(fwd.replay_due_us(), None);
     }
 
     /// R2889 (open-debt item 751, rule 8a completed) — in the PEER region the
