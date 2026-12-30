@@ -4025,7 +4025,7 @@ impl State {
                     let timed = matches!(source, SourceKey::Timestamped(_))
                         && state.waits(&source, held_for_history);
                     let passes = (out.held.as_ref())
-                        .and_then(|held| passing(state, &source, held, held_for_history));
+                        .and_then(|held| passing(state, &source, held, history_pending));
                     // A live one past a hole an answer is filling makes no hole told for its own room.
                     let past = live
                         && matches!(source, SourceKey::Sequenced(_))
@@ -4040,13 +4040,13 @@ impl State {
                             let gives = if alone {
                                 own.map(|(tag, first)| (tag, if timed { passes } else { first }))
                             } else {
-                                gives_up(sources, held, held_for_history, (tag, bytes))
+                                gives_up(sources, held, history_pending, (tag, bytes))
                                     .filter(|&(of, how)| !past || of != tag || how.is_none())
                             };
                             #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
                             {
                                 let of = gives.map_or(tag, |(of, _)| of);
-                                if unanswered(sources, held_for_history, of) {
+                                if unanswered(sources, history_pending, of) {
                                     return self.waits_no_more(of);
                                 }
                             }
@@ -4520,8 +4520,8 @@ impl State {
     /// The next source, from the slot `from` on, that holds back for a get of every publisher's history
     /// that is out, or whose token waits for it to bring its own ([`Self::joins_every`]), and whose node
     /// is not known to have given all of its answer: with the nodes the engine had come to reach as the
-    /// last such get was asked, by which its host asks the engine whether it did ([`Self::node_answered`]). None while such a history is owed, which every node is
-    /// asked.
+    /// last such get was asked, by which its host asks the engine whether it did
+    /// ([`Self::node_answered`]). None while such a history is owed, which every node is asked.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     pub(super) fn next_unheard(&mut self, from: &mut usize) -> Option<(SourceTag, SourceKey, u32)> {
         if self.global_pending_queries == 0 || self.marks.has(Self::HISTORY_OWED) {
