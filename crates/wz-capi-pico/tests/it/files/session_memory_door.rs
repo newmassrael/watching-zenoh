@@ -92,7 +92,7 @@ fn all_but_the_far_keys_and_the_shared_rows_is_committed(
     rows: &[Row],
 ) {
     const PAGE: usize = 4096;
-    let in_parts = cfg!(any(feature = "commit-rows", windows));
+    let in_parts = cfg!(any(feature = "commit-rows", windows, wz_commit_faults));
     let near = KeySpace::near_bytes(caps::KEY_ARENA_BYTES);
     let far = if in_parts {
         caps::KEY_ARENA_BYTES - near
@@ -442,7 +442,10 @@ fn a_document_that_lowers_the_batch_size_is_the_batch_the_report_counts() {
 /// The declaration of an advanced subscriber commits the few pages it writes, however long the bytes
 /// it holds samples back in are, and one in a place a subscriber gave back commits none. Turned red by
 /// a declaration that commits the bytes it may hold samples back in.
-#[cfg(all(feature = "advanced", any(feature = "commit-rows", windows)))]
+#[cfg(all(
+    feature = "advanced",
+    any(feature = "commit-rows", windows, wz_commit_faults)
+))]
 #[test]
 fn an_advanced_subscribers_declaration_commits_the_few_pages_it_writes() {
     use wz_capi_pico::advanced::{

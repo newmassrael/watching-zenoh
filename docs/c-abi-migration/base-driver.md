@@ -321,7 +321,7 @@ The four `Shared::last_placed` bodies of section 1 (469, 204, 105 and 54 bytes i
 set's owner (`SetOwner`). The explain document has no out-of-line `drop_in_place` of any of the
 four, so each type's drop is in the binary once, inlined into its own `last_placed`, and what the
 four bodies share is the read of the memory's count before the value goes and the call that gives
-it back (`give_back`, out of line already, `crates/wz-runtime-coop/src/kept.rs`): a dozen bytes a
+it back (`give_back`, out of line already, `crates/wz-heap/src/kept.rs`): a dozen bytes a
 type. Handing the type's drop to one out-of-line body as a function would put a function pointer in
 each held value's head, make each last drop an indirect call, and take out those dozen bytes; the
 estimate of -300 to -450 read the four as one body copied per type, which the code does not have.

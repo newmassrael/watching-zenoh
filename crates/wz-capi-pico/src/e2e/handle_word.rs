@@ -9,6 +9,8 @@
 
 use alloc::boxed::Box;
 use core::ffi::{c_char, c_void, CStr};
+#[cfg(feature = "transfer-endpoint")]
+use core::mem::MaybeUninit;
 
 use wz_host_sync::{ThreadsMutex, ThreadsMutexGuard};
 
@@ -57,19 +59,20 @@ pub(crate) unsafe fn behind<'a, T>(handle: *const *mut c_void) -> Option<&'a Thr
 
 /// Box a value behind a handle word, made where it stays: `make` writes it in the place it is
 /// handed, part by part, so a value of many parts is never whole in a frame on its way into the
-/// box. The handle is the one [`free_held`] frees.
+/// box. The handle is the one [`free_held`] frees; `None`, `make` not run, where the heap has no
+/// room for the box.
 ///
 /// # Safety
 /// `make` writes a whole `T` at the place it is handed before it returns.
 #[cfg(feature = "transfer-endpoint")]
-pub(crate) unsafe fn adopt_in<T>(make: impl FnOnce(*mut T)) -> *mut c_void {
-    let at = core::ptr::NonNull::from(Box::leak(Box::<ThreadsMutex<T>>::new_uninit()))
-        .cast::<ThreadsMutex<T>>();
+pub(crate) unsafe fn adopt_in<T>(make: impl FnOnce(*mut T)) -> Option<*mut c_void> {
+    let place = wz_session_core::bounded::heap_box(MaybeUninit::<ThreadsMutex<T>>::uninit).ok()?;
+    let at = core::ptr::NonNull::from(Box::leak(place)).cast::<ThreadsMutex<T>>();
     // SAFETY: `at` is a box of its own, valid for writes of a `ThreadsMutex<T>` and aligned for it,
     // and nothing else reaches it; its value is written by `make` (the caller's contract) before the
     // handle is handed out.
     unsafe { make(ThreadsMutex::init_lock_at(at).as_ptr()) };
-    at.as_ptr().cast::<c_void>()
+    Some(at.as_ptr().cast::<c_void>())
 }
 
 /// Let go of the `ThreadsMutex<T>` a live handle of these modules holds: the release their owned
@@ -134,7 +137,8 @@ mod tests {
                     value: 40,
                     drops: &drops,
                 });
-            });
+            })
+            .expect("room for the box");
             assert_eq!(
                 locked(behind::<Counted<'_>>(&word).expect("a live value")).value,
                 40

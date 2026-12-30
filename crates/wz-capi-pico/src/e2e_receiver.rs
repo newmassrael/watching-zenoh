@@ -16,19 +16,17 @@ use core::ffi::{c_char, c_void};
 use wz_app_frame::e2e_frame::Values;
 use wz_app_frame::e2e_profile::Profile;
 use wz_app_frame::e2e_receiver::{Keying, Receiver};
-use wz_session_core::sentence;
 
 use crate::abi::z_owned_string_t;
 #[cfg(feature = "e2e-cell-expect")]
 use crate::e2e::read_cell;
 pub use crate::e2e::zext_e2e_cell_t;
-use crate::e2e::{
-    adopt, behind, bytes_arg, clear_refusal, free_held, locked, utf8_arg, write_refusal,
-};
+use crate::e2e::{adopt, behind, bytes_arg, clear_refusal, free_held, locked, utf8_arg};
 use crate::e2e_verdict::{to_c, zext_e2e_verdict_t};
 use crate::ffi::{guard_val, guarded};
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
-use crate::result::{ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK};
+use crate::refusal_slot::refuse_document;
+use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
 use crate::sized::{Out, SizedOut};
 
 /// How a receiver's streams are chosen.
@@ -179,9 +177,9 @@ fn word(this_: *const zext_loaned_e2e_receiver_t) -> *const *mut c_void {
     this_.cast::<*mut c_void>()
 }
 
-/// Box a made receiver behind the caller's handle word.
-pub(crate) fn adopt_receiver(this_: &mut zext_owned_e2e_receiver_t, receiver: Receiver) {
-    this_.handle = adopt(receiver);
+/// Box a made receiver behind the caller's handle word ([`adopt`]).
+pub(crate) fn adopt_receiver(this_: &mut zext_owned_e2e_receiver_t, receiver: Receiver) -> ZResult {
+    adopt(&mut this_.handle, receiver)
 }
 
 /// Take the receiver a moved handle holds and leave its gravestone, for a door that keeps the
@@ -204,7 +202,7 @@ pub(crate) unsafe fn take_receiver(receiver: *mut zext_moved_e2e_receiver_t) -> 
 }
 
 /// The sender keying the options state; `ZEXT_ERR_UNSUPPORTED` in a build without the
-/// receiver's sender slots.
+/// receiver's sender slots, `_Z_ERR_SYSTEM_OUT_OF_MEMORY` where the heap has no room for the list.
 ///
 /// # Safety
 /// `options.senders` is null or readable for `options.senders_len` values.
@@ -219,7 +217,10 @@ unsafe fn sender_keying(options: &zext_e2e_receiver_options_t) -> Result<Keying,
         } else {
             core::slice::from_raw_parts(options.senders, options.senders_len)
         };
-        Some(list.to_vec())
+        let mut bound = wz_session_core::bounded::heap_rows(list.len())
+            .map_err(|_| crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
+        bound.extend_from_slice(list);
+        Some(bound)
     } else {
         None
     };
@@ -268,7 +269,9 @@ pub unsafe extern "C" fn zext_e2e_receiver_options_default(
 /// without `e2e-sender-demux`;
 /// `_Z_ERR_CONFIG_INVALID_VALUE` for a profile, expected values or option that is refused (no
 /// stream, a gap above the profile's ceiling, sender keying under a profile whose cell names no
-/// sender, more slots than `E2E_SENDER_SLOTS`, a bound list that does not fit); `Z_OK` otherwise.
+/// sender, more slots than `E2E_SENDER_SLOTS`, a bound list that does not fit);
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, no reason told, when the heap has no room for the receiver; `Z_OK`
+/// otherwise.
 ///
 /// # Safety
 /// `this_` is writable; `profile_json` and `expected_json` are null or NUL-terminated C strings;
@@ -333,17 +336,11 @@ pub unsafe extern "C" fn zext_e2e_receiver_new(
         };
         let profile = match Profile::parse(profile) {
             Ok(p) => p,
-            Err(e) => {
-                write_refusal(refusal, &sentence!["profile: ", e]);
-                return Z_ERR_CONFIG_INVALID_VALUE;
-            }
+            Err(e) => return refuse_document(refusal, "profile: ", &e, e.is_no_room()),
         };
         let expected = match expected.map(Values::parse).transpose() {
             Ok(v) => v.unwrap_or_default(),
-            Err(e) => {
-                write_refusal(refusal, &sentence!["expected: ", e]);
-                return Z_ERR_CONFIG_INVALID_VALUE;
-            }
+            Err(e) => return refuse_document(refusal, "expected: ", &e, e.is_no_room()),
         };
         let max_gap = (options.max_gap != 0).then_some(options.max_gap);
         let slots = match slot_limit() {
@@ -351,14 +348,8 @@ pub unsafe extern "C" fn zext_e2e_receiver_new(
             Err(code) => return code,
         };
         match Receiver::new(profile, &expected, keying, max_gap, slots) {
-            Ok(receiver) => {
-                adopt_receiver(&mut *this_, receiver);
-                Z_OK
-            }
-            Err(why) => {
-                write_refusal(refusal, &sentence![why]);
-                Z_ERR_CONFIG_INVALID_VALUE
-            }
+            Ok(receiver) => adopt_receiver(&mut *this_, receiver),
+            Err(why) => refuse_document(refusal, "", &why, why.is_no_room()),
         }
     })
 }
@@ -661,6 +652,7 @@ pub unsafe extern "C" fn zext_internal_e2e_receiver_check(
 
 #[cfg(test)]
 mod tests {
+    use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
 
     /// The options are sized by the program: the default door writes no further than the program's
     /// `struct_size` and keeps it, and the doors' reading takes this build's struct, a struct of the

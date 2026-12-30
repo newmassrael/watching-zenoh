@@ -378,7 +378,14 @@ pub(crate) use group::GROUP_CHAINS;
     feature = "app-transport",
     any(
         feature = "liveliness",
-        all(feature = "multicast-send-hold", feature = "threads", not(wz_one_lock))
+        all(
+            feature = "multicast-send-hold",
+            any(
+                feature = "listen",
+                feature = "multicast-beside-unicast",
+                feature = "threads"
+            )
+        )
     )
 ))]
 pub(crate) use group::GROUP_TICK_MS;
@@ -4348,6 +4355,29 @@ pub(crate) fn hold_walk_with(hold: impl FnOnce() + 'static) {
 #[cfg(all(test, feature = "std", feature = "threads", feature = "udp-listen"))]
 fn walk_hold() -> Option<Box<dyn FnOnce()>> {
     WALK_HOLD.with(|held| held.borrow_mut().take())
+}
+
+#[cfg(all(test, wz_host_listen_tests))]
+std::thread_local! {
+    /// What the next step of a link on this thread runs once it read what its face owes
+    /// ([`hold_debts_with`]).
+    static DEBTS_HOLD: core::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { core::cell::RefCell::new(None) };
+}
+
+/// Have the next step of a link on this thread run `hold` once, between its read of what the face
+/// owes and the due it leaves (`direct::Session::walk`): where a cause on another thread may come.
+#[cfg(all(test, wz_host_listen_tests))]
+pub(crate) fn hold_debts_with(hold: impl FnOnce() + 'static) {
+    DEBTS_HOLD.with(|held| *held.borrow_mut() = Some(Box::new(hold)));
+}
+
+/// Run the hold a test set for the step of a link under way ([`hold_debts_with`]).
+#[cfg(all(test, wz_host_listen_tests))]
+fn run_debts_hold() {
+    if let Some(hold) = DEBTS_HOLD.with(|held| held.borrow_mut().take()) {
+        hold();
+    }
 }
 
 /// What a session holds of the group it is in ([`Session::group_read`]).
@@ -9415,6 +9445,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     fn hand(&self, at: usize, from: usize, to: usize, run: usize) -> bool {
         self.hand_owned(at, from, to, run)
+    }
+
+    fn held_link(&self, at: usize, link: u16) -> owners::HeldLink {
+        let face = self.direct.get(at);
+        face.map_or(owners::HeldLink::Closed, |face| {
+            direct::held_link(face, link)
+        })
     }
 
     fn give_back(&self, rows: leader_seat::LentSet) {
@@ -22471,7 +22508,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             feature = "push",
             not(wz_in_place),
             wz_runtime_link_steps,
-            feature = "app-transport"
+            feature = "app-transport",
+            all(
+                feature = "group",
+                any(feature = "fragment-pacing", feature = "multicast-send-hold")
+            )
         )
     ))]
     fn try_send_held(&self) -> Option<SendHeld<'_>> {

@@ -549,6 +549,51 @@ unsafe fn ready(world: &Sim, from: &End, to: &End) {
     z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
 }
 
+/// A bind is refused each allocation it asks for by the code of a full heap, with no reason told and
+/// the endpoint bound to nothing, so the next one with room binds it. Turned red by an allocation
+/// that ends the program when it is refused, or by a refused bind that leaves the endpoint bound.
+#[test]
+fn a_full_heap_is_answered_by_the_bind_of_an_endpoint() {
+    let world = Sim::new();
+    let session = open(&world, true, c"on", 4);
+    let keys: Vec<*const c_char> = ASKED.keys.iter().map(|key| key.as_ptr()).collect();
+    // SAFETY: each endpoint goes before its storage and before the session, and the session before
+    // the world; the time base is the world's, which outlives them.
+    unsafe {
+        let options = zext_transfer_binding_options_t {
+            time_base: zext_internal_sim_world_time_base(world.0),
+            ..zext_transfer_binding_options_t::default()
+        };
+        let made = crate::test_heap::each_refused(|given| {
+            let mut storage = vec![0u8; PLACE_BYTES];
+            let mut this = endpoint(1, &mut storage);
+            let ((code, said), reached) = {
+                let mut refusal: z_owned_string_t = core::mem::zeroed();
+                let (code, reached) = crate::test_heap::refused_at(given, || {
+                    zext_transfer_endpoint_bind(
+                        zext_transfer_endpoint_loan(&this),
+                        z_session_loan(session),
+                        keys.as_ptr(),
+                        keys.len(),
+                        &options,
+                        &mut refusal,
+                    )
+                });
+                ((code, take_text(&mut refusal)), reached)
+            };
+            assert!(said.is_empty(), "{said}");
+            if code != Z_OK {
+                let again = bind(&this, z_session_loan(session), &keys, &options);
+                assert_eq!(again, (Z_OK, String::new()), "allocation {given}");
+            }
+            zext_transfer_endpoint_drop(zext_transfer_endpoint_move(&mut this));
+            (code, reached)
+        });
+        assert!(made > 0, "CONTROL: a binding is made on the heap");
+    }
+    world.end(&[session]);
+}
+
 /// Two endpoints bound to the sessions of a link move a message of five pieces, the offer and
 /// the word on the end put to the control key and every piece to the receiving node alone,
 /// with no sample handed to either by the test: the receiver gets the message whole and the

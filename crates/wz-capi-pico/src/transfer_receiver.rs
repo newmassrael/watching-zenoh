@@ -27,7 +27,8 @@ use wz_app_frame::transfer_reassembly::{
     Counts, Ended, Ending, OffsetUnit, Outcome, Phase, Reassembler, Receipt, Refusal, Segment,
     TransferShape, TransferTimeouts,
 };
-use wz_session_core::sentence;
+use wz_session_core::bounded::heap_rows;
+use wz_session_core::try_sentence;
 
 use crate::abi::z_owned_string_t;
 use crate::closures::{
@@ -37,14 +38,13 @@ use crate::closures::{
     zext_owned_closure_transfer_t,
 };
 use crate::door_reads::{Clock, TimeBaseLoan};
-use crate::e2e::{
-    adopt, behind, bytes_arg, clear_refusal, free_held, locked, utf8_arg, write_refusal,
-};
+use crate::e2e::{adopt, behind, bytes_arg, clear_refusal, free_held, locked, utf8_arg};
 use crate::e2e_receiver::{take_receiver, zext_moved_e2e_receiver_t};
 use crate::e2e_verdict::{to_c, zext_e2e_verdict_t};
 use crate::ffi::{guard_val, guarded};
 use crate::option_defaults::{defaults, write_defaults, Defaults};
-use crate::result::{ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK};
+use crate::refusal_slot::{refuse_document, refuse_told};
+use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
 use crate::sized::{Out, SizedOut};
 
 /// What one frame did.
@@ -760,7 +760,7 @@ pub unsafe extern "C" fn zext_transfer_receiver_options_default(
 /// short of its struct, a shape `zext_transfer_receiver_storage_size` refuses, or a storage shorter
 /// than `streams` times one stream's; `_Z_ERR_CONFIG_INVALID_VALUE` for a segment profile refused,
 /// a shape whose `streams` is not the protection's, or a `segment_bytes` that is not the profile's;
-/// `Z_OK` otherwise.
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the receiver; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is writable; `storage` is writable for `len` bytes, left to the receiver until it is
@@ -818,34 +818,31 @@ pub unsafe extern "C" fn zext_transfer_receiver_new_in(
         let profile = match SegmentProfile::parse(text) {
             Ok(profile) => profile,
             Err(why) => {
-                write_refusal(refusal, &sentence!["segment profile: ", why]);
-                return Z_ERR_CONFIG_INVALID_VALUE;
+                return refuse_document(refusal, "segment profile: ", &why, why.is_no_room());
             }
         };
         if shape.streams != protection.streams() {
-            write_refusal(
+            return refuse_told(
                 refusal,
-                &sentence![
+                try_sentence![
                     "shape: ",
                     shape.streams,
                     " stream(s), and the protection keeps ",
                     protection.streams()
                 ],
             );
-            return Z_ERR_CONFIG_INVALID_VALUE;
         }
         if let Some(bytes) = profile.segment_bytes() {
             if bytes != shape.segment_bytes as u64 {
-                write_refusal(
+                return refuse_told(
                     refusal,
-                    &sentence![
+                    try_sentence![
                         "shape: segments of ",
                         shape.segment_bytes,
                         " bytes, and the segment profile's offsets count segments of ",
                         bytes
                     ],
                 );
-                return Z_ERR_CONFIG_INVALID_VALUE;
             }
         }
         let Some((one, per_stream)) = one_stream(&shape, profile.offset_unit().into()) else {
@@ -865,7 +862,9 @@ pub unsafe extern "C" fn zext_transfer_receiver_new_in(
             silence_ms: u64::from(options.silence_ms),
             whole_ms: u64::from(options.whole_ms),
         };
-        let mut streams = Vec::with_capacity(shape.streams);
+        let Ok(mut streams) = heap_rows(shape.streams) else {
+            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        };
         for _ in 0..shape.streams {
             // One of the `need` bytes' parts each, so every stream finds one.
             let Some(part) = storage.split(per_stream) else {
@@ -884,8 +883,7 @@ pub unsafe extern "C" fn zext_transfer_receiver_new_in(
             counts: DoorCounts::default(),
             on_transfer,
         };
-        (*this_).handle = adopt(state);
-        Z_OK
+        adopt(&mut (*this_).handle, state)
     })
 }
 
@@ -1141,6 +1139,8 @@ mod tests {
     use alloc::string::String;
     use alloc::vec;
     use alloc::vec::Vec;
+
+    use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
     use core::cell::RefCell;
 
     use wz_app_frame::e2e_frame::Values;

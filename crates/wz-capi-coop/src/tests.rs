@@ -9150,7 +9150,13 @@ mod group_stack;
 #[cfg(all(
     feature = "group",
     feature = "app-transport",
-    any(feature = "threads", feature = "multicast-send-hold")
+    any(
+        feature = "threads",
+        all(
+            feature = "multicast-send-hold",
+            any(feature = "listen", feature = "multicast-beside-unicast")
+        )
+    )
 ))]
 mod group_said;
 // The keys of a group named by the list its members share, in both forms of the engine's calls.
@@ -9205,7 +9211,14 @@ mod group_late;
     feature = "app-transport",
     any(
         feature = "threads",
-        feature = "multicast-send-hold",
+        all(
+            feature = "multicast-send-hold",
+            any(
+                feature = "listen",
+                feature = "multicast-beside-unicast",
+                all(feature = "push", feature = "queryable", wz_face_places)
+            )
+        ),
         all(feature = "liveliness", feature = "multicast-beside-unicast")
     )
 ))]

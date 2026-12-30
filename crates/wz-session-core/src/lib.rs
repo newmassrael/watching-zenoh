@@ -218,6 +218,9 @@ pub mod lent_ingress;
 // feature. First step of the session-core no-alloc gating: provides
 // the seam the 25 currently alloc-gated modules migrate onto.
 pub mod bounded;
+// A value held by a count of its holders, whose making a full heap refuses.
+#[cfg(feature = "alloc")]
+pub use wz_heap::kept;
 
 // The key arena of a session: one span of its arena that the rows of its tables keep their keys
 // in, each row a [`key_arena::KeyRef`] of a few words rather than a buffer of the longest key.

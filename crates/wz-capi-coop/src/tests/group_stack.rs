@@ -87,8 +87,8 @@ pub(super) struct Network {
 /// What the least datagram takes of a socket's receive buffer, as Linux counts its room.
 const SOCKET_ROOM_BYTES: usize = 768;
 
-/// Answers what becomes of a datagram ([`Network::fate`]).
-pub(super) type Fates = Box<dyn FnMut() -> Fate + Send>;
+/// Answers what becomes of a datagram a member sent ([`Network::fate`]).
+pub(super) type Fates = Box<dyn FnMut(u8, &[u8]) -> Fate + Send>;
 
 /// What a network does with a datagram, the same for each member that would hear it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -371,7 +371,8 @@ impl AppPort for MemberStack {
                 self.network.probed.lock().unwrap().push(answer);
             }
         }
-        let fate = (self.network.fate.lock().unwrap().as_mut()).map_or(Fate::Carried, |of| of());
+        let fate = (self.network.fate.lock().unwrap().as_mut())
+            .map_or(Fate::Carried, |of| of(self.member, bytes));
         match fate {
             Fate::Lost => return ProgramSend::Wrote(bytes.len()),
             Fate::Late => {
@@ -760,6 +761,7 @@ impl Turns {
     #[cfg(any(
         feature = "access-acl-multicast",
         feature = "listen",
+        all(feature = "multicast-beside-unicast", feature = "multicast-send-hold"),
         feature = "threads"
     ))]
     pub(super) fn open_links_under(
@@ -779,19 +781,31 @@ impl Turns {
         Ok(engine)
     }
 
-    /// [`Self::open`], the session's arena taken of `memory`.
-    #[cfg(all(
-        feature = "host-pages",
-        feature = "threads",
-        feature = "push",
-        any(target_os = "linux", target_os = "android")
+    /// [`Self::open`], the session's block taken of `storage`.
+    #[cfg(any(
+        all(
+            feature = "host-pages",
+            feature = "threads",
+            feature = "push",
+            any(target_os = "linux", target_os = "android")
+        ),
+        all(
+            wz_rows_late,
+            feature = "memory-rows",
+            unix,
+            feature = "push",
+            any(
+                feature = "threads",
+                all(feature = "liveliness", feature = "multicast-beside-unicast")
+            )
+        )
     ))]
     pub(super) fn open_over(
         &self,
         network: &Arc<Network>,
         member: u8,
         config: crate::tests::Stated,
-        memory: crate::arena::AnyMemory,
+        storage: crate::arena::OpenStorage<impl crate::arena::RegionSet + ?Sized>,
     ) -> Result<EngineHold<WorldMember>, OpenError> {
         let policy = crate::engine::resolve_policy(&config);
         let engine = WorldMember::open_made_in(
@@ -801,10 +815,7 @@ impl Turns {
             config,
             policy,
             crate::OpenKeyIds::none(),
-            crate::arena::OpenStorage {
-                memory,
-                plan: crate::arena::PlanFrom::config(),
-            },
+            storage,
         )?;
         self.members.borrow_mut().push(engine.clone());
         Ok(engine)

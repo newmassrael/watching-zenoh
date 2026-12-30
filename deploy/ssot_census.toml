@@ -461,7 +461,7 @@ linked = { api = 36, client = 27, peer = 27 }
 images = ["api", "client", "peer"]
 sites = [
   "crates/wz-ext-pubsub/src/advanced_subscriber/host.rs:268",
-  "crates/wz-runtime-coop/src/kept.rs:180",
+  "crates/wz-heap/src/kept.rs:182",
   "crates/wz-session-core/src/policy_binding.rs:971",
 ]
 source = "crates/wz-session-core/src/policy_binding.rs"

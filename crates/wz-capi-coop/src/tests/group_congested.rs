@@ -50,7 +50,16 @@ use crate::EngineHold;
     wz_peer_progress
 ))]
 mod one_limit;
-#[cfg(all(feature = "app-transport", feature = "multicast-send-hold"))]
+// Stepped by the turns of `super::group_stack::Turns`, which are of these builds.
+#[cfg(all(
+    feature = "app-transport",
+    feature = "multicast-send-hold",
+    any(
+        feature = "listen",
+        feature = "multicast-beside-unicast",
+        feature = "threads"
+    )
+))]
 mod owed;
 #[cfg(all(feature = "app-transport", feature = "push", wz_face_places))]
 mod program_wait;

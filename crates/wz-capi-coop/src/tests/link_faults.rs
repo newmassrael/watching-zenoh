@@ -669,6 +669,63 @@ fn what_a_full_link_held_as_it_ended_is_counted_lost() {
     }
 }
 
+/// A frame is counted lost once as its link ends, and only one that carried a message: each of the
+/// ways a stream fails under one put of one frame counts that frame and its message, the put taken or
+/// refused, and one that fails with nothing put counts neither, though the session writes its Close
+/// to it. Turned red by a frame counted as its send is refused and again as the link lets go of it,
+/// or by a frame of the session's own (a Close, a KeepAlive) counted among them
+/// (`TransportTx::told`).
+#[cfg(feature = "session-counts")]
+#[test]
+fn a_frame_lost_with_its_link_is_counted_once() {
+    #[derive(Clone, Copy, Debug)]
+    enum Fails {
+        /// The stream takes nothing of the put, and ends.
+        Full,
+        /// The stream ended before the put, which the session has not read yet.
+        Ended,
+        /// The stream fails the write of the put.
+        Writes,
+    }
+    let mut wrong = Vec::new();
+    for fails in [Fails::Full, Fails::Ended, Fails::Writes] {
+        for puts in [1, 0] {
+            let (sim, (listener, _), (client, _), at) =
+                linked(wz_host_test_support::seeds::SEEDS[0]);
+            let counted = || {
+                let counts = wz_capi_port::SessionApi::session_counts(&*client)
+                    .expect("an open session reads its counts");
+                (counts.frames_lost, counts.messages_lost)
+            };
+            let before = counted();
+            match fails {
+                Fails::Full => sim.withhold_room(LISTENER_AT),
+                Fails::Ended => sim.end_stream_at(at),
+                Fails::Writes => sim.fail_writes_of(at),
+            }
+            let took = (0..puts).filter(|_| put(&client, b"lost").is_ok()).count();
+            if !matches!(fails, Fails::Ended) {
+                sim.end_stream_at(at);
+            }
+            sim.turns_until("the client to dial its link again", || {
+                sim.dialled(DIALLER_HOST, LISTENER_AT).made == 2
+            });
+            sim.give_room(LISTENER_AT);
+            sim.turns_until("the link to come up again", || both_up(&listener, &client));
+            sim.turns_to_rest();
+            let after = counted();
+            let lost = (after.0 - before.0, after.1 - before.1);
+            if lost != (puts, puts) {
+                wrong.push((fails, puts, took, lost));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "how, puts, taken, (frames, messages): {wrong:?}"
+    );
+}
+
 /// Every reply the client made to a query whose peer reads nothing is counted lost once, over the
 /// lives of its face, by the time the link that ended comes up again: those it was told went, which
 /// the session or the link held, and those it was refused, whose program can make them no more. So

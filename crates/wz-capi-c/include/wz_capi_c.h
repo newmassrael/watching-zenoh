@@ -2592,7 +2592,8 @@ void wz_capi_c_transfer_endpoint_options_default(
  * piece can be or other than the size the protocol states, a put_bytes
  * shorter than a message of the protocol, an end_ms times ends past a
  * lease_ms not 0, or a decide_ms or judge_ms the program judges by past it,
- * refusal saying why. */
+ * refusal saying why; WZ_CAPI_C_E_FULL when the heap has no room for the
+ * endpoint. */
 z_result_t wz_capi_c_transfer_endpoint_new_in(
     wz_capi_c_owned_transfer_endpoint_t *this_, uint8_t *storage, size_t len,
     const wz_capi_c_transfer_endpoint_shape_t *shape, const char *protocol_json,
@@ -2841,8 +2842,9 @@ void wz_capi_c_transfer_binding_options_default(
  * WZ_CAPI_C_E_UNSUPPORTED for a reserved byte of the options set, and a
  * time base in a build without the time base; WZ_CAPI_C_E_POLICY_OFF for a
  * protocol that puts to one node on a session whose targeted-publication
- * is off; the code of a declaration the session refused. Nothing is
- * declared on an error. */
+ * is off; WZ_CAPI_C_E_FULL when the heap has no room for the binding; the
+ * code of a declaration the session refused. Nothing is declared on an
+ * error. */
 z_result_t wz_capi_c_transfer_endpoint_bind(
     const wz_capi_c_loaned_transfer_endpoint_t *this_,
     const z_loaned_session_t *session, const char *const *keys, size_t count,

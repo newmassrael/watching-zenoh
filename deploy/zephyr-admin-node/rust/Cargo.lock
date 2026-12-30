@@ -990,6 +990,7 @@ dependencies = [
 name = "wz-heap"
 version = "0.1.0"
 dependencies = [
+ "wz-own",
  "wz-runtime-core",
 ]
 

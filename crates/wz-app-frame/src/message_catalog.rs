@@ -67,12 +67,13 @@
 //! given: the same values a program would hand those pieces by hand, read from the catalog.
 
 use alloc::string::String;
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ffi::CStr;
 
 use wz_app_schema::catalog_plan::{read_catalog, CatalogJudge, CatalogPlan, ProtectionRefusal};
+use wz_session_core::bounded::CapacityFull;
 use wz_session_core::json5::Json5Value;
+use wz_session_core::kept::Shared;
 use wz_session_core::sentence;
 use wz_session_core::text_out::{show, PieceOut, Pieces};
 
@@ -128,6 +129,16 @@ pub enum HandleError {
 }
 
 impl HandleError {
+    /// Whether it is the heap's refusal, which says nothing of the catalog.
+    pub fn is_no_room(&self) -> bool {
+        match self {
+            Self::Document(why) => why.is_no_room(),
+            Self::Sender(why) => why.is_no_room(),
+            Self::Receiver(why) => why.is_no_room(),
+            _ => false,
+        }
+    }
+
     /// The rule that refuses, in words of the program's image: no value of the call is in it, so a
     /// door tells it and takes no memory for it.
     pub fn sentence(&self) -> &'static CStr {
@@ -356,7 +367,7 @@ impl Catalog {
     /// The profile `message` is protected under, read: a node that both sends and receives the
     /// message makes both ends from this one reading ([`Self::sender_under`],
     /// [`Self::receiver_under`]).
-    pub fn protection_profile(&self, message: usize) -> Result<Arc<Profile>, HandleError> {
+    pub fn protection_profile(&self, message: usize) -> Result<Shared<Profile>, HandleError> {
         let entry = self
             .messages()
             .get(message)
@@ -365,14 +376,14 @@ impl Catalog {
     }
 
     /// The profile `message` is protected under, read.
-    fn profile_of(&self, message: &Message) -> Result<Arc<Profile>, HandleError> {
+    fn profile_of(&self, message: &Message) -> Result<Shared<Profile>, HandleError> {
         let protection = message
             .protection
             .as_ref()
             .ok_or(HandleError::Unprotected)?;
-        self.e2e_profile(protection.profile)
-            .map(Arc::new)
-            .map_err(HandleError::Document)
+        let profile = self.e2e_profile(protection.profile);
+        let shared = profile.and_then(|read| Ok(Shared::try_boxed(read).map_err(CapacityFull)?));
+        shared.map_err(HandleError::Document)
     }
 
     /// The protection of `message` as `node` sends or receives it: the profile, `read` when the
@@ -381,14 +392,14 @@ impl Catalog {
         &self,
         message: &Message,
         node: &Node,
-        read: Option<&Arc<Profile>>,
-    ) -> Result<(Arc<Profile>, Values), HandleError> {
+        read: Option<&Shared<Profile>>,
+    ) -> Result<(Shared<Profile>, Values), HandleError> {
         let protection = message
             .protection
             .as_ref()
             .ok_or(HandleError::Unprotected)?;
         let profile = match read {
-            Some(profile) => Arc::clone(profile),
+            Some(profile) => profile.clone(),
             None => self.profile_of(message)?,
         };
         let values = values_for(&protection.values, node).map_err(HandleError::Document)?;
@@ -409,7 +420,7 @@ impl Catalog {
     /// read it, which the sender shares rather than reading it again.
     pub fn sender_under(
         &self,
-        profile: &Arc<Profile>,
+        profile: &Shared<Profile>,
         message: usize,
         node: usize,
         options: SenderOptions,
@@ -424,14 +435,14 @@ impl Catalog {
         message: usize,
         node: usize,
         options: SenderOptions,
-        read: Option<&Arc<Profile>>,
+        read: Option<&Shared<Profile>>,
     ) -> Result<StreamSender, HandleError> {
         let (entry, of) = self.entry(message, node)?;
         if !entry.publishers.contains(&node) {
             return Err(HandleError::NotPublisher);
         }
         let (profile, values) = self.protected(entry, of, read)?;
-        StreamSender::new(profile, values, options).map_err(HandleError::Sender)
+        StreamSender::sharing(profile, values, options).map_err(HandleError::Sender)
     }
 
     /// The receiving judge `node` judges `message` with: one slot per listed sender, bound to its
@@ -450,7 +461,7 @@ impl Catalog {
     /// again.
     pub fn receiver_under(
         &self,
-        profile: &Arc<Profile>,
+        profile: &Shared<Profile>,
         message: usize,
         node: usize,
         slot_limit: usize,
@@ -465,14 +476,14 @@ impl Catalog {
         message: usize,
         node: usize,
         slot_limit: usize,
-        read: Option<&Arc<Profile>>,
+        read: Option<&Shared<Profile>>,
     ) -> Result<Receiver, HandleError> {
         let (entry, of) = self.entry(message, node)?;
         if !entry.subscribers.contains(&node) {
             return Err(HandleError::NotSubscriber);
         }
         let (profile, values) = self.protected(entry, of, read)?;
-        Receiver::new(profile, &values, keying(entry), None, slot_limit)
+        Receiver::sharing(profile, &values, keying(entry), None, slot_limit)
             .map_err(HandleError::Receiver)
     }
 
@@ -533,7 +544,7 @@ fn table_documents(
     let mut entries = Vec::with_capacity(rows.len());
     for row in rows {
         let tree = read_json(row.text)
-            .map_err(|e| Refusal::new(invalid, &at.key(row.name), sentence![*e]))?;
+            .map_err(|e| Refusal::new(invalid, &at.key(row.name), sentence![DocError::from(e)]))?;
         entries.push(member(row.name, tree));
     }
     Ok(Json5Value::Object(entries))
@@ -638,7 +649,7 @@ fn table_message(table: &Table, row: &MessageRow, at: &Pointer<'_>) -> Result<Js
             Refusal::new(
                 RefusalKind::ValuesInvalid,
                 &here.key("values"),
-                sentence![*e],
+                sentence![DocError::from(e)],
             )
         })?;
         entries.push(member(

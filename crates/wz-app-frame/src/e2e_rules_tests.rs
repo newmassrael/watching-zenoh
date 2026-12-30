@@ -17,9 +17,10 @@
 
 use alloc::format;
 use alloc::string::String;
-use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
+
+use wz_session_core::kept::Shared;
 
 use crate::e2e_crc::{Crc, CrcParams};
 use crate::e2e_frame::{
@@ -32,7 +33,7 @@ use crate::e2e_receiver::{
     Keying, NewError, ReceiveError, Receiver, Status, Unslotted, FAILED_CRC, FAILED_IDENT,
     FAILED_LENGTH, FAILED_SHORT,
 };
-use crate::e2e_stream_sender::{describe, Rollover, SendError, SenderOptions, StreamSender};
+use crate::e2e_stream_sender::{Rollover, SendError, SenderOptions, StreamSender, Unmade};
 
 /// The value a receiver that judges `parts` of the field at `field`, or all of it, expects in a
 /// frame built from `values`.
@@ -1543,16 +1544,16 @@ fn the_crc_cache_gives_the_bytes_the_full_computation_gives() {
 /// Turned red by a constructor that copies the profile it is handed.
 #[test]
 fn a_shared_profile_is_held_by_its_sender_and_receiver_not_copied() {
-    let shared = Arc::new(right());
-    let tx = StreamSender::new(
-        Arc::clone(&shared),
+    let shared = Shared::try_boxed(right()).unwrap_or_else(|_| unreachable!("room for it"));
+    let tx = StreamSender::sharing(
+        shared.clone(),
         right_values(ADDR_A),
         SenderOptions::default(),
     )
     .expect("made");
     let one = || Keying::Indexed { streams: 1 };
     let rx =
-        Receiver::new(Arc::clone(&shared), &right_values(ADDR_A), one(), None, 8).expect("made");
+        Receiver::sharing(shared.clone(), &right_values(ADDR_A), one(), None, 8).expect("made");
     assert!(core::ptr::eq(tx.profile(), &*shared));
     assert!(core::ptr::eq(rx.profile(), &*shared));
     let owned = Receiver::new(right(), &right_values(ADDR_A), one(), None, 8).expect("made");
@@ -2420,12 +2421,12 @@ fn a_receiver_and_a_sender_refuse_in_these_words() {
         ),
         (
             "a sender not made for its values",
-            describe(&SendError::Build(too_long())),
+            shown(Unmade(&SendError::Build(too_long()))),
             format!("values: {too_long_text}"),
         ),
         (
             "a sender not made for a stated counter",
-            describe(&stated()),
+            shown(Unmade(&stated())),
             String::from(
                 "values: /counter: the sender keeps the counter field `counter`, so the values \
                  must not state it",
@@ -2433,7 +2434,7 @@ fn a_receiver_and_a_sender_refuse_in_these_words() {
         ),
         (
             "a sender not made for no stream",
-            describe(&SendError::NoStreams),
+            shown(Unmade(&SendError::NoStreams)),
             String::from("a sender keeps at least one stream"),
         ),
     ];

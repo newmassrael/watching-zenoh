@@ -209,6 +209,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
     /// nothing waits, in the envelope `push_id` names: what the link did with it ([`send_change`]),
     /// [`Wrote::NoRoom`] too while the face holds no wire. `ended` is set where a stream refused it
     /// with its sends ended ([`ended_stream`]): nothing more is told over it, and its receive ends it.
+    /// A change `owed` still then is no loss of the link's (`LinkTx::owes_still`).
     // Out of line: a change and the end of a transfer are sent by this one body.
     #[inline(never)]
     fn send<Abi: EngineCallbacks>(
@@ -217,11 +218,22 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
         change: Option<&Delta<'_>>,
         key: Option<&KeyMessage<'_>>,
         push_id: PushId,
+        owed: bool,
         ended: &mut bool,
     ) -> Wrote {
         let ask = self.ask();
         self.on_link(wire, |actions| {
-            send_change(change, key, push_id, ask, ended, actions)
+            #[cfg(feature = "link-facts")]
+            let lost = actions.link.tx.messages_lost_this_life();
+            let wrote = send_change(change, key, push_id, ask, ended, actions);
+            #[cfg(feature = "link-facts")]
+            if owed && *ended && wrote == Wrote::Refused {
+                let messages = if key.is_some() { 2 } else { 1 };
+                actions.link.tx.owes_still(lost, messages);
+            }
+            #[cfg(not(feature = "link-facts"))]
+            let _ = owed;
+            wrote
         })
         .unwrap_or(Wrote::NoRoom)
     }
@@ -1955,6 +1967,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             asks: told_as_asked(asks, face.facts.get()),
             at,
             row: &mut face.row,
+            owed: false,
             sends_ended: false,
             #[cfg(feature = "interest-answer")]
             took_any: false,
@@ -2742,6 +2755,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             asks: told_as_asked(asks, face.facts.get()),
             at,
             row: &mut face.row,
+            owed: true,
             sends_ended,
             #[cfg(feature = "interest-answer")]
             took_any: false,
@@ -2819,6 +2833,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     {
                         gathered = reach.gather(&wire);
                     }
+                    offer.owed = !(taken_back && whole == Some(owed));
                     let wrote = match &mut change {
                         None | Some(Delta::Unnamed) => Wrote::Untold,
                         // What the peer is not asked it holds as told, with nothing written.
@@ -2989,8 +3004,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 #[cfg(wz_initial_final)]
                 if face.replay.take_end() {
-                    sent_end =
-                        reach.send(&wire, None, None, push_id, &mut sends_ended) == Wrote::Took;
+                    sent_end = reach.send(&wire, None, None, push_id, false, &mut sends_ended)
+                        == Wrote::Took;
                     if !sent_end {
                         face.replay.owe_end_again();
                     }
@@ -5180,6 +5195,9 @@ struct Offer<'f, 'r, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: Engi
     at: usize,
     /// What the face's peer declared and asked.
     row: &'f mut super::registry::FaceRow,
+    /// Whether the session owes the face the change still where its link refuses it, which an
+    /// operation that takes a refused one back does not.
+    owed: bool,
     /// Whether a stream refused a change with its sends ended: they stay so, so the write stops.
     sends_ended: bool,
     /// Whether the link took a message of what the peer is told as it asks, one that takes no part of
@@ -5235,6 +5253,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
                 Some(delta),
                 None,
                 self.push_id,
+                self.owed,
                 ended,
             ) {
                 Wrote::NoRoom | Wrote::Apart => None,
@@ -5293,6 +5312,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             Some(change),
             key,
             self.push_id,
+            self.owed,
             &mut self.sends_ended,
         )
     }

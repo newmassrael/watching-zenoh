@@ -20,9 +20,10 @@ use wz_own::{CountLayout, Owed, RetiresFirst, ONE_THREAD_LETS_GO};
 /// ownership kernel's (`wz_own::DynCount`), taken and given back only by the holders below.
 pub use wz_own::DynCount as Kept;
 
-pub use wz_heap::Block;
+/// The heap's box ([`try_box`]), under the name a holder's box goes by.
+pub use crate::Block;
 
-/// `value` in a block of the heap's one body (`wz_heap`), or `value` handed back when no block is
+/// `value` in a block of the heap's one body ([`crate::take_block`]), or `value` handed back when no block is
 /// given: a box whose making a full heap does not end the program, and whose block goes back to
 /// the body that lent it, the heap's or its pool's.
 pub fn try_box<T>(value: T) -> Result<Block<T>, T> {
@@ -112,7 +113,7 @@ fn box_head(layout: Layout, last: unsafe fn(NonNull<Kept>)) -> Option<NonNull<He
     if layout.size() == 0 {
         return None;
     }
-    let at = wz_heap::take_block(layout, false)?.cast::<Head>();
+    let at = crate::take_block(layout, false)?.cast::<Head>();
     // SAFETY: the memory was taken for the layout, which starts with a head and is at least
     // as aligned.
     unsafe {
@@ -173,7 +174,7 @@ unsafe fn end_boxed(kept: NonNull<Kept>, value_at: usize, drop_value: DropValue,
 #[inline(never)]
 unsafe fn free_boxed(at: NonNull<Head>, layout: Layout) {
     // SAFETY: the caller's: `box_head` took the block for this layout.
-    unsafe { wz_heap::give_block(at.cast(), layout) };
+    unsafe { crate::give_block(at.cast(), layout) };
 }
 
 /// Where the count of a held `T` lies: in its head, `Shared::<T>::VALUE_AT` bytes before the
@@ -408,6 +409,12 @@ impl<T: RetiresFirst> Shared<T> {
 impl<T> Clone for Shared<T> {
     fn clone(&self) -> Self {
         Self(self.0.clone())
+    }
+}
+
+impl<T: core::fmt::Debug> core::fmt::Debug for Shared<T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        (**self).fmt(f)
     }
 }
 

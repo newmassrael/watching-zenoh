@@ -90,10 +90,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::num::NonZeroU64;
 
+use wz_session_core::bounded::push_heap_row;
 use wz_session_core::json5::Json5Value;
 
 use crate::e2e_profile::{read_own_name, read_word};
-use crate::json_doc::{read_json, DocError, Entries, Members, Pointer, Refused};
+use crate::json_doc::{kept_text, read_json, DocError, Entries, Members, Pointer, Refused};
 use crate::layout_table::Cell;
 use crate::message_layout::MessageLayout;
 use crate::named::Named;
@@ -194,14 +195,14 @@ impl TransferProtocol {
     /// [`Self::parse`] of a document already read.
     pub fn from_tree(root: &Json5Value) -> Result<Self, DocError> {
         let mut made = Self::NOTHING;
-        made.read(root).map_err(|refused| *refused)?;
+        made.read(root)?;
         Ok(made)
     }
 
     /// [`Self::parse`] into this protocol, which has nothing yet, where it stays.
     #[cfg(feature = "transfer-endpoint")]
     pub(crate) fn parse_in(&mut self, text: &str) -> Result<(), DocError> {
-        self.read(&read_json(text)?).map_err(|refused| *refused)
+        self.read(&read_json(text)?).map_err(DocError::from)
     }
 
     /// A protocol nothing was read into.
@@ -229,7 +230,7 @@ impl TransferProtocol {
     fn read(&mut self, root: &Json5Value) -> Result<(), Refused> {
         let doc = Pointer::text("");
         let members = doc.members(root, "name, transfer")?;
-        self.name.push_str(read_own_name(&members)?);
+        self.name = kept_text(read_own_name(&members)?)?;
 
         let path = Pointer::text("/transfer");
         let body = path.members(
@@ -278,7 +279,7 @@ impl TransferProtocol {
                 _ => To::Node,
             };
             let carried_by = self.channels.values().len();
-            self.channels.push(&[name], Channel { layout, to });
+            self.channels.push(&[name], Channel { layout, to })?;
             let at = channel.key("classes");
             let written = channel.required("classes")?;
             for (word, class) in named_members(&at, written, Class::ALL.len(), "classes")? {
@@ -346,7 +347,7 @@ impl TransferProtocol {
                         wanted
                     ]);
                 }
-                self.when.push((cell, wanted));
+                push_heap_row(&mut self.when, (cell, wanted))?;
             }
         }
         row.when.1 = self.when.len() - first;
@@ -580,7 +581,7 @@ fn read_layouts(body: &Members<'_>, layouts: &mut Named<MessageLayout>) -> Resul
     let at = body.key("layouts");
     for (key, layout) in named_members(&at, body.required("layouts")?, MAX_CHANNELS, "layouts")? {
         let here = at.key(key);
-        layouts.push(&[read_word(&here, key)?], MessageLayout::EMPTY);
+        layouts.push(&[read_word(&here, key)?], MessageLayout::EMPTY)?;
         if let Some(made) = layouts.last_mut() {
             made.read_in(layout, &here)?;
         }
@@ -737,7 +738,7 @@ fn read_reasons(body: &Members<'_>, reasons: &mut Named<u64>) -> Result<(), Refu
         let here = at.key(name);
         let word = read_word(&here, name)?;
         let value = read_value(&here, value, &|value| reasons.called(value))?;
-        reasons.push(&[word], value);
+        reasons.push(&[word], value)?;
     }
     Ok(())
 }
@@ -808,7 +809,7 @@ fn read_target(body: &Members<'_>, rows: &Rows) -> Result<Option<String>, Refuse
             let at = body.key("target");
             let target = at.members(value, "keys")?;
             let keys = read_word(&target.key("keys"), target.string("keys")?)?;
-            Ok(Some(String::from(keys)))
+            Ok(Some(kept_text(keys)?))
         }
     }
 }

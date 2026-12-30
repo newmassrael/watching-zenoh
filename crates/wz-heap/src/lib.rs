@@ -16,6 +16,9 @@
 //! `Box` of that type, whose drop gives it back to the same heap. A build with `heap` off holds
 //! no heap and answers no block.
 //!
+//! A value shared by a count of its holders ([`kept`]) lies in such a block, or in memory that is
+//! itself kept by a count, and the last holder gives it back.
+//!
 //! Beside the pair lies the one form every pool of fixed blocks takes ([`chunks`]), and the
 //! account of a block whose pages are committed as its owner first reaches them ([`late_commit`]),
 //! which a table of chunks may commit by (`commit-rows`). And the one good-fit allocator over a
@@ -34,6 +37,8 @@ extern crate std;
 mod atomic;
 mod block;
 pub mod chunks;
+#[cfg(feature = "heap")]
+pub mod kept;
 pub mod late_commit;
 pub mod tlsf;
 

@@ -150,9 +150,14 @@ fn main() {
     // (`peer_tables::leave_peer_pools`) on Windows in every build, which charges a page to the
     // system's commit limit as it is committed and not as it is written, so a block committed whole
     // would charge every session for rows it may never take; elsewhere with `commit-rows`, which on
-    // every host governs the rows of the application's tables past their guaranteed counts too.
+    // every host governs the rows of the application's tables past their guaranteed counts too. A test
+    // build whose host's pages fault until they are committed (`--cfg wz_commit_faults`,
+    // `wz-host-sync`) leaves what Windows does.
     println!("cargo:rustc-check-cfg=cfg(wz_rows_late)");
-    if on("CARGO_FEATURE_COMMIT_ROWS") || on("CARGO_CFG_WINDOWS") {
+    if on("CARGO_FEATURE_COMMIT_ROWS")
+        || on("CARGO_CFG_WINDOWS")
+        || on("CARGO_CFG_WZ_COMMIT_FAULTS")
+    {
         println!("cargo:rustc-cfg=wz_rows_late");
     }
 

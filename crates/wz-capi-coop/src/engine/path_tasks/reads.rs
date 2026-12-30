@@ -180,9 +180,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             };
             faces.append(given);
-            for owned in faces.drain(..) {
-                if let (Some(set), Some(on)) = (set.as_ref(), owned.on) {
-                    set.let_go(on);
+            for mut owned in faces.drain(..) {
+                if let (Some(set), Some(face)) = (set.as_ref(), self.direct.get(owned.at)) {
+                    owned.let_go(super::super::direct::held_link(face, owned.link), set);
                 }
                 if self.owners.release(owned.at, reader) {
                     back.lend(owned.at);
@@ -281,12 +281,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         which: impl Fn(usize) -> bool,
     ) {
         let mut back = LentSet::new();
-        lock(&path.held).read.faces.retain(|owned| {
+        lock(&path.held).read.faces.retain_mut(|owned| {
             if !which(owned.at) {
                 return true;
             }
-            if let Some(on) = owned.on {
-                set.let_go(on);
+            if let Some(face) = self.direct.get(owned.at) {
+                owned.let_go(super::super::direct::held_link(face, owned.link), set);
             }
             if self.owners.release(owned.at, reader) {
                 back.lend(owned.at);

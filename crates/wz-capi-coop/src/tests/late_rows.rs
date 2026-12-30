@@ -628,6 +628,188 @@ fn the_interests_a_client_asks_are_committed_as_it_first_reaches_them() {
     assert_eq!(held(), kept + 1);
 }
 
+/// A member of a group takes each row it keeps of another member, and each place it sends and reads by,
+/// only once its pages are committed: it hears a node, that node's put, its subscribers past the rows
+/// kept for it and its write filter, and declares and puts itself, wherever in a page the rows start: the
+/// batch the group states moves them. The pages its open left are counted off as they are asked for.
+/// Turned red by a row used before its pages are committed (the test ends), or by a chunk of the pools'
+/// pages asked for once for each pool.
+#[cfg(all(
+    feature = "group",
+    feature = "app-transport",
+    feature = "push",
+    any(
+        feature = "threads",
+        all(feature = "liveliness", feature = "multicast-beside-unicast")
+    )
+))]
+#[test]
+fn what_a_member_keeps_of_its_group_is_committed_as_it_first_reaches_it() {
+    use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP};
+    use wz_capi_port::group::GroupDeclarations;
+    use wz_capi_port::{FilterPlane, PeerLists, SessionApi, SessionDrive, SubscriberSink, WireKey};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::sink::SampleRef;
+
+    let subscribe = |member: &WorldMember, key: &str| {
+        let heard = Arc::new(AtomicUsize::new(0));
+        let into = Arc::clone(&heard);
+        let sink = SubscriberSink::shared(move |_: &SampleRef<'_>| {
+            into.fetch_add(1, Ordering::Relaxed);
+        });
+        member
+            .declare_entity_on_wire(
+                key,
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink),
+            )
+            .expect("a session with ids left declares");
+        heard
+    };
+    let put = |member: &WorldMember, key: &str| {
+        member
+            .publish_on_wire_all(key, &WireKey::literal(), b"value", &PublishOptions::put())
+            .expect("a put the group carries");
+    };
+    // A member of the group alone, and one that may hold links beside it.
+    let config = |member, max_faces, batch| {
+        let mut config = member_config(member, GROUP).with(|config| CoopConfig {
+            max_faces,
+            ..config
+        });
+        config.groups[0].profile.batch_size = batch;
+        config.groups[0].declarations = GroupDeclarations::Mapped;
+        config
+    };
+    let limits = SessionLimits::defaults();
+    for at in 0..64_u16 {
+        let batch = 1_024 + 16 * at;
+        let max_faces = usize::from(at % 4 == 3) * 2;
+        let by_region = at % 2 == 0;
+        let shape = config(1, max_faces, batch).shape();
+        let regions = WorldMember::open_regions(limits, [Ok(shape)], HeldPlaces::NONE);
+        assert_eq!(regions.refused(), None, "the limits lay a region out");
+        let regions: &'static _ = Box::leak(Box::new(regions));
+        let plan = if by_region {
+            PlanFrom::Regions { regions, at: 0 }
+        } else {
+            PlanFrom::Config
+        };
+        let turns = Turns::new(0x5eed_c0e9);
+        let network = Arc::new(Network::default());
+        let memory = AnyMemory::of(&GUARDED);
+        let first = turns
+            .open_over(
+                &network,
+                1,
+                config(1, max_faces, batch),
+                OpenStorage { memory, plan },
+            )
+            .expect("the first joins");
+        assert!(first.waiting_bytes() > 0, "CONTROL: its open leaves pages");
+        let second = turns
+            .open(&network, 2, config(2, max_faces, batch))
+            .expect("the second joins");
+        turns.until("each member to list the other", || {
+            first.group_member_zids().len() == 1 && second.group_member_zids().len() == 1
+        });
+        let heard = subscribe(&first, "demo/late/first");
+        let answered = subscribe(&second, "demo/late/second");
+        turns.for_ms(100);
+        put(&second, "demo/late/first");
+        put(&first, "demo/late/second");
+        turns.until("each put to be heard", || {
+            heard.load(Ordering::Relaxed) > 0 && answered.load(Ordering::Relaxed) > 0
+        });
+        let _filter = second
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "demo/late/**",
+                &WireKey::literal(),
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares");
+        // More keys than the rows kept for one peer.
+        let keys: Vec<_> = (0..40)
+            .map(|at| {
+                second
+                    .acquire_keyexpr(&format!("demo/key/{at}"))
+                    .expect("a row is free")
+            })
+            .collect();
+        #[cfg(feature = "liveliness")]
+        second
+            .declare_entity_on_wire(
+                "demo/late/token",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::token(()),
+            )
+            .expect("the engine has liveliness");
+        #[cfg(feature = "queryable")]
+        second
+            .declare_entity_on_wire(
+                "demo/late/queryable",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    super::answering(&second, |_, _| {}),
+                ),
+            )
+            .expect("the engine has queryables");
+        turns.for_ms(100);
+        let slots = regions
+            .region_at(0)
+            .expect("laid out above")
+            .plan()
+            .peers()
+            .pools
+            .beside_slots();
+        let held = || first.peer_pools_held().expect("the peers' pools");
+        let _ = committed();
+        let waiting = first.waiting_bytes();
+        let most = admitted(&limits).min(1_000);
+        for at in 1..most {
+            let _ = subscribe(&second, &format!("demo/late/{at}"));
+            if at % 50 == 0 {
+                turns.for_ms(10);
+            }
+        }
+        turns.for_ms(500);
+        let grown = committed();
+        let (stride, _, kept) = slots;
+        assert_eq!(
+            !grown.is_empty(),
+            most * stride > kept * stride + PAGE,
+            "{most} subscribers, {slots:?} slots, {:?} held, {grown:?} committed",
+            held()
+        );
+        assert!(max_faces > 0 || !grown.is_empty(), "CONTROL: rows shared");
+        assert_eq!(first.waiting_bytes(), waiting - grown.iter().sum::<usize>());
+        assert!(held().interests.peak > 0, "CONTROL: a filter's Interest");
+        assert_eq!(held().aliases.used, keys.len(), "CONTROL: every key named");
+        let others =
+            usize::from(cfg!(feature = "liveliness")) + usize::from(cfg!(feature = "queryable"));
+        assert_eq!(
+            held().declarations.used,
+            most + others,
+            "CONTROL: every declaration kept"
+        );
+        for key in keys {
+            key.release(&*second);
+        }
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+}
+
 /// A declaration whose row the system has no page for is refused as one past a full table is, its
 /// callback let go of, with the session as it was: nothing more committed, the declarations before it
 /// held, and the same declaration made once the memory answers. Turned red by a row counted before its

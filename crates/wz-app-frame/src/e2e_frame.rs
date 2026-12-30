@@ -41,13 +41,14 @@
 
 use alloc::borrow::Cow;
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 use core::ffi::CStr;
 
-use wz_app_schema::e2e_values::{check_fits, part_names};
+use wz_app_schema::e2e_values::{check_fits, PartNames};
 use wz_app_schema::layout_table::Order;
 use wz_app_schema::refusal;
+use wz_session_core::bounded::{heap_rows, heap_text_copy, CapacityFull};
+use wz_session_core::byte_cells::zeroed_bytes;
 use wz_session_core::put_pieces;
 use wz_session_core::text_out::{show, PieceOut, Pieces};
 
@@ -99,6 +100,7 @@ impl BuildError {
     /// door tells it and takes no memory for it.
     pub fn sentence(&self) -> &'static CStr {
         match self {
+            Self::Values(DocError::NoRoom) => c"no memory is left for the header's values",
             Self::Values(_) => c"the header values are not those the profile asks for",
             Self::PayloadTooLong { .. } => {
                 c"the body is longer than the profile's length field can state"
@@ -108,6 +110,19 @@ impl BuildError {
             }
             Self::FrameSize { .. } => c"the frame's size is outside the profile's frame bounds",
         }
+    }
+}
+
+impl BuildError {
+    /// Whether it is the heap's refusal, which says nothing of the values or the body.
+    pub fn is_no_room(&self) -> bool {
+        matches!(self, Self::Values(why) if why.is_no_room())
+    }
+}
+
+impl<T> From<CapacityFull<T>> for BuildError {
+    fn from(full: CapacityFull<T>) -> Self {
+        Self::Values(full.into())
     }
 }
 
@@ -174,7 +189,7 @@ impl Pieces for BuildError {
 
 impl From<Refused> for BuildError {
     fn from(refused: Refused) -> Self {
-        Self::Values(*refused)
+        Self::Values(refused.into())
     }
 }
 
@@ -456,7 +471,7 @@ fn resolve_header(
             return Err(BuildError::PayloadTooLong {
                 payload_bytes,
                 length,
-                field: length_field.name.clone(),
+                field: heap_text_copy(&length_field.name).ok_or(CapacityFull(()))?,
                 field_bytes: length_field.bytes,
                 max: length_field.max_value(),
             });
@@ -490,7 +505,7 @@ fn build_sized(
     let (before, after) = payload.split_at_checked(lead).unwrap_or((payload, &[]));
     // A payload short of the bytes before the header is built only as a template, its lead
     // filled with zeros.
-    let mut bytes = vec![0u8; lead + header + after.len()];
+    let mut bytes = zeroed_bytes(lead + header + after.len()).ok_or(CapacityFull(()))?;
     if let Some((front, back)) = bytes.split_at_mut_checked(lead + header) {
         if let Some(front) = front.get_mut(..before.len()) {
             front.copy_from_slice(before);
@@ -500,7 +515,7 @@ fn build_sized(
         }
     }
 
-    let mut reports: Vec<FieldReport> = Vec::with_capacity(fields.len());
+    let mut reports: Vec<FieldReport> = heap_rows(fields.len())?;
     for (index, (field, (value, parts))) in fields.iter().zip(resolved).enumerate() {
         let raw = value ^ field.xor;
         write_be(window_mut(&mut bytes, field), raw);
@@ -631,7 +646,7 @@ fn compare(
                         "the field `",
                         name,
                         "` is split into parts: state an object with some of ",
-                        part_names(field)
+                        PartNames(field)
                     ]);
                 }
                 check_fits(&path, *value, field, None)?;

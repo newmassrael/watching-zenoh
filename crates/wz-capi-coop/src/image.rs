@@ -205,7 +205,8 @@ impl BlockWaits {
             }
             if let Some(slots) = self.tail.pools {
                 let end = at.saturating_add(slots.at);
-                let Some(column) = walk.column_down(end, slots.stride, slots.room, slots.kept)
+                // The pools' slots lie beside one another, a pool a table, so they share the column's count.
+                let Some(column) = walk.column_shared(end, slots.stride, slots.room, slots.kept)
                 else {
                     return false;
                 };

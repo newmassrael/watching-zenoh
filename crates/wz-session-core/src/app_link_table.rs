@@ -67,6 +67,7 @@ use crate::bounded::{push_heap_text, CapacityFull, PlacedText};
 
 mod rows;
 use crate::duty_outbox::DutyOutbox;
+use crate::kept::KeptHold;
 use crate::limit_binding::Quota;
 use crate::link::HeapRefused;
 use crate::text_out::{socket_addr_text, SOCKET_ADDR_TEXT_LEN};
@@ -2012,6 +2013,19 @@ impl KeepsStorage for () {
     }
 
     unsafe fn let_go(_: NonNull<()>) {}
+}
+
+/// A count of the memory a session's rows lie in, kept by the program's table with the rows until
+/// the last of their links is done: given back on whatever thread retires them, as a count may be.
+impl KeepsStorage for KeptHold {
+    fn into_word(self) -> Option<NonNull<()>> {
+        Some(self.into_raw().cast())
+    }
+
+    unsafe fn let_go(word: NonNull<()>) {
+        // SAFETY: the word is a count `into_word` handed over, given back once, by the caller.
+        drop(unsafe { KeptHold::of(word.cast()) });
+    }
 }
 
 /// A memory that gives a link the block of its queue as the link takes its row

@@ -5225,6 +5225,7 @@ name = "wz-heap"
 version = "0.1.0"
 dependencies = [
  "wz-host-sync",
+ "wz-own",
  "wz-runtime-core",
  "wz-test-panics",
 ]

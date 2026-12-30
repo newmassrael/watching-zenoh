@@ -112,7 +112,7 @@ pub mod join_handle;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 mod const_layout;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub mod kept;
+pub use wz_heap::kept;
 // The closed sessions of a program of one thread, read out by its other sessions.
 #[cfg(all(
     feature = "alloc",

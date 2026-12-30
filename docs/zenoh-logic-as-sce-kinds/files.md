@@ -954,6 +954,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-heap/src/block.rs` | S9 | |
 | `crates/wz-heap/src/chunks.rs` | S3 | |
 | `crates/wz-heap/src/chunks/shared.rs` | S3 | |
+| `crates/wz-heap/src/kept.rs` | S9 | |
 | `crates/wz-heap/src/late_commit.rs` | S3 | |
 | `crates/wz-heap/src/lib.rs` | S9 | |
 | `crates/wz-heap/src/tlsf.rs` | S3 | |
@@ -1230,7 +1231,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/ip_link.rs` | S5 | |
 | `crates/wz-runtime-coop/src/ip_stack.rs` | S5 | |
 | `crates/wz-runtime-coop/src/join_handle.rs` | S5 | |
-| `crates/wz-runtime-coop/src/kept.rs` | S5 | |
 | `crates/wz-runtime-coop/src/lib.rs` | S5, S10, S12 | |
 | `crates/wz-runtime-coop/src/link_body.rs` | S5 | |
 | `crates/wz-runtime-coop/src/link_body/tests.rs` | excluded: test | Test-only file by its name. |

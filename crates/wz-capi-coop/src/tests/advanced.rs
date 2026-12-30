@@ -1551,7 +1551,7 @@ fn a_lossy_groups_subscriber_hears_each_value_soon_after_it_was_put() {
             members.iter().all(|m| m.group_member_zids().len() == 3)
         });
         let mut state = seed ^ 0x5eed;
-        *network.fate.lock().unwrap() = Some(Box::new(move || {
+        *network.fate.lock().unwrap() = Some(Box::new(move |_, _| {
             match wz_host_test_support::seeds::splitmix(&mut state) % 100 {
                 0 => Fate::Lost,
                 1 => Fate::Late,
