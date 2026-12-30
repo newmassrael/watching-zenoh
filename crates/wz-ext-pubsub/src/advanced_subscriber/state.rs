@@ -5787,7 +5787,8 @@ impl State {
         if rest {
             return;
         }
-        self.unheard.0 = self.unheard.0 & (Self::ASKED.0 | Self::REPEATS.0 | Self::PASSED_ROOM.0)
+        self.unheard.0 = self.unheard.0
+            & (Self::ASKED.0 | Self::REPEATS.0 | Self::PASSED_ROOM.0 | Self::TOLD_SINCE.0)
             | Self::UNHEARD.0;
         self.unheard.set(Self::NUMBERED, numbered && !timed);
         self.lost = self.lost.saturating_add(1);
@@ -5815,7 +5816,8 @@ impl State {
         }
     }
 
-    /// Whether one is to be taken off the count [`Self::take_unattributed_losses`] gave its host, once.
+    /// Whether one is to be taken off the count [`Self::take_unattributed_losses`] gave its host, once:
+    /// kept through the asks and the losses noted before it is read, as a walk reads it at its end.
     #[cfg(feature = "engine-host")]
     pub(super) fn takes_back(&mut self) -> bool {
         self.unheard.take(Self::TOLD_SINCE)

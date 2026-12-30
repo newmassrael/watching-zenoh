@@ -416,7 +416,7 @@ impl<E: SubscriberHost> Shared<E> {
     ///
     /// # Safety
     /// As [`decide`]'s.
-    // Out of line: every step of the machine ends in this one body.
+    // Out of line: each call of the program and each walk's end come to this one body.
     #[inline(never)]
     unsafe fn count_losses(&self) {
         // SAFETY: the caller's: the state's one borrow, for this line alone.
@@ -505,12 +505,14 @@ impl<E: SubscriberHost> Shared<E> {
         self.held.0
     }
 
-    /// Hand `sample` to the application's callback.
+    /// Hand `sample` to the application's callback, which reads what was lost before it.
     ///
     /// # Safety
-    /// From a walk of the machine's column, inside one of its own calls too, as its maker lets it
-    /// be called ([`OnSample::lent`]).
-    fn hand_sample(&self, sample: Delivery<'_>) {
+    /// As [`decide`]'s: from a walk of the machine's column, inside one of its own calls too, as the
+    /// callback's maker lets it be called ([`OnSample::lent`]).
+    unsafe fn hand_sample(&self, sample: Delivery<'_>) {
+        // SAFETY: the caller's.
+        unsafe { self.count_losses() };
         self.on_sample.call(sample);
     }
 }
@@ -1942,6 +1944,9 @@ fn issue_get<E: SubscriberHost>(
     // until the get's end has run; a call reads the part through a shared borrow, which it admits
     // from any thread, and takes no lock the engine holds as it calls.
     let callback = unsafe { ReplyOf::<E>::of_owner(call, part, tag, end_get::<E>) };
+    // The get asks a queryable of the program's own within the call, which reads what was lost before.
+    // SAFETY: as `tag_now`'s: in the column's turn, no borrow of the state standing.
+    unsafe { shared.count_losses() };
     let asked = engine.issue_get(
         &wz_capi_port::GetOrder::plain(
             keyexpr,
@@ -3322,7 +3327,8 @@ unsafe fn walk_heartbeat<E: SubscriberHost>(shared: &Shared<E>, view: &SampleRef
 /// handed, and the gets it asks are asked, with the state let go of, so a walk made from inside
 /// one of those calls, on its thread, walks the state at once, as zenoh-pico's does
 /// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
-/// `static inline void __unsafe_ze_advanced_subscriber_deliver_and_flush(`).
+/// `static inline void __unsafe_ze_advanced_subscriber_deliver_and_flush(`). What it lost that no
+/// listener is told of is counted by its end, and before each of those calls.
 ///
 /// # Safety
 /// `at` is the subscriber's part ([`Shared::place`]), which the engine holds while it walks the
@@ -3333,7 +3339,11 @@ unsafe fn walk_heartbeat<E: SubscriberHost>(shared: &Shared<E>, view: &SampleRef
 unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now: u64) {
     // An owner's call reaches no part a walk holds, so it runs at once, inside a walk too.
     let entry = match entry {
-        Entry::Turn(mut turn) => return turn.call(at),
+        Entry::Turn(mut turn) => {
+            turn.call(at);
+            // SAFETY: the caller's; the turn's borrows ended with its call.
+            return unsafe { held::<E>(at).count_losses() };
+        }
         entry => entry,
     };
     // SAFETY: the caller's.
@@ -3445,6 +3455,7 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
         }
         pay_recoveries(shared, now, room);
         ask_rests(shared, now);
+        shared.count_losses();
     }
 }
 
@@ -3523,8 +3534,9 @@ unsafe fn walk_reply<E: SubscriberHost>(shared: &Shared<E>, reply: &ReplyRef<'_>
     unsafe { hand_run(shared, run, Some(Delivery::of(&sample)), now) };
 }
 
-/// `step` with the machine of `shared` borrowed for it alone, and the samples it lost that no
-/// listener is told of counted: no call the program runs is made inside it.
+/// `step` with the machine of `shared` borrowed for it alone: no call the program runs is made inside
+/// it. The samples it lost that no listener is told of are counted before the next call of the program
+/// and at the walk's end ([`Shared::count_losses`]).
 ///
 /// # Safety
 /// In the column's turn, no borrow of the state standing: a walk made from inside a call its host
@@ -3534,10 +3546,7 @@ unsafe fn decide<E: SubscriberHost, R>(
     step: impl FnOnce(&mut State) -> R,
 ) -> R {
     // SAFETY: the caller's: this is the state's one borrow, for the step alone.
-    let decided = step(unsafe { &mut *shared.state.get() });
-    // SAFETY: the caller's; the step's borrow ended with it.
-    unsafe { shared.count_losses() };
-    decided
+    step(unsafe { &mut *shared.state.get() })
 }
 
 /// Hand on what a step decided ([`Run`]), in order: the records it holds back that go first,
@@ -3566,7 +3575,8 @@ unsafe fn hand_run<E: SubscriberHost>(
             unsafe { tell_miss(shared, miss) };
         }
         if goes {
-            shared.hand_sample(sample);
+            // SAFETY: the caller's.
+            unsafe { shared.hand_sample(sample) };
         }
     }
     // SAFETY: the caller's.
@@ -3613,7 +3623,8 @@ unsafe fn hand_drain<E: SubscriberHost>(shared: &Shared<E>, drain: &mut Drain) {
         let Some(mut held) = shared.held() else {
             return;
         };
-        shared.hand_sample(Delivery::of(&held.read(&out.kept)));
+        // SAFETY: the caller's.
+        unsafe { shared.hand_sample(Delivery::of(&held.read(&out.kept))) };
         held.let_go(out.kept);
     }
 }
@@ -3674,6 +3685,9 @@ unsafe fn tell_listeners<E: SubscriberHost>(shared: &Shared<E>, miss: Miss) -> b
     let event = MissEvent::of(miss);
     let event = core::ptr::from_ref(&event).cast::<c_void>();
     let mut told = false;
+    // A listener reads what was lost before the hole it is told of.
+    // SAFETY: the caller's.
+    unsafe { shared.count_losses() };
     let mut tell = || {
         // SAFETY: the caller's; each listener reads the `MissEvent` it is handed for its call alone.
         told = unsafe { shared.listeners.tell(event) };

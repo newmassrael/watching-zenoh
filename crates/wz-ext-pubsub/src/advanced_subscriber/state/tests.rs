@@ -121,6 +121,28 @@ fn put(machine: &mut State, key: EntityGlobalId, state: SourceState) {
     machine.sources.insert(SourceKey::Sequenced(key), state);
 }
 
+/// A history told after its loss was counted by the host is taken off that count, though another came
+/// short before the host reads it. Turned red by a loss noted that forgets it
+/// (`State::count_unheard`).
+#[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+#[test]
+fn a_loss_to_take_back_outlives_the_next_one_noted() {
+    let mut state = silent(false);
+    let key = src(&[1], 1);
+    put(&mut state, key, source_at(Some(0)));
+    seq_mut(&mut state, &key)
+        .links
+        .set(SourceState::TELLS, true);
+    state.count_unheard();
+    assert_eq!(state.take_unattributed_losses(), 1, "CONTROL: counted");
+    state.numbers_tell(&SourceKey::Sequenced(key));
+    state.asks_history();
+    state.count_unheard();
+    assert_eq!(state.take_unattributed_losses(), 1, "another came short");
+    assert!(state.takes_back(), "the first is told");
+    assert!(!state.takes_back(), "once");
+}
+
 /// Whether `machine` has a row for the sequenced source `key`.
 #[cfg(feature = "advanced-recovery")]
 fn has(machine: &State, key: &EntityGlobalId) -> bool {
