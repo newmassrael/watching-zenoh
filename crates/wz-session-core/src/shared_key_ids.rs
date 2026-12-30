@@ -2873,7 +2873,7 @@ mod tests {
         let mut list = Vec::new();
         let taken: Vec<bool> = [3, 1, 3, 9, 2, 1]
             .into_iter()
-            .map(|value| placed(&mut list, value))
+            .map(|value| placed(&mut list, value).expect("the heap has room"))
             .collect();
         assert_eq!(list, [1, 2, 3, 9]);
         assert_eq!(taken, [true, true, false, true, true, false]);
@@ -4856,9 +4856,11 @@ mod document_tests {
             judged(&nodes(stated)),
             Err(KeyIdsRefused::TooManyHolders { stated, limit })
         );
-        let kept = KeyIdsAtOpen::default().over(nodes(2));
+        let over =
+            |stated: KeyIdsAtOpen, document| stated.over(document).expect("the heap has room");
+        let kept = over(KeyIdsAtOpen::default(), nodes(2));
         assert_eq!(kept.holders, nodes(2).holders, "the document's stand");
-        assert_eq!(nodes(1).over(kept).holders, nodes(1).holders);
+        assert_eq!(over(nodes(1), kept).holders, nodes(1).holders);
     }
 
     /// A build without the capability reads no `holders` and refuses the document that states it.
@@ -5231,7 +5233,7 @@ mod document_tests {
             (4, 7, "lab/b"),
         ];
         let mut found = Vec::new();
-        dictionary_faults(&entries, |fault| found.push(fault));
+        dictionary_faults(&entries, |fault| found.push(fault)).expect("the heap has room");
         assert_eq!(
             found,
             [
@@ -5263,7 +5265,7 @@ mod document_tests {
             (3, 5, "lab/c"),
         ];
         let mut found = Vec::new();
-        dictionary_faults(&entries, |fault| found.push(fault));
+        dictionary_faults(&entries, |fault| found.push(fault)).expect("the heap has room");
         assert_eq!(
             found,
             [
