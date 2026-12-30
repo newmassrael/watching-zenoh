@@ -1168,6 +1168,12 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     #[cfg(not(wz_told_at_once))]
     fn hand_gone(&mut self, row: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>);
 
+    /// The entity `row` goes, or is told no more: each group a member's answer may have named it to while
+    /// it was owed its declaration (`GroupFace::answered_untold`) is held as told it, so it is owed its
+    /// end. Before the row leaves its slot; nothing of a row `word` names no more.
+    #[cfg(all(feature = "group", not(wz_told_at_once)))]
+    fn hold_answered(&mut self, row: DeclaredRow, word: Option<u64>);
+
     /// Every row that went was handed ([`Self::hand_gone`]): no face marked as owed nothing was told
     /// a row whose retraction it has not taken. Asked once an operation told its rows.
     #[cfg(all(test, not(wz_told_at_once)))]
@@ -1842,6 +1848,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 !matches!(owed, Some(Owed::Retraction(_))),
                 "the face at {at} is marked as owed nothing, and was told a row that went: {owed:?}"
             );
+        }
+    }
+
+    #[cfg(all(feature = "group", not(wz_told_at_once)))]
+    fn hold_answered(&mut self, row: DeclaredRow, word: Option<u64>) {
+        let tables = super::tables_mut(&mut self.app);
+        let groups = crate::engine::groups_of(&self.faces).joins();
+        for group in groups.filter(|group| group.answered_untold()) {
+            let entity = matches!(
+                row.table,
+                DeclaredTable::Subscribers | DeclaredTable::Queryables | DeclaredTable::Tokens
+            );
+            let stands = word.is_none_or(|word| tables.row_of_entity_word(word).is_ok());
+            if entity && stands && link_sets::reaches_group(tables.links_of(row), group.nth()) {
+                tables.settle_owed(group.at(), Owed::Declared(row));
+            }
         }
     }
 
