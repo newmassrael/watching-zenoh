@@ -434,7 +434,7 @@ typedef struct zext_link_outcome_t {
 #define ZEXT_GROUP_ENTRIES_PER_MEMBER ((uint8_t)1)
 
 /* What became of each send of one get, link by link, in an array the program
- * owns (link-report): one entry for each face or group a send of it was
+ * owns (link-report): one entry for each link or group a send of it was
  * decided for, in the order the session decided them, a group once unless
  * group_entries says otherwise. entries
  * and capacity are the program's, entries NULL only with a capacity of zero.

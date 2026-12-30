@@ -1053,16 +1053,17 @@ fn join_due_ms(owes: &JoinDebt, paused_ms: u64, lease_ms: u64) -> u64 {
 /// (`group-key-form`).
 #[cfg(feature = "group-key-form")]
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 enum SaidList {
     /// The row holds no member that was asked yet.
-    Unheard,
+    Unheard = 0,
     /// The list the session reads its members by.
-    Same,
+    Same = 1,
     /// Another list, or one where the session reads its members by none.
-    Other,
+    Other = 2,
     /// None: held to share the list, as a node opened with the list its deployment holds and with no
     /// word of it in its JOIN does; one that names keys whole is told apart from it by nothing.
-    Silent,
+    Silent = 3,
 }
 
 #[cfg(feature = "group-key-form")]
@@ -1081,6 +1082,60 @@ impl SaidList {
             Self::Same | Self::Silent => true,
             Self::Unheard | Self::Other => false,
         }
+    }
+}
+
+/// What a member's row keeps of its JOINs beside its gates, in one byte: the list it said
+/// ([`SaidList`]), and above it the kinds of this session's declarations it is yet to be told
+/// ([`MulticastDispatcher::owe_kinds`]). A word shared for writes, as the member's debt is; all zero
+/// in a row no member holds.
+#[cfg(any(feature = "group-key-form", feature = "interest-answer"))]
+struct Said(AtomicU8);
+
+#[cfg(any(feature = "group-key-form", feature = "interest-answer"))]
+impl Said {
+    /// The bits of the list.
+    #[cfg(feature = "group-key-form")]
+    const LIST: u8 = 0b11;
+    /// Where the kinds lie, the bits of `crate::interest_build::InterestKinds`.
+    #[cfg(feature = "interest-answer")]
+    const KINDS_AT: u32 = 4;
+
+    const fn none() -> Self {
+        Self(AtomicU8::new(0))
+    }
+
+    #[cfg(feature = "group-key-form")]
+    #[inline(always)]
+    fn list(&self) -> SaidList {
+        match self.0.load(Ordering::Relaxed) & Self::LIST {
+            0 => SaidList::Unheard,
+            1 => SaidList::Same,
+            2 => SaidList::Other,
+            _ => SaidList::Silent,
+        }
+    }
+
+    #[cfg(feature = "group-key-form")]
+    fn say(&mut self, list: SaidList) {
+        let said = self.0.get_mut();
+        *said = *said & !Self::LIST | list as u8;
+    }
+
+    #[cfg(feature = "interest-answer")]
+    fn owes(&self) -> u8 {
+        self.0.load(Ordering::Relaxed) >> Self::KINDS_AT
+    }
+
+    #[cfg(feature = "interest-answer")]
+    fn owe(&self, kinds: u8) {
+        self.0.fetch_or(kinds << Self::KINDS_AT, Ordering::Relaxed);
+    }
+
+    #[cfg(feature = "interest-answer")]
+    fn owe_no_more(&self, kinds: u8) {
+        self.0
+            .fetch_and(!(kinds << Self::KINDS_AT), Ordering::Relaxed);
     }
 }
 
@@ -1498,9 +1553,9 @@ struct PeerSlot<W: MemberRow> {
     /// zenoh LEAKS the `mcast_faces` shell (`router.rs:239`, write-only Vec).
     #[cfg(feature = "multicast-declarations")]
     remote_subs: core::cell::RefCell<hashbrown::HashMap<u64, alloc::string::String>>,
-    /// Which list of keys the member's last JOIN said it names keys by.
-    #[cfg(feature = "group-key-form")]
-    said: SaidList,
+    /// Which list of keys the member's last JOIN said it names keys by, and what it is yet to be told.
+    #[cfg(any(feature = "group-key-form", feature = "interest-answer"))]
+    said: Said,
 }
 
 impl<W: MemberRow> PeerSlot<W> {
@@ -1534,7 +1589,7 @@ impl<W: MemberRow> PeerSlot<W> {
                     keyexpr_table: _,
                 #[cfg(feature = "multicast-declarations")]
                     remote_subs: _,
-                #[cfg(feature = "group-key-form")]
+                #[cfg(any(feature = "group-key-form", feature = "interest-answer"))]
                     said: _,
             } = free;
         };
@@ -1568,8 +1623,8 @@ impl<W: MemberRow> PeerSlot<W> {
             #[cfg(feature = "multicast-declarations")]
             addr_of_mut!((*at).remote_subs)
                 .write(core::cell::RefCell::new(hashbrown::HashMap::new()));
-            #[cfg(feature = "group-key-form")]
-            addr_of_mut!((*at).said).write(SaidList::Unheard);
+            #[cfg(any(feature = "group-key-form", feature = "interest-answer"))]
+            addr_of_mut!((*at).said).write(Said::none());
             &mut *at
         };
         // W3C SCXML 3.3: enter the initial `Free` leaf.
@@ -1786,9 +1841,9 @@ impl<W: MemberRow> PeerSlot<W> {
             *self.remote_subs.get_mut() = hashbrown::HashMap::new();
         }
         // The next member of the row is read by no list before its own JOIN says which.
-        #[cfg(feature = "group-key-form")]
+        #[cfg(any(feature = "group-key-form", feature = "interest-answer"))]
         {
-            self.said = SaidList::Unheard;
+            self.said = Said::none();
         }
         owed
     }
@@ -2599,7 +2654,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         // every reader of its keys is handed.
         #[cfg(feature = "group-key-form")]
         if let (Some(_), Some(slot)) = (&self.key_list, self.peers.get(peer_idx)) {
-            if !slot.said.is_read() {
+            if !slot.said.list().is_read() {
                 return sender.map(|sender| sender | crate::wire_id::HOLDS_NO_LIST);
             }
         }
@@ -2626,8 +2681,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         else {
             return;
         };
-        if slot.said != said {
-            slot.said = said;
+        if slot.said.list() != said {
+            slot.said.say(said);
             if said == SaidList::Other || self.key_list.is_some() {
                 tell_list(src, said);
             }
@@ -2639,7 +2694,17 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     #[cfg(feature = "group-key-form")]
     pub fn holds_another_list(&self, row: usize) -> bool {
         self.standing_at(row)
-            .is_some_and(|peer| peer.said == SaidList::Other)
+            .is_some_and(|peer| peer.said.list() == SaidList::Other)
+    }
+
+    /// Whether the member at row `row` is held to name its group's keys by the list this session reads
+    /// them by.
+    #[cfg(feature = "group-key-form")]
+    pub fn shares_list(&self, row: usize) -> bool {
+        self.key_list.is_some()
+            && self
+                .standing_at(row)
+                .is_some_and(|peer| peer.said.list().is_read())
     }
 
     /// Install the admission gate over this group's inbound messages (call on the owned
@@ -3743,6 +3808,50 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// where it owes none, and is to ask no node again.
     pub fn join_due_ms(&self) -> u64 {
         join_due_ms(&self.owes_join, self.asks_from_ms, self.config.lease_ms)
+    }
+
+    /// The member at row `row` is yet to be told what stands of this session's declarations of
+    /// `kinds`, the bits of `crate::interest_build::InterestKinds`: it is met in a life that heard
+    /// none of them.
+    #[cfg(feature = "interest-answer")]
+    pub fn owe_kinds(&self, row: usize, kinds: u8) {
+        if let Some(peer) = self.standing_at(row) {
+            peer.said.owe(kinds);
+        }
+    }
+
+    /// The member at row `row` asked for this session's declarations of `kinds` itself, so its answer
+    /// tells it those ([`Self::owe_kinds`]).
+    #[cfg(feature = "interest-answer")]
+    pub fn owe_kinds_no_more(&self, row: usize, kinds: u8) {
+        if let Some(peer) = self.standing_at(row) {
+            peer.said.owe_no_more(kinds);
+        }
+    }
+
+    /// The kinds some member is yet to be told ([`Self::owe_kinds`]), which the caller tells the group
+    /// from here on: `None` within [`JOIN_AGAIN_MS`] of the last JOIN that answered a member, in which
+    /// that member may ask for them itself. One a JOIN is still owed drops what it is told, so while
+    /// one is owed the members owe on, to be told again behind it.
+    #[cfg(feature = "interest-answer")]
+    pub fn take_owed_kinds(&self, now_ms: u64) -> Option<u8> {
+        if now_ms < self.owes_join.from_ms {
+            return None;
+        }
+        let kinds = self.owed_kinds();
+        if self.owes_join.is(JoinDebt::NONE) {
+            for peer in self.peers.iter() {
+                peer.said.owe_no_more(kinds);
+            }
+        }
+        Some(kinds)
+    }
+
+    /// The kinds some member is yet to be told ([`Self::owe_kinds`]), left owed.
+    #[cfg(feature = "interest-answer")]
+    pub fn owed_kinds(&self) -> u8 {
+        let standing = self.peers.iter().filter(|peer| peer.stands());
+        standing.fold(0, |kinds, peer| kinds | peer.said.owes())
     }
 
     /// The session's JOIN left by `now_ms`, and whether to every member met by now (`to_all`), or
@@ -5003,8 +5112,8 @@ where
             ));
         }
         // What a message no buffer was found for answers is not read, so it is lost as one unheard.
-        let lost = match rejoined.overlong {
-            Some(answered) => Some(crate::driver_loop::IterationEvent::AnswerOverlong(answered)),
+        let told = match rejoined.told() {
+            Some(told) => Some(told),
             None if crate::session_tables::MAY_TELL_CUT
                 && channel.0
                 && rejoined.rejoin == Rejoin::NoBuffer =>
@@ -5013,12 +5122,12 @@ where
             }
             None => None,
         };
-        if let Some(lost) = lost {
+        if let Some(told) = told {
             // Named first: no record of the message was handed, which names its member.
             if let Some(member) = source {
                 sink.event(crate::driver_loop::IterationEvent::MulticastSource(member));
             }
-            sink.event(lost);
+            sink.event(told);
         }
         if let Some(dropped) = dropped {
             sink.event(crate::driver_loop::IterationEvent::ReassemblyDropped(
@@ -5172,6 +5281,57 @@ mod tests {
             assert_eq!(d.peer_index_by_src(SRC_B), Some(row), "CONTROL: A's row");
             assert!(marked(&d), "B has not said a list");
         }
+    }
+
+    /// What the members are yet to be told is taken as one set, and not within the spread behind the
+    /// JOIN that answered one; what one asked for itself is out of its own share alone, and the row of
+    /// one that left owes its next member nothing. While a JOIN is owed it is taken and owed on. Its
+    /// place beside the list a member said leaves that as it was. Turned red by a take that waits for
+    /// nothing, that forgets the members a JOIN is owed (`MulticastDispatcher::take_owed_kinds`), or by
+    /// a row that keeps what its last member was owed (`PeerSlot::leave`).
+    #[cfg(feature = "interest-answer")]
+    #[test]
+    fn what_the_members_are_yet_to_be_told_is_taken_at_once() {
+        use crate::interest_build::InterestKinds;
+        let (subscribers, queryables, tokens) = (
+            InterestKinds::SUBSCRIBERS.bits(),
+            InterestKinds::QUERYABLES.bits(),
+            InterestKinds::TOKENS.bits(),
+        );
+        let mut d = running_with::<2>(MulticastConfig::new(5_000));
+        assert_eq!(d.take_owed_kinds(0), Some(0), "nobody is met");
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+        assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 0), JoinOutcome::Admitted);
+        let row = |d: &MulticastDispatcher<2>, src| d.row_of(src).expect("a member's row");
+        let (a, b) = (row(&d, SRC_A), row(&d, SRC_B));
+        d.owe_kinds(a, subscribers | queryables | tokens);
+        d.owe_kinds(b, subscribers | queryables);
+        d.owe_kinds(2, tokens);
+        d.owe_kinds_no_more(a, queryables | tokens);
+        #[cfg(feature = "group-key-form")]
+        assert!(
+            !d.shares_list(a) && !d.holds_another_list(a),
+            "no list was said"
+        );
+        assert!(d.join_due_ms() != u64::MAX, "CONTROL: a JOIN is owed");
+        for _ in 0..2 {
+            let owed = d.take_owed_kinds(JOIN_AGAIN_MS);
+            assert_eq!(owed, Some(subscribers | queryables), "owed on");
+        }
+        d.note_joined(100, true);
+        let from_ms = 100 + JOIN_AGAIN_MS;
+        assert_eq!(d.take_owed_kinds(from_ms - 1), None, "one may ask yet");
+        assert_eq!(d.owed_kinds(), subscribers | queryables, "left owed");
+        d.owe_kinds_no_more(b, queryables);
+        assert_eq!(d.take_owed_kinds(from_ms), Some(subscribers));
+        assert_eq!(d.take_owed_kinds(from_ms), Some(0), "told");
+        d.owe_kinds(a, tokens);
+        assert!(d.close_by_src(SRC_A));
+        let met = d.ingest_join(ZID_C, SRC_C, sn0(), from_ms);
+        assert_eq!(met, JoinOutcome::Admitted);
+        assert_eq!(row(&d, SRC_C), a, "CONTROL: A's row");
+        let past_ms = from_ms + JOIN_AGAIN_MS;
+        assert_eq!(d.take_owed_kinds(past_ms), Some(0), "A is gone");
     }
 
     /// A row the index names for an address is read as the member's only where the row holds
@@ -9145,6 +9305,8 @@ mod tests {
             payloads: Vec<(bool, u64, usize)>,
             drops: Vec<ReassemblyDropReason>,
             overlong: Vec<crate::network_message::Answered>,
+            /// The members whose answers came in part, and what each answers.
+            coming: Vec<(Option<SessionZid>, crate::network_message::Answered)>,
             /// The members whose answers may have been lost, and the last one named.
             missed: Vec<Option<SessionZid>>,
             named: Option<SessionZid>,
@@ -9159,6 +9321,9 @@ mod tests {
                     }) => self.payloads.push((*reliable, *sn, 0)),
                     IterationEvent::ReassemblyDropped(reason) => self.drops.push(reason),
                     IterationEvent::AnswerOverlong(answered) => self.overlong.push(answered),
+                    IterationEvent::AnswerComes(answered) => {
+                        self.coming.push((self.named, answered))
+                    }
                     IterationEvent::AnswersMissed(_) => self.missed.push(self.named),
                     IterationEvent::MulticastSource(member) => self.named = Some(member),
                     _ => {}
@@ -9258,8 +9423,9 @@ mod tests {
             assert_eq!(claims_left(&chains), 4);
         }
 
-        /// A member's reply past the group's bound names the request it answers, ahead of the drop, as
-        /// a link's does, and the member first, whose answer a get of one node waits for. The CONTROL is
+        /// A member's reply names the request it answers with its first part, and past the group's bound
+        /// ahead of the drop, as a link's does, and the member first, whose answer a get of one node
+        /// waits for. The CONTROL is
         /// its Push past the bound, which names none. Turned red by a member's drop that hands nothing
         /// of what it answered, or not whose it was (`MemberChains::hand`).
         #[cfg(all(feature = "alloc", feature = "codec-response"))]
@@ -9288,7 +9454,9 @@ mod tests {
             }
             assert_eq!(cap.drops, [ReassemblyDropReason::CapacityOverflow; 2]);
             let told = usize::from(crate::session_tables::MAY_TELL_CUT);
-            assert_eq!(cap.overlong[..], [Answered::Request(300)][..told]);
+            let request = Answered::Request(300);
+            assert_eq!(cap.coming[..], [(Some(ZID_B), request)][..told]);
+            assert_eq!(cap.overlong[..], [request][..told]);
             assert_eq!(cap.named, [ZID_B].into_iter().take(told).next());
         }
 

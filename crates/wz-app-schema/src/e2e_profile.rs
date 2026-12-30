@@ -1145,7 +1145,7 @@ fn read_crc_engine(entries: &Entries, path: &Pointer<'_>) -> Result<Box<Crc>, Re
             width_at,
             "a CRC width of ",
             width,
-            " bits is not supported (the engine implements 8, 16, 32 and 64)"
+            " bits is not supported (this library has 8, 16, 32 and 64)"
         ]);
     }
     let number = |key: &str| -> Result<u64, Refused> {
