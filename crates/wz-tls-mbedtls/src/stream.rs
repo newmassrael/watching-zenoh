@@ -31,8 +31,6 @@
 //! [`StreamSocket`]: wz_runtime_coop::stream_link::StreamSocket
 //! [`StreamSocket::peer_credential_zid`]: wz_runtime_coop::stream_link::StreamSocket::peer_credential_zid
 
-#[cfg(all(feature = "host-lock", feature = "alloc"))]
-use alloc::sync::Arc;
 #[cfg(not(feature = "host-lock"))]
 use core::cell::RefCell;
 use core::ffi::CStr;
@@ -204,87 +202,51 @@ pub trait Keepable: 'static {}
 #[cfg(not(feature = "host-lock"))]
 impl<T: 'static> Keepable for T {}
 
-/// What a program keeps the library's values in: the types a policy has them of, which name the
-/// value each keeps. A program that keeps one beside something of its own (what it was made of)
-/// states a type of this ([`MbedPolicy::chain_counted`]); one that keeps the values alone is
-/// [`Alone`].
-pub trait Keeps: 'static {
-    /// What a value of the library's, an identity or a pre-shared key, is kept in.
-    type In<T: Keepable>: Keepable;
+/// How a program holds the library's values, which it states for the policies made of them: lent for
+/// its life, as every program of one thread does ([`Alone`]), or counted by what uses them, so a
+/// value ends with the last policy made of it and the last session that reads it.
+///
+/// # Safety
+/// The value a holder answers lies where it is for as long as that holder or a clone of it is kept,
+/// and no exclusive borrow reaches it in that time.
+pub unsafe trait Keeps: 'static {
+    /// A holder of an identity or a pre-shared key; its clone is another.
+    type In<T: Keepable>: Clone + Keepable;
 
-    /// The value kept in `kept`.
+    /// The value `kept` holds.
     fn value<T: Keepable>(kept: &Self::In<T>) -> &T;
 }
 
-/// The library's values kept by themselves.
+/// The library's values lent for the program's life.
 pub enum Alone {}
 
-impl Keeps for Alone {
-    type In<T: Keepable> = T;
+// SAFETY: the values are borrowed for the program's life.
+unsafe impl Keeps for Alone {
+    type In<T: Keepable> = &'static T;
 
-    fn value<T: Keepable>(kept: &T) -> &T {
+    fn value<'k, T: Keepable>(kept: &'k &'static T) -> &'k T {
         kept
     }
 }
 
-/// How a policy has a value its sessions read, kept as `P` keeps it: lent for the program's life, or
-/// counted by what uses it. Each policy made of a counted one holds it, and each session that
-/// reads it, so it ends with the last of them. A program that keeps a value for its life lends it
-/// and counts nothing, as every program of one thread does.
-enum Hold<P: Keeps, T: Keepable> {
-    Lent(&'static P::In<T>),
-    #[cfg(all(feature = "host-lock", feature = "alloc"))]
-    Counted(Arc<P::In<T>>),
-}
-
-impl<P: Keeps, T: Keepable> Clone for Hold<P, T> {
-    fn clone(&self) -> Self {
-        match self {
-            Self::Lent(value) => Self::Lent(value),
-            #[cfg(all(feature = "host-lock", feature = "alloc"))]
-            Self::Counted(value) => Self::Counted(Arc::clone(value)),
-        }
-    }
-}
-
-impl<P: Keeps, T: Keepable> Hold<P, T> {
-    /// A count of the value for a user of its own, where it is counted.
-    #[cfg(all(feature = "host-lock", feature = "alloc"))]
-    fn counted(&self) -> Option<Arc<P::In<T>>> {
-        match self {
-            Self::Lent(_) => None,
-            Self::Counted(value) => Some(Arc::clone(value)),
-        }
-    }
-
-    /// The value, for a user that keeps it there.
-    ///
-    /// # Safety
-    /// This hold, or a count of its value ([`Self::counted`]), is dropped after the last use of
-    /// what is answered.
-    unsafe fn value(&self) -> &'static T {
-        match self {
-            Self::Lent(value) => P::value(value),
-            #[cfg(all(feature = "host-lock", feature = "alloc"))]
-            Self::Counted(value) => {
-                let value: &T = P::value(value);
-                // SAFETY: the value lies in the block the count holds, which stays where it is
-                // and is reached by no exclusive borrow for as long as a hold is there, and the
-                // caller keeps one past the last use.
-                unsafe { &*core::ptr::from_ref(value) }
-            }
-        }
-    }
+/// The value `kept` holds, for a user that keeps it there.
+///
+/// # Safety
+/// `kept`, or a clone of it, is dropped after the last use of what is answered.
+unsafe fn held_value<P: Keeps, T: Keepable>(kept: &P::In<T>) -> &'static T {
+    // SAFETY: the value stays where it is for as long as a holder is kept (`Keeps`), which the
+    // caller does past the last use.
+    unsafe { &*core::ptr::from_ref(P::value(kept)) }
 }
 
 /// One Mbed TLS session: the channel a [`TlsStream`] runs over.
 pub struct MbedChannel<P: Keeps = Alone> {
     state: SessionCell<Sealing>,
     _keeps: PhantomData<fn() -> P>,
-    /// The count of the identity the session presents, which the session reads until it is freed:
-    /// declared after it, so dropped after it.
+    /// The holder of the identity the session presents, which the session reads until it is freed:
+    /// declared after it, so dropped after it. An image lends its identity ([`Alone`]).
     #[cfg(all(feature = "host-lock", feature = "alloc"))]
-    _presented: Option<Arc<P::In<Identity>>>,
+    _presented: Option<P::In<Identity>>,
 }
 
 #[cfg(feature = "vendored")]
@@ -387,8 +349,7 @@ impl<P: Keeps> SealedChannel for MbedChannel<P> {
 /// exactly these (`Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_*`, `ENABLE_MTLS`, `VERIFY_NAME_ON_CONNECT`,
 /// the certificate and key of the end).
 ///
-/// `I` is how the end's identity is had: lent for the program, or counted
-/// ([`MbedPolicy::chain_counted`]).
+/// `I` is how the end's identity is had: lent for the program, or counted ([`Keeps`]).
 #[derive(Clone, Copy)]
 pub struct ChainTrust<I = &'static Identity> {
     /// The certificate chain and key this end presents: always by a listener, by a dialer only
@@ -411,9 +372,9 @@ pub struct ChainTrust<I = &'static Identity> {
 /// How a dial or a listener answers "who is the peer".
 enum Policy<P: Keeps> {
     Pinned(&'static Identity),
-    Chain(ChainTrust<Hold<P, Identity>>),
+    Chain(ChainTrust<P::In<Identity>>),
     #[cfg(feature = "psk")]
-    Psk(Hold<P, Psk>, PskVersions),
+    Psk(P::In<Psk>, PskVersions),
 }
 
 // Not derived: a derive would ask `Clone` of what the values are kept in.
@@ -440,7 +401,9 @@ impl<P: Keeps> Policy<P> {
             #[cfg(feature = "psk")]
             // SAFETY: the session takes the key's bytes as it opens and borrows nothing of them,
             // and this policy holds the key across that call.
-            Policy::Psk(psk, versions) => Answer::Psk(unsafe { psk.value() }, *versions),
+            Policy::Psk(psk, versions) => {
+                Answer::Psk(unsafe { held_value::<P, Psk>(psk) }, *versions)
+            }
             Policy::Chain(chain) => {
                 // A mutual policy missing a half is a configuration error, not a plain TLS end:
                 // silently dropping the client certificate would be a quiet downgrade.
@@ -462,12 +425,12 @@ impl<P: Keeps> Policy<P> {
                 let own = chain.identity.as_ref().filter(|_| chain.mutual || !client);
                 #[cfg(all(feature = "host-lock", feature = "alloc"))]
                 {
-                    presented = own.and_then(Hold::counted);
+                    presented = own.cloned();
                 }
                 Answer::Chain {
                     // SAFETY: a lent identity is the program's for its life, and the channel below
-                    // keeps a count of a counted one past its session.
-                    own: own.map(|own| unsafe { own.value() }),
+                    // keeps a holder of a counted one past its session.
+                    own: own.map(|own| unsafe { held_value::<P, Identity>(own) }),
                     trust: chain.roots.filter(|_| chain.mutual || client),
                     name: match (name, &host) {
                         (_, Some(host)) => Some(ServerName::Host(host.as_c_str())),
@@ -544,23 +507,15 @@ impl<P: Keeps> Clone for MbedPolicy<P> {
 }
 
 impl MbedPolicy {
-    /// The chain-verified policy of `trust`.
+    /// The chain-verified policy of `trust`, its identity lent for the program.
     pub const fn chain(trust: ChainTrust) -> Self {
-        Self::of(Policy::Chain(ChainTrust {
-            identity: match trust.identity {
-                Some(identity) => Some(Hold::Lent(identity)),
-                None => None,
-            },
-            roots: trust.roots,
-            mutual: trust.mutual,
-            verify_name: trust.verify_name,
-        }))
+        Self::of(Policy::Chain(trust))
     }
 
     /// The policy whose ends prove the pre-shared key `psk` on one of `versions`.
     #[cfg(feature = "psk")]
     pub const fn psk(psk: &'static Psk, versions: PskVersions) -> Self {
-        Self::of(Policy::Psk(Hold::Lent(psk), versions))
+        Self::of(Policy::Psk(psk, versions))
     }
 }
 
@@ -569,23 +524,18 @@ impl<P: Keeps> MbedPolicy<P> {
         Self { policy }
     }
 
-    /// The chain-verified policy of `trust` ([`MbedPolicy::chain`]), its identity counted by the
-    /// policy and each of its sessions.
+    /// The chain-verified policy of `trust` ([`MbedPolicy::chain`]), its identity held by the
+    /// policy and by each of its sessions as `P` holds it.
     #[cfg(all(feature = "host-lock", feature = "alloc"))]
-    pub fn chain_counted(trust: ChainTrust<Arc<P::In<Identity>>>) -> Self {
-        Self::of(Policy::Chain(ChainTrust {
-            identity: trust.identity.map(Hold::Counted),
-            roots: trust.roots,
-            mutual: trust.mutual,
-            verify_name: trust.verify_name,
-        }))
+    pub fn chain_held(trust: ChainTrust<P::In<Identity>>) -> Self {
+        Self::of(Policy::Chain(trust))
     }
 
-    /// The policy whose ends prove the pre-shared key `psk` ([`MbedPolicy::psk`]), the key
-    /// counted by the policy.
+    /// The policy whose ends prove the pre-shared key `psk` ([`MbedPolicy::psk`]), the key held by
+    /// the policy as `P` holds it.
     #[cfg(all(feature = "psk", feature = "host-lock", feature = "alloc"))]
-    pub fn psk_counted(psk: Arc<P::In<Psk>>, versions: PskVersions) -> Self {
-        Self::of(Policy::Psk(Hold::Counted(psk), versions))
+    pub fn psk_held(psk: P::In<Psk>, versions: PskVersions) -> Self {
+        Self::of(Policy::Psk(psk, versions))
     }
 }
 

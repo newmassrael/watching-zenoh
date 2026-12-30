@@ -6031,9 +6031,11 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         self.refusals.interests.get()
     }
 
-    /// How many queries this node has not routed because it waited for the ends of as many
-    /// branches as its limits ([`Self::with_limits`]) allow. Each such query was sent nowhere and
-    /// its asker was answered with an error and its end. Only rises.
+    /// How many queries this node has not routed, or not to every queryable, because it waited for
+    /// the ends of as many as it can: of as many branches as its limits ([`Self::with_limits`])
+    /// allow, and then the query was sent nowhere, or of one for each request id a queryable's link
+    /// has, and then it was not sent there. Its asker was answered with an error before its end.
+    /// Only rises.
     pub fn refused_queries(&self) -> usize {
         self.refusals.queries.get()
     }
@@ -15090,7 +15092,7 @@ impl<
         }
         // The node answers through the pending entry, whose end ends the query; a query sent to
         // nobody ends here, as an empty route does.
-        if L::with(&self.pending, |pending| pending.release(fan)) {
+        if self.let_go_of(fan, to, true) {
             self.end_query(to, true);
         }
     }
@@ -15441,7 +15443,7 @@ impl<
         // §5.23 adminspace-router-linkstate — a GET whose only match is a queryable HOSTED
         // BY THIS router (self is excluded from the routing targets) ends this way too, its
         // replies sent and its final here, as the peer's `finish_unrouted_request` does.
-        let ends_here = L::with(&self.pending, |pending| pending.release(fan));
+        let ends_here = self.let_go_of(fan, to, reliable);
         debug_assert!(
             forwarded > 0 || ends_here,
             "a query with no branch is over when the call lets go of it"
@@ -15479,33 +15481,54 @@ impl<
             pending.open(to, self.tick_at(deadline), most)
         });
         if opened.is_none() {
-            self.refusals.queries.bump();
-            let so_far = self.refusals.queries.get();
-            // As a refused declaration's: the first line and one at each doubling.
-            if so_far.is_power_of_two() {
-                wz_session_core::diag_warn!(
-                    "router: node={} did not route the query {} of face {:?}: it goes to {most} \
-                     and the node waits for the ends of as many as MAX_FACES, MAX_PENDING_FINALS \
-                     and MAX_PENDING_QUERIES allow; its asker is answered with an error; \
-                     {so_far} so far",
-                    self.own_zid,
-                    to.rid,
-                    to.face
-                );
-            }
-            self.tell_refused(to, reliable);
+            self.refuse_query(
+                to,
+                reliable,
+                format_args!(
+                    "it goes to {most} and the node waits for the ends of as many as MAX_FACES, \
+                     MAX_PENDING_FINALS and MAX_PENDING_QUERIES allow"
+                ),
+            );
             self.end_query(to, reliable);
         }
         opened
     }
 
-    /// Tell the asker `to` names why its query was sent nowhere, ahead of its end, which alone it
-    /// would read as an answer of nothing: an Err that names no key and no node, as the one a
-    /// silent branch is answered with names no key
+    /// The routing call lets go of `fan`, whose replies go back as `to` says: whether its end is
+    /// the call's to send ([`PendingQueries::release`]). Its asker is told first of a queryable that
+    /// was not sent it for want of a request id, while no branch can send the end before that.
+    fn let_go_of(&self, fan: OpenQuery, to: QueryReturn, reliable: bool) -> bool {
+        if fan.lacked_id() {
+            self.refuse_query(
+                to,
+                reliable,
+                format_args!(
+                    "a query is out under each request id the link of a queryable agreed on"
+                ),
+            );
+        }
+        L::with(&self.pending, |pending| pending.release(fan))
+    }
+
+    /// Count the query of the asker `to` names, not sent to a queryable of it for `why`, and tell
+    /// the asker, ahead of its end, which alone it would read as every answer there is: by an Err
+    /// that names no key and no node, as the one a silent branch is answered with names no key
     /// (`synthesize_expired_query_returns` in `crate::linkstate_routes`).
     #[cold]
-    fn tell_refused(&self, to: QueryReturn, reliable: bool) {
+    fn refuse_query(&self, to: QueryReturn, reliable: bool, why: core::fmt::Arguments<'_>) {
         use wz_session_core::response_build::{build_response_err_empty, relay_response};
+        self.refusals.queries.bump();
+        let so_far = self.refusals.queries.get();
+        // As a refused declaration's: the first line and one at each doubling.
+        if so_far.is_power_of_two() {
+            wz_session_core::diag_warn!(
+                "router: node={} did not route the query {} of face {:?}: {why}; its asker is \
+                 answered with an error; {so_far} so far",
+                self.own_zid,
+                to.rid,
+                to.face
+            );
+        }
         let Ok(err) = build_response_err_empty(to.rid, QUERY_REFUSED)
             .and_then(|err| relay_response(&err, to.rid, to.qos, None))
         else {
@@ -35709,6 +35732,71 @@ mod tests {
             request_with_target(4, "demo/q", QueryTarget::All),
         );
         assert_eq!((asked(), pending()), (vec![1, 1, 1], 3));
+        assert_eq!(fwd.refused_queries(), 2);
+    }
+
+    /// A query a queryable's link has no id left for is not sent to it: its asker is told so by an
+    /// Err, before its end, and it is counted, as one the node has no row for is. A link that agreed
+    /// on eight-bit ids has 255 to give. The others its queryables are reached by are sent it, and
+    /// its end waits for theirs. The CONTROL is the query before it, which takes the link's last id,
+    /// and the one after an id came back. Upstream numbers a 256th past the size
+    /// (`docs/upstream-parity.md`, section 7). Turned red by a query that ends with its end alone,
+    /// which its asker reads as an answer of nothing, and one not counted.
+    #[test]
+    fn a_query_a_link_has_no_id_for_is_told_so_and_counted() {
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (querier, sink_querier) = face(zid(0xAA), WIRE_CLIENT);
+        let (narrow, sink_narrow) = face(zid(0xBB), WIRE_CLIENT);
+        narrow.fact_inbound_peer_init_caps(|caps| {
+            *caps = Some(wz_session_core::peer_init_caps::PeerInitCaps {
+                seq_num_res: 0,
+                req_id_res: 0,
+                batch_size: u16::MAX,
+            })
+        });
+        let (wide, sink_wide) = face(zid(0xCC), WIRE_CLIENT);
+        for (n, host) in (0..).zip([&querier, &narrow, &wide]) {
+            fwd.register(FaceId(n), host);
+        }
+        fwd.tick();
+        forward_one(&fwd, FaceId(1), declare_qabl("demo/q", true));
+        let pending = || TestLocks::guard(&fwd.pending).len();
+        let ask = |rid| {
+            sink_querier.reset();
+            sink_narrow.reset();
+            sink_wide.reset();
+            forward_one(
+                &fwd,
+                FaceId(0),
+                request_with_target(rid, "demo/q", QueryTarget::All),
+            );
+            (sink_narrow.frame_count(), sink_wide.frame_count())
+        };
+
+        for rid in 1..=255 {
+            assert_eq!(ask(rid), (1, 0), "CONTROL: query {rid} has an id");
+        }
+        assert_eq!((pending(), fwd.refused_queries()), (255, 0));
+
+        assert_eq!((ask(256), pending()), ((0, 0), 255), "no id is left");
+        assert_eq!(responses_sent(&sink_querier), ["Reply 256", "Final 256"]);
+        assert_eq!(
+            err_payload(&forwarded_response(&sink_querier.frame_bytes(0))),
+            Some(QUERY_REFUSED)
+        );
+        assert_eq!(fwd.refused_queries(), 1);
+
+        forward_one(&fwd, FaceId(2), declare_qabl("demo/q", true));
+        assert_eq!(ask(257), (0, 1), "the other queryable is asked");
+        assert_eq!(responses_sent(&sink_querier), ["Reply 257"]);
+        assert_eq!((pending(), fwd.refused_queries()), (256, 2));
+        sink_querier.reset();
+        forward_one(&fwd, FaceId(2), query_ended(1));
+        assert_eq!(responses_sent(&sink_querier), ["Final 257"]);
+
+        forward_one(&fwd, FaceId(1), query_ended(7));
+        assert_eq!(ask(258), (1, 1), "an id came back");
+        assert!(responses_sent(&sink_querier).is_empty());
         assert_eq!(fwd.refused_queries(), 2);
     }
 

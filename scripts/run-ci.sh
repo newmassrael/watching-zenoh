@@ -7026,7 +7026,7 @@ layer_c1mc_model_checked_sessions() {
     _runci_leg round-trips -- _runci_guarded_test "C1mc round-trips" \
         cargo test -p wz-capi-pico --features "$features,config-limits" --test model_sessions -- round_trip --test-threads=1
     _runci_leg close-refuses-writes -- _runci_guarded_test "C1mc close-refuses-writes" \
-        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_write_made_once_the_close_has_begun_is_refused_as_on_a_closed_session --test-threads=1
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_write_made_once_the_close_has_begun_is_refused_as_on_a_closed_session models::a_reply_beside_a_close_is_sent_or_told_of_it --test-threads=1
     _runci_leg teardown -- _runci_guarded_test "C1mc teardown" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_session_whose_dial models::puts_behind_a_peer_that_stopped_reading_all_arrive_before_a_close_ends --test-threads=1
     _runci_leg get-timeout-listening -- _runci_guarded_test "C1mc get-timeout-listening" \
@@ -22105,7 +22105,8 @@ print(found[0])')" || [[ -z "$bin" ]]; then
     # build that takes its memory at open is held to a named error at every point and to traffic
     # that allocates nothing. One test at a time: each sweep runs its own processes in parallel.
     # Run in two forms: the fewest capabilities the legs need, and the preset's default build, so a
-    # link the heap has no room for meets the default's own allocations at the open. Both name the library's threads
+    # link the heap has no room for meets the default's own allocations at the open, with the
+    # pre-shared key a `tls/` port is made of. Both name the library's threads
     # (`thread-names`): a sweep tells the allocations of a call apart by the thread that made each.
     wz_test_args wz-capi-pico allocation_faults
     _runci_leg allocation-faults -- _runci_guarded_test "S allocation faults, cooperative engine" \
@@ -22114,7 +22115,7 @@ print(found[0])')" || [[ -z "$bin" ]]; then
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
     wz_test_args wz-capi-pico allocation_faults
     _runci_leg allocation-faults-default -- _runci_guarded_test "S allocation faults, default build" \
-        cargo test -p wz-capi-pico --features app-transport,thread-names \
+        cargo test -p wz-capi-pico --features app-transport,thread-names,link-tls-psk \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
 
     # The link legs (`crates/wz-integration-tests/tests/it/files/pico_link_qos_on_wz_capi.rs`): one

@@ -655,14 +655,25 @@ fn a_dial_that_cannot_accept_does_not_take_the_port() {
 #[test]
 fn a_counted_identity_ends_with_the_last_session_that_presents_it() {
     use wz_runtime_coop::tls_stream::{ChannelPolicy, Role};
-    use wz_tls_mbedtls::stream::{Alone, MbedPolicy};
+    use wz_tls_mbedtls::stream::{Keepable, Keeps, MbedPolicy};
+
+    enum Counted {}
+
+    // SAFETY: the value lies in the block its counts keep, and is reached by shared borrows alone.
+    unsafe impl Keeps for Counted {
+        type In<T: Keepable> = Arc<T>;
+
+        fn value<T: Keepable>(kept: &Arc<T>) -> &T {
+            kept
+        }
+    }
 
     let _library = library();
     let authority = Authority::new();
     let server = authority.issue(ExtendedKeyUsagePurpose::ServerAuth);
     let identity = Arc::new(server.identity());
     let held = Arc::downgrade(&identity);
-    let policy = MbedPolicy::<Alone>::chain_counted(ChainTrust {
+    let policy = MbedPolicy::<Counted>::chain_held(ChainTrust {
         identity: Some(identity),
         roots: Some(roots(&authority)),
         mutual: false,

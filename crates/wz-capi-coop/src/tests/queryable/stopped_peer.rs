@@ -797,3 +797,127 @@ fn queries_kept_as_their_link_ends(silent: bool) {
         }
     });
 }
+
+/// Two sessions that each ask the other many gets at once, some answered with a long reply, some with
+/// none and some by a queryable of the asker's own, so the queries of a link that end alike lie apart
+/// in number, many times the rows a session has for them: each reads on while its peer owes it, so
+/// both links stay up and each get ends once. The CONTROL is that answers were refused for want of
+/// room, and that the link stands with rows enough for the ends. Turned red by a read that stops at an
+/// end no row has a place for (`wz_session_core::query_rows::FinalHolds::keep_end`): both stop,
+/// neither's stream moves, and the lease ends the link of two that live.
+#[cfg(all(feature = "query", feature = "queryable", feature = "local-queryable"))]
+#[test]
+fn two_sessions_that_ask_each_other_for_answers_of_every_kind_keep_their_link() {
+    use super::super::get::{ask, remote_get};
+    use wz_session_core::limit_binding::Quota;
+    use wz_session_core::query_mode::ConsolidationMode;
+    /// The most a stream end holds unread.
+    const WINDOW: usize = 16_384;
+    /// The gets each session asks at once, those it answers itself among them.
+    const GETS: usize = 240;
+    /// The lease of each session, many of its waits for room.
+    const LEASE_MS: u64 = 2_000;
+    each_seed(|seed| {
+        for rows in [8 * ROWS, ROWS] {
+            let sim = Sim::new(seed);
+            sim.bound_streams(WINDOW);
+            let open = |last: u8, id: u8, dial: Option<String>, node: &str| {
+                let at = std::net::Ipv4Addr::new(10, 0, 0, last);
+                let engine = sim.open_ip_on(
+                    at.into(),
+                    super::super::client_config()
+                        .with(|config| CoopConfig {
+                            whatami: WhatAmI::Peer,
+                            zid: config_zid(id),
+                            // Well inside a get's own bound.
+                            lease_ms: LEASE_MS,
+                            tx_queue: TxQueueConf {
+                                wait_before_close_us: WAIT_US,
+                                no_progress_us: None,
+                                expiry_keeps_session: true,
+                                ..config.tx_queue
+                            },
+                            ..config
+                        })
+                        .under(lowered(|l| {
+                            l.select_max_pending_finals(Quota::at_most(rows))
+                        }))
+                        .dial(dial)
+                        .listen(vec![format!("tcp/{at}:0")]),
+                );
+                declare(
+                    &engine,
+                    &format!("demo/{node}/said"),
+                    |engine, query, row| {
+                        let _ = reply_own(engine, query, row, &[0x5a; 768]);
+                    },
+                );
+                declare(&engine, &format!("demo/{node}/silent"), |_, _, _| {});
+                let own = wz_capi_port::ListenerAsk::queryable(
+                    Locality::SessionLocal,
+                    false,
+                    false,
+                    wz_capi_port::QueryableSink::shared(|_, _, _| {}),
+                );
+                engine
+                    .declare_entity_on_wire(
+                        &format!("demo/{node}/own"),
+                        WireKey::literal(),
+                        None,
+                        own,
+                    )
+                    .expect("the session's own queryable is declared");
+                // Read while a callback runs, so none waits for its link's room.
+                let other = super::give_another_link(&sim, &engine, last);
+                (sim.hand(engine), other)
+            };
+            let (a, _beside_a) = open(2, 0xa5, None, "a");
+            let a_at = listened(&a).pop().expect("one port is bound");
+            let (b, _beside_b) = open(3, 0xb6, Some(a_at), "b");
+            sim.turns_until("each session to hold its faces", || {
+                a.faces_up() == 2 && b.faces_up() == 2
+            });
+            sim.turns_to_rest();
+            let far = remote_get().with_consolidation(ConsolidationMode::None);
+            let mut own = far.clone();
+            own.allowed_destination = Locality::SessionLocal;
+            let mut legs = Vec::new();
+            for nth in 0..GETS {
+                for (asker, here, there) in [(&a, "a", "b"), (&b, "b", "a")] {
+                    let (key, opts) = match nth % 4 {
+                        0 | 3 => (format!("demo/{there}/said"), &far),
+                        1 => (format!("demo/{there}/silent"), &far),
+                        _ => (format!("demo/{here}/own"), &own),
+                    };
+                    let (asked, leg) = ask(&**asker, &key, opts, None);
+                    asked.expect("the get is asked");
+                    legs.push(leg);
+                }
+            }
+            sim.turns_with_time(20, "every get to end", || {
+                legs.iter().all(|leg| leg.lock().unwrap().ended)
+            });
+            let of = format!(
+            "{} us, stopped {:?}, waiting {}, expired {:?}, refused {:?}, {rows} rows, seed {seed:#x}",
+            sim.clock().now_us(),
+            [&a, &b].map(|node| node.reads_stopped_for_room()),
+            sim.waiting_for_the_session(),
+            [&a, &b].map(|node| node.answers_expired()),
+            [&a, &b].map(|node| node.queries_refused()),
+        );
+            assert_eq!(
+                (a.faces_up(), b.faces_up()),
+                (2, 2),
+                "both links stay up, {of}"
+            );
+            let whole = legs
+                .iter()
+                .filter(|leg| {
+                    let leg = leg.lock().unwrap();
+                    leg.replies.iter().any(|reply| reply.2.len() == 768)
+                })
+                .count();
+            assert!(whole < GETS, "CONTROL: {whole} answers went, {of}");
+        }
+    });
+}

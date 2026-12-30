@@ -342,6 +342,69 @@ fn the_product_helper_agrees_with_the_compilers_product() {
     assert!(pairs.len() > 19_000, "ANTI-VACUITY: {} pairs", pairs.len());
 }
 
+/// Values and counts a shift is asked: the edges and a fixed sequence, each by every count a register's
+/// low byte can hold about the two words' ends.
+#[cfg(target_arch = "x86")]
+fn shift_values() -> Vec<u64> {
+    division_pairs()
+        .into_iter()
+        .take(600)
+        .map(|(n, _)| n)
+        .chain([0, 1, 1 << 31, 1 << 32, 1 << 63, u64::MAX])
+        .collect()
+}
+
+/// `value` shifted by the helper `at`, called as the compiler calls one: the value in `edx:eax`, the
+/// count in `cl` under a word whose other bytes say nothing. The count's word and the register that
+/// held the helper's address are read back, which the helper keeps.
+#[cfg(target_arch = "x86")]
+fn shifted(at: unsafe extern "C" fn(), value: u64, count: u8) -> u64 {
+    let counted = 0xA5A5_A500 | u32::from(count);
+    let (lo, hi, count_after, at_after): (u32, u32, u32, u32);
+    // SAFETY: the helper reads and writes `eax`, `edx`, `ecx`'s low byte and the flags alone.
+    unsafe {
+        core::arch::asm!(
+            "call edi",
+            inout("edi") at as usize => at_after,
+            inout("eax") value as u32 => lo,
+            inout("edx") (value >> 32) as u32 => hi,
+            inout("ecx") counted => count_after,
+        );
+    }
+    assert_eq!(count_after, counted, "the count's register is as it was");
+    assert_eq!(at_after, at as usize as u32, "a register it is not told of");
+    (u64::from(hi) << 32) | u64::from(lo)
+}
+
+/// The shift helpers agree with the compiler's own shifts at every count of a 64-bit value, and past
+/// it answer as the C runtime's do: zero, and the sign alone for the signed one.
+#[cfg(target_arch = "x86")]
+#[test]
+fn the_shift_helpers_agree_with_the_compilers_shifts() {
+    use crate::int64::{allshl, allshr, aullshr};
+    for value in shift_values() {
+        for count in 0..=255u8 {
+            let by = u32::from(count);
+            let signed = value as i64;
+            assert_eq!(
+                shifted(allshl, value, count),
+                value.checked_shl(by).unwrap_or(0),
+                "{value:#x} << {count}"
+            );
+            assert_eq!(
+                shifted(aullshr, value, count),
+                value.checked_shr(by).unwrap_or(0),
+                "{value:#x} >> {count}"
+            );
+            assert_eq!(
+                shifted(allshr, value, count) as i64,
+                signed >> by.min(63),
+                "{signed} >> {count}"
+            );
+        }
+    }
+}
+
 /// The string searches agree with a search of the same bytes by the standard library, at every
 /// place a match or a near match can start.
 #[test]
@@ -826,6 +889,28 @@ mod labels {
             assert_eq!((r as i64, left), (sn.wrapping_rem(sd), 0), "{sn} % {sd}");
             let (p, left) = call_helper!("_wzrt__allmul", n, d);
             assert_eq!((p, left), (n.wrapping_mul(d), 0), "{n:#x} * {d:#x}");
+        }
+    }
+
+    /// Each shift's C name answers the compiler's own shift.
+    #[cfg(target_arch = "x86")]
+    #[test]
+    fn the_shift_labels_answer_the_compilers_shifts() {
+        extern "C" {
+            #[link_name = "wzrt__allshl"]
+            fn label_allshl();
+            #[link_name = "wzrt__allshr"]
+            fn label_allshr();
+            #[link_name = "wzrt__aullshr"]
+            fn label_aullshr();
+        }
+        for value in super::shift_values() {
+            for count in 0..64u8 {
+                assert_eq!(super::shifted(label_allshl, value, count), value << count);
+                assert_eq!(super::shifted(label_aullshr, value, count), value >> count);
+                let signed = super::shifted(label_allshr, value, count) as i64;
+                assert_eq!(signed, value as i64 >> count);
+            }
         }
     }
 

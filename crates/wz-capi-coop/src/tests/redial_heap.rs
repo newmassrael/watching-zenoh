@@ -284,6 +284,8 @@ pub(crate) fn longest_taken(f: impl FnOnce()) -> usize {
 #[cfg(any(
     feature = "host-pages",
     feature = "link-dispatch",
+    feature = "tls-mbedtls",
+    feature = "tls-rustls",
     all(feature = "push", feature = "listen")
 ))]
 pub(crate) fn held_after(f: impl FnOnce()) -> i64 {
@@ -332,7 +334,11 @@ pub(crate) fn refusal_owed() -> bool {
 /// makes after `given` others refused and every other given, and whether `f` asked for that many:
 /// a caller that counts `given` up from 0 until it was not reached has met each allocation of
 /// `f` refused alone. One an infallible door asks for ends the test's program.
-#[cfg(feature = "link-dispatch")]
+#[cfg(any(
+    feature = "link-dispatch",
+    feature = "tls-mbedtls",
+    feature = "tls-rustls"
+))]
 pub(crate) fn refused_at(given: usize, f: impl FnOnce()) -> (i64, bool) {
     GIVEN.with(|left| left.set(Some(given)));
     let held = held_after(f);

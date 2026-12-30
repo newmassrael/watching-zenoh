@@ -2882,15 +2882,14 @@ impl PlaceState {
     /// The chain kept on the place for its sender (`KeptChain`), gone on with where that sender
     /// came back for it on its lane (`PushDeadline::of_sender`) with the message it was cut from
     /// (`KeptChain`): from the fragment that found no room, at the lane's next number, which
-    /// nothing took meanwhile. Its sender back with another message cuts it, with its stop
-    /// fragment, and that message is sent as any; an answer's, which comes back with the message it
-    /// was refused alone, lost it (`tx_deadline::answer_sender`). A chain no one comes back for goes
+    /// nothing took meanwhile. Its sender back with another message cuts it, and that message is
+    /// sent as any, in the room the link had, the peer told of the chain's end behind it
+    /// (`Self::broken`); an answer's, which comes back with the message it was refused alone, lost it (`tx_deadline::answer_sender`). A chain no one comes back for goes
     /// on with its message too, where a sender of many messages brings it, and gives way to every
     /// other message, whoever sends it on whichever channel, as one does whose sender may not come back
     /// (`tx_deadline::waits_for_no_maker`). Another sender is answered
     /// congested, as a sender behind a chain is answered by the link that holds its fragments, and
-    /// is the caller's to send again. Two other senders cut the kept chain with its stop fragment
-    /// and are sent: a blocking one whose wait was spent (`PushDeadline::waited_out`), which
+    /// is the caller's to send again. Two other senders cut the kept chain so too and are sent: a blocking one whose wait was spent (`PushDeadline::waited_out`), which
     /// waited longer than the keeper may; and one that holds the room it sends in (`ride`'s
     /// `reserved`), whose room was promised and is not to be refused, where upstream's sender
     /// would wait for the stage lock the chain's pusher holds: no such wait is made under the
@@ -2964,8 +2963,9 @@ impl PlaceState {
             }
             self.release(io);
         }
+        // Cut with no stop of its own (`Self::broken`): sent here it would take the room the
+        // message was just shown.
         self.kept = None;
-        self.cut_chain(io, sns, kept.lane, false);
         None
     }
 
@@ -5146,7 +5146,7 @@ mod tests {
             let end = &bytes[bytes.len() - 4..];
             let seen = socket.seen();
             assert!(seen.last().is_some_and(|last| last.ends_with(end)));
-            // The first fragment of the cut chain, its stop or its lead, and the message's own chain.
+            // The first fragment of the cut chain, its lead, and the message's own chain.
             let frames = unbroken.seen().len() + if went_on { 0 } else { 2 };
             assert_eq!(seen.len(), frames);
             #[cfg(feature = "link-loss-count")]
@@ -5715,9 +5715,8 @@ mod tests {
     }
 
     /// A blocking sender of another name that spent its whole wait behind a kept chain waited
-    /// longer than the chain's sender may: the chain is cut with its stop fragment where the
-    /// build carries one, and that sender's message leaves after it. The chain's sender coming
-    /// back then finds nothing kept and sends its message as a chain of its own. Turned red by
+    /// longer than the chain's sender may: the chain is cut, and that sender's message leaves at
+    /// the number its next fragment would have had. The chain's sender coming back then finds nothing kept and sends its message as a chain of its own. Turned red by
     /// a kept chain that holds the place past every other sender's wait, or one a sender of
     /// another name goes on with.
     #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
@@ -5737,20 +5736,11 @@ mod tests {
             ),
             Ok(PushOutcome::Pushed)
         );
-        let stop = usize::from(cfg!(feature = "tx-fragment-credit"));
         let seen = socket.seen();
+        assert_eq!(seen.len(), 2, "the first fragment, the message");
         assert_eq!(
-            seen.len(),
-            2 + stop,
-            "the first fragment, its stop, the message"
-        );
-        assert_eq!(
-            seen[1 + stop],
-            frame(
-                true,
-                u8::try_from(1 + 2 * stop).expect("small"),
-                &[b"other"]
-            ),
+            seen[1],
+            frame(true, 1, &[b"other"]),
             "the message at the number after the cut"
         );
         let before = seen.len();
@@ -5775,18 +5765,53 @@ mod tests {
             PushDeadline::new(false, &conf),
         )
         .expect("CONTROL: the unbroken chain");
-        // Where the cut left no stop, its end goes ahead of the chain.
+        // The cut left no stop, so its end goes ahead of the chain.
         assert_eq!(
             socket.seen().len() - before,
-            unbroken.seen().len() + 1 - stop,
+            unbroken.seen().len() + 1,
             "a whole chain of its own"
         );
     }
 
+    /// A message that cuts a kept chain has the one room its link had: it leaves next, at the number
+    /// the chain's next fragment would have had, and the peer is told of the chain's end behind it,
+    /// once there is room again. Turned red by a cut that sends the chain's stop in that room
+    /// (`PlaceState::resume_chain`), behind which the message finds none.
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+    #[test]
+    fn a_message_that_cuts_a_kept_chain_has_the_room_its_link_had() {
+        let conf = waits(0);
+        // The chain's first fragment, and one datagram more.
+        let socket = Socket::with_room(2);
+        let mut place = place(24, false);
+        keep_a_chain(&mut place, &socket, &conf);
+        assert_eq!(
+            push_by(
+                &mut place,
+                &socket,
+                message(true, false),
+                b"other",
+                PushDeadline::spent(false, &conf).of_sender(8)
+            ),
+            Ok(PushOutcome::Pushed)
+        );
+        assert_eq!(socket.seen()[1], frame(true, 1, &[b"other"]));
+        #[cfg(wz_tells_cut)]
+        {
+            assert!(place.tell_cut_end(&socket, Priority::DEFAULT), "no room");
+            socket.room.set(1);
+            assert!(!place.tell_cut_end(&socket, Priority::DEFAULT), "told");
+            assert_eq!(
+                empty_firsts(&socket.seen()),
+                [3],
+                "past the number left out"
+            );
+        }
+    }
+
     /// A sender that holds the room it sends in, behind a chain kept for another, is not refused
-    /// the room it was promised: the kept chain gives way, with its stop fragment where the build
-    /// carries one, and the message leaves after it; the chain's sender, back, finds nothing kept
-    /// and sends its message whole again. The CONTROL is the same message by a sender that holds
+    /// the room it was promised: the kept chain gives way, and the message leaves after it; the
+    /// chain's sender, back, finds nothing kept and sends its message whole again. The CONTROL is the same message by a sender that holds
     /// no room, answered congested. Turned red by a reserved send answered congested behind a kept
     /// chain (`resume_chain`'s `reserved`).
     #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
@@ -5823,20 +5848,11 @@ mod tests {
             Ok(PushOutcome::Pushed),
             "the promised room is not refused"
         );
-        let stop = usize::from(cfg!(feature = "tx-fragment-credit"));
         let seen = socket.seen();
+        assert_eq!(seen.len(), 2, "the first fragment, the message");
         assert_eq!(
-            seen.len(),
-            2 + stop,
-            "the first fragment, its stop, the message"
-        );
-        assert_eq!(
-            seen[1 + stop],
-            frame(
-                true,
-                u8::try_from(1 + 2 * stop).expect("small"),
-                &[b"other"]
-            ),
+            seen[1],
+            frame(true, 1, &[b"other"]),
             "the message at the number after the cut"
         );
         let before = seen.len();
@@ -6151,9 +6167,8 @@ mod tests {
     }
 
     /// The sender of a kept chain that comes back with another message does not finish the kept
-    /// chain with its bytes: the kept chain is cut, with its stop fragment where the build carries
-    /// one, and the message leaves as a chain of its own, begun behind the number the cut left out,
-    /// as many fragments as it makes alone. Another message is one of the same length under a name
+    /// chain with its bytes: the kept chain is cut, and the message leaves as a chain of its own,
+    /// begun behind the number the cut left out, as many fragments as it makes alone. Another message is one of the same length under a name
     /// of many messages, told by its bytes; one of another length under the name of one message; and
     /// that sender's own, of the same length, behind a chain kept of a message sent ahead of it.
     /// Turned red by a return that asks no digest under a name of many (`PlaceState::digest`), or no
@@ -6200,7 +6215,7 @@ mod tests {
             )
             .expect("CONTROL: the message's own chain");
             let seen = socket.seen();
-            // The stop of the cut, or the First that carries nothing and leads the chain in its place.
+            // The First that carries nothing leads the chain.
             assert_eq!(seen.len(), 2 + unbroken.seen().len());
             assert_eq!(
                 (seen[1][1], seen[2][1]),

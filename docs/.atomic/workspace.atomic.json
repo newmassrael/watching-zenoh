@@ -5644,6 +5644,64 @@
         "A group's member that could send nothing for longer than its lease has its first values dropped, untold, until its next JOIN.",
         "A few calls stand deeper on the caller's stack than in the first candidate, among them a group's put in the library of one thread and the undeclaration of a subscriber."
       ]
+    },
+    "Round 8543": {
+      "decision_summary": "The release commit moves once more for two repairs, each small and none of the library.\n\nThe first commit of this landing, 081aa5e5650, met two things after it was on main: the package of a Windows host was refused, and a crate's tests did not build without one feature. Each is repaired where it was made, and nothing else enters.",
+      "changes_bullets": [
+        "The packager reads the guard of zenoh-pico's header with either line end, so a checkout on Windows is packaged.",
+        "The router core's test session states a link's kind only where a test behind shared-key-ids asks for it, so its tests build without that feature."
+      ],
+      "verification_bullets": [
+        "The selftest of the packager passes, a header with Windows line ends among its cases; the red of the old pattern is the hosted lane of 081aa5e5650.",
+        "The router core's tests build in the default form and in that of the router-forward leg, where they did not before; clippy passes with router alone and with shared-key-ids beside it.",
+        "The package of a Windows host is not built here: its hosted lane reads it at the landed commit."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A blocking put beside a full group and a full link waits its limit twice; the repair lands after this.",
+        "A session whose open returned before its links may bring its first link up one wait of the reader late; no call that meets it is known."
+      ]
+    },
+    "Round 8544": {
+      "decision_summary": "The release commit moves once more, so that the package of a 32-bit Linux host builds.\n\nca64516cb5b did not compile for i686 Linux: a constant assertion on the size of a group's row took a u64 to be aligned to its size, and that target aligns it to four bytes. The owner asked for the repair in this release. Nothing else enters.",
+      "changes_bullets": [
+        "The assertion says the size of the row's words by the alignment the target gives a u64; on a target that aligns it to eight bytes it says what it said.",
+        "The lookup's tests align their socket as the target aligns a u64, so the engine's tests build for a 32-bit Linux."
+      ],
+      "verification_bullets": [
+        "The library of the delivered form builds for i686-unknown-linux-gnu in release at 8c25e9ba102, where ca64516cb5b did not compile; the package's type check of that platform passes there too.",
+        "The 64-bit Linux libraries of both forms, one thread and many, were built at 8c25e9ba102 and are the same bytes as those of 081aa5e5650 in every section compared, .text and .rodata among them.",
+        "The engine's and the C ABI's own tests on a 32-bit Linux were started and had not ended as this was written."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A blocking put beside a full group and a full link waits its limit twice; the repair lands after this.",
+        "A session whose open returned before its links may bring its first link up one wait of the reader late; no call that meets it is known."
+      ]
+    },
+    "Round 8545": {
+      "decision_summary": "The release commit moves once more, for two defects a Windows program meets.\n\nA session that only joins a group laid the slots its peers share over the stores of the unsent replies, by at most 4,080 bytes: the walk that lays the links' buffers asked how many faces the session counts, and the placing that moves them asked how many sets of face tables. On Windows those stores wait uncommitted, so the first row a peer declared ended the program. The DLL for 32-bit Windows did not link, for want of the compiler's helpers that shift a 64-bit integer. Nothing else enters.",
+      "changes_bullets": [
+        "One answer, of the session's rows, says whether the links' buffers lie right past the peers' pools; the walk, the placing and what an open leaves waiting ask it.",
+        "The runtime the package brings for MSVC defines the three 64-bit shifts an x86 Windows DLL calls, and the packager names them."
+      ],
+      "verification_bullets": [
+        "With the reserved pages closed to reads and writes until they are committed, as on Windows, the C ABI's tests of the delivered form ended by a signal before the repair; after it all 1,850 pass, and all 3,130 of the engine's.",
+        "A plan of a session that joins a group alone lays its buffers right past its pools at every start of the arena in a page; the test's older shape, of many faces, holds as before.",
+        "The Linux tests of the delivered forms pass at the repair, the engine's with threads and with one, and the C ABI's with one. The package built for 32-bit Windows passes its own programs, one of which ended by an access violation before the repair; the 64-bit one had not ended as this was written.",
+        "The three shifts answer as the compiler's own over the counts zero to 255, on a 32-bit Linux; the x86 DLL of both forms links, where it did not."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A blocking put beside a full group and a full link waits its limit twice; the repair lands after this.",
+        "A session whose open returned before its links may bring its first link up one wait of the reader late; no call that meets it is known."
+      ]
     }
   },
   "inventory_entries": {

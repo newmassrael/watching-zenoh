@@ -11,8 +11,11 @@
 
 use wz_test_panics as _;
 
-// The files a session reads its TLS material from.
-#[cfg(feature = "tls-mbedtls")]
+// The files a session reads its TLS material from, and the ones a config's document is read from.
+#[cfg(any(
+    feature = "tls-mbedtls",
+    all(feature = "config-document", feature = "call-cause")
+))]
 #[path = "system/links/scratch.rs"]
 mod scratch;
 // The program's sessions, on its own time and over its own streams.

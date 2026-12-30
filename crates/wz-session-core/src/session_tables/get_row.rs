@@ -463,6 +463,24 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         }
     }
 
+    /// Whether the face at place `at` owes the get a Final, and where a group's member is named by the
+    /// tag `sender` (0 for a link's peer), whether that member may be one that does
+    /// ([`Self::members_over`]).
+    #[cfg(feature = "storage-profile")]
+    pub(super) fn owes_from(&self, at: usize, sender: u64) -> bool
+    where
+        L: crate::get_legs::LegColumn,
+    {
+        #[cfg(feature = "session-multicast")]
+        let over = self.members_over.has(sender) && self.owed.is_first_group(at);
+        #[cfg(not(feature = "session-multicast"))]
+        let over = {
+            let _ = sender;
+            false
+        };
+        !over && self.owed.owes(at)
+    }
+
     /// Whether a reply or a Final that came from `member`, the member of a group that sent it, is
     /// one the get takes: any where the get names no node, and in a build that names none.
     pub fn answered_by(&self, member: Option<&[u8]>) -> bool {

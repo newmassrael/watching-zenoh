@@ -38,10 +38,18 @@ use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::TxQueueConf;
 
 use super::client_config;
-use super::sim::{each_seed, Sim, SESSION_HOST};
+use super::sim::{each_seed, SetClock, Sim, SESSION_HOST};
 use super::world_group::{open_member_under, MemberEngine, GROUP_AT};
 use crate::EngineHold;
 
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    feature = "multicast-beside-unicast",
+    wz_face_places,
+    wz_peer_progress
+))]
+mod one_limit;
 #[cfg(all(feature = "app-transport", feature = "multicast-send-hold"))]
 mod owed;
 #[cfg(all(feature = "app-transport", feature = "push", wz_face_places))]
@@ -119,6 +127,164 @@ fn filling_member_of(
         },
         select,
     )
+}
+
+/// The queries of a member that one whose own socket has no room cannot answer each end once the socket
+/// has room again, that member asking for tokens among them, and whether the session tells its
+/// declarations in turns or in one: each answer refused is counted lost once, and no end is. The CONTROLs
+/// are that each answer was refused and that none ended meanwhile. Turned red by ends owed that are sent
+/// into the datagram of an answer to those asks and let go of as sent, though it was refused
+/// (`GroupTx::together`). Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "liveliness",
+    feature = "link-facts",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "udp-listen",
+    wz_owes_answers
+))]
+#[test]
+fn every_query_a_member_of_a_full_socket_could_not_answer_ends_once_it_has_room() {
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use wz_capi_port::{
+        GetOf, GetOrder, ListenerAsk, LivelinessSink, PeerLists, QblId, QueryRow, QueryableSink,
+        ReplyCallback,
+    };
+    use wz_session_core::query_options::QueryOptions;
+    use wz_session_core::query_sink::{AnswerParts, QueryRef, ReplyFrom};
+    use wz_session_core::replay_pacing::ReplayPacing;
+    use wz_session_core::reply_sink::ReplyRef;
+
+    const ASKED: usize = 20;
+    const ASKS_AT: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 200));
+    const KEY: &str = "demo/group/asked";
+    let lost = |of: &MemberEngine| {
+        wz_capi_port::SessionApi::session_link_counts(of).messages_lost_this_life
+    };
+    each_seed(|seed| {
+        for (full_ms, paced) in [(100, false), (3_000, false), (3_000, true)] {
+            if paced && !ReplayPacing::REACHABLE {
+                continue;
+            }
+            let case = format!("full for {full_ms} ms, paced {paced}, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let member = |at, id| open_member_under(&sim, at, id, |_| {}, |_| {});
+            let asked = member(SESSION_HOST, 0xa1);
+            let asks = member(ASKS_AT, 0xb2);
+            let _handed = [&asked, &asks].map(|member| sim.beside(member));
+            let listed = || [&asked, &asks].map(|member| member.group_member_zids().len());
+            sim.turns_with_time(10, "the members to list each other", || listed() == [1, 1]);
+            if paced {
+                asked
+                    .set_replay_pacing(ReplayPacing::new(16, 20))
+                    .expect("a pace");
+            }
+            let refused = Arc::new(AtomicUsize::new(0));
+            let count = Arc::clone(&refused);
+            let reach = EngineHold::downgrade(&asked);
+            let answers = QueryableSink::shared(
+                move |query: &QueryRef<'_>, row: QueryRow, _queryable: QblId| {
+                    let engine = reach.upgrade().expect("the session answering its query");
+                    let answer = AnswerParts::keyed(query.keyexpr, b"answered");
+                    let parts = (&answer).into();
+                    let from = ReplyFrom::default();
+                    if engine
+                        .reply_query(row, query.keyexpr, &parts, from)
+                        .is_err()
+                    {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    }
+                },
+            );
+            asked
+                .declare_entity_on_wire(
+                    KEY,
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::queryable(Locality::Remote, false, false, answers),
+                )
+                .expect("the engine has queryables in this build");
+            let get = || {
+                let heard = Arc::new(());
+                let into = Arc::clone(&heard);
+                let mut opts = QueryOptions::get();
+                opts.allowed_destination = Locality::Remote;
+                opts.timeout_ms = 60_000;
+                let key = WireKey::literal();
+                let order = GetOrder::plain(KEY, &key, GetOf::Query(opts.ask()));
+                let issued = asks.issue_get(
+                    &order,
+                    None,
+                    ReplyCallback::shared(move |_view: &ReplyRef<'_>| {
+                        let _ = &into;
+                    }),
+                );
+                assert_eq!(issued, Ok(1), "one leg: the group");
+                heard
+            };
+            let watch = || {
+                let sink = LivelinessSink::shared(|_| {});
+                asks.declare_entity_on_wire(
+                    "demo/alive/**",
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::liveliness_subscriber(true, sink),
+                )
+                .expect("the engine has liveliness");
+            };
+            let ended = |heard: &[Arc<()>]| {
+                let ended = |heard: &&Arc<()>| Arc::strong_count(heard) == 1;
+                heard.iter().filter(ended).count()
+            };
+            let for_ms = |ms: u64| {
+                for _ in 0..ms / 10 {
+                    sim.turns_to_rest();
+                    sim.advance_ms(10);
+                }
+            };
+            asked
+                .declare_entity_on_wire(
+                    "demo/alive/asked",
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::token(()),
+                )
+                .expect("the engine has liveliness");
+            for_ms(1_000);
+            let counted = lost(&asked);
+
+            sim.fill_datagrams_of(SESSION_HOST);
+            let gets: Vec<_> = (0..ASKED)
+                .map(|at| {
+                    let heard = get();
+                    if at % 5 == 4 {
+                        watch();
+                    }
+                    heard
+                })
+                .collect();
+            for_ms(full_ms);
+            assert_eq!(
+                (refused.load(Ordering::SeqCst), ended(&gets)),
+                (ASKED, 0),
+                "CONTROL: {case}"
+            );
+            sim.drain_datagrams_of(SESSION_HOST);
+            for_ms(2_000);
+            assert_eq!(ended(&gets), ASKED, "{case}");
+            assert_eq!(
+                lost(&asked) - counted,
+                ASKED as u64,
+                "the answers refused and nothing else, {case}"
+            );
+            SessionDrive::close(&*asks);
+            SessionDrive::close(&*asked);
+        }
+    });
 }
 
 /// A datagram the host refuses one member of a group is lost alone: the put is answered dropped,
@@ -401,7 +567,16 @@ fn answer_with(
     engine: &MemberEngine,
     congestion: CongestionControl,
 ) -> (Result<usize, FanoutError>, u64) {
-    let started = sim.clock().now_us();
+    answer_on(&sim.clock(), engine, congestion)
+}
+
+/// [`answer_with`] on the clock `clock` alone, as a callback holds it.
+fn answer_on(
+    clock: &SetClock,
+    engine: &MemberEngine,
+    congestion: CongestionControl,
+) -> (Result<usize, FanoutError>, u64) {
+    let started = clock.now_us();
     let sent = engine.publish_on_wire_all(
         "demo/group/full",
         &WireKey::literal(),
@@ -410,7 +585,7 @@ fn answer_with(
             .with_locality(Locality::Remote)
             .with_congestion_control(congestion),
     );
-    (sent, sim.clock().now_us() - started)
+    (sent, clock.now_us() - started)
 }
 
 /// Read `member` until `done`, the clock moved 5 ms between two reads, for at most a second of it.
@@ -744,14 +919,31 @@ type ProgramLinks = crate::tests::AppLinks<super::sim::SeededEntropy>;
     feature = "app-transport",
     any(feature = "transport-stats", feature = "liveliness")
 ))]
-fn open_on_program_socket(
-    sim: &Sim,
-    holds: bool,
-) -> (
+fn open_on_program_socket(sim: &Sim, holds: bool) -> OnProgramSocket {
+    open_on_program_socket_under(sim, holds, |_, _| {})
+}
+
+/// A member, the socket its group's stack sends by and that stack's transport.
+#[cfg(all(
+    feature = "app-transport",
+    any(feature = "transport-stats", feature = "liveliness")
+))]
+type OnProgramSocket = (
     std::sync::Arc<ProgramSocket>,
     wz_session_core::app_transport::TransportHold,
     EngineHold<crate::Session<ProgramLinks, super::sim::SetClock>>,
-) {
+);
+
+/// [`open_on_program_socket`], its limits and its policies changed by `select`.
+#[cfg(all(
+    feature = "app-transport",
+    any(feature = "transport-stats", feature = "liveliness")
+))]
+fn open_on_program_socket_under(
+    sim: &Sim,
+    holds: bool,
+    select: impl FnOnce(&mut wz_session_core::limits::SessionLimits, &mut SessionPolicy),
+) -> OnProgramSocket {
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
 
@@ -801,17 +993,14 @@ fn open_on_program_socket(
         AppTransport::over_port(AppLinkTable::new(), Filling(Arc::clone(&socket)), None);
     let mut config = member_config(1, GROUP);
     config.groups[0].profile.join_interval_ms = 60_000;
-    let policy = crate::engine::resolve_policy(&config);
+    let mut policy = crate::engine::resolve_policy(&config);
     #[cfg(feature = "multicast-send-hold")]
-    let policy = {
-        let mut policy = policy;
-        policy
-            .select_multicast_send_hold(MulticastSendHold::from(holds))
-            .expect("a build carrying multicast-send-hold admits it on");
-        policy
-    };
+    policy
+        .select_multicast_send_hold(MulticastSendHold::from(holds))
+        .expect("a build carrying multicast-send-hold admits it on");
     #[cfg(not(feature = "multicast-send-hold"))]
     assert!(!holds, "a build with no hold holds nothing");
+    select(&mut config.limits, &mut policy);
     let links: ProgramLinks = app_links(SessionTransport::new(transport.clone(), &config.limits));
     let member = crate::Session::<_, super::sim::SetClock>::open_stated_under(
         links,

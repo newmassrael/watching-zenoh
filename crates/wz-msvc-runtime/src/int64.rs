@@ -4,18 +4,21 @@
 //! The 64-bit integer helpers of the 32-bit MSVC target: `_aulldiv`, `_aullrem`, `_alldiv` and
 //! `_allrem`, which the MSVC compiler calls for every 64-bit division and remainder, and
 //! `_allmul`, which it calls for a 64-bit product it does not expand (the C side's, Mbed TLS and
-//! the channel's `csrc/wz_tls.c`; LLVM expands Rust's in line).
+//! the channel's `csrc/wz_tls.c`; LLVM expands Rust's in line), and `_allshl`, `_allshr` and
+//! `_aullshr`, which it calls for a 64-bit shift by a count it does not know (the same C side's).
 //!
-//! Their convention is `stdcall`'s: the two operands on the stack, the helper pops both
-//! (`ret 16`), the result in `edx:eax`. So each is a `stdcall` function here, and its C name is a
-//! label that jumps to it with the caller's stack untouched (`crate::symbols`).
+//! The convention of the first five is `stdcall`'s: the two operands on the stack, the helper pops
+//! both (`ret 16`), the result in `edx:eax`. So each is a `stdcall` function here, and its C name is
+//! a label that jumps to it with the caller's stack untouched (`crate::symbols`). A shift's is its
+//! own: the value in `edx:eax`, the count in `cl`, the result in `edx:eax` and every other register
+//! as it was, so each shift is its instructions alone.
 //!
 //! Nothing below divides a 64-bit value with the operator, which would call the helper being
 //! defined: a divisor below 2^32 takes two hardware divisions, a larger one, whose quotient fits in
 //! 32 bits, the shift-and-subtract over the quotient's bits. A divisor of zero faults in the
 //! hardware division, as the C runtime's helper does; the compiler checks for one before it calls.
 
-use core::arch::asm;
+use core::arch::{asm, naked_asm};
 
 /// `(hi:lo) / d` and its remainder, by the hardware division. `d` is not zero and `hi < d`, so
 /// the quotient fits in 32 bits.
@@ -68,6 +71,86 @@ pub extern "stdcall" fn allmul(a: u64, b: u64) -> u64 {
         .wrapping_mul(b_hi)
         .wrapping_add(a_hi.wrapping_mul(b_lo));
     (u64::from(a_lo) * u64::from(b_lo)).wrapping_add(u64::from(cross) << 32)
+}
+
+/// `_allshl`: `edx:eax` shifted left by `cl`, zero for a count past 63, which the C language gives
+/// no meaning and the C runtime's helper answers so.
+///
+/// # Safety
+/// Called by its instruction alone: it takes and gives registers no Rust signature names.
+#[unsafe(naked)]
+pub unsafe extern "C" fn allshl() {
+    naked_asm!(
+        "cmp cl, 64",
+        "jae 3f",
+        "cmp cl, 32",
+        "jae 2f",
+        "shld edx, eax, cl",
+        "shl eax, cl",
+        "ret",
+        // The count's low five bits are what is left past the word that moves up.
+        "2:",
+        "mov edx, eax",
+        "xor eax, eax",
+        "shl edx, cl",
+        "ret",
+        "3:",
+        "xor eax, eax",
+        "xor edx, edx",
+        "ret",
+    )
+}
+
+/// `_aullshr`: `edx:eax` shifted right by `cl`, zeros let in; zero for a count past 63.
+///
+/// # Safety
+/// As [`allshl`].
+#[unsafe(naked)]
+pub unsafe extern "C" fn aullshr() {
+    naked_asm!(
+        "cmp cl, 64",
+        "jae 3f",
+        "cmp cl, 32",
+        "jae 2f",
+        "shrd eax, edx, cl",
+        "shr edx, cl",
+        "ret",
+        "2:",
+        "mov eax, edx",
+        "xor edx, edx",
+        "shr eax, cl",
+        "ret",
+        "3:",
+        "xor eax, eax",
+        "xor edx, edx",
+        "ret",
+    )
+}
+
+/// `_allshr`: `edx:eax` shifted right by `cl`, the sign let in; the sign alone for a count past 63.
+///
+/// # Safety
+/// As [`allshl`].
+#[unsafe(naked)]
+pub unsafe extern "C" fn allshr() {
+    naked_asm!(
+        "cmp cl, 64",
+        "jae 3f",
+        "cmp cl, 32",
+        "jae 2f",
+        "shrd eax, edx, cl",
+        "sar edx, cl",
+        "ret",
+        "2:",
+        "mov eax, edx",
+        "sar edx, 31",
+        "sar eax, cl",
+        "ret",
+        "3:",
+        "sar edx, 31",
+        "mov eax, edx",
+        "ret",
+    )
 }
 
 /// `_aulldiv`: the unsigned quotient.

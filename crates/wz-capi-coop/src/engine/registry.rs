@@ -194,7 +194,7 @@ pub(super) type LinkNotes =
 #[cfg(not(feature = "query"))]
 pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<0, 0>;
 
-/// Whether ending a leg of the get `get` names left it, as `left` says, to other faces, where it is a
+/// Whether ending a leg of the get `get` names left it, as `left` says, to others, where it is a
 /// subscriber's column's: that hands on what the one answered for (`EngineHalf::face_answered`). Never
 /// in a build that holds none.
 #[cfg(feature = "query")]
@@ -2210,8 +2210,8 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
     /// get answered, which the delivery after the hold hands out. A Final of a face the get does
     /// not hold owed is stray, and ends nothing. Read by the face's place alone, with no look at
     /// the face: a face that left holds no bit of any get (`SessionTables::lose_face_legs`). Whether a
-    /// column's get is left to other faces by it ([`leaves_columns`]), which a member of a group does
-    /// not say, as its group owes for the others.
+    /// column's get is left to others by it, faces or members of the face's group
+    /// ([`leaves_columns`]).
     #[cfg(feature = "query")]
     fn end_get_leg(
         &mut self,
@@ -2235,8 +2235,6 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             );
             #[cfg(not(wz_group_senders))]
             let left = self.app.tables.answer_leg(get, face.at());
-            #[cfg(feature = "group")]
-            let left = left.filter(|_| tag == 0);
             leaves_columns(&self.app.tables, get, left)
         })
     }

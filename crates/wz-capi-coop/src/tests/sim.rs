@@ -336,6 +336,12 @@ pub(super) type DialEngine = Session<DialLinks, SetClock>;
 pub(super) struct SetClock(pub(super) Arc<AtomicU64>);
 
 impl SetClock {
+    /// What the clock reads, asked by the world of its own: it moves nothing (`Self::move_as_read`), as
+    /// the world asks with the state of its network held, which a turn of the world would take again.
+    fn shown_us(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
     pub(super) fn advance_ms(&self, ms: u64) {
         self.advance_us(ms.saturating_mul(1000));
     }
@@ -382,7 +388,7 @@ impl ClockSource for SetClock {
     fn now_us(&self) -> u64 {
         #[cfg(all(feature = "push", feature = "listen"))]
         self.move_as_read();
-        self.0.load(Ordering::SeqCst)
+        self.shown_us()
     }
 }
 
@@ -530,6 +536,10 @@ struct GroupSends {
     /// non-blocking send is. A socket of no such link holds its sender until it takes the
     /// datagram, as a host's blocking send does.
     refuses: bool,
+    /// The bytes of the longest datagram a full one still takes.
+    fits: usize,
+    /// The host the socket is on.
+    from: IpAddr,
 }
 
 /// The network's state: the datagrams waiting at each bound end, the handle each end is waited
@@ -574,7 +584,20 @@ struct NetState {
     #[cfg(feature = "group")]
     full_groups: BTreeMap<SocketAddr, u64>,
     /// The hosts whose datagram sockets have no room for a datagram (`Sim::fill_datagrams_of`).
-    #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
+    #[cfg(any(
+        all(feature = "push", wz_atomic_tx, feature = "udp-listen"),
+        all(
+            feature = "group",
+            feature = "interest-answer",
+            feature = "link-facts",
+            feature = "liveliness",
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "udp-listen",
+            wz_owes_answers
+        )
+    ))]
     full_hosts: BTreeSet<IpAddr>,
     /// The datagrams each group's senders sent, whoever received them (`Sim::sent_to_group`).
     #[cfg(feature = "group")]
@@ -1029,7 +1052,7 @@ impl NetState {
     /// Hand the peer whose stack is full (`Sim::fill_stack_of`) what it read of it by now.
     #[cfg(wz_owes_answers)]
     fn read_full_stack(&mut self) {
-        let now_us = self.clock.now_us();
+        let now_us = self.clock.shown_us();
         let Some(stack) = self.full_stack.as_mut() else {
             return;
         };
@@ -1173,11 +1196,24 @@ impl NetState {
     #[cfg(feature = "group")]
     fn group_is_full(&self, group: SocketAddr) -> bool {
         let until = self.full_groups.get(&group);
-        until.is_some_and(|&until| self.clock.now_us() < until)
+        until.is_some_and(|&until| self.clock.shown_us() < until)
     }
 
     /// Whether the datagram sockets of `host` are full (`Sim::fill_datagrams_of`).
-    #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
+    #[cfg(any(
+        all(feature = "push", wz_atomic_tx, feature = "udp-listen"),
+        all(
+            feature = "group",
+            feature = "interest-answer",
+            feature = "link-facts",
+            feature = "liveliness",
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "udp-listen",
+            wz_owes_answers
+        )
+    ))]
     fn host_is_full(&self, host: IpAddr) -> bool {
         self.full_hosts.contains(&host)
     }
@@ -1531,7 +1567,7 @@ impl NetState {
         #[cfg(wz_owes_answers)]
         if let (Some(stack), Some(end)) = (&mut self.full_stack, self.streams.get(&id)) {
             if stack.at == end.peer {
-                let took = stack.take(bytes, self.clock.now_us());
+                let took = stack.take(bytes, self.clock.shown_us());
                 self.moves += u64::from(took > 0);
                 return Ok(took);
             }
@@ -1570,7 +1606,7 @@ impl NetState {
         if let Some(end) = self.streams.get(&id) {
             if self.recorded_from == Some(end.local.ip()) {
                 self.recorded
-                    .push((id, self.clock.now_us(), bytes.to_vec()));
+                    .push((id, self.clock.shown_us(), bytes.to_vec()));
             }
         }
         let other = self.streams.get_mut(&other).ok_or(StreamReset)?;
@@ -1866,7 +1902,7 @@ impl Net {
         }
         #[cfg(feature = "fragment-pacing")]
         {
-            let now_us = state.clock.now_us();
+            let now_us = state.clock.shown_us();
             if let Some(timed) = state.timed.as_mut() {
                 timed.push((now_us, to, bytes.first().copied().unwrap_or(0)));
             }
@@ -1978,7 +2014,7 @@ impl Net {
         uncounted(|| {
             let mut state = self.state();
             state.clock.advance_us(us);
-            let now = state.clock.now_us();
+            let now = state.clock.shown_us();
             let mut given = Vec::new();
             state.rooms_at.retain(|&(at, peer, lasts)| {
                 let due = at <= now;
@@ -2034,7 +2070,7 @@ impl Net {
         }
         let first = uncounted(|| {
             let state = self.state();
-            let until = state.clock.now_us().saturating_add(us);
+            let until = state.clock.shown_us().saturating_add(us);
             let peers: Vec<SocketAddr> = on
                 .iter()
                 .filter_map(|on| match on {
@@ -2046,7 +2082,7 @@ impl Net {
                 .rooms_at
                 .iter()
                 .filter(|(at, peer, _)| *at <= until && peers.contains(peer))
-                .map(|&(at, ..)| at.saturating_sub(state.clock.now_us()))
+                .map(|&(at, ..)| at.saturating_sub(state.clock.shown_us()))
                 .min()
         });
         self.spend_us(first.unwrap_or(us));
@@ -3951,19 +3987,25 @@ impl<const RESOLVES: bool> WorldSocket<RESOLVES> {
     pub(super) fn send_to_group_of(&self, group: SocketAddr, refuses: bool) {
         uncounted(|| {
             let mut state = self.net.state();
-            state.senders.insert(self.id, GroupSends { group, refuses });
+            let sends = GroupSends {
+                group,
+                refuses,
+                fits: 0,
+                from: self.local.ip(),
+            };
+            state.senders.insert(self.id, sends);
         });
     }
 
-    /// Whether the socket takes a datagram for its group now. A socket that holds its sender spends
+    /// Whether the socket takes a datagram of `bytes` for its group now. A socket that holds its sender spends
     /// the world's clock until the group has room.
     #[cfg(feature = "group")]
-    fn takes_for_group(&self) -> bool {
+    fn takes_for_group(&self, bytes: usize) -> bool {
         let Some(sender) = self.net.state().senders.get(&self.id).copied() else {
             return true;
         };
         let full = || self.net.state().group_is_full(sender.group);
-        if full() {
+        if full() && bytes > sender.fits {
             if sender.refuses {
                 return false;
             }
@@ -3999,7 +4041,7 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
 
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), SocketRefused> {
         #[cfg(feature = "group")]
-        if !self.takes_for_group() {
+        if !self.takes_for_group(bytes.len()) {
             return Err(SocketRefused::Datagram(DatagramLoss::NoRoom));
         }
         #[cfg(any(
@@ -4025,7 +4067,20 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
                 return Err(SocketRefused::Host(errno));
             }
         }
-        #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
+        #[cfg(any(
+            all(feature = "push", wz_atomic_tx, feature = "udp-listen"),
+            all(
+                feature = "group",
+                feature = "interest-answer",
+                feature = "link-facts",
+                feature = "liveliness",
+                feature = "push",
+                feature = "query",
+                feature = "queryable",
+                feature = "udp-listen",
+                wz_owes_answers
+            )
+        ))]
         if self.net.state().host_is_full(self.local.ip()) {
             return Err(SocketRefused::Datagram(DatagramLoss::NoRoom));
         }
@@ -6945,7 +7000,7 @@ impl Sim {
                 .repeat((FullStack::HOLDS - FullStack::PAST_ROOM) / FullStack::KEEP_ALIVE.len())
                 .into(),
             us_a_byte,
-            read_to_us: state.clock.now_us(),
+            read_to_us: state.clock.shown_us(),
             full: true,
             took: 0,
             read: 0,
@@ -7028,7 +7083,7 @@ impl Sim {
     #[cfg(all(feature = "queryable", wz_owes_answers, wz_runtime_link_owes))]
     pub(super) fn read_full_stack_at(&self, us_a_byte: Option<u64>) {
         let mut state = self.net.state();
-        let now_us = state.clock.now_us();
+        let now_us = state.clock.shown_us();
         let stack = state.full_stack.as_mut().expect("a stack filled before");
         (stack.us_a_byte, stack.read_to_us) = (us_a_byte, now_us);
     }
@@ -7038,7 +7093,7 @@ impl Sim {
     #[cfg(all(feature = "link-facts", wz_drop_marks, wz_owes_answers))]
     pub(super) fn rest_full_stack_for(&self, us: u64) {
         let mut state = self.net.state();
-        let now_us = state.clock.now_us();
+        let now_us = state.clock.shown_us();
         let stack = state.full_stack.as_mut().expect("a stack filled before");
         stack.read_to_us = now_us + us;
     }
@@ -7219,7 +7274,7 @@ impl Sim {
             last_us = *at_us;
             most_us = if keeps { interval_us } else { spoke_us };
         }
-        judge(last_us, most_us, state.clock.now_us());
+        judge(last_us, most_us, state.clock.shown_us());
     }
 
     /// Each write the streams of the host [`Self::record_writes_from`] names carried away since, in
@@ -7473,13 +7528,39 @@ impl Sim {
 
     /// No datagram socket of `host` has room for a datagram until [`Self::drain_datagrams_of`], as
     /// one whose send buffer is full.
-    #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
+    #[cfg(any(
+        all(feature = "push", wz_atomic_tx, feature = "udp-listen"),
+        all(
+            feature = "group",
+            feature = "interest-answer",
+            feature = "link-facts",
+            feature = "liveliness",
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "udp-listen",
+            wz_owes_answers
+        )
+    ))]
     pub(super) fn fill_datagrams_of(&self, host: IpAddr) {
         self.net.state().full_hosts.insert(host);
     }
 
     /// Give the datagram sockets of `host` the room back [`Self::fill_datagrams_of`] took.
-    #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
+    #[cfg(any(
+        all(feature = "push", wz_atomic_tx, feature = "udp-listen"),
+        all(
+            feature = "group",
+            feature = "interest-answer",
+            feature = "link-facts",
+            feature = "liveliness",
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "udp-listen",
+            wz_owes_answers
+        )
+    ))]
     pub(super) fn drain_datagrams_of(&self, host: IpAddr) {
         self.net.state().full_hosts.remove(&host);
     }
@@ -7489,8 +7570,30 @@ impl Sim {
     #[cfg(feature = "group")]
     pub(super) fn fill_group_for(&self, group: SocketAddr, us: u64) {
         let mut state = self.net.state();
-        let until = state.clock.now_us().saturating_add(us);
+        let until = state.clock.shown_us().saturating_add(us);
         state.full_groups.insert(group, until);
+    }
+
+    /// [`Self::fill_group_for`], of the session's host alone, each datagram longer than
+    /// `fits` refused at once and none held in its send, as a host's socket answers that it has no room (`EAGAIN`).
+    #[cfg(all(
+        feature = "group",
+        feature = "push",
+        feature = "listen",
+        feature = "multicast-beside-unicast",
+        wz_face_places,
+        wz_peer_progress
+    ))]
+    pub(super) fn fill_group_refusing(&self, group: SocketAddr, fits: usize, us: u64) {
+        self.fill_group_for(group, us);
+        let mut state = self.net.state();
+        let senders = state.senders.values_mut();
+        senders
+            .filter(|sender| sender.group == group)
+            .for_each(|sender| {
+                let ours = sender.from == SESSION_HOST;
+                (sender.refuses, sender.fits) = (true, if ours { fits } else { usize::MAX });
+            });
     }
 
     /// [`Self::fill_group_for`], until the group is given its room back.
@@ -9811,6 +9914,27 @@ fn an_end_lends_what_it_received_where_it_lies_until_its_next_receive() {
         !end.recv_with(&mut |_: &[u8]| {}),
         "nothing is lent once no datagram waits"
     );
+}
+
+/// The world spends a wait's bound where the session's reads of the clock move it: exactly the bound, as
+/// the world's own readings draw nothing. Turned red, by a run that never ends, by one that moves the
+/// clock with the network's state held, which the turn of the world it draws takes again.
+#[cfg(all(feature = "push", feature = "listen"))]
+#[test]
+fn a_bound_is_spent_where_the_reads_move_the_clock() {
+    let sim = Sim::new(0x5eed_c10c);
+    sim.move_clock_as_read();
+    for _ in 0..64 {
+        let before = sim.clock.shown_us();
+        sim.net.spend_us(100);
+        assert_eq!(sim.clock.shown_us() - before, 100);
+    }
+    assert_eq!(sim.clock_moved_us(), 0, "the world's readings draw nothing");
+    sim.move_clock_as_read();
+    for _ in 0..64 {
+        let _ = sim.clock.now_us();
+    }
+    assert!(sim.clock_moved_us() > 0, "CONTROL: the session's do");
 }
 
 /// A dial meets the plan the test set, on the session's clock: made as it begins by default; begun

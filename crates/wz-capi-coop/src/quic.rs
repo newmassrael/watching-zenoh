@@ -19,7 +19,7 @@ use wz_platform::tls_material::{CapiTlsConfig, EndpointTls, SessionDial, Session
 use wz_runtime_coop::stream_link::DialPeer;
 use wz_tls_rustls::{MaterialError, Roots, RustlsError, RustlsTrust, SharedIdentity, WALL_CLOCK};
 
-use crate::tls::{EndpointOwn, HostChannel, HostTlsError, LinkRefused, RustlsTls};
+use crate::tls::{left_out, EndpointOwn, HostChannel, HostTlsError, LinkRefused, RustlsTls};
 
 pub use wz_link_quic::{QuicConnection, QuicHost, QuicTls};
 pub use wz_runtime_coop::quic_link::QuicLinks;
@@ -99,19 +99,23 @@ impl HostQuic {
         for own in endpoints.iter().filter(|own| is_quic(&own.endpoint)) {
             match own.role {
                 TlsRole::Dial => {
-                    let made = own.dials.then(|| own_dial(&own.tls)).transpose();
-                    let tls = match made {
-                        Err(_) if at_link => None,
-                        made => made.map_err(LinkRefused::session)?,
-                    };
-                    self.dials.push(EndpointOwn::of(own, tls));
+                    let mut made = own.dials.then(|| own_dial(&own.tls)).transpose();
+                    if at_link {
+                        made = left_out(made, |_| ());
+                    }
+                    let tls = made.map_err(LinkRefused::session)?;
+                    EndpointOwn::keep(&mut self.dials, own, tls)
+                        .ok_or(HostTlsError::NoMemory)
+                        .map_err(LinkRefused::session)?;
                 }
                 TlsRole::Listen => {
                     let tls = own_listen(&own.tls).map_err(|refused| LinkRefused {
                         listener: Some(own.row),
                         refused,
                     })?;
-                    self.listens.push(EndpointOwn::of(own, tls));
+                    EndpointOwn::keep(&mut self.listens, own, tls)
+                        .ok_or(HostTlsError::NoMemory)
+                        .map_err(LinkRefused::session)?;
                 }
             }
         }
@@ -194,7 +198,10 @@ pub fn quic_tls_at_link(
     dials: bool,
 ) -> Result<QuicTls, HostTlsError<RustlsError, MaterialError>> {
     let listen = listen_trust(config)?;
-    let dial = if dials { dial_trust(config).ok() } else { None };
+    let dial = match dials {
+        true => left_out(dial_trust(config).map(Some), |_| ())?,
+        false => None,
+    };
     Ok(closing_at_expiry(
         QuicTls::of_listener_and_dial(dial, listen)?,
         config,

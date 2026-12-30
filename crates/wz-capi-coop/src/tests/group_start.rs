@@ -720,7 +720,11 @@ fn nodes_that_ask_on_and_on_are_answered_together() {
 /// and in one of twenty once the members' last answer, to what the node asked as it joined, is as long
 /// ago as they keep two apart. Turned red by a get that waits as an ask for what is owed does
 /// (`NextAsk::apart_ms`), or by answers that lie further apart (`GroupNotes::answers_apart_ms`). Run under each seed of `SEEDS`.
-#[cfg(all(feature = "query", feature = "queryable", feature = "interest-answer"))]
+#[cfg(all(
+    feature = "queryable",
+    feature = "liveliness-get",
+    feature = "interest-answer"
+))]
 #[test]
 fn a_late_nodes_first_get_is_answered_soon_in_a_group_of_many() {
     /// How long the members of the largest group keep two answers apart, and a look and the way there
@@ -792,7 +796,7 @@ fn get(session: &WorldMember, key: &str, of: wz_capi_port::GetOf<'_>) -> Heard {
 /// answered: the member that serves both says its JOIN to each as it meets it, however lately it
 /// answered another. Turned red by an answer that waits for any time past the last
 /// (`multicast_dispatch::JoinDebt::owe`). Run under each seed of `SEEDS`.
-#[cfg(all(feature = "query", feature = "queryable"))]
+#[cfg(all(feature = "queryable", feature = "liveliness-get"))]
 #[test]
 fn nodes_that_join_together_each_have_their_first_gets_answered() {
     /// Enough for a build of one thread, which reads one datagram a step, to read what the nodes
@@ -2785,6 +2789,121 @@ fn what_a_full_group_was_asked_is_answered_once_it_has_room() {
                 let told = first_heard.lock().unwrap();
                 let third = told.iter().filter(|key| **key == key_of(3)).count();
                 assert_eq!(third, 1, "the node is heard, {case}");
+            }
+            assert_eq!(lost(&members[0]) - before, 0, "counted lost, {case}");
+            for session in &members {
+                SessionDrive::close(&**session);
+            }
+        }
+    });
+}
+
+/// A group whose socket takes a few datagrams more and is full then: a put that may not be dropped, of
+/// more than a datagram, is refused to its program, as is one after it, what the other member asks
+/// meanwhile is answered once the socket has room, and so is a put taken then heard once. None of it is
+/// counted lost: a put refused is told so, and an answer that waits is no loss. The CONTROL is that the
+/// puts were refused. Turned red by answers that share a datagram told as sent before it left
+/// (`GroupTx::together`), however many datagrams of them had room. Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "link-facts",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_owes_answers
+))]
+#[test]
+fn a_put_refused_by_a_full_group_and_the_answers_that_wait_are_no_loss() {
+    use wz_capi_port::SubscriberSink;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::sink::SampleRef;
+
+    const TOKENS: usize = 90;
+    /// Its lease outlives the wait of the puts, in which the first member's JOINs find no room either.
+    const JOIN_MS: u64 = 5_000;
+    let lost = |of: &WorldMember| {
+        wz_capi_port::SessionApi::session_link_counts(of).messages_lost_this_life
+    };
+    let options = PublishOptions::put()
+        .with_locality(Locality::Remote)
+        .with_congestion_control(CongestionControl::Block);
+    let puts = |of: &WorldMember, value: u8| {
+        of.publish_on_wire_all("demo/data", &WireKey::literal(), &[value; 2_000], &options)
+    };
+    each_seed(|seed| {
+        for room in [0, 1, 2, 5] {
+            let case = format!("room for {room}, seed {seed:#x}");
+            let turns = Turns::new(seed);
+            turns.spend_idle_waits();
+            let network = Arc::new(Network::default());
+            network.keeps.store(true, Ordering::SeqCst);
+            let members = open_members(&turns, &network, 2, 0, JOIN_MS);
+            let key = |nth| format!("demo/alive/of/the/first/a/key/of/some/length/{nth:04}");
+            for nth in 0..TOKENS {
+                says(&members[0], &key(nth));
+            }
+            let values: Arc<Mutex<Vec<(usize, u8)>>> = Arc::default();
+            let into = Arc::clone(&values);
+            let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                let put = (sample.payload.len(), sample.payload[0]);
+                into.lock().unwrap().push(put);
+            });
+            members[1]
+                .declare_entity_on_wire(
+                    "demo/data",
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::subscriber(Locality::Any, sink),
+                )
+                .expect("a session with ids left declares");
+            turns.for_ms(3_300);
+            let before = lost(&members[0]);
+
+            let fills = |room: usize| {
+                let of = Arc::downgrade(&network);
+                let left = Mutex::new(room);
+                Box::new(move || {
+                    let mut left = left.lock().unwrap();
+                    *left = left.saturating_sub(1);
+                    if let Some(network) = of.upgrade().filter(|_| *left == 0) {
+                        network.full.lock().unwrap().push(1);
+                    }
+                    *left != 0
+                })
+            };
+            if room == 0 {
+                network.full.lock().unwrap().push(1);
+            } else {
+                *network.probe.lock().unwrap() = Some((1, fills(room)));
+            }
+            let (_, asked_first) = watch(&members[1]);
+            turns.for_ms(50);
+            let refused = [puts(&members[0], 1), puts(&members[0], 2)];
+            assert!(
+                refused.iter().any(Result::is_err),
+                "CONTROL: {case}: {refused:?}"
+            );
+            let (_, asked_then) = watch(&members[1]);
+            turns.for_ms(100);
+
+            *network.probe.lock().unwrap() = None;
+            network.full.lock().unwrap().clear();
+            network.writable(1);
+            turns.for_ms(6_000);
+            assert!(puts(&members[0], 3).is_ok(), "{case}");
+            turns.for_ms(200);
+            let taken = refused.iter().filter(|put| put.is_ok()).count() + 1;
+            let values = values.lock().unwrap();
+            assert_eq!(values.len(), taken, "{case}: {values:?}");
+            assert_eq!(values.last(), Some(&(2_000, 3)), "{case}");
+            for (heard, whose) in [(&asked_first, "first"), (&asked_then, "second")] {
+                let heard = heard.lock().unwrap();
+                let times: Vec<_> = (0..TOKENS)
+                    .map(|nth| heard.iter().filter(|told| **told == key(nth)).count())
+                    .collect();
+                assert_eq!(times, [1; TOKENS], "the {whose} ask, {case}");
             }
             assert_eq!(lost(&members[0]) - before, 0, "counted lost, {case}");
             for session in &members {

@@ -1063,6 +1063,7 @@ RUNTIME_SYMBOLS = frozenset({
     "__security_cookie", "__security_check_cookie", "__GSHandlerCheck", "__report_rangecheckfailure",
     "_load_config_used", "__guard_check_icall_fptr", "__guard_dispatch_icall_fptr",
     "_alldiv", "_aulldiv", "_allrem", "_aullrem", "_allmul",
+    "_allshl", "_allshr", "_aullshr",
 })
 # The source of the C runtime the DLL links in Visual Studio's place (`wz-msvc-runtime`), each of its
 # names an assembly label there, which `--runtime-needs` reads the names it defines from.
@@ -2917,7 +2918,7 @@ def complete_clock_type(text: str) -> str:
 ARM_GROUP_HEADERS = (pathlib.PurePath("zenoh-pico", "api", "primitives.h"), pathlib.PurePath("zenoh-pico", "api", "types.h"))
 ARM_GROUP_RE = re.compile(rf"[ \t]*#[ \t]*if[ \t]+{THREAD_MACRO}[ \t]*==[ \t]*([01])"
                           r"(?:[ \t]*\|\|[ \t]*defined\(SPHINX_DOCS\))?\s*")
-ARM_GROUP_GUARD_RE = re.compile(r"^#ifndef \w+\n", re.MULTILINE)
+ARM_GROUP_GUARD_RE = re.compile(r"^#ifndef \w+(\r?\n)", re.MULTILINE)
 ARM_GROUP_NOTICE = ("// Changed in this copy: the declarations zenoh-pico/config.h turns off by\n"
                     f"// {THREAD_MACRO} are left out.\n\n")
 
@@ -2948,7 +2949,9 @@ def one_arm_groups(text: str, multi: bool, shown: str) -> str:
         raise Refusal(f"zenoh-pico's {shown} has a group of the other threading arm that does not end")
     if not dropped:
         return text
-    out, guards = ARM_GROUP_GUARD_RE.subn(lambda guard: ARM_GROUP_NOTICE + guard.group(), "".join(kept), count=1)
+    # The notice ends its lines as the header does: a checkout on Windows ends them with a carriage return too.
+    out, guards = ARM_GROUP_GUARD_RE.subn(lambda guard: ARM_GROUP_NOTICE.replace("\n", guard.group(1)) + guard.group(),
+                                          "".join(kept), count=1)
     if not guards:
         raise Refusal(f"zenoh-pico's {shown} has no guard to say above that this copy is changed")
     return out
@@ -10540,6 +10543,11 @@ def selftest() -> int:
                    "other line as it is and says it is changed, once",
                    staged == groups.replace(gone, "").replace("#ifndef", ARM_GROUP_NOTICE + "#ifndef")
                    and one_arm_groups(staged, multi, "types.h") == staged)
+        # Red where the guard is looked for with the line end of one system alone.
+        windows = groups.replace("\r\n", "\n").replace("\n", "\r\n")
+        expect("a header checked out with Windows line ends is staged as the same one with those of Unix, its ends kept",
+               one_arm_groups(windows, True, "types.h")
+               == one_arm_groups(groups.replace("\r\n", "\n"), True, "types.h").replace("\n", "\r\n"))
         for text, words in ((groups.replace("s\r\n", "s\n#else\nm\n"), "#else in a group"),
                             (groups.replace("s\r\n", "s\n#elif 1\nm\n"), "#elif in a group"),
                             ("#ifndef G\n#if Z_FEATURE_MULTI_THREAD == 0\ns\n", "does not end"),
