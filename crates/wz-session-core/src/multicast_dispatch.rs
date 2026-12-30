@@ -2959,7 +2959,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// What the member in row `row` has shown of the session's list.
-    #[cfg(all(test, wz_hears_lists))]
+    #[cfg(all(test, wz_hears_lists, feature = "codec-push"))]
     pub(crate) fn shown_at(&self, row: usize) -> Option<Shown> {
         self.peers.get(row).map(|slot| slot.list.shown())
     }
