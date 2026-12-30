@@ -169,6 +169,9 @@ pub mod session_runtime;
 // network stack is not lwIP (Zephyr's own sockets) drives the same loop.
 #[cfg(feature = "session-unicast")]
 pub mod session_drive;
+// When a reader looks for input rather than leave it to its next wait. Documented in its own `//!`.
+#[cfg(feature = "session-unicast")]
+pub mod look_gate;
 
 // The user-password authentication a session's links run in their handshake, built for each link
 // by its side. Documented in its own `//!`. The heap profile's, as the transport that holds it is:
