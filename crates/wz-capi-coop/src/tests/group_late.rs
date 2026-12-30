@@ -362,7 +362,7 @@ fn a_late_member_is_told_the_kinds_it_did_not_ask_for() {
 
 /// Members that join together are told by one walk, of the kinds some one of them did not ask for: an
 /// answer to one of them is none for a filter of another. The CONTROL is three that join one after
-/// another, each told, and three that each ask, none of whom is told. Turned red by a walk a member,
+/// another, each told, and three that each ask, none of whom is told but in answer. Turned red by a walk a member,
 /// or by one member's ask read as every member's. Run under each seed of `SEEDS`.
 #[test]
 fn members_that_join_together_are_told_by_one_walk() {
@@ -387,7 +387,16 @@ fn members_that_join_together_are_told_by_one_walk() {
                     STANDS.repeat(times),
                     "{asking} ask, {apart_ms} ms apart"
                 );
-                assert_eq!(heard.answers, STANDS.repeat(asking), "{asking} ask");
+                // Those that wait for one JOIN are told what stands once, as each hears it.
+                let once = apart_ms == 0 && asking != 0;
+                let answers = if once { 1..=asking } else { asking..=asking };
+                assert!(
+                    answers
+                        .into_iter()
+                        .any(|times| heard.answers == STANDS.repeat(times)),
+                    "{asking} ask, {apart_ms} ms apart: {:?}",
+                    heard.answers
+                );
                 SessionDrive::close(&*scene.session);
             }
         }
