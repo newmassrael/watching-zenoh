@@ -136,6 +136,7 @@ struct Lan {
 
 impl Lan {
     /// The interfaces the host lists from here on.
+    #[cfg(feature = "group-host")]
     fn list(&self, listed: &[&'static str]) {
         *self.listed.lock().unwrap() = Some(listed.to_vec());
     }

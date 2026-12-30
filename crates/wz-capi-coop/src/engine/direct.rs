@@ -2760,6 +2760,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     );
                     #[cfg(wz_leaves_answers)]
                     self.answer_handed();
+                    // Taken again behind what the reply had no use for (`Self::let_go_answer`), as
+                    // of a get whose deadline ended it under this hold.
+                    #[cfg(wz_one_lock)]
+                    if ended.is_some() {
+                        self.let_go();
+                    }
                     #[cfg(wz_long_calls_end_step)]
                     self.judge_step();
                     self.engine.end_gets(ended);

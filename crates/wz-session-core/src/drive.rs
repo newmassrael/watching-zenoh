@@ -750,6 +750,21 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
                 zid,
                 ..
             }) => read_for.actions.link_admitted(zid.as_ref()),
+            // Before the InitAck, as a listener with no face left refuses: a client of zenoh-pico
+            // takes a Close in place of the OpenAck for an open link, finds it ended and dials
+            // again with no pause (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+            // `// THIS LOG STRING USED IN TEST, change with caution`). The OpenSyn is asked again:
+            // another handshake may have taken the last place meanwhile.
+            #[cfg(all(
+                feature = "link-capacity",
+                feature = "codec-init-body",
+                feature = "session-unicast-accept"
+            ))]
+            crate::inbound::ControlFacts::Init(crate::inbound::InitFacts {
+                is_ack: false,
+                zid,
+                ..
+            }) => read_for.actions.link_arrives(zid.as_ref()),
             #[cfg(all(feature = "codec-open-body", feature = "session-unicast-accept"))]
             crate::inbound::ControlFacts::Open(crate::inbound::OpenFacts {
                 is_ack: false, ..
