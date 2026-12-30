@@ -72,6 +72,8 @@ fn counts(session: &z_owned_session_t) -> (ZResult, SessionLinkCounts) {
             loss_detail_result: i8::MAX,
             reserved: [u8::MAX; 3],
             dispatch_lost: u64::MAX,
+            unread_key_lost: u64::MAX,
+            messages_lost_since_open: u64::MAX,
         },
     };
     // SAFETY: a session of this test's and a local struct.
@@ -211,6 +213,11 @@ fn each_end_reads_which_side_opened_their_link_and_counts_it() {
         (0, 0),
         "nor any over every life of either link"
     );
+    let kept = [&listener, &client].map(|side| {
+        let counts = counts(side).1;
+        (counts.unread_key_lost, counts.messages_lost_since_open)
+    });
+    assert_eq!(kept, [(0, 0); 2], "nor any since either session opened");
     let detail_read = if cfg!(feature = "link-loss-detail") {
         Z_OK
     } else {

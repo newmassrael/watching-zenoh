@@ -162,6 +162,19 @@ pub trait FaceSession {
     /// nothing again, so each turn of its close may tell it.
     fn tell_end(&self);
 
+    /// Whether what the calling thread sends on the link waits for the step of the program that
+    /// drives the session (`SessionLinkActions::left_to_step`), so a close it made would let go of
+    /// what the link holds. The provided form is a link any thread writes.
+    #[cfg(feature = "app-link")]
+    fn left_to_step(&self) -> bool {
+        false
+    }
+
+    /// Write what other threads left the program's step, on the thread that makes it
+    /// (`SessionLinkActions::step_writes`).
+    #[cfg(feature = "app-link")]
+    fn step_writes(&self) {}
+
     /// The reason this end staged for the link's Close, once it staged one
     /// (`SessionLinkActions::close_reason`): a Close its peer sent stages none.
     fn close_reason(&self) -> Option<CloseReason>;
@@ -374,6 +387,14 @@ pub trait LinkCounts {
 #[cfg(feature = "lifetime-counts")]
 fn totaled<W: LinkCounts, M>(link: &Link<W, M>) -> Option<LinkTotals> {
     link.placed().and_then(LinkCounts::link_totals)
+}
+
+/// `link-loss-count` — the messages the link placed at a face, as `link` holds it, has lost in its
+/// life, while it holds one that keeps a count.
+#[cfg(feature = "link-loss-count")]
+fn lost_of<W: LinkCounts, M>(link: &Link<W, M>) -> Option<u64> {
+    let loss = link.placed().and_then(LinkCounts::link_loss)?;
+    Some(loss.messages_this_life)
 }
 
 /// `resource-snapshot` — what the link placed at a face, as `link` holds it, has counted, while
@@ -1454,6 +1475,24 @@ impl<K: LockKind, P: WireParts> SitePlacing<'_, K, P> {
         }
     }
 
+    /// Close the link as its session's close does, by the thread that steps the session: what another
+    /// thread left it is written, the Close behind it, and what the program takes none of is given
+    /// up. That thread held the place as the session's links were closed, and closed nothing itself
+    /// (`close_held`). A link closed by then is told and written nothing again.
+    #[cfg(feature = "app-link")]
+    pub fn close_left(&mut self) {
+        let Some(link) = parts_in(&mut self.hold).and_then(|parts| P::link(parts)) else {
+            return;
+        };
+        if link.session.left_to_step() {
+            return;
+        }
+        link.session.step_writes();
+        if let CloseTurn::Owes { .. } = link.close_turn(0) {
+            let _ = link.close_turn(u64::MAX);
+        }
+    }
+
     /// Let go of the parts the place holds, as the last link goes: dropped where they lie, under
     /// the hold, so a part whose drop tried the place would find it held. The facts of the link go
     /// with it, and what was left to it but a tell, which wakes the reader as the hold lets go.
@@ -1673,9 +1712,10 @@ impl<K: LockKind, P: WireParts> Drop for SiteSend<'_, K, P> {
 }
 
 /// Close the link of `parts` ([`FaceSite::carry_out`]), or, but for `whole`, tell its peer it
-/// ends and leave it read. Out
-/// of line and cold: a close is left only where the place was found held, so every hold of a site
-/// keeps inline only its look at the word.
+/// ends and leave it read. A close a thread makes whose sends wait for the program's step is left to
+/// the program's own thread ([`SitePlacing::close_left`]), which alone writes what the link holds.
+// Out of line and cold: a close is left only where the place was found held, so every hold of a
+// site keeps inline only its look at the word.
 #[cold]
 #[inline(never)]
 // A close writes the link (it tells the peer), so what it left owed is told to the site's facts as
@@ -1685,6 +1725,10 @@ fn close_held<P: WireParts>(parts: &P, facts: &SiteFacts, whole: bool) {
     let mark = facts.write_mark();
     if let Some(link) = parts.link() {
         if whole {
+            #[cfg(feature = "app-link")]
+            if link.session.left_to_step() {
+                return;
+            }
             link.close();
         } else {
             link.tell_close();
@@ -4710,6 +4754,10 @@ pub struct LinkSupervisor<L: SessionLinks<N>, K, N: CountKind = OneTask, S: Stor
     /// ([`Self::link_totals`]).
     #[cfg(feature = "lifetime-counts")]
     retired_totals: LinkTotals,
+    /// `link-loss-count` — the messages the links let go of had lost when they went, and those lost
+    /// to them after, saturating: what [`Self::messages_lost`] goes on from.
+    #[cfg(feature = "link-loss-count")]
+    ended_messages_lost: u64,
 }
 
 impl<L: SessionLinks<N>, K, N: CountKind, S: Storage> LinkSupervisor<L, K, N, S> {
@@ -4776,6 +4824,8 @@ impl<
                          receive_ledger: _,
                      #[cfg(feature = "lifetime-counts")]
                          retired_totals: _,
+                     #[cfg(feature = "link-loss-count")]
+                         ended_messages_lost: _,
                  }: &Self| {};
         // SAFETY: the caller's contract: each write is of one part of the place beside the links,
         // aligned and valid for it, written once; the two markers hold no byte.
@@ -4802,6 +4852,8 @@ impl<
             addr_of_mut!((*place).receive_ledger).write(BuildReceiveLedger::new());
             #[cfg(feature = "lifetime-counts")]
             addr_of_mut!((*place).retired_totals).write(LinkTotals::default());
+            #[cfg(feature = "link-loss-count")]
+            addr_of_mut!((*place).ended_messages_lost).write(0);
         }
     }
 
@@ -4936,16 +4988,27 @@ impl<
                 totals.absorb(&live);
             }
         }
+        // Their one count, which a session that keeps no totals reads too.
+        totals.lost_messages = self.messages_lost(faces);
         totals
     }
 
-    /// `lifetime-counts` — count `messages` lost to links let go of before their senders, which
-    /// waited for their room, came back to them: no such link's own count took them.
-    #[cfg(feature = "lifetime-counts")]
-    pub fn retire_lost(&mut self, messages: usize) {
-        let messages = u64::try_from(messages).unwrap_or(u64::MAX);
-        self.retired_totals.lost_messages =
-            self.retired_totals.lost_messages.saturating_add(messages);
+    /// `link-loss-count` — the messages the faces' links lost since the session began, in the life
+    /// of each link held now and of each let go of, saturating: a count that only grows. Asked under
+    /// the lock the links are let go of under, as [`Self::link_totals`] is.
+    #[cfg(feature = "link-loss-count")]
+    pub fn messages_lost<P: FacePlaces<K, N>>(&self, faces: &P) -> u64 {
+        faces
+            .placed()
+            .filter_map(|(_, place)| lost_of(&place.link))
+            .fold(self.ended_messages_lost, u64::saturating_add)
+    }
+
+    /// `link-loss-count` — count `messages` lost that no link held now counts: those a link let go
+    /// of had lost, and those of senders that waited for its room and came back after.
+    #[cfg(feature = "link-loss-count")]
+    pub fn retire_lost(&mut self, messages: u64) {
+        self.ended_messages_lost = self.ended_messages_lost.saturating_add(messages);
     }
 
     /// The count of the reaches of a face or a port to change it, and of the ports that came to
@@ -5029,6 +5092,8 @@ impl<
         let gone = counted(&place.link);
         #[cfg(feature = "lifetime-counts")]
         let gone_totals = totaled(&place.link);
+        #[cfg(feature = "link-loss-count")]
+        let gone_lost = lost_of(&place.link);
         // The face's dial, if it dialled, goes with it from its place's row.
         let freed = faces.free(at);
         #[cfg(feature = "resource-snapshot")]
@@ -5038,6 +5103,10 @@ impl<
         #[cfg(feature = "lifetime-counts")]
         if let Some(gone) = gone_totals.filter(|_| freed) {
             self.retired_totals.absorb(&gone);
+        }
+        #[cfg(feature = "link-loss-count")]
+        if let Some(lost) = gone_lost.filter(|_| freed) {
+            self.retire_lost(lost);
         }
         freed.then_some(id)
     }
@@ -5664,6 +5733,7 @@ impl<
         }
         #[cfg(feature = "link-loss-count")]
         if let Some(loss) = place.link.placed().and_then(LinkCounts::link_loss) {
+            self.retire_lost(loss.messages_this_life);
             K::life_lost(place, loss);
         }
         place.link = link;
