@@ -526,6 +526,15 @@ pub(crate) trait RecordActions {
     #[cfg(feature = "interest-answer")]
     fn holds_client_south(&self) -> bool;
 
+    /// Whether the face's link may lose a declaration, so either end may ask the other for a key it
+    /// lost (`SessionLinkActions::brings_each_once`). A group's members ask for all of theirs.
+    fn loses_declarations(&self) -> bool;
+
+    /// The face's peer took a key back of its number in `record`
+    /// (`SessionLinkActions::note_key_taken_back`). A group's numbers are told by no declaration.
+    #[cfg(feature = "declare")]
+    fn note_key_taken_back(&self, record: &InPlaceRecord<'_, '_>);
+
     /// Note on the face's session what `record`, a Declare of its peer's, says of the end of the
     /// peer's initial declarations (`SessionLinkActions::note_peer_final_in`), which the
     /// `until-declarations-synced` values of `reliable-gap-reconnect` wait for before a jump of
@@ -566,6 +575,12 @@ pub(crate) trait RecordActions {
         id: ExprId,
         key: &str,
     ) -> Option<wz_session_core::driver_loop::KeyTableReading>;
+
+    /// Tell the face's session of the subscriber its peer declared on `key`, named whole
+    /// (`SessionLinkActions::hear_key_whole`): as [`Self::hear_key_declared`]. Asked over a link that
+    /// may lose a declaration ([`Self::loses_declarations`]).
+    #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
+    fn hear_key_whole(&self, key: &str) -> Option<wz_session_core::driver_loop::KeyTableReading>;
 
     /// The face's peer as the session's ingress rules read it, `None` for a face they do not
     /// govern.
@@ -611,6 +626,17 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
         LinkActions::holds_client_south(self)
     }
 
+    fn loses_declarations(&self) -> bool {
+        !self.brings_each_once()
+    }
+
+    #[cfg(feature = "declare")]
+    fn note_key_taken_back(&self, record: &InPlaceRecord<'_, '_>) {
+        if record.reliable() {
+            LinkActions::note_key_taken_back(self, record.sn(), record.priority());
+        }
+    }
+
     #[inline(always)]
     fn note_peer_final(&self, record: InPlaceRecord<'_, '_>) {
         #[cfg(feature = "declare")]
@@ -649,6 +675,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
         key: &str,
     ) -> Option<wz_session_core::driver_loop::KeyTableReading> {
         LinkActions::hear_key_declared(self, id, key)
+    }
+
+    #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
+    fn hear_key_whole(&self, key: &str) -> Option<wz_session_core::driver_loop::KeyTableReading> {
+        LinkActions::hear_key_whole(self, key)
     }
 
     #[cfg(feature = "interceptors")]
@@ -718,6 +749,20 @@ where
         }
     }
 
+    fn loses_declarations(&self) -> bool {
+        match self {
+            FaceSink::Link(link) => link.loses_declarations(),
+            FaceSink::Group(_) => false,
+        }
+    }
+
+    #[cfg(feature = "declare")]
+    fn note_key_taken_back(&self, record: &InPlaceRecord<'_, '_>) {
+        if let FaceSink::Link(link) = self {
+            link.note_key_taken_back(record);
+        }
+    }
+
     #[inline(always)]
     fn note_peer_final(&self, record: InPlaceRecord<'_, '_>) {
         if let FaceSink::Link(link) = self {
@@ -766,6 +811,14 @@ where
     ) -> Option<wz_session_core::driver_loop::KeyTableReading> {
         match self {
             FaceSink::Link(link) => link.hear_key_declared(id, key),
+            _ => None,
+        }
+    }
+
+    #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
+    fn hear_key_whole(&self, key: &str) -> Option<wz_session_core::driver_loop::KeyTableReading> {
+        match self {
+            FaceSink::Link(link) => link.hear_key_whole(key),
             _ => None,
         }
     }
@@ -2792,6 +2845,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             // A group's member is answered from the session's tables whatever the face answers.
             #[cfg(feature = "group")]
             RecordKind::Interest if self.group.is_some() => return self.answer_member(record),
+            // The ask for a key the link lost the declaration of is the session's to answer whatever
+            // it answers of other Interests.
+            RecordKind::Interest if self.answer_number(record) => return false,
             // One the session judged or kept the key interests of and answers no more of: the walk
             // passes every other of a link that answers none (`Self::passes_interests`).
             RecordKind::Interest if !self.engine.answers_link_interests() => return false,
@@ -3142,6 +3198,38 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         self.tell_before_answer(record);
         self.answer_under_place(Some(record));
         false
+    }
+
+    /// Answer `record`, an Interest of the peer of a link, where it asks for the key this session
+    /// told it under one number (`wz_session_core::interest_build::key_asked`): what its link lost
+    /// the declaration of. Answered from the session's tables under the holds every send on the face
+    /// takes, with nothing kept of it (`replay::answer_key`). Whether it was one.
+    #[cold]
+    #[inline(never)]
+    fn answer_number(&mut self, record: &InPlaceRecord<'_, '_>) -> bool {
+        use wz_session_core::session_tables::told::ToldFace;
+        let Some(asked) = record.interest() else {
+            return false;
+        };
+        let Some(number) = wz_session_core::interest_build::key_asked(asked) else {
+            return false;
+        };
+        #[cfg(feature = "threads")]
+        self.let_go();
+        let _ = self
+            .engine
+            .on_face_link(self.records.face.at(), |core, tx| {
+                let place = core.faces.face(self.records.face.at())?;
+                let wire = wz_runtime_coop::faces::LinkWire::wire(&place.link)?;
+                let face = ToldFace::of(super::link_sets::face_link(&place.row));
+                let tables = tables(&core.app);
+                super::with_link(&wire, tx, |actions| {
+                    super::replay::answer_key(actions, asked.interest_id, number, |say| {
+                        tables.say_keys_from(number, face, say)
+                    });
+                })
+            });
+        true
     }
 
     /// Tell the face's peer all it is owed of the declarations before `asked`, its Interest, is
@@ -3587,7 +3675,14 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 false
             }
             // What it owes was told as it was read (`Arriving`).
-            Ok(None) => false,
+            Ok(None) => {
+                cold_path();
+                if let Some((_, parts)) = record.request_key() {
+                    self.engine
+                        .key_unread(&mut held.0, face, record.sender(), &parts);
+                }
+                false
+            }
             Err(wz_session_core::driver_loop::OwedToProjection) => {
                 // One refused is refused, or finds its row, as its projection arrives.
                 if self.records.refused.take().is_some() {
@@ -3628,6 +3723,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 group.notes.note_unread(declare.sender());
             }
         }
+        if came.names_unknown_number() {
+            cold_path();
+            self.engine
+                .declaration_unread(core, self.records.face, declare);
+        }
         #[cfg(all(feature = "group", feature = "liveliness"))]
         if came.id_held() {
             cold_path();
@@ -3636,7 +3736,33 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             }
         }
         self.tell_refused(core, declare, came.refused());
+        #[cfg(feature = "shared-key-ids")]
+        let came = came | self.hear_key_whole(core, declare);
         came.moved()
+    }
+
+    /// What a subscriber the peer of a link that may lose a declaration declared, its key named whole,
+    /// says of the dictionary its link is read in (`RecordActions::hear_key_whole`): as
+    /// `Self::hear_key_declared`.
+    #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
+    #[inline(always)]
+    fn hear_key_whole(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        declare: LentDeclare<'_, '_, '_>,
+    ) -> wz_session_core::declare::remote::DeclareCame {
+        use wz_session_core::declare::remote::DeclareCame;
+        let answer = &self.records.answer;
+        let spelt = declare
+            .subscriber_spelt_out()
+            .filter(|_| answer.loses_declarations());
+        let Some(reading) = spelt.and_then(|key| answer.hear_key_whole(key)) else {
+            return DeclareCame::NOTHING;
+        };
+        core.hand()
+            .control()
+            .read_ids_by(self.records.face, reading);
+        DeclareCame::moving(true)
     }
 
     /// Tell the log of a declaration the face's rows `refused`.
@@ -3682,6 +3808,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             .hand()
             .control()
             .dispatch_key_declare(self.records.face, declare);
+        // An ask for the key of a number may be settled by it.
+        self.engine.arm_reask(core, self.records.face.at());
+        if matches!(declare.numbered_key(), Some((_, false))) {
+            self.records.answer.note_key_taken_back(declare.record());
+        }
         self.tell_refused(core, declare, came.refused());
         #[cfg(feature = "shared-key-ids")]
         let came = came | self.hear_key_declared(core, declare);
@@ -3914,6 +4045,32 @@ pub(super) const RECORD_KINDS: usize = 7;
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> EventSink
     for DirectSink<'_, L, C, Abi>
 {
+    #[cfg(feature = "declare")]
+    #[cold]
+    #[inline(never)]
+    fn late_key(&mut self, record: InPlaceRecord<'_, '_>) {
+        let Some((id, true)) = record.lent_declare().and_then(LentDeclare::numbered_key) else {
+            return;
+        };
+        let parts = wz_session_core::wireexpr_resolve::ViewedParts {
+            id,
+            suffix: None,
+            senders: true,
+        };
+        let face = self.records.face;
+        let known = |core: &mut EngineState<L, C, Abi>| {
+            core.hand().composed_key_len(face, 0, &parts).is_some()
+        };
+        #[cfg(feature = "threads")]
+        let held = self.held.as_mut().map(|held| known(&mut held.0));
+        #[cfg(not(feature = "threads"))]
+        let held = None;
+        let known = held.or_else(|| self.engine.live().map(|mut held| known(&mut held.0)));
+        if known == Some(false) {
+            self.record(record);
+        }
+    }
+
     fn event(&mut self, event: IterationEvent<'_, '_>) {
         // A record is no event: every walk hands this sink one by `Self::record`.
         debug_assert!(
@@ -4263,12 +4420,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let face = self.records.face;
         let rules = &self.engine.ingress;
+        let loses = self.records.answer.loses_declarations();
+        let admission = |core: &mut EngineState<L, C, Abi>| {
+            let came = super::ingress::admission(rules, core, face, facts, peer);
+            if loses && came == wz_session_core::driver_loop::Admission::Drop {
+                self.engine.refused_unread(core, face, facts);
+            }
+            came
+        };
         #[cfg(feature = "threads")]
         if let Some(held) = self.held.as_mut() {
-            return super::ingress::admission(rules, &mut held.0, face, facts, peer);
+            return admission(&mut held.0);
         }
         match self.engine.live() {
-            Some(mut held) => super::ingress::admission(rules, &mut held.0, face, facts, peer),
+            Some(mut held) => admission(&mut held.0),
             // A closed session hands no record out.
             None => wz_session_core::driver_loop::Admission::Drop,
         }
@@ -4362,6 +4527,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let handed = handed || self.judges();
         #[cfg(feature = "keyexpr-declare-on-interest")]
         let handed = handed || self.records.answer.keeps_peer_key_interests();
+        // Over a link that may lose a declaration the peer may ask for its key.
+        let handed = handed || self.records.answer.loses_declarations();
         #[cfg(test)]
         if !handed {
             self.engine
@@ -7711,6 +7878,44 @@ fn reask_due<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     at: usize,
 ) -> Option<u64> {
     core.faces.face(at)?.row.reask.first()?.due_us()
+}
+
+/// Whether the key of the number the face at `at` of `core` asks its peer for is known by now, by the
+/// answer or by the peer's own declaration that its message overtook.
+#[cold]
+fn known_by_now<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    core: &mut EngineState<L, C, Abi>,
+    at: usize,
+) -> bool {
+    let Some(place) = core.faces.face(at) else {
+        return false;
+    };
+    let asked = place
+        .row
+        .reask
+        .first()
+        .and_then(|reask| reask.asked_number());
+    let (face, Some(id)) = (HeldFace::new(at, place.id), asked) else {
+        return false;
+    };
+    let parts = wz_session_core::wireexpr_resolve::ViewedParts {
+        id,
+        suffix: None,
+        senders: true,
+    };
+    core.hand().composed_key_len(face, 0, &parts).is_some()
+}
+
+/// What named its key by a number nobody said the key of (`Session::number_unread`).
+#[derive(Clone, Copy)]
+enum Unread {
+    /// A message lost for good, whose key the next one names again.
+    #[cfg(any(feature = "push", feature = "queryable", feature = "query"))]
+    Message,
+    /// A declaration, under the Interest it answers if any, which stands at its peer and is to be
+    /// said again.
+    #[cfg(feature = "declare")]
+    Declaration(Option<u64>),
 }
 
 /// Why the link's session ended, read off the read's own handle on its actions as
@@ -23086,6 +23291,174 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.look_moved();
     }
 
+    /// A message of face `face` was let go of, whose key its sender named by `parts`: where that is a
+    /// number nobody said the key of, and not a key past the room it was read in, it goes on to
+    /// [`Self::number_unread`]. `tag` is the group's member it came from, `0` for a link's peer.
+    #[cfg(any(feature = "push", feature = "queryable", feature = "query"))]
+    #[cold]
+    #[inline(never)]
+    pub(in crate::engine) fn key_unread(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        face: HeldFace,
+        tag: u64,
+        parts: &wz_session_core::wireexpr_resolve::ViewedParts<'_>,
+    ) {
+        if parts.senders
+            && parts.id != 0
+            && core.hand().composed_key_len(face, tag, parts).is_none()
+        {
+            self.number_unread(core, face, tag, Some(parts.id), Unread::Message);
+        }
+    }
+
+    /// The rules refused the message of face `face` whose facts are `facts`: where it named its key by
+    /// a number nobody said the key of, which no rule could judge, it goes on to
+    /// [`Self::number_unread`].
+    #[cfg(feature = "interceptors")]
+    #[cold]
+    #[inline(never)]
+    fn refused_unread(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        face: HeldFace,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) {
+        use wz_session_core::judged::{JudgedKey, JudgedKind};
+        let Some(JudgedKey::Wire {
+            id,
+            suffix,
+            senders,
+        }) = facts.key()
+        else {
+            return;
+        };
+        let parts = wz_session_core::wireexpr_resolve::ViewedParts {
+            id,
+            suffix,
+            senders,
+        };
+        let unread = senders && id != 0 && core.hand().composed_key_len(face, 0, &parts).is_none();
+        match facts.kind() {
+            _ if !unread => {}
+            #[cfg(any(feature = "push", feature = "queryable", feature = "query"))]
+            JudgedKind::Push(_) | JudgedKind::Request(_) | JudgedKind::Response(_) => {
+                self.number_unread(core, face, 0, Some(id), Unread::Message);
+            }
+            #[cfg(feature = "declare")]
+            JudgedKind::Declare { .. } => {
+                self.number_unread(core, face, 0, Some(id), Unread::Declaration(None));
+            }
+            _ => {}
+        }
+    }
+
+    /// The declaration `declare` of face `face` was let go of, as it names its key by a number nobody
+    /// said the key of. One that answers a liveliness get is lost to that get, which was told so, and
+    /// its key alone is asked for; any other is asked for with all its peer declares.
+    #[cfg(feature = "declare")]
+    #[cold]
+    #[inline(never)]
+    fn declaration_unread(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        face: HeldFace,
+        declare: LentDeclare<'_, '_, '_>,
+    ) {
+        let named = declare.view().interest_id.as_option().copied();
+        let parts = declare.declared_parts();
+        #[cfg(feature = "liveliness-get")]
+        if named.is_some_and(|id| {
+            let id = wz_session_core::wire_id::interest_id_as_read(id);
+            tables(&core.app).snapshot_get(id).is_some()
+        }) {
+            if let Some(parts) = parts {
+                self.key_unread(core, face, declare.sender(), &parts);
+            }
+            return;
+        }
+        let number = parts
+            .filter(|parts| parts.senders && parts.id != 0)
+            .map(|parts| parts.id);
+        self.number_unread(
+            core,
+            face,
+            declare.sender(),
+            number,
+            Unread::Declaration(named),
+        );
+    }
+
+    /// The one place every message comes to that was let go of for naming its key by `number`, which
+    /// its sender is not known to have said the key of: `tag` is the group's member that sent it to
+    /// the group of face `face`, `0` for the peer of the face's link. The log is told, and the peer of
+    /// a link that may lose a declaration is asked for what was lost (`wz_session_core::reask`). A
+    /// link that brings each message once asks nothing: its peer never said the key.
+    #[cfg(any(
+        feature = "push",
+        feature = "queryable",
+        feature = "query",
+        feature = "declare"
+    ))]
+    #[cold]
+    #[inline(never)]
+    fn number_unread(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        face: HeldFace,
+        tag: u64,
+        number: Option<ExprId>,
+        of: Unread,
+    ) {
+        // A group's member is asked by the group's own notes (`GroupNotes::note_unread`).
+        if tag != 0 {
+            return;
+        }
+        if let Some(number) = number.filter(|_| wz_session_core::dropped::DroppedLog::WRITES) {
+            super::dropped::tell(
+                core,
+                face,
+                #[cfg(wz_group_senders)]
+                None,
+                wz_session_core::dropped::Dropped::KeyNumber(number),
+            );
+        }
+        if !wz_session_core::sn::GAPS_ARE_REACTED_TO {
+            return;
+        }
+        let gaps_told = core.engine.policy.reliable_gap_reconnect()
+            != wz_session_core::policy::ReliableGapReconnect::Off;
+        let at = face.at();
+        let Some(place) = core
+            .faces
+            .face_mut(at)
+            .filter(|place| place.id == face.id())
+        else {
+            return;
+        };
+        let row = &mut *place.row;
+        let Some(reask) = row.reask.first_mut().filter(|_| row.loses_unseen) else {
+            return;
+        };
+        match (of, number) {
+            #[cfg(any(feature = "push", feature = "queryable", feature = "query"))]
+            (Unread::Message, number) => {
+                if let Some(number) = number {
+                    reask.unread(number);
+                }
+            }
+            #[cfg(feature = "declare")]
+            (Unread::Declaration(named), _) => {
+                if reask.unknown_number(named, gaps_told) {
+                    row.peer.remote_mut().mark_unheard(&mut |_, _| false);
+                }
+            }
+        }
+        #[cfg(not(feature = "declare"))]
+        let _ = gaps_told;
+        self.arm_reask(core, at);
+    }
+
     /// Take the steps due at `now_us` of asking the peer of `face`, whose link stands, again for
     /// what the link may have lost of its declarations, and have the face looked at by the next.
     /// What the peer did not say again is let go of under a hold of its own, which tells the
@@ -23153,9 +23526,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         tx: LinkTxOf<'_, C, L>,
         swept: bool,
     ) -> bool {
-        use super::replay::ask_declarations;
+        use super::replay::{ask_declarations, ask_key};
         use wz_session_control::owed::Wrote;
         use wz_session_core::reask::Turn;
+        let known = known_by_now(core, at);
         let tables = tables_mut(&mut core.app);
         // A link that went took what its peer declared with it.
         let Some(place) = core.faces.face_mut(at) else {
@@ -23171,15 +23545,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if swept {
             reask.swept();
         }
-        let Some((pace, zid)) = super::with_link(&wire, tx, |actions| {
-            (actions.declarations_pace(), actions.peer_session_zid())
+        let Some((pace, asks, zid)) = super::with_link(&wire, tx, |actions| {
+            (
+                actions.reask_pace(),
+                actions.asks_declarations(),
+                actions.peer_session_zid(),
+            )
         }) else {
             // Another holder has the link: the step is taken again.
             reask.put_off(now_us);
             self.arm_reask(core, at);
             return false;
         };
-        let (Some(pace), Some(zid)) = (pace, zid) else {
+        let Some(zid) = zid else {
             reask.stop();
             return false;
         };
@@ -23201,6 +23579,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Turn::Unmark => {
                     row.peer.remote_mut().mark_unheard(&mut |_, _| false);
                     false
+                }
+                Turn::Name(_) | Turn::Named(_) if known => reask.named(true, now_us, &pace),
+                Turn::Name(number) => {
+                    let id = wz_session_core::reask::key_ask(number);
+                    let asked = super::with_link(&wire, tx, |actions| ask_key(actions, id, number));
+                    if matches!(asked, None | Some(Wrote::NoRoom)) {
+                        reask.put_off(now_us);
+                        break;
+                    }
+                    reask.asked_key(now_us, &pace);
+                    false
+                }
+                Turn::Named(number) => {
+                    if reask.named(false, now_us, &pace) {
+                        wz_session_core::diag_warn!(
+                            "face {at}: its peer did not say the key it numbers {number}, whose \
+                             declaration its link lost: what it sends on that key, and on any other \
+                             it lost the declaration of, is dropped while its link stands"
+                        );
+                    }
+                    false
+                }
+                Turn::Ask if !asks => {
+                    reask.stop();
+                    break;
                 }
                 Turn::Ask => {
                     let Some(id) = tables.take_entity_id() else {

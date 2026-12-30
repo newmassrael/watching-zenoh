@@ -672,7 +672,7 @@ fn a_peer_that_answers_nothing_is_asked_no_more_after_a_while() {
 
 /// No client and no router is asked, nor a peer where the session reacts to no loss: each keeps the
 /// view it had. Turned red by an ask made whoever the two meet as
-/// (`SessionLinkActions::declarations_pace`).
+/// (`SessionLinkActions::asks_declarations`).
 #[test]
 fn a_peer_alone_is_asked_again() {
     each_seed(|seed| {

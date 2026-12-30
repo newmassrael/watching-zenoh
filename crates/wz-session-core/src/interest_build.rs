@@ -34,6 +34,8 @@ use wz_codecs::interest_body::InterestBodyOwned;
 use wz_codecs::wireexpr::{WireexprOwned, WireexprOwnedVariant};
 #[cfg(feature = "alloc")]
 use wz_codecs::wireexpr_local::WireexprLocalOwned;
+#[cfg(feature = "alloc")]
+use wz_codecs::wireexpr_nonlocal::WireexprNonlocalOwned;
 
 /// R279 — build an `Interest` network-message that subscribes to the
 /// peer's `DeclToken` / `UndeclToken` stream restricted to a specific
@@ -832,6 +834,70 @@ pub fn build_interest_exact(
     keyexpr: Option<(crate::wire_id::ExprId, Option<&str>)>,
 ) -> Result<InterestOwned, CodecError> {
     build_interest_of_kinds(interest_id, kinds, current, future, keyexpr)
+}
+
+/// The `InterestBody` header of an ask for the key of one number its receiver declared: `K` and `R`
+/// alone, the number in the receiver's own space (`M` clear) with no text beside it.
+const KEY_ASK_BODY: u8 = InterestKinds::KEYEXPRS.bits() | 0x10;
+
+/// An `Interest` asking its receiver for the key it declared under `number`, once: what a session
+/// asks of the peer whose declaration of the key its link lost, answered by a node of this library
+/// alone (`crate::reask`). zenoh drops an Interest in the current declarations of anything but tokens
+/// (`zenoh/src/net/routing/dispatcher/interests.rs` @
+/// `"Current interests may only refer to tokens (illegal)"`), and zenoh-pico reads none on a unicast
+/// link (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`).
+#[cfg(feature = "alloc")]
+pub fn build_interest_in_key(
+    interest_id: u64,
+    number: crate::wire_id::ExprId,
+) -> Result<InterestOwned, CodecError> {
+    let body = InterestBodyOwned {
+        header: KEY_ASK_BODY,
+        keyexpr: Some(WireexprOwned {
+            body: WireexprOwnedVariant::WireexprNonlocal(WireexprNonlocalOwned {
+                id: number,
+                suffix_len: Maybe::none(),
+                suffix: Maybe::none(),
+            }),
+        })
+        .into(),
+    };
+    let Some(arm) = interest_body_arm(true, false, body) else {
+        return Err(CodecError::PresentIfMismatch);
+    };
+    Ok(InterestOwned {
+        header: interest_header(true, false),
+        interest_id,
+        header_c_or_f: Some(arm),
+        extensions: Maybe::none(),
+    })
+}
+
+/// The header of [`build_interest_in_key`]'s body, for the writer in place.
+pub(crate) const fn key_ask_body() -> u8 {
+    KEY_ASK_BODY
+}
+
+/// The number whose key `interest` asks its receiver for ([`build_interest_in_key`]), `None` for any
+/// other Interest.
+#[cfg(any(
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-push"
+))]
+pub fn key_asked(
+    interest: &wz_codecs::interest::InterestView<'_>,
+) -> Option<crate::wire_id::ExprId> {
+    if !interest.c() || interest.f() {
+        return None;
+    }
+    let body = interest_body(&interest.header_c_or_f)?;
+    if body.header != KEY_ASK_BODY {
+        return None;
+    }
+    let key = body.keyexpr.as_option()?;
+    let parts = crate::wireexpr_resolve::ViewedParts::of(&key.body);
+    (parts.id != 0).then_some(parts.id)
 }
 
 /// [`build_interest_kinds`] with the AGGREGATE bit under the caller's control.

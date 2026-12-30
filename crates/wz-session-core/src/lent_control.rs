@@ -777,6 +777,20 @@ pub fn interest_exact<'a>(
     })
 }
 
+/// The `Interest` asking its receiver for the key it declared under `number`.
+/// `crate::interest_build::build_interest_in_key`, written in place.
+pub fn interest_in_key<'a>(interest_id: u64, number: crate::wire_id::ExprId) -> LentInterest<'a> {
+    LentInterest {
+        header: interest_header(true, false),
+        interest_id,
+        ask: Some(InterestAsk {
+            header: crate::interest_build::key_ask_body(),
+            key: Some((number, None)),
+        }),
+        propagated: false,
+    }
+}
+
 /// The `Interest` that cancels `interest_id` (no body).
 /// `crate::interest_build::build_interest_final`, written in place.
 pub fn interest_final<'a>(interest_id: u64) -> LentInterest<'a> {
@@ -2663,6 +2677,16 @@ mod tests {
             Some(key),
         );
         assert_eq!(refused.err(), Some(CodecError::PresentIfMismatch));
+    }
+
+    /// The ask for the key of a number is `K` and `R` on the receiver's own number, with no text, as
+    /// its builder writes it. Turned red by a writer that says the number is the sender's (`M`).
+    #[test]
+    fn an_ask_for_the_key_of_a_number_names_the_receivers() {
+        let built = ibuild::build_interest_in_key(7, 300).expect("an Interest");
+        let lent = interest_in_key(7, 300).encode_to_vec();
+        assert_eq!(lent, [0x39, 0x07, 0x11, 0xAC, 0x02]);
+        assert_eq!(lent, owned_interest(&built), "the owned Interest");
     }
 
     /// An interest asking for its kinds exactly is written as `build_interest_exact` builds it, with

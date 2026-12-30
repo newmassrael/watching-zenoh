@@ -2019,7 +2019,6 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
                     declare,
                     token,
                 );
-                miss_number(set, declare, read);
                 // A token a pending liveliness get claims is that get's alone: no plane reads it.
                 #[cfg(feature = "liveliness-get")]
                 if matches!(token.lent, TokenLent::Token { .. }) {
@@ -2051,7 +2050,6 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             } else if set.tells_as_asked && hold_as_asked(app, set, declare, &others) {
                 came = came | DeclareCame::MOVED;
             }
-            miss_number(set, declare, came);
             // The end of a face's answer to a write filter's Interest: from here on the filter holds
             // back what the face's peer did not declare. What the peers declared the filters stands,
             // but where the record itself moved it.
@@ -2110,6 +2108,9 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             return wz_session_core::declare::remote::DeclareCame::NOTHING;
         };
         let came = self.app.dispatch_key_declare(&mut set.peer, declare);
+        if wz_session_core::sn::GAPS_ARE_REACTED_TO && declare.sender() == 0 {
+            hear_number(set, declare, came.refused());
+        }
         if came.moved() {
             self.matching.wrote();
         }
@@ -2135,10 +2136,22 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         let Some(reading) = set.peer.key_declared(declare, hear).flatten() else {
             return false;
         };
-        core::hint::cold_path();
-        set.follow_link(IterationEvent::KeyTable(reading));
-        self.matching.wrote();
+        self.read_ids_by(face, reading);
         true
+    }
+
+    /// The records of face `face` after this one are read by `reading`.
+    #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
+    #[cold]
+    pub(super) fn read_ids_by(
+        &mut self,
+        face: HeldFace,
+        reading: wz_session_core::driver_loop::KeyTableReading,
+    ) {
+        if let Some(set) = self.faces.set_mut(face) {
+            set.follow_link(IterationEvent::KeyTable(reading));
+            self.matching.wrote();
+        }
     }
 
     /// What a face's legs and the gets' rows take of `record`, a reply lent where its frame lies: a
@@ -2413,30 +2426,32 @@ fn hear_answer(set: &mut FaceRow, record: wz_session_core::driver_loop::LentDecl
     }
 }
 
-/// Tell the ask of the face `set` is of that its peer's declaration `record`, which came to `came`,
-/// names its key by a number the peer is not known to have said the key of, if it does: on a link
-/// that lost a frame the key was in it (`Reask::unknown_number`).
+/// Tell the ask of the face `set` is of, where one for the key of a number is under way, what the
+/// peer's Declare of a key `record` says of that number: its key, or that it stands for none.
+/// `refused` where the face's rows had no room for it.
 #[cfg(feature = "declare")]
 #[inline(always)]
-fn miss_number(
+fn hear_number(
     set: &mut FaceRow,
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
-    came: wz_session_core::declare::remote::DeclareCame,
+    refused: bool,
 ) {
-    if !wz_session_core::sn::GAPS_ARE_REACTED_TO
-        || !came.names_unknown_number()
-        || record.sender() != 0
-    {
-        return;
-    }
-    core::hint::cold_path();
-    let named = record.view().interest_id.as_option().copied();
-    if set
+    use wz_session_core::reask::{Reask, Said};
+    let Some(reask) = set
         .reask
         .first_mut()
-        .is_some_and(|reask| reask.unknown_number(named))
-    {
-        set.peer.remote_mut().mark_unheard(&mut |_, _| false);
+        .filter(|reask| Reask::asks_a_number(reask))
+    else {
+        return;
+    };
+    core::hint::cold_path();
+    if let Some((number, declares)) = record.numbered_key() {
+        let said = match (declares, refused) {
+            (false, _) => Said::None,
+            (true, true) => Said::Refused,
+            (true, false) => Said::Key,
+        };
+        let _ = reask.said(number, said);
     }
 }
 
@@ -2505,10 +2520,14 @@ fn lend_token<Abi: EngineCallbacks>(
             return wz_session_core::declare::remote::DeclareCame::NOTHING;
         }
         // An alive token whose key cannot be read is an answer lost.
+        asks.claimed = named;
         if token.is_some() {
             super::tables_mut(app).lose_reply(get, GetKind::Snapshot, at, None);
+            // The caller asks the peer of a link for the key of the number, if that is why.
+            if record.sender() == 0 {
+                return wz_session_core::declare::remote::DeclareCame::UNKNOWN_NUMBER;
+            }
         }
-        asks.claimed = named;
         return wz_session_core::declare::remote::DeclareCame::NOTHING;
     }
     // A peer's declarations of the initial interest are news to every row, as a live one is.
@@ -3484,6 +3503,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                     .peer
                     .subscribers()
                     .mapping_spaces_over(own)
+                    .in_declarations()
                     .from_sender(record.sender());
                 match wz_session_core::wireexpr_resolve::resolve_wireexpr_viewed(
                     &named.body,
@@ -3679,7 +3699,12 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     /// record's dispatch reads it and composed nowhere: what the hand of a record whose key is past
     /// the row it is composed in asks. `None` for a key that does not resolve, and a face the face
     /// table no longer holds.
-    #[cfg(any(feature = "push", feature = "queryable"))]
+    #[cfg(any(
+        feature = "push",
+        feature = "queryable",
+        feature = "query",
+        feature = "declare"
+    ))]
     pub(super) fn composed_key_len(
         &mut self,
         face: HeldFace,
