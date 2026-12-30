@@ -7,13 +7,14 @@
 
 use wz_capi_port::{GetOf, GetOrder, ListenerAsk, QueryRow, ReplyCallback};
 use wz_session_core::frame_encode::encode_frame_with_request;
+use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::query_sink::{AnswerParts, ReplyFrom};
 use wz_session_core::request_build::build_request_query;
 
 use super::*;
 use crate::tests::app_step::{elsewhere, this_thread};
 use crate::tests::group_stack::source;
-use crate::tests::group_wire::beacon;
+use crate::tests::group_wire::{beacon, walk_datagram};
 
 /// The member whose query the session answers, known to it by its beacon alone.
 const ASKS: u8 = 7;
@@ -254,4 +255,144 @@ fn replies_of_another_thread_past_a_batch_leave_the_group_what_it_took() {
         });
         member.engine.release_query(row);
     });
+}
+
+/// How many calls another thread makes before a close with no step between, and by how many bytes the
+/// key each names is longer, one session for each: what those calls come to ends at every byte about the
+/// end of a batch, the last few the end of an answer takes among them.
+const CLOSED_AFTER: usize = 10;
+const LONGER: core::ops::Range<usize> = 40..150;
+
+/// Have a session `readied` for it close with no step after ten calls another thread makes by `sends`,
+/// each naming a key of its number, at every length of [`LONGER`]: the messages it answered it took leave
+/// in the close, in their order, and `ends` Finals with them. CONTROL: at some length every call was taken
+/// and at some length one was refused, so the walk crosses the end of a batch, and none leaves before the
+/// close.
+fn a_close_leaves_what_was_taken<R>(
+    case: &str,
+    ends: usize,
+    readied: impl Fn(&Member) -> R,
+    sends: impl Fn(&Engine, &R, usize, usize) -> bool,
+) {
+    each_seed(|seed| {
+        let mut crossed = [false; 2];
+        for more in LONGER {
+            let case = format!("{case}, {more} longer");
+            let member = Member::over(seed, Some(this_thread));
+            let _ = member.engine.step_reported(0).expect("the member steps");
+            let ready = readied(&member);
+            let before = member.stack.took.lock().unwrap().len();
+            let took: Vec<bool> = elsewhere(|| {
+                let calls = 0..CLOSED_AFTER;
+                calls
+                    .map(|nth| sends(&member.engine, &ready, nth, more))
+                    .collect()
+            });
+            assert_eq!(
+                member.stack.took.lock().unwrap().len(),
+                before,
+                "CONTROL: {case}"
+            );
+            let held = took.iter().take_while(|took| **took).count();
+            assert!(!took[held..].contains(&true), "{case}: {took:?}");
+            crossed[usize::from(held < CLOSED_AFTER)] = true;
+            SessionDrive::close(&*member.engine);
+            let left = member.stack.took.lock().unwrap()[before..].to_vec();
+            let whole: Vec<usize> = (0..held).collect();
+            assert_eq!(numbers_in(&left), whole, "{case}: {held} were taken");
+            let mut finals = 0;
+            for datagram in &left {
+                walk_datagram(datagram, |message| {
+                    finals +=
+                        usize::from(matches!(message, Some(NetworkMessage::ResponseFinal(_))));
+                });
+            }
+            assert_eq!(finals, ends, "{case}: {held} were taken");
+            member.transport.end_drive(this_thread());
+        }
+        assert_eq!(crossed, [true; 2], "CONTROL: {case}");
+    });
+}
+
+/// The puts of either class, the deletes and the gets another thread's calls were told taken leave as the
+/// session closes with no step after them, wherever in the batch the last of them ends.
+#[test]
+fn a_close_sends_the_group_each_put_delete_and_get_it_took() {
+    for (congestion, ..) in CLASSES {
+        for options in [PublishOptions::put, PublishOptions::del] {
+            let case = format!("{congestion:?}, {:?}", options());
+            a_close_leaves_what_was_taken(
+                &case,
+                0,
+                |_| (),
+                |engine, (), nth, more| publishes(engine, nth, more, &[], options(), congestion),
+            );
+        }
+    }
+    a_close_leaves_what_was_taken(
+        "gets",
+        0,
+        |_| (),
+        |engine, (), nth, more| {
+            let options = crate::tests::get::remote_get();
+            let (key, literal) = (key_of(nth, more), WireKey::literal());
+            let order = GetOrder::plain(&key, &literal, GetOf::Query(options.ask()));
+            let issued = engine.issue_get(&order, None, ReplyCallback::shared(|_| {}));
+            issued.is_ok_and(|links| links > 0)
+        },
+    );
+}
+
+/// The replies another thread makes, each to a query of its own that it then lets go of, leave as the
+/// session closes with no step after them, and the end of each answer with them: a member that holds the
+/// replies of its get until the answer ends would hear none of an answer whose end stayed behind.
+#[test]
+fn a_close_sends_the_group_each_reply_it_took_and_the_end_of_its_answer() {
+    a_close_leaves_what_was_taken(
+        "replies",
+        CLOSED_AFTER,
+        |member| {
+            hears(member, &beacon(ASKS));
+            let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+            let slot = Arc::clone(&kept);
+            let every = format!("{HEAD}**");
+            crate::tests::queryable::declare(&member.engine, &every, move |engine, _query, row| {
+                let row = engine.keep_query(row).expect("room to keep the query");
+                slot.lock().unwrap().push(row);
+            });
+            for nth in 0..CLOSED_AFTER {
+                let key = wz_session_core::wire_key::WireKey::from_parts(0, Some(&every));
+                let nth = u64::try_from(nth).expect("a count of the test's");
+                let asked = build_request_query(5 + nth, key.expect("a key")).expect("a query");
+                hears(member, &encode_frame_with_request(nth, asked, true));
+            }
+            let kept = core::mem::take(&mut *kept.lock().unwrap());
+            assert_eq!(kept.len(), CLOSED_AFTER, "CONTROL: each query was kept");
+            kept
+        },
+        |engine, kept, nth, more| {
+            let key = key_of(nth, more);
+            let answer = AnswerParts::keyed(&key, b"reply");
+            let answer = (&answer).into();
+            let sent = engine.reply_query(kept[nth], &key, &answer, ReplyFrom::default());
+            engine.release_query(kept[nth]);
+            sent.is_ok()
+        },
+    );
+}
+
+/// The declarations another thread makes leave as the session closes with no step after them.
+#[test]
+fn a_close_tells_the_group_each_declaration_it_took() {
+    a_close_leaves_what_was_taken(
+        "tokens",
+        0,
+        |_| (),
+        |engine, (), nth, more| {
+            let (key, ask) = (key_of(nth, more), ListenerAsk::token(()));
+            engine
+                .declare_entity_on_wire(&key, WireKey::literal(), None, ask)
+                .is_ok()
+        },
+    );
 }
