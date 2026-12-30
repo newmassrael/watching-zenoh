@@ -190,6 +190,7 @@ impl RowCallbacks for Latched {
     type Told = crate::session_tables::told::Untold;
     type GetLegs = crate::get_legs::OwedLegs<1, 2>;
     type Published<Row> = Told<Row>;
+    const PATIENCE_TICKS: u64 = 10;
 }
 
 /// The callbacks of [`Latched`], of tables that keep what each face was told.

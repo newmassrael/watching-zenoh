@@ -98,7 +98,7 @@ impl<R> RowCallback for GetSink<R> {
 /// callback is dropped only once the last call ended.
 fn hand<Abi: EngineCallbacks>(row: &CoopGet<Abi>, reply: &ReplyRef<'_>) {
     let reply = &ReplyRef {
-        after_loss: reply.after_loss || row.after_loss(),
+        after_loss: cfg!(feature = "advanced") && (reply.after_loss || row.after_loss()),
         ..*reply
     };
     hand_by::<Abi>(row.callback(), row.fate(), row.exposes(), reply);
