@@ -25319,25 +25319,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The face of a link of the session's that is up, the first there is and no group's: none where none
-    /// is.
+    /// The faces of the session's whose links are up, no group's.
     #[cfg(all(feature = "push", wz_owes_answers, feature = "replay-cache"))]
     #[cold]
     #[inline(never)]
-    pub(super) fn a_link_up(&self) -> super::answered::PutFaces {
-        let mut one = super::answered::PutFaces::none(0);
-        let up = self.direct.slots().position(|face| {
-            face.is_some_and(|face| {
+    pub(super) fn linked_faces(&self) -> super::answered::PutFaces {
+        let mut up = super::answered::PutFaces::none(0);
+        for (at, face) in self.direct.slots().enumerate() {
+            let is_up = face.is_some_and(|face| {
                 #[cfg(feature = "group")]
                 if face.words.read.marks.kind() == RowKind::Group {
                     return false;
                 }
                 face.generation() != 0 && Self::has_a_link(face)
-            })
-        });
-        if let Some(at) = up {
-            one.insert(at);
+            });
+            if is_up {
+                up.insert(at);
+            }
         }
+        up
+    }
+
+    /// The first of [`Self::linked_faces`], none where none is.
+    #[cfg(all(feature = "push", wz_owes_answers, feature = "replay-cache"))]
+    #[cold]
+    pub(super) fn a_link_up(&self) -> super::answered::PutFaces {
+        let mut one = self.linked_faces();
+        one.narrow(true, |_| true);
         one
     }
 
@@ -25363,19 +25371,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (face.generation() == row.generation).then_some(face)
     }
 
-    /// The place of the link the query `row` names came by, of a session whose links are the session's
-    /// own to send on. Refused as `AfterRefused::NoLink` for a query of a group or of a session a router
-    /// speaks for, and as `AfterRefused::Over` once the link is gone.
+    /// The place of the link the query `row` names came by. Refused as `AfterRefused::NoLink` for a query
+    /// of a group, and as `AfterRefused::Over` once the link is gone.
     #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
     pub(super) fn place_answered(
         &self,
         row: wz_capi_port::QueryRow,
     ) -> Result<u32, wz_capi_port::AfterRefused> {
         use wz_capi_port::AfterRefused;
-        #[cfg(feature = "router")]
-        if self.router().is_some() {
-            return Err(AfterRefused::NoLink);
-        }
         let at = self
             .plane
             .with_holds(|holds| holds.place_of(row.generation, row.rid))
@@ -28530,16 +28533,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// Whether the link of the generation `generation` is at place `place` still, and is the session's
-    /// own to send a put on: a router that speaks for the session on its links sends it by its routes.
-    /// One that ended is not, though no look let go of it yet, but where another link of the face goes
-    /// on for it: what it takes is on no wire.
+    /// Whether the link of the generation `generation` is at place `place` still, whoever sends the
+    /// session's puts on it. One that ended is not, though no look let go of it yet, but where another
+    /// link of the face goes on for it: what it takes is on no wire.
     #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
     pub(super) fn stands_for(&self, place: u32, generation: u64) -> bool {
-        #[cfg(feature = "router")]
-        if self.router().is_some() {
-            return false;
-        }
         self.direct
             .get(place as usize)
             .is_some_and(|face| face.generation() == generation && Self::has_a_link(face))

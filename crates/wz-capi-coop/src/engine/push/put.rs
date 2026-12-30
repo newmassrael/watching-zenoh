@@ -1999,7 +1999,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             any(wz_face_places, wz_atomic_tx, feature = "multicast-beside-unicast")
         )
     ))]
-    fn put_went_before(&self) -> bool {
+    pub(in crate::engine) fn put_went_before(&self) -> bool {
         #[cfg(all(feature = "replay-cache", wz_owes_answers))]
         {
             self.comes_back() && self.answered.took_before()
@@ -2372,7 +2372,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the puts after it do, which are planned by it.
     #[cfg(any(wz_face_places, wz_send_lock))]
     #[inline(always)]
-    fn goes_to(&self, put: &PutOn<'_>, reached: &mut DroppedOn) -> bool {
+    pub(in crate::engine) fn goes_to(&self, put: &PutOn<'_>, reached: &mut DroppedOn) -> bool {
         #[cfg(all(feature = "replay-cache", wz_owes_answers))]
         if self.answered.asks() {
             return self.narrow_put(put.left_by(), reached) == super::super::answered::Goes::ToAll;

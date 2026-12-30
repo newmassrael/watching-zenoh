@@ -28331,8 +28331,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Have `node` stand for the link the query `row` names came by, whose place and session the
     /// puts through the write filter `filter` pass over from here on
-    /// (`wz_capi_port::SessionApi::after_answer_link`). Refused where no link brought the query, and
-    /// where a router sends the session's puts.
+    /// (`wz_capi_port::SessionApi::after_answer_link`). Refused where no link brought the query.
     ///
     /// # Safety
     /// The trait's.
@@ -28363,8 +28362,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.plane
                 .with_holds(|holds| holds.give_up(row.generation, row.rid));
         }
-        // Whoever ends the link, or has a router speak for it, looks for such nodes once it did: one
-        // that looked before this was kept is found here. One that found it runs it.
+        // Whoever ends the link looks for such nodes once it did: one that looked before this was kept
+        // is found here. One that found it runs it.
         crate::atomic::fence(core::sync::atomic::Ordering::SeqCst);
         if !self.stands_for(place, row.generation) && self.answered.let_go(node).is_ok() {
             return Err(self.place_answered(row).err().unwrap_or(AfterRefused::Over));

@@ -715,6 +715,7 @@ replay-cache = [
     "queryable",
     "wz-session-core/replay-cache",
     "wz-capi-port/replay-cache",
+    "wz-router-core?/own-put-faces",
 ]
 
 # `entity-change`: a standing subscriber's origin and a queryable's completeness and origin, read
