@@ -212,6 +212,10 @@ where
     /// other's.
     #[cfg(wz_replies_wait)]
     pub(super) spent: Cell<bool>,
+    /// The session's bound on a reply's payload, read as its place was: a group is sent the replies
+    /// after it that are within it (`GroupTx::replies`).
+    #[cfg(wz_replies_together)]
+    pub(super) most: Cell<Option<wz_session_core::limit_binding::Quota>>,
 }
 
 #[cfg(feature = "queryable")]
@@ -347,6 +351,16 @@ where
     /// row's send place. A group holds no reply back for its Final.
     #[cfg(feature = "group")]
     fn on_group(&self, push: &super::group::GroupTx<SinkOf<L>, C>) {
+        // Those after a reply its query was refused go one by one, as each may be the one refused
+        // (`Session::judge_reply`).
+        #[cfg(wz_replies_together)]
+        if let (Some(most), false) = (self.most.get(), self.answer.refused) {
+            let admits = |next: &ReplyParts<'_>| super::reply_within(most, next).is_ok();
+            if let Some(went) = push.replies(self.parts, &admits) {
+                self.went.set(Some(went));
+                return;
+            }
+        }
         self.went.set(Some(push.reply(self.parts)));
     }
 }
