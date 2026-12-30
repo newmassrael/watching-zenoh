@@ -2248,9 +2248,7 @@ mod tests {
     fn a_heap_with_no_room_for_a_record_is_told_from_a_system_with_no_thread() {
         let witness = Arc::new(());
         let held = witness.clone();
-        REFUSING.with(|refusing| refusing.set(true));
-        let refused = spawn_fn(move || drop(held));
-        REFUSING.with(|refusing| refusing.set(false));
+        let refused = refused_past(0, || spawn_fn(move || drop(held)));
         assert_eq!(refused.err(), Some(ThreadRefused::NoRoom));
         assert_eq!(Arc::strong_count(&witness), 1, "the body was dropped");
     }
@@ -2319,11 +2317,20 @@ mod tests {
     std::thread_local! {
         static COUNTING: core::cell::Cell<Option<usize>> = const { core::cell::Cell::new(None) };
         static RELEASING: core::cell::Cell<Option<usize>> = const { core::cell::Cell::new(None) };
-        static REFUSING: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+        static GIVEN: core::cell::Cell<Option<usize>> = const { core::cell::Cell::new(None) };
+    }
+
+    /// `run`'s answer, the first `given` allocations the calling thread asks for while it runs
+    /// given and every later one refused, as a heap that fills up does.
+    pub(crate) fn refused_past<R>(given: usize, run: impl FnOnce() -> R) -> R {
+        GIVEN.with(|left| left.set(Some(given)));
+        let answer = run();
+        GIVEN.with(|left| left.set(None));
+        answer
     }
 
     /// The test binary's allocator: the system's, counting on a thread that asked
-    /// ([`allocations`]) and refusing one that asked (`REFUSING`).
+    /// ([`allocations`]) and refusing one that asked ([`refused_past`]).
     struct Counting;
 
     // SAFETY: every call is the system allocator's; the count is a thread's own cell.
@@ -2334,8 +2341,12 @@ mod tests {
                     count.set(Some(seen.saturating_add(1)));
                 }
             });
-            if REFUSING.try_with(core::cell::Cell::get) == Ok(true) {
-                return core::ptr::null_mut();
+            match GIVEN.try_with(core::cell::Cell::get) {
+                Ok(Some(0)) => return core::ptr::null_mut(),
+                Ok(Some(given)) => {
+                    let _ = GIVEN.try_with(|left| left.set(Some(given - 1)));
+                }
+                _ => {}
             }
             // SAFETY: the caller's.
             unsafe { std::alloc::System.alloc(layout) }

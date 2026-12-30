@@ -524,6 +524,57 @@ mod tests {
         }
     }
 
+    /// Each allocation a start of the read task asks for, refused alone, is answered as a full heap
+    /// is, with no task left running, and the same session's start that has room then runs one; with
+    /// no deadline and with one stated, whose start tells the caller that its thread began. The
+    /// CONTROL is the start whose every allocation is given, the last of each. Turned red by an
+    /// allocation that ends the program when it is refused, one answered by another code, or a
+    /// refused start that leaves its task's place taken.
+    #[cfg(all(
+        feature = "task-deadlines",
+        feature = "multi-thread",
+        feature = "peer",
+        feature = "link-tcp"
+    ))]
+    #[test]
+    fn a_start_of_the_read_task_answers_each_allocation_it_is_refused() {
+        use crate::session::{
+            listening_unread_on_loopback, z_session_drop, z_session_loan, z_session_loan_mut,
+            z_session_move, zp_read_task_is_running, zp_start_read_task, zp_stop_read_task,
+        };
+        for start_ms in [0, 600_000] {
+            let mut session = listening_unread_on_loopback();
+            // SAFETY: the session is live and this frame's, its doors called from this thread, and
+            // it is dropped once.
+            unsafe {
+                let stated = zext_task_attributes_t { start_ms, ..HOST };
+                assert_eq!(
+                    zext_session_task_set_attributes(z_session_loan(&session), 0, &stated),
+                    Z_OK
+                );
+                let mut start =
+                    || zp_start_read_task(z_session_loan_mut(&mut session), core::ptr::null());
+                let mut refusals = 0;
+                loop {
+                    let (code, reached) = crate::test_heap::refused_at(refusals, &mut start);
+                    if !reached {
+                        assert_eq!(code, Z_OK, "CONTROL: every allocation was given");
+                        break;
+                    }
+                    assert_eq!(
+                        code, -78,
+                        "deadline {start_ms}: allocation {refusals} refused"
+                    );
+                    refusals += 1;
+                }
+                assert!(refusals > 0, "the thread's record is the heap's");
+                assert!(zp_read_task_is_running(z_session_loan(&session)));
+                assert_eq!(zp_stop_read_task(z_session_loan_mut(&mut session)), Z_OK);
+                z_session_drop(z_session_move(&mut session));
+            }
+        }
+    }
+
     /// The door refuses a NULL session and NULL attributes before anything is kept, and keeps
     /// the size rule of a sized struct. Turned red by a door that reads past a NULL, or past the
     /// program's `struct_size`.
