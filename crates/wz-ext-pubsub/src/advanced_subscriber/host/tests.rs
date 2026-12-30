@@ -7327,6 +7327,115 @@ fn live_samples_go_on_past_a_cache_that_gives_nothing_and_wait_for_one_that_does
     }
 }
 
+/// A reply of `v` stamped as the `v`th second of its publisher, which numbers nothing.
+fn stamped(v: u8) -> InboundReply {
+    let mut kept = reply(0, v);
+    if let InboundReplyBody::Put {
+        source_info,
+        timestamp,
+        ..
+    } = &mut kept.body
+    {
+        *source_info = None;
+        *timestamp = Some(TimestampHint::new(u64::from(v) << 32, &[0x02]).unwrap());
+    }
+    kept
+}
+
+/// A subscriber of `options` on `script` that holds back in `room` bytes, driven by `runs` with what it
+/// is handed and what it counts as lost.
+fn counting_in(
+    room: usize,
+    options: &AdvancedSubscriberOptions,
+    runs: impl FnOnce(&Arc<Script>, &Mutex<Vec<u8>>, &AtomicU64),
+) {
+    let (given, losses) = (AtomicU64::new(0), AtomicU64::new(0));
+    let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+    let mut words = Vec::new();
+    let script = Script::new(1);
+    script.silence.store(SILENCE as u32, Ordering::SeqCst);
+    let overflow = crate::advanced_cache::Overflow::EvictOldest;
+    let lent = lent_core_over(&mut core, &mut words, room, overflow, &given);
+    // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after.
+    let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
+    let (subscriber, delivered) = asking_in(&script, lent, options);
+    runs(&script, &delivered, &losses);
+    drop(subscriber);
+    drop(script);
+}
+
+/// Samples too late to go on are counted each once, though the get of every publisher's history and that
+/// of a publisher that came since both bring them, one after the other or beside each other, and whichever
+/// is over first; a publisher that stood is asked once, and its late samples are counted so too. Turned red by a count of what each answer brings (`SourceState::late_is_new`), or by
+/// one that forgets what came late once a get is over (`SourceState::drained`).
+#[test]
+fn a_sample_two_answers_bring_too_late_is_counted_once() {
+    const ROOM: usize = 64 * 1024;
+    const KEPT: u8 = 10;
+    const PUT: u8 = 240;
+    let live_of = |v: u8| {
+        let mut live = sample(0, v);
+        live.payload = RxBytes::from(vec![v; 2000]);
+        live.source_info = None;
+        live.timestamp = Some(TimestampHint::new(u64::from(v) << 32, &[0x02]).unwrap());
+        live
+    };
+    let options = AdvancedSubscriberOptions::new()
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    counting_in(ROOM, &options, |script, delivered, losses| {
+        token_stood(script, &timestamped_token());
+        for v in KEPT + 1..=PUT {
+            script.callback(0)(&live_of(v).record());
+        }
+        for old in 1..=KEPT {
+            script.reply(0, 0, &stamped(old));
+        }
+        script.answer_leg(0, 0);
+        assert_eq!(script.get_count(), 1, "asked once");
+        assert_eq!(delivered.lock().unwrap().first(), Some(&(KEPT + 1)));
+        assert_eq!(losses.load(Ordering::SeqCst), u64::from(KEPT));
+    });
+    for (first, beside) in [(0, false), (1, false), (0, true), (1, true)] {
+        let run = format!("get {first} first, beside each other {beside}");
+        counting_in(ROOM, &options, |script, delivered, losses| {
+            let token = timestamped_token();
+            script.token_callback(0)(LivelinessSample {
+                kind: LivelinessSampleKind::Put,
+                keyexpr: &token,
+                token_id: 1,
+            });
+            assert_eq!(script.get_count(), 2, "CONTROL: a get of its own");
+            for v in KEPT + 1..=PUT {
+                script.callback(0)(&live_of(v).record());
+            }
+            assert!(!delivered.lock().unwrap().is_empty(), "CONTROL: it went on");
+            let second = 1 - first;
+            if beside {
+                for old in 1..=KEPT {
+                    script.reply(first, 0, &stamped(old));
+                    script.reply(second, 0, &stamped(old));
+                }
+                script.answer_leg(first, 0);
+            } else {
+                for old in 1..=KEPT {
+                    script.reply(first, 0, &stamped(old));
+                }
+                script.answer_leg(first, 0);
+                script.callback(0)(&live_of(PUT + 1).record());
+                for old in 1..=KEPT {
+                    script.reply(second, 0, &stamped(old));
+                }
+            }
+            script.answer_leg(second, 0);
+            script.callback(0)(&live_of(PUT + 2).record());
+            let heard = delivered.lock().unwrap().clone();
+            assert_eq!(heard.first(), Some(&(KEPT + 1)), "{run}");
+            assert_eq!(heard.last(), Some(&(PUT + 2)), "{run}");
+            assert_eq!(losses.load(Ordering::SeqCst), u64::from(KEPT), "{run}");
+        });
+    }
+}
+
 /// Where a subscriber is behind its publisher, the samples put behind the first of an answer fill the
 /// hold-back and are in the cache's next. What went for the room is asked for from there on, and each sample is
 /// handed on once and in its order, no one of them brought over the link more than twice: live, and by one

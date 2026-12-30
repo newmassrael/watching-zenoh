@@ -1044,7 +1044,8 @@ impl SourceState {
     #[cfg(feature = "engine-host")]
     const WAITED: Marks = Marks(1 << 6);
     /// Nothing more of this timestamped source goes on for the room while it waits ([`Self::passes`]): an
-    /// answer came that nothing tells from one that comes again, or that its notes have no room for.
+    /// answer came that nothing tells from one that comes again, or that its notes have no room for. Of
+    /// one that is silent, its notes are of what came late ([`Self::late_is_new`]).
     #[cfg(feature = "advanced-history")]
     const KEEPS_ALL: Marks = Marks(1 << 5);
     /// An answer of this timestamped source came with no note of it, the one get there was at the time
@@ -1141,6 +1142,26 @@ impl SourceState {
         self.is_silent() && first != 0 && time < !first
     }
 
+    /// Whether the late sample `of` names, by the name of who put it and its time, came late for the first
+    /// time ([`Self::came_late`]), so that it is lost once however many answers bring it. Noted for as
+    /// long as the source is silent, as one asked later may bring it too; one there is no room to note
+    /// is new each time.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    fn late_is_new(&mut self, held: &mut Held, of: (u64, u64)) -> bool {
+        if self.noted().is_none() {
+            self.began = held.first_notes().map_or(0, core::num::NonZeroU32::get);
+        }
+        self.went.set(Self::KEEPS_ALL, true);
+        let Some(noted) = self.noted() else {
+            return true;
+        };
+        let new = held.seen(noted, of, false, false) == Seen::New;
+        if new {
+            let _ = held.note(noted, of, true, true);
+        }
+        new
+    }
+
     /// What a drain of the source `source` that found no more to hand on leaves of what a full
     /// hold-back let go of: how many samples are lost, and whether the rest are to be asked for
     /// ([`State::next_rest`]). None of a numbered source's, whose holes tell them, nor of one that
@@ -1153,6 +1174,10 @@ impl SourceState {
         // What went on for the room is known until the last answer is in, which may bring it again.
         if self.let_go_from().is_some() {
             return (0, true);
+        }
+        // What came late is noted still ([`Self::late_is_new`]).
+        if self.is_silent() && self.went.has(Self::KEEPS_ALL) {
+            return (0, false);
         }
         if let Some(latest) = self.let_go_notes(held) {
             self.last = self
@@ -3861,8 +3886,9 @@ impl State {
             SourceKey::Timestamped(_) => {
                 if state.last_delivered().is_some_and(|last| key <= last) {
                     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-                    if !live && state.came_late(key) {
-                        self.lost = self.lost.saturating_add(1);
+                    if let (true, Some(held)) = (!live && state.came_late(key), out.held.as_mut()) {
+                        let new = state.late_is_new(held, (name, key));
+                        self.lost = self.lost.saturating_add(u64::from(new));
                     }
                     return run;
                 }
