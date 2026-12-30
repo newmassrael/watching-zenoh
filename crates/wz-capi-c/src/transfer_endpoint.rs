@@ -319,6 +319,7 @@ mod port {
                 | FanoutError::RetriedChain
                 | FanoutError::NoPush
                 | FanoutError::EntityGone
+                | FanoutError::SessionClosed
                 | FanoutError::LinkLost,
             ) => (false, false),
         };

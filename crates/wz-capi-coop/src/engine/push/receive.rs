@@ -347,6 +347,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.hand_to_subscribers(keyexpr, payload, opts, shm)
     }
 
+    /// What a put of `opts` came to at the session's own subscribers, which its close let go of
+    /// first: nothing more than it came to at the links, and for one meant for them alone, nothing
+    /// sent. No room for it on a thread inside a call the session's links make into the program,
+    /// which hands it to none.
+    #[cfg(feature = "local-subscriber")]
+    #[cold]
+    fn taken_by_none(&self, opts: &PublishOptions) -> Result<usize, FanoutError> {
+        if self.is_in_program_call() {
+            Err(FanoutError::NoRoom)
+        } else if opts.allowed_destination.allows_remote() {
+            Ok(0)
+        } else {
+            self.closed_put()
+        }
+    }
+
     /// [`Self::publish_to_subscribers`] once the session and the put's destination admit them.
     // Out of line: the record is in no frame of the put while its links send, which is the put's
     // deepest reach of the stack.
@@ -360,7 +376,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         shm: super::InShm<'_>,
     ) -> Result<usize, FanoutError> {
         let Some(held) = self.live() else {
-            return self.taken_by_no_session();
+            return self.taken_by_none(opts);
         };
         // The record lends the put's own key, payload and options: nothing is copied for a
         // subscriber that does not keep the sample.
@@ -419,7 +435,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         drop(payload);
         let Some(held) = self.live() else {
-            return self.taken_by_no_session();
+            return self.taken_by_none(opts);
         };
         let sample = opts.loopback_record_shared(keyexpr, &view);
         let mut fan = PinnedFanOut::local(keyexpr);

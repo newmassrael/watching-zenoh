@@ -4019,7 +4019,8 @@ fn a_history_cut_short_is_asked_of_the_next_node_that_comes() {
 /// What a cut history brought of publishers that number nothing waits for the next node, whose answer
 /// may hold older samples of another of them, and goes on where none comes for as long as the get
 /// would have waited on it, the history then counted as one that came short. Turned red by samples
-/// handed on as the link ends, which the older ones come behind, or by ones held for good.
+/// handed on as the link ends, which the older ones come behind, or by ones held for good, as where the
+/// engine that told of another get's end is not asked to tell by that instant again.
 #[test]
 fn what_a_cut_history_brought_of_no_number_waits_for_the_next_node() {
     let brought = |v: u8| {
@@ -4056,6 +4057,11 @@ fn what_a_cut_history_brought_of_no_number_waits_for_the_next_node() {
             script.reply(0, 0, &brought(v));
         }
         script.cut_leg(0, 0);
+        // The engine tells once by the instant it is asked: another get's end tells before it.
+        let told_by = || script.told_by.swap(0, Ordering::SeqCst);
+        assert_eq!(told_by(), 1_000 + get_timeout());
+        tell_room(&script, false);
+        assert_eq!(told_by(), 1_000 + get_timeout(), "asked to tell again");
         script.time_comes(1_000 + get_timeout() - 1);
         tell_room(&script, false);
         assert!(delivered.lock().unwrap().is_empty(), "CONTROL: held");
@@ -4143,6 +4149,54 @@ fn a_cut_history_that_brings_the_same_again_is_waited_for_no_longer() {
         }
         assert_eq!(*delivered.lock().unwrap(), [10, 20], "at {over}");
         assert_eq!(losses.load(Ordering::SeqCst), 1, "told once");
+        drop(subscriber);
+        drop(script);
+    }
+}
+
+/// A numbered history its link was cut from is counted by the clock, with nothing held and no sample
+/// after to walk the subscriber: at the end of the time the get would have waited on its last answer
+/// where no node came to ask over, and by none where one did, whose answer was whole. The CONTROL is the
+/// count a millisecond before. Turned red by a count made for a history that was asked again
+/// (`State::waits_for_no_node`), or by one no clock is asked for (`State::wait_ends`).
+#[test]
+fn a_numbered_history_cut_short_is_counted_unless_a_node_comes_to_ask() {
+    for comes in [true, false] {
+        let losses = AtomicU64::new(0);
+        let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+        let mut words = Vec::new();
+        let given = AtomicU64::new(0);
+        let script = Script::new(1);
+        let lent = lent_core_over(
+            &mut core,
+            &mut words,
+            bytes_of_records(4, &sample(0, 0).record()),
+            crate::advanced_cache::Overflow::EvictOldest,
+            &given,
+        );
+        // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after both.
+        let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
+        let (subscriber, delivered) = asking_history_in(&script, lent);
+        let lost = || losses.load(Ordering::SeqCst);
+        script.time_comes(1_000);
+        script.reply(0, 0, &reply(3, 13));
+        script.cut_leg(0, 0);
+        assert_eq!(*delivered.lock().unwrap(), [13], "its number orders it");
+        let by = 1_000 + get_timeout();
+        assert_eq!(script.told_by.swap(0, Ordering::SeqCst), by);
+        if comes {
+            script.came.fetch_add(1, Ordering::SeqCst);
+            tell_room(&script, false);
+            assert_eq!(script.get_count(), 2, "its next node is asked");
+            script.reply(1, 0, &reply(4, 14));
+            script.answer_leg(1, 0);
+        }
+        script.time_comes(by - 1);
+        tell_room(&script, false);
+        assert_eq!(lost(), 0, "CONTROL: it is not over");
+        script.time_comes(by);
+        tell_room(&script, true);
+        assert_eq!(lost(), u64::from(!comes));
         drop(subscriber);
         drop(script);
     }
@@ -7004,6 +7058,74 @@ fn a_long_history_of_small_samples_costs_as_much_as_it_is_long() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The history of a publisher whose live samples come before the answer, as over a slow link they all do
+/// that were put by then, is handed on whole and before them though they fill the hold-back and take
+/// many seconds: one that went for the room comes with what is asked for after. Turned red by a wait
+/// taken for one of nothing on its way while the publisher's samples come (`State::is_quiet`).
+#[test]
+fn a_history_behind_live_samples_that_fill_the_hold_back_is_heard_first() {
+    const ROOM: usize = 4;
+    for numbered in [true, false] {
+        let stamp = |v: u8| Some(TimestampHint::new(u64::from(v), &[0x02]).unwrap());
+        let live_of = |v: u8| {
+            let mut live = sample(u32::from(v), v);
+            live.timestamp = stamp(v);
+            if !numbered {
+                live.source_info = None;
+            }
+            live
+        };
+        let kept_of = |v: u8| {
+            let mut kept = reply(u32::from(v), v);
+            if let InboundReplyBody::Put {
+                source_info,
+                timestamp,
+                ..
+            } = &mut kept.body
+            {
+                *timestamp = stamp(v);
+                if !numbered {
+                    *source_info = None;
+                }
+            }
+            kept
+        };
+        let (given, losses) = (AtomicU64::new(0), AtomicU64::new(0));
+        let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+        let mut words = Vec::new();
+        let script = Script::new(1);
+        let lent = lent_core_over(
+            &mut core,
+            &mut words,
+            bytes_of_records(ROOM, &live_of(0).record()),
+            crate::advanced_cache::Overflow::EvictOldest,
+            &given,
+        );
+        // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after both.
+        let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
+        script.time_comes(5_000);
+        let (subscriber, delivered) = asking_history_in(&script, lent);
+        for v in 11..=30 {
+            script.time_comes(5_000 + 400 * (u64::from(v) - 10));
+            script.callback(0)(&live_of(v).record());
+        }
+        assert!(delivered.lock().unwrap().is_empty(), "held for the history");
+        let mut get = 0;
+        while get < script.get_count() && get < 20 {
+            for v in 1..=30 {
+                script.reply(get, 0, &kept_of(v));
+            }
+            script.answer_leg(get, 0);
+            get += 1;
+        }
+        let all: Vec<u8> = (1..=30).collect();
+        assert_eq!(*delivered.lock().unwrap(), all, "numbered {numbered}");
+        assert_eq!(losses.load(Ordering::SeqCst), 0, "numbered {numbered}");
+        drop(subscriber);
+        drop(script);
+    }
+}
+
 /// A full hold-back whose get says nothing for a second, its node gone, hands on all it holds in order
 /// and what is live after it as it comes, with none let go of. What is older and comes yet goes on no
 /// more: it is told as missed by its numbers, and by one history that came short where it has none.
@@ -7040,7 +7162,12 @@ fn a_full_hold_back_goes_on_once_nothing_is_on_its_way() {
         script.time_comes(6_000);
         script.callback(0)(&live_of(10).record());
         assert!(delivered.lock().unwrap().is_empty(), "CONTROL: held");
+        let full = 10 + ROOM as u8;
         for v in 11..=30 {
+            // The first there is no room for comes a second after the one before it.
+            if v == full {
+                script.time_comes(7_000);
+            }
             script.callback(0)(&live_of(v).record());
         }
         let (all, came) = (
@@ -7444,6 +7571,48 @@ fn a_restarted_publisher_is_heard_on_an_engine() {
     assert_eq!(*misses.lock().unwrap(), [1]);
 }
 
+/// What is live of a publisher that started again, and passed the numbers of its life before unheard, is
+/// held for its history, which begins that life: all of it goes on in order, once, with no hole told. Of
+/// the same publisher, the CONTROL, what its history repeats goes on no more. Turned red by what is held
+/// taken for the life before's by a sample put before it (`Life::Over` in `State::admit`), or by the next
+/// number handed on while that history is out (`asked` there).
+#[test]
+fn a_restarted_publishers_history_goes_before_what_is_held_for_it() {
+    let lives = [(200, &[1, 2, 3, 4, 5, 6][..]), (100, &[1, 2, 5, 6])];
+    // What is live first: past the next number of the life before, or that number itself.
+    let cells = lives
+        .into_iter()
+        .flat_map(|life| [(life, 3, 6), (life, 2, 5)]);
+    for ((secs, expected), live_sn, live_v) in cells {
+        let script = Script::new(1);
+        let (_subscriber, delivered, misses) = told_of_room(&script);
+        script.end_leg(0, 0);
+        let mut live = script.callback(0);
+        live(&put_at(0, 100, 1).record());
+        live(&put_at(1, 101, 2).record());
+        script.token_callback(0)(LivelinessSample {
+            kind: LivelinessSampleKind::Put,
+            keyexpr: &format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+            token_id: 2,
+        });
+        live(&put_at(live_sn, secs + u64::from(live_sn), live_v).record());
+        assert_eq!(*delivered.lock().unwrap(), [1, 2], "held for the history");
+        let whole = [(0, 3), (1, 4), (2, 5), (3, 6)];
+        for (sn, v) in whole {
+            script.reply(1, 0, &reply_at(sn, secs + u64::from(sn), v));
+        }
+        for get in 1..script.get_count() {
+            script.answer_leg(get, 0);
+        }
+        assert_eq!(
+            *delivered.lock().unwrap(),
+            expected,
+            "from {secs}, {live_sn} live"
+        );
+        assert!(misses.lock().unwrap().is_empty());
+    }
+}
+
 /// The history of each new link a subscriber's live samples come over: a link that comes up has that of
 /// its node asked of it alone, and its live samples are held until that is in.
 #[cfg(feature = "link-history-gate")]
@@ -7713,6 +7882,52 @@ mod link_gates {
             drop(subscriber);
             drop(script);
         }
+    }
+
+    /// A new link's history the link went amid is counted as one that came short once no node came in the
+    /// time its get would have waited on its last answer, what it brought of a publisher that numbers its
+    /// samples handed on before. The CONTROL is the count a millisecond before. Turned red by a link's own
+    /// history cut from its node that is counted by none (`State::history_cut`).
+    #[test]
+    fn a_new_links_history_cut_short_is_counted_once_no_link_came_in_its_time() {
+        let losses = AtomicU64::new(0);
+        let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+        let mut words = Vec::new();
+        let given = AtomicU64::new(0);
+        let script = Script::new(1);
+        script.tells_faces.store(true, Ordering::SeqCst);
+        script.tells_room.store(true, Ordering::SeqCst);
+        let lent = lent_core_over(
+            &mut core,
+            &mut words,
+            bytes_of_records(16, &sample(0, 0).record()),
+            crate::advanced_cache::Overflow::EvictOldest,
+            &given,
+        );
+        // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after both.
+        let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
+        let options = AdvancedSubscriberOptions::new()
+            .with_history(HistoryConfig::new())
+            .with_link_history();
+        let (subscriber, delivered) = asking_in(&script, lent, &options);
+        script.answer_leg(0, 0);
+        script.time_comes(1_000);
+        script.face(FaceEventKind::Up, node(0x0B), false);
+        script.reply(1, 0, &reply(3, 13));
+        script.face(FaceEventKind::Down, node(0x0B), false);
+        script.cut_leg(1, 0);
+        assert_eq!(script.get_count(), 2, "there is no node to ask");
+        assert_eq!(*delivered.lock().unwrap(), [13]);
+        let by = 1_000 + get_timeout();
+        script.time_comes(by - 1);
+        tell_room(&script, false);
+        assert_eq!(losses.load(Ordering::SeqCst), 0, "CONTROL: one may come");
+        assert_eq!(script.told_by.load(Ordering::SeqCst), by);
+        script.time_comes(by);
+        tell_room(&script, true);
+        assert_eq!(losses.load(Ordering::SeqCst), 1);
+        drop(subscriber);
+        drop(script);
     }
 
     /// A link that comes up as the subscriber is declared, between the links it read and its first get,
