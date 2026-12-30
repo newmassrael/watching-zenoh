@@ -2146,6 +2146,73 @@ mod tests {
         assert!(keys.key(&"k".repeat(100)).is_ok(), "one of its own");
     }
 
+    /// The keys a peer declares of as many as four times the session's own bound fill the arena to its end,
+    /// as shorter ones do. Turned red by a share kept from them, which refuses a declaration while the arena
+    /// has the room.
+    #[test]
+    fn a_peers_declared_keys_of_a_message_fill_the_arena() {
+        let len = if crate::caps::PEER_KEYS_RUN_LONGER {
+            4 * crate::caps::MAX_KEYEXPR_BYTES
+        } else {
+            crate::caps::MAX_KEYEXPR_BYTES
+        };
+        for bytes in [16 * len, super::far::NEAR_KEY_BYTES + 64 * len] {
+            let keys = keys_of(bytes);
+            let lent = LentKeys::from(keys);
+            let rows: std::vec::Vec<KeyRef> = (0..)
+                .map_while(|n| lent.peer_key(&std::format!("{n:0>len$}")).ok())
+                .collect();
+            let used = keys.counts().used;
+            assert!(
+                used > bytes - bytes / 8,
+                "{} rows: {used} of {bytes}",
+                rows.len()
+            );
+        }
+    }
+
+    /// While as many joined keys stand as the arena takes, and beside them as many of the bytes that are
+    /// no key's (`KeySpace::apart`) as it takes, the 4,096 keys a session may declare find room at their
+    /// longest; and with the joined keys alone, 65,535 of 216 bytes do. Each time the last joined key went
+    /// the arena takes as many again. Turned red by joined keys that take the room of the declared.
+    #[test]
+    fn joined_keys_stand_beside_as_many_declared_as_an_arena_is_said_to_hold() {
+        use crate::caps::MAX_KEYEXPR_BYTES;
+        const SMALL: bool = cfg!(miri);
+        const ALL: usize = if SMALL { 512 } else { 65_535 };
+        const OWN: usize = if SMALL { 32 } else { 4_096 };
+        let keys = keys_of(ALL.next_power_of_two() * 256);
+        let rest = "/r".repeat(if SMALL { 500 } else { 30_000 });
+        let stand = || -> std::vec::Vec<LongKey> {
+            (0..).map_while(|_| keys.joined("demo", &rest)).collect()
+        };
+        let first = stand();
+        assert!(!first.is_empty(), "the arena takes one");
+        let declared: std::vec::Vec<KeyRef> = (0..ALL)
+            .map(|n| keys.key(&std::format!("{n:0>216}")).expect("room for all"))
+            .collect();
+        let took = first.len();
+        first.into_iter().for_each(|key| keys.give_back(key));
+        drop(declared);
+        assert_eq!(keys.counts().used, 0);
+        let again = stand();
+        assert_eq!(again.len(), took, "what stood was given back");
+        #[cfg(feature = "storage-profile")]
+        let apart: std::vec::Vec<_> = (0..).map_while(|_| keys.apart(1_000)).collect();
+        let own: std::vec::Vec<KeyRef> = (0..OWN)
+            .map(|n| std::format!("{n:0>MAX_KEYEXPR_BYTES$}"))
+            .map(|text| keys.key(&text).expect("room for the session's own"))
+            .collect();
+        drop(own);
+        #[cfg(feature = "storage-profile")]
+        for at in apart {
+            // SAFETY: each is what `apart` handed out, given back once.
+            unsafe { keys.give_apart(at) };
+        }
+        again.into_iter().for_each(|key| keys.give_back(key));
+        assert_eq!(keys.counts().used, 0);
+    }
+
     /// A place of a long key holds the one put in it, reads it, and holds none once it is taken. Turned
     /// red by a place that keeps no key in a build that reads long ones.
     #[test]
