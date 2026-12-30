@@ -10,14 +10,14 @@
 //! for the end of the answer. The links take them a batch at a time, so they are written for as long as
 //! a link takes more.
 //!
-//! The room of a host's link, or of its group's, comes while the close waits. The whole close waits for its links once, for
-//! the linger of a link's close (`LINK_CLOSE_LINGER_US`), whatever a send before it waited for in vain
-//! and whatever its link's `wait_before_close` is, which bounds one send's wait: what these writes leave
-//! of it is the drain's after them (`Session::drain_links`). It ends sooner where each peer still owed
-//! something is gone or was silent for the lease it said, and no group waits, whose members say no
-//! word of what they took. The room of a link the program carries comes of
-//! the program's own calls after this one, and that of a link to a session this same thread steps of that
-//! one's steps, so each is offered what it takes now and waited for never.
+//! The room of a host's link, or of its group's, comes while the close waits. The whole close waits for
+//! its links once, for the linger of a link's close (`LINK_CLOSE_LINGER_US`), whatever a send before it
+//! waited for in vain and whatever its link's `wait_before_close` is, which bounds one send's wait: what
+//! these writes leave of it is the drain's after them (`Session::drain_links`). It ends sooner where no
+//! group waits, whose members say no word of what they took, and each peer still owed something is gone
+//! or was silent for the lease it said. The room of a link the program carries comes of the program's own
+//! calls after this one, and that of a link to a session this same thread steps of that one's steps, so
+//! each is offered what it takes now and waited for never.
 //!
 //! What is left then, or as a link ends under a session that stands, is counted lost as the link goes
 //! (`Session::count_what_stays`), beside what the link itself never wrote, and said in the log once: for
