@@ -139,12 +139,13 @@ schedule of the threads a test starts, up to its bound. What the counting tests 
 
 1. A test that asserts a count of the engine's work (`Takes`, the read team's counts, the lock's
    takes) runs in the world. Same seed, same counts.
-2. A test whose subject is the host's threads running at once (`two_faces_are_processed_in_parallel`,
-   `a_read_teams_threads_run_two_peers_callbacks_at_once`) asserts no count and no time: it
-   asserts a happens-before by a barrier (both callbacks entered before either returns: a meeting
-   of two, `Meet` in `tests/listen_host.rs`, a `std::sync::Barrier` of two with a way out for the
-   test that failed; the guard only naming a hang). The orders the threads may take are the
-   model checker's (`every_schedule`), not the load of the run.
+2. A test whose subject is the order of two threads of a session runs in the model checker
+   (`every_schedule`), whose schedules are the orders, never the load of the run: what holds in
+   every order is asserted in each, and what some order is to reach is counted over the search
+   (`tests::reads_at_once`). Nothing in the engine holds a thread for such a test. One not moved yet
+   (`a_read_teams_threads_run_two_peers_callbacks_at_once`) asserts no count and no time: it asserts
+   a happens-before by a barrier (both callbacks entered before either returns: `Meet` in
+   `tests/listen_host.rs`), the guard only naming a hang.
 3. The wall clock and `thread::sleep` appear in one host guard module of the crate's tests (the
    `until` that every host module copies today), and in no other lib test module.
 
@@ -174,9 +175,11 @@ code. The layer gate says only which modules reach the host. The simulated world
    to the barrier form (4.2). Built: neither counts the reads' work or reads a clock; the second no
    longer lets its first callback go at a bound of 10 s, which a loaded run reached. The barrier
    changes how the order is read, not what the reads do: the stall of section 1 (the second callback
-   never began in 20 s) is not explained by it, and the orders of two reads of one session are not
-   searched yet, since the world is one thread's and the checker runs no session read on two
-   (a harness gap, the next one of section 3).
+   never began in 20 s) is not explained by it. The first is in the checker since, as
+   `tests::reads_at_once`: a second thread reads the world's session
+   (`WorldOnThread::reading`), its waits asleep on the search's clock, and the hold that kept a
+   pass in the seat for the host's test is deleted from the engine. Its second search is that
+   stall's shape, a put that comes while the first's callback runs.
 5. The host guard module and the count (section 5). Built: `STALL` and `until` are
    `wz_host_test_support::stall`'s, the one guard of every crate's host tests; the count is
    `host_test_rule_gate`'s (section 5).

@@ -1409,259 +1409,12 @@ fn two_program_threads_read(
     }
 }
 
-/// Where reads lead and follow each other, two faces are processed in parallel by two reads, as
-/// upstream's receive tasks of two links run apart: a read that leads a pass owing two faces a turn
-/// while another read waits for the seat claims one and leaves the other to that read
-/// (`Session::leaves_to_follower`), which leads the next pass as the first stands up and steps the
-/// second face while the first face's callback runs. Two program threads read in a loop, with no
-/// read task, under the session's `concurrent-reads` policy. The pass that reads the first put
-/// is held in the seat (`Takes::holds_input_passes`) until the other read waits for the seat, and
-/// is made to owe both faces (`Takes::owes_every_face`), so it is the one that owes both. The two
-/// callbacks meet ([`Meet`]): the first returns only once the second has entered beside it, so
-/// the two puts are both heard only where the two callbacks overlap. The verdict is that order,
-/// with no count of the reads' work and no time: the guard against a hang ([`STALL`]) is no
-/// deadline the order is judged by. CONTROL: both puts heard. Turned red by a pass that claims
-/// every face it owes while a read waits for the seat (`Session::follows`), whose second face then
-/// waits behind the first callback, by a read that steps the faces it claimed while it sits in the
-/// seat (`Session::lead`), or by a face stepped by two reads at once.
-#[cfg(wz_leaders)]
-#[test]
-fn two_faces_are_processed_in_parallel() {
-    // No wait of a read ends at its bound, nor does a KeepAlive leave either side or fall due, while
-    // the test runs: what ends a wait is a put.
-    const BOUND_MS: u32 = 600_000;
-    const LEASE_MS: u64 = 600_000;
-    let listener = open_with_under(
-        client_config()
-            .with(|config| CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(0xa3),
-                max_faces: 2,
-                idle_wait_ms: BOUND_MS,
-                lease_ms: LEASE_MS,
-                ..config
-            })
-            .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
-        reading_concurrently(),
-    );
-    let endpoint = crate::tests::listened(&listener)
-        .pop()
-        .expect("one port is bound");
-    let meet = Arc::new(Meet::default());
-    let heard = Arc::new(AtomicUsize::new(0));
-    let (meeting, count) = (meet.clone(), heard.clone());
-    listener
-        .declare_entity_on_wire(
-            QUIET,
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
-                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                    // The first callback returns once the second has entered beside it; a test
-                    // that failed first lets it go.
-                    meeting.both_inside();
-                    count.fetch_add(1, Ordering::SeqCst);
-                })
-            }),
-        )
-        .expect("the listener declares the subscriber");
-    let stop = std::sync::atomic::AtomicBool::new(false);
-    let ended = AtomicUsize::new(0);
-    std::thread::scope(|scope| {
-        for _ in 0..2 {
-            scope.spawn(|| {
-                while !stop.load(Ordering::SeqCst) {
-                    SessionDrive::read(&*listener, false).expect("the session stays open");
-                }
-                ended.fetch_add(1, Ordering::SeqCst);
-            });
-        }
-        // Whatever ends the test, the reads, which wait for input past the test, are woken until
-        // both are out of their loops, once the peers closed.
-        let _ending = EndReads {
-            stop: &stop,
-            meet: &meet,
-            ended: &ended,
-            reads: 2,
-            session: &listener,
-        };
-        let peers = [0xc1, 0xc2].map(|id| {
-            Stepped::new(open_with(
-                client_config()
-                    .with(|config| CoopConfig {
-                        zid: config_zid(id),
-                        lease_ms: LEASE_MS,
-                        ..config
-                    })
-                    .dial(vec![endpoint.clone()]),
-            ))
-        });
-        // A test that failed lets the first callback go before the peers close.
-        let _releasing = LetsGo(&meet);
-        for peer in &peers {
-            let _kept = known_kept_on(peer, QUIET);
-        }
-        until("both faces found quiet", || listener.quiet_faces() == 2);
-        let sides = [
-            ("listener", &*listener),
-            ("first peer", &*peers[0]),
-            ("second peer", &*peers[1]),
-        ];
-        // The pass that reads the first put is held in the seat until the other read waits for
-        // the seat, and owes both faces a turn.
-        let passes = || listener.takes.passes_ended.load(Ordering::SeqCst);
-        listener.takes.owes_every_face.store(true, Ordering::SeqCst);
-        listener
-            .takes
-            .holds_input_passes
-            .store(true, Ordering::SeqCst);
-        // A face found quiet may have input on its way still. A read that claimed one for it before
-        // the hold stood would read the put with it, its callback begun outside the seat: the put is
-        // made once a pass begun behind the hold ended, the one under way at the hold being the
-        // first, or is held, and the other read, which claims nothing then, waits for the seat.
-        let from = passes();
-        until_reporting("a pass begun behind the hold", &sides, || {
-            listener.wake_reads();
-            passes() >= from + 2 || listener.takes.input_pass_held.load(Ordering::SeqCst)
-        });
-        until_reporting("no read stepping a face", &sides, || {
-            listener.reads_waiting_for_the_seat() == 1
-        });
-        put(&peers[0]);
-        until_reporting("the first put's pass held in the seat", &sides, || {
-            listener.takes.input_pass_held.load(Ordering::SeqCst)
-        });
-        until_reporting("the other read waits for the seat", &sides, || {
-            listener.reads_waiting_for_the_seat() == 1
-        });
-        listener
-            .takes
-            .holds_input_passes
-            .store(false, Ordering::SeqCst);
-        until_reporting("the first callback running", &sides, || meet.entered() == 1);
-        put(&peers[1]);
-        until_reporting("the second callback begun beside the first", &sides, || {
-            meet.met()
-        });
-        until_reporting("both puts heard", &sides, || {
-            heard.load(Ordering::SeqCst) == 2
-        });
-        // The peers close while the listener's reads still read their Closes, which their own
-        // closes wait for.
-        drop(peers);
-    });
-    SessionDrive::close(&*listener);
-    assert_eq!(heard.load(Ordering::SeqCst), 2, "CONTROL: both puts heard");
-    assert!(meet.met(), "the two faces' callbacks ran at once");
-    assert!(
-        listener
-            .takes
-            .faces_left_to_followers
-            .load(Ordering::SeqCst)
-            > 0,
-        "a pass left a face it owed a turn to the read that waited for the seat"
-    );
-    assert_eq!(
-        listener.takes.rows_stepped_twice.load(Ordering::SeqCst),
-        0,
-        "no face stepped by two reads at once"
-    );
-}
-
-/// A read with none waiting for the reader's seat claims every face its pass owes a turn
-/// (`Session::follows`): it waits on none it could step. One program thread reads in a loop under
-/// the session's `concurrent-reads` policy, its passes made to owe both faces
-/// (`Takes::owes_every_face`). CONTROL: both peers' puts heard. Turned red by a pass that leaves a
-/// face to a read when none waits for the seat.
-#[cfg(wz_leaders)]
-#[test]
-fn a_read_with_none_waiting_for_the_seat_claims_every_face_owed() {
-    const BOUND_MS: u32 = 200;
-    let listener = open_with_under(
-        client_config()
-            .with(|config| CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(0xa4),
-                max_faces: 2,
-                idle_wait_ms: BOUND_MS,
-                ..config
-            })
-            .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
-        reading_concurrently(),
-    );
-    let endpoint = crate::tests::listened(&listener)
-        .pop()
-        .expect("one port is bound");
-    let heard = Arc::new(AtomicUsize::new(0));
-    let count = heard.clone();
-    listener
-        .declare_entity_on_wire(
-            QUIET,
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                    count.fetch_add(1, Ordering::SeqCst);
-                }),
-            ),
-        )
-        .expect("the listener declares the subscriber");
-    let stop = std::sync::atomic::AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            while !stop.load(Ordering::SeqCst) {
-                SessionDrive::read(&*listener, false).expect("the session stays open");
-            }
-        });
-        let stopping = StopOnDrop(&stop);
-        let peers = [0xc3, 0xc4].map(|id| {
-            Stepped::new(open_with(
-                client_config()
-                    .with(|config| CoopConfig {
-                        zid: config_zid(id),
-                        ..config
-                    })
-                    .dial(vec![endpoint.clone()]),
-            ))
-        });
-        for peer in &peers {
-            let _kept = known_kept_on(peer, QUIET);
-        }
-        listener.takes.owes_every_face.store(true, Ordering::SeqCst);
-        put(&peers[0]);
-        put(&peers[1]);
-        let sides = [
-            ("listener", &*listener),
-            ("first peer", &*peers[0]),
-            ("second peer", &*peers[1]),
-        ];
-        until_reporting("both puts heard", &sides, || {
-            heard.load(Ordering::SeqCst) == 2
-        });
-        // The peers close while the listener's read still reads their Closes.
-        drop(peers);
-        drop(stopping);
-    });
-    SessionDrive::close(&*listener);
-    assert_eq!(heard.load(Ordering::SeqCst), 2, "CONTROL: both puts heard");
-    assert_eq!(listener.reads_waiting_for_the_seat(), 0);
-    assert_eq!(
-        listener
-            .takes
-            .faces_left_to_followers
-            .load(Ordering::SeqCst),
-        0,
-        "no face left to a read while none waited for the seat"
-    );
-}
-
 /// Two callbacks that meet: each waits in [`Meet::both_inside`] until the other has entered, so
 /// the two return only where they ran at once, the happens-before a test of two threads asserts in
 /// place of a count of their work or a time. A `std::sync::Barrier` of two has no way out for a
 /// callback whose partner never comes; a test lets a waiting callback go as it ends ([`LetsGo`]),
 /// so one that failed closes its sessions rather than waiting on the callback for good.
-#[cfg(wz_leaders)]
+#[cfg(all(wz_leaders, feature = "read-team"))]
 #[derive(Default)]
 struct Meet {
     met: std::sync::Mutex<Met>,
@@ -1669,14 +1422,14 @@ struct Meet {
 }
 
 /// What a [`Meet`] holds: the callbacks that entered, and whether the test let them go.
-#[cfg(wz_leaders)]
+#[cfg(all(wz_leaders, feature = "read-team"))]
 #[derive(Default)]
 struct Met {
     entered: usize,
     let_go: bool,
 }
 
-#[cfg(wz_leaders)]
+#[cfg(all(wz_leaders, feature = "read-team"))]
 impl Meet {
     /// Enter, and wait until a second callback has entered or the test let the callbacks go.
     fn both_inside(&self) {
@@ -1689,17 +1442,13 @@ impl Meet {
             .expect("no callback panics while it meets");
     }
 
-    /// The callbacks that entered.
-    fn entered(&self) -> usize {
+    /// Whether two callbacks entered, each then inside while the other was.
+    fn met(&self) -> bool {
         self.met
             .lock()
             .expect("no callback panics while it meets")
             .entered
-    }
-
-    /// Whether two callbacks entered, each then inside while the other was.
-    fn met(&self) -> bool {
-        self.entered() >= 2
+            >= 2
     }
 
     /// Let every callback that waits for a second go, and any that enters from here on.
@@ -1713,41 +1462,13 @@ impl Meet {
 }
 
 /// Lets the callbacks of a [`Meet`] go as it drops, an unwind among the ways.
-#[cfg(wz_leaders)]
+#[cfg(all(wz_leaders, feature = "read-team"))]
 struct LetsGo<'a>(&'a Meet);
 
-#[cfg(wz_leaders)]
+#[cfg(all(wz_leaders, feature = "read-team"))]
 impl Drop for LetsGo<'_> {
     fn drop(&mut self) {
         self.0.let_go();
-    }
-}
-
-/// Ends a test's reads that wait for input past the test: the callback that waits for a second
-/// one let go, the reads' loops told to stop, and the session's reads woken until every read is
-/// out of its loop.
-#[cfg(wz_leaders)]
-struct EndReads<'a> {
-    stop: &'a std::sync::atomic::AtomicBool,
-    meet: &'a Meet,
-    ended: &'a AtomicUsize,
-    reads: usize,
-    session: &'a Engine,
-}
-
-#[cfg(wz_leaders)]
-impl Drop for EndReads<'_> {
-    fn drop(&mut self) {
-        self.meet.let_go();
-        self.stop.store(true, Ordering::SeqCst);
-        self.session
-            .takes
-            .holds_input_passes
-            .store(false, Ordering::SeqCst);
-        while self.ended.load(Ordering::SeqCst) < self.reads {
-            self.session.wake_reads();
-            std::thread::sleep(Duration::from_millis(5));
-        }
     }
 }
 

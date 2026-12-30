@@ -5328,6 +5328,22 @@
 "wz-capi-coop:tests::reader_room:::00c7a85d push" = ""
 "wz-capi-coop:tests::reader_room:::00c7a85d reader-never-waits" = ""
 "wz-capi-coop:tests::reader_room:::00c7a85d std" = ""
+
+# Which faces a read of a listener takes, alone and beside another read of the program's
+# (`concurrent-reads`), the orders of the two searched (`model`): the build of a team's
+# `own_lease::` above, whose second reader is a thread of the search. Scope `lane`, as no run of it
+# was timed.
+"wz-capi-coop:tests::reads_at_once:::d8eb237e" = "wz-capi-coop|lane|tests::reads_at_once::|"
+"wz-capi-coop:tests::reads_at_once:::d8eb237e declare" = ""
+"wz-capi-coop:tests::reads_at_once:::d8eb237e keep-alive-after-send" = ""
+"wz-capi-coop:tests::reads_at_once:::d8eb237e lease-beside-read" = ""
+"wz-capi-coop:tests::reads_at_once:::d8eb237e listen" = ""
+"wz-capi-coop:tests::reads_at_once:::d8eb237e model" = ""
+"wz-capi-coop:tests::reads_at_once:::d8eb237e push" = ""
+"wz-capi-coop:tests::reads_at_once:::d8eb237e query" = ""
+"wz-capi-coop:tests::reads_at_once:::d8eb237e queryable" = ""
+"wz-capi-coop:tests::reads_at_once:::d8eb237e read-team" = ""
+"wz-capi-coop:tests::reads_at_once:::d8eb237e time-base" = ""
 "wz-capi-coop:tests::redial_heap:::277e4e1f" = "wz-capi-coop|hook|tests::redial_heap::|"
 "wz-capi-coop:tests::redial_heap:::277e4e1f host-pages" = ""
 
