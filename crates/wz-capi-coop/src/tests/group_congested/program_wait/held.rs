@@ -44,10 +44,9 @@ type Sends<'a> = &'a dyn Fn(&Engine, usize) -> bool;
 
 /// Have another thread send `many` messages by `sends` between two steps, and hold the session to
 /// its word: each message it answered it took leaves in the next step, in their order and with
-/// nothing of the others, and those it refused are the last ones, each counted lost once where
-/// `counts`. CONTROL: more than one batch was sent, so some are refused, and none leaves before the
-/// step.
-fn what_was_taken_leaves(member: &Member, many: usize, counts: bool, case: &str, sends: Sends<'_>) {
+/// nothing of the others, and those it refused are the last ones, each counted lost once. CONTROL:
+/// more than one batch was sent, so some are refused, and none leaves before the step.
+fn what_was_taken_leaves(member: &Member, many: usize, case: &str, sends: Sends<'_>) {
     let step = || {
         let _ = member.engine.step_reported(0).expect("the member steps");
     };
@@ -73,11 +72,9 @@ fn what_was_taken_leaves(member: &Member, many: usize, counts: bool, case: &str,
         let left = numbers_in(&member.stack.took.lock().unwrap()[before..]);
         let whole: Vec<usize> = numbers.take(held).collect();
         assert_eq!(left, whole, "{case}: {held} were taken");
-        if counts {
-            assert!(held < many, "CONTROL: {case}: the batch fills");
-            let refused = u64::try_from(many - held).expect("a count of the test's");
-            assert_eq!(member.lost() - lost, refused, "{case}: {held} were taken");
-        }
+        assert!(held < many, "CONTROL: {case}: the batch fills");
+        let refused = u64::try_from(many - held).expect("a count of the test's");
+        assert_eq!(member.lost() - lost, refused, "{case}: {held} were taken");
         for _ in 0..4 {
             step();
         }
@@ -90,10 +87,21 @@ fn what_was_taken_leaves(member: &Member, many: usize, counts: bool, case: &str,
 fn stepped(run: impl Fn(&Member)) {
     each_seed(|seed| {
         let member = Member::over(seed, Some(this_thread));
+        hears(&member, &beacon(ASKS));
         run(&member);
         SessionDrive::close(&*member.engine);
         member.transport.end_drive(this_thread());
     });
+}
+
+/// Hand `member` the `datagram` of the member that asks, and step it.
+fn hears(member: &Member, datagram: &[u8]) {
+    let link = member.stack.link.lock().unwrap().expect("the group joined");
+    member
+        .transport
+        .received(link, datagram, Some(&source(ASKS)))
+        .expect("the transport takes the datagram");
+    let _ = member.engine.step_reported(0).expect("the member steps");
 }
 
 /// Publish on the key numbered `nth` as `options` says: whether the session took it.
@@ -124,7 +132,7 @@ fn puts_of_another_thread_past_a_batch_leave_the_group_what_it_took() {
             stepped(|member| {
                 let case = format!("{many} of {bytes} bytes, {congestion:?}");
                 let payload = vec![0x2e; bytes];
-                what_was_taken_leaves(member, many, true, &case, &|engine, nth| {
+                what_was_taken_leaves(member, many, &case, &|engine, nth| {
                     publishes(engine, nth, 0, &payload, PublishOptions::put(), congestion)
                 });
             });
@@ -143,13 +151,13 @@ fn deletes_and_gets_of_another_thread_past_a_batch_leave_the_group_what_it_took(
     for (congestion, ..) in CLASSES {
         stepped(|member| {
             let case = format!("deletes, {congestion:?}");
-            what_was_taken_leaves(member, MANY, true, &case, &|engine, nth| {
+            what_was_taken_leaves(member, MANY, &case, &|engine, nth| {
                 publishes(engine, nth, LONG, &[], PublishOptions::del(), congestion)
             });
         });
     }
     stepped(|member| {
-        what_was_taken_leaves(member, MANY, true, "gets", &|engine, nth| {
+        what_was_taken_leaves(member, MANY, "gets", &|engine, nth| {
             let options = crate::tests::get::remote_get();
             let (key, literal) = (key_of(nth, LONG), WireKey::literal());
             let order = GetOrder::plain(&key, &literal, GetOf::Query(options.ask()));
@@ -159,17 +167,30 @@ fn deletes_and_gets_of_another_thread_past_a_batch_leave_the_group_what_it_took(
     });
 }
 
-/// The declarations of another thread, which a session never refuses, all leave in the next step,
-/// those past the batch behind it. Turned red as the puts above are.
+/// The declarations of another thread, which a session never refuses, all leave in the next step in
+/// their order: those the batch held, and behind them all that stand, told again for the ones past
+/// it. CONTROL: more than a batch was declared, so some were told again. Turned red as the puts above
+/// are.
 #[test]
 fn declarations_of_another_thread_past_a_batch_all_leave_the_group() {
     stepped(|member| {
-        what_was_taken_leaves(member, MANY, false, "tokens", &|engine, nth| {
-            let ask = ListenerAsk::token(());
-            engine
-                .declare_entity_on_wire(&key_of(nth, LONG), WireKey::literal(), None, ask)
-                .is_ok()
+        let before = member.stack.took.lock().unwrap().len();
+        elsewhere(|| {
+            for nth in 0..MANY {
+                let (key, ask) = (key_of(nth, LONG), ListenerAsk::token(()));
+                member
+                    .engine
+                    .declare_entity_on_wire(&key, WireKey::literal(), None, ask)
+                    .expect("a session refuses no token");
+            }
         });
+        assert_eq!(member.stack.took.lock().unwrap().len(), before, "CONTROL");
+        let _ = member.engine.step_reported(0).expect("the member steps");
+        let left = numbers_in(&member.stack.took.lock().unwrap()[before..]);
+        let again = left.len().checked_sub(MANY).expect("each of them left");
+        assert!((1..MANY).contains(&again), "CONTROL: {left:?}");
+        let whole: Vec<usize> = (0..again).chain(0..MANY).collect();
+        assert_eq!(left, whole);
     });
 }
 
@@ -183,19 +204,11 @@ fn replies_of_another_thread_past_a_batch_leave_the_group_what_it_took() {
         crate::tests::queryable::declare(&member.engine, &every, move |engine, _query, row| {
             *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
         });
-        let link = member.stack.link.lock().unwrap().expect("the group joined");
         let key = wz_session_core::wire_key::WireKey::from_parts(0, Some(&every));
         let asked = build_request_query(5, key.expect("a key")).expect("a query");
-        let asked = encode_frame_with_request(0, asked, true);
-        for datagram in [beacon(ASKS), asked] {
-            member
-                .transport
-                .received(link, &datagram, Some(&source(ASKS)))
-                .expect("the transport takes the datagram");
-            let _ = member.engine.step_reported(0).expect("the member steps");
-        }
+        hears(member, &encode_frame_with_request(0, asked, true));
         let row = kept.lock().unwrap().take().expect("the kept query");
-        what_was_taken_leaves(member, MANY, false, "replies", &|engine, nth| {
+        what_was_taken_leaves(member, MANY, "replies", &|engine, nth| {
             let key = key_of(nth, LONG);
             let answer = AnswerParts::keyed(&key, b"reply");
             let answer = (&answer).into();
