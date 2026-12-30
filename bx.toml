@@ -1703,6 +1703,7 @@ inputs = [
     "docs/formal/app-transport/**",
     "docs/formal/conn-events/**",
     "docs/formal/deliveries/**",
+    "docs/formal/group-credit/**",
     "docs/formal/transfer/**",
     "docs/formal/transport/*.cfg",
     "docs/formal/transport/*.json",
