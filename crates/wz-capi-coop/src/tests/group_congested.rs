@@ -38,7 +38,7 @@ use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::TxQueueConf;
 
 use super::client_config;
-use super::sim::{each_seed, Sim, SESSION_HOST};
+use super::sim::{each_seed, SetClock, Sim, SESSION_HOST};
 use super::world_group::{open_member_under, MemberEngine, GROUP_AT};
 use crate::EngineHold;
 
@@ -567,7 +567,16 @@ fn answer_with(
     engine: &MemberEngine,
     congestion: CongestionControl,
 ) -> (Result<usize, FanoutError>, u64) {
-    let started = sim.clock().now_us();
+    answer_on(&sim.clock(), engine, congestion)
+}
+
+/// [`answer_with`] on the clock `clock` alone, as a callback holds it.
+fn answer_on(
+    clock: &SetClock,
+    engine: &MemberEngine,
+    congestion: CongestionControl,
+) -> (Result<usize, FanoutError>, u64) {
+    let started = clock.now_us();
     let sent = engine.publish_on_wire_all(
         "demo/group/full",
         &WireKey::literal(),
@@ -576,7 +585,7 @@ fn answer_with(
             .with_locality(Locality::Remote)
             .with_congestion_control(congestion),
     );
-    (sent, sim.clock().now_us() - started)
+    (sent, clock.now_us() - started)
 }
 
 /// Read `member` until `done`, the clock moved 5 ms between two reads, for at most a second of it.

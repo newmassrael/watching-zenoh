@@ -6,14 +6,18 @@
 //! end with its wait or stand. The group's socket refuses what it has no room for, as a host's does.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::{Arc, OnceLock};
 
-use wz_capi_port::{FanoutError, SessionDrive};
+use wz_capi_port::{FanoutError, ListenerAsk, PeerLists, SessionDrive, SubscriberSink, WireKey};
+use wz_session_core::locality::Locality;
 use wz_session_core::qos::CongestionControl;
+use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
-use super::{answer_with, filling_member_of, CLOSE_WAIT, DROP_WAIT};
+use super::{answer_on, answer_with, filling_member_of, CLOSE_WAIT, DROP_WAIT};
 use crate::tests::sim::{each_seed, Sim, StandIn, SESSION_HOST};
 use crate::tests::world_group::{MemberEngine, GROUP_AT};
+use crate::tests::Stated;
 use crate::EngineHold;
 
 /// What a put may take past its wait: a look at a link.
@@ -33,15 +37,22 @@ impl Scene {
     /// A member beside `links` peers that dialled it, whose links stand past a put's wait where
     /// `keeps` says so and end with it otherwise.
     fn new(seed: u64, links: u8, keeps: bool) -> Self {
+        Self::of(seed, links, |config| {
+            config.tx_queue.expiry_keeps_session = keeps;
+        })
+    }
+
+    /// A member beside `links` peers that dialled it, its config changed by `tune`.
+    fn of(seed: u64, links: u8, tune: impl FnOnce(&mut Stated)) -> Self {
         let sim = Sim::new(seed);
         let to = SocketAddr::new(SESSION_HOST, 7447);
         let member = filling_member_of(
             &sim,
             |config| {
-                config.tx_queue.expiry_keeps_session = keeps;
                 config.lease_ms = 60_000;
                 config.max_faces = usize::from(links.max(1));
                 config.set_listen(vec![format!("tcp/{to}")]);
+                tune(config);
             },
             |_| {},
         );
@@ -75,10 +86,117 @@ impl Scene {
             .expect("CONTROL: a full link has a put wait")
     }
 
-    fn put(&self, congestion: CongestionControl) -> (Result<usize, FanoutError>, u64) {
+    fn put(&self, congestion: CongestionControl) -> Told {
         answer_with(&self.sim, &self.member, congestion)
     }
+
+    /// What a blocking put made `from` there is told.
+    fn put_from(&self, from: From) -> Told {
+        match from {
+            From::Thread => {
+                // The threads that step the session go on beside the wait.
+                #[cfg(feature = "threads")]
+                let _steps = self.sim.beside(&self.member);
+                self.put(CongestionControl::Block)
+            }
+            From::Step => {
+                self.member.driven_by_program();
+                self.put(CongestionControl::Block)
+            }
+            From::Callback => {
+                let told: Arc<OnceLock<Told>> = Arc::default();
+                let (into, of, clock) = (told.clone(), self.member.clone(), self.sim.clock());
+                let calls = move |_: &SampleRef<'_>| {
+                    let _ = into.set(answer_on(&clock, &of, CongestionControl::Block));
+                };
+                let sink = SubscriberSink::shared(calls);
+                let ask = ListenerAsk::subscriber(Locality::Any, sink);
+                self.member
+                    .declare_entity_on_wire(ASKED, WireKey::literal(), None, ask)
+                    .expect("the session declares the subscriber");
+                self.peers[0].0.push(ASKED, b"1");
+                self.sim
+                    .reads_until(&self.member, "the callback", || told.get().is_some());
+                *told.get().expect("the callback put")
+            }
+        }
+    }
 }
+
+/// The key whose value has a callback put.
+const ASKED: &str = "demo/limit/asked";
+
+/// What a put answered, and how long it held its caller, in microseconds.
+type Told = (Result<usize, FanoutError>, u64);
+
+/// Where a put is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum From {
+    /// A thread of the program's, the session stepped beside it where it has threads.
+    Thread,
+    /// The thread that steps a session its program drives.
+    Step,
+    /// A callback of the session's read.
+    Callback,
+}
+
+/// How long the group's socket is full, in microseconds: past every wait of a put, which so ends
+/// however long it goes on.
+const FULL_US: u64 = 60_000_000;
+
+/// A blocking put is held for `wait_before_close` and no longer, whatever the session does beside its
+/// wait: its JOINs and KeepAlives, due sooner than the wait ends or later, refused by the full socket or
+/// taken by one that has room for no more than they are. One made where nothing waits, on the thread
+/// that steps the session or in a callback of its read, is refused at once. Turned red by anything but
+/// bytes of the program's the full one took that begins its rest anew.
+#[test]
+fn no_step_of_the_session_holds_a_blocking_put_past_its_limit() {
+    const SEED: u64 = 0x5eed_0001;
+    let kept = Scene::kept(SEED, 1);
+    let mut red = Vec::new();
+    for limit_us in [500_000, 1_000_000, 2_000_000, 4_000_000, 5_000_000] {
+        for (join_ms, lease_ms) in [(250, 60_000), (2_500, 10_000), (60_000, 180_000)] {
+            for (group, link) in [
+                (Some(0), false),
+                (Some(JOIN_FITS), false),
+                (None, true),
+                (Some(0), true),
+                (Some(JOIN_FITS), true),
+            ] {
+                for from in [From::Thread, From::Step, From::Callback] {
+                    let scene = Scene::of(SEED, 1, |config| {
+                        config.tx_queue.wait_before_close_us = limit_us;
+                        config.tx_queue.expiry_keeps_session = true;
+                        config.groups[0].profile.join_interval_ms = join_ms;
+                        config.groups[0].profile.lease_ms = lease_ms;
+                    });
+                    if link {
+                        scene.fill_links();
+                        for _ in 0..kept {
+                            assert_eq!(scene.put(CongestionControl::Block), (Ok(0), 0));
+                        }
+                    }
+                    if let Some(fits) = group {
+                        scene.sim.fill_group_refusing(GROUP_AT, fits, FULL_US);
+                    }
+                    let (sent, took) = scene.put_from(from);
+                    let due = if from == From::Thread { limit_us } else { 0 };
+                    if sent.is_ok() || !(due..=due + LOOK_US).contains(&took) {
+                        red.push(format!(
+                            "{limit_us} us, a JOIN each {join_ms} ms of {lease_ms}, group {group:?}, \
+                             link {link}, {from:?}: {took} us, {sent:?}"
+                        ));
+                    }
+                    SessionDrive::close(&*scene.member);
+                }
+            }
+        }
+    }
+    assert!(red.is_empty(), "{}", red.join("\n"));
+}
+
+/// The bytes a full group's socket still takes in one datagram: a JOIN, and no put of the scene.
+const JOIN_FITS: usize = 512;
 
 /// A blocking put waits `wait_before_close` in all for peers that take nothing: for the group, for a
 /// link, and for the group beside one link or three of them, whether the links end with the wait or
@@ -101,7 +219,7 @@ fn a_blocking_put_waits_for_a_full_group_and_full_links_together() {
                     assert_eq!(scene.put(CongestionControl::Block), (Ok(0), 0), "{case}");
                 }
                 if group_full {
-                    scene.sim.fill_group_refusing(GROUP_AT, u64::MAX);
+                    scene.sim.fill_group_refusing(GROUP_AT, 0, FULL_US);
                 }
                 let (sent, took) = scene.put(CongestionControl::Block);
                 assert!(sent.is_err(), "CONTROL: {case}: no room, {sent:?}");
@@ -134,7 +252,7 @@ fn a_droppable_put_waits_for_a_full_group_and_full_links_together() {
                 assert_eq!(scene.put(CongestionControl::Block), (Ok(0), 0), "{case}");
             }
             if group_full {
-                scene.sim.fill_group_refusing(GROUP_AT, u64::MAX);
+                scene.sim.fill_group_refusing(GROUP_AT, 0, FULL_US);
             }
             let (sent, took) = scene.put(CongestionControl::Drop);
             assert!(

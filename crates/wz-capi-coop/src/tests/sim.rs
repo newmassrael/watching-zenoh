@@ -536,6 +536,8 @@ struct GroupSends {
     /// non-blocking send is. A socket of no such link holds its sender until it takes the
     /// datagram, as a host's blocking send does.
     refuses: bool,
+    /// The bytes of the longest datagram a full one still takes.
+    fits: usize,
 }
 
 /// The network's state: the datagrams waiting at each bound end, the handle each end is waited
@@ -3983,19 +3985,24 @@ impl<const RESOLVES: bool> WorldSocket<RESOLVES> {
     pub(super) fn send_to_group_of(&self, group: SocketAddr, refuses: bool) {
         uncounted(|| {
             let mut state = self.net.state();
-            state.senders.insert(self.id, GroupSends { group, refuses });
+            let sends = GroupSends {
+                group,
+                refuses,
+                fits: 0,
+            };
+            state.senders.insert(self.id, sends);
         });
     }
 
-    /// Whether the socket takes a datagram for its group now. A socket that holds its sender spends
+    /// Whether the socket takes a datagram of `bytes` for its group now. A socket that holds its sender spends
     /// the world's clock until the group has room.
     #[cfg(feature = "group")]
-    fn takes_for_group(&self) -> bool {
+    fn takes_for_group(&self, bytes: usize) -> bool {
         let Some(sender) = self.net.state().senders.get(&self.id).copied() else {
             return true;
         };
         let full = || self.net.state().group_is_full(sender.group);
-        if full() {
+        if full() && bytes > sender.fits {
             if sender.refuses {
                 return false;
             }
@@ -4031,7 +4038,7 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
 
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), SocketRefused> {
         #[cfg(feature = "group")]
-        if !self.takes_for_group() {
+        if !self.takes_for_group(bytes.len()) {
             return Err(SocketRefused::Datagram(DatagramLoss::NoRoom));
         }
         #[cfg(any(
@@ -7564,8 +7571,8 @@ impl Sim {
         state.full_groups.insert(group, until);
     }
 
-    /// [`Self::fill_group_for`], each datagram refused at once and none held in its send, as a host's
-    /// socket answers that it has no room (`EAGAIN`).
+    /// [`Self::fill_group_for`], each datagram longer than `fits` refused at once and
+    /// none held in its send, as a host's socket answers that it has no room (`EAGAIN`).
     #[cfg(all(
         feature = "group",
         feature = "push",
@@ -7574,13 +7581,13 @@ impl Sim {
         wz_face_places,
         wz_peer_progress
     ))]
-    pub(super) fn fill_group_refusing(&self, group: SocketAddr, us: u64) {
+    pub(super) fn fill_group_refusing(&self, group: SocketAddr, fits: usize, us: u64) {
         self.fill_group_for(group, us);
         let mut state = self.net.state();
         let senders = state.senders.values_mut();
         senders
             .filter(|sender| sender.group == group)
-            .for_each(|sender| sender.refuses = true);
+            .for_each(|sender| (sender.refuses, sender.fits) = (true, fits));
     }
 
     /// [`Self::fill_group_for`], until the group is given its room back.
