@@ -5131,6 +5131,7 @@ impl State {
         if self.global_pending_queries == 0 || !reached {
             return false;
         }
+        let patience_ms = self.patience_ms;
         let (sources, mut out) = self.parts();
         let Some(Met {
             tag,
@@ -5144,12 +5145,17 @@ impl State {
         if made && matches!(source, SourceKey::Sequenced(_)) {
             out.start_job(state, tag);
         }
-        if !state.marks.has(SourceState::ANSWERS) {
+        // One that goes on already, its node having given all of its answer, is brought nothing more.
+        let goes_on = state.delivers() && !state.behind(source.order(), true);
+        if !goes_on && !state.marks.has(SourceState::ANSWERS) {
             match state.owed {
                 Owes::Every => {}
                 // Counted beside the gets of its own that are out.
                 Owes::Nothing => {
                     state.owed = Owes::Every;
+                    if state.pending_queries == 0 {
+                        state.owed_by = (now_ms as u32).wrapping_add(patience_ms);
+                    }
                     state.pending_queries += 1;
                 }
                 // One of its own is asked again, by an instant of its own.
@@ -5177,9 +5183,16 @@ impl State {
     }
 
     /// The source `tag` names, if its history waits for every publisher's to bring it: to be asked for
-    /// by itself, the count it waited by the asking's ([`Self::recovery_ended`]).
+    /// by itself, the count it waited by the asking's ([`Self::recovery_ended`]), and within how many
+    /// milliseconds of `now_ms`. What it holds back waited for the others already, so that is what they
+    /// left of a get's time, and an eighth of one at the least, in which a node that answers does.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    pub(super) fn take_detected(&mut self, tag: SourceTag) -> Option<SourceKey> {
+    pub(super) fn take_detected(
+        &mut self,
+        tag: SourceTag,
+        now_ms: u64,
+    ) -> Option<(SourceKey, u32)> {
+        let patience_ms = self.patience_ms;
         let (source, state) = self.sources.tagged_mut(tag)?;
         if state.owed != Owes::Every {
             return None;
@@ -5187,7 +5200,13 @@ impl State {
         state.owed = Owes::Nothing;
         // It is asked for more than the gets out before it.
         state.attempt.rest();
-        Some(source.clone())
+        let within_ms = if state.held.len() == 0 {
+            patience_ms
+        } else {
+            let left_ms = instant(state.owed_by, now_ms).saturating_sub(now_ms) as u32;
+            left_ms.max(patience_ms / 8)
+        };
+        Some((source.clone(), within_ms))
     }
 
     /// The node `node` is reached by a new link, where none reached it: each of its sources came
