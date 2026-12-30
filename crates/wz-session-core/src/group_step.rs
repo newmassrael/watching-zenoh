@@ -1239,7 +1239,11 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         let chains = &mut *parts.chains;
         // The reads' records let the lock go, and the step's end reads the table, the chains and the
         // due under it.
-        let events = Held::of(events);
+        let mut events = Held::of(events);
+        // The JOIN of this step left ahead of an ask no JOIN of a member calls for.
+        if table.get(events.hold()).takes_ask() {
+            events.event(IterationEvent::MulticastPeerReturned);
+        }
         // A member met in the reads is answered with a JOIN at the next step, one for all of them,
         // where the hand of its arrival sent none (`MulticastDispatcher::take_owed_join`), or
         // one met again once the last is old enough, under a holder whose own sends do not lose
