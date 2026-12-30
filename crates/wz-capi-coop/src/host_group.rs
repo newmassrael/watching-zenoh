@@ -36,6 +36,7 @@ use wz_runtime_posix::multicast::{
     bind_link, HostGroupTransport, Loopback, MulticastError, SocketConfig,
 };
 use wz_session_core::group_locator::{GroupLocator, UdpGroup, IFACE_AUTO};
+use wz_session_core::link::HeapRefused;
 #[cfg(feature = "multicast-loopback")]
 use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::policy::{MulticastLinkRequiresIface, SessionPolicy};
@@ -201,12 +202,8 @@ fn join<S: MulticastSocket + 'static, L: RxBytes>(
     let config = config_of(group, groups.link_requires_iface, loopback);
     let link =
         bind_link::<S>(group.group().ip(), port, &config).map_err(|e| refused::<S>(group, e))?;
-    // Kept here, before the halves are made, so they are made in the result the joiner answers
-    // and not moved out of one and into another.
     #[cfg(feature = "group-port-kept")]
-    if let Some(joined) = keeps {
-        joined.keep(link.group.port());
-    }
+    let bound = link.group.port();
     let mut halves = HostGroupTransport::halves(
         link.read,
         link.write,
@@ -214,7 +211,13 @@ fn join<S: MulticastSocket + 'static, L: RxBytes>(
         rx,
         slots,
         link.destinations,
-    );
+    )
+    .map_err(|HeapRefused| LinkOpenError::NoMemory)?;
+    // Nothing refuses the join from here.
+    #[cfg(feature = "group-port-kept")]
+    if let Some(joined) = keeps {
+        joined.keep(bound);
+    }
     halves.receive.stand_on(link.stands);
     Ok(halves)
 }

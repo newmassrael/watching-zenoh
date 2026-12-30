@@ -3261,6 +3261,7 @@ impl OpenKeyIds {
         let forms = self.at_open.forms_under(policy, endpoints.rows());
         let forms = forms.map_err(|refused| {
             OpenError::KeyWireForm(match refused {
+                KeyIdsRefused::NoRoom => return OpenError::HeapRefused,
                 KeyIdsRefused::DuplicateLink { .. } => KeyWireFormRefused::LinkStatedTwice,
                 KeyIdsRefused::OnUseNotCarried => KeyWireFormRefused::NotInBuild,
                 KeyIdsRefused::GroupsWithoutDictionary => KeyWireFormRefused::NoDictionaryForGroups,
@@ -9277,6 +9278,14 @@ fn start_refusal(refused: os::ThreadRefused) -> ReadTaskStartRefused {
         os::ThreadRefused::NoRoom => ReadTaskStartRefused::NoRoom,
         os::ThreadRefused::NoThread => ReadTaskStartRefused::NoThread,
     }
+}
+
+/// What a start of a session's read answers for an owner of its faces that was not made.
+#[cfg(wz_owners)]
+fn owner_refusal(refused: os::ThreadRefused) -> ReadTaskStartRefused {
+    #[cfg(feature = "task-attributes")]
+    let refused = os::AttributeRefused::from(refused);
+    start_refusal(refused)
 }
 
 /// The bit of the engine's run of read tasks that says one runs in it (`Session::reader_run`).
@@ -18955,6 +18964,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(all(feature = "grow-with-peers", feature = "reassembly-router"))]
                 policy,
                 clock: &clock,
+                #[cfg(all(feature = "time-base", not(feature = "threads")))]
+                clock_told: links_word.is_some() || config.clock_moves.is_some(),
                 handles,
                 ahead,
             },
@@ -19016,24 +19027,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_leaders)]
         let entropy =
             unsafe { SessionEntropy::<SharedCount>::placed_drawn_beside(entropy, entropy_at) };
-        // SAFETY: the reserve kept the rooms where the engine keeps them, for its life.
-        #[cfg(any(feature = "threads", feature = "time-base"))]
-        let rooms = unsafe { &(*at).engine.rooms };
-        // The session's one wake (`EngineHalf::wake`), the one its reader's seat waits on, taken with
-        // the session's other holds wherever another thread can cause the session work: a get asked
-        // from another thread wakes its wait through the ledger, and a clock the program moves
-        // wakes it by its word.
-        #[cfg(feature = "threads")]
-        let wake = rooms.waits().wake();
         // SAFETY: the owner is a field of the session's state declared before its wake
         // (`EngineHalf::port_wake`), and a local declared after it until it is written there.
         #[cfg(all(
             feature = "threads",
             any(feature = "quic", all(feature = "listen", feature = "serial-host"))
         ))]
-        let port_wake = wake.as_ref().map(|wake| unsafe { PortWakeOwner::of(wake) });
-        #[cfg(all(feature = "time-base", not(feature = "threads")))]
-        let wake = time.as_ref().and_then(|_| rooms.waits().wake());
+        let port_wake = unsafe {
+            // The reserve kept the wake where the engine keeps it, for its life.
+            let wake = (*at).engine.wake.as_ref();
+            wake.map(|wake| PortWakeOwner::of(wake))
+        };
         // SAFETY: `at` is the place of the state beside the lock, valid for writes of a state that
         // stays there, and so is each field below, written once, here, and read by nothing before the
         // build (`Self::build_over`).
@@ -19062,8 +19066,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 any(feature = "quic", all(feature = "listen", feature = "serial-host"))
             ))]
             addr_of_mut!((*at).engine.port_wake).write(port_wake);
-            #[cfg(any(feature = "time-base", feature = "threads"))]
-            addr_of_mut!((*at).engine.wake).write(wake);
             #[cfg(feature = "scout-answer")]
             addr_of_mut!((*at).engine.scout_answer).write(scout_answer);
             #[cfg(feature = "routing-namespace")]
@@ -28757,8 +28759,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_owners))]
         let _ = apart;
         #[cfg(wz_owners)]
-        if pooled && !self.open_owners() {
-            return Err(ReadTaskStartRefused::NoThread);
+        if pooled {
+            self.open_owners().map_err(owner_refusal)?;
         }
         // The owners stand for a session that gives them faces, which this one does no more.
         #[cfg(all(wz_owners, feature = "task-attributes"))]
@@ -34863,7 +34865,8 @@ mod clock_moves_tests {
     )]
     fn a_wait_for_the_next_dial_ends_at_the_word_that_the_clock_moved() {
         // Made before the word, so the word's clone of its waker goes first.
-        let wake = host::Waits.wake().expect("the host makes a wake");
+        let wake = host::Waits.wake().ok().flatten();
+        let wake = wake.expect("the host makes a wake");
         // SAFETY: the time base reads no context, and its storage is never taken back.
         let word: ClockMovesWord = unsafe {
             wz_node_time::time_base::over_calls(
@@ -34907,7 +34910,8 @@ mod clock_moves_tests {
         ignore = "the host's wait is poll(2), which the interpreter does not make"
     )]
     fn the_sessions_wake_joins_a_wait_or_a_moved_clock_bounds_it_at_a_look() {
-        let wake = host::Waits.wake().expect("the host makes a wake");
+        let wake = host::Waits.wake().ok().flatten();
+        let wake = wake.expect("the host makes a wake");
         assert_eq!(
             wake_beside(9_000, true, Some(wake.on())),
             (9_000, Some(LinkWait::input(wake.on())))

@@ -134,7 +134,11 @@ fn the_stacks_wait_moves_what_it_found_ready_to_the_front() {
 #[test]
 fn a_stacks_wake_ends_the_wait_beside_it_and_is_quiet_after() {
     let quiet = socket();
-    let wake = PosixWaits.wake().expect("the host makes a wake");
+    let wake = PosixWaits
+        .wake()
+        .ok()
+        .flatten()
+        .expect("the host makes a wake");
     let set = [on(&quiet), LinkWait::input(wake.on())];
     assert_eq!(ready_now(&set), 0, "CONTROL: nothing woke it");
     // SAFETY: the thread that takes the waker is joined before the wake is dropped.
@@ -156,7 +160,11 @@ fn a_stacks_wake_ends_the_wait_beside_it_and_is_quiet_after() {
 #[test]
 fn a_wake_the_wait_did_not_find_ready_keeps_its_word() {
     let quiet = socket();
-    let wake = PosixWaits.wake().expect("the host makes a wake");
+    let wake = PosixWaits
+        .wake()
+        .ok()
+        .flatten()
+        .expect("the host makes a wake");
     let mut set = vec![on(&quiet); NAMED];
     set.push(LinkWait::input(wake.on()));
     wake.wake();
@@ -177,7 +185,11 @@ fn a_wake_the_wait_did_not_find_ready_keeps_its_word() {
 #[test]
 fn a_wait_reads_the_ready_wake_and_no_socket_beside_it() {
     let (ready, sender) = (socket(), socket());
-    let wake = PosixWaits.wake().expect("the host makes a wake");
+    let wake = PosixWaits
+        .wake()
+        .ok()
+        .flatten()
+        .expect("the host makes a wake");
     sender.send_to(ready.local(), b"data").expect("a send");
     // The datagram has arrived once a wait on its socket alone ends; nothing reads it.
     PosixWaits.wait(&[on(&ready)], LONG_US);
@@ -208,7 +220,11 @@ fn a_wait_reads_the_ready_wake_and_no_socket_beside_it() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_wakes_clones_count_nothing_and_its_drop_closes_its_descriptor() {
-    let wake = PosixWaits.wake().expect("the host makes a wake");
+    let wake = PosixWaits
+        .wake()
+        .ok()
+        .flatten()
+        .expect("the host makes a wake");
     let WaitOn::Wake(read) = wake.on() else {
         panic!("a wake is named as a wake");
     };
@@ -253,7 +269,10 @@ fn a_wakes_clones_count_nothing_and_its_drop_closes_its_descriptor() {
 #[test]
 fn the_hosts_waits_make_the_ready_sets_they_tell() {
     assert!(PosixWaits.makes_ready_sets(), "the host tells a set");
-    assert!(PosixWaits.ready_set().is_some(), "the kernel's set made");
+    assert!(
+        matches!(PosixWaits.ready_set(), Ok(Some(_))),
+        "the kernel's set made"
+    );
 }
 
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
@@ -266,7 +285,11 @@ mod ready_set {
     const LONG_MS: u32 = 3_600_000;
 
     fn set() -> AnySet {
-        PosixWaits.ready_set().expect("the host makes a set")
+        PosixWaits
+            .ready_set()
+            .ok()
+            .flatten()
+            .expect("the host makes a set")
     }
 
     /// Read the datagram `near` holds.

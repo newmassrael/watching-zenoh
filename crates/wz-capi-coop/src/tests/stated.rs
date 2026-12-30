@@ -240,13 +240,17 @@ impl Stated {
         open: impl FnOnce(crate::open_source::OpenInput<'_>) -> R,
     ) -> R {
         use crate::open_source::RowText;
-        let dial: Vec<_> = self.dial.iter().map(|text| RowText::of(text)).collect();
-        let listen: Vec<_> = self.listen.iter().map(|text| RowText::of(text)).collect();
-        let groups: Vec<GroupJoin<&str>> = self
-            .groups
-            .iter()
-            .map(|join| join.with_endpoint(String::as_str))
-            .collect();
+        // The views are the test's, so a heap that refuses the open refuses none of them.
+        let (dial, listen, groups) = super::redial_heap::unrefused(|| {
+            let dial: Vec<_> = self.dial.iter().map(|text| RowText::of(text)).collect();
+            let listen: Vec<_> = self.listen.iter().map(|text| RowText::of(text)).collect();
+            let groups: Vec<GroupJoin<&str>> = self
+                .groups
+                .iter()
+                .map(|join| join.with_endpoint(String::as_str))
+                .collect();
+            (dial, listen, groups)
+        });
         let ahead = places.ahead;
         let places = places.lent();
         let input = crate::open_source::OpenInput::of(

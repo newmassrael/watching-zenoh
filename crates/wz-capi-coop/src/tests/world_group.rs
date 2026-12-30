@@ -25,6 +25,7 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::WhatAmI;
 
+use super::redial_heap::unrefused;
 use super::sim::{SeededEntropy, SetClock, Sim, SimTcpDial, SimUdpSocket, SimWaits};
 use super::{client_config, config_zid};
 use crate::{CoopConfig, EngineHold, Session};
@@ -39,7 +40,7 @@ use crate::{CoopConfig, EngineHold, Session};
 mod last_word;
 
 /// The group every member of the world joins.
-const GROUP: &str = "udp/239.7.7.7:7447#iface=lan7";
+pub(super) const GROUP: &str = "udp/239.7.7.7:7447#iface=lan7";
 
 /// Where the datagrams of [`GROUP`] are sent.
 pub(super) const GROUP_AT: SocketAddr =
@@ -331,7 +332,7 @@ impl<L: RxBytes> GroupJoiner<L> for WorldGroups {
             },
             receive: Receiver {
                 socket: Some(receiver),
-                buf: vec![0; usize::from(u16::MAX)],
+                buf: unrefused(|| vec![0; usize::from(u16::MAX)]),
                 lent: None,
                 kept: false,
                 lan: self.lan,
@@ -424,33 +425,70 @@ fn open_member_by(
     select: impl FnOnce(&mut SessionPolicy),
     key_ids: crate::OpenKeyIds,
 ) -> EngineHold<MemberEngine> {
+    try_open_member_by(sim, groups, id, tune, select, key_ids)
+        .expect("the member joins the world's group")
+}
+
+/// [`open_member_under`], its answer handed back.
+#[cfg(all(
+    feature = "link-dispatch",
+    feature = "group",
+    feature = "listen",
+    feature = "udp-listen",
+    feature = "push",
+    wz_owners
+))]
+pub(super) fn try_open_member(
+    sim: &Sim,
+    host: IpAddr,
+    id: u8,
+    tune: impl FnOnce(&mut crate::tests::Stated),
+    select: impl FnOnce(&mut SessionPolicy),
+) -> Result<EngineHold<MemberEngine>, crate::OpenError> {
+    let groups = WorldGroups::on(host, |_| {});
+    try_open_member_by(sim, groups, id, tune, select, crate::OpenKeyIds::none())
+}
+
+/// [`open_member_by`], its answer handed back.
+fn try_open_member_by(
+    sim: &Sim,
+    groups: WorldGroups,
+    id: u8,
+    tune: impl FnOnce(&mut crate::tests::Stated),
+    select: impl FnOnce(&mut SessionPolicy),
+    key_ids: crate::OpenKeyIds,
+) -> Result<EngineHold<MemberEngine>, crate::OpenError> {
     let host = groups.host;
-    let mut config = client_config()
-        .with(|config| CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(id),
-            ..config
-        })
-        .joining(vec![GroupJoin {
-            endpoint: GROUP.to_owned(),
-            profile: GroupProfile {
-                lease_ms: 10_000,
-                join_interval_ms: 1_000,
-                max_sessions: None,
-                seq_num_res: wz_session_core::policy::SnResolution::Bits32,
-                req_id_res: 0x02,
-                batch_size: 2_048,
-                is_qos: false,
-                compression: false,
-            },
-            is_shm: false,
-            declarations: GroupDeclarations::Entities,
-            slot: wz_session_core::link_restriction::LinkSlot::group(0),
-            loopback: None,
-        }]);
-    tune(&mut config);
-    let mut policy = crate::engine::resolve_policy(&config);
-    select(&mut policy);
+    // The test's own statements, which a heap that refuses the open refuses none of.
+    let (config, policy) = unrefused(|| {
+        let mut config = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(id),
+                ..config
+            })
+            .joining(vec![GroupJoin {
+                endpoint: GROUP.to_owned(),
+                profile: GroupProfile {
+                    lease_ms: 10_000,
+                    join_interval_ms: 1_000,
+                    max_sessions: None,
+                    seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+                    req_id_res: 0x02,
+                    batch_size: 2_048,
+                    is_qos: false,
+                    compression: false,
+                },
+                is_shm: false,
+                declarations: GroupDeclarations::Entities,
+                slot: wz_session_core::link_restriction::LinkSlot::group(0),
+                loopback: None,
+            }]);
+        tune(&mut config);
+        let mut policy = crate::engine::resolve_policy(&config);
+        select(&mut policy);
+        (config, policy)
+    });
     let links: MemberLinks = IpLinks::new(host, SimTcpDial::on(host))
         .counted_by::<crate::LinkCount>()
         .waited_by_owner()
@@ -458,7 +496,6 @@ fn open_member_by(
         .closed()
         .drawing();
     sim.open_over(links, host, config, policy, key_ids)
-        .expect("the member joins the world's group")
 }
 
 /// This node's end of a member's link is the address its stack sends to the group from, as
@@ -928,7 +965,7 @@ fn a_group_joined_again_on_a_socket_of_the_same_number_is_held_anew() {
         let at = faces[0].at;
         PooledSession::owners(&*member).give(at, RowOwner::new(MEMBER, RUN));
         let counts: &'static [AtomicUsize; 2] = Box::leak(Box::default());
-        let set = AnySet::new(Counting(counts));
+        let set = AnySet::try_new(Counting(counts)).expect("the heap has room");
         let mut mine = OwnedRun {
             faces,
             ..OwnedRun::default()

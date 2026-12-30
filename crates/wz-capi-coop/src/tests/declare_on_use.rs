@@ -81,7 +81,9 @@ fn wire_under(
     let router = sim.stand_in(CatchAll::Held);
     let mut at_open = KeyIdsAtOpen::default();
     if let Some(form) = link {
-        at_open.set_link(&format!("udp/{STAND_IN_AT}"), form);
+        at_open
+            .set_link(&format!("udp/{STAND_IN_AT}"), form)
+            .expect("the heap has room");
     }
     let engine = sim.open_keyed_under(sim.config(), policy, OpenKeyIds::new(at_open));
     let unused = engine

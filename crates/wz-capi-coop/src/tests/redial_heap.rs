@@ -48,6 +48,9 @@ thread_local! {
     /// The layout of an allocation the heap refuses on the thread, once, and how many allocations
     /// of that layout it lets through first (`refuse_after`).
     static REFUSED: Cell<Option<(Layout, usize)>> = const { Cell::new(None) };
+    /// The allocations the thread is still given while it counts before one of them is refused,
+    /// while it asks for that ([`refused_at`]).
+    static GIVEN: Cell<Option<usize>> = const { Cell::new(None) };
     /// The longest block the thread took while it counted.
     static LONGEST: Cell<usize> = const { Cell::new(0) };
 }
@@ -132,9 +135,27 @@ impl Counting {
     #[cfg(not(wz_link_pipeline))]
     fn watch(_len: usize, _made: bool) {}
 
+    /// Whether the allocation this thread asks for is the one [`refused_at`] named, refused
+    /// once.
+    fn refuses_this() -> bool {
+        if !COUNTING.try_with(Cell::get).unwrap_or(false) {
+            return false;
+        }
+        GIVEN
+            .try_with(|given| {
+                let left = given.get();
+                given.set(left.and_then(|left| left.checked_sub(1)));
+                left == Some(0)
+            })
+            .unwrap_or(false)
+    }
+
     /// Whether the heap refuses an allocation of `layout` on this thread now: the one
-    /// `refuse_after` named, refused once.
+    /// `refuse_after` or [`refused_at`] named, refused once.
     fn refuses(layout: Layout) -> bool {
+        if Self::refuses_this() {
+            return true;
+        }
         REFUSED
             .try_with(|refused| match refused.get() {
                 Some((named, 0)) if named == layout => {
@@ -188,6 +209,9 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        if Self::refuses_this() {
+            return core::ptr::null_mut();
+        }
         Self::note(new_size);
         // SAFETY: the caller's contract of `GlobalAlloc::realloc`, handed on.
         let place = unsafe { System.realloc(ptr, layout, new_size) };
@@ -304,6 +328,26 @@ pub(crate) fn refusal_owed() -> bool {
     REFUSED.with(|refused| refused.take().is_some())
 }
 
+/// The bytes of the heap this thread holds once `f` has run ([`held_after`]), the allocation it
+/// makes after `given` others refused and every other given, and whether `f` asked for that many:
+/// a caller that counts `given` up from 0 until it was not reached has met each allocation of
+/// `f` refused alone. One an infallible door asks for ends the test's program.
+#[cfg(feature = "link-dispatch")]
+pub(crate) fn refused_at(given: usize, f: impl FnOnce()) -> (i64, bool) {
+    GIVEN.with(|left| left.set(Some(given)));
+    let held = held_after(f);
+    (held, GIVEN.with(Cell::take).is_none())
+}
+
+/// What `f` returns, none of what it allocates refused by a [`refused_at`] around it: what a test
+/// states an open with is the test's, while the bytes it takes and gives back stay counted.
+pub(crate) fn unrefused<T>(f: impl FnOnce() -> T) -> T {
+    let given = GIVEN.with(Cell::take);
+    let out = f();
+    GIVEN.with(|left| left.set(given));
+    out
+}
+
 /// What `f` returns, with what it allocates on this thread left out of the count of a
 /// [`counted`] around it: the work of the simulated world (`tests::sim`), which stands in for a
 /// network and a peer, is not the work of the session a test counts.
@@ -378,7 +422,7 @@ impl LinkWaits for KeptWaits {
         self.inner.wait_room(on, timeout_us)
     }
 
-    fn wake(&self) -> Option<Self::Wake> {
+    fn wake(&self) -> Result<Option<Self::Wake>, wz_session_core::link::HeapRefused> {
         self.inner.wake()
     }
 
@@ -1283,4 +1327,160 @@ fn an_endpoints_keepalives_a_tick_spends_the_lease_with_are_refused_before_a_dia
         matches!(refused, Some(OpenError::Unreachable(_))) && dials > 0,
         "CONTROL: three go on to the dial: {refused:?}, {dials} dials"
     );
+}
+
+/// Each allocation of an open refused alone, at every form of an open: the open is made whole
+/// without it, or is refused as the heap's with every byte it took given back. The forms are a
+/// stream and a datagram link dialled, a port of each listened on, and a group joined, each as the
+/// config's defaults leave it and with the links' tasks stated; the CONTROL is the open whose every
+/// allocation is given, the last of each form. Turned red by an open that takes a block of the heap
+/// by a door that ends the program, that answers a refusal of the heap by another name, or that
+/// keeps a block past its refusal.
+#[cfg(all(
+    feature = "link-dispatch",
+    feature = "group",
+    feature = "listen",
+    feature = "udp-listen",
+    feature = "push",
+    wz_owners
+))]
+#[test]
+fn an_open_is_whole_or_refused_as_the_heaps_at_each_allocation_refused_alone() {
+    use super::sim::{Sim, SESSION_HOST, STAND_IN_AT};
+    use super::ROUTER_ZID;
+    use std::num::NonZeroUsize;
+    use wz_session_core::link_settings::{LinkSettings, LinkStatements, PathTasks};
+    use wz_session_core::policy::ConcurrentReads;
+
+    const TASKS: PathTasks = PathTasks {
+        receive: true,
+        dispatch_bytes: NonZeroUsize::new(4_096),
+        ..PathTasks::NONE
+    };
+    let stated = |endpoint: &str| {
+        let mut statements = LinkStatements::new();
+        statements
+            .state_path("p", &[endpoint], LinkSettings::default(), TASKS)
+            .expect("a path of one endpoint");
+        statements
+    };
+    let policy_of = |config: &crate::tests::Stated, tasks: bool| {
+        let mut policy = crate::engine::resolve_policy(config);
+        if tasks {
+            policy
+                .select_concurrent_reads(ConcurrentReads::On)
+                .expect("a build with link-dispatch admits concurrent-reads on");
+        }
+        policy
+    };
+    type Form<'f> = (
+        &'f str,
+        &'f dyn Fn(&Sim, bool, usize) -> (Option<OpenError>, i64, bool),
+    );
+    let unicast = |sim: &Sim, dials: bool, endpoint: &str, tasks: bool, given: usize| {
+        let mut answer = None;
+        let (held, reached) = refused_at(given, || {
+            let (config, policy) = unrefused(|| {
+                let config = match dials {
+                    true => client_config().dial([endpoint.to_owned()]),
+                    false => client_config()
+                        .with(|config| CoopConfig {
+                            whatami: wz_session_core::WhatAmI::Peer,
+                            ..config
+                        })
+                        .listen(vec![endpoint.to_owned()]),
+                };
+                let config = match tasks {
+                    true => config.stating(stated(endpoint)),
+                    false => config,
+                };
+                let policy = policy_of(&config, tasks);
+                (config, policy)
+            });
+            answer = sim
+                .open_ip_keyed(SESSION_HOST, config, policy, OpenKeyIds::none())
+                .err();
+        });
+        (answer, held, reached)
+    };
+    let dial = |sim: &Sim, tasks: bool, given: usize| {
+        let _router = uncounted(|| sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None));
+        unicast(sim, true, &format!("tcp/{STAND_IN_AT}"), tasks, given)
+    };
+    let dial_datagram = |sim: &Sim, tasks: bool, given: usize| {
+        let _router = sim.stand_in(CatchAll::None);
+        unicast(sim, true, &format!("udp/{STAND_IN_AT}"), tasks, given)
+    };
+    let listen = |sim: &Sim, tasks: bool, given: usize| {
+        unicast(
+            sim,
+            false,
+            &format!("tcp/{SESSION_HOST}:7447"),
+            tasks,
+            given,
+        )
+    };
+    let listen_datagram = |sim: &Sim, tasks: bool, given: usize| {
+        unicast(
+            sim,
+            false,
+            &format!("udp/{SESSION_HOST}:7447"),
+            tasks,
+            given,
+        )
+    };
+    let join = |sim: &Sim, tasks: bool, given: usize| {
+        let mut answer = None;
+        let tune = |config: &mut crate::tests::Stated| {
+            if tasks {
+                let joins = core::mem::replace(config, client_config());
+                *config = joins.stating(stated(super::world_group::GROUP));
+            }
+        };
+        let select = |policy: &mut SessionPolicy| {
+            if tasks {
+                policy
+                    .select_concurrent_reads(ConcurrentReads::On)
+                    .expect("a build with link-dispatch admits concurrent-reads on");
+            }
+        };
+        let (held, reached) = refused_at(given, || {
+            answer = super::world_group::try_open_member(sim, SESSION_HOST, 1, tune, select).err();
+        });
+        (answer, held, reached)
+    };
+    let forms: [Form<'_>; 5] = [
+        ("a group joined", &join),
+        ("a stream dialled", &dial),
+        ("a datagram link dialled", &dial_datagram),
+        ("a stream port listened on", &listen),
+        ("a datagram port listened on", &listen_datagram),
+    ];
+    for (name, open) in forms {
+        for tasks in [false, true] {
+            let whole = (0..).find(|&given| {
+                let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+                let (answer, held, reached) = open(&sim, tasks, given);
+                let at = format!("{name}, tasks {tasks}, allocation {given}");
+                if !reached {
+                    assert_eq!(answer, None, "CONTROL: {at}: every allocation given");
+                } else if let Some(refused) = answer {
+                    assert!(
+                        matches!(
+                            refused,
+                            OpenError::HeapRefused
+                                | OpenError::Arena(crate::arena::ArenaRefused::NoMemory { .. })
+                        ),
+                        "{at}: {refused:?}"
+                    );
+                    assert_eq!(held, 0, "{at}: the open left bytes of the heap held");
+                }
+                !reached
+            });
+            assert!(
+                whole.is_some_and(|given| given > 0),
+                "{name}: nothing asked"
+            );
+        }
+    }
 }

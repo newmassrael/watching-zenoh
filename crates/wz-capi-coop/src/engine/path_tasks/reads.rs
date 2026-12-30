@@ -14,9 +14,9 @@
 //! the face. Where the session's stack makes no readiness sets the session runs no path's receive
 //! task, and its read reads every link.
 
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use wz_runtime_coop::kept::Shared;
 use wz_runtime_coop::session_drive::{AnySet, LinkWaits, WaitOn};
 
 use super::super::leader_seat::LentSet;
@@ -25,6 +25,7 @@ use super::super::{lock, ClockSource, CoopLinks, EngineCallbacks, Session};
 use super::{PathTask, PathTaskTable, MOST_PATH_TASKS};
 use crate::atomic::Ordering;
 use wz_platform::os;
+use wz_session_core::link::HeapRefused;
 
 /// The most faces one wait of a path's set answers: one that finds more answers the rest at the
 /// next, which finds them ready at once.
@@ -43,7 +44,7 @@ pub(super) struct ReadHeld {
     /// the task's own thread lets go of, from below the turn that holds that list.
     faces: Vec<Owned>,
     /// The task's readiness set, made at its first start and kept for the session's life.
-    pub(super) set: Option<Arc<AnySet>>,
+    pub(super) set: Option<Shared<AnySet>>,
 }
 
 impl PathTaskTable {
@@ -89,19 +90,24 @@ const fn member_of(task: usize) -> usize {
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
-    /// The set of a path's receive task, made at its first start where the stack makes one.
-    pub(super) fn path_set(&self, held: &mut ReadHeld) -> Option<Arc<AnySet>> {
+    /// Make the set of a path's receive task at its first start: refused where the heap has no room
+    /// for it, or the stack makes none.
+    pub(super) fn path_set(&self, held: &mut ReadHeld) -> Result<(), os::ThreadRefused> {
         if held.set.is_none() {
-            held.set = LinkWaits::ready_set(self.rooms.waits()).map(Arc::new);
+            let made = LinkWaits::ready_set(self.rooms.waits())
+                .map_err(|HeapRefused| os::ThreadRefused::NoRoom)?
+                .ok_or(os::ThreadRefused::NoThread)?;
+            let set = Shared::try_boxed(made).map_err(|_| os::ThreadRefused::NoRoom)?;
+            held.set = Some(set);
         }
-        held.set.clone()
+        Ok(())
     }
 
     /// Give the face of row `at`, whose link's own entry of a wait is `on`, to the receive task
     /// of its path where its link stands at an endpoint a path's receive task reads: `None` where
     /// none does, the face then the pool's to have; `Some(false)` where no body of the task takes
     /// faces in the run `run`, the face then the seat's: a body of a run that is over is given
-    /// none, whatever it still does. The task has its set hold the link as it takes the face in, as
+    /// none, whatever it still does; nor is one the heap has no room to give. The task has its set hold the link as it takes the face in, as
     /// it alone does: the number of a socket its turn closed may be the new link's, and the set lets
     /// go of the ended one after that turn. Its caller holds the reader's lock,
     /// under which `run` is the run now, and wakes the task (`Session::give_owner`).
@@ -117,8 +123,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.shut().is_some() {
             return Some(false);
         }
+        // The task takes in what it was given with no allocation of its list's.
+        let ReadHeld { given, faces, .. } = &mut held.read;
+        if given.try_reserve(1).is_err()
+            || faces.try_reserve(given.len().saturating_add(1)).is_err()
+        {
+            return Some(false);
+        }
         self.owners.give(at, reader);
-        held.read.given.push(Owned {
+        given.push(Owned {
             at,
             on: Some(on),
             link: row.words.gate.link(),
@@ -201,9 +214,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut keys = [0usize; PATH_KEYS];
         let mut found = 0usize;
         loop {
+            let mut back = LentSet::new();
             {
                 let mut held = lock(&path.held);
                 let ReadHeld { given, faces, .. } = &mut held.read;
+                if mine.faces.try_reserve(given.len()).is_err() {
+                    // No room to turn them in: they are the seat's again, which reads them.
+                    for owned in given.drain(..) {
+                        if self.owners.release(owned.at, reader) {
+                            back.lend(owned.at);
+                        }
+                    }
+                }
                 for owned in given.iter_mut() {
                     if owned.on.is_some_and(|on| !set.hold(on, owned.at, false)) {
                         // Asked again at its first turn, which gives the face back where refused.
@@ -213,6 +235,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 faces.extend_from_slice(given);
                 mine.faces.append(given);
             }
+            self.back_owned(back);
             let came = keys.get(..found).unwrap_or_default();
             // What the path's links delivered past its dispatch task's bound is taken in first.
             #[cfg(feature = "link-dispatch")]

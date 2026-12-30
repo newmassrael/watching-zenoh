@@ -1691,11 +1691,12 @@ impl LinkWaits for AppWaits {
 
     // The transport's one wake, which a wait beside it takes when it finds it woken. An image
     // has no thread to park, and no wake to give.
-    fn wake(&self) -> Option<StackWake> {
-        Some(StackWake {
+    fn wake(&self) -> Result<Option<StackWake>, wz_session_core::link::HeapRefused> {
+        let waker = self.wake.stack_waker();
+        Ok(waker.map(|waker| StackWake {
             on: WaitOn::Wake(0),
-            waker: self.wake.stack_waker()?,
-        })
+            waker,
+        }))
     }
 
     // Every wait on the transport's links hands the table the one waker of the transport's wake,
@@ -5272,7 +5273,8 @@ mod tests {
         assert!(waits.wake_beside(&core::task::Waker::from(Arc::clone(&written))));
         let writes = || written.0.load(std::sync::atomic::Ordering::SeqCst);
         let links = waits.wake.waker().expect("the waits' wake").clone();
-        let stack = LinkWaits::wake(&waits).expect("the stack's wake").waker;
+        let stack = LinkWaits::wake(&waits).ok().flatten();
+        let stack = stack.expect("the stack's wake").waker;
         links.wake_by_ref();
         links.wake_by_ref();
         stack.wake_by_ref();
@@ -6789,7 +6791,11 @@ mod tests {
                 let waits = AppWaits::new(transport.clone());
                 let socket =
                     AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
-                let wake = waits.wake().expect("a host's transport makes a wake");
+                let wake = waits
+                    .wake()
+                    .ok()
+                    .flatten()
+                    .expect("a host's transport makes a wake");
                 let set = [
                     LinkWait::input(socket.input_wait().expect("a wait for the owner")),
                     LinkWait::input(wake.on),
@@ -6887,11 +6893,11 @@ mod tests {
                 true
             }
 
-            fn wake(&self) -> Option<StackWake> {
-                Some(StackWake {
+            fn wake(&self) -> Result<Option<StackWake>, wz_session_core::link::HeapRefused> {
+                Ok(Some(StackWake {
                     on: PARKED,
                     waker: core::task::Waker::from(Arc::clone(&self.0)),
-                })
+                }))
             }
         }
 
@@ -6946,7 +6952,7 @@ mod tests {
                 assert_eq!(set[0], program, "found first");
                 let mut buf = [0u8; 8];
                 assert!(matches!(socket.try_recv(&mut buf), Ok(Some(_))));
-                let wake = both.wake().expect("the system's wake");
+                let wake = both.wake().ok().flatten().expect("the system's wake");
                 scope(|threads| {
                     threads.spawn(move || wake.wake());
                     assert_eq!(

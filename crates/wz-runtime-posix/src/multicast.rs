@@ -23,8 +23,6 @@
 //! never waited for, since the wait is the engine's, which steps its groups at their tick.
 
 #[cfg(feature = "host-multicast")]
-use alloc::sync::Arc;
-#[cfg(feature = "host-multicast")]
 use alloc::vec::Vec;
 #[cfg(feature = "host-multicast")]
 use core::ffi::c_int;
@@ -1673,11 +1671,11 @@ pub struct HostGroupTransport<S: MulticastSocket, L: RxBytes = ByteBuf> {
 /// (`io/zenoh-transport/src/multicast/link.rs` @ `tracing::debug!("TX task failed: {}", e);`).
 #[cfg(feature = "host-multicast")]
 #[derive(Clone)]
-struct Carrier(Arc<Shared>);
+struct Carrier(CarrierHold);
 
 /// What a group's two halves share ([`Carrier`]).
 #[cfg(feature = "host-multicast")]
-struct Shared {
+struct Carried {
     /// Whether the link carries.
     up: AtomicBool,
     /// The number of the group's send socket.
@@ -1690,24 +1688,35 @@ wz_runtime_coop::with_heap_link_seams! {
 /// (`MulticastSocket::leave_by`); `None` for a socket of no host.
 #[cfg(feature = "host-multicast")]
 type SenderNumber = Option<crate::group::SocketNumber>;
+
+/// How each of a group's two halves holds what they share.
+#[cfg(feature = "host-multicast")]
+type CarrierHold = wz_runtime_coop::kept::Shared<Carried>;
 }
 
 wz_runtime_coop::without_heap_link_seams! {
 /// See the heap profile's form: a build that makes no half that receives opens none again.
 #[cfg(feature = "host-multicast")]
 type SenderNumber = PhantomData<()>;
+
+/// See the heap profile's form: none is made here.
+#[cfg(feature = "host-multicast")]
+type CarrierHold = &'static Carried;
 }
 
 #[cfg(feature = "host-multicast")]
 impl Carrier {
     // Made where the two halves are, in the heap profile alone.
     wz_runtime_coop::with_heap_link_seams! {
-        /// The carrier of a group just joined, sent to by the socket of the number `sender`.
-        fn up(sender: SenderNumber) -> Self {
-            Self(Arc::new(Shared {
+        /// The carrier of a group just joined, sent to by the socket of the number `sender`, or the
+        /// heap's refusal of the memory the halves share.
+        fn up(sender: SenderNumber) -> Result<Self, wz_session_core::link::HeapRefused> {
+            CarrierHold::try_boxed(Carried {
                 up: AtomicBool::new(true),
                 sender,
-            }))
+            })
+            .map(Self)
+            .map_err(|_| wz_session_core::link::HeapRefused)
         }
 
         /// The number of the group's send socket ([`SenderNumber`]).
@@ -2366,7 +2375,8 @@ wz_runtime_coop::with_heap_link_seams! {
         /// take several datagrams in one call reads at once ([`crate::group::GROUP_RX_SLOTS`]), and
         /// a datagram longer than its slot is told cut by the socket and dropped unread. Each half
         /// is made where the result holds it: a half made apart and moved in is a copy of the whole
-        /// receive state.
+        /// receive state. Refused where the heap had no room for what the two halves share, both
+        /// sockets closed.
         pub fn halves(
             read: S,
             write: S,
@@ -2374,11 +2384,14 @@ wz_runtime_coop::with_heap_link_seams! {
             rx: GroupRx<Vec<u8>, L>,
             slots: usize,
             destinations: Destinations,
-        ) -> wz_runtime_coop::group_transport::GroupHalves<Self> {
+        ) -> Result<
+            wz_runtime_coop::group_transport::GroupHalves<Self>,
+            wz_session_core::link::HeapRefused,
+        > {
             let own = write.local();
             let waits = waits_apart_from(&read, own);
-            let carrier = Carrier::up(write.number());
-            wz_runtime_coop::group_transport::GroupHalves {
+            let carrier = Carrier::up(write.number())?;
+            Ok(wz_runtime_coop::group_transport::GroupHalves {
                 receive: HostGroupReceive::of(
                     read,
                     own,
@@ -2393,7 +2406,7 @@ wz_runtime_coop::with_heap_link_seams! {
                     carrier,
                     receive: PhantomData,
                 },
-            }
+            })
         }
     }
 
@@ -2725,7 +2738,8 @@ wz_runtime_coop::with_heap_link_seams! {
                 rx,
                 1,
                 sockets.destinations,
-            ))
+            )
+            .expect("the heap has room"))
         };
         let GroupHalves { transport: at, receive: mut a } = link(first, 0)?;
         let port = at.group().port();
@@ -2822,7 +2836,8 @@ wz_runtime_coop::with_heap_link_seams! {
             rx,
             1,
             destinations,
-        );
+        )
+        .expect("the heap has room");
         let plain = SocketConfig {
             iface,
             loopback: HEARD_ON_THIS_HOST,
@@ -4537,7 +4552,7 @@ mod tests {
                     SocketAddr::from((own, 7_700)),
                     (GroupRx::<Vec<u8>>::lent_or_own(None, || alloc::vec![0; 1]), 1),
                     Destinations::unjudged(),
-                    Carrier::up(Some(sender)),
+                    Carrier::up(Some(sender)).expect("the heap has room"),
                     false,
                 );
                 half.stand_on(Some(Stands {
@@ -4988,6 +5003,7 @@ mod tests {
         ) -> GroupHalves<HostGroupTransport<PosixUdpSocket>> {
             let rx = GroupRx::lent_or_own(rx, || alloc::vec![0; UDP_RX_CAPACITY]);
             HostGroupTransport::halves(read, write, to, rx, 1, Destinations::unjudged())
+                .expect("the heap has room")
         }
 
         /// A send the group's socket refuses for good ends the group's link, by `try_send_to_group`
@@ -5364,7 +5380,7 @@ mod tests {
                 write.local(),
                 (GroupRx::<Vec<u8>>::lent_or_own(None, || alloc::vec![0; 64]), 1),
                 Destinations::unjudged(),
-                Carrier::up(None),
+                Carrier::up(None).expect("the heap has room"),
                 false,
             );
             let waits = crate::net::PosixWaits;
@@ -5430,7 +5446,7 @@ mod tests {
                 write.local(),
                 (GroupRx::<Vec<u8>>::lent_or_own(None, || alloc::vec![0; 64]), 1),
                 Destinations::unjudged(),
-                Carrier::up(None),
+                Carrier::up(None).expect("the heap has room"),
                 false,
             );
             let waits = crate::net::PosixWaits;
@@ -5665,7 +5681,9 @@ mod tests {
             let to = read.local();
             let rx = GroupRx::<Vec<u8>>::lent_or_own(None, || alloc::vec![0; 8]);
             let mut link =
-                HostGroupTransport::halves(read, write, to, rx, 1, Destinations::unjudged()).receive;
+                HostGroupTransport::halves(read, write, to, rx, 1, Destinations::unjudged())
+                    .expect("the heap has room")
+                    .receive;
             member.send_to(to, b"longer than eight").expect("sent");
             member.send_to(to, b"member").expect("sent");
             let ready = LinkWait::input(link.input_wait().expect("the joined socket's input"));
@@ -5720,6 +5738,7 @@ mod tests {
                     1,
                     Destinations::of_groups(kept, &[], on),
                 )
+                .expect("the heap has room")
                 .receive;
                 member.send_to(to, b"mine?").expect("sent");
                 let ready = LinkWait::input(link.input_wait().expect("the joined socket's input"));
@@ -5775,7 +5794,7 @@ mod tests {
                     slots,
                 ),
                 Destinations::unjudged(),
-                Carrier::up(None),
+                Carrier::up(None).expect("the heap has room"),
                 false,
             );
             member.send_to(to, b"m1").expect("sent");
@@ -5833,6 +5852,7 @@ mod tests {
             let rx = GroupRx::<Vec<u8>>::lent_or_own(None, || alloc::vec![0; 16 * slots]);
             let mut half =
                 HostGroupTransport::halves(read, write, to, rx, slots, Destinations::unjudged())
+                    .expect("the heap has room")
                     .receive;
             let mut now_us = || 0;
             assert!(

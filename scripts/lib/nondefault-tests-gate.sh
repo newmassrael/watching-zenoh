@@ -246,25 +246,27 @@ a stress run of seconds, run by Layer S with --ignored (3 passed guarded); this 
     # `thread-names`): `#[ignore]`
     # because each sweep starts a process for every point of its call, and the traffic counts read
     # the process's allocations, so a leg of this table would run none of them. Layer S runs the
-    # ten with --ignored on each engine, 10 passed guarded each time.
+    # twelve with --ignored on each engine, 12 passed guarded each time.
     "wz-capi-pico|z_open_meets_a_failed_allocation_at_every_point_of_its_call|\
-a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
+a memory leg of Layer S, run by it with --ignored on each engine (12 passed guarded); this table never passes --ignored"
+    "wz-capi-pico|z_open_over_the_hosts_sockets_meets_a_failed_allocation_at_every_point|\
+a memory leg of Layer S, run by it with --ignored on each engine (12 passed guarded); this table never passes --ignored"
     "wz-capi-pico|z_declare_subscriber_meets_a_failed_allocation_at_every_point_of_its_call|\
-a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
+a memory leg of Layer S, run by it with --ignored on each engine (12 passed guarded); this table never passes --ignored"
     "wz-capi-pico|z_declare_queryable_meets_a_failed_allocation_at_every_point_of_its_call|\
-a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
+a memory leg of Layer S, run by it with --ignored on each engine (12 passed guarded); this table never passes --ignored"
     "wz-capi-pico|z_declare_publisher_meets_a_failed_allocation_at_every_point_of_its_call|\
-a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
+a memory leg of Layer S, run by it with --ignored on each engine (12 passed guarded); this table never passes --ignored"
     "wz-capi-pico|z_put_meets_a_failed_allocation_at_every_point_of_its_call|\
-a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
+a memory leg of Layer S, run by it with --ignored on each engine (12 passed guarded); this table never passes --ignored"
     "wz-capi-pico|z_get_meets_a_failed_allocation_at_every_point_of_its_call|\
-a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
+a memory leg of Layer S, run by it with --ignored on each engine (12 passed guarded); this table never passes --ignored"
     "wz-capi-pico|puts_between_open_sessions_are_counted_for_their_allocations|\
-a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
+a memory leg of Layer S, run by it with --ignored on each engine (12 passed guarded); this table never passes --ignored"
     "wz-capi-pico|gets_between_open_sessions_are_counted_for_their_allocations|\
-a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
+a memory leg of Layer S, run by it with --ignored on each engine (12 passed guarded); this table never passes --ignored"
     "wz-capi-pico|the_left_behind_reading_counts_the_blocks_a_window_made_and_kept|\
-a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
+a memory leg of Layer S, run by it with --ignored on each engine (12 passed guarded); this table never passes --ignored"
     # The pico C ABI's sessions under the model checker (`tests/model_sessions.rs`, behind `model`),
     # the reply channel's waits and the session's time under it, the instruments of the observation
     # plane on its clock and the stream supervisor's task under it: Layer C1mc runs them, each search
