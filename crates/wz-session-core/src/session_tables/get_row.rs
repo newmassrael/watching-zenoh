@@ -269,14 +269,26 @@ const _: () = assert!(
 
 /// The members of a group that owe a get nothing more, by their tags
 /// ([`crate::driver_loop::InPlaceRecord::sender`]): a bit for each of the first rows of the group's
-/// member table, as many as lie in what the get's row had to spare.
+/// member table, as many as lie in what the get's row had to spare ([`MEMBERS_OVER_BYTES`]).
 #[cfg(feature = "session-multicast")]
 #[derive(Clone, Copy)]
-pub(super) struct MembersOver([u8; 3]);
+pub(super) struct MembersOver([u8; MEMBERS_OVER_BYTES]);
+
+/// The bytes a get's row had to spare for the members' bits: beside the chain of the replies it holds
+/// (`storage-profile`) alone one, and more would take the row a word further; else three.
+#[cfg(feature = "session-multicast")]
+pub(super) const MEMBERS_OVER_BYTES: usize = if cfg!(all(
+    feature = "storage-profile",
+    not(feature = "liveliness-get")
+)) {
+    1
+} else {
+    3
+};
 
 #[cfg(feature = "session-multicast")]
 impl MembersOver {
-    pub(super) const NONE: Self = Self([0; 3]);
+    pub(super) const NONE: Self = Self([0; MEMBERS_OVER_BYTES]);
 
     /// The member tagged `sender` owes nothing more. Nothing is kept of a link's peer, tagged 0, or
     /// of a row past the bits.
