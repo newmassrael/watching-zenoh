@@ -469,9 +469,15 @@ fn a_faces_read_stops_at_an_interest_only_where_none_could_be_kept_owed() {
 }
 
 /// A key a peer may name that meets a subscriber on `demo/*`, longer than a session's own are kept
-/// and as long as its peer's are, with `last` its last byte.
+/// where the build reads such a one, with `last` its last byte.
 fn long_key(last: &str) -> &'static str {
-    let filled = wz_session_core::caps::PEER_KEYEXPR_BYTES - "demo/".len() - last.len();
+    use wz_session_core::caps::{MAX_KEYEXPR_BYTES, PEER_KEYS_RUN_LONGER};
+    let len = if PEER_KEYS_RUN_LONGER {
+        3_000
+    } else {
+        MAX_KEYEXPR_BYTES
+    };
+    let filled = len - "demo/".len() - last.len();
     std::format!("demo/{}{last}", "k".repeat(filled)).leak()
 }
 

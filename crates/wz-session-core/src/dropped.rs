@@ -62,8 +62,8 @@ pub enum Dropped {
     /// A message that names its key by this number, which the peer is not known to have said the key
     /// of.
     KeyNumber(crate::wire_id::ExprId),
-    /// A put or a query on a key of this many bytes, named by an id with more after it, past the
-    /// longest a session composes ([`PEER_KEYEXPR_BYTES`](crate::caps::PEER_KEYEXPR_BYTES)).
+    /// A put or a query on a key of this many bytes, named by an id with more after it, for which the
+    /// session's key arena has no room.
     KeyLength(usize),
     /// A put, a query or a reply on a key the session knows whose value or parts it does not read: a
     /// value that lies in shared memory, for a build that maps none, or a part past the longest the
@@ -181,9 +181,8 @@ impl core::fmt::Display for Dropped {
             ),
             Self::KeyLength(len) => write!(
                 f,
-                "dropped a put or a query on a key of {len} bytes, past the longest a session reads \
-                 of a peer, {}",
-                crate::caps::PEER_KEYEXPR_BYTES
+                "dropped a put, a query or a reply on a key of {len} bytes, for which the session's \
+                 keys have no room left (KEY_ARENA_BYTES)"
             ),
             Self::Unread => f.write_str(
                 "dropped a put, a query or a reply it cannot read: its value lies in shared memory \
@@ -556,19 +555,18 @@ mod tests {
         assert!(text.ends_with("that name it are dropped"), "{text}");
     }
 
-    /// A message on a key past the longest a session reads of a peer says how long the key was and
-    /// how long one may be, and is counted with the keys kept no row of. Turned red by a count of its
+    /// A message on a key the session's key arena has no room for says how long the key was and which
+    /// limit bounds them, and is counted with the keys kept no row of. Turned red by a count of its
     /// own, which every face's row would grow by.
     #[test]
-    fn a_message_on_a_key_too_long_names_its_length_and_the_longest() {
+    fn a_message_on_a_key_with_no_room_names_its_length_and_the_limit() {
         let past = Dropped::KeyLength(1025);
         let text = alloc::format!("{past}");
         assert!(
-            text.starts_with("dropped a put or a query on a key of 1025 bytes"),
+            text.starts_with("dropped a put, a query or a reply on a key of 1025 bytes"),
             "{text}"
         );
-        let longest = alloc::format!("{}", crate::caps::PEER_KEYEXPR_BYTES);
-        assert!(text.ends_with(&longest), "{text}");
+        assert!(text.ends_with("(KEY_ARENA_BYTES)"), "{text}");
         #[cfg(feature = "log")]
         {
             let mut log = DroppedLog::default();

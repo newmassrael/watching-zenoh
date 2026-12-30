@@ -48,12 +48,12 @@ impl LimitIds for RuntimeLimits {
 
 impl MaxKeyexprBytesHeld {
     /// Whether a session of this bound keeps a key of `len` bytes a peer declared under an id: one
-    /// it admits of its own, and, where its creator stated none under the build's, one of up to
-    /// [`PEER_KEYEXPR_BYTES`](crate::caps::PEER_KEYEXPR_BYTES). Asked only where the row that keeps
-    /// the key has room for it.
+    /// it admits of its own, and, where its creator stated none under the build's, one of any length
+    /// in a build that reads such keys ([`PEER_KEYS_RUN_LONGER`](crate::caps::PEER_KEYS_RUN_LONGER)).
+    /// Asked only where the row that keeps the key has room for it.
     pub fn admits_peer_key(&self, len: usize) -> bool {
         self.admits(len)
-            || (len <= crate::caps::PEER_KEYEXPR_BYTES
+            || (crate::caps::PEER_KEYS_RUN_LONGER
                 && self.get() == <MaxKeyexprBytes as crate::limit_binding::LimitSpec>::DEFAULT)
     }
 
@@ -61,9 +61,7 @@ impl MaxKeyexprBytesHeld {
     /// its own bound and the build keeps a peer's keys longer than its own.
     #[inline]
     pub fn admits_peer_key_in<P: crate::bounded::Storage>(&self, len: usize) -> bool {
-        self.admits_in::<P>(len)
-            || (const { P::ENFORCES_CAPACITY && crate::caps::PEER_KEYS_RUN_LONGER }
-                && self.admits_peer_key(len))
+        self.admits_in::<P>(len) || (const { P::ENFORCES_CAPACITY } && self.admits_peer_key(len))
     }
 }
 

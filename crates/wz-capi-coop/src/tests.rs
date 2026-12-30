@@ -9651,6 +9651,17 @@ mod dropped;
     wz_peer_progress
 ))]
 mod long_callback;
+// A peer's keys longer than the session's own.
+#[cfg(all(
+    feature = "shared-key-ids",
+    feature = "push",
+    feature = "listen",
+    feature = "declare",
+    feature = "query",
+    feature = "queryable",
+    feature = "liveliness-get"
+))]
+mod long_keys;
 // A read held between its step of a link's end and its look at the loss, for the tests of a send
 // that takes the face's place there.
 #[cfg(all(

@@ -362,16 +362,17 @@ The store is one per session, fixed when it opens: the batch, and past it a head
 session's own bound, `caps::MAX_KEYEXPR_BYTES`, and the longer of a batch and a message rejoined
 from its fragments, `caps::PICO_FRAG_MAX_BYTES`. A key that lies in the Request's own bytes, as one
 written whole does, takes none beside them, whatever its length. One composed of a key the peer
-declared and what the Request says after it takes its own, up to `caps::PEER_KEYEXPR_BYTES`, so a
-Request's room is taken for a key that long, not known before the Request is read. The read is
+declared and what the Request says after it takes its own. How long that is is not known before the
+Request is read, so its room is taken for one of four times the session's own bound, and a longer one
+takes the bytes it is short of past what is kept and taken, where the store has them. The read is
 asked whether it takes another after every record it hands, so the one Request of a batch one read
 is let on to past the batch fits; a longer one, rejoined beside others kept, may find no room.
 
 A Request read behind others kept is never handed before them: it is kept, or left where its link
-holds it, or, its key past the longest the session composes, refused with an Err and never asked
+holds it, or, its key one the session has no room for, refused with an Err and never asked
 of a queryable. The order is of the Requests that name a key: one that names an alias its peer never
-declared is that peer's fault, asks no queryable, and has its Final at once, before what the kept
-ones are answered. The test is
+declared is that peer's fault, asks no queryable, and has an Err and its Final at once, before what
+the kept ones are answered. The test is
 `tests::queryable::queries_behind_one_kept_are_handed_in_their_order_whatever_their_keys_length`.
 
 Several threads may read several links at once (`concurrent-reads`), each let on by the same bytes, so the room of a Request is taken for it

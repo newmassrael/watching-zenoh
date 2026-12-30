@@ -142,6 +142,8 @@ use wz_session_core::filter_verdicts::FilterVerdicts;
 /// One of them, as the take that sent it kept it.
 #[cfg(wz_prepared_puts)]
 use wz_session_core::filter_verdicts::Kept;
+#[cfg(feature = "liveliness")]
+use wz_session_core::key_arena::LentKeys;
 use wz_session_core::key_arena::{KeySpace, KeysLocked};
 #[cfg(feature = "key-set-closed")]
 use wz_session_core::key_catalogue::KeyCatalogue;
@@ -28687,7 +28689,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let row = tables(&core.app).kept_pending_get(get);
                 walk.own_from(row.and_then(|row| row.own_tokens_ahead()));
             }
-            let read = walk.step(&core.app, &core.faces, known);
+            let read = walk.step(&core.app, &core.faces, &LentKeys::from(core.keys), known);
             #[cfg(wz_own_snapshot)]
             if own {
                 let past = walk.own_past().filter(|_| read);
@@ -33732,6 +33734,56 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Ok(None)
             }
         }
+    }
+
+    /// Give back `key`, held in the session's key arena past the hold it was made under, with no lock
+    /// held. A closed session's arena gives no block back.
+    #[cfg(any(
+        feature = "push",
+        feature = "queryable",
+        feature = "query",
+        feature = "liveliness"
+    ))]
+    #[cold]
+    #[inline(never)]
+    fn give_back_key(&self, key: wz_session_core::key_arena::LongKey) {
+        if let Some(core) = self.live() {
+            core.keys_locked().give_back(key);
+        }
+    }
+
+    /// Hand `record` on by `hand`, under `held`, with its key said whole as `key`, the one it names,
+    /// which is past the row a read composes one in: the text lies in the session's key arena, and its
+    /// room is given back once the hand, which lets `held` go, returned. The hold, still held, where the
+    /// record is of a kind no key is said of anew, which nobody was handed.
+    #[cfg(any(feature = "push", feature = "queryable", feature = "query"))]
+    #[cold]
+    #[inline(never)]
+    fn hand_under_key<'h, 'f>(
+        &self,
+        held: LiveCore<'h, L, C, Abi>,
+        key: wz_session_core::key_arena::LongKey,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, 'f>,
+        hand: &mut dyn FnMut(
+            LiveCore<'h, L, C, Abi>,
+            &wz_session_core::driver_loop::InPlaceRecord<'_, 'f>,
+        ),
+    ) -> Option<LiveCore<'h, L, C, Abi>> {
+        // SAFETY: the text is written by nothing and stands until `key` is given back below, which is
+        // after the hand returned; what a hand is lent it keeps no longer than its call, as the frame's
+        // own bytes, which are overwritten after it.
+        let text: &'f str = unsafe { &*core::ptr::from_ref(key.as_str()) };
+        let mut held = Some(held);
+        record.under_key(text, &mut |named| {
+            if let Some(held) = held.take() {
+                hand(held, named);
+            }
+        });
+        match &held {
+            Some(held) => held.keys_locked().give_back(key),
+            None => self.give_back_key(key),
+        }
+        held
     }
 
     /// The session's [`FanCanceller::cancel_fan`].

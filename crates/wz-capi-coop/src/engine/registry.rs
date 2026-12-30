@@ -46,6 +46,13 @@
     feature = "declarations-synced-event"
 ))]
 use super::decl_watch::WatchObserver;
+#[cfg(any(
+    feature = "push",
+    feature = "queryable",
+    feature = "query",
+    feature = "liveliness"
+))]
+use wz_session_core::bounded::KeyMaker;
 use wz_session_core::bounded::ZeroEmpty;
 #[cfg(all(test, wz_face_spans))]
 use wz_session_core::bounded::{Arena, LendRefused};
@@ -57,6 +64,13 @@ use wz_capi_port::EngineCallbacks;
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::face_table::Strided;
 use wz_session_core::key_arena::KeySpace;
+#[cfg(any(
+    feature = "push",
+    feature = "queryable",
+    feature = "query",
+    feature = "liveliness"
+))]
+use wz_session_core::key_arena::LentKeys;
 #[cfg(feature = "liveliness")]
 use wz_session_core::keyexpr_match::AskedKey;
 use wz_session_core::limits::SessionLimits;
@@ -1597,6 +1611,20 @@ impl HistoryCursor {
     }
 }
 
+/// The key a record names, as the hand of one the lent form does not represent reads it
+/// (`Dispatch::long_key`).
+#[cfg(any(feature = "push", feature = "queryable", feature = "query"))]
+pub(super) enum NamedKey {
+    /// It names none the session knows.
+    Unnamed,
+    /// It is read where it lies, or fits the row it is composed in.
+    Short,
+    /// It is of so many bytes, for which the session's key arena has no room.
+    NoRoom(usize),
+    /// It is past that row, and held until it is given back.
+    Long(wz_session_core::key_arena::LongKey),
+}
+
 /// A walk of the tokens the session knows that hands each to a callback, a token a hold
 /// ([`Self::step`]): where it stands, and the key of the token it read last. The key is copied
 /// here because the callback runs with no lock held, and a peer's token pins nothing: another
@@ -1607,6 +1635,9 @@ pub(super) struct KnownWalk {
     // Written only as far as each key's bytes, and bounded by a room read as data: no copy of a
     // key is compiled to the build's longest.
     key: wz_session_core::bounded::PlacedText<{ wz_session_core::caps::MAX_KEYEXPR_BYTES }>,
+    /// The key where it is past that buffer: one more holder of what the session's key arena keeps of
+    /// it, given back before the next is read ([`Self::let_go`]).
+    long: wz_session_core::key_arena::LongPlace,
 }
 
 #[cfg(feature = "liveliness")]
@@ -1616,6 +1647,16 @@ impl KnownWalk {
         Self {
             at: HistoryCursor::START,
             key: wz_session_core::bounded::PlacedText::new(),
+            long: wz_session_core::key_arena::LongPlace::new(),
+        }
+    }
+
+    /// Give back to `keys`, the session's, what the walk holds of the token it read last: what each
+    /// step does first, and whoever leaves the walk before its end.
+    #[inline]
+    pub(super) fn let_go(&mut self, keys: &LentKeys) {
+        if let Some(long) = self.long.take() {
+            KeyMaker::give_back(keys, long);
         }
     }
 
@@ -1653,6 +1694,7 @@ impl KnownWalk {
         &mut self,
         app: &App<Abi>,
         faces: &impl FaceSets,
+        keys: &LentKeys,
         get: PendingGetHandle,
         asked: wz_session_core::wire_id::EntityId,
     ) -> bool {
@@ -1661,6 +1703,7 @@ impl KnownWalk {
             .kept_pending_get(get)
             .and_then(|row| Some((row.own_tokens_ahead()?, row.gate()?)))
         else {
+            self.let_go(keys);
             return false;
         };
         self.own_from(Some(row));
@@ -1674,7 +1717,7 @@ impl KnownWalk {
                 wz_session_core::link_restriction::RowLinks::ANY,
             )
         };
-        self.step(app, faces, known)
+        self.step(app, faces, keys, known)
     }
 
     /// Read the next token of `known` ([`next_known_token`]) into the walk, each key once where
@@ -1685,15 +1728,16 @@ impl KnownWalk {
         &mut self,
         app: &App<Abi>,
         faces: &impl FaceSets,
+        keys: &LentKeys,
         known: KnownTokens<'_>,
     ) -> bool {
+        self.let_go(keys);
         while let Some(key) = next_known_token(app, faces, known, &mut self.at) {
             #[cfg(wz_own_snapshot)]
             if known.keys_once && !first_on_its_key(app, faces, known, self.at, key) {
                 continue;
             }
-            // A token's key is held to the same bound as the buffer: one past it is no token.
-            if self.hold(key) {
+            if self.hold(keys, key) {
                 return true;
             }
         }
@@ -1703,14 +1747,22 @@ impl KnownWalk {
     /// Take the token `token_id` on `key`, read of the keys a history was given as its subscriber
     /// was declared, as the one read last: whether its key was held.
     #[cfg(feature = "liveliness-by-key")]
-    pub(super) fn take(&mut self, token_id: u64, key: &str) -> bool {
+    pub(super) fn take(&mut self, keys: &LentKeys, token_id: u64, key: &str) -> bool {
+        self.let_go(keys);
         self.at.after = Some(token_id);
-        self.hold(key)
+        self.hold(keys, key)
     }
 
-    fn hold(&mut self, key: &str) -> bool {
+    fn hold(&mut self, keys: &LentKeys, key: &str) -> bool {
         self.key.clear();
-        self.key.push_str(key).is_ok()
+        self.key.push_str(key).is_ok() || self.hold_long(keys, key)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn hold_long(&mut self, keys: &LentKeys, key: &str) -> bool {
+        wz_session_core::caps::PEER_KEYS_RUN_LONGER
+            && self.long.put(KeyMaker::joined(keys, key, ""))
     }
 
     /// Where the walk stands: at the token it read last.
@@ -1720,7 +1772,10 @@ impl KnownWalk {
 
     /// The key of the token it read last.
     pub(super) fn key(&self) -> &str {
-        self.key.as_str()
+        match self.long.text() {
+            Some(key) => key,
+            None => self.key.as_str(),
+        }
     }
 }
 
@@ -2544,6 +2599,12 @@ fn lend_token<Abi: EngineCallbacks>(
             &mut oversize,
         );
         if claimed.is_some() {
+            room.lent = TokenLent::Token { interest_id, get };
+            return wz_session_core::declare::remote::DeclareCame::NOTHING;
+        }
+        if token
+            .is_some_and(|token| tokens.hold_answer(&declare.body, spaces, token, &mut room.news))
+        {
             room.lent = TokenLent::Token { interest_id, get };
             return wz_session_core::declare::remote::DeclareCame::NOTHING;
         }
@@ -3757,7 +3818,45 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         )?;
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
         let spaces = looked.peer.subscribers().mapping_spaces_over(own);
-        parts.composed_len(&spaces.from_sender(sender))
+        let (base, rest) = parts.named(&spaces.from_sender(sender))?;
+        Some(base.len().saturating_add(rest.len()))
+    }
+
+    /// The key `parts` name in the record `sender` sent on face `face`, read as
+    /// [`Self::composed_key_len`] reads it, and held at its own length in the session's key arena where
+    /// it is past the row it is composed in.
+    #[cfg(any(feature = "push", feature = "queryable", feature = "query"))]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn long_key(
+        &mut self,
+        face: HeldFace,
+        sender: u64,
+        parts: &wz_session_core::wireexpr_resolve::ViewedParts<'_>,
+    ) -> NamedKey {
+        let keys = LentKeys::from(self.state.keys);
+        let looked = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut self.state.delivery.counts,
+            &mut self.state.faces,
+            face,
+        );
+        let Some(looked) = looked else {
+            return NamedKey::Unnamed;
+        };
+        let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
+        let spaces = looked.peer.subscribers().mapping_spaces_over(own);
+        let Some((base, rest)) = parts.named(&spaces.from_sender(sender)) else {
+            return NamedKey::Unnamed;
+        };
+        let len = base.len().saturating_add(rest.len());
+        if parts.id == 0 || len <= wz_session_core::wireexpr_resolve::KeyexprRow::CAPACITY {
+            return NamedKey::Short;
+        }
+        match KeyMaker::joined(&keys, base, rest) {
+            Some(key) => NamedKey::Long(key),
+            None => NamedKey::NoRoom(len),
+        }
     }
 
     /// The key the Request of face `face` that `record` lends names, read over the aliases of the
@@ -5819,9 +5918,10 @@ mod tests {
             ..KnownTokens::of_faces(AskedKey::new("demo/**"), RowLinks::ANY)
         };
         let before = READ_AGAIN.get();
+        let keys = LentKeys::from(held.state.keys);
         let mut walk = KnownWalk::new();
         let mut read = Vec::new();
-        while walk.step(&held.state.app, &held.state.faces, known) {
+        while walk.step(&held.state.app, &held.state.faces, &keys, known) {
             read.push(walk.key().to_owned());
             assert!(read.len() <= 10, "it ends: {read:?}");
         }
@@ -5850,7 +5950,7 @@ mod tests {
         let before = READ_AGAIN.get();
         let mut walk = KnownWalk::new();
         let mut read = 0;
-        while walk.step(&held.state.app, &held.state.faces, known) {
+        while walk.step(&held.state.app, &held.state.faces, &keys, known) {
             read += 1;
         }
         assert_eq!(read, 8, "its key is said by the peer alone");
@@ -5893,13 +5993,16 @@ mod tests {
                         token_in(&mut held.state, id, token, FOUND);
                     }
                 }
+                let keys = LentKeys::from(held.state.keys);
                 let mut walk = KnownWalk::new();
                 let mut read = Vec::new();
                 let known = KnownTokens {
                     given: FOUND,
                     ..KnownTokens::of_faces(AskedKey::new("demo/**"), RowLinks::ANY)
                 };
-                while read.len() < told && walk.step(&held.state.app, &held.state.faces, known) {
+                while read.len() < told
+                    && walk.step(&held.state.app, &held.state.faces, &keys, known)
+                {
                     read.push(walk.key().to_owned());
                 }
 
@@ -5925,7 +6028,7 @@ mod tests {
                     }
                 }
 
-                while walk.step(&held.state.app, &held.state.faces, known) {
+                while walk.step(&held.state.app, &held.state.faces, &keys, known) {
                     read.push(walk.key().to_owned());
                     assert!(read.len() <= 2 * owed.len(), "it ends: {read:?}");
                 }

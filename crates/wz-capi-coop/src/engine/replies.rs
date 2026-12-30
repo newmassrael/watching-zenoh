@@ -81,25 +81,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
             }
-            let counted = record
-                .response_key()
-                .is_some_and(|parts| self.key_unread(&mut held.0, face, record.sender(), &parts));
-            if super::dropped::HEARD && !counted {
-                super::dropped::tell(
-                    &mut held.0,
-                    face,
-                    #[cfg(wz_group_senders)]
-                    sender,
-                    wz_session_core::dropped::Dropped::Unread,
-                );
-            }
-            return reply_unread(
+            return self.reply_past(
                 held,
                 face,
                 #[cfg(wz_group_senders)]
                 sender,
                 #[cfg(feature = "group")]
                 names,
+                #[cfg(wz_leaves_answers)]
+                taken,
                 record,
             );
         };
@@ -135,6 +125,76 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(test)]
             self.takes.pinned_replies.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// [`Self::hand_reply`] of one that reads no reply off the record: one on a key past the row it is
+    /// composed in is handed by it again, its key said whole where the session's key arena holds it, in a
+    /// build with no owned projection to read it off. Any other is told, and its get told that a reply
+    /// was lost ([`reply_unread`]).
+    #[cold]
+    #[inline(never)]
+    fn reply_past(
+        &self,
+        mut held: LiveCore<'_, L, C, Abi>,
+        face: HeldFace,
+        #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
+        #[cfg(feature = "group")] names: wz_session_core::wire_id::RequestNames,
+        #[cfg(wz_leaves_answers)] taken: &mut Option<registry::Reserved<Abi>>,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+    ) {
+        use registry::NamedKey;
+        use wz_session_core::dropped::Dropped;
+        let parts = record.response_key();
+        let named = match &parts {
+            Some(parts) if wz_session_core::wireexpr_resolve::COMPOSES_LONG_KEYS => {
+                held.0.hand().long_key(face, record.sender(), parts)
+            }
+            _ => NamedKey::Short,
+        };
+        let mut why = Dropped::Unread;
+        match named {
+            NamedKey::Long(key) => {
+                let left = self.hand_under_key(held, key, record, &mut |held, named| {
+                    self.hand_reply(
+                        held,
+                        face,
+                        #[cfg(wz_group_senders)]
+                        sender,
+                        #[cfg(feature = "group")]
+                        names,
+                        #[cfg(wz_leaves_answers)]
+                        &mut *taken,
+                        named,
+                    );
+                });
+                let Some(left) = left else {
+                    return;
+                };
+                held = left;
+            }
+            NamedKey::NoRoom(len) => why = Dropped::KeyLength(len),
+            NamedKey::Short | NamedKey::Unnamed => {}
+        }
+        let counted =
+            parts.is_some_and(|parts| self.key_unread(&mut held.0, face, record.sender(), &parts));
+        if super::dropped::HEARD && !counted {
+            super::dropped::tell(
+                &mut held.0,
+                face,
+                #[cfg(wz_group_senders)]
+                sender,
+                why,
+            );
+        }
+        reply_unread(
+            held,
+            face,
+            #[cfg(wz_group_senders)]
+            sender,
+            #[cfg(feature = "group")]
+            names,
+            record,
+        );
     }
 
     /// Hand the alive token `said`, claimed under `held` for the pending liveliness get
@@ -227,7 +287,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut claimed = Some(held);
         while let Some(mut held) = claimed.take().or_else(|| self.live()) {
             let core = &mut held.0;
-            if !walk.step_own(&core.app, &core.faces, get, interest_id) {
+            let keys = LentKeys::from(core.keys);
+            if !walk.step_own(&core.app, &core.faces, &keys, get, interest_id) {
                 tables_mut(&mut core.app).answer_by_own_tokens(get, None);
                 return;
             }
@@ -244,7 +305,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ) {
                     AnswerPlace::Taken(place) => Some(place),
                     AnswerPlace::Unneeded => None,
-                    AnswerPlace::Full => return,
+                    AnswerPlace::Full => {
+                        walk.let_go(&keys);
+                        return;
+                    }
                 }
             };
             tables_mut(&mut core.app).answer_by_own_tokens(get, walk.own_past());

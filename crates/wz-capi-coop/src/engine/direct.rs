@@ -1948,10 +1948,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
-    /// [`Self::keep_request`] of one whose key that body's room does not hold: composed in the longer
-    /// row of this frame. One past that too is refused (`Self::refuse_long`), as its dispatch would
-    /// go before the Requests kept, and one whose key names nothing is dispatched now.
-    // Cold and out of line, for the longer row's sake.
+    /// [`Self::keep_request`] of one whose key that body's room does not hold: joined in the session's
+    /// key arena until it is copied beside the Request. One that has no room there or here is refused
+    /// (`Self::refuse_long`), as its dispatch would go before the Requests kept, and one whose key names
+    /// nothing is dispatched now.
     #[cfg(wz_owes_answers)]
     #[cold]
     #[inline(never)]
@@ -1962,21 +1962,18 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         kept: super::parked::Room<'_>,
         from: super::parked::Origin,
     ) -> Option<LiveCore<'a, L, C, Abi>> {
-        use wz_session_core::wireexpr_resolve::LongKeyexprRow;
         let (Some(wire), Some(len)) = (
             record.request_wire(),
             self.request_key_len(&mut held, record),
         ) else {
             return Some(held);
         };
-        let took = len <= LongKeyexprRow::CAPACITY && {
-            let mut room = LongKeyexprRow::new_static();
-            let mut hand = held.0.hand();
-            match hand.request_key(self.records.face, record, (&mut room).into()) {
-                Some(key) => kept.keep(from, key, wire),
-                None => return Some(held),
-            }
-        };
+        let key = self.long_key(&mut held, record);
+        let took = key.is_some_and(|key| {
+            let took = kept.keep(from, key.as_str(), wire);
+            held.keys_locked().give_back(key);
+            took
+        });
         if took {
             self.row.words.owes.keep_requests();
         } else {
@@ -3935,15 +3932,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cfg(feature = "push")]
     #[inline(always)]
     fn hand_push(&mut self, held: LiveCore<'_, L, C, Abi>, record: &InPlaceRecord<'_, '_>) {
-        let shown = self
-            .engine
-            .hand_lent_push_held(held, &self.records, record, None);
+        let shown = self.engine.hand_lent_push_held(held, &self.records, record);
         if shown.hands_again() {
             cold_path();
             if let Some(held) = self.take_session() {
-                let _ = self
-                    .engine
-                    .hand_lent_push_held(held, &self.records, record, None);
+                let _ = self.engine.hand_lent_push_held(held, &self.records, record);
             }
         }
     }
@@ -4053,30 +4046,55 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// [`Self::request_composed`] of one whose key of `len` bytes is past that body's room, in a
-    /// build with no owned projection to read it off: composed in the longer row of this frame. One
-    /// past that too is told in the log, and its requester is answered an Err before its Final,
-    /// which alone would read as an answer of nothing.
-    // Cold and out of line, as `request_composed` is, for the longer row's sake.
+    /// build with no owned projection to read it off: asked under its key said whole, as the session's
+    /// key arena holds it. One that has no room for is told in the log, and its requester is answered an
+    /// Err before its Final, which alone would read as an answer of nothing.
     #[cfg(feature = "queryable")]
     #[cold]
     #[inline(never)]
     fn request_long(
         &mut self,
-        held: LiveCore<'_, L, C, Abi>,
+        mut held: LiveCore<'_, L, C, Abi>,
         record: &InPlaceRecord<'_, '_>,
         len: usize,
     ) -> bool {
-        use wz_session_core::wireexpr_resolve::LongKeyexprRow;
-        if len <= LongKeyexprRow::CAPACITY {
-            let mut room = LongKeyexprRow::new_static();
-            return self.request_in(held, record, AskedAt::Lent(Some((&mut room).into())));
-        }
-        self.refuse_long(held, record, len);
+        let engine = self.engine;
+        let left = match self.long_key(&mut held, record) {
+            Some(key) => {
+                let mut owed = false;
+                let left = engine.hand_under_key(held, key, record, &mut |held, named| {
+                    owed = self.request_in(held, named, AskedAt::Lent(None));
+                });
+                let Some(left) = left else {
+                    return owed;
+                };
+                left
+            }
+            None => held,
+        };
+        self.refuse_long(left, record, len);
         false
     }
 
-    /// Refuse the Request `record`, whose key of `len` bytes is past the longest the session composes,
-    /// under `held`: told in the log, and answered as `Self::refuse_unread` says.
+    /// The key of the Request `record`, past the row it is composed in, held at its own length under
+    /// `held` (`Dispatch::long_key`): `None` where there is no room for it.
+    #[cfg(feature = "queryable")]
+    #[cold]
+    fn long_key(
+        &self,
+        held: &mut LiveCore<'_, L, C, Abi>,
+        record: &InPlaceRecord<'_, '_>,
+    ) -> Option<wz_session_core::key_arena::LongKey> {
+        let (_, parts) = record.request_key()?;
+        let (face, sender) = (self.records.face, record.sender());
+        match held.0.hand().long_key(face, sender, &parts) {
+            super::registry::NamedKey::Long(key) => Some(key),
+            _ => None,
+        }
+    }
+
+    /// Refuse the Request `record`, whose key of `len` bytes the session has no room to hold, under
+    /// `held`: told in the log, and answered as `Self::refuse_unread` says.
     #[cfg(feature = "queryable")]
     #[cold]
     fn refuse_long(
@@ -4493,6 +4511,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         {
             let _ = along;
             if holders.any() {
+                if let Some(long) = room.news.take_long() {
+                    core.keys_locked().give_back(long);
+                }
                 return moved;
             }
         }
@@ -4532,6 +4553,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 );
             }
             TokenLent::Nothing => {}
+        }
+        if let Some(long) = room.news.take_long() {
+            self.engine.give_back_key(long);
         }
         moved
     }

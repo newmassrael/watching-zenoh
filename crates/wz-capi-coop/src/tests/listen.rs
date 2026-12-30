@@ -6129,7 +6129,7 @@ fn a_composed_key_past_the_row_is_counted_where_the_session_reads_it() {
         assert_eq!(
             heard.lock().unwrap().contains(&long_key),
             projects || wz_session_core::wireexpr_resolve::COMPOSES_LONG_KEYS,
-            "the key past the row is heard where the build projects it or has a longer row"
+            "the key past the row is heard where the build projects it or holds it in its arena"
         );
         assert_eq!(
             listener.samples_handed() - listener.samples_lent(),

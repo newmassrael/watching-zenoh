@@ -6,29 +6,13 @@
 //! built where one of the two forms is.
 
 use super::{PeerNaming, SubscriberPeer};
-use crate::bounded::{KeyMaker, KeyUnkept, Storage};
-use crate::id_map::{KeyText, PeerAliasRow, PeerIds};
+use crate::bounded::Storage;
+use crate::id_map::{peer_key_text_within, PeerAliasRow, PeerIds};
 #[cfg(feature = "alloc")]
 use crate::transport_profile::owned::DeclareOwnedVariant;
 #[cfg(feature = "alloc")]
 use crate::wireexpr_resolve::resolve_declared_keyexpr_into_over;
 use crate::wireexpr_resolve::KeyexprOut;
-
-/// The key `literal` a peer declared under an id as its alias row keeps it, or why it is not kept:
-/// held to `quota`, the session's `MAX_KEYEXPR_BYTES`, as every key is, but on a policy whose rows
-/// are their own bound to what `quota` admits of a peer's key and the policy keeps of one
-/// ([`KeyMaker::peer_key`]).
-#[inline]
-fn alias_text<P: Storage>(
-    keys: &P::Keys,
-    literal: &str,
-    quota: crate::limits::MaxKeyexprBytesHeld,
-) -> Result<KeyText<P>, KeyUnkept> {
-    if !quota.admits_peer_key_in::<P>(literal.len()) {
-        return Err(KeyUnkept::TooLong);
-    }
-    keys.peer_key(literal)
-}
 
 impl<P: Storage> SubscriberPeer<P> {
     /// R121d — absorb a `Declare` envelope's inner body so the
@@ -96,7 +80,7 @@ impl<P: Storage> SubscriberPeer<P> {
                 // Past the quota or a row's text the alias is dropped; with no room where the rows
                 // keep their keys it is dropped and counted with the alias table's refusals, as
                 // zenoh-pico drops one its heap cannot hold.
-                let text = match alias_text::<P>(keys, literal, self.naming.key_quota) {
+                let text = match peer_key_text_within::<P>(keys, literal, self.naming.key_quota) {
                     Ok(text) => text,
                     Err(crate::bounded::KeyUnkept::TooLong) => return,
                     Err(crate::bounded::KeyUnkept::NoRoom) => {
@@ -219,7 +203,7 @@ impl<P: Storage> SubscriberPeer<P> {
                 // Past the quota or a row's text the alias is dropped; with no room where the rows
                 // keep their keys it is dropped and counted with the alias table's refusals, as
                 // zenoh-pico drops one its heap cannot hold.
-                let text = match alias_text::<P>(keys, literal, self.naming.key_quota) {
+                let text = match peer_key_text_within::<P>(keys, literal, self.naming.key_quota) {
                     Ok(text) => text,
                     Err(crate::bounded::KeyUnkept::TooLong) => return true,
                     Err(crate::bounded::KeyUnkept::NoRoom) => {
@@ -269,7 +253,8 @@ impl<P: Storage> SubscriberPeer<P> {
         while let Some(id) = self.least_alias(keys, next..=end) {
             next = id.saturating_add(1);
             let row = self.naming.aliases_ref(keys).find(id);
-            let text = row.map(|row| alias_text::<P>(keys, row.key(), self.naming.key_quota));
+            let text =
+                row.map(|row| peer_key_text_within::<P>(keys, row.key(), self.naming.key_quota));
             let Some(Ok(text)) = text else { return };
             let row = crate::id_map::AliasRow::new(text);
             if !self.naming.bind_alias(keys, sender_entity_id(to, id), row) {
@@ -352,9 +337,10 @@ impl<P: Storage> PeerNaming<P> {
 
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
-    use super::{alias_text, SubscriberPeer};
+    use super::SubscriberPeer;
     use crate::bounded::{InlineKeys, KeyUnkept, Static};
-    use crate::caps::{MAX_KEYEXPR_BYTES, PEER_KEYEXPR_BYTES};
+    use crate::caps::MAX_KEYEXPR_BYTES;
+    use crate::id_map::peer_key_text_within;
     use crate::limit_binding::Quota;
     use crate::limits::SessionLimits;
     use wz_codecs::lent::{
@@ -400,18 +386,12 @@ mod tests {
     fn a_peers_key_past_an_inline_row_is_too_long() {
         let held = SessionLimits::defaults().max_keyexpr_bytes_held();
         let fits = "k".repeat(MAX_KEYEXPR_BYTES);
-        let kept = alias_text::<Static>(&InlineKeys, &fits, held).expect("a key of the row");
+        let kept =
+            peer_key_text_within::<Static>(&InlineKeys, &fits, held).expect("a key of the row");
         assert_eq!(kept.as_str(), fits);
-        for len in [
-            MAX_KEYEXPR_BYTES + 1,
-            PEER_KEYEXPR_BYTES,
-            PEER_KEYEXPR_BYTES + 1,
-        ] {
-            if len == MAX_KEYEXPR_BYTES {
-                continue;
-            }
+        for len in [MAX_KEYEXPR_BYTES + 1, 4 * MAX_KEYEXPR_BYTES + 1] {
             assert_eq!(
-                alias_text::<Static>(&InlineKeys, &"k".repeat(len), held).err(),
+                peer_key_text_within::<Static>(&InlineKeys, &"k".repeat(len), held).err(),
                 Some(KeyUnkept::TooLong),
                 "{len}"
             );
@@ -429,9 +409,9 @@ mod tests {
             return;
         }
         let held = limits.max_keyexpr_bytes_held();
-        assert!(alias_text::<Static>(&InlineKeys, "demo/abc", held).is_ok());
+        assert!(peer_key_text_within::<Static>(&InlineKeys, "demo/abc", held).is_ok());
         assert_eq!(
-            alias_text::<Static>(&InlineKeys, "demo/abcd", held).err(),
+            peer_key_text_within::<Static>(&InlineKeys, "demo/abcd", held).err(),
             Some(KeyUnkept::TooLong)
         );
     }

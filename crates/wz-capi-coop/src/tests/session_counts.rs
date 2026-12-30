@@ -405,15 +405,15 @@ mod of_a_group {
     }
 
     /// Each message of a member that the session let go of for its length is counted once: a put and a
-    /// query on a key one byte past the longest the session composes, named by a number and the rest of
-    /// the key, and a message in fragments past the longest it rejoins, whatever fragments of it follow
-    /// the one that took it past. The CONTROLs are a put on the longest key and a message in fragments
-    /// within the bound. Turned red by a drop that is told in the log alone (`dropped::tell` with no
+    /// query on a key its key arena has no room for, named by a number and the rest of the key, and a
+    /// message in fragments past the longest it rejoins, whatever fragments of it follow the one that
+    /// took it past. The CONTROLs are a put on the key the number names, which the session keeps, and a
+    /// message in fragments within the bound. Turned red by a drop that is told in the log alone (`dropped::tell` with no
     /// `dropped::count`), or by one counted at each fragment.
     #[cfg(feature = "queryable")]
     #[test]
     fn each_message_of_a_member_past_the_sessions_lengths_is_counted_once() {
-        use wz_session_core::caps::PEER_KEYEXPR_BYTES;
+        use wz_session_core::caps::PEER_KEYS_RUN_LONGER;
         use wz_session_core::driver_loop::OwedToProjection;
         use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_request};
         use wz_session_core::push_build::build_push_aliased;
@@ -423,11 +423,14 @@ mod of_a_group {
         /// The longest message the session rejoins.
         const LONGEST: usize = 3_000;
         // A build that projects a message the lent form does not represent hands it.
-        if OwedToProjection::BUILT {
+        if OwedToProjection::BUILT || !PEER_KEYS_RUN_LONGER {
             return;
         }
-        let past = "k".repeat(PEER_KEYEXPR_BYTES - "demo/".len() - "/x".len());
-        let base = format!("demo/{past}");
+        let base = format!("demo/{}", "k".repeat(1_000));
+        // Room for the key a number names, and not for a longer one beside it.
+        let kept = wz_session_core::key_arena::block_bytes(base.len()).expect("a key's block");
+        let limits =
+            super::super::entity_tables::lowered(|l| l.select_key_arena_bytes(kept + kept / 2));
         let key = |rest| WireKey::from_parts(7, Some(rest)).expect("a key by its number");
         // The records of a frame, behind its header and its number of one byte.
         let message = |value: &[u8]| frame_of(0, value)[2..].to_vec();
@@ -438,7 +441,10 @@ mod of_a_group {
                 &sim,
                 SESSION_HOST,
                 0xa1,
-                |config| config.link_rx.max_message_size = LONGEST,
+                |config| {
+                    config.link_rx.max_message_size = LONGEST;
+                    config.limits = limits;
+                },
                 |_| {},
             );
             let mut node = Node::new(7);
@@ -457,7 +463,7 @@ mod of_a_group {
             let declares = encode_frame_with_declare(0, fx::stamped(declares), true);
             node.sends(&sim, &member, &declares);
             let put = |sn, rest| {
-                let push = build_push_aliased(7, Some(rest), b"v").expect("a put");
+                let push = build_push_aliased(7, rest, b"v").expect("a put");
                 encode_frame_with_push(sn, push, true)
             };
             let query = |sn, rest| {
@@ -465,9 +471,9 @@ mod of_a_group {
                 encode_frame_with_request(sn, query, true)
             };
             for (what, datagram, messages) in [
-                ("a put on the longest key", put(1, "/x"), 0),
-                ("a put one byte past it", put(2, "/xx"), 1),
-                ("a query one byte past it", query(3, "/xx"), 2),
+                ("a put on the key it keeps", put(1, None), 0),
+                ("a put on one it has no room for", put(2, Some("/x")), 1),
+                ("a query on one", query(3, "/x"), 2),
             ] {
                 node.sends(&sim, &member, &datagram);
                 dropped(what, messages);
@@ -489,6 +495,67 @@ mod of_a_group {
             }
             node.sends(&sim, &member, &frame(sn, true));
             dropped("CONTROL: a put after them", 4);
+            SessionDrive::close(&*member);
+        });
+    }
+
+    /// A put and a query a member names by a number and the rest of a key longer than the session's own are
+    /// handed under the whole of it, as a link's are (`tests::long_keys`), and what they took of the key
+    /// arena goes back. Turned red by a group's record handed by another body than a link's.
+    #[cfg(feature = "queryable")]
+    #[test]
+    fn a_put_and_a_query_of_a_member_on_a_long_key_are_handed_whole() {
+        use std::sync::{Arc, Mutex};
+        use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_request};
+        use wz_session_core::push_build::build_push_aliased;
+        use wz_session_core::request_build::build_request_query;
+        use wz_session_core_test_support as fx;
+        if !wz_session_core::caps::PEER_KEYS_RUN_LONGER {
+            return;
+        }
+        let base = format!("demo/{}", "k".repeat(1_100));
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let member = open_member_under(&sim, SESSION_HOST, 0xa1, |_| {}, |_| {});
+            let handed: Arc<Mutex<Vec<String>>> = Arc::default();
+            let into = handed.clone();
+            member
+                .declare_entity_on_wire(
+                    "demo/**",
+                    wz_capi_port::WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        wz_session_core::locality::Locality::Any,
+                        wz_capi_port::SubscriberSink::shared(
+                            move |sample: &wz_session_core::sink::SampleRef<'_>| {
+                                into.lock().unwrap().push(sample.keyexpr.to_owned());
+                            },
+                        ),
+                    ),
+                )
+                .expect("the member declares the subscriber");
+            let into = handed.clone();
+            super::super::queryable::declare(&member, "demo/**", move |_, query, _row| {
+                into.lock().unwrap().push(query.keyexpr.to_owned());
+            });
+            let mut node = Node::new(7);
+            let join = node.join(0, 0);
+            node.sends(&sim, &member, &join);
+            let declares = fx::declare_envelope_decl_kexpr(fx::decl_kexpr(7, &base));
+            let declares = encode_frame_with_declare(0, fx::stamped(declares), true);
+            node.sends(&sim, &member, &declares);
+            let used = member.key_counts().used;
+            let push = build_push_aliased(7, Some("/x"), b"v").expect("a put");
+            node.sends(&sim, &member, &encode_frame_with_push(1, push, true));
+            let key = wz_session_core::wire_key::WireKey::from_parts(7, Some("/x"));
+            let query = build_request_query(5, key.expect("a key by its number"));
+            let query = encode_frame_with_request(2, query.expect("a query"), true);
+            node.sends(&sim, &member, &query);
+            assert_eq!(
+                *handed.lock().unwrap(),
+                [format!("{base}/x"), format!("{base}/x")]
+            );
+            assert_eq!(member.key_counts().used, used, "the room of each went back");
             SessionDrive::close(&*member);
         });
     }
