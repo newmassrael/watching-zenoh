@@ -249,6 +249,8 @@ use wz_session_core::declare::remote::KeyRule;
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 #[cfg(feature = "listen")]
 use wz_session_core::diag::Doublings;
+#[cfg(any(feature = "publish-target", feature = "query"))]
+use wz_session_core::diag::SharedDoublings;
 #[cfg(all(feature = "shared-key-ids", feature = "group"))]
 use wz_session_core::driver_loop::{DictionaryRead, KeyTableReading};
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
@@ -3655,6 +3657,13 @@ pub struct Session<
     /// The puts a write filter held back because no peer declared what it counts, which the
     /// caller is answered `Z_OK` for and which reach no link (`Self::count_held_back`).
     held_back_puts: core::sync::atomic::AtomicUsize,
+    /// The writes addressed to a node no link reached, as the log tells of them
+    /// (`Self::count_unreached`).
+    #[cfg(feature = "publish-target")]
+    unreached_puts: SharedDoublings,
+    /// The gets that had no node to ask, as the log tells of them (`Self::count_unasked`).
+    #[cfg(feature = "query")]
+    unasked_gets: SharedDoublings,
     /// Whether a publisher of the session was gated by its history once (`link-history-gate`):
     /// a queryable's callback is matched against the gated publishers, under the session's lock,
     /// only from then on.
@@ -19949,6 +19958,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "transport-stats")]
             addr_of_mut!((*at).reassembly_drops).write(AtomicU64::new(0));
             addr_of_mut!((*at).held_back_puts).write(core::sync::atomic::AtomicUsize::new(0));
+            #[cfg(feature = "publish-target")]
+            addr_of_mut!((*at).unreached_puts).write(SharedDoublings::new());
+            #[cfg(feature = "query")]
+            addr_of_mut!((*at).unasked_gets).write(SharedDoublings::new());
             #[cfg(feature = "link-history-gate")]
             addr_of_mut!((*at).gated_once).write(core::sync::atomic::AtomicBool::new(false));
             addr_of_mut!((*at).releases).write(RowReleases::new());
@@ -20190,6 +20203,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "transport-stats")]
                     reassembly_drops: _,
                 held_back_puts: _,
+                #[cfg(feature = "publish-target")]
+                    unreached_puts: _,
+                #[cfg(feature = "query")]
+                    unasked_gets: _,
                 #[cfg(feature = "link-history-gate")]
                     gated_once: _,
                 releases: _,
@@ -25608,6 +25625,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // what the issue ended it hands out itself, with no lock held, once what the legs hold is let
         // go of.
         let ended = &core::cell::Cell::new(None);
+        // Whether the callback is told that the session's links are still to be opened.
+        let told_ahead = core::cell::Cell::new(false);
         let issued = 'legs: {
             // One leg for each face whose link is up, when the destination admits a peer, and for a
             // query one to the session's own queryables, when it admits the session, the build has
@@ -25787,6 +25806,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(not(feature = "local-queryable"))]
                 let asks_own = false;
                 let ahead = remote && self.tells_links_ahead(core);
+                told_ahead.set(ahead);
                 // A query on a session its program drives while no link of it is up, which asks
                 // none of the session's own, asks nobody and is counted, read in this hold
                 // (`Self::write_unlinked`): over with no row, unless its callback is owed the word
@@ -26787,8 +26807,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         self.end_gets(ended.get());
         match issued {
+            // One whose links are still ahead was told so by its callback.
+            Ok(0) if !told_ahead.get() => {
+                self.count_unasked();
+                Ok(0)
+            }
             Err(Declined::Unavailable) => Err(self.refused_by_links(Declined::Unavailable)),
             issued => issued,
+        }
+    }
+
+    /// Count a get that ended with no node asked and tell the log at the first and at each doubling of
+    /// the count: its call is `Z_OK` and its callback hears its end alone, as zenoh-pico's do. A note
+    /// and not a warning: a get of a session no node is linked to yet is no fault of its program.
+    #[cfg(feature = "query")]
+    #[cold]
+    #[inline(never)]
+    fn count_unasked(&self) {
+        if let Some(so_far) = self.unasked_gets.count() {
+            wz_session_core::diag_info!("get: it had no node to ask; {so_far} so far");
         }
     }
 
