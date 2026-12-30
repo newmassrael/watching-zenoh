@@ -606,21 +606,31 @@ fn what_a_group_carries_as_its_members_come_goes_with_their_number() {
 
 /// [`what_a_group_carries_as_its_members_come_goes_with_their_number`] of as many members as the
 /// largest groups have, and of members that stand together for 17 s with a token each and with none:
-/// what they carry ends once they know each other.
+/// what they carry ends once they know each other. A crowd is no larger than each member's table holds,
+/// which turns away the members past the rows its build made (`crate::arena::GROUP_MEMBERS`).
 #[cfg(all(feature = "interest-answer", feature = "push"))]
 #[test]
 fn what_a_crowd_carries_ends_once_its_members_know_each_other() {
+    use wz_session_core::table_growth::TableGrowth;
     const SEED: u64 = 0x5eed_0001;
+    let held = |count: u8| {
+        <crate::PeerGrowth as TableGrowth>::GROWS
+            || usize::from(count) <= crate::arena::GROUP_MEMBERS + 1
+    };
+    assert!(held(33), "CONTROL: the smaller of the two crowds is made");
     for (count, comes) in [
         (33, Comes::Together),
         (33, Comes::Apart),
         (33, Comes::Late),
         (64, Comes::Apart),
-    ] {
+    ]
+    .into_iter()
+    .filter(|(count, _)| held(*count))
+    {
         let crowd = Crowd::of(count, comes);
         holds(crowd, &carried(SEED, crowd));
     }
-    for count in [10, 20, 33, 64] {
+    for count in [10, 20, 33, 64].into_iter().filter(|count| held(*count)) {
         // Of sixty-four that open at one time each socket drops most of what they say first.
         for alive in [false, true].into_iter().skip(usize::from(count == 64)) {
             let crowd = Crowd {
