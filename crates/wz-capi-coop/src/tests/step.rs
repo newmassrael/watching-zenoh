@@ -720,6 +720,118 @@ fn a_step_that_hands_a_sample_out_takes_the_session_once_at_most() {
     }
 }
 
+/// A step's report counts the next due from when the program's callbacks returned, not from the clock
+/// the step began by: four gets opened at once, each to wait a little longer than the one before, the
+/// first's end lasting past the limits of the others, all end by the time that call returned, for a
+/// program that sleeps for what each step reports. The CONTROL is the first get, ended at its own
+/// limit. Turned red by a report counted from a clock read before the step's calls
+/// (`StepRead::turned`), by which the last get ends late by as much as its limit lies past the
+/// first's.
+#[cfg(feature = "query")]
+#[test]
+fn a_step_reports_its_due_from_the_end_of_a_gets_callback() {
+    use std::sync::Mutex;
+
+    use super::get::{ask_running, remote_get, settle, Inside};
+
+    const FIRST_MS: u32 = 300;
+    const APART_MS: u32 = 8;
+    const CALL_MS: u32 = 100;
+    const GETS: u32 = 4;
+    const STEPS: usize = 256;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        settle(&sim, &router, &engine, super::Command::Silence);
+        // A reading of 0 is the report's word for none, where the world's clock begins.
+        sim.advance_ms(1);
+        let asked_us = sim.clock().now_us();
+        let ends = Arc::new(Mutex::new(Vec::new()));
+        let mut legs = Vec::new();
+        for get in 0..GETS {
+            let mut opts = remote_get();
+            opts.timeout_ms = FIRST_MS + get * APART_MS;
+            let (clock, ends) = (sim.clock(), ends.clone());
+            let inside: Inside = Arc::new(move || {
+                ends.lock().unwrap().push(clock.now_us() - asked_us);
+                if get == 0 {
+                    clock.advance_ms(u64::from(CALL_MS));
+                }
+            });
+            let (issued, leg) = ask_running(&engine, "demo/g/silent", &opts, None, Some(inside));
+            assert_eq!(issued, Ok(1));
+            legs.push(leg);
+        }
+        for _ in 0..STEPS {
+            let report = engine.step_reported(0).expect("the session steps");
+            sim.turn();
+            if ends.lock().unwrap().len() == legs.len() {
+                break;
+            }
+            sim.advance_ms(u64::from(report.next_due_ms));
+        }
+        let first_us = u64::from(FIRST_MS) * 1_000;
+        let returned_us = first_us + u64::from(CALL_MS) * 1_000;
+        assert_eq!(
+            *ends.lock().unwrap(),
+            [first_us, returned_us, returned_us, returned_us],
+            "seed {seed:#x}"
+        );
+    });
+}
+
+/// As above of a sample's callback: a get whose limit passed while it ran is due at once. The CONTROL
+/// is the sample, handed out by that step, and the get, not due before it. Turned red by a look that
+/// is left standing over the step's turns and reported by the clock they began by.
+#[cfg(feature = "query")]
+#[test]
+fn a_step_reports_its_due_from_the_end_of_a_samples_callback() {
+    const LIMIT_MS: u32 = 50;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let declares_before = router.seen(|s| s.declares);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (called, clock) = (calls.clone(), sim.clock());
+        engine
+            .declare_entity_on_wire(
+                "demo/a",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        called.fetch_add(1, Ordering::SeqCst);
+                        clock.advance_ms(2 * u64::from(LIMIT_MS));
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        sim.steps_until(&engine, 0, "the stand-in to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        super::get::settle(&sim, &router, &engine, super::Command::Silence);
+        sim.advance_ms(1);
+        let mut opts = super::get::remote_get();
+        opts.timeout_ms = LIMIT_MS;
+        let (issued, _leg) = super::get::ask(&engine, "demo/g/silent", &opts, None);
+        assert_eq!(issued, Ok(1));
+        sim.rest(&engine);
+        let before = engine.step_reported(0).expect("steps").next_due_ms;
+        assert_eq!(before, LIMIT_MS, "CONTROL: the get is due at its limit");
+        router.push("demo/a", b"hello");
+        sim.turn();
+        let after = engine.step_reported(0).expect("steps").next_due_ms;
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "CONTROL: handed out");
+        assert_eq!(
+            after, 0,
+            "the get's limit passed in the call (seed {seed:#x})"
+        );
+    });
+}
+
 /// A read task armed for the program's thread reads as running until it is withdrawn, each time one
 /// is armed, and no step is made beside it. Turned red by an arm that leaves the run's bit unset
 /// (`Session::begin_run`), or a withdrawal that leaves it (`Session::run_ended`).
