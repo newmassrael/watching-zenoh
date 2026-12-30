@@ -4014,7 +4014,8 @@ fn a_history_cut_short_is_asked_of_the_next_node_that_comes() {
 /// What a cut history brought of publishers that number nothing waits for the next node, whose answer
 /// may hold older samples of another of them, and goes on where none comes for as long as the get
 /// would have waited on it, the history then counted as one that came short. Turned red by samples
-/// handed on as the link ends, which the older ones come behind, or by ones held for good.
+/// handed on as the link ends, which the older ones come behind, or by ones held for good, as where the
+/// engine that told of another get's end is not asked to tell by that instant again.
 #[test]
 fn what_a_cut_history_brought_of_no_number_waits_for_the_next_node() {
     let brought = |v: u8| {
@@ -4051,6 +4052,11 @@ fn what_a_cut_history_brought_of_no_number_waits_for_the_next_node() {
             script.reply(0, 0, &brought(v));
         }
         script.cut_leg(0, 0);
+        // The engine tells once by the instant it is asked: another get's end tells before it.
+        let told_by = || script.told_by.swap(0, Ordering::SeqCst);
+        assert_eq!(told_by(), 1_000 + get_timeout());
+        tell_room(&script, false);
+        assert_eq!(told_by(), 1_000 + get_timeout(), "asked to tell again");
         script.time_comes(1_000 + get_timeout() - 1);
         tell_room(&script, false);
         assert!(delivered.lock().unwrap().is_empty(), "CONTROL: held");
