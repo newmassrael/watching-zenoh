@@ -256,7 +256,7 @@ fn a_liveliness_snapshot_is_answered_with_the_tokens_of_a_client_it_does_not_ask
         let (issued, leg) = ask(&listener, "lab/alive/**", 0, None);
         assert_eq!(issued, Ok(0), "no leg: the client is not asked");
         assert_eq!(keys(&leg), ["lab/alive/a", "lab/alive/b"], "in the call");
-        assert!(leg.lock().unwrap().ended, "and over with them");
+        assert!(leg.lock().ended, "and over with them");
 
         let router = dial(&sim, &listener, ROUTER);
         router.send(Command::HoldToken(4, "lab/alive/r"));
@@ -268,10 +268,8 @@ fn a_liveliness_snapshot_is_answered_with_the_tokens_of_a_client_it_does_not_ask
         let (issued, leg) = ask(&listener, "lab/alive/**", 0, None);
         assert_eq!(issued, Ok(1), "one leg, the router's");
         assert_eq!(keys(&leg), ["lab/alive/a"], "the client's, in the call");
-        assert!(!leg.lock().unwrap().ended, "the router owes its Final");
-        sim.turns_until("the router to end the snapshot", || {
-            leg.lock().unwrap().ended
-        });
+        assert!(!leg.lock().ended, "the router owes its Final");
+        sim.turns_until("the router to end the snapshot", || leg.lock().ended);
         assert_eq!(keys(&leg), ["lab/alive/a", "lab/alive/r"], "each once");
         assert_eq!(
             client.seen(|s| s.interests),
@@ -321,11 +319,11 @@ fn a_snapshot_addressed_to_one_node_is_handed_that_nodes_tokens_alone() {
             let (issued, leg) = named(node);
             assert_eq!(issued, Ok(0), "no leg: a client is not asked");
             assert_eq!(keys(&leg), [token], "that client's, in the call");
-            assert!(leg.lock().unwrap().ended, "and over with it");
+            assert!(leg.lock().ended, "and over with it");
         }
         let (issued, leg) = named(0xc9);
         assert_eq!(issued, Ok(0), "no link reaches the node");
-        assert!(keys(&leg).is_empty() && leg.lock().unwrap().ended);
+        assert!(keys(&leg).is_empty() && leg.lock().ended);
         sim.turns_to_rest();
         assert_eq!(
             router.seen(|s| s.interests),
@@ -335,15 +333,13 @@ fn a_snapshot_addressed_to_one_node_is_handed_that_nodes_tokens_alone() {
 
         let (issued, leg) = named(ROUTER.1);
         assert_eq!(issued, Ok(1), "one leg, the router's");
-        sim.turns_until("the router to end the snapshot", || {
-            leg.lock().unwrap().ended
-        });
+        sim.turns_until("the router to end the snapshot", || leg.lock().ended);
         assert_eq!(keys(&leg), ["lab/alive/r"], "the router's alone");
 
         let (issued, leg) = ask(&listener, "lab/alive/**", 0, None);
         assert_eq!(issued, Ok(1), "CONTROL: one leg, the router's");
         sim.turns_until("CONTROL: the router to end the snapshot", || {
-            leg.lock().unwrap().ended
+            leg.lock().ended
         });
         assert_eq!(
             keys(&leg),
@@ -398,7 +394,7 @@ fn a_snapshot_addressed_to_the_session_itself_is_handed_its_own_tokens_alone() {
                     "to_self {to_self}"
                 );
                 assert_eq!(keys(&leg), expected, "to_self {to_self}");
-                assert!(leg.lock().unwrap().ended, "to_self {to_self}: over");
+                assert!(leg.lock().ended, "to_self {to_self}: over");
             }
             let (_, leg) = ask(&listener, "lab/alive/**", 0, None);
             let every = [own, &["lab/alive/peer"]].concat();
@@ -452,7 +448,7 @@ fn a_session_told_its_own_tokens_hands_a_snapshot_each_key_its_tables_hold_once(
             let (issued, leg) = ask(&listener, "lab/alive/**", 0, None);
             assert_eq!(issued, Ok(usize::from(to_self)), "to_self {to_self}");
             assert_eq!(keys(&leg), expected, "to_self {to_self}");
-            assert!(leg.lock().unwrap().ended, "to_self {to_self}: over");
+            assert!(leg.lock().ended, "to_self {to_self}: over");
         }
     });
 }

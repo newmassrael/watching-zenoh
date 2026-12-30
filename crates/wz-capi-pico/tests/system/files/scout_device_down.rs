@@ -7,9 +7,9 @@
 //! leaves it to.
 
 use std::ffi::CStr;
+use std::io::ErrorKind;
 use std::net::{Ipv4Addr, UdpSocket};
 use std::process::Command;
-use std::time::Duration;
 
 use wz_capi_pico::result::{Z_ERR_SCOUT_NO_RESULTS, Z_ERR_TRANSPORT_OPEN_FAILED};
 use wz_capi_pico::scout::{
@@ -22,6 +22,7 @@ use wz_capi_pico::{
     z_owned_session_t, zp_config_insert, ZResult, Z_OK,
 };
 use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
+use wz_host_test_support::stall::until;
 
 /// A scout by the device of the network the test enters.
 const NAMED: &CStr = c"udp/224.0.0.224:7446#iface=wzhost0";
@@ -156,13 +157,15 @@ fn a_scout_leaves_its_device_to_the_host_where_its_locator_says_auto() {
         &Ipv4Addr::new(10, 250, 255, 1),
     )
     .expect("join on the network's device");
-    node.set_read_timeout(Some(Duration::from_secs(5)))
-        .expect("a bound for a Scout that never left");
+    node.set_nonblocking(true).expect("a look that waits not");
     let heard = |by: &str| {
         let mut datagram = [0u8; 64];
-        let (_, from) = node
-            .recv_from(&mut datagram)
-            .unwrap_or_else(|error| panic!("the Scout of {by}: {error}"));
+        let (_, from) = until(format_args!("the Scout of {by}"), || {
+            match node.recv_from(&mut datagram) {
+                Err(error) if error.kind() == ErrorKind::WouldBlock => None,
+                came => Some(came.unwrap_or_else(|error| panic!("the Scout of {by}: {error}"))),
+            }
+        });
         assert_eq!(from.ip(), Ipv4Addr::new(10, 250, 255, 1), "{by}");
     };
     assert_eq!(scout(AUTO), Z_OK);
