@@ -1,0 +1,92 @@
+{
+  "v": 1,
+  "models": [
+    {
+      "module": "LinkTag",
+      "decision": "how the two ends of a datagram link tell a message of their session from a late one of another session of the same addresses, by a tag the dialler draws for each try; docs/formal/link-tag/README.md",
+      "parts": {
+        "Tags": "TRUE",
+        "Refuses": "TRUE",
+        "LearnsFirst": "TRUE",
+        "JudgesAnswer": "TRUE",
+        "OpenCarries": "TRUE",
+        "BindsFirst": "TRUE"
+      },
+      "no_progress": "a message is judged in the step that hears it, so nothing is left to happen; an end that hears no Close is ended by its lease, which this model does not hold",
+      "runs": [
+        {
+          "config": "LinkTag.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "LinkTag_any_cookie.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "LinkTag_first_unaware.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "LinkTag_second_unaware.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "LinkTag_listener_unaware.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "LinkTag_first_unaware_any_cookie.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "LinkTag_half_is_let_go.cfg",
+          "expect": "violates",
+          "invariant": "NothingLost",
+          "against": "every Close carries a tag, one sent before the listener answered among them"
+        },
+        {
+          "config": "LinkTag_any_cookie_as_off.cfg",
+          "expect": "violates",
+          "invariant": "SessionKept",
+          "against": "a listener that opens for whatever cookie is kept from a late Close by the tag"
+        },
+        {
+          "config": "LinkTag_without_tags.cfg",
+          "expect": "violates",
+          "invariant": "SessionKept",
+          "without": "Tags"
+        },
+        {
+          "config": "LinkTag_without_refusal.cfg",
+          "expect": "violates",
+          "invariant": "ConfirmedKept",
+          "without": "Refuses"
+        },
+        {
+          "config": "LinkTag_without_learning.cfg",
+          "expect": "violates",
+          "invariant": "OwnHeard",
+          "without": "LearnsFirst"
+        },
+        {
+          "config": "LinkTag_without_answer.cfg",
+          "expect": "violates",
+          "invariant": "SessionKept",
+          "without": "JudgesAnswer"
+        },
+        {
+          "config": "LinkTag_without_open.cfg",
+          "expect": "violates",
+          "invariant": "OwnHeard",
+          "without": "OpenCarries"
+        },
+        {
+          "config": "LinkTag_without_binding.cfg",
+          "expect": "violates",
+          "invariant": "OwnHeard",
+          "without": "BindsFirst"
+        }
+      ]
+    }
+  ]
+}

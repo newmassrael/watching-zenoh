@@ -51,6 +51,7 @@ use super::deterministic_test_layer_gate as layer;
 use crate::base_tree;
 use crate::counts::Parts;
 use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+use crate::test_code::harness_of;
 use crate::unmodeled_locks;
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
@@ -223,7 +224,7 @@ pub(crate) fn aliases_of(tree: &syn::UseTree, prefix: &mut Vec<String>, out: &mu
 }
 
 /// Every path a `use` takes all the names of.
-fn globs_of(tree: &syn::UseTree, prefix: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+pub(crate) fn globs_of(tree: &syn::UseTree, prefix: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
     match tree {
         syn::UseTree::Path(p) => {
             prefix.push(p.ident.to_string());
@@ -366,7 +367,7 @@ fn method_act(name: &str, args: usize) -> Option<Act> {
     }
 }
 
-fn idents(path: &syn::Path) -> Vec<String> {
+pub(crate) fn idents(path: &syn::Path) -> Vec<String> {
     path.segments.iter().map(|s| s.ident.to_string()).collect()
 }
 
@@ -694,9 +695,10 @@ impl Reader<'_> {
         visit: impl FnOnce(&mut Self),
     ) {
         let names = names_of(block);
+        let mut harness = attrs.iter().map(|attr| harness_of(&attr.meta));
         let first = self.sites.len();
         self.frames.push(Frame {
-            paused: attrs.iter().any(says_paused) || names.contains("pause"),
+            paused: harness.clone().any(|h| h.paused) || names.contains("pause"),
             networked: names.contains("enter_network"),
             first,
             ..Frame::default()
@@ -718,7 +720,7 @@ impl Reader<'_> {
                 self.note(LOG, line);
             }
         }
-        if !attrs.iter().any(is_test) {
+        if !harness.any(|h| h.test) {
             self.functions.push(Function {
                 name: sig.ident.to_string(),
                 owner: self.owners.last().cloned().flatten(),
@@ -779,25 +781,6 @@ fn holds_bounded(reader: &Reader, expr: &syn::Expr) -> bool {
             _ => return false,
         }
     }
-}
-
-fn says_paused(attr: &syn::Attribute) -> bool {
-    match &attr.meta {
-        syn::Meta::List(list) => {
-            let mut names = Names::default();
-            names.tokens(list.tokens.clone());
-            names.names.contains("start_paused")
-        }
-        _ => false,
-    }
-}
-
-/// `#[test]`, or an attribute that makes one (`#[tokio::test(..)]`).
-fn is_test(attr: &syn::Attribute) -> bool {
-    attr.path()
-        .segments
-        .last()
-        .is_some_and(|s| s.ident == "test")
 }
 
 /// The call whose answer a statement throws away: `let _ = rx.recv_timeout(d);`, or the call alone.
@@ -1271,7 +1254,7 @@ fn all_networked(items: &[syn::Item]) -> bool {
     let mut tests = 0;
     for item in items {
         if let syn::Item::Fn(f) = item {
-            if f.attrs.iter().any(is_test) {
+            if f.attrs.iter().any(|attr| harness_of(&attr.meta).test) {
                 if !names_of(&f.block).contains("enter_network") {
                     return false;
                 }

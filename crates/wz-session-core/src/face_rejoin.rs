@@ -35,8 +35,6 @@ use crate::chain_staging::ChainBytes;
 use crate::chain_staging::ChainClaims;
 use crate::chain_staging::ChainStaging;
 use crate::chain_staging::ReclaimsChains;
-#[cfg(any(feature = "session-unicast", test))]
-use crate::driver_loop::IterationEvent;
 use crate::driver_loop::ReassemblyDropReason;
 use crate::extfragment::FragmentMarkers;
 use crate::member_row::MemberColumn;
@@ -122,9 +120,20 @@ impl Rejoined {
     }
 
     /// What whoever asked is told of the message, before its drop: that a part of the answer came, or
-    /// that it was lost past the bound. Asked by the read of a link alone (`crate::drive`).
-    #[cfg(any(feature = "session-unicast", test))]
-    pub(crate) fn told(&self) -> Option<IterationEvent<'static, 'static>> {
+    /// that it was lost past the bound. Asked by the read of a link (`crate::drive`) and by a group's
+    /// of its members' chains (`crate::multicast_dispatch`).
+    #[cfg(any(
+        feature = "session-unicast",
+        all(
+            feature = "session-multicast",
+            feature = "codec-frame",
+            feature = "codec-join",
+            feature = "codec-close"
+        ),
+        all(test, feature = "codec-response", feature = "codec-push")
+    ))]
+    pub(crate) fn told(&self) -> Option<crate::driver_loop::IterationEvent<'static, 'static>> {
+        use crate::driver_loop::IterationEvent;
         self.answers.map(|answered| match self.rejoin {
             Rejoin::Staged => IterationEvent::AnswerComes(answered),
             _ => IterationEvent::AnswerOverlong(answered),
@@ -1326,6 +1335,7 @@ mod tests {
     #[cfg(all(feature = "codec-response", feature = "codec-push"))]
     #[test]
     fn a_reply_in_parts_names_its_request() {
+        use crate::driver_loop::IterationEvent;
         use wz_codecs::wire_const::{N_MID_PUSH, N_MID_RESPONSE};
         let mut table = Table::<2>::new();
         let cells = table.cells();
@@ -1833,7 +1843,7 @@ mod tests {
         let cells: LentByteCells =
             unsafe { LentByteCells::over(NonNull::from(&mut table).cast::<u8>(), LONG, 2) };
         walk(LentStaging::over(&cells, 2), || cells.in_use());
-        let cells = HeapByteCells::try_new(LONG, 2).expect("a table's count");
+        let cells: HeapByteCells = HeapByteCells::try_new(LONG, 2).expect("a table's count");
         walk(OwnStaging::over(&cells, 2), || cells.in_use());
 
         let mut table = Table::<4>::new();

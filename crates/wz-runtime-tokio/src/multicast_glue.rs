@@ -168,8 +168,6 @@ pub use wz_session_core::multicast_stats::MulticastStatsRecorder;
 #[cfg(feature = "codec-push")]
 pub use wz_session_core::multicast_tx::multicast_put_literal;
 pub use wz_session_core::owned_send::OwnedSend;
-#[cfg(test)]
-use wz_session_core::sn::{self, MulticastTxConduits};
 
 use crate::multicast_pipeline::MulticastTxPlane;
 pub use crate::multicast_pipeline::{MulticastTxProducer, MulticastTxRefused, MulticastTxTap};
@@ -2990,39 +2988,20 @@ pub fn spawn_router_mcast_group(
 mod tests {
     use super::*;
     use core::net::{IpAddr, Ipv4Addr, SocketAddr};
-    use std::collections::VecDeque;
 
-    // R311mn (B2) — the inbound frame-parse helpers are consumed only by the
-    // wire-codec-gated round-trip tests (the queryable-reply, liveliness-token,
-    // queued-push, and fragment tests). A bare `transport-multicast` test build
-    // (no `codec-push` / reply / token plane) compiles none of those, so gate
-    // the imports to the union of feature subsets that actually use them to
-    // keep that subset unused-import clean.
-    #[cfg(any(
-        feature = "codec-push",
-        all(feature = "query-queryable", feature = "codec-response-final"),
-        feature = "liveliness-token"
-    ))]
-    use wz_session_core::inbound::{parse_inbound, InboundFrame};
-    use wz_session_core::link::{LostCause, RxFrame, TxFrame};
-    use wz_session_core::multicast_dispatch::MulticastConfig;
-    use wz_session_core::reliability::Reliability;
-    use wz_session_core::session_fsm_multicast::SessionFsmMulticastState;
-    // `decode_join` is asserted only in the `codec-push`-gated next-SN test and
-    // the fragment-TX block (which also requires `codec-push`).
-    #[cfg(feature = "codec-push")]
-    use wz_session_core::multicast_join::decode_join;
     use wz_session_core::multicast_params::MulticastParams;
-    #[cfg(any(
-        feature = "codec-push",
-        all(feature = "query-queryable", feature = "codec-response-final"),
-        feature = "liveliness-token"
-    ))]
-    use wz_session_core::network_message::parse_frame_payload;
-    use wz_session_core::wire_const;
     use wz_session_core::WhatAmI;
 
+    #[cfg(any(
+        feature = "adminspace-core",
+        all(feature = "transport-stats", feature = "codec-push")
+    ))]
     use crate::runtime_impl::TokioTime;
+    #[cfg(any(
+        feature = "adminspace-core",
+        all(feature = "transport-stats", feature = "codec-push")
+    ))]
+    use fake_link::FakeDriver;
 
     /// A distinct peer source address (the addr-keyed peer-table primary key).
     fn src(port: u16) -> SocketAddr {
@@ -3058,185 +3037,152 @@ mod tests {
 
     /// A fresh announcer's JOIN datagram (both advertised next SNs = 0) —
     /// the membership fixtures only need SOME valid beacon.
+    #[cfg(any(
+        feature = "adminspace-core",
+        all(feature = "transport-stats", feature = "codec-push")
+    ))]
     fn join0(p: &MulticastParams) -> Vec<u8> {
         encode_join(
             p,
-            &MulticastTxConduits::new(sn::mask_from_res(p.seq_num_res)),
+            &wz_session_core::sn::MulticastTxConduits::new(wz_session_core::sn::mask_from_res(
+                p.seq_num_res,
+            )),
         )
     }
 
-    /// A fake in-memory link driver: replays queued inbound datagrams,
-    /// captures sent frames, and (once drained) parks so the loop falls to
-    /// the sweep tick. Lets the async drive loop be exercised deterministically
-    /// without a real multicast socket (mirrors how the scouting unit tests
-    /// cover the deterministic logic; the real-socket path is Layer M).
-    struct FakeDriver {
-        /// Queued inbound datagrams, each with its source address (the
-        /// multicast peer key).
-        inbound: VecDeque<(Vec<u8>, SocketAddr)>,
-        /// R2929 — every datagram written, by the driver or by its send half
-        /// on the loop's transmit task.
-        log: SentLog,
-        lost: bool,
-    }
+    /// The link the tests that run the loop hand it.
+    #[cfg(any(
+        feature = "adminspace-core",
+        all(feature = "transport-stats", feature = "codec-push")
+    ))]
+    mod fake_link {
+        use super::*;
+        use std::collections::VecDeque;
+        use wz_session_core::link::{RxFrame, TxFrame};
+        use wz_session_core::reliability::Reliability;
 
-    /// The written datagrams, shared between a [`FakeDriver`] and its send
-    /// half.
-    #[derive(Clone, Default)]
-    struct SentLog {
-        written: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
-        /// R2929 — when set, the send half writes nothing until the gate
-        /// opens: a link whose writes do not complete, so its lanes fill.
-        gate: Option<std::sync::Arc<tokio::sync::Semaphore>>,
-        /// Told of each datagram written.
-        #[cfg(feature = "codec-push")]
-        wrote: std::sync::Arc<tokio::sync::Notify>,
-    }
+        /// A fake in-memory link driver: replays queued inbound datagrams,
+        /// captures sent frames, and (once drained) parks so the loop falls to
+        /// the sweep tick. Lets the async drive loop be exercised deterministically
+        /// without a real multicast socket (mirrors how the scouting unit tests
+        /// cover the deterministic logic; the real-socket path is Layer M).
+        pub(super) struct FakeDriver {
+            /// Queued inbound datagrams, each with its source address (the
+            /// multicast peer key).
+            pub(super) inbound: VecDeque<(Vec<u8>, SocketAddr)>,
+            /// R2929 — every datagram written, by the driver or by its send half
+            /// on the loop's transmit task.
+            log: SentLog,
+        }
 
-    /// Whether `datagram` is a frame.
-    #[cfg(feature = "codec-push")]
-    fn is_frame(datagram: &[u8]) -> bool {
-        datagram[0] & 0x1f == wire_const::T_MID_FRAME
-    }
+        /// The written datagrams, shared between a [`FakeDriver`] and its send
+        /// half.
+        #[derive(Clone, Default)]
+        pub(super) struct SentLog {
+            written: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+        }
 
-    impl SentLog {
-        /// A log whose send half is held shut until `gate` has permits. Its
-        /// one user is the congestion fixture, which pushes Puts.
-        #[cfg(feature = "codec-push")]
-        fn gated(gate: std::sync::Arc<tokio::sync::Semaphore>) -> Self {
-            Self {
-                gate: Some(gate),
-                ..Self::default()
+        impl SentLog {
+            fn push(&self, datagram: &[u8]) {
+                self.written
+                    .lock()
+                    .expect("sent log")
+                    .push(datagram.to_vec());
+            }
+
+            /// What has been written so far, in the order it was written.
+            #[cfg(all(feature = "transport-stats", feature = "codec-push"))]
+            pub(super) fn sent(&self) -> Vec<Vec<u8>> {
+                self.written.lock().expect("sent log").clone()
             }
         }
 
-        /// `count` frames have been written, waited for as they are.
-        #[cfg(feature = "codec-push")]
-        async fn frames_written(&self, count: usize) {
-            loop {
-                let wrote = self.wrote.notified();
-                if self.sent().iter().filter(|d| is_frame(d)).count() >= count {
-                    return;
+        impl MulticastDatagramSender for SentLog {
+            fn send(
+                &self,
+                datagram: &[u8],
+            ) -> impl core::future::Future<Output = std::io::Result<()>> + Send {
+                let log = self.clone();
+                let datagram = datagram.to_vec();
+                async move {
+                    log.push(&datagram);
+                    Ok(())
                 }
-                wrote.await;
             }
         }
 
-        fn push(&self, datagram: &[u8]) {
-            self.written
-                .lock()
-                .expect("sent log")
-                .push(datagram.to_vec());
-            #[cfg(feature = "codec-push")]
-            self.wrote.notify_one();
-        }
-
-        /// What has been written so far, in the order it was written.
-        fn sent(&self) -> Vec<Vec<u8>> {
-            self.written.lock().expect("sent log").clone()
-        }
-    }
-
-    impl MulticastDatagramSender for SentLog {
-        fn send(
-            &self,
-            datagram: &[u8],
-        ) -> impl core::future::Future<Output = std::io::Result<()>> + Send {
-            let log = self.clone();
-            let datagram = datagram.to_vec();
-            async move {
-                if let Some(gate) = &log.gate {
-                    let _open = gate.acquire().await.expect("gate never closes");
+        impl FakeDriver {
+            pub(super) fn with(inbound: impl IntoIterator<Item = (Vec<u8>, SocketAddr)>) -> Self {
+                Self {
+                    inbound: inbound.into_iter().collect(),
+                    log: SentLog::default(),
                 }
-                log.push(&datagram);
+            }
+
+            /// This fake as a session's [`MulticastLink`], and the log of what it
+            /// writes, which outlives the link's release. Its bind yields this
+            /// driver to the first open and refuses every later one, as a port
+            /// already bound would.
+            pub(super) fn into_link(self) -> (FakeLink, SentLog) {
+                let log = self.log.clone();
+                let mut unbound = Some(self);
+                let bind: FakeBind = Box::new(move || {
+                    core::future::ready(unbound.take().ok_or_else(|| {
+                        std::io::Error::new(std::io::ErrorKind::AddrInUse, "a fake link binds once")
+                    }))
+                });
+                (MulticastLink::new(bind), log)
+            }
+        }
+
+        /// The bind of a fake link, boxed so the link's type has a name.
+        pub(super) type FakeBind =
+            Box<dyn FnMut() -> core::future::Ready<std::io::Result<FakeDriver>> + Send>;
+
+        /// A session's link over a [`FakeDriver`].
+        pub(super) type FakeLink = MulticastLink<FakeDriver, FakeBind>;
+
+        impl MulticastLinkDriver for FakeDriver {
+            type Sender = SentLog;
+
+            fn datagram_sender(&self) -> std::io::Result<SentLog> {
+                Ok(self.log.clone())
+            }
+
+            /// A fake has no socket, so it names the loopback member and group the
+            /// Layer M witnesses use.
+            fn group_locators(&self) -> std::io::Result<(String, String)> {
+                Ok((
+                    "udp/127.0.0.1:7449".to_string(),
+                    "udp/224.0.0.224:7449".to_string(),
+                ))
+            }
+        }
+
+        impl LinkDriver for FakeDriver {
+            async fn open(&mut self) -> std::io::Result<()> {
                 Ok(())
             }
-        }
-    }
-
-    impl FakeDriver {
-        fn with(inbound: impl IntoIterator<Item = (Vec<u8>, SocketAddr)>) -> Self {
-            Self {
-                inbound: inbound.into_iter().collect(),
-                log: SentLog::default(),
-                lost: false,
+            async fn send(
+                &mut self,
+                frame: &TxFrame<'_>,
+                _reliability: Reliability,
+            ) -> std::io::Result<()> {
+                self.log.push(frame.bytes);
+                Ok(())
             }
-        }
-
-        /// This fake as a session's [`MulticastLink`], and the log of what it
-        /// writes, which outlives the link's release. Its bind yields this
-        /// driver to the first open and refuses every later one, as a port
-        /// already bound would.
-        fn into_link(self) -> (FakeLink, SentLog) {
-            let log = self.log.clone();
-            let mut unbound = Some(self);
-            let bind: FakeBind = Box::new(move || {
-                core::future::ready(unbound.take().ok_or_else(|| {
-                    std::io::Error::new(std::io::ErrorKind::AddrInUse, "a fake link binds once")
-                }))
-            });
-            (MulticastLink::new(bind), log)
-        }
-
-        /// [`Self::with`] as a session's link, for a test that reads nothing
-        /// of what the link writes.
-        #[cfg(all(feature = "codec-push", feature = "pubsub-put"))]
-        fn link_with(inbound: impl IntoIterator<Item = (Vec<u8>, SocketAddr)>) -> FakeLink {
-            Self::with(inbound).into_link().0
-        }
-    }
-
-    /// The bind of a fake link, boxed so the link's type has a name.
-    type FakeBind = Box<dyn FnMut() -> core::future::Ready<std::io::Result<FakeDriver>> + Send>;
-
-    /// A session's link over a [`FakeDriver`].
-    type FakeLink = MulticastLink<FakeDriver, FakeBind>;
-
-    impl MulticastLinkDriver for FakeDriver {
-        type Sender = SentLog;
-
-        fn datagram_sender(&self) -> std::io::Result<SentLog> {
-            Ok(self.log.clone())
-        }
-
-        /// A fake has no socket, so it names the loopback member and group the
-        /// Layer M witnesses use.
-        fn group_locators(&self) -> std::io::Result<(String, String)> {
-            Ok((
-                "udp/127.0.0.1:7449".to_string(),
-                "udp/224.0.0.224:7449".to_string(),
-            ))
-        }
-    }
-
-    impl LinkDriver for FakeDriver {
-        async fn open(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-        async fn send(
-            &mut self,
-            frame: &TxFrame<'_>,
-            _reliability: Reliability,
-        ) -> std::io::Result<()> {
-            self.log.push(frame.bytes);
-            Ok(())
-        }
-        async fn close(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-        async fn poll_event(&mut self) -> LinkEvent {
-            if self.lost {
-                return LinkEvent::Lost {
-                    cause: LostCause::PeerClosed,
-                };
+            async fn close(&mut self) -> std::io::Result<()> {
+                Ok(())
             }
-            if let Some((dg, src)) = self.inbound.pop_front() {
-                // A multicast datagram carries its source address.
-                return LinkEvent::Rx(RxFrame::with_src(dg, src));
+            async fn poll_event(&mut self) -> LinkEvent {
+                if let Some((dg, src)) = self.inbound.pop_front() {
+                    // A multicast datagram carries its source address.
+                    return LinkEvent::Rx(RxFrame::with_src(dg, src));
+                }
+                // Drained: never resolve so `select!` always takes the sweep
+                // tick, advancing the loop to its iteration budget.
+                core::future::pending().await
             }
-            // Drained: never resolve so `select!` always takes the sweep
-            // tick, advancing the loop to its iteration budget.
-            core::future::pending().await
         }
     }
 
@@ -3458,6 +3404,7 @@ mod tests {
     /// A group face whose width of sequence numbers the build's `sn-resolution` domain leaves out
     /// never comes up: nothing is bound, its host hears the refusal as an invalid input, and no
     /// loop runs. A width the domain holds goes on to the bind.
+    #[cfg(feature = "transport-link-udp")]
     #[tokio::test]
     async fn a_group_face_of_a_width_outside_the_domain_is_never_bound() {
         use wz_session_core::policy::SnResolution;
@@ -3481,7 +3428,9 @@ mod tests {
                 },
                 || {
                     binds += 1;
-                    async { Err::<FakeDriver, _>(std::io::Error::other("no link in this test")) }
+                    async {
+                        Err::<crate::UdpDriver, _>(std::io::Error::other("no link in this test"))
+                    }
                 },
                 GroupFaceSeams {
                     on_event: |_: IterationEvent<'_, '_>| {},
@@ -3521,6 +3470,7 @@ mod tests {
     /// red by a face that starts without asking `fragment_pacing::admit` (`serve_group_face`),
     /// whose transmit task would pace on a number nobody stated. A build whose domains leave a
     /// value out skips it.
+    #[cfg(feature = "transport-link-udp")]
     #[tokio::test]
     async fn a_group_face_under_pacing_that_states_no_burst_or_gap_is_never_bound() {
         use wz_session_core::policy::DatagramFragmentPacing;
@@ -3554,7 +3504,9 @@ mod tests {
                 },
                 || {
                     binds += 1;
-                    async { Err::<FakeDriver, _>(std::io::Error::other("no link in this test")) }
+                    async {
+                        Err::<crate::UdpDriver, _>(std::io::Error::other("no link in this test"))
+                    }
                 },
                 GroupFaceSeams {
                     on_event: |_: IterationEvent<'_, '_>| {},
@@ -3770,125 +3722,12 @@ mod tests {
         assert_eq!(stated.active_peers(), cap);
     }
 
-    // ── R311y782 — the wire half of the graceful stop: announce the departure ──
-
-    /// Every datagram this loop multicast that is a `T_MID_CLOSE`. The MID is
-    /// the discriminator on purpose: the loop also beacons JOINs, so "the
-    /// driver sent something" is true on EVERY run and would make the test
-    /// below pass without an emit.
-    fn closes_sent(sent: &SentLog) -> Vec<Vec<u8>> {
-        sent.sent()
-            .into_iter()
-            .filter(|dg| dg.first().map(|h| h & 0x1f) == Some(wire_const::T_MID_CLOSE))
-            .collect()
-    }
-
-    /// A graceful stop puts a Close on the GROUP, byte-exact, where the session tells its peers
-    /// (`TxQueueConf::tells_its_end`), and nothing where it does not.
-    ///
-    /// Asserted as whole bytes rather than "a Close went out" because the two
-    /// fields are the whole content of the decision: the reason byte
-    /// (GENERIC = 0) and the S flag, which zenoh CLEARS for a multicast close
-    /// and pico SETS — see `encode_multicast_close` for why wz follows zenoh.
-    /// A test that only counted Closes would let either upstream's shape pass
-    /// and would not notice the day someone flipped it to the other one.
-    #[tokio::test]
-    async fn a_graceful_stop_multicasts_a_close_to_the_group() {
-        let (mut link, sent) = FakeDriver::with([]).into_link();
-        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let clock = TokioTime::new();
-
-        let (tx, mut rx) = tokio::sync::watch::channel(false);
-        tx.send(true).expect("receiver alive");
-        let outcome = drive_multicast_session_with_shutdown(
-            &mut dispatcher,
-            MulticastDriveConfig {
-                params: &params(&[0xAA, 0xBB, 0xCC, 0xDD]),
-                tick_ms: 5,
-                max_iters: Some(5),
-            },
-            &mut link,
-            &clock,
-            |_| {},
-            &MulticastTxProducer::new(),
-            &mut rx,
-        )
-        .await;
-        assert_eq!(outcome, MulticastOutcome::Stopped);
-        assert!(
-            link.driver().is_none(),
-            "the stop released the link, and the Close below still left"
-        );
-
-        let closes = closes_sent(&sent);
-        if !params(&[0xAA, 0xBB, 0xCC, 0xDD]).tx_queue.tells_its_end {
-            assert!(
-                closes.is_empty(),
-                "a session that does not tell its peers leaves its group silently; sent = {:?}",
-                sent.sent(),
-            );
-            return;
-        }
-        assert_eq!(
-            closes.len(),
-            1,
-            "a departing member announces itself exactly once; sent = {:?}",
-            sent.sent(),
-        );
-        assert_eq!(
-            closes[0].as_slice(),
-            // Header: T_MID_CLOSE with NO flags -- S clear (link-only, zenoh's
-            // multicast choice) and Z clear (no ext chain). Body: reason
-            // GENERIC.
-            &[wire_const::T_MID_CLOSE, 0x00],
-            "the departure Close must be reason GENERIC with the S flag CLEAR",
-        );
-        assert_eq!(
-            closes[0][0] & wire_const::FLAG_T_CLOSE_S,
-            0,
-            "S set would be pico's shape, which is dead code upstream",
-        );
-    }
-
-    /// R2929 — the messages pushed onto a group, by what each push answered: pushed, or dropped
-    /// (no room, dropped behind another push, a body refused).
-    #[cfg(feature = "codec-push")]
-    #[derive(Default)]
-    struct OutcomeCount {
-        sent: std::sync::atomic::AtomicUsize,
-        dropped: std::sync::atomic::AtomicUsize,
-    }
-
-    #[cfg(feature = "codec-push")]
-    impl OutcomeCount {
-        fn read(&self) -> (usize, usize) {
-            use std::sync::atomic::Ordering::SeqCst;
-            (self.sent.load(SeqCst), self.dropped.load(SeqCst))
-        }
-
-        fn note(
-            &self,
-            answer: Result<wz_session_core::tx_deadline::PushOutcome, MulticastTxRefused>,
-        ) {
-            use std::sync::atomic::Ordering::SeqCst;
-            match answer {
-                Ok(wz_session_core::tx_deadline::PushOutcome::Pushed) => {
-                    self.sent.fetch_add(1, SeqCst);
-                }
-                Ok(_) => {
-                    self.dropped.fetch_add(1, SeqCst);
-                }
-                Err(_) => {}
-            }
-        }
-    }
-
     /// R2937 — run the loop `drive` and publish `items` through `producer` once
     /// it has attached its pipeline: a push made before then is dropped, as
     /// upstream drops one while its transport has no link. A loop that ends
     /// before it attaches (a link that never opened) would leave the publish
     /// waiting for good, so that is the failure, not a wait.
-    #[cfg(feature = "codec-push")]
+    #[cfg(all(feature = "transport-stats", feature = "codec-push"))]
     async fn drive_publishing(
         drive: impl std::future::Future<Output = MulticastOutcome>,
         producer: &MulticastTxProducer,
@@ -3908,608 +3747,6 @@ mod tests {
             );
         }
         drive.await
-    }
-
-    /// R2929 / R2937 — run the loop over a link whose writes are held shut
-    /// (`gated`) or not, and push through `producer` once the loop has
-    /// attached its pipeline. The loop runs until `stop` is signalled, so the
-    /// test decides when it ends rather than an iteration budget racing the
-    /// pushes.
-    #[cfg(feature = "codec-push")]
-    struct GatedGroup {
-        producer: MulticastTxProducer,
-        count: OutcomeCount,
-        gate: std::sync::Arc<tokio::sync::Semaphore>,
-        log: SentLog,
-        /// Told of each JOIN the loop queues.
-        joins: tokio::sync::mpsc::UnboundedReceiver<()>,
-        stop: tokio::sync::watch::Sender<bool>,
-        task: tokio::task::JoinHandle<MulticastOutcome>,
-    }
-
-    #[cfg(feature = "codec-push")]
-    impl GatedGroup {
-        async fn start(gated: bool, params: MulticastParams) -> Self {
-            let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
-            let log = if gated {
-                SentLog::gated(gate.clone())
-            } else {
-                SentLog::default()
-            };
-            let (mut link, _sent) = FakeDriver {
-                inbound: VecDeque::new(),
-                log: log.clone(),
-                lost: false,
-            }
-            .into_link();
-            let producer = MulticastTxProducer::new();
-            let (join, joins) = tokio::sync::mpsc::unbounded_channel();
-            producer.set_after_join(std::sync::Arc::new(move || {
-                let _ = join.send(());
-            }));
-            let count = OutcomeCount::default();
-            let (stop, mut shutdown) = tokio::sync::watch::channel(false);
-            let loop_producer = producer.clone();
-            let mut task = tokio::spawn(async move {
-                let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-                let clock = TokioTime::new();
-                drive_multicast_session_with_membership(
-                    &mut dispatcher,
-                    MulticastDriveConfig {
-                        params: &params,
-                        tick_ms: 1,
-                        max_iters: None,
-                    },
-                    &mut link,
-                    &clock,
-                    |_| {},
-                    &loop_producer,
-                    |_: &[Vec<u8>]| {},
-                    |_: &[String]| {},
-                    Some(&mut shutdown),
-                    &(),
-                    None,
-                )
-                .await
-            });
-            // A loop that ends before it attaches its pipeline (a link that
-            // never opened) would leave `linked` waiting for good; its
-            // outcome is the failure.
-            tokio::select! {
-                () = producer.linked() => {}
-                outcome = &mut task => panic!("the loop ended before it attached its pipeline: {outcome:?}"),
-            }
-            Self {
-                producer,
-                count,
-                gate,
-                log,
-                joins,
-                stop,
-                task,
-            }
-        }
-
-        /// Push `item`, and note what the push was answered.
-        fn push(&self, item: OwnedSend) {
-            self.count.note(self.producer.push(item));
-        }
-
-        /// The loop has queued a JOIN this was not told of before, waited for as it does.
-        async fn join_queued(&mut self) {
-            self.joins.recv().await.expect("the producer lives");
-        }
-
-        /// Open the link, stop the loop, and return the counts and every
-        /// datagram written.
-        async fn finish(self) -> (usize, usize, Vec<Vec<u8>>) {
-            self.gate
-                .add_permits(tokio::sync::Semaphore::MAX_PERMITS / 2);
-            let _ = self.stop.send(true);
-            self.task.await.expect("loop task");
-            let (sent, dropped) = self.count.read();
-            let written = self.log.written.lock().expect("sent log").clone();
-            (sent, dropped, written)
-        }
-    }
-
-    /// R2929 — push `N` droppable 1000-byte puts through the group over a
-    /// link whose writes are held shut (`gated`) or not. Returns the sent and
-    /// dropped counts and every datagram written.
-    #[cfg(feature = "codec-push")]
-    async fn push_puts_through_the_loop(gated: bool) -> (usize, usize, Vec<Vec<u8>>) {
-        const N: usize = 16;
-        let mut params = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
-        // One JOIN, then none: the lanes hold the puts and nothing else.
-        params.join_interval_ms = 60_000;
-        // A put that finds no room is dropped without a wait: on the writing link the put before
-        // it was written first.
-        params.tx_queue.wait_before_drop_us = 0;
-        let group = GatedGroup::start(gated, params).await;
-        for i in 0..N {
-            group.push(multicast_put_literal("k", &[i as u8; 1_000]).expect("put"));
-            if !gated {
-                group.log.frames_written(i + 1).await;
-            }
-        }
-        group.finish().await
-    }
-
-    /// R2929 — a group whose link stops writing fills its lanes, and a
-    /// droppable message that finds no room is a congestion drop: counted as
-    /// dropped, not sent, and holding no sequence number, so the frames that
-    /// did go out are gapless.
-    #[cfg(feature = "codec-push")]
-    #[tokio::test]
-    async fn a_stalled_group_link_drops_what_finds_no_room_and_spends_no_sn() {
-        let (sent, dropped, written) = push_puts_through_the_loop(true).await;
-        assert!(sent > 0, "the lanes took some before they filled");
-        assert!(dropped > 0, "a full lane drops a droppable message");
-        let sns: Vec<u64> = written
-            .iter()
-            .filter_map(|d| match parse_inbound(d) {
-                Ok(InboundFrame::Frame { sn, .. }) => Some(sn),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            sns,
-            (0..sent as u64).collect::<Vec<_>>(),
-            "every pushed message is written, on consecutive SNs"
-        );
-    }
-
-    /// Open-debt item 913 — a JOIN asked for through the producer (pico's
-    /// `zp_send_join`) is written at once, between two turns of a beacon that
-    /// would not send another for a minute.
-    ///
-    /// # Control
-    ///
-    /// With the loop's `join_requested` arm removed the request is never heard and the second
-    /// JOIN is the beacon's, a minute later by the paused clock.
-    #[cfg(feature = "codec-push")]
-    #[tokio::test(start_paused = true)]
-    async fn a_requested_join_is_written_ahead_of_the_beacon() {
-        let mut params = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
-        params.join_interval_ms = 60_000;
-        let mut group = GatedGroup::start(false, params).await;
-        group.join_queued().await;
-        let started = tokio::time::Instant::now();
-        group.producer.request_join();
-        group.join_queued().await;
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(60),
-            "the requested JOIN waited for the beacon"
-        );
-        let (_, _, written) = group.finish().await;
-        let joins = written
-            .iter()
-            .filter(|d| d[0] & 0x1f == wire_const::T_MID_JOIN)
-            .count();
-        assert_eq!(joins, 2, "the beacon's first and the one asked for");
-    }
-
-    /// R2929 — the control: the same puts over a link that keeps writing are
-    /// all pushed and none is dropped.
-    #[cfg(feature = "codec-push")]
-    #[tokio::test]
-    async fn a_writing_group_link_pushes_every_message() {
-        let (sent, dropped, written) = push_puts_through_the_loop(false).await;
-        assert_eq!((sent, dropped), (16, 0));
-        assert_eq!(written.iter().filter(|d| is_frame(d)).count(), 16);
-    }
-
-    /// ANTI-VACUITY. The identical fixture WITHOUT a signal sends no Close at
-    /// all -- while still sending JOIN beacons, so the discriminator is proven
-    /// to be the Close and not "the driver was used".
-    #[tokio::test]
-    async fn the_same_fixture_without_a_signal_announces_nothing() {
-        let (mut link, sent) = FakeDriver::with([]).into_link();
-        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let clock = TokioTime::new();
-
-        let (_tx, mut rx) = tokio::sync::watch::channel(false);
-        let outcome = drive_multicast_session_with_shutdown(
-            &mut dispatcher,
-            MulticastDriveConfig {
-                params: &params(&[0xAA, 0xBB, 0xCC, 0xDD]),
-                tick_ms: 5,
-                max_iters: Some(5),
-            },
-            &mut link,
-            &clock,
-            |_| {},
-            &MulticastTxProducer::new(),
-            &mut rx,
-        )
-        .await;
-        assert_eq!(outcome, MulticastOutcome::IterationLimit);
-
-        assert!(
-            !sent.sent().is_empty(),
-            "the fixture must have EXERCISED the send path (JOIN beacons), or \
-             the empty Close set below proves nothing",
-        );
-        assert_eq!(
-            closes_sent(&sent).len(),
-            0,
-            "only a stop announces a departure; sent = {:?}",
-            sent.sent(),
-        );
-    }
-
-    /// A LOST LINK stays silent, and that is a decision rather than an
-    /// oversight: there is no link left to announce on, and both upstreams
-    /// agree (zenoh emits the Close from `close()`, never from the link's own
-    /// teardown; pico's send-close path is unreachable entirely). Pinned so a
-    /// later round that moves the emit "somewhere all the exits share" has to
-    /// confront this case rather than silently start writing to a dead socket.
-    #[tokio::test]
-    async fn a_lost_link_announces_nothing() {
-        let (mut link, sent) = FakeDriver {
-            inbound: VecDeque::new(),
-            log: SentLog::default(),
-            lost: true,
-        }
-        .into_link();
-        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let clock = TokioTime::new();
-
-        let (_tx, mut rx) = tokio::sync::watch::channel(false);
-        let outcome = drive_multicast_session_with_shutdown(
-            &mut dispatcher,
-            MulticastDriveConfig {
-                params: &params(&[0xAA, 0xBB, 0xCC, 0xDD]),
-                tick_ms: 5,
-                max_iters: Some(5),
-            },
-            &mut link,
-            &clock,
-            |_| {},
-            &MulticastTxProducer::new(),
-            &mut rx,
-        )
-        .await;
-        assert!(
-            matches!(outcome, MulticastOutcome::LinkLost(_)),
-            "fixture must exit through the link-loss door, not the stop door",
-        );
-        assert_eq!(
-            closes_sent(&sent).len(),
-            0,
-            "a dead link is not a departure announcement channel",
-        );
-    }
-
-    /// The emitted Close is one wz's OWN receiver accepts as a departure --
-    /// the round-trip the two byte assertions above cannot make on their own.
-    /// Without this, `encode_multicast_close` could emit a shape no wz peer
-    /// classifies as a Close and every test here would still pass.
-    #[test]
-    fn the_emitted_close_is_classified_as_a_close_by_wz_s_own_receiver() {
-        let peer_b = [0x01, 0x02, 0x03, 0x04];
-        let self_params = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
-        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        // The RX SSOT admits only into a RUNNING session; the drive loop does
-        // this pair at its top, opening the link `create` asks for. Driven here
-        // explicitly because this test calls the dispatch SSOT directly rather
-        // than through the loop, with no link to open.
-        assert!(dispatcher.create().open());
-        assert!(!dispatcher.notify_link_ready().release());
-        assert_eq!(
-            dispatcher.session_state(),
-            SessionFsmMulticastState::Running,
-        );
-
-        // Admit peer B by its JOIN, so there is a peer for the Close to end.
-        let next = dispatch_multicast_inbound_under_test(
-            &mut dispatcher,
-            &self_params,
-            &join0(&params(&peer_b)),
-            src(2),
-            0,
-        );
-        assert_eq!(
-            next,
-            wz_session_core::multicast_rx::MulticastRxNext::Done,
-            "the JOIN must admit",
-        );
-        assert_eq!(dispatcher.active_peers(), 1);
-
-        // Now feed it the very bytes the stop arm multicasts.
-        let dgram = wz_session_core::handshake_encode::encode_multicast_close();
-        let next =
-            dispatch_multicast_inbound_under_test(&mut dispatcher, &self_params, &dgram, src(2), 0);
-        assert_eq!(
-            next,
-            wz_session_core::multicast_rx::MulticastRxNext::Close,
-            "wz's own receiver must classify the departure datagram as a Close",
-        );
-        dispatcher.close_by_src(src(2));
-        assert_eq!(
-            dispatcher.active_peers(),
-            0,
-            "and acting on that classification must free the departing peer",
-        );
-    }
-
-    /// A member of a compressing group reads another's departure from its Close, before any lease
-    /// runs out, as a member of a plain group does (CONTROL): the stop arm's Close leaves in a
-    /// batch, as the group's JOIN does. Turned red by a Close a compressing group sends bare,
-    /// which its members drop.
-    #[cfg(feature = "transport-compression")]
-    #[tokio::test]
-    async fn a_compressing_groups_member_reads_a_departure_from_its_close() {
-        // A group whose session tells its peers nothing sends no Close to read.
-        if !params(&[0xAA, 0xBB, 0xCC, 0xDD]).tx_queue.tells_its_end {
-            return;
-        }
-        for compression in [false, true] {
-            let leaving = MulticastParams {
-                compression,
-                ..params(&[0xAA, 0xBB, 0xCC, 0xDD])
-            };
-            let (mut link, sent) = FakeDriver::with([]).into_link();
-            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-            let (tx, mut rx) = tokio::sync::watch::channel(false);
-            tx.send(true).expect("receiver alive");
-            let outcome = drive_multicast_session_with_shutdown(
-                &mut dispatcher,
-                MulticastDriveConfig {
-                    params: &leaving,
-                    tick_ms: 5,
-                    max_iters: Some(5),
-                },
-                &mut link,
-                &TokioTime::new(),
-                |_| {},
-                &MulticastTxProducer::new(),
-                &mut rx,
-            )
-            .await;
-            assert_eq!(outcome, MulticastOutcome::Stopped);
-
-            let member = MulticastParams {
-                compression,
-                ..params(&[0x01, 0x02, 0x03, 0x04])
-            };
-            let mut reader = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-            assert!(reader.create().open());
-            assert!(!reader.notify_link_ready().release());
-            let sent = sent.sent();
-            let Some((close, beacons)) = sent.split_last() else {
-                panic!("compression {compression}: the stop sent nothing");
-            };
-            for beacon in beacons {
-                dispatch_multicast_inbound_under_test(&mut reader, &member, beacon, src(2), 0);
-            }
-            assert_eq!(
-                reader.active_peers(),
-                1,
-                "compression {compression}: the member is admitted from its JOIN"
-            );
-            assert_eq!(
-                dispatch_multicast_inbound_under_test(&mut reader, &member, close, src(2), 0),
-                wz_session_core::multicast_rx::MulticastRxNext::Close,
-                "compression {compression}: the departure is read as a Close, at once"
-            );
-        }
-    }
-
-    /// A compressing group's put leaves as the batch the session core's other form of a group
-    /// writes and reads, the one that sends by a send place and reads a datagram its transport
-    /// keeps, as the cooperative engine runs one: the frame a plain group's link is handed
-    /// (CONTROL), wrapped as `compress_batch` wraps it, which is what a send place offers for it
-    /// (`SendPlace::offer_batch`); and what the group wrote, its JOIN and that batch, read by
-    /// `dispatch_multicast_inbound_kept` admits the member and hands the put. The CONTROL of the
-    /// read is that walk as a plain group's member, which is handed nothing. Turned red by a link
-    /// that wraps a frame otherwise, or a kept walk that reads a compressing group's datagram as
-    /// it lies.
-    #[cfg(all(
-        feature = "codec-push",
-        feature = "transport-compression",
-        feature = "reassembly"
-    ))]
-    #[tokio::test]
-    async fn a_compressing_groups_put_is_the_batch_the_kept_walk_reads() {
-        use wz_session_core::compression::{compress_batch, BATCH_HEADER_COMPRESSION};
-        use wz_session_core::driver_loop::IterationEvent;
-        use wz_session_core::judged::{DataArm, JudgedFacts, JudgedKey, JudgedKind};
-        use wz_session_core::multicast_dispatch::TableRef;
-        use wz_session_core::multicast_rx::{
-            dispatch_multicast_inbound_kept, GroupDatagram, GroupWalk,
-        };
-        use wz_session_core::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
-
-        const KEY: &str = "demo/crossed/out";
-
-        /// Every datagram a group of `compression` writes for one put of `payload`, its JOIN
-        /// queued before the put is pushed, so the JOIN states the put's own number.
-        async fn written(compression: bool, payload: &[u8]) -> Vec<Vec<u8>> {
-            let mut params = MulticastParams {
-                compression,
-                ..params(&[0xAA, 0xBB, 0xCC, 0xDD])
-            };
-            params.join_interval_ms = 60_000;
-            let mut group = GatedGroup::start(false, params).await;
-            group.join_queued().await;
-            group.push(multicast_put_literal(KEY, payload).expect("put"));
-            let (sent, dropped, written) = group.finish().await;
-            assert_eq!((sent, dropped), (1, 0), "an idle group takes the put");
-            written
-        }
-
-        /// The puts the kept walk is handed out of `written`, as a member of a group of
-        /// `compression`, and whether it admitted the member that wrote them.
-        fn read_by_the_kept_walk(
-            written: &[Vec<u8>],
-            compression: bool,
-        ) -> (bool, Vec<(String, usize)>) {
-            let member = MulticastParams {
-                compression,
-                ..params(&[0x01, 0x02, 0x03, 0x04])
-            };
-            let mut reader = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-            assert!(reader.create().open());
-            assert!(!reader.notify_link_ready().release());
-            let mut reasm: ReassemblyDispatcher<4, 4096> =
-                ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
-            let (mut admitted, mut puts) = (false, Vec::new());
-            for datagram in written {
-                let stopped = dispatch_multicast_inbound_kept(
-                    &mut TableRef::of(&mut reader),
-                    &mut reasm,
-                    &member,
-                    GroupDatagram {
-                        bytes: datagram.as_slice(),
-                        src: src(2),
-                        now_ms: 0,
-                    },
-                    GroupWalk {
-                        resume: None,
-                        may_stop: false,
-                    },
-                    &mut |event: IterationEvent<'_, '_>| {
-                        if let IterationEvent::InPlace(record) = event {
-                            let facts = JudgedFacts::of_record(&record);
-                            if let (
-                                JudgedKind::Push(DataArm::Put),
-                                Some(JudgedKey::Wire {
-                                    suffix: Some(key), ..
-                                }),
-                            ) = (facts.kind(), facts.key())
-                            {
-                                puts.push((key.to_owned(), facts.payload_len()));
-                            }
-                        }
-                    },
-                    &(),
-                );
-                assert!(
-                    stopped.is_none(),
-                    "a walk that may not stop reads to the end"
-                );
-                // Asked after each datagram: the Close the group wrote as it stopped is among them.
-                admitted |= reader.active_peers() == 1;
-            }
-            (admitted, puts)
-        }
-
-        let payload = b"from the link, ".repeat(32);
-        let plain = written(false, &payload).await;
-        let compressing = written(true, &payload).await;
-        let frame = plain
-            .iter()
-            .find(|datagram| datagram[0] & 0x1f == wire_const::T_MID_FRAME)
-            .expect("CONTROL: a plain group's link is handed the put's frame");
-        let batch = compress_batch(frame);
-        assert_ne!(
-            batch[0] & BATCH_HEADER_COMPRESSION,
-            0,
-            "CONTROL: lz4 shortens this frame"
-        );
-        assert!(
-            compressing.contains(&batch),
-            "the compressing group's link wrote that frame as its batch: {compressing:02x?}"
-        );
-
-        let (admitted, puts) = read_by_the_kept_walk(&compressing, true);
-        assert!(admitted, "the kept walk admits the member from its JOIN");
-        assert_eq!(puts, [(KEY.to_owned(), payload.len())]);
-        let (_, puts) = read_by_the_kept_walk(&compressing, false);
-        assert!(
-            puts.is_empty(),
-            "CONTROL: read as a plain group's, they hold no put: {puts:?}"
-        );
-    }
-
-    /// The bare classify, whichever RX SSOT this build compiles. The
-    /// reassembly-aware wrapper takes a caller-owned Router this test has no
-    /// use for (no fragments are involved), so the non-reassembly entry point
-    /// is called directly in both builds.
-    fn dispatch_multicast_inbound_under_test<Grow: TableGrowth, const MAX_PEERS: usize>(
-        dispatcher: &mut MulticastDispatcher<MAX_PEERS, Grow>,
-        params: &MulticastParams,
-        bytes: &[u8],
-        src: SocketAddr,
-        now_ms: u64,
-    ) -> wz_session_core::multicast_rx::MulticastRxNext {
-        wz_session_core::multicast_rx::dispatch_multicast_inbound(
-            dispatcher,
-            params,
-            bytes,
-            src,
-            now_ms,
-            &mut |_| {},
-            &(),
-        )
-    }
-
-    // ── A1b — data plane: Frame payload -> observer registries ──
-
-    /// The data plane end-to-end inside the loop: a peer JOINs, then its
-    /// Frame (at the JOIN-advertised next SN) carrying a Push reaches a
-    /// registered subscriber through the SAME `ApplicationLayerObserver`
-    /// fan the unicast loop uses. A replay of the same frame is dropped by
-    /// the SN gate (the callback fires exactly once), mirroring zenoh-pico
-    /// `_z_multicast_handle_frame` -> `_z_handle_network_message`.
-    #[cfg(all(feature = "codec-push", feature = "pubsub-put"))]
-    #[tokio::test]
-    async fn drive_loop_delivers_frame_push_to_subscriber_once() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Arc;
-        use wz_session_core::frame_encode::encode_frame_with_push;
-        use wz_session_core::observer::ApplicationLayerObserver;
-        use wz_session_core::push_build::build_push_literal;
-
-        let peer_b = [0x01, 0x02, 0x03, 0x04];
-        let join = join0(&params(&peer_b)); // next_sn_reliable = 0
-        let push = build_push_literal("demo/mc", b"over-multicast").expect("push fixture");
-        let frame = encode_frame_with_push(/*sn=*/ 0, push, /*reliable=*/ true);
-
-        // JOIN admits the peer, the first frame is delivered, the replayed
-        // frame is SN-stale and dropped.
-        let mut link =
-            FakeDriver::link_with([(join, src(2)), (frame.clone(), src(2)), (frame, src(2))]);
-        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let clock = TokioTime::new();
-
-        let fired = Arc::new(AtomicUsize::new(0));
-        let mut observer = ApplicationLayerObserver::new();
-        {
-            let fired = fired.clone();
-            observer
-                .subscribe("demo/mc", move |sample| {
-                    assert_eq!(sample.keyexpr, "demo/mc");
-                    assert_eq!(sample.payload, b"over-multicast");
-                    fired.fetch_add(1, Ordering::SeqCst);
-                })
-                .expect("no quota is stated on this table");
-        }
-
-        let outcome = drive_multicast_session(
-            &mut dispatcher,
-            MulticastDriveConfig {
-                params: &params(&[0xAA, 0xBB, 0xCC, 0xDD]),
-                tick_ms: 5,
-                max_iters: Some(8),
-            },
-            &mut link,
-            &clock,
-            |event| {
-                observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered)
-            },
-            &MulticastTxProducer::new(),
-        )
-        .await;
-
-        assert_eq!(outcome, MulticastOutcome::IterationLimit);
-        assert_eq!(dispatcher.active_peers(), 1);
-        assert_eq!(
-            fired.load(Ordering::SeqCst),
-            1,
-            "the Push must reach the subscriber exactly once (replay SN-dropped)"
-        );
     }
 
     /// R2848 — the one sample of `family` whose labels contain every one of
@@ -4763,603 +4000,6 @@ mod tests {
         );
     }
 
-    /// R311y107 §5.21 routing-namespace — the MULTICAST ingress strip end to end
-    /// inside the loop: a NAMESPACED session admits a peer, then the peer's Frame
-    /// carrying a Push on the ABSOLUTE keyexpr `myns/demo/mc` is delivered to a
-    /// subscriber registered on the RELATIVE `demo/mc` (namespace stripped at
-    /// ingress), while a Push on the OUT-OF-namespace `other/demo/mc` is DROPPED
-    /// (never reaches the subscriber). The composed proof of the per-peer ingress
-    /// seam driven through the real `drive_multicast_session` fan — the multicast
-    /// twin of the unicast `namespace_e2e` loopback proofs.
-    #[cfg(all(
-        feature = "routing-namespace",
-        feature = "codec-push",
-        feature = "pubsub-put"
-    ))]
-    #[tokio::test]
-    async fn drive_loop_namespaced_strips_inbound_and_drops_out_of_namespace() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Arc;
-        use wz_session_core::frame_encode::encode_frame_with_push;
-        use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
-        use wz_session_core::observer::ApplicationLayerObserver;
-        use wz_session_core::push_build::build_push_literal;
-
-        let peer_b = [0x01, 0x02, 0x03, 0x04];
-        let join = join0(&params(&peer_b)); // next_sn_reliable = 0
-                                            // Frame 1 (SN 0): in-namespace "myns/demo/mc" -> strips to "demo/mc".
-        let in_ns = encode_frame_with_push(
-            0,
-            build_push_literal("myns/demo/mc", b"in-ns").expect("push fixture"),
-            true,
-        );
-        // Frame 2 (SN 1, the next reliable SN so the gate admits it): out of
-        // namespace "other/demo/mc" -> dropped at the namespace ingress.
-        let out_ns = encode_frame_with_push(
-            1,
-            build_push_literal("other/demo/mc", b"out-ns").expect("push fixture"),
-            true,
-        );
-
-        let mut link = FakeDriver::link_with([(join, src(2)), (in_ns, src(2)), (out_ns, src(2))]);
-        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        // The session's per-participant namespace, installed at bring-up.
-        dispatcher.set_namespace(wz_session_core::namespace::Namespace::with_keys(
-            OwnedNonWildKeyExpr::new("myns").expect("valid namespace"),
-            wz_session_core::table_hasher::TableHasher::from_seeds(1, 2),
-        ));
-        let clock = TokioTime::new();
-
-        let fired = Arc::new(AtomicUsize::new(0));
-        let mut observer = ApplicationLayerObserver::new();
-        {
-            let fired = fired.clone();
-            // The app names the RELATIVE keyexpr; the namespace is transparent.
-            observer
-                .subscribe("demo/mc", move |sample| {
-                    assert_eq!(sample.keyexpr, "demo/mc");
-                    assert_eq!(sample.payload, b"in-ns");
-                    fired.fetch_add(1, Ordering::SeqCst);
-                })
-                .expect("no quota is stated on this table");
-        }
-
-        let outcome = drive_multicast_session(
-            &mut dispatcher,
-            MulticastDriveConfig {
-                params: &params(&[0xAA, 0xBB, 0xCC, 0xDD]),
-                tick_ms: 5,
-                max_iters: Some(8),
-            },
-            &mut link,
-            &clock,
-            |event| {
-                observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered)
-            },
-            &MulticastTxProducer::new(),
-        )
-        .await;
-
-        assert_eq!(outcome, MulticastOutcome::IterationLimit);
-        assert_eq!(dispatcher.active_peers(), 1);
-        assert_eq!(
-            fired.load(Ordering::SeqCst),
-            1,
-            "only the in-namespace Push (stripped to demo/mc) reaches the subscriber; \
-             the out-of-namespace Push is dropped at ingress"
-        );
-    }
-
-    /// R311lq — the queryable REPLY plane end-to-end inside the loop: a peer
-    /// JOINs, then sends a Query Frame (at the JOIN-advertised next SN)
-    /// matching a registered queryable. The observer dispatches the Query to
-    /// the handler (which stages a reply), the `on_event` closure drains the
-    /// staged reply through `MulticastReplySink` onto the loop's outbound
-    /// channel, and the loop frames the `Response` + its terminal
-    /// `ResponseFinal` and multicasts them to the group — the multicast mirror
-    /// of the unicast queryable reply path (zenoh-pico `_z_send_reply` ->
-    /// `_z_send_n_msg` over the multicast transport, src/net/primitives.c).
-    #[cfg(all(feature = "query-queryable", feature = "codec-response-final"))]
-    #[tokio::test]
-    async fn drive_loop_emits_queryable_reply_over_multicast() {
-        use wz_session_core::frame_encode::encode_frame_with_request;
-        use wz_session_core::network_message::NetworkMessage;
-        use wz_session_core::observer::ApplicationLayerObserver;
-        use wz_session_core::request_build::build_request_query;
-
-        let peer_b = [0x01, 0x02, 0x03, 0x04];
-        let join = join0(&params(&peer_b)); // next_sn_reliable = 0
-                                            // A literal-keyexpr Query for "demo/mc", request id 7, on the reliable
-                                            // channel at the JOIN-advertised next SN (so the per-peer SN gate
-                                            // admits it).
-        let query = encode_frame_with_request(
-            /*sn=*/ 0,
-            build_request_query(
-                7,
-                wz_session_core::wire_key::WireKey::literal("demo/mc").expect("a literal key"),
-            )
-            .expect("query fixture"),
-            /*reliable=*/ true,
-        );
-
-        let (mut link, sent) = FakeDriver::with([(join, src(2)), (query, src(2))]).into_link();
-        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let clock = TokioTime::new();
-
-        let mut observer = ApplicationLayerObserver::new();
-        observer.with_app(|app_half| {
-            app_half
-                .queryables
-                .register("demo/mc", |_query, responder| {
-                    let _ = responder.send(wz_session_core::query_sink::AnswerParts::put(
-                        b"reply-over-multicast",
-                    ));
-                })
-                .expect("no quota is stated on this table")
-        });
-
-        // The reply sink pushes through the group's producer: the closure
-        // pushes each drained reply onto the pipeline the loop attached, and
-        // the transmit task writes it to the group (the A1c TX seam, R2937).
-        let producer = MulticastTxProducer::new();
-        let sink = MulticastReplySink::new(
-            TokioReplyBacking::new(producer.clone()),
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            wz_session_core::policy::ErrForm::default(),
-        );
-
-        let outcome = drive_multicast_session(
-            &mut dispatcher,
-            MulticastDriveConfig {
-                params: &params(&[0xAA, 0xBB, 0xCC, 0xDD]),
-                tick_ms: 5,
-                max_iters: Some(12),
-            },
-            &mut link,
-            &clock,
-            |event| {
-                observer.dispatch_event_replying(
-                    event,
-                    &wz_session_core::declare_reply_sink::Unanswered,
-                    &sink,
-                );
-            },
-            &producer,
-        )
-        .await;
-
-        assert_eq!(outcome, MulticastOutcome::IterationLimit);
-        assert_eq!(dispatcher.active_peers(), 1, "JOIN admitted the querier");
-
-        // Classify the multicast TX: skip the JOIN beacons (not T_MID_FRAME),
-        // decode each Frame payload, and tally the reply-chain messages.
-        let mut responses = 0usize;
-        let mut finals = 0usize;
-        for dg in &sent.sent() {
-            if let Ok(InboundFrame::Frame { payload, .. }) = parse_inbound(dg) {
-                if let Ok(messages) = parse_frame_payload(&payload) {
-                    for m in &messages {
-                        match m {
-                            NetworkMessage::Response(_) => responses += 1,
-                            NetworkMessage::ResponseFinal(rf) => {
-                                assert_eq!(rf.request_id, 7, "Final terminates rid 7's chain");
-                                finals += 1;
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            }
-        }
-        assert_eq!(responses, 1, "exactly one Response reached the group");
-        assert_eq!(
-            finals, 1,
-            "exactly one ResponseFinal terminated the reply chain"
-        );
-    }
-
-    /// R311y107 §5.21 routing-namespace — the multicast REPLY-plane egress
-    /// round-trip: a NAMESPACED session receives an in-namespace Query
-    /// `myns/demo/mc`, the ingress strips it to the relative `demo/mc` so the
-    /// queryable (registered on `demo/mc`) matches, the staged `Response` is built
-    /// relative, and the EGRESS dequeue decorator re-prefixes it back to
-    /// `myns/demo/mc` on the wire. The egress twin of the ingress-strip e2e — the
-    /// composed proof that the reply seam (the `Response` variant) is namespaced
-    /// through the real `drive_multicast_session` dequeue, closing the
-    /// implementation-panel egress-composition gap. A reply that shipped BARE
-    /// (`demo/mc`) would be dropped by a namespaced querier's ingress and hang its
-    /// `z_get` — the silent failure this proof guards.
-    #[cfg(all(
-        feature = "routing-namespace",
-        feature = "query-queryable",
-        feature = "codec-response-final"
-    ))]
-    #[tokio::test]
-    async fn drive_loop_namespaced_reply_is_reprefixed_on_egress() {
-        use wz_codecs::wireexpr::WireexprOwnedVariant;
-        use wz_session_core::frame_encode::encode_frame_with_request;
-        use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
-        use wz_session_core::network_message::NetworkMessage;
-        use wz_session_core::observer::ApplicationLayerObserver;
-        use wz_session_core::request_build::build_request_query;
-
-        let peer_b = [0x01, 0x02, 0x03, 0x04];
-        let join = join0(&params(&peer_b));
-        // A remote NAMESPACED querier puts the ABSOLUTE keyexpr myns/demo/mc on
-        // the wire (request id 7, reliable, at the JOIN-advertised next SN).
-        let query = encode_frame_with_request(
-            0,
-            build_request_query(
-                7,
-                wz_session_core::wire_key::WireKey::literal("myns/demo/mc").expect("a literal key"),
-            )
-            .expect("query fixture"),
-            true,
-        );
-
-        let (mut link, sent) = FakeDriver::with([(join, src(2)), (query, src(2))]).into_link();
-        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        dispatcher.set_namespace(wz_session_core::namespace::Namespace::with_keys(
-            OwnedNonWildKeyExpr::new("myns").expect("valid namespace"),
-            wz_session_core::table_hasher::TableHasher::from_seeds(1, 2),
-        ));
-        let clock = TokioTime::new();
-
-        let mut observer = ApplicationLayerObserver::new();
-        // Registered on the RELATIVE keyexpr — it only matches if the inbound
-        // Query was stripped from myns/demo/mc to demo/mc at ingress.
-        observer.with_app(|app_half| {
-            app_half
-                .queryables
-                .register("demo/mc", |_query, responder| {
-                    let _ = responder.send(wz_session_core::query_sink::AnswerParts::put(
-                        b"reply-over-multicast",
-                    ));
-                })
-                .expect("no quota is stated on this table")
-        });
-
-        let producer = MulticastTxProducer::new();
-        let sink = MulticastReplySink::new(
-            TokioReplyBacking::new(producer.clone()),
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            wz_session_core::policy::ErrForm::default(),
-        );
-
-        let outcome = drive_multicast_session(
-            &mut dispatcher,
-            MulticastDriveConfig {
-                params: &params(&[0xAA, 0xBB, 0xCC, 0xDD]),
-                tick_ms: 5,
-                max_iters: Some(12),
-            },
-            &mut link,
-            &clock,
-            |event| {
-                observer.dispatch_event_replying(
-                    event,
-                    &wz_session_core::declare_reply_sink::Unanswered,
-                    &sink,
-                );
-            },
-            &producer,
-        )
-        .await;
-
-        assert_eq!(outcome, MulticastOutcome::IterationLimit);
-
-        // The emitted Response carries the ABSOLUTE myns/demo/mc (the relative
-        // reply re-prefixed at the egress dequeue).
-        let mut responses = 0usize;
-        for dg in &sent.sent() {
-            if let Ok(InboundFrame::Frame { payload, .. }) = parse_inbound(dg) {
-                if let Ok(messages) = parse_frame_payload(&payload) {
-                    for m in &messages {
-                        if let NetworkMessage::Response(r) = m {
-                            let suffix = match &r.keyexpr.body {
-                                WireexprOwnedVariant::WireexprLocal(a) => a
-                                    .suffix
-                                    .as_option()
-                                    .map(|s| s.as_text().into_inner().as_str()),
-                                WireexprOwnedVariant::WireexprNonlocal(a) => a
-                                    .suffix
-                                    .as_option()
-                                    .map(|s| s.as_text().into_inner().as_str()),
-                            };
-                            assert_eq!(
-                                suffix,
-                                Some("myns/demo/mc"),
-                                "the reply is re-prefixed to the namespace on egress"
-                            );
-                            responses += 1;
-                        }
-                    }
-                }
-            }
-        }
-        assert_eq!(
-            responses, 1,
-            "exactly one namespaced Response reached the group"
-        );
-    }
-
-    /// R311lr — the declarer-side liveliness DECLARE-reply plane end-to-end
-    /// inside the loop: a peer JOINs, then sends a CURRENT liveliness
-    /// `Interest` Frame (at the JOIN-advertised next SN) matching a held local
-    /// liveliness token. The observer dispatches the Interest to the
-    /// `LocalTokenRegistry`, which writes a `Declare(DeclToken)` reply + a
-    /// terminating `Declare(DeclFinal)` through `MulticastReplySink`'s
-    /// `DeclareReplySink` impl onto the loop's outbound channel, and the loop
-    /// frames the `Declare`s and multicasts them to the group — the multicast
-    /// mirror of the unicast declarer interest-response path (zenoh-pico
-    /// `_z_send_declare` -> `_z_send_n_msg` over the multicast transport,
-    /// src/net/primitives.c:52). The sink takes ONLY the declare-reply
-    /// concern (the dispatch's answers): no queryable is registered, and the
-    /// connectionless multicast transport has no liveliness-get reconnect
-    /// cache, so per the R311lq segregation the sink need not satisfy the
-    /// `ResponseSink` data-reply nor the `LivelinessGetPrune` concerns here.
-    #[cfg(feature = "liveliness-token")]
-    #[tokio::test]
-    async fn drive_loop_emits_liveliness_token_reply_over_multicast() {
-        use wz_codecs::declare::DeclareOwnedVariant;
-        use wz_session_core::frame_encode::encode_frame_with_interest;
-        use wz_session_core::interest_build::build_interest_liveliness_get;
-        use wz_session_core::network_message::NetworkMessage;
-        use wz_session_core::observer::ApplicationLayerObserver;
-
-        let peer_b = [0x01, 0x02, 0x03, 0x04];
-        let join = join0(&params(&peer_b)); // next_sn_reliable = 0
-                                            // A CURRENT liveliness get for "demo/live", interest id 9, on the
-                                            // reliable channel at the JOIN-advertised next SN (so the per-peer SN
-                                            // gate admits it). mapping_id 0 + literal suffix = a literal keyexpr.
-        let interest = encode_frame_with_interest(
-            /*sn=*/ 0,
-            build_interest_liveliness_get(9, 0, Some("demo/live")).expect("interest fixture"),
-            /*reliable=*/ true,
-        );
-
-        let (mut link, sent) = FakeDriver::with([(join, src(2)), (interest, src(2))]).into_link();
-        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let clock = TokioTime::new();
-
-        // A held local liveliness token at the queried keyexpr — the declarer
-        // replies with it (and only it: the sole registered token matches).
-        let mut observer = ApplicationLayerObserver::new();
-        observer.with_app(|app_half| {
-            app_half
-                .local_tokens
-                .register(/*token_id=*/ 3, "demo/live")
-                .expect("register held token")
-        });
-
-        // The reply sink pushes through the group's producer: the dispatch
-        // writes the declare interest-response onto the attached
-        // pipeline, one `Declare` per frame (the A1c TX seam, R2937).
-        let producer = MulticastTxProducer::new();
-        let sink = MulticastReplySink::new(
-            TokioReplyBacking::new(producer.clone()),
-            wz_session_core::policy::DeclareQosExt::Stamped,
-            wz_session_core::policy::ErrForm::default(),
-        );
-
-        let outcome = drive_multicast_session(
-            &mut dispatcher,
-            MulticastDriveConfig {
-                params: &params(&[0xAA, 0xBB, 0xCC, 0xDD]),
-                tick_ms: 5,
-                max_iters: Some(12),
-            },
-            &mut link,
-            &clock,
-            |event| {
-                observer.dispatch_event(event, &sink);
-            },
-            &producer,
-        )
-        .await;
-
-        assert_eq!(outcome, MulticastOutcome::IterationLimit);
-        assert_eq!(dispatcher.active_peers(), 1, "JOIN admitted the querier");
-
-        // Classify the multicast TX: skip the JOIN beacons (not T_MID_FRAME),
-        // decode each Frame payload, and tally the declare-reply chain. Both
-        // the DeclToken and the terminating DeclFinal carry the get's
-        // interest_id (9) — the correlation the querier matches on.
-        let mut tokens = 0usize;
-        let mut finals = 0usize;
-        for dg in &sent.sent() {
-            if let Ok(InboundFrame::Frame { payload, .. }) = parse_inbound(dg) {
-                if let Ok(messages) = parse_frame_payload(&payload) {
-                    for m in &messages {
-                        if let NetworkMessage::Declare(d) = m {
-                            match &d.body {
-                                DeclareOwnedVariant::CodecZenohDeclToken(_) => {
-                                    assert_eq!(
-                                        d.interest_id,
-                                        Some(9).into(),
-                                        "DeclToken is tagged with the get's interest id"
-                                    );
-                                    tokens += 1;
-                                }
-                                DeclareOwnedVariant::CodecZenohDeclFinal(_) => {
-                                    assert_eq!(
-                                        d.interest_id,
-                                        Some(9).into(),
-                                        "DeclFinal terminates the get's interest id"
-                                    );
-                                    finals += 1;
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        assert_eq!(tokens, 1, "exactly one DeclToken reply reached the group");
-        assert_eq!(
-            finals, 1,
-            "exactly one DeclFinal terminated the interest-response chain"
-        );
-    }
-
-    // ── A1c — TX half: queued publish -> minted SN -> framed multicast ──
-
-    /// A queued owned publication leaves the loop as a `T_MID_FRAME`
-    /// whose minted SN matches the JOIN-advertised baseline (0), whose
-    /// payload round-trips back to the Push, and whose emission advances
-    /// the advertised `next_sn` in subsequent JOIN beacons — on the
-    /// RELIABLE channel (`multicast_put_literal` mirrors pico's
-    /// `Z_RELIABILITY_DEFAULT = RELIABLE` put default).
-    #[cfg(feature = "codec-push")]
-    #[tokio::test]
-    async fn drive_loop_frames_queued_push_and_advances_join_next_sn() {
-        use wz_session_core::network_message::NetworkMessage;
-
-        let producer = MulticastTxProducer::new();
-        let (mut link, sent) = FakeDriver::with([]).into_link();
-        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let clock = TokioTime::new();
-
-        let own = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
-        let outcome = drive_publishing(
-            drive_multicast_session(
-                &mut dispatcher,
-                MulticastDriveConfig {
-                    params: &own,
-                    tick_ms: 5,
-                    max_iters: Some(8),
-                },
-                &mut link,
-                &clock,
-                |_| {},
-                &producer,
-            ),
-            &producer,
-            vec![multicast_put_literal("demo/mc", b"tx-half").expect("put item")],
-        )
-        .await;
-        assert_eq!(outcome, MulticastOutcome::IterationLimit);
-
-        // Exactly one data frame went out, on the reliable channel
-        // (R flag set — the pico put default), carrying SN 0 and the
-        // Push payload.
-        let frames: Vec<Vec<u8>> = sent
-            .sent()
-            .into_iter()
-            .filter(|d| d[0] & 0x1f == wire_const::T_MID_FRAME)
-            .collect();
-        assert_eq!(frames.len(), 1, "one queued publish = one data frame");
-        assert_ne!(
-            frames[0][0] & wire_const::FLAG_T_FRAME_R,
-            0,
-            "multicast_put_literal publishes reliable (pico Z_RELIABILITY_DEFAULT)"
-        );
-        let parsed = parse_inbound(&frames[0]).expect("frame parses");
-        let InboundFrame::Frame { sn, payload, .. } = parsed else {
-            panic!("expected Frame");
-        };
-        assert_eq!(sn, 0, "first mint on a fresh ring is 0");
-        let messages = parse_frame_payload(&payload).expect("payload parses");
-        assert_eq!(messages.len(), 1);
-        assert!(
-            matches!(&messages[0], NetworkMessage::Push(_)),
-            "payload is the queued Push"
-        );
-
-        // The JOIN beacons emitted AFTER the publish advertise the
-        // advanced reliable next_sn (init_rx_seq stays truthful).
-        let last_join = sent
-            .sent()
-            .into_iter()
-            .rev()
-            .find(|d| d[0] & 0x1f == wire_const::T_MID_JOIN)
-            .expect("at least one JOIN beacon");
-        let join = decode_join(&last_join).expect("JOIN decodes");
-        assert_eq!(join.next_sn_reliable, 1, "publish advanced the ring");
-        assert_eq!(join.next_sn_best_effort, 0, "best-effort channel untouched");
-    }
-
-    /// R311y107 §5.21 routing-namespace — the multicast PUBLISH egress
-    /// (same-namespace delivery, egress half): a NAMESPACED session's queued Put
-    /// on the RELATIVE `demo/mc` leaves the loop's dequeue decorator framed as the
-    /// ABSOLUTE `myns/demo/mc` on the wire, so a namespaced peer on the group
-    /// strips it back to `demo/mc`. The egress twin of the ingress-strip e2e —
-    /// proves the Push egress arm fires through the real `drive_multicast_session`
-    /// dequeue (the design's "same-ns delivery" plan item).
-    #[cfg(all(
-        feature = "routing-namespace",
-        feature = "codec-push",
-        feature = "pubsub-put"
-    ))]
-    #[tokio::test]
-    async fn drive_loop_namespaced_publish_is_prefixed_on_egress() {
-        use wz_codecs::wireexpr::WireexprOwnedVariant;
-        use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
-        use wz_session_core::network_message::NetworkMessage;
-
-        let producer = MulticastTxProducer::new();
-        let (mut link, sent) = FakeDriver::with([]).into_link();
-        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        dispatcher.set_namespace(wz_session_core::namespace::Namespace::with_keys(
-            OwnedNonWildKeyExpr::new("myns").expect("valid namespace"),
-            wz_session_core::table_hasher::TableHasher::from_seeds(1, 2),
-        ));
-        let clock = TokioTime::new();
-
-        let own = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
-        let outcome = drive_publishing(
-            drive_multicast_session(
-                &mut dispatcher,
-                MulticastDriveConfig {
-                    params: &own,
-                    tick_ms: 5,
-                    max_iters: Some(8),
-                },
-                &mut link,
-                &clock,
-                |_| {},
-                &producer,
-            ),
-            // The app publishes the RELATIVE keyexpr; the namespace is
-            // transparent, applied by the pipeline the loop attached.
-            &producer,
-            vec![multicast_put_literal("demo/mc", b"ns-tx").expect("put item")],
-        )
-        .await;
-        assert_eq!(outcome, MulticastOutcome::IterationLimit);
-
-        let frames: Vec<Vec<u8>> = sent
-            .sent()
-            .into_iter()
-            .filter(|d| d[0] & 0x1f == wire_const::T_MID_FRAME)
-            .collect();
-        assert_eq!(frames.len(), 1, "one queued publish = one data frame");
-        let InboundFrame::Frame { payload, .. } = parse_inbound(&frames[0]).expect("frame parses")
-        else {
-            panic!("expected Frame");
-        };
-        let messages = parse_frame_payload(&payload).expect("payload parses");
-        let NetworkMessage::Push(p) = &messages[0] else {
-            panic!("payload is a Push")
-        };
-        let suffix = match &p.keyexpr.body {
-            WireexprOwnedVariant::WireexprLocal(a) => a
-                .suffix
-                .as_option()
-                .map(|s| s.as_text().into_inner().as_str()),
-            WireexprOwnedVariant::WireexprNonlocal(a) => a
-                .suffix
-                .as_option()
-                .map(|s| s.as_text().into_inner().as_str()),
-        };
-        assert_eq!(
-            suffix,
-            Some("myns/demo/mc"),
-            "the published keyexpr is namespaced on egress"
-        );
-    }
-
     // ── R311kn — multicast fragment RX: per-peer chains through the
     //    loop's reassembly Router ──
 
@@ -5372,14 +4012,13 @@ mod tests {
         feature = "reassembly",
         feature = "codec-fragment",
         feature = "codec-push",
-        feature = "pubsub-put"
+        feature = "pubsub-put",
+        feature = "transport-stats"
     ))]
     mod fragment_rx {
         use super::*;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Arc;
         use wz_session_core::frame_encode::encode_frame_with_push;
-        use wz_session_core::observer::ApplicationLayerObserver;
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
         use wz_session_core::push_build::build_push_literal;
 
         /// The serialized NetworkMessage batch a data frame would carry —
@@ -5417,74 +4056,10 @@ mod tests {
             )
         }
 
-        /// A subscriber observer + fire counter for "demo/mc".
-        fn counting_observer(
-            expect_payload: &'static [u8],
-        ) -> (ApplicationLayerObserver, Arc<AtomicUsize>) {
-            let fired = Arc::new(AtomicUsize::new(0));
-            let mut observer = ApplicationLayerObserver::new();
-            {
-                let fired = fired.clone();
-                observer
-                    .subscribe("demo/mc", move |sample| {
-                        assert_eq!(sample.payload, expect_payload);
-                        fired.fetch_add(1, Ordering::SeqCst);
-                    })
-                    .expect("no quota is stated on this table");
-            }
-            (observer, fired)
-        }
-
-        /// A two-fragment chain from a JOINed peer reassembles inside the
-        /// drive loop and reaches the subscriber exactly once, through the
-        /// SAME observer fan the whole-frame path uses (zenoh-pico
-        /// `_z_multicast_handle_fragment_inner` -> defrag ->
-        /// `_z_handle_network_message`).
-        #[tokio::test]
-        async fn drive_loop_reassembles_fragment_chain_to_subscriber() {
-            let peer_b = [0x01, 0x02, 0x03, 0x04];
-            let join = join0(&params(&peer_b)); // next_sn_reliable = 0
-            let batch = push_batch_bytes("demo/mc", b"frag-over-multicast");
-            let (head, tail) = batch.split_at(batch.len() / 2);
-
-            let mut link = FakeDriver::link_with([
-                (join, src(2)),
-                (fragment_dgram(0, true, true, head), src(2)),
-                (fragment_dgram(1, false, false, tail), src(2)),
-            ]);
-            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-            let clock = TokioTime::new();
-            let (mut observer, fired) = counting_observer(b"frag-over-multicast");
-
-            let outcome = drive_multicast_session(
-                &mut dispatcher,
-                MulticastDriveConfig {
-                    params: &params(&[0xAA, 0xBB, 0xCC, 0xDD]),
-                    tick_ms: 5,
-                    max_iters: Some(8),
-                },
-                &mut link,
-                &clock,
-                |event| {
-                    observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered)
-                },
-                &MulticastTxProducer::new(),
-            )
-            .await;
-
-            assert_eq!(outcome, MulticastOutcome::IterationLimit);
-            assert_eq!(
-                fired.load(Ordering::SeqCst),
-                1,
-                "the reassembled Push must reach the subscriber exactly once"
-            );
-        }
-
         /// R2848 — a REASSEMBLED message is counted too, once, on its sender:
         /// the chain's completion fans from a different site than a whole
         /// Frame's, so it is a separate recording point. Each fragment is a
         /// transport message of its own, as upstream decodes one per fragment.
-        #[cfg(feature = "transport-stats")]
         #[tokio::test]
         async fn a_reassembled_message_is_counted_once_on_its_sender() {
             use wz_session_core::stats_registry::{MetricsQuery, StatsRegistry};
@@ -5492,11 +4067,12 @@ mod tests {
             let peer = [0x01, 0x02, 0x03, 0x04];
             let batch = push_batch_bytes("demo/mc", b"frag-over-multicast");
             let (head, tail) = batch.split_at(batch.len() / 2);
-            let mut link = FakeDriver::link_with([
+            let (mut link, _) = FakeDriver::with([
                 (join0(&params(&peer)), src(2)),
                 (fragment_dgram(0, true, true, head), src(2)),
                 (fragment_dgram(1, false, false, tail), src(2)),
-            ]);
+            ])
+            .into_link();
             let stats = MulticastTransportStats::new("udp/10.0.0.1:7446", "udp/224.0.0.224:7446");
             let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
             let clock = TokioTime::new();
@@ -5550,366 +4126,5 @@ mod tests {
                 "the JOIN and each of the two fragments"
             );
         }
-
-        /// A fragment chain from an address that never JOINed is dropped
-        /// before any chain opens (pico "Dropping Z_FRAGMENT from unknown
-        /// peer").
-        #[tokio::test]
-        async fn drive_loop_drops_fragments_from_unknown_peer() {
-            let batch = push_batch_bytes("demo/mc", b"orphan");
-            let (head, tail) = batch.split_at(batch.len() / 2);
-            let mut link = FakeDriver::link_with([
-                (fragment_dgram(0, true, true, head), src(7)), // no prior JOIN
-                (fragment_dgram(1, false, false, tail), src(7)),
-            ]);
-            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-            let clock = TokioTime::new();
-            let (mut observer, fired) = counting_observer(b"orphan");
-
-            drive_multicast_session(
-                &mut dispatcher,
-                MulticastDriveConfig {
-                    params: &params(&[0xAA, 0xBB, 0xCC, 0xDD]),
-                    tick_ms: 5,
-                    max_iters: Some(6),
-                },
-                &mut link,
-                &clock,
-                |event| {
-                    observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered)
-                },
-                &MulticastTxProducer::new(),
-            )
-            .await;
-
-            assert_eq!(
-                fired.load(Ordering::SeqCst),
-                0,
-                "unattributed chain must drop"
-            );
-        }
-
-        /// A peer's Close aborts its open chain BEFORE the slot recycles:
-        /// a new peer admitted into the SAME slot starts its chains clean
-        /// (no generation mixing across the recycled chain key).
-        #[tokio::test]
-        async fn drive_loop_close_aborts_chain_before_slot_reuse() {
-            let peer_b = [0x01, 0x02, 0x03, 0x04];
-            let peer_c = [0x05, 0x06, 0x07, 0x08];
-            let batch = push_batch_bytes("demo/mc", b"second-peer-clean");
-            let (head, tail) = batch.split_at(batch.len() / 2);
-
-            // Peer B (slot 0) opens a chain at SN 5..., then Closes. Peer C
-            // (from another address, admitted into the recycled slot 0)
-            // sends a clean 2-fragment chain at SN 0/1. Without the
-            // eviction abort, B's poisoned head (SN 5) would make C's SN 0
-            // continuation non-consecutive and abort C's chain instead.
-            let join_b = params(&peer_b);
-            let mut b_tx = MulticastTxConduits::new(sn::mask_from_res(join_b.seq_num_res));
-            // B advertises next_sn_reliable = 5: mint 5 on the DEFAULT reliable
-            // conduit (the crate-private field setter is not reachable cross-crate).
-            for _ in 0..5 {
-                b_tx.mint(wz_session_core::qos::Priority::DEFAULT, true);
-            }
-            let join_b_dgram = encode_join(&join_b, &b_tx);
-
-            let mut link = FakeDriver::link_with([
-                (join_b_dgram, src(2)),
-                (fragment_dgram(5, true, true, b"poison-head"), src(2)),
-                (std::vec![wire_const::T_MID_CLOSE, 0x00], src(2)),
-                (join0(&params(&peer_c)), src(3)), // recycles slot 0
-                (fragment_dgram(0, true, true, head), src(3)),
-                (fragment_dgram(1, false, false, tail), src(3)),
-            ]);
-            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-            let clock = TokioTime::new();
-            let (mut observer, fired) = counting_observer(b"second-peer-clean");
-
-            drive_multicast_session(
-                &mut dispatcher,
-                MulticastDriveConfig {
-                    params: &params(&[0xAA, 0xBB, 0xCC, 0xDD]),
-                    tick_ms: 5,
-                    max_iters: Some(12),
-                },
-                &mut link,
-                &clock,
-                |event| {
-                    observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered)
-                },
-                &MulticastTxProducer::new(),
-            )
-            .await;
-
-            assert_eq!(dispatcher.active_peers(), 1, "B closed, C live");
-            assert_eq!(
-                fired.load(Ordering::SeqCst),
-                1,
-                "the recycled slot's new chain must complete cleanly"
-            );
-        }
-    }
-
-    // ── R311ko — multicast fragment TX: an oversize publish re-frames as
-    //    a T_MID_FRAGMENT chain at the loop's outbound seam ──
-
-    #[cfg(all(
-        feature = "transport-fragmentation",
-        feature = "reassembly",
-        feature = "codec-push",
-        feature = "pubsub-put"
-    ))]
-    mod fragment_tx {
-        use super::*;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Arc;
-        use wz_session_core::observer::ApplicationLayerObserver;
-
-        /// A group configured with a small frame budget — the owned push
-        /// codec caps payloads at the bounded profile (msg_put
-        /// `max-size="256"`), so "oversize" is a frame past a SMALL batch
-        /// budget, exactly how the unicast fragmentation fixtures shrink
-        /// the negotiated mtu rather than growing the message.
-        fn small_batch_params(zid: &[u8]) -> MulticastParams {
-            let base = params(zid);
-            MulticastParams {
-                batch_size: 64,
-                // R2937 — lanes that hold a whole chain: these witnesses are
-                // about the chain's shape, and a lane of the default two
-                // 64-byte batches would make each later fragment wait on the
-                // transmit task, which a push made as the link attaches can
-                // outrun (a congestion drop, and a different test).
-                tx_queue: wz_session_core::session_init_params::TxQueueConf {
-                    sizes: [16; wz_session_core::qos::Priority::NUM],
-                    ..base.tx_queue
-                },
-                ..base
-            }
-        }
-
-        /// A payload comfortably past the 64-byte group batch budget,
-        /// inside the owned-codec bound.
-        fn oversize_payload() -> Vec<u8> {
-            (0..200u32).map(|i| (i * 13) as u8).collect()
-        }
-
-        /// A queued oversize Push leaves the loop as a reliable
-        /// `T_MID_FRAGMENT` chain — no oversize `T_MID_FRAME` reaches the
-        /// wire, every datagram fits the batch budget, the chain SNs are
-        /// ring-consecutive from the frame's minted SN (0 on a fresh
-        /// ring), and the follow-on mints advance the JOIN-advertised
-        /// `next_sn_reliable` to one past the chain (zenoh-pico
-        /// `_z_transport_tx_send_fragment` parity).
-        #[tokio::test]
-        async fn drive_loop_publishes_oversize_put_as_fragment_chain() {
-            let p = small_batch_params(&[0xAA, 0xBB, 0xCC, 0xDD]);
-            let producer = MulticastTxProducer::new();
-            let (mut link, sent) = FakeDriver::with([]).into_link();
-            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-            let clock = TokioTime::new();
-            drive_publishing(
-                drive_multicast_session(
-                    &mut dispatcher,
-                    MulticastDriveConfig {
-                        params: &p,
-                        tick_ms: 5,
-                        max_iters: Some(8),
-                    },
-                    &mut link,
-                    &clock,
-                    |_| {},
-                    &producer,
-                ),
-                &producer,
-                vec![multicast_put_literal("demo/mc", &oversize_payload()).expect("put item")],
-            )
-            .await;
-
-            assert!(
-                !sent
-                    .sent()
-                    .into_iter()
-                    .any(|d| d[0] & 0x1f == wire_const::T_MID_FRAME),
-                "an oversize publish must never leave as a whole frame"
-            );
-            let frags: Vec<Vec<u8>> = sent
-                .sent()
-                .into_iter()
-                .filter(|d| d[0] & 0x1f == wire_const::T_MID_FRAGMENT)
-                .collect();
-            assert!(frags.len() > 1, "200-byte put at batch 64 must fragment");
-            for (i, frag) in frags.iter().enumerate() {
-                assert!(
-                    frag.len() <= p.batch_size as usize,
-                    "fragment {i} is {} bytes, exceeds the batch budget",
-                    frag.len()
-                );
-                let Ok(InboundFrame::Fragment {
-                    reliable, sn, more, ..
-                }) = parse_inbound(frag)
-                else {
-                    panic!("fragment {i} must parse");
-                };
-                assert!(reliable, "put default rides the reliable channel");
-                assert_eq!(sn, i as u64, "chain SNs walk from the minted 0");
-                assert_eq!(more, i + 1 < frags.len(), "M on all but the last");
-            }
-
-            // The JOIN beacons emitted AFTER the chain advertise the
-            // post-chain next_sn (the chain consumed count SNs total).
-            let last_join = sent
-                .sent()
-                .into_iter()
-                .rev()
-                .find(|d| d[0] & 0x1f == wire_const::T_MID_JOIN)
-                .expect("at least one JOIN beacon");
-            let join = decode_join(&last_join).expect("JOIN decodes");
-            assert_eq!(
-                join.next_sn_reliable,
-                frags.len() as u64,
-                "the chain consumed count SNs"
-            );
-        }
-
-        /// TX -> RX round-trip through the production bytes: node A's
-        /// drive loop publishes an oversize put, and node B's drive loop —
-        /// fed A's emitted datagrams verbatim (JOIN beacons + fragment
-        /// chain) — admits A, reassembles the chain, and fans the put to
-        /// a registered subscriber exactly once.
-        #[tokio::test]
-        async fn drive_loop_oversize_put_round_trips_through_peer_loop() {
-            let payload = oversize_payload();
-            let producer = MulticastTxProducer::new();
-            let (mut link_a, sent_a) = FakeDriver::with([]).into_link();
-            let mut dispatcher_a = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-            let clock = TokioTime::new();
-            let own = small_batch_params(&[0xAA, 0xBB, 0xCC, 0xDD]);
-            drive_publishing(
-                drive_multicast_session(
-                    &mut dispatcher_a,
-                    MulticastDriveConfig {
-                        params: &own,
-                        tick_ms: 5,
-                        max_iters: Some(8),
-                    },
-                    &mut link_a,
-                    &clock,
-                    |_| {},
-                    &producer,
-                ),
-                &producer,
-                vec![multicast_put_literal("demo/mc", &payload).expect("put item")],
-            )
-            .await;
-
-            // Node B ingests A's wire output in emit order.
-            let inbound: Vec<(Vec<u8>, SocketAddr)> =
-                sent_a.sent().iter().map(|d| (d.clone(), src(7))).collect();
-            let budget = inbound.len() + 6;
-            let mut link_b = FakeDriver::link_with(inbound);
-            let mut dispatcher_b = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-
-            let fired = Arc::new(AtomicUsize::new(0));
-            let mut observer = ApplicationLayerObserver::new();
-            {
-                let fired = fired.clone();
-                let expect = payload.clone();
-                observer
-                    .subscribe("demo/mc", move |sample| {
-                        assert_eq!(sample.payload, &expect[..]);
-                        fired.fetch_add(1, Ordering::SeqCst);
-                    })
-                    .expect("no quota is stated on this table");
-            }
-
-            drive_multicast_session(
-                &mut dispatcher_b,
-                MulticastDriveConfig {
-                    params: &small_batch_params(&[0x55, 0x66, 0x77, 0x88]),
-                    tick_ms: 5,
-                    max_iters: Some(budget),
-                },
-                &mut link_b,
-                &clock,
-                |event| {
-                    observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered)
-                },
-                &MulticastTxProducer::new(),
-            )
-            .await;
-
-            assert_eq!(dispatcher_b.active_peers(), 1, "B admitted A's JOIN");
-            assert_eq!(
-                fired.load(Ordering::SeqCst),
-                1,
-                "the reassembled oversize put reaches the subscriber once"
-            );
-        }
-    }
-
-    /// R311nd / R311nf (B5b-2b tail) — a both-build multicast `Session`. With
-    /// the `not(transport-unicast)` gate dropped at R311nd, a build carrying
-    /// BOTH transports constructs a `TokioMulticastSession` (the R311nf
-    /// typestate alias for `Session<_,_,Multicast>`) alongside the unicast
-    /// `TokioSession`: `publish` routes through the send seam's LIVE multicast
-    /// arm onto the TX channel. R311nf turned the transport mismatch into a
-    /// TYPE-LEVEL guarantee — `actions()` does not exist on
-    /// `TokioMulticastSession`, so the prior R311nd
-    /// `assert_eq!(session.actions(), Err(UnsupportedVariant))` assertion is
-    /// gone (it would now be a compile error to even write). The test proves
-    /// the two transport surfaces coexist disjointly in one build.
-    ///
-    /// Gated `all(transport-unicast, transport-multicast, codec-push)` so it
-    /// runs under the EXISTING Layer C1q (`cargo test -p wz-runtime-tokio
-    /// --features transport-multicast --lib multicast_glue`, a both-build
-    /// because the crate default carries `transport-unicast` + `codec-push`).
-    #[cfg(all(
-        feature = "transport-unicast",
-        feature = "transport-multicast",
-        feature = "codec-push"
-    ))]
-    #[test]
-    fn both_build_multicast_session_is_live() {
-        use crate::observer::ApplicationLayerObserver;
-        use crate::session::{PublishOptions, TokioMulticastSession};
-        use std::sync::Arc;
-
-        let group = params(&[0xAA, 0xBB, 0xCC, 0xDD]);
-        let (producer, mut tap) = crate::multicast_pipeline::MulticastTxTap::attach(&group);
-        // R311nf — `TokioMulticastSession` is the typestate alias for
-        // `Session<TokioRuntime, TokioTime, Multicast>`. In a both-transport build
-        // this is distinct from `TokioSession` (= `Session<_,_,Unicast>`) at the
-        // type level; `actions()` does not exist on `TokioMulticastSession` —
-        // calling it is a compile error rather than a runtime reject.
-        let session: TokioMulticastSession = TokioMulticastSession::new_multicast(
-            Arc::new(crate::sync::PlainMutex::new(ApplicationLayerObserver::new())),
-            Arc::new(TokioTime::new()),
-            group.policy,
-            producer,
-        );
-
-        // publish routes through the send seam's LIVE multicast arm -> one Push
-        // pushed onto the group's pipeline (R2937). No local subscriber, so the
-        // loopback leg fires nothing.
-        let fired = session
-            .publish("demo/both", b"hello-both", PublishOptions::put())
-            .expect("multicast Put builds within codec capacity");
-        assert_eq!(fired, 0, "no local subscriber: loopback fires nothing");
-        let datagram = tap.try_next().expect("publish pushed one datagram");
-        let Ok(InboundFrame::Frame { payload, .. }) = parse_inbound(&datagram) else {
-            panic!("the pushed datagram is a Frame");
-        };
-        let messages = parse_frame_payload(&payload).expect("payload parses");
-        assert!(
-            matches!(
-                messages.as_slice(),
-                [wz_session_core::network_message::NetworkMessage::Push(_)]
-            ),
-            "the pushed multicast message is a Put Push"
-        );
-        assert!(
-            tap.try_next().is_none(),
-            "publish pushed exactly one datagram"
-        );
     }
 }

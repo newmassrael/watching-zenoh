@@ -532,8 +532,9 @@ pub mod c_enum;
 #[cfg(feature = "capability-query")]
 pub mod capability;
 // The conformance digest of this build (decision C15), handed out by `zext_conformance_digest`:
-// a wz door (`zext.h`) in a build with `conformance-digest`, which the zenoh-pico preset leaves out.
-#[cfg(feature = "conformance-digest")]
+// a wz door (`zext.h`) in a build with `conformance-digest`, which the zenoh-pico preset leaves out,
+// and read by an open table, which names the build that made it.
+#[cfg(any(feature = "conformance-digest", feature = "open-table"))]
 pub mod conformance;
 // What the cooperative engine is given by the system the build runs on.
 mod coop_host;
@@ -876,6 +877,9 @@ pub mod entity_settings;
 // A session opened with its declarations and closed with them: wz doors (`zext.h`).
 #[cfg(feature = "open-declared")]
 pub mod open_declared;
+// A session opened from constant bytes that state its config: wz doors (`zext.h`).
+#[cfg(feature = "open-table")]
+pub mod open_table;
 // Where an object a program holds outside a session is placed and let go: a slot of the process
 // pools where the build has them, the heap's otherwise.
 mod object_slot;

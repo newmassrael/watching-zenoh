@@ -106,12 +106,8 @@ impl GroupTransport for Sender {
 }
 
 impl GroupSocket<SimUdpSocket> for Sender {
-    fn open_link<O: OverGroup<SimUdpSocket>>(
-        self,
-        holds: bool,
-        over: O,
-    ) -> Result<(), LinkOpenError> {
-        self.socket.send_to_group_of(self.group, holds);
+    fn open_link<O: OverGroup<SimUdpSocket>>(self, over: O) -> Result<(), LinkOpenError> {
+        self.socket.send_to_group_of(self.group);
         over.stack(self.socket, self.group)
     }
 }
@@ -1772,7 +1768,11 @@ fn a_step_of_a_group_ends_with_the_callbacks_it_made() {
                     // one a host's thread makes.
                     drop(own_turned);
                     sim.waits_block();
-                    assert_eq!(ran.times(), [], "CONTROL: {case}: nothing asked yet");
+                    assert_eq!(
+                        ran.times(),
+                        [] as [u64; 0],
+                        "CONTROL: {case}: nothing asked yet"
+                    );
                     let run_waits = own.takes.group_run_waits.load(Relaxed);
                     let awaited = match of {
                         Of::Value => {

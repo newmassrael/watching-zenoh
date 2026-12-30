@@ -98,6 +98,7 @@ gate could not hold.
     "<scope>": {
       "package": "<crate>",
       "files": ["crates/<crate>/src/<file>.rs", ...],
+      "features": ["<feature of the crate>", ...],
       "timeout_multiplier": 3,
       "why": "<what the scope measures and why these files>",
       "row": null | {"caught": C, "missed": M, "unviable": U, "timeout": T, "kill_rate": R}
@@ -109,8 +110,12 @@ gate could not hold.
 A scope's files are hand-written sources of its package: a file under `src/` of the crate, never a
 `*_generated.rs` file (a test it lacks is owed by the source it is generated from), and never in two
 scopes. The oracle is the package's own suite, as cargo-mutants runs it by default: the package's
-unit and integration tests at its default features. A test in another crate that would catch a
-mutant does not count here, which is the point: the scope measures the crate's own suite.
+unit and integration tests at its default features and the scope's `features`. A body no feature of
+the build compiles can be changed with no test the wiser, and stays missed whatever is written, so a
+scope names the features that compile each body of its files (an empty list where the default ones
+do). Changing them changes what the row counts, so the row is measured again with them. A test in
+another crate that would catch a mutant does not count here, which is the point: the scope measures
+the crate's own suite.
 
 The first scopes, chosen because each holds protocol decisions whose failure a peer sees and whose
 tests live in the same crate:

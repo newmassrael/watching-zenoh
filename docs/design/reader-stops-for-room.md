@@ -120,9 +120,9 @@ walk reads on, and the face is waited on for its input or its room.
   (`Session::give_up_answer`), however many caches answer one query. A reply refused for its size
   (`ReplyError::PayloadTooLarge`), or whose own bytes cannot be written (`ReplyError::Unwritable`),
   marks the row too, and nothing takes that mark back. A get of the session's own is told by the same
-  mark, right before it ends (`Session::cut_own_get`); a query a router handed the session, which no
-  row holds, is answered an Err in the place of each reply refused for its size or as unwritable
-  (`ReplyParts::cut_in_place`), and is told nothing of one refused in the program's transport.
+  mark, right before it ends (`Session::cut_own_get`), and so is whoever asks through a router whose
+  session answers: a query a router hands its session holds a row as a link's does
+  (`Session::end_routed`).
 - A Request that finds every row held by the program's kept queries is not handed to a callback
   but is answered by its Final, so its requester ends with no reply instead of a timeout (ruling
   D1). Refusals are counted. A link's is owed by the rows where they have a place for it
@@ -224,7 +224,7 @@ not close loses none of it, as a held reply and a Final go on waiting past their
 | Link | What says that the peer reads |
 |---|---|
 | TCP and TLS on Linux and Android | `tcpi_bytes_acked` of `TCP_INFO` |
-| TCP and TLS on Windows | `BytesOut` less `BytesInFlight` of `SIO_TCP_INFO` |
+| TCP and TLS on Windows | `BytesOut` less `BytesInFlight` of `SIO_TCP_INFO`, the probes of a shut window left out |
 | any other (macOS, lwIP, Zephyr, a Unix-domain socket, vsock, WebSocket, QUIC, a program's transport) | the bytes the link takes alone: a peer that leaves it no room for `wait_before_close` is one that reads nothing |
 
 The lease of a link whose read stopped is judged by the peer's bytes. What the peer sends meanwhile, its
@@ -240,7 +240,7 @@ have that end or the spent wait above, whichever comes first.
 | Link | What says that the peer lives |
 |---|---|
 | TCP and TLS on Linux and Android | `tcpi_bytes_received` and `tcpi_bytes_acked` of `TCP_INFO` |
-| TCP and TLS on Windows | `BytesIn`, and `BytesOut` less `BytesInFlight`, of `SIO_TCP_INFO` |
+| TCP and TLS on Windows | `BytesIn`, and `BytesOut` less `BytesInFlight`, of `SIO_TCP_INFO`, those probes left out |
 | any other | what the session reads alone: a read that stands still for a lease ends the link |
 
 A link has no such expiry while the maker of an answer waits for its room to go on with it

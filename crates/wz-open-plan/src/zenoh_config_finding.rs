@@ -39,8 +39,17 @@
 //! (an external declaration, which lives in argv rather than in any config)
 //! still has one site with neither a node nor a key, so "one row per site"
 //! never drops a defect.
+//!
+//! ## The heap may refuse
+//!
+//! Every text a finding holds is asked of the heap, and a finding with no room
+//! for one of them is not made: `CapacityFull`, for the reader to answer as it
+//! answers any refusal of the heap.
 
-use core::fmt::{Debug, Display};
+use core::fmt::{self, Debug, Display, Write};
+
+use wz_session_core::bounded::{heap_rows, heap_text_copy, push_heap_row, CapacityFull};
+use wz_session_core::text_out::HeapText;
 
 use crate::zenoh_config::{ConfigDefect, ConfigIngestError, EndpointList, TopologyDefect};
 
@@ -82,11 +91,11 @@ pub struct BlamedSite {
 
 impl BlamedSite {
     /// A site in `node` at `key`; either may be absent.
-    pub fn at(node: Option<&str>, key: Option<&str>) -> BlamedSite {
-        BlamedSite {
-            node: node.map(String::from),
-            key: key.map(String::from),
-        }
+    pub fn at(node: Option<&str>, key: Option<&str>) -> Result<BlamedSite, CapacityFull<()>> {
+        Ok(BlamedSite {
+            node: node.map(kept_text).transpose()?,
+            key: key.map(kept_text).transpose()?,
+        })
     }
 }
 
@@ -117,82 +126,125 @@ impl Finding {
     pub fn describing<D: Debug + Display>(
         defect: &D,
         endpoint: Option<&str>,
-        sites: Vec<BlamedSite>,
-    ) -> Finding {
-        let sites = if sites.is_empty() {
-            vec![BlamedSite::at(None, None)]
-        } else {
-            sites
-        };
-        Finding {
-            variant: variant_name(defect),
-            message: defect.to_string(),
-            endpoint: endpoint.map(String::from),
-            sites,
+        mut sites: Vec<BlamedSite>,
+    ) -> Result<Finding, CapacityFull<()>> {
+        if sites.is_empty() {
+            add_site(&mut sites, None, None)?;
         }
+        let mut variant = HeapText::new();
+        write_variant_name(defect, &mut variant);
+        Ok(Finding {
+            variant: variant.finish()?,
+            message: prose_of(defect)?,
+            endpoint: endpoint.map(kept_text).transpose()?,
+            sites,
+        })
     }
 }
 
-/// The variant identifier of an enum value: the leading identifier of its
-/// `Debug` output, which opens with the variant name for every enum shape
-/// (unit, tuple and struct).
+/// A copy of `text` on the heap, or its refusal.
+fn kept_text(text: &str) -> Result<String, CapacityFull<()>> {
+    heap_text_copy(text).ok_or(CapacityFull(()))
+}
+
+/// What `said` says, as `to_string` writes it, or the refusal of a heap with no room for it.
+pub fn prose_of(said: &dyn Display) -> Result<String, CapacityFull<()>> {
+    let mut text = HeapText::new();
+    // The text keeps a refusal itself, and `finish` answers it.
+    let _ = write!(text, "{said}");
+    text.finish()
+}
+
+/// Write the variant identifier of an enum value to `out`: the leading
+/// identifier of its `Debug` output, which opens with the variant name for every
+/// enum shape (unit, tuple and struct).
 ///
 /// Derived rather than tabulated, because a hand-typed name is a second copy of
 /// the variant list that survives a rename of the variant it names.
-pub fn variant_name<D: Debug>(defect: &D) -> String {
-    let debug = format!("{defect:?}");
-    debug
-        .split(|c: char| c == '{' || c == '(' || c.is_whitespace())
-        .next()
-        .unwrap_or_default()
-        .to_owned()
+pub fn write_variant_name(defect: &dyn Debug, out: &mut dyn Write) {
+    /// Hands on what is written to it up to the end of the leading identifier.
+    struct Leading<'a> {
+        out: &'a mut dyn Write,
+        ended: bool,
+    }
+    impl Write for Leading<'_> {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            if self.ended {
+                return Ok(());
+            }
+            let mut parts = s.split(|c: char| c == '{' || c == '(' || c.is_whitespace());
+            self.out.write_str(parts.next().unwrap_or_default())?;
+            self.ended = parts.next().is_some();
+            Ok(())
+        }
+    }
+    // A sink that takes no more keeps its refusal itself, as every sink of a text here does.
+    let _ = write!(Leading { out, ended: false }, "{defect:?}");
+}
+
+/// Add a site in `node` at `key` to `sites`.
+fn add_site(
+    sites: &mut Vec<BlamedSite>,
+    node: Option<&str>,
+    key: Option<&str>,
+) -> Result<(), CapacityFull<()>> {
+    push_heap_row(sites, BlamedSite::at(node, key)?).map_err(|_| CapacityFull(()))
 }
 
 /// One site per key, all in `node`. A defect that names no key still names its
 /// node, so the site is kept with an absent key rather than dropped.
-fn sites_in(node: Option<&str>, keys: &[&str]) -> Vec<BlamedSite> {
+pub fn sites_in(node: Option<&str>, keys: &[&str]) -> Result<Vec<BlamedSite>, CapacityFull<()>> {
+    let mut sites = heap_rows(keys.len().max(1))?;
     if keys.is_empty() {
-        return vec![BlamedSite::at(node, None)];
+        add_site(&mut sites, node, None)?;
     }
-    keys.iter()
-        .map(|key| BlamedSite::at(node, Some(*key)))
-        .collect()
+    for key in keys {
+        add_site(&mut sites, node, Some(key))?;
+    }
+    Ok(sites)
+}
+
+/// One site at `key` in each of `nodes`.
+fn sites_of(nodes: &[String], key: &str) -> Result<Vec<BlamedSite>, CapacityFull<()>> {
+    let mut sites = heap_rows(nodes.len())?;
+    for node in nodes {
+        add_site(&mut sites, Some(node), Some(key))?;
+    }
+    Ok(sites)
 }
 
 impl ConfigDefect {
     /// This defect as fields. `node` names the config it was found in, when
     /// the caller has a name for it; a config judged on its own has none.
-    pub fn finding(&self, node: Option<&str>) -> Finding {
-        let (endpoint, keys): (Option<&str>, Vec<&str>) = match self {
+    pub fn finding(&self, node: Option<&str>) -> Result<Finding, CapacityFull<()>> {
+        let (endpoint, keys): (Option<&str>, &[&str]) = match self {
             ConfigDefect::MalformedEndpoint { endpoint, list }
             | ConfigDefect::UnknownProtocol { endpoint, list, .. }
             | ConfigDefect::ProtocolNotCompiledIn { endpoint, list, .. } => {
-                (Some(endpoint), vec![list.key()])
+                (Some(endpoint), &[list.key()])
             }
             ConfigDefect::DuplicateListenEndpoint { endpoint } => {
-                (Some(endpoint), vec![EndpointList::Listen.key()])
+                (Some(endpoint), &[EndpointList::Listen.key()])
             }
             // The three places that could have given the node a peer, in the
             // order the sentence lists them.
             ConfigDefect::Unreachable => (
                 None,
-                vec![
+                &[
                     EndpointList::Connect.key(),
                     EndpointList::Listen.key(),
                     KEY_SCOUTING_MULTICAST,
                 ],
             ),
-            ConfigDefect::QosWithLowlatency => {
-                (None, vec![KEY_UNICAST_QOS, KEY_UNICAST_LOWLATENCY])
-            }
-            ConfigDefect::ZeroBatchSize => (None, vec![KEY_BATCH_SIZE]),
-            ConfigDefect::ZeroLease => (None, vec![KEY_LEASE]),
-            ConfigDefect::ZeroKeepAlive => (None, vec![KEY_KEEP_ALIVE]),
-            ConfigDefect::ZeroAcceptTimeout => (None, vec![KEY_ACCEPT_TIMEOUT]),
-            ConfigDefect::ZeroAcceptPending => (None, vec![KEY_ACCEPT_PENDING]),
-            ConfigDefect::ZeroMaxLinks => (None, vec![KEY_MAX_LINKS]),
+            ConfigDefect::QosWithLowlatency => (None, &[KEY_UNICAST_QOS, KEY_UNICAST_LOWLATENCY]),
+            ConfigDefect::ZeroBatchSize => (None, &[KEY_BATCH_SIZE]),
+            ConfigDefect::ZeroLease => (None, &[KEY_LEASE]),
+            ConfigDefect::ZeroKeepAlive => (None, &[KEY_KEEP_ALIVE]),
+            ConfigDefect::ZeroAcceptTimeout => (None, &[KEY_ACCEPT_TIMEOUT]),
+            ConfigDefect::ZeroAcceptPending => (None, &[KEY_ACCEPT_PENDING]),
+            ConfigDefect::ZeroMaxLinks => (None, &[KEY_MAX_LINKS]),
         };
-        Finding::describing(self, endpoint, sites_in(node, &keys))
+        Finding::describing(self, endpoint, sites_in(node, keys)?)
     }
 }
 
@@ -202,7 +254,7 @@ impl ConfigIngestError {
     ///
     /// A refusal that is not about any one key — the text is not JSON5, or its
     /// top level is not an object — keeps its node and has no key.
-    pub fn finding(&self, node: Option<&str>) -> Finding {
+    pub fn finding(&self, node: Option<&str>) -> Result<Finding, CapacityFull<()>> {
         let key: Option<&str> = match self {
             ConfigIngestError::Syntax(_) | ConfigIngestError::NotAnObject => None,
             ConfigIngestError::WrongType { path, .. }
@@ -215,8 +267,7 @@ impl ConfigIngestError {
             ConfigIngestError::PoliciesRefused { .. } => Some(KEY_EXT),
             ConfigIngestError::ConnectPastLimit { .. } => Some(EndpointList::Connect.key()),
         };
-        let keys: Vec<&str> = key.into_iter().collect();
-        Finding::describing(self, None, sites_in(node, &keys))
+        Finding::describing(self, None, sites_in(node, key.as_slice())?)
     }
 }
 
@@ -240,7 +291,7 @@ impl crate::zenoh_config::AclCompileError {
     /// `Unreachable` blames every key that could have given a node a peer. A
     /// literal the reader accepted and the engine does not know is this
     /// reader's defect, not the document's, and blames no key.
-    pub fn finding(&self, node: Option<&str>) -> Finding {
+    pub fn finding(&self, node: Option<&str>) -> Result<Finding, CapacityFull<()>> {
         let keys: &[&str] = match self {
             Self::BlankId | Self::DuplicateId { .. } => {
                 &[KEY_ACL_RULES, KEY_ACL_SUBJECTS, KEY_ACL_POLICIES]
@@ -252,36 +303,28 @@ impl crate::zenoh_config::AclCompileError {
             Self::BlankCertCommonName { .. } => &[KEY_ACL_SUBJECTS],
             Self::VocabularyDrift { .. } => &[],
         };
-        Finding::describing(self, None, sites_in(node, keys))
+        Finding::describing(self, None, sites_in(node, keys)?)
     }
 }
 
 impl TopologyDefect {
     /// This defect as fields. The nodes are already named inside the defect,
     /// by whatever name the verdict was asked with.
-    pub fn finding(&self) -> Finding {
+    pub fn finding(&self) -> Result<Finding, CapacityFull<()>> {
         match self {
             TopologyDefect::DanglingConnectTarget { node, endpoint } => Finding::describing(
                 self,
                 Some(endpoint),
-                sites_in(Some(node), &[EndpointList::Connect.key()]),
+                sites_in(Some(node), &[EndpointList::Connect.key()])?,
             ),
             TopologyDefect::ListenEndpointCollision { endpoint, nodes } => Finding::describing(
                 self,
                 Some(endpoint),
-                nodes
-                    .iter()
-                    .flat_map(|node| sites_in(Some(node), &[EndpointList::Listen.key()]))
-                    .collect(),
+                sites_of(nodes, EndpointList::Listen.key())?,
             ),
-            TopologyDefect::NoNodeAccepts { nodes } => Finding::describing(
-                self,
-                None,
-                nodes
-                    .iter()
-                    .flat_map(|node| sites_in(Some(node), &[KEY_MODE]))
-                    .collect(),
-            ),
+            TopologyDefect::NoNodeAccepts { nodes } => {
+                Finding::describing(self, None, sites_of(nodes, KEY_MODE)?)
+            }
             // Declared at argv: about an endpoint, and in no config at all.
             TopologyDefect::UnusedExternalListener { endpoint }
             | TopologyDefect::MalformedExternalListener { endpoint } => {
@@ -290,7 +333,7 @@ impl TopologyDefect {
             TopologyDefect::ExternalShadowsListener { endpoint, node } => Finding::describing(
                 self,
                 Some(endpoint),
-                sites_in(Some(node), &[EndpointList::Listen.key()]),
+                sites_in(Some(node), &[EndpointList::Listen.key()])?,
             ),
         }
     }
@@ -316,6 +359,21 @@ mod tests {
         }
     }
 
+    /// What a refusal of the heap would say here, where it has room.
+    const ROOM: &str = "the heap has room for a finding";
+
+    /// A site a finding is held to.
+    fn site(node: Option<&str>, key: Option<&str>) -> BlamedSite {
+        BlamedSite::at(node, key).expect(ROOM)
+    }
+
+    /// The variant name of `defect`.
+    fn name_of(defect: &dyn Debug) -> String {
+        let mut name = String::new();
+        write_variant_name(defect, &mut name);
+        name
+    }
+
     fn keys_of(finding: &Finding) -> Vec<&str> {
         finding
             .sites
@@ -334,7 +392,8 @@ mod tests {
             id: String::from("ghost"),
             index: 1,
         }
-        .finding(Some("west"));
+        .finding(Some("west"))
+        .expect(ROOM);
         assert_eq!(unknown.variant, "UnknownRule");
         assert_eq!(keys_of(&unknown), vec!["access_control/policies"]);
         assert_eq!(unknown.sites[0].node.as_deref(), Some("west"));
@@ -342,13 +401,15 @@ mod tests {
         let blank = AclCompileError::BlankCertCommonName {
             subject: String::from("s1"),
         }
-        .finding(None);
+        .finding(None)
+        .expect(ROOM);
         assert_eq!(keys_of(&blank), vec!["access_control/subjects"]);
 
         let twice = AclCompileError::DuplicateId {
             id: String::from("r1"),
         }
-        .finding(None);
+        .finding(None)
+        .expect(ROOM);
         assert_eq!(
             keys_of(&twice),
             vec![
@@ -361,7 +422,8 @@ mod tests {
         let drift = AclCompileError::VocabularyDrift {
             literal: String::from("x"),
         }
-        .finding(None);
+        .finding(None)
+        .expect(ROOM);
         assert!(keys_of(&drift).is_empty());
         assert_eq!(drift.sites.len(), 1, "a finding always has a site");
     }
@@ -377,17 +439,17 @@ mod tests {
         let findings: Vec<Finding> = config
             .validate()
             .iter()
-            .map(|defect| defect.finding(None))
+            .map(|defect| defect.finding(None).expect(ROOM))
             .collect();
         assert_eq!(findings.len(), 2, "{findings:?}");
         // Listen is judged first, and that order is the verdict's own.
         assert_eq!(
             findings[0].sites,
-            vec![BlamedSite::at(None, Some("listen/endpoints"))]
+            vec![site(None, Some("listen/endpoints"))]
         );
         assert_eq!(
             findings[1].sites,
-            vec![BlamedSite::at(None, Some("connect/endpoints"))]
+            vec![site(None, Some("connect/endpoints"))]
         );
         for finding in &findings {
             assert_eq!(finding.variant, "MalformedEndpoint");
@@ -402,7 +464,7 @@ mod tests {
         let findings: Vec<Finding> = config
             .validate_for_build(Some(&["tcp"]))
             .iter()
-            .map(|defect| defect.finding(None))
+            .map(|defect| defect.finding(None).expect(ROOM))
             .collect();
         let variants: Vec<&str> = findings.iter().map(|f| f.variant.as_str()).collect();
         assert_eq!(variants, ["UnknownProtocol", "ProtocolNotCompiledIn"]);
@@ -465,7 +527,7 @@ mod tests {
             let findings: Vec<Finding> = config
                 .validate()
                 .iter()
-                .map(|defect| defect.finding(None))
+                .map(|defect| defect.finding(None).expect(ROOM))
                 .filter(|finding| finding.variant == variant)
                 .collect();
             assert_eq!(findings.len(), 1, "{variant}: {findings:?}");
@@ -501,7 +563,8 @@ mod tests {
                     endpoint: endpoint(),
                     list,
                 }
-                .finding(None),
+                .finding(None)
+                .expect(ROOM),
             );
             findings.push(
                 ConfigDefect::UnknownProtocol {
@@ -509,7 +572,8 @@ mod tests {
                     protocol: endpoint(),
                     list,
                 }
-                .finding(None),
+                .finding(None)
+                .expect(ROOM),
             );
             findings.push(
                 ConfigDefect::ProtocolNotCompiledIn {
@@ -517,7 +581,8 @@ mod tests {
                     protocol: endpoint(),
                     list,
                 }
-                .finding(None),
+                .finding(None)
+                .expect(ROOM),
             );
         }
         for defect in [
@@ -533,7 +598,7 @@ mod tests {
             ConfigDefect::ZeroAcceptPending,
             ConfigDefect::ZeroMaxLinks,
         ] {
-            findings.push(defect.finding(None));
+            findings.push(defect.finding(None).expect(ROOM));
         }
         for defect in [
             TopologyDefect::DanglingConnectTarget {
@@ -558,13 +623,14 @@ mod tests {
                 endpoint: endpoint(),
             },
         ] {
-            findings.push(defect.finding());
+            findings.push(defect.finding().expect(ROOM));
         }
         findings.push(
             ConfigIngestError::UnknownMode {
                 value: String::from("gateway"),
             }
-            .finding(None),
+            .finding(None)
+            .expect(ROOM),
         );
         #[cfg(feature = "access-acl")]
         for refusal in [
@@ -582,7 +648,7 @@ mod tests {
             crate::zenoh_config::AclCompileError::BlankUsername { subject: node() },
             crate::zenoh_config::AclCompileError::BlankCertCommonName { subject: node() },
         ] {
-            findings.push(refusal.finding(None));
+            findings.push(refusal.finding(None).expect(ROOM));
         }
         assert!(findings.len() > 15, "the population shrank: {findings:?}");
         for finding in &findings {
@@ -632,17 +698,13 @@ mod tests {
             ),
         ] {
             let error = ZenohNodeConfig::from_json5(document).unwrap_err();
-            let finding = error.finding(Some("edge"));
+            let finding = error.finding(Some("edge")).expect(ROOM);
             assert_eq!(finding.variant, variant, "{document}");
             assert_eq!(finding.message, error.to_string());
             assert_eq!(finding.endpoint, None);
             // The node is kept even when no key is at fault: the caller still
             // needs to know WHICH config was refused.
-            assert_eq!(
-                finding.sites,
-                vec![BlamedSite::at(Some("edge"), key)],
-                "{document}"
-            );
+            assert_eq!(finding.sites, vec![site(Some("edge"), key)], "{document}");
         }
 
         // Not reachable from a document a test can spell without also writing
@@ -652,8 +714,8 @@ mod tests {
             reason: UpstreamNumberError::NotAnI64(String::from("99999999999999999999")),
         };
         assert_eq!(
-            unreadable.finding(None).sites,
-            vec![BlamedSite::at(None, Some("transport/link/tx/batch_size"))]
+            unreadable.finding(None).expect(ROOM).sites,
+            vec![site(None, Some("transport/link/tx/batch_size"))]
         );
 
         // Which documents draw this one depends on the capabilities of the build, so it is built
@@ -662,11 +724,11 @@ mod tests {
             path: "low_pass_filter",
             capability: "access-quota",
         };
-        let finding = unbuilt.finding(Some("edge"));
+        let finding = unbuilt.finding(Some("edge")).expect(ROOM);
         assert_eq!(finding.variant, "NotInBuild");
         assert_eq!(
             finding.sites,
-            vec![BlamedSite::at(Some("edge"), Some("low_pass_filter"))]
+            vec![site(Some("edge"), Some("low_pass_filter"))]
         );
     }
 
@@ -678,24 +740,24 @@ mod tests {
         let router = node(WhatAmI::Router, "R").listening_on("tcp/10.0.0.5:7447");
         let dangling = validate_topology(&[dial.clone(), router.clone()]);
         assert_eq!(dangling.len(), 1, "{dangling:?}");
-        let finding = dangling[0].finding();
+        let finding = dangling[0].finding().expect(ROOM);
         assert_eq!(finding.variant, "DanglingConnectTarget");
         assert_eq!(finding.endpoint.as_deref(), Some("tcp/10.0.0.9:7447"));
         assert_eq!(
             finding.sites,
-            vec![BlamedSite::at(Some("A"), Some("connect/endpoints"))]
+            vec![site(Some("A"), Some("connect/endpoints"))]
         );
 
         let twin = node(WhatAmI::Router, "S").listening_on("tcp/10.0.0.5:7447");
         let collision = validate_topology(&[router, twin]);
         assert_eq!(collision.len(), 1, "{collision:?}");
-        let finding = collision[0].finding();
+        let finding = collision[0].finding().expect(ROOM);
         assert_eq!(finding.variant, "ListenEndpointCollision");
         assert_eq!(
             finding.sites,
             vec![
-                BlamedSite::at(Some("R"), Some("listen/endpoints")),
-                BlamedSite::at(Some("S"), Some("listen/endpoints")),
+                site(Some("R"), Some("listen/endpoints")),
+                site(Some("S"), Some("listen/endpoints")),
             ],
             "one site per claimant"
         );
@@ -708,14 +770,12 @@ mod tests {
             .iter()
             .find(|defect| matches!(defect, TopologyDefect::NoNodeAccepts { .. }))
             .expect("an all-client set is called out")
-            .finding();
+            .finding()
+            .expect(ROOM);
         assert_eq!(finding.endpoint, None);
         assert_eq!(
             finding.sites,
-            vec![
-                BlamedSite::at(Some("A"), Some("mode")),
-                BlamedSite::at(Some("B"), Some("mode")),
-            ],
+            vec![site(Some("A"), Some("mode")), site(Some("B"), Some("mode")),],
             "the defect is about every node, and says which"
         );
 
@@ -737,7 +797,7 @@ mod tests {
             .defects
             .iter()
             .map(|defect| {
-                let finding = defect.finding();
+                let finding = defect.finding().expect(ROOM);
                 (finding.variant.clone(), finding)
             })
             .collect();
@@ -754,11 +814,11 @@ mod tests {
         );
         assert_eq!(
             by_variant[0].1.sites,
-            vec![BlamedSite::at(Some("R"), Some("listen/endpoints"))]
+            vec![site(Some("R"), Some("listen/endpoints"))]
         );
-        assert_eq!(by_variant[1].1.sites, vec![BlamedSite::at(None, None)]);
+        assert_eq!(by_variant[1].1.sites, vec![site(None, None)]);
         assert_eq!(by_variant[1].1.endpoint.as_deref(), Some("not-an-endpoint"));
-        assert_eq!(by_variant[2].1.sites, vec![BlamedSite::at(None, None)]);
+        assert_eq!(by_variant[2].1.sites, vec![site(None, None)]);
     }
 
     /// A caller's label wins over the config's `id`, which wins over the
@@ -841,17 +901,17 @@ mod tests {
     /// has somewhere to point.
     #[test]
     fn a_finding_names_its_variant_and_always_has_a_site() {
-        assert_eq!(variant_name(&ConfigDefect::Unreachable), "Unreachable");
-        assert_eq!(variant_name(&ConfigIngestError::NotAnObject), "NotAnObject");
+        assert_eq!(name_of(&ConfigDefect::Unreachable), "Unreachable");
+        assert_eq!(name_of(&ConfigIngestError::NotAnObject), "NotAnObject");
         assert_eq!(
-            variant_name(&ConfigIngestError::Syntax(
+            name_of(&ConfigIngestError::Syntax(
                 json5::parse("{").expect_err("an unterminated object")
             )),
             "Syntax",
             "a tuple variant"
         );
         assert_eq!(
-            variant_name(&ConfigDefect::MalformedEndpoint {
+            name_of(&ConfigDefect::MalformedEndpoint {
                 endpoint: String::from("x"),
                 list: EndpointList::Listen,
             }),
@@ -859,15 +919,12 @@ mod tests {
             "a struct variant"
         );
 
-        let bare = Finding::describing(&ConfigDefect::Unreachable, None, Vec::new());
-        assert_eq!(bare.sites, vec![BlamedSite::at(None, None)]);
-        let named = ConfigDefect::ZeroLease.finding(Some("edge"));
+        let bare = Finding::describing(&ConfigDefect::Unreachable, None, Vec::new()).expect(ROOM);
+        assert_eq!(bare.sites, vec![site(None, None)]);
+        let named = ConfigDefect::ZeroLease.finding(Some("edge")).expect(ROOM);
         assert_eq!(
             named.sites,
-            vec![BlamedSite::at(
-                Some("edge"),
-                Some("transport/link/tx/lease")
-            )]
+            vec![site(Some("edge"), Some("transport/link/tx/lease"))]
         );
         assert_eq!(named.message, ConfigDefect::ZeroLease.to_string());
     }

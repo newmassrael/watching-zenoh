@@ -682,6 +682,7 @@ pub(in crate::engine) unsafe fn lend_session<
             keys,
             plan.peers().pools,
             crate::arena::ROWS_BESIDE,
+            plan.lone_peer(),
         );
         // SAFETY: the state's hold was written by the prepare, and the image was taken over this
         // plan, whose slots are those the pools were just laid in.
@@ -804,7 +805,8 @@ pub(in crate::engine) unsafe fn lend_session<
     // alone; the block is held by the state's held parts after its other parts, which holds the
     // plane's owner, and neither moves nor goes back before it.
     #[cfg(feature = "connectivity")]
-    let watchers = unsafe { StatePlaces::faces(region_places, limits) };
+    let watchers =
+        unsafe { StatePlaces::faces(region_places, limits, plan.session().face_seats(&laid)) };
     Lent {
         of: core::marker::PhantomData,
         places,

@@ -66,6 +66,22 @@ pub enum PosixSerialError {
     Read(c_int),
 }
 
+impl PosixSerialError {
+    /// The `errno` of the call that failed; none for a line the endpoint names wrongly, which no
+    /// number tells.
+    const fn errno(self) -> Option<c_int> {
+        match self {
+            Self::Open(errno)
+            | Self::Attributes(errno)
+            | Self::Flush(errno)
+            | Self::Exclusive(errno)
+            | Self::Write(errno)
+            | Self::Read(errno) => Some(errno),
+            Self::Pins | Self::Path | Self::Rate(_) | Self::NotATerminal => None,
+        }
+    }
+}
+
 /// The speed of `baudrate` in the table zenoh-pico's POSIX tty reads it with
 /// (`vendor/zenoh-pico/src/link/transport/serial/tty_posix.c` @ `_z_posix_tty_baudrate_to_speed`),
 /// `None` for a rate it has none for.
@@ -186,6 +202,10 @@ impl PosixSerialLine {
 impl SerialDevice for PosixSerialLine {
     type Error = PosixSerialError;
 
+    fn lost_cause_of(error: &PosixSerialError) -> wz_session_core::link::LostCause {
+        wz_session_core::link::LostCause::OsError(error.errno().unwrap_or(0))
+    }
+
     // One `write` on the non-blocking descriptor, taken again when a signal interrupts it: the
     // tty takes what its output queue has room for, and a full queue is `EAGAIN`, nothing taken.
     fn write(&self, bytes: &[u8]) -> Result<usize, PosixSerialError> {
@@ -272,18 +292,11 @@ fn open_refused(error: PosixSerialError) -> LinkOpenError {
         PosixSerialError::Open(libc::EMFILE | libc::ENFILE) => LinkOpenError::Exhausted,
         _ => LinkOpenError::Refused,
     }
-    .told_by(|| match error {
-        PosixSerialError::Open(errno)
-        | PosixSerialError::Attributes(errno)
-        | PosixSerialError::Flush(errno)
-        | PosixSerialError::Exclusive(errno)
-        | PosixSerialError::Write(errno)
-        | PosixSerialError::Read(errno) => wz_session_core::link::LinkCause::of_os_error(errno),
-        // Each is refused as the endpoint's own fault above, which no number tells.
-        PosixSerialError::Pins
-        | PosixSerialError::Path
-        | PosixSerialError::Rate(_)
-        | PosixSerialError::NotATerminal => wz_session_core::link::LinkCause::UNSTATED,
+    .told_by(|| {
+        error.errno().map_or(
+            wz_session_core::link::LinkCause::UNSTATED,
+            wz_session_core::link::LinkCause::of_os_error,
+        )
     })
 }
 
@@ -493,6 +506,17 @@ mod tests {
             PosixSerialLine::open(&pty.path, 9_600, true).is_ok(),
             "CONTROL: free once all close"
         );
+    }
+
+    /// A line that failed is lost for the `errno` of the call, and one named wrongly for no number.
+    /// Turned red by a failed read or write told with none.
+    #[test]
+    fn a_line_is_lost_for_the_errno_of_its_call() {
+        let lost = |error| PosixSerialLine::lost_cause_of(&error);
+        let number = wz_session_core::link::LostCause::OsError;
+        assert_eq!(lost(PosixSerialError::Read(libc::EIO)), number(libc::EIO));
+        assert_eq!(lost(PosixSerialError::Write(libc::EIO)), number(libc::EIO));
+        assert_eq!(lost(PosixSerialError::NotATerminal), number(0));
     }
 
     /// What the line cannot be opened from is refused with its reason, and the stack's open reads

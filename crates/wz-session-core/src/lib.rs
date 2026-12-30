@@ -2242,6 +2242,12 @@ pub mod extregion;
 #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
 pub mod extkeytable;
 
+// The `0xC` LINK-TAG establishment ext, wz's own, on the four messages of a datagram link's
+// handshake and on its Close: by it neither end is ended by a late Close of another session of the
+// same addresses (`datagram-close-tag`).
+#[cfg(all(feature = "storage-profile", feature = "datagram-close-tag"))]
+pub mod link_tag;
+
 // SSOT for the `0x7` REMOTE-BOUND ext on the OPEN messages and for the region
 // a unicast session lands in — `sessions[].region` in `local_data`. Added by
 // the pin with its gateway plane; zenoh is its only reference.

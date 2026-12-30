@@ -56,10 +56,12 @@
 //! [`LocatorParseError::BadAddress`], but [`parse_any_locator`] then classifies
 //! a hostname-shaped address into [`AnyLocator::Named`]. Only the SHAPE is
 //! decided here — resolution stays an AP-side (`std`) concern, out of this
-//! no_std-compatible parse (the dial seam resolves a `Named` tcp endpoint).
+//! no_std-compatible parse (the dial seam resolves a `Named` tcp endpoint). A
+//! host that is neither an address nor a name is refused as the engines' doors
+//! refuse it ([`crate::address_text::may_be_a_host`]).
 //!
 //! R311y236 — the `#`-delimited config tail IS parsed on the IP leaf:
-//! [`parse_locator`] / `classify_named_ip` split it off before the addr parse
+//! `read_ip_locator` splits it off before the addr parse
 //! and extract `iface=<name>` (zenoh `BIND_INTERFACE`) into
 //! `ParsedLocator::iface` / [`AnyLocator::Named`], so
 //! `udp/1.2.3.4:7447#iface=eth0` parses (the runtime dial/listen seam binds
@@ -90,8 +92,9 @@
 use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use core::net::SocketAddr;
-use core::str::FromStr;
 
+use crate::address_text::{may_be_a_host, socket_addr_at};
+use crate::endpoint::address_parts;
 pub use crate::locator_grammar::parse_dscp_value;
 use crate::locator_grammar::{
     read_serial_locator, read_unixpipe_locator, split_locator_parts, unixpipe_file_mask,
@@ -692,6 +695,59 @@ pub enum LocatorParseError {
 /// [`AnyLocator::Named`] via [`parse_any_locator`], other transports are
 /// reported as errors, not silently accepted).
 pub fn parse_locator(locator: &str) -> Result<ParsedLocator, LocatorParseError> {
+    let IpLocator {
+        proto,
+        address,
+        host,
+        socket,
+        retry,
+        tls,
+        qos,
+        quic_streams,
+    } = read_ip_locator(locator)?;
+    let IpHost::At(addr) = host else {
+        return Err(LocatorParseError::BadAddress(address.to_string()));
+    };
+    Ok(ParsedLocator {
+        proto,
+        addr,
+        socket,
+        retry,
+        tls,
+        qos,
+        quic_streams,
+    })
+}
+
+/// The host and the port an IP locator's address names.
+enum IpHost<'a> {
+    /// The address itself, any numbered scope of an IPv6 one with it.
+    At(SocketAddr),
+    /// A host for the resolver to find at each dial: a name, or an address in a form only it reads,
+    /// an IPv6 one whose scope names an interface among them, which may have another index at the
+    /// next dial.
+    Named(&'a str, u16),
+}
+
+/// An IP locator read: its link, the host it names, and what its spans state of the link, as
+/// [`ParsedLocator`] and [`AnyLocator::Named`] hold it.
+struct IpLocator<'a> {
+    proto: Proto,
+    /// The address as written.
+    address: &'a str,
+    host: IpHost<'a>,
+    socket: Option<Box<LinkSocketOptions>>,
+    retry: Option<Box<LocatorRetry>>,
+    tls: Option<Box<LinkTlsMaterial>>,
+    qos: Option<Box<LocatorQosMetadata>>,
+    quic_streams: QuicStreams,
+}
+
+/// The one reading of an IP locator, a numeric one and a named one alike. Its address is cut and
+/// its host judged as every engine's door judges an endpoint's
+/// ([`crate::endpoint::address_parts`], [`may_be_a_host`]), so none of them takes a text another
+/// refuses.
+fn read_ip_locator(locator: &str) -> Result<IpLocator<'_>, LocatorParseError> {
     let (proto_str, addr_str) = locator
         .split_once('/')
         .ok_or(LocatorParseError::MissingProtoSeparator)?;
@@ -718,18 +774,15 @@ pub fn parse_locator(locator: &str) -> Result<ParsedLocator, LocatorParseError> 
     // `SocketAddr::from_str` as `BadAddress` with the tail still attached.
     let parts = split_locator_parts(addr_str);
     // R2810 — BEFORE the address parse, so an unreadable `rel` is reported as
-    // what it is on a DNS-named locator too: a `BadAddress` here is what routes
-    // a name to `classify_named_ip`, which would otherwise meet the bad value
-    // with no channel to report it on.
+    // what it is whatever the address reads as.
     let proto = reliability_adjusted_proto(proto, parts.metadata)?;
-    // Before the address parse for the same reason: a DNS-named locator is routed
-    // on by `BadAddress` and has no channel left to report a bad value on.
     let quic_streams = parse_quic_streams(proto, parts.metadata)?;
-    let addr = SocketAddr::from_str(parts.address)
-        .map_err(|_| LocatorParseError::BadAddress(parts.address.to_string()))?;
-    Ok(ParsedLocator {
+    let host = read_ip_host(parts.address)
+        .ok_or_else(|| LocatorParseError::BadAddress(parts.address.to_string()))?;
+    Ok(IpLocator {
         proto,
-        addr,
+        address: parts.address,
+        host,
         socket: parse_socket_options(parts.config)?,
         // R2496 — the CONFIG span, never metadata: this is where zenoh reads the
         // per-endpoint retry overrides.
@@ -743,6 +796,21 @@ pub fn parse_locator(locator: &str) -> Result<ParsedLocator, LocatorParseError> 
         qos: parse_qos_metadata(parts.metadata),
         quic_streams,
     })
+}
+
+/// The host `address` names, or `None` where it is no `host:port` or its host is neither an address
+/// nor a name.
+fn read_ip_host(address: &str) -> Option<IpHost<'_>> {
+    let (host, bracketed, port) = address_parts(address)?;
+    let names_an_interface = host
+        .split_once('%')
+        .is_some_and(|(_, scope)| !scope.bytes().all(|byte| byte.is_ascii_digit()));
+    if !names_an_interface {
+        if let Some(addr) = socket_addr_at(host.as_bytes(), bracketed, port) {
+            return Some(IpHost::At(addr));
+        }
+    }
+    may_be_a_host(host.as_bytes()).then_some(IpHost::Named(host, port))
 }
 
 /// zenoh `BIND_INTERFACE` config key (`io/zenoh-link-commons/src/lib.rs:52`).
@@ -1163,7 +1231,45 @@ fn pem_source(
     Ok(None)
 }
 
-/// R2496 — the four per-endpoint retry overrides from the CONFIG span.
+/// A retry key of an endpoint's config whose value does not fit it, for the leaf of each shape to
+/// answer as its own refusal.
+struct UnfitRetry {
+    key: &'static str,
+    value: String,
+}
+
+impl From<UnfitRetry> for LocatorParseError {
+    fn from(UnfitRetry { key, value }: UnfitRetry) -> Self {
+        Self::BadConfigValue { key, value }
+    }
+}
+
+impl From<UnfitRetry> for SerialLocatorError {
+    fn from(UnfitRetry { key, value }: UnfitRetry) -> Self {
+        Self::BadConfigValue { key, value }
+    }
+}
+
+impl From<UnfitRetry> for UnixsockLocatorError {
+    fn from(UnfitRetry { key, value }: UnfitRetry) -> Self {
+        Self::BadConfigValue { key, value }
+    }
+}
+
+impl From<UnfitRetry> for UnixpipeLocatorError {
+    fn from(UnfitRetry { key, value }: UnfitRetry) -> Self {
+        Self::BadConfigValue { key, value }
+    }
+}
+
+impl From<UnfitRetry> for VsockLocatorError {
+    fn from(UnfitRetry { key, value }: UnfitRetry) -> Self {
+        Self::BadConfigValue { key, value }
+    }
+}
+
+/// R2496 — the four per-endpoint retry overrides from the CONFIG span, the one reading of them for
+/// an endpoint of every shape, which each leaf keeps and [`AnyLocator::retry`] answers.
 ///
 /// Each key follows this module's rule: an UNKNOWN key is forward-compat and
 /// dropped, while a KNOWN key whose value does not fit its shape is REFUSED
@@ -1181,7 +1287,7 @@ fn pem_source(
 /// all-`None` (see [`LocatorRetry`]'s size note). This is the ONE place that
 /// can make that decision, because it is the only one that sees the whole span
 /// at once: every consumer downstream would have to re-derive `is_empty`.
-fn parse_retry(config: &str) -> Result<Option<Box<LocatorRetry>>, LocatorParseError> {
+fn parse_retry(config: &str) -> Result<Option<Box<LocatorRetry>>, UnfitRetry> {
     let parsed = LocatorRetry {
         period_init_ms: parse_config_u64(config, LOCATOR_RETRY_PERIOD_INIT_MS_KEY)?,
         period_max_ms: parse_config_u64(config, LOCATOR_RETRY_PERIOD_MAX_MS_KEY)?,
@@ -1200,12 +1306,12 @@ fn parse_retry(config: &str) -> Result<Option<Box<LocatorRetry>>, LocatorParseEr
 
 /// R2950 — `key=<true|false>` from the CONFIG span. Refused otherwise, as its
 /// numeric siblings refuse a value that does not parse.
-fn parse_config_bool(config: &str, key: &'static str) -> Result<Option<bool>, LocatorParseError> {
+fn parse_config_bool(config: &str, key: &'static str) -> Result<Option<bool>, UnfitRetry> {
     match lookup_param(config, key).filter(|v| !v.is_empty()) {
         None => Ok(None),
         Some("true") => Ok(Some(true)),
         Some("false") => Ok(Some(false)),
-        Some(value) => Err(LocatorParseError::BadConfigValue {
+        Some(value) => Err(UnfitRetry {
             key,
             value: value.to_string(),
         }),
@@ -1213,31 +1319,23 @@ fn parse_config_bool(config: &str, key: &'static str) -> Result<Option<bool>, Lo
 }
 
 /// `key=<u64>` from the CONFIG span.
-fn parse_config_u64(config: &str, key: &'static str) -> Result<Option<u64>, LocatorParseError> {
+fn parse_config_u64(config: &str, key: &'static str) -> Result<Option<u64>, UnfitRetry> {
     match lookup_param(config, key).filter(|v| !v.is_empty()) {
         None => Ok(None),
-        Some(value) => {
-            value
-                .parse::<u64>()
-                .map(Some)
-                .map_err(|_| LocatorParseError::BadConfigValue {
-                    key,
-                    value: value.to_string(),
-                })
-        }
+        Some(value) => value.parse::<u64>().map(Some).map_err(|_| UnfitRetry {
+            key,
+            value: value.to_string(),
+        }),
     }
 }
 
 /// `key=<f64>` from the CONFIG span, stored as bits (see [`LocatorRetry`]).
-fn parse_config_factor_bits(
-    config: &str,
-    key: &'static str,
-) -> Result<Option<u64>, LocatorParseError> {
+fn parse_config_factor_bits(config: &str, key: &'static str) -> Result<Option<u64>, UnfitRetry> {
     match lookup_param(config, key).filter(|v| !v.is_empty()) {
         None => Ok(None),
         Some(value) => match value.parse::<f64>() {
             Ok(f) if f.is_finite() => Ok(Some(f.to_bits())),
-            _ => Err(LocatorParseError::BadConfigValue {
+            _ => Err(UnfitRetry {
                 key,
                 value: value.to_string(),
             }),
@@ -1588,6 +1686,8 @@ pub struct SerialEndpoint {
     /// `?`-metadata span, as [`ParsedLocator::qos`]: upstream reads it off any
     /// endpoint, a serial one included, when the link's QoS state is built.
     pub qos: Option<Box<LocatorQosMetadata>>,
+    /// The retry overrides of the endpoint's own config, as [`ParsedLocator::retry`].
+    pub retry: Option<Box<LocatorRetry>>,
 }
 
 impl SerialEndpoint {
@@ -1630,6 +1730,9 @@ pub enum SerialLocatorError {
     // `match` arm for it reads as handling a case that cannot happen.
     /// A config value (the baud rate, or a pin) is not a valid `u32`.
     BadNumber(String),
+    /// A retry key of the config whose value does not fit it, as
+    /// [`LocatorParseError::BadConfigValue`].
+    BadConfigValue { key: &'static str, value: String },
 }
 
 /// Parse a zenoh serial locator into a [`SerialEndpoint`].
@@ -1664,6 +1767,7 @@ pub fn parse_serial_locator(locator: &str) -> Result<SerialEndpoint, SerialLocat
         baudrate: read.baudrate,
         options: read.options,
         qos: parse_qos_metadata(read.metadata),
+        retry: parse_retry(split_locator_parts(locator).config)?,
     })
 }
 
@@ -1698,6 +1802,8 @@ pub struct UnixsockEndpoint {
     pub path: String,
     /// R2945 — the endpoint's QoS metadata, as [`ParsedLocator::qos`].
     pub qos: Option<Box<LocatorQosMetadata>>,
+    /// The retry overrides of the endpoint's own config, as [`ParsedLocator::retry`].
+    pub retry: Option<Box<LocatorRetry>>,
 }
 
 /// Why a `unixsock-stream/...` locator string did not parse.
@@ -1707,6 +1813,9 @@ pub enum UnixsockLocatorError {
     NotUnixsockScheme,
     /// The path (after the scheme) is empty (`unixsock-stream/`).
     EmptyPath,
+    /// A retry key of the config whose value does not fit it, as
+    /// [`LocatorParseError::BadConfigValue`].
+    BadConfigValue { key: &'static str, value: String },
 }
 
 const UNIXSOCK_SCHEME: &str = "unixsock-stream";
@@ -1743,6 +1852,7 @@ pub fn parse_unixsock_locator(locator: &str) -> Result<UnixsockEndpoint, Unixsoc
     Ok(UnixsockEndpoint {
         path: path.to_string(),
         qos: parse_qos_metadata(parts.metadata),
+        retry: parse_retry(parts.config)?,
     })
 }
 
@@ -1787,6 +1897,8 @@ pub struct UnixpipeEndpoint {
     pub file_mask: Option<u32>,
     /// R2945 — the endpoint's QoS metadata, as [`ParsedLocator::qos`].
     pub qos: Option<Box<LocatorQosMetadata>>,
+    /// The retry overrides of the endpoint's own config, as [`ParsedLocator::retry`].
+    pub retry: Option<Box<LocatorRetry>>,
 }
 
 /// Why a `unixpipe/...` locator string did not parse.
@@ -1797,8 +1909,8 @@ pub enum UnixpipeLocatorError {
     /// The path (after the scheme) is empty (`unixpipe/`).
     EmptyPath,
     /// R2363 — a config key whose value this leaf understands the SHAPE of and
-    /// this value does not fit: today only `#file_mask=<n>` (not a `u32`).
-    /// Carries the key so a message can name it; an unknown key is still
+    /// this value does not fit: `#file_mask=<n>` (not a `u32`) and the
+    /// retry keys. Carries the key so a message can name it; an unknown key is still
     /// ignored rather than rejected, which is the forward-compat rule the
     /// shared `lookup_param` states (a private helper, so named in a code span
     /// rather than linked).
@@ -1817,6 +1929,7 @@ pub fn parse_unixpipe_locator(locator: &str) -> Result<UnixpipeEndpoint, Unixpip
         path: read.path.to_string(),
         file_mask: read.file_mask,
         qos: parse_qos_metadata(read.metadata),
+        retry: parse_retry(split_locator_parts(locator).config)?,
     })
 }
 
@@ -1905,6 +2018,8 @@ pub struct VsockEndpoint {
     pub port: u32,
     /// R2945 — the endpoint's QoS metadata, as [`ParsedLocator::qos`].
     pub qos: Option<Box<LocatorQosMetadata>>,
+    /// The retry overrides of the endpoint's own config, as [`ParsedLocator::retry`].
+    pub retry: Option<Box<LocatorRetry>>,
 }
 
 /// Why a `vsock/<CID>:<PORT>` locator string did not parse.
@@ -1919,6 +2034,9 @@ pub enum VsockLocatorError {
     BadCid(String),
     /// The PORT token is neither `VMADDR_PORT_ANY`, `-1`, nor a `u32`.
     BadPort(String),
+    /// A retry key of the config whose value does not fit it, as
+    /// [`LocatorParseError::BadConfigValue`].
+    BadConfigValue { key: &'static str, value: String },
 }
 
 const VSOCK_SCHEME: &str = "vsock";
@@ -1959,6 +2077,7 @@ pub fn parse_vsock_locator(locator: &str) -> Result<VsockEndpoint, VsockLocatorE
         cid: parse_vsock_cid(cid_str)?,
         port: parse_vsock_port(port_str)?,
         qos: parse_qos_metadata(parts.metadata),
+        retry: parse_retry(parts.config)?,
     })
 }
 
@@ -2108,6 +2227,21 @@ impl AnyLocator {
             AnyLocator::Vsock(vsock) => vsock.qos.as_deref(),
         }
     }
+
+    /// The retry overrides this endpoint states in its own config, whatever its shape: upstream
+    /// reads them off every endpoint
+    /// (`commons/zenoh-config/src/connection_retry.rs` @ `if let Some(endpoint) = endpoint {`).
+    /// Exhaustive as [`Self::qos_metadata`] is.
+    pub fn retry(&self) -> Option<&LocatorRetry> {
+        match self {
+            AnyLocator::Ip(ip) => ip.retry.as_deref(),
+            AnyLocator::Named { retry, .. } => retry.as_deref(),
+            AnyLocator::Serial(serial) => serial.retry.as_deref(),
+            AnyLocator::Unixsock(unixsock) => unixsock.retry.as_deref(),
+            AnyLocator::Unixpipe(unixpipe) => unixpipe.retry.as_deref(),
+            AnyLocator::Vsock(vsock) => vsock.retry.as_deref(),
+        }
+    }
 }
 
 /// Why a locator string did not parse into an [`AnyLocator`] — the
@@ -2211,88 +2345,44 @@ pub fn parse_any_locator(locator: &str) -> Result<AnyLocator, AnyLocatorError> {
             .map(AnyLocator::Vsock)
             .map_err(AnyLocatorError::Vsock);
     }
-    match parse_locator(locator) {
-        Ok(ip) => Ok(AnyLocator::Ip(ip)),
-        // R311ps — a non-numeric IP-family address is either a DNS NAME
-        // (classified to [`AnyLocator::Named`]; resolution stays the std dial
-        // layer's job) or genuinely malformed (the error propagates). Splitting
-        // them here makes DNS-vs-numeric an address-token property the dial seam
-        // routes on, instead of a raw-string re-inspection at each caller.
-        Err(LocatorParseError::BadAddress(addr)) => match classify_named_ip(locator) {
-            Some((proto, host, port, metadata, config)) => Ok(AnyLocator::Named {
-                proto,
-                host,
-                port,
-                socket: parse_socket_options(config).map_err(AnyLocatorError::Ip)?,
-                // R2496 — a DNS-named endpoint carries the same `#`-config
-                // tail, so it carries the same retry overrides. Dropping them
-                // here would leave the silent-default defect standing for half
-                // the endpoint population.
-                retry: parse_retry(config).map_err(AnyLocatorError::Ip)?,
-                // R2599 — a DNS-named endpoint carries the same tail, so it
-                // carries the same certificate material. Upstream resolves the
-                // name and reads one config either way.
-                tls: parse_tls_material(config, &|_| true).map_err(AnyLocatorError::Ip)?,
-                // R2944 — and the same metadata span, so a DNS-named endpoint
-                // declares its link's QoS metadata as a numeric one does.
-                qos: parse_qos_metadata(metadata),
-                quic_streams: parse_quic_streams(proto, metadata).map_err(AnyLocatorError::Ip)?,
-            }),
-            None => Err(AnyLocatorError::Ip(LocatorParseError::BadAddress(addr))),
-        },
-        Err(e) => Err(AnyLocatorError::Ip(e)),
-    }
+    named_or_numbered(locator).map_err(AnyLocatorError::Ip)
 }
 
-/// Classify an IP-family locator whose address failed numeric [`SocketAddr`]
-/// parse: a `proto/HOST:PORT` with a known proto, a non-empty host bearing no
-/// `/` or extra `:`, and a valid `u16` port is a DNS NAME
-/// (`Some((proto, host, port))`); anything else — no port, bad port, empty
-/// host, a path-bearing host, or a bracketed (IPv6-literal) address that did
-/// not already parse numerically — is genuinely malformed (`None`). This only
-/// classifies the token SHAPE; it performs NO DNS resolution (that is the std
-/// dial layer's concern, per this module's deferral contract).
-fn classify_named_ip(locator: &str) -> Option<(Proto, String, u16, &str, &str)> {
-    let (proto_str, addr) = locator.split_once('/')?;
-    let proto = match proto_str {
-        "tcp" => Proto::Tcp,
-        "udp" => Proto::Udp,
-        "tls" => Proto::Tls,
-        "ws" => Proto::Ws,
-        "quic" => Proto::Quic,
-        "quic-datagram" => Proto::QuicDatagram,
-        _ => return None,
-    };
-    // R311y236 / R311y469 — strip the `?metadata` / `#config` spans before
-    // shape-classifying the host:port, so a DNS-named locator carries its
-    // `iface=` bind and its `rel=` link-kind choice exactly like the numeric
-    // leaf (else `example.org:7447#iface=eth0` would look malformed and
-    // reject). The shared `split_locator_parts` keeps the two agreeing.
-    let parts = split_locator_parts(addr);
-    // R2810 — `parse_locator` has already refused an unreadable `rel` before
-    // routing a name here, so the error arm is unreachable from
-    // `parse_any_locator`; mapping it to `None` keeps this a pure shape test.
-    let proto = reliability_adjusted_proto(proto, parts.metadata).ok()?;
-    let (addr, metadata, config) = (parts.address, parts.metadata, parts.config);
-    // A bracketed address is an IPv6 literal; if it did not parse as a
-    // SocketAddr above, it is malformed, not a name.
-    if addr.starts_with('[') {
-        return None;
-    }
-    let (host, port_str) = addr.rsplit_once(':')?;
-    let port: u16 = port_str.parse().ok()?;
-    if host.is_empty() || host.contains('/') || host.contains(':') {
-        return None;
-    }
-    // R2496 — the CONFIG span rides out with the rest so the caller can parse
-    // the per-endpoint retry overrides from it. Returned rather than parsed
-    // here because a malformed retry value is an ERROR, and this function's
-    // `None` already means "not a name" — two different answers that must not
-    // share a channel. R2590 — the socket options follow the same rule for the
-    // same reason (a malformed `dscp` is an error), so `iface` no longer rides out
-    // pre-parsed beside them. R2944 — the METADATA span rides out too, for the
-    // endpoint's QoS metadata.
-    Some((proto, host.to_string(), port, metadata, config))
+/// The IP leaf of [`parse_any_locator`]: a numeric address's link, or a host the dial seam finds
+/// ([`AnyLocator::Named`]), which carries what the endpoint states of its link as a numeric one
+/// does. No name is resolved here.
+fn named_or_numbered(locator: &str) -> Result<AnyLocator, LocatorParseError> {
+    let IpLocator {
+        proto,
+        host,
+        socket,
+        retry,
+        tls,
+        qos,
+        quic_streams,
+        ..
+    } = read_ip_locator(locator)?;
+    Ok(match host {
+        IpHost::At(addr) => AnyLocator::Ip(ParsedLocator {
+            proto,
+            addr,
+            socket,
+            retry,
+            tls,
+            qos,
+            quic_streams,
+        }),
+        IpHost::Named(host, port) => AnyLocator::Named {
+            proto,
+            host: host.to_string(),
+            port,
+            socket,
+            retry,
+            tls,
+            qos,
+            quic_streams,
+        },
+    })
 }
 
 #[cfg(test)]
@@ -2314,12 +2404,14 @@ mod tests {
                 baudrate: 115_200,
                 options: SerialOptions::default(),
                 qos: None,
+                retry: None,
             },
             SerialEndpoint {
                 target: SerialTarget::Pins { tx: 12, rx: 13 },
                 baudrate: 9_600,
                 options: SerialOptions::default(),
                 qos: None,
+                retry: None,
             },
             // R2704 — a NON-DEFAULT row, and it is the one that makes this test
             // grade the renderer rather than the parser. With defaults only,
@@ -2335,6 +2427,7 @@ mod tests {
                     release_on_close: false,
                 },
                 qos: None,
+                retry: None,
             },
         ] {
             let locator =
@@ -2579,6 +2672,26 @@ mod tests {
             },
             "a value that is not a bool is refused, as its numeric siblings are"
         );
+    }
+
+    /// A retry key's value that does not fit its shape is refused whatever the endpoint's shape is,
+    /// rather than left for the global to stand in unsaid. Turned red by a shape whose tail is not
+    /// read for it.
+    #[test]
+    fn an_endpoint_of_any_shape_refuses_a_retry_value_that_does_not_fit() {
+        for endpoint in [
+            "tcp/1.2.3.4:7447",
+            "tcp/example.org:7447",
+            "serial//dev/ttyUSB0",
+            "unixsock-stream//tmp/wz.sock",
+            "unixpipe//tmp/wz.pipe",
+            "vsock/2:7447",
+        ] {
+            for tail in ["retry_period_init_ms=soon", "exit_on_failure=maybe"] {
+                let stated = alloc::format!("{endpoint}#{tail}");
+                assert!(parse_any_locator(&stated).is_err(), "{stated}");
+            }
+        }
     }
 
     #[test]
@@ -3038,6 +3151,11 @@ mod tests {
             "tcp/:7447",             // empty host
             "tcp/a/b:7447",          // path-bearing host
             "tcp/[::1",              // malformed bracketed literal
+            // Neither an address nor a name.
+            "tcp/[::zz]:7447",
+            "tcp/a:b:7447",
+            "tcp/127.0.0.256:7447",
+            "udp/127.0.0.1:70000",
         ] {
             assert!(
                 matches!(
@@ -3045,6 +3163,42 @@ mod tests {
                     Err(AnyLocatorError::Ip(LocatorParseError::BadAddress(_)))
                 ),
                 "{s} should be BadAddress, not Named"
+            );
+        }
+    }
+
+    /// An address is read as the engines' doors read it: in brackets or out of them, and one whose
+    /// scope names an interface is found at each dial. Turned red by an address read by a rule of
+    /// this module's own.
+    #[test]
+    fn an_address_is_read_as_every_door_reads_it() {
+        let numbered = |text| match parse_any_locator(text) {
+            Ok(AnyLocator::Ip(ip)) => Some(ip.addr),
+            _ => None,
+        };
+        assert_eq!(
+            numbered("tcp/[127.0.0.1]:7447"),
+            Some("127.0.0.1:7447".parse().unwrap())
+        );
+        assert_eq!(
+            numbered("tcp/[fe80::1%3]:7447"),
+            Some("[fe80::1%3]:7447".parse().unwrap())
+        );
+        for (text, name) in [
+            ("tcp/[router]:7447", "router"),
+            ("tcp/127.1:7447", "127.1"),
+            ("tcp/[fe80::1%lo]:7447", "fe80::1%lo"),
+        ] {
+            assert!(
+                matches!(
+                    parse_any_locator(text),
+                    Ok(AnyLocator::Named { ref host, port: 7447, .. }) if host == name
+                ),
+                "{text}"
+            );
+            assert!(
+                matches!(parse_locator(text), Err(LocatorParseError::BadAddress(_))),
+                "{text}: no address"
             );
         }
     }
@@ -3502,6 +3656,7 @@ mod tests {
                 baudrate: rate_read(115200),
                 options: SerialOptions::default(),
                 qos: None,
+                retry: None,
             })
         );
     }
@@ -3517,6 +3672,7 @@ mod tests {
                 baudrate: SERIAL_DEFAULT_BAUDRATE,
                 options: SerialOptions::default(),
                 qos: None,
+                retry: None,
             })
         );
         // ...and the ANTI-VACUITY half: a MALFORMED value is still refused, so
@@ -3596,6 +3752,7 @@ mod tests {
             Ok(UnixsockEndpoint {
                 path: "/tmp/zenoh.sock".to_string(),
                 qos: None,
+                retry: None,
             })
         );
     }
@@ -3608,6 +3765,7 @@ mod tests {
                 path: "/tmp/wz.pipe".to_string(),
                 file_mask: None,
                 qos: None,
+                retry: None,
             })
         );
     }
@@ -3625,6 +3783,7 @@ mod tests {
                 path: "/tmp/wz.pipe".to_string(),
                 file_mask: Some(511),
                 qos: None,
+                retry: None,
             })
         );
         // Alongside another config key, in either order — the shared `;` list
@@ -3635,6 +3794,7 @@ mod tests {
                 path: "/tmp/wz.pipe".to_string(),
                 file_mask: Some(416),
                 qos: None,
+                retry: None,
             })
         );
     }
@@ -3650,6 +3810,7 @@ mod tests {
                 path: "/tmp/wz.pipe".to_string(),
                 file_mask: None,
                 qos: None,
+                retry: None,
             })
         );
     }
@@ -3672,6 +3833,7 @@ mod tests {
                 path: "/tmp/wz.pipe".to_string(),
                 file_mask: None,
                 qos: None,
+                retry: None,
             })
         );
     }
@@ -3735,6 +3897,7 @@ mod tests {
                     priorities: Some("1-3".to_string()),
                     reliability: None,
                 })),
+                retry: None,
             })
         );
     }

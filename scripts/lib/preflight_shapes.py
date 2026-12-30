@@ -3343,13 +3343,12 @@ class Workspace:
 
 
 def read_workspace(root: Path) -> Workspace:
-    """The C1bf configurations (the plan of the `allfeat_clippy_plan` gate, one shard of one, as
+    """The C1bf configurations (the plan of the `allfeat_clippy_plan` gate, as
     Layer C1bf reads it) and the Zephyr stand-ins (`no_allocator_link_gate.ZEPHYR_BUILD_VALUES`).
     Runs the gate, which runs cargo metadata."""
     import no_allocator_link_gate
 
-    planned = subprocess.run(["bash", "scripts/wz-verify.sh", "allfeat_clippy_plan", "plan",
-                              "--shard", "0", "--shards", "1"],
+    planned = subprocess.run(["bash", "scripts/wz-verify.sh", "allfeat_clippy_plan", "plan"],
                              cwd=root, capture_output=True, text=True, check=False)
     if planned.returncode != 0:
         raise RuntimeError(f"allfeat_clippy_plan could not plan: {planned.stderr.strip()}")

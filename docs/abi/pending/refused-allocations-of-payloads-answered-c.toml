@@ -1,0 +1,16 @@
+summary = '''
+The `z_bytes_*`, `ze_serialize_*` and `ze_serializer_*` functions, the `z_slice_*` functions, and the
+declarations, queries and verdicts answer a heap with no room for what they make. A payload constructor
+and a slice constructor answer `Z_EINVAL` with the null value, a clone the null value, and a writer or a
+serializer `Z_EIO` with what it holds unchanged. `z_liveliness_declare_subscriber`,
+`z_liveliness_declare_token`, `z_get`, `z_liveliness_get`, `z_declare_queryable`, the
+`ze_*advanced*` declarations and `wz_capi_c_declare_subscriber_offloaded` answer `Z_EUNAVAILABLE`, and
+`z_declare_publisher` and `z_declare_querier` `Z_EGENERIC`, with nothing declared, the closure's drop run
+once and the values moved in let go. The `wz_capi_c_config_*` verdicts answer `Z_EINVAL` with the null
+string or the null verdict, and a refusal whose words have no room its own code without them. Before, a
+refused allocation there ended the program.
+'''
+change = "meaning"
+family = "capi-c"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a heap with no room is answered by its code and does not end the program is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-31"

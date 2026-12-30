@@ -19,7 +19,7 @@ which. The command is told to end where this process ends first. Its status is t
 128 and the signal's number where a signal ended it, as a shell says it.
 
 `_runci_isolated_runner` (scripts/lib/guarded-test.sh) makes it the runner cargo starts each test
-binary by. A process that ends on its own while the command runs is nobody's fault and is not named;
+binary by, and `traced_lane.py` ends what a traced lane leaves by the same `adopt` and `end_left`. A process that ends on its own while the command runs is nobody's fault and is not named;
 one left when the command ends is ended and named, and is no failure of the test's: what a test
 leaves is its own to judge.
 

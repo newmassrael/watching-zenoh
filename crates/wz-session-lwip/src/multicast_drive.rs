@@ -925,8 +925,7 @@ mod tests {
     /// `DeclFinal`; the `on_event` closure drains them through
     /// [`MulticastReplyQueue`]'s `DeclareReplySink` impl into the shared queue,
     /// and the loop's `next_tx` seam drains the queue back out (each item then
-    /// framed by the group's transmit state). The MCU mirror of the AP
-    /// `drive_loop_emits_liveliness_token_reply_over_multicast`. Asserts the
+    /// framed by the group's transmit state). Asserts the
     /// observer staged exactly the two declare replies and the seam drained
     /// both — proving the observer -> sink -> next_tx wiring.
     ///
@@ -1050,8 +1049,7 @@ mod tests {
     /// whose handler's `Response` is written into the shared queue as it is made,
     /// through [`MulticastReplyQueue`]'s `ResponseSink` impl, and the terminating
     /// `ResponseFinal` after it; the loop's `next_tx` seam drains the queue back
-    /// out. The MCU mirror of the AP
-    /// `drive_loop_emits_queryable_reply_over_multicast`. Asserts the observer
+    /// out. Asserts the observer
     /// wrote exactly one `Response` + one `ResponseFinal` and the seam drained
     /// both — proving the queryable observer -> sink -> next_tx wiring.
     ///

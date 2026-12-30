@@ -72,19 +72,10 @@ pub(super) fn listens(world: &Arc<World>, gateway: Option<&str>) -> Node {
 /// of what dials it.
 // As `alone`.
 #[allow(dead_code)]
-pub(super) struct Meeting {
+struct Meeting {
     which: &'static str,
-    pub(super) gateway: Option<&'static str>,
-    pub(super) dialler: &'static str,
-}
-
-/// Which of the two sessions of a [`Meeting`] does what a test is about.
-// As `alone`.
-#[allow(dead_code)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Acts {
-    Dialler,
-    Listener,
+    gateway: Option<&'static str>,
+    dialler: &'static str,
 }
 
 /// The meetings whose two sessions reach each other by different code: over a face of a plain peer,
@@ -141,26 +132,15 @@ impl Meeting {
 // As `alone`.
 #[allow(dead_code)]
 pub(super) fn across(run: impl Fn(&World, &z_owned_session_t, &z_owned_session_t)) {
-    across_where(|_, _| true, run);
-}
-
-/// As [`across`], of the ways `among` holds for: which meeting, and which of the two acts.
-// As `alone`.
-#[allow(dead_code)]
-pub(super) fn across_where(
-    among: impl Fn(&Meeting, Acts) -> bool,
-    run: impl Fn(&World, &z_owned_session_t, &z_owned_session_t),
-) {
     for meeting in MEETINGS {
-        for acts in [Acts::Dialler, Acts::Listener] {
-            if !among(meeting, acts) {
-                continue;
-            }
+        for dialler_acts in [true, false] {
             let (world, listener, dialler) = meeting.meet();
-            println!("the {acts:?} is the one that acts");
-            match acts {
-                Acts::Dialler => run(&world, &dialler, &listener),
-                Acts::Listener => run(&world, &listener, &dialler),
+            if dialler_acts {
+                println!("the dialler is the one that acts");
+                run(&world, &dialler, &listener);
+            } else {
+                println!("the listener is the one that acts");
+                run(&world, &listener, &dialler);
             }
             world.end([dialler, listener]);
         }

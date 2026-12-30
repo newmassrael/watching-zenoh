@@ -283,7 +283,7 @@ fn a_key_whose_number_the_link_lost_is_learnt_over_a_new_link() {
             let (_, told) = filtered(&engine);
             let tokens = watched(&engine);
             declares(&sim, &engine, &peer, &[(1, "demo/other")]);
-            assert_eq!(*told.lock().unwrap(), [], "CONTROL: {what}");
+            assert_eq!(*told.lock().unwrap(), [] as [bool; 0], "CONTROL: {what}");
             numbers_its_own(&sim, &engine, &peer);
             loses_numbered_keys(&sim, &engine, &peer);
             assert_eq!(*told.lock().unwrap(), [true], "{what}");

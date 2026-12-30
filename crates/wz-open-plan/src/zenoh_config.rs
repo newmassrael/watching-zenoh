@@ -738,8 +738,18 @@ impl<'a> LabelledNode<'a> {
 /// spelling is what a reader who refused to read a config has to fall back on,
 /// and two spellings of one position would let a defect and a refusal about
 /// the same node look like they were about two.
-pub fn positional_node_name(index: usize) -> String {
-    format!("node[{index}]")
+pub fn positional_node_name(index: usize) -> PositionalNodeName {
+    PositionalNodeName(index)
+}
+
+/// The name [`positional_node_name`] gives a position, which its `Display` says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PositionalNodeName(usize);
+
+impl core::fmt::Display for PositionalNodeName {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "node[{}]", self.0)
+    }
 }
 
 /// [`validate_topology_with_external`], for nodes the caller has named.
@@ -763,7 +773,7 @@ pub fn validate_labelled_topology(
             let name = match (node.label, &node.config.id) {
                 (Some(label), _) => String::from(label),
                 (None, Some(id)) => id.clone(),
-                (None, None) => positional_node_name(i),
+                (None, None) => positional_node_name(i).to_string(),
             };
             (name, node.config)
         })

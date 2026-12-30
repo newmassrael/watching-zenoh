@@ -632,6 +632,11 @@ impl LimitSet {
             .filter_map(|index| Some((index, SESSION_LIMITS.get(index)?, self.held(index)?)))
     }
 
+    /// Each limit the set states, by its id with its value, in the order of [`SESSION_LIMITS`].
+    pub fn statements(&self) -> impl Iterator<Item = (&'static str, LimitValue)> + '_ {
+        self.stated().map(|(_, entry, value)| (entry.id(), value))
+    }
+
     /// The places in [`SESSION_LIMITS`] of the limits the set states, a bit each.
     pub fn stated_places(&self) -> u128 {
         const { assert!(SESSION_LIMIT_COUNT <= u128::BITS as usize) };

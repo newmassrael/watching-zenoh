@@ -201,7 +201,9 @@ lay() {
     at="${ASKED[$product]}"
     rc="${ENDED[$product]}"
     if [ "$rc" -ne 0 ]; then
-        of="built from its projection ${PROJECTED[$rev]} (scripts/lib/size_inputs.py)"
+        # With no name of the module that made it: a program named outside a call of it is a run of any mode to the
+        # reader of a lane's inputs (lane_digest.py), and the files that module leaves out would key the lane.
+        of="built from its projection ${PROJECTED[$rev]}"
         case "$rc" in
             1)
                 whole="$(sed -nE 's/.*its whole output: ([^)]+).*/\1/p' "$at/said" | tail -n 1)"

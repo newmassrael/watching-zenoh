@@ -205,6 +205,7 @@ tests).
 | `multicast-loopback` | `netns_net_multicast_loopback` | the default-route device `wzhost0` (a dummy, multicast on) carries `224.0.0.0/4` and `ff00::/8`, so every group is on one device, the one an unpinned sender and an unpinned or listed join both use; `lo` multicast on for a program pinned to it | NET_ADMIN |
 | `device-beside-loopback` | `netns_net_device_beside_loopback` | `lo` up and `wzdev0` (a dummy, up, with no address and no route): a device a socket can be bound to (`SO_BINDTODEVICE`) that the loopback's traffic never reaches | NET_ADMIN |
 | `scouting-interfaces` | `netns_net_scouting_interfaces` | the stack of `multicast-loopback`, `wzhost0` holding `fd00:250:255::1` as well, and `wzbare0` (a dummy, up, multicast on, no IPv4 address): the devices a node is told to scout by, by name or by address | NET_ADMIN |
+| `no-interface` | `netns_net_no_interface` | `lo` and no other device, and it is down: a host with no interface to scout by | NET_ADMIN |
 | `multicast-loopback`, with the test's own pairs | the same, then the test's own `NetnsPair` | the above, plus the namespaces and veth pairs the test builds inside it, with the stack's privilege: the sandbox's capabilities (`WZ_NETNS_SANDBOX=1`), or `sudo -n` where the stack is a named namespace. Not a network of its own: what it adds is built by the test, so no second declaration names it | NET_ADMIN, SYS_ADMIN |
 | `multicast-loopback`, with raw sockets | the same | the above, the stack's own `lo` carrying the raw frames; a raw socket is allowed by the stack's privilege, as the pairs are: `CAP_NET_RAW` in the sandbox, `sudo -n` per program where the stack is a named namespace. Not a network of its own, for the same reason | NET_ADMIN, NET_RAW |
 
@@ -224,7 +225,7 @@ scouting socket to the wildcard, or leaving the option on, turns its arm red.
 |---|---|---|
 | responder-multicast | scouting_responder_multicast (wz-runtime-tokio) | multicast-loopback |
 | moved-scouting-socket-both-ends | scouting_socket_move_loopback (wz-runtime-tokio), `IP_MULTICAST_ALL` arm | multicast-loopback |
-| multicast-pubsub-loopback(.qos), compressing-group, router-group-face(-stats, -meter), multicast-iface, v6-multicast-membership | multicast_pubsub_loopback (wz-runtime-tokio) | multicast-loopback; IPv6 group; one case reads its device with `ip route get` and one builds a namespace (`+pairs`) |
+| multicast-pubsub-loopback, router-group-face(-stats, -meter), multicast-iface, v6-multicast-membership | multicast_pubsub_loopback (wz-runtime-tokio) | multicast-loopback; IPv6 group; one case reads its device with `ip route get` and one builds a namespace (`+pairs`) |
 | host-multicast-roundtrip, demo.scouting-active | multicast_host_roundtrip (wz-runtime-tokio) | multicast-loopback |
 | router-hat-answers-a-scout | wz_router_hat_answers_a_scout (wz-integration-tests) | multicast-loopback (`IP_MULTICAST_ALL`) |
 | zenohd-to-wz-config-router-scout, scout-to-zenohd, zenohd-to-wz-scout, zenohd-to-wz-router-scout | zenohd_scouts_wz_*_interop, wz_scout_zenohd_interop | multicast-loopback; zenohd is the test's child, so it is in the same stack |
@@ -247,6 +248,7 @@ scouting socket to the wildcard, or leaving the option on, turns its arm red.
 | Layer C1cc: the legs of zenoh_c_scouting_twice_and_diff | every test of the file: a node that scouts, one that is found, and one a gossiped listener introduces, whose locators are the stack's non-loopback ones | multicast-loopback |
 | Layer C1cc: a-node-scouting-by-an-interface-list-or-name, -on-an-ipv6-group-by-an-ipv6-interface | the two tests of that file that name the interface | scouting-interfaces |
 | Layer Z: quic-acceptor-iface | wz_quic_acceptor_honours_listen_iface_against_zenohd | device-beside-loopback |
+| Layer E: a_scout_of_a_host_with_no_interface_is_refused_by_wz_alone | that test of pico_open_failure_on_wz_capi | no-interface |
 | clippy.*, demo.*, group-package(.dir), pico.coop-reference, admin-probe.* | builds and checks | none |
 
 This table was read from each test's source (the groups it names, and whether it builds a

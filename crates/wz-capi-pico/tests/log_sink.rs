@@ -2188,8 +2188,9 @@ fn the_records_name_no_word_longer_than_the_keys_of_its_link() {
             told.push(document);
         }
     }
-    // Shorter than the longest key of a `tls/` link, and longer than any of a `dtls/` one.
-    #[cfg(feature = "link-dtls")]
+    // Shorter than the longest key of a `tls/` link, and longer than any of a `dtls/` one, which
+    // the waits an endpoint states of its link are not.
+    #[cfg(all(feature = "link-dtls", not(feature = "link-times")))]
     if shown(
         &records("dtls/127.0.0.1:1#a_shorter_secret=1", "{}"),
         "a_shorter_secret",

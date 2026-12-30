@@ -290,6 +290,10 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # `told-group-faces` counts the groups' places among those of a row's told set
             # (`session_tables::told::ROW_FACES`), read as `cfg!(feature = ..)` in the number itself.
             "told-group-faces",
+            # `group-interface-auto` has a group's endpoint that names the interface `auto` leave its
+            # interface to the joiner: a `cfg!` in `GroupLocator::iface_is_auto`, which every build
+            # has, as it has the word itself (`group_locator::IFACE_AUTO`).
+            "group-interface-auto",
             # `link-pipeline` gates the private lanes of a link's records (`link::lanes`), the
             # private arms and fields of `link::records` that read them and the impl blocks of
             # that module's regions that make them.
@@ -601,6 +605,7 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-group-link-once",
             "carries-group-key-form",
             "carries-close-tells-peers",
+            "carries-datagram-close-tag",
             "carries-initial-final-every-peer-link",
             "carries-declaration-sync-lose-link",
             "carries-keyexpr-declare-on-interest",
@@ -1192,6 +1197,11 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # (`SessionTables::reserve_matching_listeners`,
                 # `WriteFilterRow::reserved_listeners`); the count of those taken is private.
                 "filter-listeners",
+                # `fragment-pacing` tells a link that paces its fragments the session's time. What it
+                # gates in public under a simple cfg is METHODS; the route's own holder of that time,
+                # `transport_tx::RoutePacing`, is behind an `all(..)` with `session-unicast`, whose
+                # link's state it holds.
+                "fragment-pacing",
                 # `growing-chains` gates `HeapByteCells::try_growing`, a table whose buffers
                 # start empty and grow as they are written, a METHOD under a simple cfg; the
                 # rest is the table's private `grows` field and the claim's room.

@@ -2957,7 +2957,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // face, or on each face that holds a place, is kept for none, and its caller is told
             // as of a put the held session dropped.
             let owed = self.rooms.owes_any(&faces);
-            handed && self.hand_off(Self::handed_key(put), put.payload, opts, faces) && owed
+            handed
+                && self.hand_off(
+                    Self::handed_key(put),
+                    Self::handed_payload(put),
+                    opts,
+                    faces,
+                )
+                && owed
         };
         #[cfg(not(all(wz_one_lock, any(feature = "listen", feature = "group"))))]
         let kept = false;
@@ -7206,6 +7213,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// What a dropped put is kept as for the holder that sends it: the buffer of shared memory its
+    /// payload lies in where it lies in one, so that a face whose peer reads it is sent its descriptor
+    /// there too, or its bytes.
+    #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+    fn handed_payload<'p>(put: &PutOn<'p>) -> wz_session_core::handed::HandedPayload<'p> {
+        #[cfg(feature = "transport-shm")]
+        if let Some(buffer) = put.shm {
+            return wz_session_core::handed::HandedPayload::Buffer(buffer);
+        }
+        wz_session_core::handed::HandedPayload::Bytes(put.payload)
+    }
+
     /// Owe the publish of `payload` on `key` (its text, or the write filter whose row names it,
     /// read back by the holder that sends it) with `opts` to the session's faces it was not
     /// dropped on (`dropped_on`): it is kept in a place the session took at open and sent by
@@ -7222,7 +7241,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn hand_off(
         &self,
         key: wz_session_core::handed::HandedKey<'_>,
-        payload: &[u8],
+        payload: wz_session_core::handed::HandedPayload<'_>,
         opts: &PublishOptions<'_>,
         dropped_on: DroppedOn,
     ) -> bool {
@@ -7323,6 +7342,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 )),
             };
             if let Some((named, matching)) = named {
+                // The buffer the put lay in, sent as the put's own legs send it.
+                #[cfg(feature = "transport-shm")]
+                let shm = leg.buffer();
+                #[cfg(not(feature = "transport-shm"))]
+                let shm = InShm::default();
                 let opts = leg.options();
                 let meta = opts.push_metadata();
                 let send = wz_session_core::session_actions::SendAs {
@@ -7352,7 +7376,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             kind: opts.kind,
                             meta,
                             send,
-                            shm: InShm::default(),
+                            shm,
                             reach,
                         },
                     },

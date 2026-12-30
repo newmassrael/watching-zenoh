@@ -1,0 +1,9 @@
+summary = '''
+A session whose policy `datagram-close-tag` is `on` gives each datagram link it dials (udp/, dtls/) a
+tag of its own, which the messages of the link's handshake and its Close carry between two sessions
+that have it on: neither end is ended by a late Close of another session of the same two addresses,
+which a node that dials from a port it chose (`#bind=`) may be sent. The policy is `off` where a program
+states none: no message carries a tag, and a Close ends the link of the address it came from, as before.
+'''
+change = "addition"
+adds = ["datagram-close-tag"]

@@ -1,0 +1,385 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The doors of a table: a session opened from one (`zext_open_from`), a config written into one
+//! (`zext_open_table_from_config`), and one told as text (`zext_open_table_to_text`).
+//!
+//! An open from a table states the table of a config of its own and hands that config to
+//! `zext_open`: from there on there is one open, one judge and one session.
+
+use core::ffi::c_void;
+
+use super::frame::{Table, ASKS_TRANSPORT, DIGEST_BYTES, HEAD_BYTES, NO_TABLE};
+use super::values::{zext_open_value_t, Values};
+use crate::abi::{z_loaned_config_t, z_moved_config_t, z_owned_config_t, z_owned_session_t};
+use crate::config::{ConfigState, Z_CONFIG_SESSION_ZID_KEY};
+use crate::open_declared::{zext_open, zext_open_options_t};
+use crate::result::{ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK};
+use crate::session::z_open_options_t;
+use crate::sized_in::SizedIn;
+use crate::zid::z_id_t;
+
+/// What a table's head says of it (`ZEXT_OPEN_TABLE_*`).
+pub type zext_open_table_flags_t = u32;
+/// Opened by the build it was made for alone.
+pub const ZEXT_OPEN_TABLE_BOUND: zext_open_table_flags_t = super::frame::BOUND;
+/// It waits for the program's transport.
+pub const ZEXT_OPEN_TABLE_ASKS_TRANSPORT: zext_open_table_flags_t = ASKS_TRANSPORT;
+/// It names values the device brings.
+pub const ZEXT_OPEN_TABLE_ASKS_VALUES: zext_open_table_flags_t = super::frame::ASKS_VALUES;
+
+/// The head of a table, all of it a program may read; the rest follows it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct zext_open_table_t {
+    /// The bytes of this struct.
+    pub struct_size: u32,
+    /// How the bytes after it are laid out.
+    pub revision: u32,
+    /// The conformance digest of the library that made it.
+    pub digest: [u8; 32],
+    /// Every byte of the table, this struct's among them.
+    pub table_size: u32,
+    /// `ZEXT_OPEN_TABLE_*`.
+    pub flags: zext_open_table_flags_t,
+}
+
+// The head as the codec reads it, the same on every target.
+const _: () = {
+    use core::mem::{align_of, offset_of, size_of};
+    assert!(size_of::<zext_open_table_t>() == HEAD_BYTES);
+    assert!(align_of::<zext_open_table_t>() == 4);
+    assert!(offset_of!(zext_open_table_t, revision) == 4);
+    assert!(offset_of!(zext_open_table_t, digest) == 8);
+    assert!(offset_of!(zext_open_table_t, table_size) == 8 + DIGEST_BYTES);
+    assert!(offset_of!(zext_open_table_t, flags) == 44);
+};
+
+/// What one device brings to an open from a table. Sized by the program (`crate::sized_in`); all
+/// zero brings nothing.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct zext_open_device_t {
+    /// The bytes of the struct the program was compiled with.
+    pub struct_size: usize,
+    /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    /// The session's id, in place of the table's; or NULL.
+    pub zid: *const z_id_t,
+    /// A `zext_loaned_transport_t`, as `zext_config_set_transport` takes it; or NULL. A pointer of
+    /// no type in every build, so one that has no such door refuses it by `ZEXT_ERR_UNSUPPORTED`.
+    pub transport: *const c_void,
+    /// A `zext_loaned_time_base_t`, likewise.
+    pub time_base: *const c_void,
+    /// A `zext_loaned_entropy_t`, likewise.
+    pub entropy: *const c_void,
+    /// The memory the session lies in, as `zext_config_set_session_region` takes it; or NULL.
+    pub region: *mut c_void,
+    /// Its bytes.
+    pub region_len: usize,
+    /// `value_count` values, in any order.
+    pub values: *const zext_open_value_t,
+    /// How many there are.
+    pub value_count: usize,
+    /// The node's own address, in place of the table's.
+    pub owned_address: [u8; 16],
+    /// 0 for none, 4 for one of IPv4 and 16 for one of IPv6.
+    pub owned_address_len: u8,
+    /// Zero.
+    pub reserved: [u8; 7],
+}
+
+// The layout `zext.h` declares.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(zext_open_device_t, zid) == 8);
+    assert!(offset_of!(zext_open_device_t, value_count) == 8 + 7 * WORD);
+    assert!(offset_of!(zext_open_device_t, owned_address) == 8 + 8 * WORD);
+    assert!(offset_of!(zext_open_device_t, owned_address_len) == 24 + 8 * WORD);
+    assert!(size_of::<zext_open_device_t>() == 32 + 8 * WORD);
+};
+
+impl zext_open_device_t {
+    /// Nothing brought.
+    pub(crate) const NOTHING: Self = Self {
+        struct_size: core::mem::size_of::<Self>(),
+        reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+        zid: core::ptr::null(),
+        transport: core::ptr::null(),
+        time_base: core::ptr::null(),
+        entropy: core::ptr::null(),
+        region: core::ptr::null_mut(),
+        region_len: 0,
+        values: core::ptr::null(),
+        value_count: 0,
+        owned_address: [0; 16],
+        owned_address_len: 0,
+        reserved: [0; 7],
+    };
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all zero brings nothing.
+unsafe impl SizedIn for zext_open_device_t {
+    const BASE: usize = core::mem::size_of::<Self>();
+}
+
+/// `code` as an answer.
+fn answered(code: ZResult) -> Result<(), ZResult> {
+    match code {
+        Z_OK => Ok(()),
+        refused => Err(refused),
+    }
+}
+
+/// The table at `table`, read as far as its head says it goes.
+///
+/// # Safety
+/// `table` points to the bytes of a table, readable and unchanged for `'static`, or to a head that is
+/// none's.
+pub(super) unsafe fn table_at(table: *const zext_open_table_t) -> Result<Table<'static>, ZResult> {
+    // SAFETY: the caller's: every table and every head holds these bytes, read at any address.
+    let head = unsafe { &*table.cast::<[u8; HEAD_BYTES]>() };
+    let len = Table::len_of(head)?;
+    // SAFETY: the caller's: the table is as long as its head says.
+    Table::of(unsafe { core::slice::from_raw_parts(table.cast::<u8>(), len) })
+}
+
+/// The text `Z_CONFIG_SESSION_ZID_KEY` names `zid` by, its bytes in the order written.
+fn zid_text(zid: &z_id_t) -> [u8; 36] {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut text = [b'-'; 36];
+    let mut places = text
+        .iter_mut()
+        .enumerate()
+        .filter(|(at, _)| !matches!(at, 8 | 13 | 18 | 23))
+        .map(|(_, place)| place);
+    for byte in zid.id {
+        for digit in [byte >> 4, byte & 0xf] {
+            if let (Some(place), Some(digit)) = (places.next(), DIGITS.get(usize::from(digit))) {
+                *place = *digit;
+            }
+        }
+    }
+    text
+}
+
+/// What the device brings beside its values, stated of `config` through the doors a program states
+/// it by.
+///
+/// # Safety
+/// `config` is a live loaned config nothing else reads, and what `device` points to is as
+/// [`zext_open_from`] requires.
+unsafe fn state_device(
+    config: *mut z_loaned_config_t,
+    device: &zext_open_device_t,
+) -> Result<(), ZResult> {
+    if !device.transport.is_null() {
+        #[cfg(feature = "app-transport")]
+        answered(crate::app_transport::zext_config_set_transport(
+            config,
+            device.transport.cast(),
+        ))?;
+        #[cfg(not(feature = "app-transport"))]
+        return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
+    }
+    if !device.time_base.is_null() {
+        #[cfg(feature = "time-base")]
+        answered(crate::time_base::zext_config_set_time_base(
+            config,
+            device.time_base.cast(),
+        ))?;
+        #[cfg(not(feature = "time-base"))]
+        return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
+    }
+    if !device.entropy.is_null() {
+        #[cfg(feature = "entropy-source")]
+        answered(crate::entropy::zext_config_set_entropy(
+            config,
+            device.entropy.cast(),
+        ))?;
+        #[cfg(not(feature = "entropy-source"))]
+        return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
+    }
+    if !device.region.is_null() {
+        #[cfg(feature = "object-pool-region")]
+        answered(crate::session_region::zext_config_set_session_region(
+            config,
+            device.region,
+            device.region_len,
+        ))?;
+        #[cfg(not(feature = "object-pool-region"))]
+        return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
+    }
+    // SAFETY: the caller's: a live config nothing else reads.
+    let state = unsafe { &mut *((*config).handle as *mut ConfigState) };
+    if let Some(zid) = device.zid.as_ref() {
+        let text = zid_text(zid);
+        let text = core::str::from_utf8(&text).map_err(|_| Z_EINVAL)?;
+        answered(state.insert(Z_CONFIG_SESSION_ZID_KEY, text))?;
+    }
+    if device.owned_address_len != 0 {
+        let address = device
+            .owned_address
+            .get(..usize::from(device.owned_address_len))
+            .ok_or(Z_EINVAL)?;
+        state.policies.state_owned_address(address)?;
+    }
+    Ok(())
+}
+
+/// What `table` and `device` state, stated of a config made in `config`.
+///
+/// # Safety
+/// As [`zext_open_from`]'s of `table` and `device`; `config` is a null config.
+pub(super) unsafe fn state_open(
+    config: &mut z_owned_config_t,
+    table: *const zext_open_table_t,
+    device: *const zext_open_device_t,
+) -> Result<(), ZResult> {
+    if table.is_null() {
+        return Err(Z_ERR_NULL);
+    }
+    let table = table_at(table)?;
+    table.admit_build()?;
+    let device = if device.is_null() {
+        zext_open_device_t::NOTHING
+    } else {
+        crate::sized_in::read_in(device)?
+    };
+    if device.reserved != [0; 7]
+        || device.reserved_size.iter().any(|byte| *byte != 0)
+        || !matches!(device.owned_address_len, 0 | 4 | 16)
+    {
+        return Err(Z_EINVAL);
+    }
+    if table.flags & ASKS_TRANSPORT != 0 && device.transport.is_null() {
+        wz_session_core::diag_error!(
+            "zext_open_from: the table waits for the program's transport and is handed none"
+        );
+        return Err(Z_ERR_CONFIG_INVALID_VALUE);
+    }
+    let values = Values::of(device.values, device.value_count)?;
+    answered(crate::config::z_config_default(config))?;
+    let state = &mut *(config.handle as *mut ConfigState);
+    super::state::state_config(state, &table, &values)?;
+    state_device(core::ptr::from_mut(config).cast(), &device)
+}
+
+/// Open a session as `zext_open` does, on what `table` states in place of a config, with what
+/// `device` brings; `device` NULL brings nothing. `options` and `ext` are `zext_open`'s, and a refused
+/// open lets go of them as `zext_open` does of a config it refuses.
+///
+/// `Z_ERR_NULL` for a NULL session or table, or a value with no name or data. `ZEXT_ERR_UNSUPPORTED`
+/// for a table of a later revision than this library's, for one bound to another build, for one that
+/// states what this library does not have, the log naming it, for what `device` brings and this
+/// library takes no such thing, and for a 16-byte own address. `Z_EINVAL` for a table that is not at
+/// a multiple of 4, for bytes that are no table, a `device` whose `struct_size` is short of the struct,
+/// a reserved byte set, or an own address of another length than 0, 4 and 16.
+/// `Z_ERR_CONFIG_INVALID_VALUE` for a value the table names and `device` does not bring, one it does
+/// not name and one brought twice, and for a table that asks a transport and is handed none. Every
+/// other answer is `zext_open`'s for the config the table was made of.
+///
+/// # Safety
+/// `session`, `options` and `ext` as `zext_open` requires. `table` is null or a table's bytes, readable
+/// and unchanged until the session is dropped. `device` is null or holds its `struct_size` readable
+/// bytes, each pointer in it null or as the door of its kind takes it, and its values as
+/// `zext_open_value_t` says; all of it is read during the call alone.
+#[no_mangle]
+pub unsafe extern "C" fn zext_open_from(
+    session: *mut z_owned_session_t,
+    table: *const zext_open_table_t,
+    device: *const zext_open_device_t,
+    options: *const z_open_options_t,
+    ext: *const zext_open_options_t,
+) -> ZResult {
+    let mut config = z_owned_config_t::null_value();
+    let code = crate::ffi::guarded(|| match state_open(&mut config, table, device) {
+        Ok(()) => Z_OK,
+        Err(code) => code,
+    });
+    let moved = core::ptr::from_mut(&mut config).cast::<z_moved_config_t>();
+    if code == Z_OK {
+        return zext_open(session, moved, options, ext);
+    }
+    crate::config::z_config_drop(moved);
+    // The one body that lets go of a session's out-param and of the declarations no open takes.
+    zext_open(session, core::ptr::null_mut(), options, ext);
+    crate::ffi::guarded(|| code)
+}
+
+/// Write what `config` states as a table into `table`, which owns the bytes; `config` is lent and
+/// stays as it was. `flags` is 0 or `ZEXT_OPEN_TABLE_BOUND`.
+///
+/// `Z_OK`; `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for a flag it does not take;
+/// `Z_ERR_CONFIG_INVALID_VALUE` for a config that states a secret, the log naming its key and never its
+/// value; the code `z_open` refuses the config with. What only the device brings is judged at the open
+/// alone: a config that names a value of a device's, one that waits for a transport it was not handed,
+/// an own address it does not have, and the material of its TLS files. The slice is null on every
+/// refusal.
+///
+/// # Safety
+/// `table` is null or a writable slice that owns nothing; `config` is null or a live loaned config.
+#[cfg(feature = "open-table-tool")]
+#[no_mangle]
+pub unsafe extern "C" fn zext_open_table_from_config(
+    table: *mut crate::abi::z_owned_slice_t,
+    config: *const z_loaned_config_t,
+    flags: zext_open_table_flags_t,
+) -> ZResult {
+    crate::ffi::guarded(|| {
+        if table.is_null() {
+            return Z_ERR_NULL;
+        }
+        crate::bytes::z_internal_slice_null(table);
+        let Some(state) = crate::abi::handle_ref::<z_loaned_config_t, ConfigState>(config) else {
+            return Z_ERR_NULL;
+        };
+        if flags & !ZEXT_OPEN_TABLE_BOUND != 0 {
+            return Z_EINVAL;
+        }
+        match super::write::table_of(state, flags) {
+            Ok(bytes) => crate::bytes::z_slice_copy_from_buf(table, bytes.as_ptr(), bytes.len()),
+            Err(code) => code,
+        }
+    })
+}
+
+/// Write what the table of `len` bytes at `table` states as text for a person to read, and what it
+/// leaves unsaid with the value this library gives it, into `text`. `table` may lie at any address. A
+/// secret is told by its length.
+///
+/// `Z_OK`; `Z_ERR_NULL` for a NULL argument; `ZEXT_ERR_UNSUPPORTED` for a table of a later revision;
+/// `Z_EINVAL` for bytes that are no table; `Z_ERR_SYSTEM_OUT_OF_MEMORY` for a heap with no room. The
+/// string is null on every refusal.
+///
+/// # Safety
+/// `text` is null or a writable string that owns nothing; `table` is null or `len` readable bytes.
+#[cfg(feature = "open-table-tool")]
+#[no_mangle]
+pub unsafe extern "C" fn zext_open_table_to_text(
+    text: *mut crate::abi::z_owned_string_t,
+    table: *const c_void,
+    len: usize,
+) -> ZResult {
+    crate::ffi::guarded(|| {
+        if text.is_null() {
+            return Z_ERR_NULL;
+        }
+        crate::bytes::z_internal_string_null(text);
+        if table.is_null() {
+            return Z_ERR_NULL;
+        }
+        // Longer than any object, which no slice may be.
+        if isize::try_from(len).is_err() {
+            return NO_TABLE;
+        }
+        // SAFETY: the caller's: as many readable bytes.
+        match super::text::text_of(core::slice::from_raw_parts(table.cast(), len)) {
+            Ok(told) => {
+                crate::bytes::z_string_copy_from_substr(text, told.as_ptr().cast(), told.len())
+            }
+            Err(code) => code,
+        }
+    })
+}

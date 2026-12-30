@@ -1715,6 +1715,8 @@ inputs = [
     "docs/formal/conn-events/**",
     "docs/formal/deliveries/**",
     "docs/formal/line-in-order/**",
+    "docs/formal/link-tag/**",
+    "docs/formal/port-waits/**",
     "docs/formal/receiver-ledger/**",
     "docs/formal/transfer/**",
     "docs/formal/transport/*.cfg",
@@ -1983,6 +1985,7 @@ inputs = [
     "scripts/lib/row_table.py",
     "scripts/lib/runci_sandbox.py",
     "scripts/lib/census_shard_plan.py",
+    "scripts/lib/lane_times.py",
     "scripts/lib/nondefault_test_legs.toml",
     "scripts/lib/c1cn_census_weights.tsv",
     "scripts/lib/tool_memory.py",
@@ -1994,31 +1997,38 @@ when = ["deploy/test-sets/pending/*.txt", "deploy/test-sets/pending/gone/*.txt",
         "deploy/test-sets/pending/times/*.txt"]
 cache = true
 
-# HOW MANY JOBS THE CENSUS OF LAYER C1cn RUNS AS (scripts/lib/test_sets.py, "The census's jobs"): a
-# function of the non-default test legs, the crate rows, the timings `test-sets` files and the count in
-# force, which the night's plan job reads. It has no `when`: a commit that adds a leg moves the count
-# with nothing pending, and the queue runs a derive only for a candidate that moves one of its inputs
+# HOW MANY JOBS EACH SHARDED LANE RUNS AS (scripts/lib/test_sets.py, "The jobs of a sharded lane"): a
+# function of the non-default test legs, the crate rows, the timings `test-sets` files and the counts in
+# force, which a workflow's plan job reads. It has no `when`: a commit that adds a leg moves the census's
+# count with nothing pending, and the queue runs a derive only for a candidate that moves one of its inputs
 # (bx RFC 0024, 4.5d). `cache = true`: its output meets the inputs of other actions (`deploy/**`), and
 # bx serves an action of a chain from its key alone. `test-sets` runs before it, so that one's inputs
 # name no path of deploy/test-sets/shards/: with it they read each other, and bx reads no bx.toml whose
 # actions do (`cycle_findings` of scripts/lib/derive_outputs_gate.py).
-[actions.census-shards]
-run = "python3 -I scripts/lib/test_sets.py --census-shards --write"
+[actions.lane-shards]
+run = "python3 -I scripts/lib/test_sets.py --shards --write"
 inputs = [
     "scripts/lib/nondefault_test_legs.toml",
     "scripts/lib/c1cn_census_weights.tsv",
-    "deploy/test-sets/times/C1cn.txt",
+    "deploy/test-sets/times/*.txt",
     "deploy/test-sets/pending/times/*.txt",
+    "deploy/test-sets/shards/C1bf.txt",
+    "deploy/test-sets/shards/C1bnl.txt",
+    "deploy/test-sets/shards/C1bzr.txt",
     "deploy/test-sets/shards/C1cn.txt",
+    "deploy/test-sets/shards/Vmiri.txt",
     "scripts/lib/test_sets.py",
     "scripts/lib/test_legs.py",
     "scripts/lib/row_table.py",
     "scripts/lib/runci_sandbox.py",
     "scripts/lib/census_shard_plan.py",
+    "scripts/lib/lane_times.py",
     "scripts/lib/tool_memory.py",
 ]
-outputs = ["deploy/test-sets/shards/C1cn.txt"]
-rewrites = ["deploy/test-sets/shards/C1cn.txt"]
+outputs = ["deploy/test-sets/shards/C1bf.txt", "deploy/test-sets/shards/C1bnl.txt", "deploy/test-sets/shards/C1bzr.txt",
+           "deploy/test-sets/shards/C1cn.txt", "deploy/test-sets/shards/Vmiri.txt"]
+rewrites = ["deploy/test-sets/shards/C1bf.txt", "deploy/test-sets/shards/C1bnl.txt", "deploy/test-sets/shards/C1bzr.txt",
+            "deploy/test-sets/shards/C1cn.txt", "deploy/test-sets/shards/Vmiri.txt"]
 cache = true
 
 # THE SIZE STEPS THAT LAND (scripts/lib/size_register_gate.py, "Landing"): an item that lands a size
@@ -2762,7 +2772,7 @@ priority = "measurement"
 # reads pays for it (bx RFC 0024, 4.5d).
 # `size-view` writes the size register's view whole; it reads nothing another derive writes and
 # nothing reads what it writes, so it has no order with them; `opcount-file`, `counts-file` and `hosted-read` have none either.
-# `census-shards` reads the timings `test-sets` files, so it runs after it.
+# `lane-shards` reads the timings `test-sets` files, so it runs after it.
 #
 # `feature-models` writes the models the machines import, so `regen-codegen` runs after it, and
 # `formal-transport-models`, whose document is one of those machines.
@@ -2831,7 +2841,7 @@ shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/s
 [land]
 remote         = "origin"
 ref            = "main"
-derive         = ["wz-config-write", "abi-file", "file-round", "test-sets", "census-shards", "size-file", "size-view",
+derive         = ["wz-config-write", "abi-file", "file-round", "test-sets", "lane-shards", "size-file", "size-view",
                   "opcount-file", "counts-file", "hosted-read", "feature-models", "regen-codegen", "formal-transport-models", "crossimpl-links",
                   "cargo-locks", "xtask-lock"]
 derived        = "commit"
@@ -2946,8 +2956,7 @@ paths  = ["scripts/lib/nondefault_test_legs.toml", "scripts/lib/feature_surface_
           "deploy/capi-pico-differential/cells.toml",
           "deploy/c11/footprint.tsv", "deploy/c11/refusals.tsv", "docs/config-key-effect-witnesses.tsv",
           "docs/z8-examples-expected.tsv", "docs/z8-expected.tsv",
-          "scripts/lib/c1bnl_build_weights.tsv", "scripts/lib/c1bnl_leg_weights.tsv",
-          "scripts/lib/c1bzr_crate_weights.tsv", "scripts/lib/c1cf_member_weights.tsv",
+          "scripts/lib/c1cf_member_weights.tsv",
           "scripts/lib/c1cn_census_weights.tsv", "scripts/lib/c1cs_case_weights.tsv",
           "scripts/lib/retired-scripts.tsv", "scripts/lib/verdict_leg_killers.tsv", "scripts/lib/z8_row_weights.tsv",
           "docs/deterministic-tests/python-nondeterministic.tsv", "docs/deterministic-tests/python-system-layer.tsv",

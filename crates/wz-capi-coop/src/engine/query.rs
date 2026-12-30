@@ -157,8 +157,8 @@ pub(super) struct Answer {
 
 /// Where a reply of one answer is written: by the engine, where the answer's record says
 /// ([`Answer::at`], read off the row for the reply): onto that place's link, into the link's
-/// transmit slot under the session's lock, or to the session's own get. Nothing is staged outside
-/// the link's own open frame, where zenoh-pico's `z_query_reply` sends its reply at the call
+/// transmit slot under the session's lock, to the session's own get, or to the router that handed the
+/// session the query. Nothing is staged outside the link's own open frame, where zenoh-pico's `z_query_reply` sends its reply at the call
 /// (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`),
 /// so a query is answered with no buffer of its replies and as many replies as its queryable makes;
@@ -171,6 +171,10 @@ pub(super) struct Answer {
 struct ReplyTo<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> {
     engine: &'a Session<L, C, Abi>,
     answer: &'a Answer,
+    /// The reply's payload as a buffer its maker gave ([`ReplyFrom::buffer`]), which the session's own
+    /// get is given on and every other place is lent.
+    #[cfg(feature = "transport-shm")]
+    buffer: Option<wz_session_core::extshm::ShmSendHandle>,
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> StagesReplies
@@ -179,7 +183,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Its one staging body is made in the reply's own frame, over which the link writes.
     #[inline(always)]
     fn stage_reply(&mut self, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
-        self.engine.send_reply(self.answer, parts)
+        let (engine, answer) = (self.engine, self.answer);
+        #[cfg(all(feature = "transport-shm", feature = "local-queryable"))]
+        if let Some(told) = engine.give_own_get(answer, parts, &mut self.buffer) {
+            return told;
+        }
+        #[cfg(feature = "transport-shm")]
+        {
+            parts.over(self.buffer.as_ref(), |parts| {
+                engine.send_reply(answer, parts)
+            })
+        }
+        #[cfg(not(feature = "transport-shm"))]
+        {
+            engine.send_reply(answer, parts)
+        }
     }
 }
 
@@ -325,7 +343,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// returned, since a hold taken then could come after the Final it was meant to keep. Refused
     /// as [`super::SessionApi::keep_query`] says.
     pub(super) fn keep_row(&self, row: QueryRow) -> Result<Option<QueryRow>, Refusal> {
-        if super::SessionApi::is_closed(self) {
+        // A query is kept as long as it runs, one a close that waits lets run on too.
+        if self.has_ended() {
             return Err(Refusal::Closed);
         }
         // A close that waits for the session's threads takes nothing more to keep, and gives back
@@ -333,10 +352,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "held-close")]
         if self.close_held() {
             return Err(Refusal::Closed);
-        }
-        #[cfg(feature = "router")]
-        if row.generation == super::router_role::ROUTED_QUERY {
-            return self.keep_routed(row);
         }
         match self
             .plane
@@ -381,13 +396,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !in_transport && (shut.is_some() || self.is_closing()) {
             return Err(ReplyError::SessionClosed);
         }
-        #[cfg(feature = "router")]
-        if row.generation == super::router_role::ROUTED_QUERY {
-            if in_transport {
-                return Err(ReplyError::NoRoom);
-            }
-            return self.reply_routed(row.rid, answer, from);
-        }
         let Some(found) = self
             .plane
             .with_holds(|holds| holds.answer_of(row.generation, row.rid))
@@ -425,6 +433,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &mut ReplyTo {
                 engine: self,
                 answer: &record,
+                #[cfg(feature = "transport-shm")]
+                buffer: from.buffer,
             },
         );
         // Refused, so no turn of the answer is left to end, and none ends under the locks of the call.
@@ -473,7 +483,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The replies a query whose selector carries `parameters` accepts, read as the session's API
     /// reads them.
-    #[cfg(feature = "local-queryable")]
+    #[cfg(any(feature = "local-queryable", feature = "router"))]
     pub(super) fn accepts(&self, parameters: Option<&[u8]>) -> ReplyKeyExpr {
         ReplyKeyExpr::from_parameter_bytes_in(self.reply_keys, parameters)
     }

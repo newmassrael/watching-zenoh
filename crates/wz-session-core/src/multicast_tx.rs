@@ -1385,7 +1385,7 @@ mod group_declarations_written_from_parts {
                 let reply = LentDeclaration::TokenReply {
                     token_id,
                     keyexpr,
-                    interest_id,
+                    interest_id: Some(interest_id),
                 };
                 let (bytes, framing) =
                     multicast_tx_declaration(form, &reply, |m| (written(m.body), m.outbound));
@@ -1404,7 +1404,7 @@ mod group_declarations_written_from_parts {
         let refused = LentDeclaration::TokenReply {
             token_id: 1,
             keyexpr: &past,
-            interest_id: 2,
+            interest_id: Some(2),
         };
         assert!(refused_by_its_writer(&refused));
     }
@@ -1567,7 +1567,7 @@ mod group_declarations_written_from_parts {
             let reply = LentDeclaration::TokenReply {
                 token_id: 9,
                 keyexpr: "demo/token",
-                interest_id: 42,
+                interest_id: Some(42),
             };
             assert_eq!(counted(&reply), declare);
         }

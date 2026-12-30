@@ -96,8 +96,7 @@ fn begin_owned(tables: &mut Tables, owner: u32) -> PendingGetHandle {
             false,
             Some(GetsOwner::of_filter(owner)),
             &[],
-            #[cfg(feature = "pubsub-ts-stack")]
-            None,
+            GetArrival::default(),
         )
         .0
         .handle
@@ -5133,14 +5132,7 @@ fn a_columns_get_waits_on_the_last_answer_and_a_programs_ends_at_its_deadline() 
                 deadline: 1_000,
             })
             .unwrap()
-            .fill(
-                1,
-                false,
-                owner,
-                &[],
-                #[cfg(feature = "pubsub-ts-stack")]
-                None,
-            )
+            .fill(1, false, owner, &[], GetArrival::default())
             .0
             .handle;
         assert!(tables.owe_leg(get, ASKED_AT, LegOwes::Final));
@@ -5865,14 +5857,7 @@ fn a_filled_get_is_the_row_its_request_finds() {
         })
         .unwrap();
     let reserved = slot.begun();
-    let (begun, row) = slot.fill(
-        7,
-        false,
-        None,
-        &[1 << 3],
-        #[cfg(feature = "pubsub-ts-stack")]
-        None,
-    );
+    let (begun, row) = slot.fill(7, false, None, &[1 << 3], GetArrival::default());
     assert_eq!(begun, reserved, "the get is what its reservation named");
     let handed: *const _ = row;
     let (found, kept) = tables.pending_get(begun.request()).unwrap();
@@ -6656,14 +6641,7 @@ fn a_face_is_heard_apart_from_every_other() {
                 deadline: u64::MAX,
             })
             .unwrap()
-            .fill(
-                latched(1),
-                false,
-                owner,
-                &[],
-                #[cfg(feature = "pubsub-ts-stack")]
-                None,
-            )
+            .fill(latched(1), false, owner, &[], GetArrival::default())
             .0
             .handle;
         for at in [HEARD, SILENT, LOST] {
@@ -6750,14 +6728,7 @@ fn a_part_of_an_answer_lost_is_not_hidden_by_a_link_lost_before() {
                 deadline: u64::MAX,
             })
             .unwrap()
-            .fill(
-                1,
-                false,
-                Some(column),
-                &[],
-                #[cfg(feature = "pubsub-ts-stack")]
-                None,
-            )
+            .fill(1, false, Some(column), &[], GetArrival::default())
             .0
             .handle;
         for at in [3, 5, 7] {
@@ -7111,14 +7082,7 @@ fn a_groups_member_is_heard_apart_from_the_others() {
             deadline: u64::MAX,
         })
         .unwrap()
-        .fill(
-            latched(1),
-            false,
-            Some(column),
-            &[],
-            #[cfg(feature = "pubsub-ts-stack")]
-            None,
-        )
+        .fill(latched(1), false, Some(column), &[], GetArrival::default())
         .0
         .handle;
     for at in [ASKED_AT, SECOND_GROUP] {
@@ -20678,6 +20642,62 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
         "the entity, then its Interest"
     );
     assert_eq!(row.own(), own_of(&tables, &made).row);
+}
+
+/// A liveliness subscriber whose set is read by a rule is refused by name, whichever rule it is,
+/// with nothing declared and its callback left to the caller. The CONTROLs are its set with no rule
+/// and, by each rule, a subscriber and a token, each made. Turned red by a rule let through to the
+/// row (`RowAsk::refuses_rule_of`), or refused of an entity that answers by it.
+#[cfg(feature = "entity-link-rules")]
+#[test]
+fn a_liveliness_subscriber_takes_no_rule_of_its_links() {
+    use crate::declare_refusal::{DeclareRefusal, Refusal, StatementNotHonoured};
+    use crate::link_restriction::{LinkRestriction, LinkRule, RowLinks};
+    use crate::policy::{EntityLinkRestriction, SessionPolicy};
+    use crate::policy_binding::PolicyValue;
+    use crate::session_tables::own_key::OwnPrefix;
+    // A build that fixes the policy off refuses every set, whoever's it is.
+    if !EntityLinkRestriction::DOMAIN.contains(EntityLinkRestriction::On) {
+        return;
+    }
+    let mut tables = of_build::<Calls>();
+    let mut policy = SessionPolicy::defaults();
+    policy
+        .select_entity_link_restriction(EntityLinkRestriction::On)
+        .expect("the test build's domain holds every value");
+    tables.rule(&policy);
+    let set = LinkRestriction::only([1, 10]).expect("two slots");
+    let ask = |links| Asked {
+        key: "demo/a/**",
+        stated: own_stated(OwnPrefix::NonWild, None, true),
+        links: Some(links),
+    };
+    let hears_tokens = || Entity::Listener(ListenerAsk::liveliness_subscriber(false, 1));
+    let both = LinkRule::PATH_AND_PEERS;
+    for bits in [both, both | LinkRule::REGISTERED_ONLY, LinkRule::HEAR_ALL] {
+        let rule = LinkRule::of_bits(bits, true).expect("a rule");
+        let ruled = RowLinks::ruled(set, rule, 1 << 10);
+        let refused = declare_in(&mut tables, ask(ruled), hears_tokens());
+        assert_eq!(
+            refused.map(|_| ()).map_err(|refused| refused.at),
+            Err(DeclareRefusal::Key(Refusal::NotHonoured(
+                StatementNotHonoured::Links
+            ))),
+            "{rule:?}"
+        );
+        assert!(tables.keyexprs().is_empty(), "nothing declared");
+    }
+    declare_in(&mut tables, ask(RowLinks::of(set)), hears_tokens())
+        .expect("CONTROL: its set with no rule");
+    let ruled = RowLinks::ruled(
+        set,
+        LinkRule::of_bits(both, false).expect("a rule"),
+        1 << 10,
+    );
+    let subscriber = Entity::Listener(ListenerAsk::subscriber(Locality::Any, 1));
+    declare_in(&mut tables, ask(ruled), subscriber).expect("CONTROL: a subscriber by the rule");
+    let token = Entity::Listener(ListenerAsk::token(()));
+    declare_in(&mut tables, ask(ruled), token).expect("CONTROL: a token by the rule");
 }
 
 /// An entity refused at its id gives back the hold its key step took of a retired declaration it

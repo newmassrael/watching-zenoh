@@ -716,19 +716,39 @@ mod tests {
     }
 
     /// The host's sockets tell the groups on one port apart, by address and by interface, where the
-    /// host hands each its own (Linux, Android, Windows) and where the build reads
-    /// each datagram's arrival (`group-shared-port`) of a host that tells it: the open then lets two
-    /// groups share a port.
+    /// host hands each its own: the open then lets two groups share a port.
     /// Red when the joiner claims a reading the build did not link, or none where the host hands
     /// each link its own group alone.
-    #[cfg(feature = "multicast-beside-unicast")]
+    #[cfg(all(
+        feature = "multicast-beside-unicast",
+        not(feature = "group-shared-port")
+    ))]
     #[test]
-    fn the_hosts_sockets_tell_groups_apart_where_the_host_or_the_build_does() {
-        let told = cfg!(any(
+    fn the_hosts_sockets_tell_groups_apart_where_the_host_does() {
+        groups_are_told_apart(cfg!(any(
             target_os = "linux",
             target_os = "android",
             target_os = "windows"
-        )) || cfg!(all(feature = "group-shared-port", target_os = "macos"));
+        )));
+    }
+
+    /// A build that reads each datagram's arrival (`group-shared-port`) tells them apart on each
+    /// host that tells it, the one that hands a socket every group of its port among them.
+    /// Red when that build's joiner says of such a host what the host alone does.
+    #[cfg(feature = "group-shared-port")]
+    #[test]
+    fn a_build_that_reads_arrivals_tells_groups_apart_on_each_host_that_tells_them() {
+        groups_are_told_apart(cfg!(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "windows",
+            target_os = "macos"
+        )));
+    }
+
+    /// The joiner of the host's sockets tells two groups of one port apart, or not, as `told`.
+    #[cfg(feature = "multicast-beside-unicast")]
+    fn groups_are_told_apart(told: bool) {
         assert_eq!(
             <HostGroups<host::UdpSocket> as GroupJoiner>::groups_apart(&groups()),
             if told {

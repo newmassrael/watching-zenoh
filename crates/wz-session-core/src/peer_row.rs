@@ -79,12 +79,16 @@ pub struct RxHead {
 ///
 /// Laid out as declared (`repr(C)`), the gates each frame is judged by last (`peer_row`, "Lines").
 #[repr(C)]
-pub struct PeerCommon<W: WordCell = core::cell::Cell<u64>> {
+pub struct PeerCommon<W: WordCell = core::cell::Cell<u64>, N = ()> {
     /// The peer's zenoh id; `None` while the row holds no peer, but for one it remembers
-    /// ([`Self::remember`]).
+    /// ([`Self::remember`]). The gates are those of the peer named, and admitted nothing where none
+    /// is.
     zid: Option<SessionZid>,
     /// The peer's role, as its Init or JOIN stated it; `None` while the row holds no peer.
     whatami: Option<WhatAmI>,
+    /// What the peer's table notes of it beside what every transport keeps: up to four bytes, which
+    /// lie in those the id and the role leave ahead of the words. Nothing of a link's peer.
+    noted: N,
     /// The millisecond the peer was last heard in, on the session's monotonic clock.
     heard_ms: W,
     /// The lease the peer is held to, in milliseconds: the one it stated, before the transport's
@@ -97,7 +101,13 @@ pub struct PeerCommon<W: WordCell = core::cell::Cell<u64>> {
     gates: RxConduitWords<W>,
 }
 
-impl<W: WordCell> PeerCommon<W> {
+// The id, the role and a noted number end where the words of a 64-bit alignment begin.
+const _: () = assert!(
+    core::mem::offset_of!(PeerCommon<core::cell::Cell<u64>, u32>, heard_ms) == 24,
+    "what a table notes of a peer takes bytes of its own"
+);
+
+impl<W: WordCell, N: Copy + Default> PeerCommon<W, N> {
     /// A row that holds no peer, its gates on the ring of `mask`.
     pub fn new(mask: Sn) -> Self {
         let mut row = MaybeUninit::uninit();
@@ -121,6 +131,7 @@ impl<W: WordCell> PeerCommon<W> {
             PeerCommon {
                 zid: None,
                 whatami: None,
+                noted: N::default(),
                 gates: RxConduitWords::new(mask),
                 heard_ms: W::new(0),
                 lease_ms: W::new(0),
@@ -143,20 +154,49 @@ impl<W: WordCell> PeerCommon<W> {
     /// peer's loss and a link's reopen do.
     pub fn clear(&mut self) {
         self.zid = None;
-        self.whatami = None;
         self.gates.clear();
-        self.heard_ms.store(0, Ordering::Relaxed);
-        self.lease_ms.store(0, Ordering::Relaxed);
-        self.patch
-            .store(u64::from(crate::extpatch::NO_PATCH), Ordering::Relaxed);
+        self.remember(0);
     }
 
-    /// Name `zid` in a row that holds no peer: the peer it held, let go of while it may still
-    /// stand, which its table knows by it when it is met again, and by `at`, what its table makes of
-    /// the address it stood at. The next admission writes over both.
-    pub fn remember(&mut self, zid: SessionZid, at: u32) {
-        self.zid = Some(zid);
+    /// Note `noted` of the peer the row holds.
+    pub fn note(&mut self, noted: N) {
+        self.noted = noted;
+    }
+
+    /// What [`Self::note`] was given last, the default before any.
+    pub fn noted(&self) -> N {
+        self.noted
+    }
+
+    /// Hold the peer no more and remember it: one let go of while it may still stand, which its table
+    /// knows by its id when it is met again, by `at`, what its table makes of the address it stood at,
+    /// and by its gates, which stay where it was heard last. A table clears the row
+    /// ([`Self::clear`]) before it admits another peer to it.
+    pub fn remember(&mut self, at: u32) {
+        self.whatami = None;
         self.heard_ms.store(at.into(), Ordering::Relaxed);
+        self.lease_ms.store(0, Ordering::Relaxed);
+        self.read_chains_at(crate::extpatch::NO_PATCH);
+    }
+
+    /// A frame of the remembered peer, of head `head`, arrived and was not read: `numbers` of its
+    /// channel are not lost, its own and any its sender says by it that it left out. One behind what
+    /// was heard counts none: its number was met as a later one was read.
+    #[cfg(wz_group_counts_loss)]
+    pub(crate) fn turn_away(&self, head: RxHead, numbers: u32) {
+        let sn = crate::sn::from_wire(head.sn);
+        if self.gates.admits(head.priority, head.reliable, sn) {
+            let held = u64::from(self.turned_away());
+            let held = held.saturating_add(numbers.into());
+            self.lease_ms.store(held, Ordering::Relaxed);
+        }
+    }
+
+    /// How many numbers of the remembered peer are known not to be lost though none was read
+    /// ([`Self::turn_away`]), kept in the word of the lease, which such a row has none of.
+    #[cfg(wz_group_counts_loss)]
+    pub(crate) fn turned_away(&self) -> u32 {
+        u32::try_from(self.lease_ms.load(Ordering::Relaxed)).unwrap_or(u32::MAX)
     }
 
     /// What [`Self::remember`] was told of the address of the peer the row remembers.
@@ -371,6 +411,40 @@ mod common_tests {
         assert!(peer.honours_fragment_markers());
         peer.clear();
         assert!(!peer.honours_fragment_markers());
+    }
+
+    /// A row that remembers a peer keeps its id and its gates and nothing else of it, and a cleared
+    /// one neither. Turned red by gates cleared as the peer is let go of, or kept for the next one.
+    #[test]
+    fn a_remembered_peer_keeps_its_id_and_its_gates() {
+        let mut peer = admitted(100, 10);
+        assert_eq!(peer.admit_head(head(true, 5)), RxAdmit::Accept);
+        peer.remember(7);
+        assert_eq!(peer.zid(), Some(&[1, 2, 3, 4].into()));
+        assert_eq!((peer.whatami(), peer.remembered_at()), (None, 7));
+        assert_eq!(peer.gates().last_reliable(), Some(from_wire(5)));
+        peer.clear();
+        assert_eq!((peer.zid(), peer.remembered_at()), (None, 0));
+        assert_eq!(peer.gates().last_reliable(), None);
+    }
+
+    /// The numbers a remembered peer's frames say were not lost are counted, those of a frame behind
+    /// what was heard are not, and none moves the gates. Turned red by a count that takes every frame,
+    /// or by one kept for the next peer remembered.
+    #[cfg(wz_group_counts_loss)]
+    #[test]
+    fn the_frames_of_a_remembered_peer_are_counted_and_move_nothing() {
+        let mut peer = admitted(100, 10);
+        assert_eq!(peer.admit_head(head(true, 5)), RxAdmit::Accept);
+        peer.remember(7);
+        assert_eq!(peer.turned_away(), 0, "none yet, whatever lease it stated");
+        peer.turn_away(head(true, 9), 2);
+        peer.turn_away(head(true, 7), 1);
+        peer.turn_away(head(true, 5), 1);
+        assert_eq!(peer.turned_away(), 3);
+        assert_eq!(peer.gates().last_reliable(), Some(from_wire(5)));
+        peer.clear();
+        assert_eq!(peer.turned_away(), 0);
     }
 
     /// A reopen leaves the gates admitting the first frame they see on the ring it names, the

@@ -102,7 +102,8 @@ by line and a program that ends only when stopped is read as surely as one that 
 for the Unix programs, `msvc-posix/unistd.h`, the POSIX calls they make beside the API (getopt, sleep
 and two thread calls), and `msvc-posix/getopt.h`, which the TLS examples include for getopt; and
 `pico_task_calls.c`, zenoh-pico's two task calls of its system layer, beside the two tests that start
-their own tasks, when they are built against the library under test. Where a program reads zenoh-pico's
+their own tasks, when they are built against the library under test. `proxy_peer_gone.c` holds the TCP
+proxy's own text and has its thread outlive a session that closed. Where a program reads zenoh-pico's
 private layer, the read is replaced by exact match with the
 public call that means the same: the client test's reads, the integration lane's own replacements
 read from its file. Every program left out is in `NOT_RUN` with its reason, and the selftest holds
@@ -414,6 +415,8 @@ TASK_CALLS = HARNESS / "pico_task_calls.c"
 PLAY_ADDRESSES = HARNESS / "play_addresses.c"
 PLAY_CALLS = ("zp_config_insert=wz_play_config_insert", "z_config_default=wz_play_config_default")
 PROXY_PORT = HARNESS / "play_proxy_port.c"
+# Upstream's TCP proxy as both runs of its programs compile it (this one and the integration lane's).
+PROXY = HARNESS / "proxy_peer_gone.c"
 PROXY_WRAP = "-Wl,--wrap=tcp_proxy_create"
 # The Mbed TLS the library vendors: a program's own calls of Mbed TLS are linked with its crypto
 # library on the library's side (`Program.crypto`, `vendored_crypto`).
@@ -510,7 +513,7 @@ class Program:
     """One of zenoh-pico's programs (`path` under `vendor/zenoh-pico`) and how upstream builds it.
     `body` is the call a compiled body imports from the library, whose absence is a stub `main`
     (None: the program has no stub arm). `proxy`: upstream's CMake links `tests/utils/tcp_proxy.c`
-    and defines `Z_ADVANCED_PUBSUB_TEST_USE_TCP_PROXY` for it on a Unix. `corrections` are
+    (`PROXY` here) and defines `Z_ADVANCED_PUBSUB_TEST_USE_TCP_PROXY` for it on a Unix. `corrections` are
     `(found, replacement)` pairs, each `found` occurring once in the program, made in order;
     `lane_corrections` names the `Build` of the integration lane whose corrections follow them.
     `task_calls`: the library under test is linked with `TASK_CALLS` beside the program. A program
@@ -3148,7 +3151,7 @@ def cc_words(program: Program, lib: Library, crypto: Crypto,
     the sources' language, the sources, and what the linker is asked to put in a call's place."""
     includes = (list(lib.includes) + ([PICO / "tests"] if program.set == "tests" else [])
                 + list(crypto.includes))
-    extra = (([PICO / "tests" / "utils" / "tcp_proxy.c", PROXY_PORT] if program.proxy else [])
+    extra = (([PROXY, PROXY_PORT] if program.proxy else [])
              + units_of(program, lib))
     defines = (["Z_ADVANCED_PUBSUB_TEST_USE_TCP_PROXY"] if program.proxy else []) + list(PLAY_CALLS)
     # pico's own build compiles every example and test as C11 with the compiler's extensions
@@ -7449,6 +7452,24 @@ def probe_built(top: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path] | str:
     return top / "program", router
 
 
+def proxy_masks(top: pathlib.Path, proxy: pathlib.Path) -> list[bool] | str:
+    """Whether a write to a closed socket is an error and no signal at each thread of a program that started
+    `proxy`, its main one first; or what the compiler said."""
+    exe = top / f"starts-{proxy.stem}"
+    built = subprocess.run(["cc", "-pthread", "-Wall", "-Werror", f"-I{PICO / 'tests'}", "-o", str(exe), str(top / "starts.c"),
+                            str(proxy)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
+                           errors="replace")
+    if built.returncode != 0:
+        return built.stdout
+    with subprocess.Popen([str(exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8") as up:
+        started = up.stdout.readline()
+        threads = sorted(pathlib.Path(f"/proc/{up.pid}/task").iterdir(), key=lambda task: int(task.name))
+        held = [int(re.search(r"^SigBlk:\s*([0-9a-f]+)$", (task / "status").read_text(), re.M).group(1), 16)
+                for task in threads]
+        up.communicate("over\n")
+    return [bool(mask >> (signal.SIGPIPE - 1) & 1) for mask in held] if started == "1\n" else started
+
+
 def said_by(text: str, word: str) -> list[str]:
     return [line[len(word) + 1:] for line in text.splitlines() if line.startswith(f"{word} ")]
 
@@ -7596,8 +7617,9 @@ def addresses_selftest(expect, refused) -> None:
                        for _, args, _ in calls), (words, calls))
     proxy = PROGRAMS["tests/z_api_advanced_pubsub_test.c"]
     words = cc_words(proxy, Library(LIBRARY, "a library", [], [], []), Crypto([], []), pathlib.Path("p.c"))
-    expect("a program that starts the proxy is linked with the unit that hands it the play's port",
-           str(PROXY_PORT) in words[3] and words[4] == [PROXY_WRAP])
+    expect("a program that starts the proxy is linked with the unit that hands it the play's port, and with one proxy",
+           str(PROXY_PORT) in words[3] and words[4] == [PROXY_WRAP]
+           and [w for w in words[3] if "tcp_proxy" in w or w == str(PROXY)] == [str(PROXY)], words)
     if not sys.platform.startswith("linux") or shutil.which("cc") is None:
         return
     with tempfile.TemporaryDirectory(prefix="pico-upstream-selftest-") as tmp:
@@ -7731,6 +7753,15 @@ def addresses_selftest(expect, refused) -> None:
             if linked.returncode == 0 else []
         expect("the proxy dials the port its play gives the session in front of it",
                hands == ["to 20007\n", "to 9000\n"], (linked.stdout, hands))
+        (top / "starts.c").write_text(
+            '#include "utils/tcp_proxy.h"\n#include <stdio.h>\n'
+            "int main(void) {\n    int port = tcp_proxy_start(tcp_proxy_create(0, 0, 9), 0);\n"
+            '    printf("%d\\n", port >= 0);\n    fflush(stdout);\n    return getchar() == 0;\n}\n', encoding="utf-8")
+        # Red where the proxy is upstream's file, whose write to a session that closed ends the program, and
+        # where the whole program is spared the signal, which would hide a library that raises it.
+        blocked = {of: proxy_masks(top, of) for of in (PROXY, PICO / "tests" / "utils" / "tcp_proxy.c")}
+        expect("the proxy's thread alone outlives a write to a session that closed, and upstream's does not",
+               list(blocked.values()) == [[False, True], [False, False]], blocked)
         # Red when a receiver that can be sent nothing more is waited for to the scenario's bound.
         fed = replace(SCENARIO_BY_ID["tests/z_perf_tx"], witnesses=(), bound_s=40.0)
         for name, text in (("feeder", "exit 0"), ("waiter", f"echo '{fed.peer.ready}'\nexec sleep 60")):
@@ -7952,7 +7983,7 @@ def parts_selftest(expect, refused) -> None:
            {n for _, n in played} == {str(len(played))}
            and [k for k, _ in played] == [str(k) for k in range(1, len(played) + 1)]
            and f"_runci_legs_at_once {len(played)} " in lane, played)
-    # Red when the night builds a router another job has built, or a job looks for the entry the interop job
+    # Red when the night builds a router another job has built, or a job looks for the entry the router job
     # saves under other paths or another key than it was saved with, or saves one it built under other paths than
     # it looked for it by, or a part is left to provide a router of its own.
     flows = {name: (WORKFLOWS / f"{name}.yml").read_text(encoding="utf-8") for name in ("ci", "nightly")}
@@ -7980,17 +8011,17 @@ def parts_selftest(expect, refused) -> None:
 
     def misread(ci: str, nightly: str) -> list[tuple[str, str]]:
         """The router's entries a job of either workflow restores that are not of the paths and the key the
-        interop job saves its own by, every one where it saves none, and those one saves `unlike` its restore."""
-        interop = ci[ci.index("\n  interop:\n") + 1:]
-        interop = interop[:re.search(r"\n  [a-z0-9-]+:\n", interop).start()]
-        saved = [(paths, key) for step, paths, key in made.findall(interop)
-                 if routers(interop) == [(paths, key)] and (paths, step) in save.findall(interop)]
+        router job saves its own by, every one where it saves none, and those one saves `unlike` its restore."""
+        router = ci[ci.index("\n  router:\n") + 1:]
+        router = router[:re.search(r"\n  [a-z0-9-]+:\n", router).start()]
+        saved = [(paths, key) for step, paths, key in made.findall(router)
+                 if routers(router) == [(paths, key)] and (paths, step) in save.findall(router)]
         return [read for read in routers(ci) + routers(nightly) if [read] != saved] + unlike(ci) + unlike(nightly)
 
     found = misread(**flows)
-    expect("the night's lane, as every job that restores the router the interop job saved, looks for it by its "
+    expect("the night's lane, as every job that restores the router the router job saved, looks for it by its "
            "paths and its key", len(routers(night)) == 1 and not found, found)
-    # Each path and each key with a part of it taken out, the interop job's own save among them.
+    # Each path and each key with a part of it taken out, the router job's own save among them.
     parts = [(flow, part.span()) for flow, text in flows.items()
              for part in re.finditer(r" {12}target/zenohd-build/zenoh-src\n|(?<=[0-9])-src(?=-ubuntu)", text)]
     passed = [part for part in parts
@@ -9511,7 +9542,7 @@ def selftest() -> int:
            and len(corrections_of(proxied)) == 2
            and not refused(lambda: corrected(proxied_src.read_text(encoding="utf-8"), corrections_of(proxied),
                                              "z_api_advanced_pubsub_test")))
-    lane = ('const X: Build = Build {\n    extra_sources: &[],\n    corrections: &[\n        (\n'
+    lane = ('const X: Build = Build {\n    tcp_proxy: false,\n    corrections: &[\n        (\n'
             '            r#"a"#,\n            r#"b"#,\n        ),\n    ],\n};\n')
     expect("a Build of the integration lane is read as its pairs", lane_corrections(lane, "X") == (("a", "b"),))
     expect("a Build the integration lane lacks is refused", refused(lambda: lane_corrections(lane, "Y")))

@@ -150,7 +150,7 @@ case "$1" in
         ;;
     --at-hand)
         (($# == 1)) || usage
-        mode=at-hand
+        mode="at-hand"
         ;;
     --selftest)
         (($# == 1)) || usage
@@ -675,6 +675,7 @@ store_selftest() {
     # Red when it builds the binary it lacks, or passes a gate nothing asked.
     expect "a call that allows no build judges nothing where no binary is kept: $unbuilt" \
         test "$rc ${unbuilt##*so }" = "2 \`a_gate\` was not asked"
+    # shellcheck disable=SC2016  # the kept program's own shell expands them, not this one
     printf '#!/bin/sh\n[ "$1" != sources ] || { echo %s; exit; }\necho "ran $3"\n' "$plain" >"$fixture/kept"
     sources="$plain" keep_entry "$fixture/kept" "$(store_entry "$plain")"
     expect "CONTROL: and is answered where one is" \

@@ -590,6 +590,9 @@
 # `pub mod link_settings` (`zext_link_settings_default`, `zext_config_set_link_settings`,
 # `zext_config_set_node_settings`, `zext_config_set_path`);
 # `open-declared` `pub mod open_declared` (`zext_open`, `zext_close`);
+# `open-table` `pub mod open_table` (`zext_open_from`) and `open-table-tool` the door in it that makes
+# a table of a config (`zext_open_table_from_config`) and the one that tells it as text
+# (`zext_open_table_to_text`);
 # `publisher-settings` `pub mod publisher_settings` (`zext_publisher_get_settings`,
 # `zext_publisher_set_settings`, `zext_publisher_get_encoding`) and the `ZEXT_QOS_*` mask of
 # `pub mod publication`; `publisher-metadata` `pub mod publisher_metadata`
@@ -805,6 +808,8 @@
 "off_axis wz-capi-pico object-pool" = ""
 "off_axis wz-capi-pico object-pool-region" = ""
 "off_axis wz-capi-pico open-declared" = ""
+"off_axis wz-capi-pico open-table" = ""
+"off_axis wz-capi-pico open-table-tool" = ""
 "off_axis wz-capi-pico peer-slots" = ""
 
 # `placed-channels` gates `pub mod placed_channel`, whose public items are wz's own doors

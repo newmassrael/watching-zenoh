@@ -103,7 +103,8 @@ pub struct ReplyRef<'a> {
     /// `Reply::replier_id`.
     pub responder: Option<(&'a [u8], u32)>,
     /// The storage a Put's `payload` lies in, when a keeper may take a second reference to it
-    /// instead of a copy: the range of the frame a received reply arrived in.
+    /// instead of a copy: the range of the frame a received reply arrived in, or the buffer of shared
+    /// memory the session's own queryable gave with it, an Err's too then.
     #[cfg(feature = "alloc")]
     pub payload_shared: Option<&'a crate::link::RxBytes>,
     /// The storage `attachment` lies in, as `payload_shared`.

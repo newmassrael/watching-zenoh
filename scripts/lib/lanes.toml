@@ -1367,7 +1367,7 @@ fn = "layer_e_ap_demo_round_trip"
 class = "E"
 tier = "postsubmit"
 cadence = "change"
-reason = "its hosted job (e2e-demo-pico) provisions what it runs against on the machine, which the key does not hold"
+reason = "its hosted jobs (e2e-demo-pico, e2e-pico-library) provision what it runs against on the machine, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = [".:wz-ap-demo", ".:wz-capi-pico-lib", ".:wz-conformance-ut-c", ".:wz-e2e-silent-peer", ".:wz-integration-tests"]
 

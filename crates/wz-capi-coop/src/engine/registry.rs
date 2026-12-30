@@ -422,22 +422,18 @@ impl Departed {
     /// with the session let go of: the place of the face it came over, none once no face owes
     /// one. They go in the order of the sets `faces` walks
     /// (`FaceSets::each_retracting`), each face's in ascending id. A face left owing none retracts
-    /// no more. `last` is the place the token `news` tells of was taken from, whose next is looked
-    /// for past its id.
+    /// no more.
     #[cfg(feature = "liveliness")]
     pub(super) fn take_lost_token(
         &mut self,
         matching: &MatchingRead,
         faces: &mut impl FaceSets,
         news: &mut wz_session_core::declare::liveliness_subscriber::TokenNews,
-        last: Option<usize>,
     ) -> Option<usize> {
         self.retractions_changed();
-        let after = news.sample().token_id;
         let mut taken = None;
         faces.each_retracting(OnRetracting::new(&mut |at, set| {
-            let after = (last == Some(at)).then_some(after);
-            if set.peer.tokens_mut().take_lost(&mut *news, after) {
+            if set.peer.tokens_mut().take_lost(&mut *news) {
                 taken = Some(at);
                 false
             } else {
@@ -935,6 +931,11 @@ pub(crate) struct Told {
         all(feature = "liveliness", feature = "listen")
     ))]
     pub(super) departed: bool,
+    /// The number of the last declaration watch declared before the face's peer ended its initial
+    /// declarations, as it last ended them beside a watch: what a watch whose catch-up had not read
+    /// the face then is told it by (`decl_watch::ReadFace::synced_for`).
+    #[cfg(feature = "declarations-synced-event")]
+    pub(super) synced_at: u32,
 }
 
 // Nothing told yet of a face that has just come, and the face has not gone.
@@ -952,6 +953,8 @@ wz_session_core::zero_empty!(Told {
         all(feature = "liveliness", feature = "listen")
     ))]
     departed,
+    #[cfg(feature = "declarations-synced-event")]
+    synced_at,
 });
 
 impl Told {
@@ -1231,6 +1234,14 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
             .map(|place| &mut *place.row)
     }
 
+    #[cfg(feature = "declarations-synced-event")]
+    fn keep_synced(&mut self, face: HeldFace, number: u32) {
+        let place = self.get_mut(face.at());
+        if let Some(place) = place.filter(|place| holds(place, face.id())) {
+            place.told.synced_at = number;
+        }
+    }
+
     // Written into its one caller (`ControlParts::with_face`), as the body `with` is written into it:
     // a frame for either is one more call for every Declare read.
     #[inline(always)]
@@ -1423,6 +1434,11 @@ pub(super) trait FaceSets {
 
     /// The set of the face `face` names, to write, while that face holds its place.
     fn set_mut(&mut self, face: HeldFace) -> Option<&mut FaceRow>;
+
+    /// Keep `number`, the last declaration watch's, of the face `face` names, as its peer ended its
+    /// initial declarations ([`Told::synced_at`]).
+    #[cfg(feature = "declarations-synced-event")]
+    fn keep_synced(&mut self, face: HeldFace, number: u32);
 
     /// Hand `with` the set of the face `face` names, to write, and the sets of the other faces
     /// the table holds, to read: whether that face holds its place, `with` not run where not.
@@ -2015,16 +2031,19 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
     /// What the declaration watches are told after a dispatch of face `face`: that its peer ended
     /// its initial declarations, when it had not before the dispatch (`was_final`) and has now,
     /// and that what they are told next is a group's until a link's frame says otherwise, so a
-    /// group's members are never told as a link's peer.
+    /// group's members are never told as a link's peer. The face keeps the last watch declared before
+    /// that end, for the watches whose catch-up is still to read it (`Told::synced_at`).
     #[inline(always)]
     fn tell_watches_after(
-        &self,
+        &mut self,
         face: HeldFace,
         #[cfg(feature = "declarations-synced-event")] was_final: bool,
     ) {
         #[cfg(feature = "declarations-synced-event")]
         if !was_final && declarations_final(&*self.faces, face) {
-            self.decl_watches.heard_synced();
+            if let Some(number) = self.decl_watches.heard_synced() {
+                self.faces.keep_synced(face, number);
+            }
         }
         #[cfg(any(
             feature = "remote-declaration-watch",
@@ -4101,7 +4120,8 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     /// (`group::GroupNotes::answer_member`) and handed to no plane: the group keeps nothing of it, as
     /// zenoh-pico's multicast answer keeps nothing (`vendor/zenoh-pico/src/session/interest.c` @
     /// `z_result_t _z_interest_process_interest(_z_session_t *zn, const _z_wireexpr_t *wireexpr,`), and what is declared later reaches the group as
-    /// every declaration does. Only its CURRENT half is read. Its key is resolved through the
+    /// every declaration does. Only what it asks for of what stands is read
+    /// (`wz_session_core::interest_build::asks_what_stands`). Its key is resolved through the
     /// declarations of the member that sent it and the session's own; a key that names a
     /// declaration of neither is answered with nothing, as the session core's planes drop one, and
     /// a key past the bound with the `DeclareFinal` alone, as no row's key is longer. A face the
@@ -4114,7 +4134,10 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         answer: impl FnOnce(&super::CoopTables<Abi>, &super::replay::MemberAsk<'_>),
     ) {
         use wz_session_core::wireexpr_resolve::ComposeRoom;
-        let Some(interest) = record.interest().filter(|interest| interest.c()) else {
+        let interest = record
+            .interest()
+            .filter(|interest| wz_session_core::interest_build::asks_what_stands(interest));
+        let Some(interest) = interest else {
             return;
         };
         let Some(body) = wz_session_core::interest_build::interest_body(&interest.header_c_or_f)
@@ -4161,7 +4184,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         answer(tables, &asked);
     }
 
-    /// Keep the CURRENT half of the Interest `record`, a member's of the group whose face is `face`,
+    /// Keep what the Interest `record` asks for of what stands, a member's of the group whose face is `face`,
     /// owed in the rows of the group's side (`TableViewMut::owe_member_interest`): what
     /// [`Self::member_ask`] would answer, for [`Self::answer_owed_members`] to answer once the member
     /// heard a JOIN. Whether what it is owed is kept.
@@ -4541,6 +4564,21 @@ fn next_beside(
     }
 }
 
+/// Whether the member tagged `member` of the group whose face is at place `at` is held to hold a
+/// token, and with `said` one it said since the group was asked last (`RemoteTokens::holds_any_of`).
+#[cfg(all(feature = "group", feature = "liveliness"))]
+#[cold]
+pub(super) fn holds_token<Rec: RowParts>(
+    faces: &FaceTable<Rec>,
+    at: usize,
+    member: u64,
+    said: bool,
+) -> bool {
+    faces
+        .get(at)
+        .is_some_and(|place| place.row.peer.tokens().holds_any_of(member, said))
+}
+
 /// Whether the member tagged `member` of the group whose face is at place `at` is held to declare
 /// anything it did not say since the group was asked last, and where that ask was for `tokens` too, a
 /// token or one told gone with it.
@@ -4574,8 +4612,8 @@ pub(super) fn leaves_unheard<Rec: RowParts>(
 /// held by the id `record` names, which waits for it to be let go of
 /// (`DirectSink::declare_renumbered`), so its end is told ahead of the other. Whether `record` leaves
 /// what the node holds unsaid: it takes back a token by such an id and no key says which,
-/// or it answers an ask, whose rest may yet say the token held by an id of its own, or its key is
-/// held, as of a node that says all it holds again and numbers it apart at each address.
+/// or it answers an ask (`again` for one it does not name), whose rest may yet say the token held by an
+/// id of its own, or its key is held, as of a node that says all it holds again and numbers it apart at each address.
 // Out of line: a token comes by a name of its own, and is taken back by it.
 #[cfg(all(feature = "group", feature = "liveliness", wz_counts_others))]
 #[cold]
@@ -4585,8 +4623,9 @@ pub(super) fn name_token<Abi: EngineCallbacks, Rec: RowParts>(
     faces: &mut FaceTable<Rec>,
     at: usize,
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
+    again: bool,
 ) -> bool {
-    use wz_session_core::declare::remote::{named_token, named_token_key, nameless};
+    use wz_session_core::declare::remote::{named_token, named_token_key, nameless, NAMELESS};
     use wz_session_core::wire_id::{entity_sender, sender_entity_id, sender_tag, EntityId};
     use wz_session_core::wireexpr_resolve::ComposeRoom;
     let (sender, declare) = (record.sender(), record.view());
@@ -4609,6 +4648,11 @@ pub(super) fn name_token<Abi: EngineCallbacks, Rec: RowParts>(
     let Some(key) = named_token_key(declare, spaces, composed) else {
         return taken_back && held.any(|(held, _)| says(held));
     };
+    // One said by its key is found by it among those of the address, and is no other's then.
+    let by_key = |held: u64| entity_sender(held) == sender && sender_entity_id(0, held) >= NAMELESS;
+    if id == 0 && tokens.iter().any(|(held, on)| on == key && by_key(held)) {
+        return false;
+    }
     // By the same id at another address first, as a node that opens its transport anew says it.
     let ids = [id, nameless(id)].map(|id| sender_entity_id(0, id));
     let alike = |held: u64| ids.contains(&sender_entity_id(0, held));
@@ -4626,7 +4670,8 @@ pub(super) fn name_token<Abi: EngineCallbacks, Rec: RowParts>(
         tokens.iter().find(other).map(|(held, _)| held)
     };
     let named = declare.interest_id.as_option().copied();
-    let asks = wz_session_core::extbound::answers_current_interest(named)
+    let asks = again
+        || wz_session_core::extbound::answers_current_interest(named)
         || tokens.iter().any(|(held, on)| on == key && says(held));
     // The token `record` names is given its name once the one that ends has left it.
     let renamed = ended.filter(|_| !asks).or(found);
@@ -4874,7 +4919,10 @@ pub(super) mod test_faces {
             let plane = unsafe { wz_session_core::placed::Placed::written_at(at, |_| {}) };
             // The queue of the changes of every cell of the session's faces, on the heap.
             assert!(
-                plane.room_for(super::super::told::FACE_CELLS),
+                plane.room_for(super::super::told::cells(
+                    crate::arena::MAX_FACE_SETS,
+                    crate::arena::GROUP_FACES
+                )),
                 "the heap has room for the faces' cells"
             );
             plane
@@ -5133,6 +5181,10 @@ pub(super) mod test_faces {
             // SAFETY: a held place holds a whole set.
             held.then(|| unsafe { &mut **self.sets[face.at()].assume_init_mut() })
         }
+
+        // No catch-up of a watch reads these faces.
+        #[cfg(feature = "declarations-synced-event")]
+        fn keep_synced(&mut self, _: HeldFace, _: u32) {}
 
         fn split_with(
             &mut self,
@@ -5513,7 +5565,7 @@ mod tests {
                 .lend_span(Some(limits.key_arena_bytes()))?;
             let keys = crate::region::StateRegion::place(block.0, &limits, app_rows, blocks);
             let registry = crate::region::StateRegion::registry_at(block.0);
-            lend_peer_pools(arena.arena_mut(), keys, peers.pools)?;
+            lend_peer_pools(arena.arena_mut(), keys, peers.pools, faces == 1)?;
             let sets = Sets::reserved(
                 arena.arena_mut(),
                 keys,
@@ -5857,7 +5909,7 @@ mod tests {
         while held
             .state
             .departed
-            .take_lost_token(&held.state.matching, &mut held.state.faces, &mut news, None)
+            .take_lost_token(&held.state.matching, &mut held.state.faces, &mut news)
             .is_some()
         {
             told.push((news.sample().keyexpr.to_owned(), news.said_alone()));
@@ -6019,7 +6071,7 @@ mod tests {
                 while held
                     .state
                     .departed
-                    .take_lost_token(&held.state.matching, &mut held.state.faces, &mut news, None)
+                    .take_lost_token(&held.state.matching, &mut held.state.faces, &mut news)
                     .is_some()
                 {}
                 assert!(let_go_if_spent_in(&mut held.state, left.at()));
@@ -6149,14 +6201,12 @@ mod tests {
         // read, and the subscriber's sink is told nothing.
         {
             let mut news = wz_session_core::declare::liveliness_subscriber::TokenNews::default();
-            let mut last = None;
-            while let Some(at) = held.state.departed.take_lost_token(
-                &held.state.matching,
-                &mut held.state.faces,
-                &mut news,
-                last,
-            ) {
-                last = Some(at);
+            while held
+                .state
+                .departed
+                .take_lost_token(&held.state.matching, &mut held.state.faces, &mut news)
+                .is_some()
+            {
                 assert!(news.said_alone(), "no other token is on its key");
                 let sample = news.sample();
                 assert!(

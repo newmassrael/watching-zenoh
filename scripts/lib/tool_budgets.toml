@@ -932,8 +932,9 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# With `--beyond` it reads the forms of a range as queue_forms.py does.
 [tool."land_compiles.py"]
-mem_mb = 512
+mem_mb = 1024
 where = "local"
 
 [tool."land_compiles.py --selftest"]
@@ -1026,6 +1027,14 @@ mem_mb = 512
 where = "local"
 
 [tool."lane_reach_gate.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."lane_times.py"]
+mem_mb = 128
+where = "local"
+
+[tool."lane_times.py --selftest"]
 mem_mb = 128
 where = "local"
 

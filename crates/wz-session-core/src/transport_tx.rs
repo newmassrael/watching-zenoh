@@ -1390,15 +1390,17 @@ impl<R: SessionRuntime> LinkTx<R> {
     }
 
     /// What was counted as never left since this was last asked ([`Self::count_never_left`]), what
-    /// the link dropped unwritten among it, and whether its close gave up on a peer that lived.
+    /// the link dropped unwritten among it, and what of the rest its peer's host had not acknowledged as
+    /// its close gave up on it.
     #[cfg(feature = "link-loss-count")]
     pub fn take_never_left(&self) -> crate::link::NeverLeft {
         use crate::runtime_cell::WordCell;
         use core::sync::atomic::Ordering::Relaxed;
 
         self.count_unwritten();
-        let unread =
-            (self.hold()).is_some_and(|driver| crate::link::BoxedLinkDriver::take_unread(&*driver));
+        let unacknowledged = (self.hold()).map_or(crate::link::Unacknowledged::NONE, |driver| {
+            crate::link::BoxedLinkDriver::take_unacknowledged(&*driver)
+        });
         let [messages, bytes] = self.never_left.each_ref().map(|word| {
             let counted = WordCell::load(word, Relaxed);
             WordCell::fetch_sub(word, counted, Relaxed);
@@ -1407,7 +1409,7 @@ impl<R: SessionRuntime> LinkTx<R> {
         crate::link::NeverLeft {
             messages,
             bytes,
-            unread,
+            unacknowledged,
         }
     }
 
@@ -1853,7 +1855,7 @@ pub struct TxRoute<'a, R: SessionRuntime> {
     /// What a link that paces its fragments is told the time by, and the state whose due its
     /// next fragment is held in: a unicast session's, whose own link is established as one that
     /// paces; `None` for every other route.
-    #[cfg(feature = "fragment-pacing")]
+    #[cfg(all(feature = "fragment-pacing", feature = "session-unicast"))]
     pub pacing: Option<RoutePacing<'a, R>>,
     /// The session's clock, which each frame handed to a link stamps that link's last send with
     /// where the session may pace its keep-alives after it (`keep-alive-pace`); `None` for a
@@ -1996,7 +1998,7 @@ impl<'a, R: SessionRuntime> TxRoute<'a, R> {
             links: self.links,
             #[cfg(any(wz_emits_bytes, wz_ring_place))]
             group: self.group,
-            #[cfg(feature = "fragment-pacing")]
+            #[cfg(all(feature = "fragment-pacing", feature = "session-unicast"))]
             pacing: self.pacing,
             #[cfg(feature = "carries-keep-alive-after-send")]
             clock: self.clock,
@@ -2013,7 +2015,7 @@ crate::thin_fn! {
 
 /// The session's clock and its link's state, as a route tells a link that paces its fragments
 /// the time ([`crate::link::BoxedLinkDriver::pace_to`]) and holds the due of what it keeps.
-#[cfg(feature = "fragment-pacing")]
+#[cfg(all(feature = "fragment-pacing", feature = "session-unicast"))]
 pub struct RoutePacing<'a, R: SessionRuntime> {
     /// The session's clock.
     pub clock: crate::fragment_pacing::PaceClock<'a>,
@@ -2021,14 +2023,14 @@ pub struct RoutePacing<'a, R: SessionRuntime> {
     pub state: &'a crate::session_actions::LinkState<R>,
 }
 
-#[cfg(feature = "fragment-pacing")]
+#[cfg(all(feature = "fragment-pacing", feature = "session-unicast"))]
 impl<R: SessionRuntime> Clone for RoutePacing<'_, R> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-#[cfg(feature = "fragment-pacing")]
+#[cfg(all(feature = "fragment-pacing", feature = "session-unicast"))]
 impl<R: SessionRuntime> Copy for RoutePacing<'_, R> {}
 
 impl<R: SessionRuntime> TxRoute<'_, R> {
@@ -2061,6 +2063,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// it or asked of it next is judged at that time.
     #[cfg(all(
         feature = "fragment-pacing",
+        feature = "session-unicast",
         any(
             wz_data_send,
             all(
@@ -2088,6 +2091,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// as bytes is preceded by.
     #[cfg(all(
         feature = "fragment-pacing",
+        feature = "session-unicast",
         any(
             all(
                 not(feature = "tx-lend-only"),
@@ -2117,6 +2121,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// [`Self::hold_paced_due`] of the route's own link, held for the call.
     #[cfg(all(
         feature = "fragment-pacing",
+        feature = "session-unicast",
         any(
             all(
                 not(feature = "tx-lend-only"),
@@ -2148,6 +2153,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// whoever drives the link, whose wait may have been read before it.
     #[cfg(all(
         feature = "fragment-pacing",
+        feature = "session-unicast",
         any(
             wz_data_send,
             all(
@@ -2361,10 +2367,10 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 }
             }
         }
-        #[cfg(feature = "fragment-pacing")]
+        #[cfg(all(feature = "fragment-pacing", feature = "session-unicast"))]
         self.tell_own_time();
         let sent = self.emit(self.own, bytes, None, reliability, priority, hand);
-        #[cfg(feature = "fragment-pacing")]
+        #[cfg(all(feature = "fragment-pacing", feature = "session-unicast"))]
         self.hold_own_paced_due();
         sent
     }
@@ -2467,10 +2473,10 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 #[cfg(all(feature = "codec-close", feature = "transport-keepalive"))]
                 Unframed::CloseAtOnce => Handover::LastAtOnce,
             };
-            #[cfg(feature = "fragment-pacing")]
+            #[cfg(all(feature = "fragment-pacing", feature = "session-unicast"))]
             self.tell_own_time();
             let sent = self.emit(self.own, bytes, None, reliability, priority, hand);
-            #[cfg(feature = "fragment-pacing")]
+            #[cfg(all(feature = "fragment-pacing", feature = "session-unicast"))]
             self.hold_own_paced_due();
             sent == Some(Took::Sent)
         }
@@ -2600,7 +2606,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // A build that sends no network message opens no frame.
         #[cfg(wz_data_send)]
         {
-            batch.place.flush(&LinkWire::new(self))
+            // A link's place keeps what its link cannot begin, and waits for none under its lock.
+            batch.place.flush(&LinkWire::new(self), 0)
         }
         #[cfg(not(wz_data_send))]
         {
@@ -2869,7 +2876,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             // Lent from where `acquire` wrote it, as a frame's claim lends its slot; the hold the
             // link was resolved under is kept until the slot is sent.
             let held = link.hold();
-            #[cfg(feature = "fragment-pacing")]
+            #[cfg(all(feature = "fragment-pacing", feature = "session-unicast"))]
             if let Some(driver) = held.as_deref() {
                 self.tell_time(link, driver);
             }
@@ -2890,7 +2897,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                     priority,
                     Handover::Queued(crate::link::Carried::NONE),
                 );
-                #[cfg(feature = "fragment-pacing")]
+                #[cfg(all(feature = "fragment-pacing", feature = "session-unicast"))]
                 if let Some(driver) = held.as_deref() {
                     self.hold_paced_due(link, driver);
                 }
@@ -3888,7 +3895,7 @@ impl<R: SessionRuntime> GroupTx<R> {
             #[cfg(any(wz_emits_bytes, wz_ring_place))]
             group: RouteGroup::GROUP,
             // A group's link paces in its own stage, on the clock its engine lends it.
-            #[cfg(feature = "fragment-pacing")]
+            #[cfg(all(feature = "fragment-pacing", feature = "session-unicast"))]
             pacing: None,
             // A group's keep-alive is its own tick (`crate::transmitted`).
             #[cfg(feature = "carries-keep-alive-after-send")]
