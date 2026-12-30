@@ -23933,6 +23933,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     reask.asked_key(now_us, &pace);
                     false
                 }
+                Turn::Beside(number) => {
+                    let id = wz_session_core::reask::key_ask(number);
+                    let asked = super::with_link(&wire, tx, |actions| ask_key(actions, id, number));
+                    reask.asked_beside(!matches!(asked, None | Some(Wrote::NoRoom)));
+                    false
+                }
                 Turn::Named(number) => {
                     if reask.named(false, now_us, &pace) {
                         super::dropped::tell_of_link_to(
