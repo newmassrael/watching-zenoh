@@ -700,7 +700,7 @@ fn what_leaves_between_two_callbacks_is_not_sent_again_by_the_step() {
 /// next is heard all the same, the first put of all: a JOIN leaves ahead of it, or at the step it
 /// makes before the put, whose KeepAlive alone would leave it unknown until its next beacon. The
 /// CONTROL is the other member, which let go of it. Turned red by a put that reads no clock
-/// (`GroupTx::join_if_let_go`), and by a step that ends its tick with a KeepAlive however late
+/// (`GroupTx::join_if_awaited`), and by a step that ends its tick with a KeepAlive however late
 /// (`GroupStep::own_sends`).
 #[cfg(wz_keeps_between)]
 #[test]
