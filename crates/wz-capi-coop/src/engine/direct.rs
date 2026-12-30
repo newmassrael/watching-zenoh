@@ -1360,6 +1360,8 @@ fn answer_awaited<
     tx: &super::group::GroupTx<SinkOf<L>, C>,
     reads: bool,
 ) {
+    #[cfg(not(feature = "interest-answer"))]
+    let _ = reads;
     let awaited = notes.take_awaited(tx);
     if awaited & super::group::AWAITS_OWN_ASK != 0 {
         session.ask_returned(notes.at(), tx);
@@ -1405,6 +1407,9 @@ fn answer_awaited<
             notes.owe_newcomers();
         }
     }
+    // Such a build keeps no rest of an answer.
+    #[cfg(not(feature = "interest-answer"))]
+    let _ = reads;
 }
 
 /// The walk of the query `rid` of a face of `generation` at place `at` owes its Final, of `qos`
