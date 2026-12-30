@@ -578,7 +578,7 @@ impl TransportRefusal {
                 refused.cause
             }
             Self::NoEndpoint => LinkCause::new(LinkCauseKind::Endpoint, 0),
-            Self::EntropyUnavailable => LinkCause::new(LinkCauseKind::Other, 0),
+            Self::EntropyUnavailable => LinkCause::new(LinkCauseKind::NoEntropy, 0),
             Self::NoTask(_) => LinkCause::new(LinkCauseKind::NoSocket, 0),
         }
     }
@@ -1135,6 +1135,8 @@ mod tests {
         }
         let bound = LinkOpenError::Refused.with_code(Some(13));
         assert_eq!(bound.link_cause(), cause(LinkCauseKind::NoSocket, 13));
+        let drawn = TransportRefusal::EntropyUnavailable.link_cause();
+        assert_eq!(drawn, cause(LinkCauseKind::NoEntropy, 0));
     }
 
     /// A handshake's end is told by the reason the peer's Close named, a node that is full apart

@@ -26,6 +26,12 @@ mod dtls_coop_roundtrip;
 mod endpoint_door;
 #[cfg(all(feature = "multicast-transport", target_os = "linux"))]
 mod group_device_returns;
+#[cfg(all(
+    feature = "session-groups",
+    feature = "link-settings",
+    target_os = "linux"
+))]
+mod group_sockets_sized;
 #[cfg(all(feature = "session-groups", target_os = "linux"))]
 mod groups_on_one_port;
 #[cfg(all(

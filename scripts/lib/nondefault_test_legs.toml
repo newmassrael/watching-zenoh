@@ -4122,6 +4122,13 @@
 "wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 read-team" = ""
 "wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 transport-multilink" = ""
 "wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 udp-listen" = ""
+
+# The link an owner of a read team's faces (`read-team`) found ended, let go of by the owner's set.
+"wz-capi-coop:tests::listen::an_owner_asks_once_for_a_link_that_ended:0eda59a7" = "wz-capi-coop|hook|tests::listen::an_owner_asks_once_for_a_link_that_ended|"
+"wz-capi-coop:tests::listen::an_owner_asks_once_for_a_link_that_ended:0eda59a7 listen" = ""
+"wz-capi-coop:tests::listen::an_owner_asks_once_for_a_link_that_ended:0eda59a7 query" = ""
+"wz-capi-coop:tests::listen::an_owner_asks_once_for_a_link_that_ended:0eda59a7 queryable" = ""
+"wz-capi-coop:tests::listen::an_owner_asks_once_for_a_link_that_ended:0eda59a7 read-team" = ""
 "wz-capi-coop:tests::listen::searches:::ce660b0f" = "wz-capi-coop|lane|tests::listen::searches::|"
 "wz-capi-coop:tests::listen::searches:::ce660b0f driven-reader" = ""
 "wz-capi-coop:tests::listen::searches:::ce660b0f interest-answer" = ""
@@ -6339,6 +6346,7 @@
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 link-times" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 log-sink" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 object-pool" = ""
+"wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 session-groups" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 session-memory" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 session-step" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 time-base" = ""
@@ -6520,6 +6528,24 @@
 "wz-capi-pico:--test=log_sink:16d8302e session-step" = ""
 "wz-capi-pico:--test=log_sink:16d8302e time-base" = ""
 
+# The same file with a transfer endpoint bound over a multicast group, whose samples it passes over
+# and tells the sink of once, and an endpoint of a link and of a group whose name no link reads.
+"wz-capi-pico:--test=log_sink:71b6ac6a" = "wz-capi-pico|hook|--test=log_sink|"
+"wz-capi-pico:--test=log_sink:71b6ac6a app-transport" = ""
+"wz-capi-pico:--test=log_sink:71b6ac6a config-drive" = ""
+"wz-capi-pico:--test=log_sink:71b6ac6a config-policy" = ""
+"wz-capi-pico:--test=log_sink:71b6ac6a connectivity" = ""
+"wz-capi-pico:--test=log_sink:71b6ac6a face-send-places" = ""
+"wz-capi-pico:--test=log_sink:71b6ac6a link-peer" = ""
+"wz-capi-pico:--test=log_sink:71b6ac6a link-times" = ""
+"wz-capi-pico:--test=log_sink:71b6ac6a locality-options-sub" = ""
+"wz-capi-pico:--test=log_sink:71b6ac6a log-sink" = ""
+"wz-capi-pico:--test=log_sink:71b6ac6a publication-fallback" = ""
+"wz-capi-pico:--test=log_sink:71b6ac6a session-groups" = ""
+"wz-capi-pico:--test=log_sink:71b6ac6a session-step" = ""
+"wz-capi-pico:--test=log_sink:71b6ac6a time-base" = ""
+"wz-capi-pico:--test=log_sink:71b6ac6a transfer-endpoint" = ""
+
 # The same file in the library of one thread, whose full fifo says once that it drops.
 "wz-capi-pico:--test=log_sink:7256a6bc" = "wz-capi-pico|lane|--test=log_sink|"
 "wz-capi-pico:--test=log_sink:7256a6bc -default" = ""
@@ -6528,22 +6554,6 @@
 "wz-capi-pico:--test=log_sink:7256a6bc log-sink" = ""
 "wz-capi-pico:--test=log_sink:7256a6bc os-host" = ""
 "wz-capi-pico:--test=log_sink:7256a6bc single-thread" = ""
-
-# The same file with a transfer endpoint bound over a multicast group, whose samples it passes over
-# and tells the sink of once.
-"wz-capi-pico:--test=log_sink:795fef9f" = "wz-capi-pico|hook|--test=log_sink|"
-"wz-capi-pico:--test=log_sink:795fef9f app-transport" = ""
-"wz-capi-pico:--test=log_sink:795fef9f config-drive" = ""
-"wz-capi-pico:--test=log_sink:795fef9f config-policy" = ""
-"wz-capi-pico:--test=log_sink:795fef9f connectivity" = ""
-"wz-capi-pico:--test=log_sink:795fef9f face-send-places" = ""
-"wz-capi-pico:--test=log_sink:795fef9f link-peer" = ""
-"wz-capi-pico:--test=log_sink:795fef9f locality-options-sub" = ""
-"wz-capi-pico:--test=log_sink:795fef9f log-sink" = ""
-"wz-capi-pico:--test=log_sink:795fef9f publication-fallback" = ""
-"wz-capi-pico:--test=log_sink:795fef9f session-step" = ""
-"wz-capi-pico:--test=log_sink:795fef9f time-base" = ""
-"wz-capi-pico:--test=log_sink:795fef9f transfer-endpoint" = ""
 
 # The same file with the `tls/` link and a config's document: an open whose TLS material makes no
 # channel says why in the log, and each setting an open took that no reader reads is told.
@@ -10614,14 +10624,16 @@
 "wz-runtime-posix:interfaces::tests::posix:::5290b278 host-multicast" = ""
 "wz-runtime-posix:interfaces::tests::posix:::5290b278 interface-list-no-heap" = ""
 
-# A group's sockets with the keys of its locator (`multicast-locator-keys`) and an interface named by
-# an address (`interface-by-address`), in the build of the row of `interfaces::netlink::tests::`.
+# A group's sockets with the keys of its locator (`multicast-locator-keys`), the buffers it states
+# (`stream-socket-buffers`) and an interface named by an address (`interface-by-address`), over the
+# build of the row of `interfaces::netlink::tests::`.
 "wz-runtime-posix:multicast::tests:::dad002a1" = "wz-runtime-posix|hook|multicast::tests::|"
 "wz-runtime-posix:multicast::tests:::dad002a1 group-own-source-filter" = ""
 "wz-runtime-posix:multicast::tests:::dad002a1 host-multicast" = ""
 "wz-runtime-posix:multicast::tests:::dad002a1 interface-by-address" = ""
 "wz-runtime-posix:multicast::tests:::dad002a1 interface-list-no-heap" = ""
 "wz-runtime-posix:multicast::tests:::dad002a1 multicast-locator-keys" = ""
+"wz-runtime-posix:multicast::tests:::dad002a1 stream-socket-buffers" = ""
 
 # The burst of a group's reads with destinations read (`group-destinations`), whose burst is
 # `wz-dgram-dest`'s: the half's burst and its wait (`multicast::tests::a_`).
@@ -11601,7 +11613,8 @@
 
 # A group endpoint's keys zenoh-pico's multicast link does not read left out
 # (`multicast-locator-keys`, a default of the crate), as the zenoh-pico preset builds the session
-# core: the crate's defaults without it, spelled out. The filter is the endpoint reader's own
+# core: the crate's defaults without it, spelled out, and the buffers of a group's sockets, which are
+# read as a stream's are (`stream-socket-buffers`). The filter is the endpoint reader's own
 # tests, which hold `#ttl=`, `#bind=` and `#dscp=` refused by name and `iface` and `join` read
 # (`a_build_without_the_locator_keys_refuses_them_by_name`). NOT YET MEASURED.
 "wz-session-core:group_locator:::4bf4d7a9" = "wz-session-core|hook|group_locator::|"
@@ -11617,6 +11630,7 @@
 "wz-session-core:group_locator:::4bf4d7a9 policy-selection" = ""
 "wz-session-core:group_locator:::4bf4d7a9 request-put-del" = ""
 "wz-session-core:group_locator:::4bf4d7a9 south-subregions" = ""
+"wz-session-core:group_locator:::4bf4d7a9 stream-socket-buffers" = ""
 "wz-session-core:group_locator:::4bf4d7a9 tx-expiry-run" = ""
 "wz-session-core:group_locator:::4bf4d7a9 tx-fragment-credit" = ""
 "wz-session-core:group_locator:::4bf4d7a9 tx-held-wait" = ""

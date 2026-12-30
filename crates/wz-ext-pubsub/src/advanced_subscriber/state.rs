@@ -829,7 +829,7 @@ impl Attempt {
 
     /// A get of the need ended as `end` says with `out` of it counted, itself among them: how many
     /// are to be counted as the machine takes the end, `None` where the others out still answer for
-    /// it.
+    /// it. An answer that may have a hole ([`GetOutcome::Holed`]) leaves the need to them.
     fn ended(&mut self, out: usize, end: GetOutcome) -> Option<usize> {
         if self.0 & Self::ANY == 0 {
             return Some(out);
@@ -4953,7 +4953,7 @@ impl State {
         if state.attempt.need() != need {
             return false;
         }
-        if watched && end == GetOutcome::Answered {
+        if watched && matches!(end, GetOutcome::Answered | GetOutcome::Holed) {
             state.marks.set(SourceState::GOES_ON, true);
         }
         let out = usize::from(state.pending_queries);

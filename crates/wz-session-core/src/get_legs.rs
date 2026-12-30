@@ -400,6 +400,12 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
     /// Whether no face owes the get anything.
     fn is_empty(&self) -> bool;
 
+    /// Whether the face at place `at` is the first group the column counts the Finals of, the only
+    /// one of nearly every get that asks one: the one whose members its row tells apart
+    /// (`crate::session_tables::GetRow`).
+    #[cfg(feature = "session-multicast")]
+    fn is_first_group(&self, at: usize) -> bool;
+
     /// The Finals a leg asked of the face at place `at` owes the get, `leg` saying what it
     /// owes: `None` for a face that owes one already, a place past the column, a group of no member,
     /// or a group past the column's count of groups, which owe nothing more for it. A get asks the
@@ -441,6 +447,13 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
 
     fn is_empty(&self) -> bool {
         rows_of(&self.owed).iter().all(|word| *word == 0)
+    }
+
+    #[cfg(feature = "session-multicast")]
+    fn is_first_group(&self, at: usize) -> bool {
+        rows_of(&self.groups)
+            .first()
+            .is_some_and(|group| group.place() == at)
     }
 
     fn owe(&mut self, at: usize, leg: LegOwes) -> Option<u16> {
