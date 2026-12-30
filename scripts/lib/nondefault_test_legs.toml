@@ -2372,7 +2372,12 @@
 "wz-capi-coop:tests::arena::a_groups_face_counts_every_members_aliases_in_the_pool:b68839c6 query" = ""
 "wz-capi-coop:tests::arena::a_groups_face_counts_every_members_aliases_in_the_pool:b68839c6 queryable" = ""
 
-# What such a session is lent where its groups' rings are the pipelines' of their links: the plan
+# The rows a plan of that form lays out are as many as the arena counts: a gossip held in rows adds
+# its own to every other row of the build.
+"wz-capi-coop:tests::arena::a_plan_with_every_row_holds_exactly_arena_rows:b38b3a6d" = "wz-capi-coop|hook|tests::arena::a_plan_with_every_row_holds_exactly_arena_rows|"
+"wz-capi-coop:tests::arena::a_plan_with_every_row_holds_exactly_arena_rows:b38b3a6d gossip" = ""
+
+# What a session that joins groups is lent where its groups' rings are the pipelines' of their links: the plan
 # lays none and states their frames' length.
 "wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:23eb779a" = "wz-capi-coop|hook|tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each|"
 "wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:23eb779a group-host" = ""
