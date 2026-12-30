@@ -25,15 +25,14 @@
 //!
 //! What a member may hold of one kind is what the table its rows are in lets one peer hold. Its
 //! keyexprs are `MAX_MEMBER_KEYEXPRS` at most (`past_member_keyexprs`), which a build may put at
-//! every id there is: the rows the group's face shares among its members are then the bound.
+//! every id there is: the rows the group's face shares among its members are then the bound, of which
+//! each takes its part as a peer with a face of its own does ([`crate::row_pool`]).
 
 use crate::driver_loop::InPlaceRecord;
+use crate::wire_id::MEMBER_IDS_END;
 
 /// The tag bit an id of a member's rows has its tag from.
 const TAG_SHIFT: u32 = 32;
-/// The ids of every member's rows end here: a tag is a slot of the member table, counted from
-/// one, and the tokens declared by their keyexpr are held under ids from here on.
-const MEMBER_IDS_END: u64 = 1 << 62;
 
 /// Read `declare` as the member tagged `sender` declared it: the subscriber, queryable or token id
 /// it names put under the tag where the walk that read it holds it, and one that names no id to

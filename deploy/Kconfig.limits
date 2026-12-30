@@ -991,7 +991,9 @@ config WZ_LIMIT_MAX_MEMBER_KEYEXPRS
 	  (MAX_PEER_KEYEXPR_ALIASES), or, in a session that keeps the members' keys
 	  apart, as zenoh's does and zenoh-pico's with the multicast-declarations
 	  policy on, no fewer than this many, and 16 where this is more than 1024,
-	  for each of its MAX_GROUP_MEMBERS members.
+	  for each of its MAX_GROUP_MEMBERS members. Past the 16 kept for the face a
+	  member takes one while it holds fewer than eight times what is left, so
+	  whatever one declares some are left for the next.
 
 config WZ_LIMIT_MAX_GOSSIP_NODES
 	int "MAX_GOSSIP_NODES"
@@ -1200,10 +1202,10 @@ config WZ_LIMIT_SESSION_MAX_PEER_KEYEXPR_ALIASES
 	  refused and counted as one past a peer's own bound is. The cooperative
 	  engine keeps them in one pool its faces share: 16 rows for every face, and
 	  more for what a peer declares past them, of which a face takes one while it
-	  holds fewer than eight times what is left. The pool
-	  holds the fewer of this and as many as its faces could hold. The default
-	  is the most rows one pool names, and a microcontroller's image has 16 for
-	  each face of the default MAX_FACES and the dial's.
+	  holds fewer than eight times what is left, and a member of a group while it
+	  does itself. The pool holds the fewer of this and as many as its faces could
+	  hold. The default is the most rows one pool names, and a microcontroller's
+	  image has 16 for each face of the default MAX_FACES and the dial's.
 
 config WZ_LIMIT_SESSION_MAX_REMOTE_DECLS
 	int "SESSION_MAX_REMOTE_DECLS"
@@ -1220,10 +1222,12 @@ config WZ_LIMIT_SESSION_MAX_REMOTE_DECLS
 	  more, or this many less the kept rows where that is fewer. A face takes one
 	  of those while it holds fewer than eight times what is left of them, so
 	  whatever one peer declares some are left for the next; the face of a session
-	  of one takes them all. The default is the most rows the pool names, so a
-	  session of one face takes 65503 of a kind, and one of the default MAX_FACES
-	  shares 17487 past the kept rows, of which one peer takes 15544 of a kind at
-	  most.
+	  of one takes them all. The members of a group declare to one face, and each
+	  takes them by what it holds itself: all of them only while no other declared
+	  any and the session has no other face. The default is the most rows the pool
+	  names, so a session of one face takes 65503 of a kind, and one of the default
+	  MAX_FACES shares 17487 past the kept rows, of which one peer takes 15544 of a
+	  kind at most.
 
 config WZ_LIMIT_SESSION_MAX_INBOUND_SUB_INTERESTS
 	int "SESSION_MAX_INBOUND_SUB_INTERESTS"

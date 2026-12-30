@@ -114,7 +114,7 @@ impl DeclKind {
 /// under an id of the rows' own from here up, and found again by its keyexpr there
 /// ([`RemoteDeclPeer::sourced_id`]); held under `0`, the next one's keyexpr would replace it.
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-pub(crate) const SOURCED_ID_BASE: u64 = 1 << 62;
+pub(crate) const SOURCED_ID_BASE: u64 = crate::wire_id::MEMBER_IDS_END;
 
 /// The id the entity the rows hold under `id` was declared by on the wire: `0` for one held under
 /// an id of the rows' own ([`SOURCED_ID_BASE`]), which names it to no one else; `id` for any other.
