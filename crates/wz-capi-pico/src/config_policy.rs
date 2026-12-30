@@ -1489,8 +1489,7 @@ impl DocumentRows {
         let (Some(node), Some(catalog)) = (node, catalog) else {
             return Err(Refused::Value);
         };
-        let statement =
-            crate::config_e2e::E2eStatement::read(&node, catalog).ok_or(Refused::Value)?;
+        let statement = crate::config_e2e::E2eStatement::read(&node, catalog)?;
         self.tables_mut().e2e = Some(alloc::sync::Arc::new(statement));
         Ok(())
     }

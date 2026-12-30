@@ -68,8 +68,6 @@ type Bound = Option<binding::Bound>;
 
 /// The doors of this ABI a binding is made of, under the names the binding calls them by.
 mod port {
-    use alloc::sync::Arc;
-
     use super::binding::LINKS_NAMED;
     use wz_app_frame::transfer_endpoint::Outcome;
     use wz_capi_port::FanoutError;
@@ -85,7 +83,7 @@ mod port {
     pub(super) use crate::result::WZ_CAPI_C_E_POLICY_OFF as POLICY_OFF;
     pub(super) use crate::sub::z_closure_sample;
 
-    use super::codes::{ZResult, NULL};
+    use super::codes::{ZResult, NO_MEMORY, NULL};
     use super::z_id_t;
     use crate::abi::{
         z_moved_bytes_t, z_moved_closure_sample_t, z_moved_subscriber_t, z_owned_bytes_t,
@@ -96,6 +94,7 @@ mod port {
     use crate::sub::{z_declare_subscriber, z_undeclare_subscriber};
     use wz_capi_port::SessionApi;
     use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
+    use wz_session_core::kept::Shared;
     use wz_session_core::link_report::{LinkOutcome, LinkReport};
     use wz_session_core::link_restriction::LinkSlot;
     use wz_session_core::publish_options::PublishOptions;
@@ -185,18 +184,19 @@ mod port {
         let engine = crate::session::session_handle(session)
             .ok_or(NULL)?
             .engine();
-        let watcher = SessionApi::watch_faces(
-            &*engine,
-            FaceEventSink::of_arc(Arc::new(
-                move |kind: FaceEventKind, transport: &FaceSnapshot| {
-                    // A link lost under a transport that stands closes no transport.
-                    if matches!(kind, FaceEventKind::Down) {
-                        told(z_id_t { id: transport.zid });
-                    }
-                },
-            )),
-        )
-        .map_err(watch_refusal)?;
+        let sink = Shared::try_boxed(move |kind: FaceEventKind, transport: &FaceSnapshot| {
+            // A link lost under a transport that stands closes no transport.
+            if matches!(kind, FaceEventKind::Down) {
+                told(z_id_t { id: transport.zid });
+            }
+        })
+        .map_err(|_| NO_MEMORY)?;
+        let watcher = SessionApi::watch_faces(&*engine, FaceEventSink::of_shared(sink)).map_err(
+            |refusal| match refusal {
+                wz_capi_port::Refusal::NoRoom => NO_MEMORY,
+                refusal => watch_refusal(refusal),
+            },
+        )?;
         Ok(ClosedWatch { engine, watcher })
     }
 

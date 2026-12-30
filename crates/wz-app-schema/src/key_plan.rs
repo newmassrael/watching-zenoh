@@ -13,11 +13,12 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
+use wz_session_core::bounded::{heap_box, push_heap_row, CapacityFull};
 use wz_session_core::json5::Json5Value;
 use wz_session_core::put_pieces;
 use wz_session_core::text_out::{show, PieceOut, Pieces, StrDebug};
 
-use crate::json_doc::{describe, read_json, DocError, Pointer, Refused};
+use crate::json_doc::{describe, kept_text, read_json, DocError, Pointer, Refused};
 use crate::proto_types::{
     message_called, EnumInfo, FieldKind, Fld, Label, Msg, ProtoDiagnostic, ScalarKind, Syntax,
 };
@@ -84,12 +85,51 @@ pub enum NewError {
     },
 }
 
-/// A refusal on its way out of the description's reader: one word, as [`Refused`] is.
-type Unmade = Box<NewError>;
+impl NewError {
+    /// Whether it is the heap's refusal, which says nothing of the schema or the description.
+    pub fn is_no_room(&self) -> bool {
+        match self {
+            Self::Schema(why) => why.is_no_room(),
+            Self::Description(why) => why.is_no_room(),
+            Self::TooManyFields { .. } | Self::TooManyInstances { .. } => false,
+        }
+    }
+}
+
+impl<T> From<CapacityFull<T>> for NewError {
+    fn from(full: CapacityFull<T>) -> Self {
+        Self::Description(full.into())
+    }
+}
+
+/// A refusal on its way out of the description's reader: one word, as [`Refused`] is, and none
+/// where the heap had no room for it.
+struct Unmade(Option<Box<NewError>>);
+
+impl From<NewError> for Unmade {
+    fn from(why: NewError) -> Self {
+        Self(heap_box(|| why).ok())
+    }
+}
+
+impl From<Unmade> for NewError {
+    fn from(unmade: Unmade) -> Self {
+        match unmade.0 {
+            Some(why) => *why,
+            None => CapacityFull(()).into(),
+        }
+    }
+}
 
 impl From<Refused> for Unmade {
     fn from(refused: Refused) -> Self {
-        Unmade::new(NewError::Description(refused.into()))
+        NewError::Description(refused.into()).into()
+    }
+}
+
+impl<T> From<CapacityFull<T>> for Unmade {
+    fn from(_: CapacityFull<T>) -> Self {
+        Self(None)
     }
 }
 
@@ -161,7 +201,7 @@ impl KeyPlan {
         description: &str,
         limits: Limits,
     ) -> Result<Self, NewError> {
-        read(messages, enums, description, limits).map_err(|unmade| *unmade)
+        read(messages, enums, description, limits).map_err(NewError::from)
     }
 }
 
@@ -196,7 +236,7 @@ fn read(
         return Err(at.refuse("a keyer names at least one key field").into());
     }
     if listed.len() > limits.fields {
-        return Err(Unmade::new(NewError::TooManyFields {
+        return Err(Unmade::from(NewError::TooManyFields {
             fields: listed.len(),
             limit: limits.fields,
         }));
@@ -208,7 +248,7 @@ fn read(
             .checked_mul(field.values.len())
             .filter(|&n| n <= limits.instances)
             .ok_or_else(|| too_many(limits))?;
-        plan.fields.push(field);
+        push_heap_row(&mut plan.fields, field)?;
     }
     Ok(plan)
 }
@@ -216,7 +256,7 @@ fn read(
 /// The refusal of lists that make more instances than the build allows.
 #[inline(never)]
 fn too_many(limits: Limits) -> Unmade {
-    Unmade::new(NewError::TooManyInstances {
+    Unmade::from(NewError::TooManyInstances {
         limit: limits.instances,
     })
 }
@@ -316,7 +356,7 @@ fn list(
             let found = describe(item);
             return Err(refusal![at, "a string field's value is a string, found ", found].into());
         };
-        return add(KeyValue::Text(text.clone()), at, limits, values);
+        return add(KeyValue::Text(kept_text(text)?), at, limits, values);
     };
     let (low, high) = match item {
         Json5Value::Number(_) => {
@@ -380,7 +420,7 @@ fn add(
     if values.len() == limits.instances {
         return Err(too_many(limits));
     }
-    values.push(value);
+    push_heap_row(values, value)?;
     Ok(())
 }
 
@@ -440,7 +480,7 @@ fn resolve(
             let why = "` is repeated: a key field holds one value";
             return Err(at.refuse_named("`", name, why));
         }
-        field.numbers.push(found.number);
+        push_heap_row(&mut field.numbers, found.number)?;
         if names.peek().is_none() {
             field.presence = found.label != Label::Implicit
                 || found.oneof.is_some()
@@ -487,7 +527,20 @@ fn held(field: &Fld, at: &Pointer<'_>) -> Result<Option<Bounds>, Refused> {
 
 #[cfg(test)]
 mod tests {
-    use super::{integer_bounds, integer_of, ScalarKind};
+    use super::{integer_bounds, integer_of, CapacityFull, Limits, NewError, ScalarKind, Unmade};
+
+    #[test]
+    fn the_heaps_refusal_is_told_apart_from_the_descriptions() {
+        let lost: Unmade = CapacityFull(()).into();
+        assert!(NewError::from(lost).is_no_room());
+        assert!(NewError::from(CapacityFull(7u8)).is_no_room());
+        let limits = Limits {
+            fields: 1,
+            instances: 1,
+        };
+        let read = super::KeyPlan::read(&[], &[], "{message: \"M\"}", limits);
+        assert!(!read.err().expect("no message M").is_no_room());
+    }
 
     /// A number is decimal or hex, its sign before either; what is neither, or past 64 bits, is
     /// none. Turned red by a sign `integer_of` takes behind the prefix, or by the bound moved.

@@ -36,7 +36,10 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use wz_session_core::text_out::{hexadecimal, text_of, Piece, PieceOut, Pieces};
+#[cfg(feature = "docs")]
+use wz_session_core::bounded::push_heap_text;
+use wz_session_core::bounded::{heap_box, push_heap_bytes, CapacityFull};
+use wz_session_core::text_out::{hexadecimal, try_text_of, Piece, PieceOut, Pieces};
 
 pub use crate::proto_types::Pos;
 
@@ -48,17 +51,32 @@ pub struct SyntaxError {
 }
 
 /// A refusal on its way out of the parser, one word wide: every read of a token may refuse, so
-/// what each caller hands on is the word and not the refusal.
-pub type Refused = Box<SyntaxError>;
+/// what each caller hands on is the word and not the refusal. It has none where the heap had no room
+/// for what the text says or for why it is refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused(Option<Box<SyntaxError>>);
+
+impl Refused {
+    /// What is wrong with the text; nothing where the refusal is the heap's.
+    pub fn told(self) -> Option<SyntaxError> {
+        self.0.map(|why| *why)
+    }
+}
+
+impl<T> From<CapacityFull<T>> for Refused {
+    fn from(_: CapacityFull<T>) -> Self {
+        Self(None)
+    }
+}
 
 /// The refusal at `pos` for the sentence `text` makes with `stated`.
 #[cold]
 #[inline(never)]
 pub(crate) fn refused_at(pos: Pos, text: &str, stated: &[Piece<'_>]) -> Refused {
-    Box::new(SyntaxError {
-        pos,
-        reason: text_of(text, stated),
-    })
+    match try_text_of(text, stated) {
+        Ok(reason) => Refused(heap_box(|| SyntaxError { pos, reason }).ok()),
+        Err(full) => full.into(),
+    }
 }
 
 /// The refusal at a place of the text for the sentence the pieces after it make.
@@ -366,7 +384,7 @@ impl<'a> Lexer<'a> {
     /// Keep the text from byte `from` to byte `to` as a comment's.
     #[cfg(feature = "docs")]
     fn keep(&self, from: usize, to: usize, out: &mut Kept) -> Result<(), Refused> {
-        out.push_str(span(self.src, from, to, self.pos())?);
+        push_heap_text(out, span(self.src, from, to, self.pos())?)?;
         Ok(())
     }
 
@@ -700,21 +718,26 @@ impl<'a> Lexer<'a> {
                 });
             }
             if b != b'\\' {
-                self.strings.push(b);
+                push_heap_bytes(&mut self.strings, &[b])?;
                 continue;
             }
             let Some(escape) = self.byte(0) else {
                 return Err(refused!(self.pos(), "end of file inside a string literal"));
             };
             // The backslash's position is where a bad escape is blamed.
-            self.escape(escape)
-                .ok_or_else(|| refused!(here, "invalid escape sequence in a string literal"))?;
+            let Some((bytes, len)) = self.escape(escape) else {
+                return Err(refused!(
+                    here,
+                    "invalid escape sequence in a string literal"
+                ));
+            };
+            push_heap_bytes(&mut self.strings, bytes.get(..len).unwrap_or(&bytes))?;
         }
     }
 
     /// One escape sequence, whose first byte after the backslash is `c`, under the cursor:
-    /// nothing when it is none.
-    fn escape(&mut self, c: u8) -> Option<()> {
+    /// the bytes it stands for and how many they are, or nothing when it is none.
+    fn escape(&mut self, c: u8) -> Option<([u8; 4], usize)> {
         let byte = match c {
             b'a' => 0x07,
             b'b' => 0x08,
@@ -726,14 +749,12 @@ impl<'a> Lexer<'a> {
             b'\\' | b'?' | b'\'' | b'"' => c,
             b'0'..=b'7' => {
                 let value = self.digits(8, 3).0;
-                self.strings.push((value & 0xff) as u8);
-                return Some(());
+                return Some(([value as u8, 0, 0, 0], 1));
             }
             b'x' | b'X' => {
                 self.bump();
                 let (value, read) = self.digits(16, 2);
-                self.strings.push(value as u8);
-                return (read > 0).then_some(());
+                return (read > 0).then_some(([value as u8, 0, 0, 0], 1));
             }
             b'u' | b'U' => {
                 self.bump();
@@ -753,15 +774,14 @@ impl<'a> Lexer<'a> {
                     code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
                 }
                 let c = char::from_u32(code)?;
-                self.strings
-                    .extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
-                return Some(());
+                let mut bytes = [0; 4];
+                let len = c.encode_utf8(&mut bytes).len();
+                return Some((bytes, len));
             }
             _ => return None,
         };
-        self.strings.push(byte);
         self.bump();
-        Some(())
+        Some(([byte, 0, 0, 0], 1))
     }
 
     /// Up to `most` digits of base `radix`, 8 or 16: their value, and how many there were.
@@ -836,8 +856,9 @@ mod tests {
         }
     }
 
-    fn err(src: &str) -> Refused {
-        all(src).expect_err("the text must not lex")
+    fn err(src: &str) -> SyntaxError {
+        let refused = all(src).expect_err("the text must not lex");
+        refused.told().expect("the heap has room")
     }
 
     /// The bytes of the one string `src` is.
@@ -1164,10 +1185,10 @@ mod tests {
             ))
         );
         assert_eq!(
-            span("xy", 1, 9, at).map_err(|e| e.reason),
-            Err(String::from(
+            span("xy", 1, 9, at).map_err(|e| e.told().map(|e| e.reason)),
+            Err(Some(String::from(
                 "bytes 1 to 9 do not bound whole characters of the file"
-            ))
+            )))
         );
     }
 }

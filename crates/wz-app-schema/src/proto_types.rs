@@ -12,12 +12,14 @@
 //! `protoc` wrote when the program was built. The tables are the same either
 //! way, so this module is in every build with `alloc` and the text reader is not.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
+use wz_session_core::bounded::{heap_box, heap_text_copy, CapacityFull};
 use wz_session_core::text_out::{show, PieceOut, Pieces};
-use wz_session_core::{put_pieces, sentence};
+use wz_session_core::{put_pieces, try_sentence};
 
 /// A place in a source file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -195,7 +197,8 @@ pub struct ProtoDiagnostic {
     pub line: Option<usize>,
     /// 1-based byte column.
     pub column: Option<usize>,
-    /// What is wrong, in a sentence.
+    /// What is wrong, in a sentence. Empty for the one refusal that says nothing of the schema,
+    /// the heap's ([`Self::is_no_room`]); no other refusal is without one.
     pub reason: String,
 }
 
@@ -205,6 +208,9 @@ impl Pieces for ProtoDiagnostic {
     /// `{file}: line {line}: {reason}` for a place in a file, `{file}: {reason}` for a whole
     /// file, and the reason alone otherwise.
     fn put_to(&self, out: &mut dyn PieceOut) {
+        if self.is_no_room() {
+            return out.put("no memory is left for what the schema says");
+        }
         match (&self.file, self.line) {
             (Some(file), Some(line)) => {
                 put_pieces!(out, file, ": line ", line, ": ", self.reason)
@@ -222,6 +228,20 @@ impl fmt::Display for ProtoDiagnostic {
 }
 
 impl ProtoDiagnostic {
+    /// The heap's refusal, of what the schema says or of why it is refused, which takes no memory
+    /// to say.
+    const NO_ROOM: Self = Self {
+        file: None,
+        line: None,
+        column: None,
+        reason: String::new(),
+    };
+
+    /// Whether it is the heap's refusal, which says nothing of the schema.
+    pub fn is_no_room(&self) -> bool {
+        self.reason.is_empty()
+    }
+
     /// A problem at `pos` in the file `file`.
     pub fn at(file: &str, pos: Pos, reason: impl Into<String>) -> Self {
         Self {
@@ -253,6 +273,67 @@ impl ProtoDiagnostic {
     }
 }
 
+/// What is wrong with a schema, as a sentence, or the refusal of the heap.
+pub(crate) type Told = Result<String, CapacityFull<()>>;
+
+/// A refusal on its way out of a schema's reader: one word, where [`ProtoDiagnostic`] is the several
+/// its place and its reason take. It has none where the heap had no room for it, which is then the
+/// refusal.
+pub(crate) struct Refused(Option<Box<ProtoDiagnostic>>);
+
+impl Refused {
+    /// The heap's refusal.
+    pub(crate) const NO_ROOM: Self = Self(None);
+
+    /// The refusal for `reason` at `pos` of the file `file`, of that file as a whole, or of no place.
+    #[inline(never)]
+    pub(crate) fn new(file: Option<&str>, pos: Option<Pos>, reason: Told) -> Self {
+        let named = match file.map(heap_text_copy) {
+            Some(None) => return Self::NO_ROOM,
+            Some(named) => named,
+            None => None,
+        };
+        let Ok(reason) = reason else {
+            return Self::NO_ROOM;
+        };
+        let why = || ProtoDiagnostic {
+            file: named,
+            line: pos.map(|pos| pos.line as usize),
+            column: pos.map(|pos| pos.col as usize),
+            reason,
+        };
+        Self(heap_box(why).ok())
+    }
+}
+
+impl From<Refused> for ProtoDiagnostic {
+    fn from(refused: Refused) -> Self {
+        refused.0.map_or(Self::NO_ROOM, |why| *why)
+    }
+}
+
+impl<T> From<CapacityFull<T>> for Refused {
+    fn from(_: CapacityFull<T>) -> Self {
+        Self::NO_ROOM
+    }
+}
+
+/// `text` as the tables keep it.
+#[inline(never)]
+pub(crate) fn kept(text: &str) -> Told {
+    heap_text_copy(text).ok_or(CapacityFull(()))
+}
+
+/// `scope.name`, or `name` at the root.
+#[inline(never)]
+pub(crate) fn join(scope: &str, name: &str) -> Told {
+    if scope.is_empty() {
+        kept(name)
+    } else {
+        try_sentence![scope, ".", name]
+    }
+}
+
 /// The `option` statements of each file of a linked schema, by the file's index
 /// ([`Msg::file`]): the outermost level the nanopb options are merged from
 /// (`wz_app_frame::proto_nanopb`). The linker a schema is read with and the schema set
@@ -274,28 +355,55 @@ pub trait LinkedTypes: FileOptions {
     fn linked_enums(&self) -> &[EnumInfo];
 }
 
+/// Why a name is no message's of a schema: it borrows the name, so it takes no memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoMessage<'n> {
+    /// This is an enum's full name.
+    Enum(&'n str),
+    /// No file of the schema defines a message of this full name.
+    Undefined(&'n str),
+}
+
+wz_session_core::nested_pieces!(NoMessage<'_>);
+
+impl Pieces for NoMessage<'_> {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        match self {
+            Self::Enum(name) => put_pieces!(out, "`", name, "` is an enum, not a message"),
+            Self::Undefined(name) => put_pieces!(
+                out,
+                "no declared schema file defines the message `",
+                name,
+                "` (the name is the full name, package included)"
+            ),
+        }
+    }
+}
+
+impl fmt::Display for NoMessage<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        show(self, f)
+    }
+}
+
 /// The index of the message whose full name, package included, is `full_name`.
 ///
 /// # Errors
 ///
-/// A sentence saying the name is an enum's, or that no file of the schema defines it.
+/// The name is an enum's, or no file of the schema defines it.
 #[inline(never)]
-pub fn message_called(
+pub fn message_called<'n>(
     messages: &[Msg],
     enums: &[EnumInfo],
-    full_name: &str,
-) -> Result<usize, String> {
+    full_name: &'n str,
+) -> Result<usize, NoMessage<'n>> {
     if let Some(at) = messages.iter().position(|m| m.full_name == full_name) {
         return Ok(at);
     }
-    if enums.iter().any(|e| e.full_name == full_name) {
-        return Err(sentence!["`", full_name, "` is an enum, not a message"]);
-    }
-    Err(sentence![
-        "no declared schema file defines the message `",
-        full_name,
-        "` (the name is the full name, package included)"
-    ])
+    Err(match enums.iter().any(|e| e.full_name == full_name) {
+        true => NoMessage::Enum(full_name),
+        false => NoMessage::Undefined(full_name),
+    })
 }
 
 /// A message as the expansion and the value door see it.
@@ -469,5 +577,31 @@ impl Fld {
             options,
             docs: Docs::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::ToString;
+
+    use super::*;
+
+    #[test]
+    fn a_refusal_without_a_reason_is_the_heaps() {
+        let full: Refused = CapacityFull(()).into();
+        let full = ProtoDiagnostic::from(full);
+        assert!(full.is_no_room());
+        assert_eq!(
+            full.to_string(),
+            "no memory is left for what the schema says"
+        );
+
+        let at = Pos { line: 3, col: 7 };
+        let told = ProtoDiagnostic::from(Refused::new(Some("a.proto"), Some(at), kept("why")));
+        assert!(!told.is_no_room());
+        assert_eq!(told, ProtoDiagnostic::at("a.proto", at, "why"));
+
+        let lost = Refused::new(Some("a.proto"), Some(at), Err(CapacityFull(())));
+        assert!(ProtoDiagnostic::from(lost).is_no_room());
     }
 }

@@ -42,17 +42,16 @@
 //! not one a map may have; two types of one full name. Each refusal names the file
 //! it is in.
 
-use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use wz_session_core::sentence;
-use wz_session_core::sorted_vec::SortedVecSet;
-use wz_session_core::text_out::{text_of, Piece};
+use wz_session_core::bounded::{heap_rows, insert_heap_row, push_heap_row};
+use wz_session_core::text_out::{try_text_of, Piece};
+use wz_session_core::try_sentence;
 
 use crate::proto_types::{
-    EnumInfo, FieldKind, FieldOption, Fld, Label, MapValueKind, Msg, OptionValue, Pos,
-    ProtoDiagnostic, ScalarKind, Syntax, MAX_FIELD_NUMBER,
+    join, kept, EnumInfo, FieldKind, FieldOption, Fld, Label, MapValueKind, Msg, OptionValue, Pos,
+    ProtoDiagnostic, Refused, ScalarKind, Syntax, Told, MAX_FIELD_NUMBER,
 };
 use crate::proto_wire::{self, Raw, WireError};
 
@@ -85,18 +84,30 @@ pub struct Tables {
 /// # Errors
 ///
 /// The first problem found (see the module documentation), naming the file it
-/// is in when it is in one.
+/// is in when it is in one, or a heap with no room for the tables
+/// ([`ProtoDiagnostic::is_no_room`]).
 // Out of line: it runs once per schema, in the crate that is built for size, and a caller that
 // is built for speed would take the whole reader in.
 #[inline(never)]
 pub fn read(bytes: &[u8]) -> Result<Tables, ProtoDiagnostic> {
-    check(Proto::Set, bytes, 0, 0).map_err(|e| {
-        ProtoDiagnostic::argument(sentence!["the bytes are not a FileDescriptorSet: ", e])
-    })?;
-    tables(bytes).map_err(|refused| *refused)
+    tables(bytes).map_err(ProtoDiagnostic::from)
+}
+
+/// The refusal of bytes that are no descriptor set, or the heap's where it had no room to tell it.
+#[cold]
+#[inline(never)]
+fn no_set(why: WireError) -> Refused {
+    match why.is_untold() {
+        true => Refused::NO_ROOM,
+        false => {
+            let told = try_sentence!["the bytes are not a FileDescriptorSet: ", why];
+            Refused::new(None, None, told)
+        }
+    }
 }
 
 fn tables(set: &[u8]) -> Result<Tables, Refused> {
+    check(Proto::Set, set, 0, 0).map_err(no_set)?;
     let mut reader = Reader::default();
     for file in runs(set, 1) {
         reader.file(file)?;
@@ -206,7 +217,8 @@ fn check(proto: Proto, bytes: &[u8], base: usize, depth: usize) -> Result<(), Wi
                 proto_wire::deeper(depth, from).and_then(|depth| check(inner, run, from, depth))
             }
         };
-        found.map_err(|e| e.inside(|| sentence!["google.protobuf.", proto.name(), ".", name]))?;
+        found
+            .map_err(|e| e.inside(|| try_sentence!["google.protobuf.", proto.name(), ".", name]))?;
     }
     Ok(())
 }
@@ -316,15 +328,6 @@ fn is_set(desc: &[u8], number: u64) -> bool {
     varint(desc, number).is_some_and(|v| v != 0)
 }
 
-/// `scope.name`, or `name` at the root.
-fn join(scope: &str, name: &str) -> String {
-    if scope.is_empty() {
-        String::from(name)
-    } else {
-        sentence![scope, ".", name]
-    }
-}
-
 // ---- the options a reader acts on ------------------------------------------
 
 /// What an option's value is written as.
@@ -398,20 +401,20 @@ const fn no_option(_: u64) -> Option<&'static str> {
 }
 
 /// The option `name` with the value `v`, valued as a `.proto` file writes it.
-fn option(name: String, v: u64, written: Written) -> FieldOption {
+fn option(name: Told, v: u64, written: Written) -> Result<FieldOption, Refused> {
     let word = match written {
         Written::Bool => Some(if v != 0 { "true" } else { "false" }),
         Written::Int => None,
         Written::Word(word) => word(as_int(v)),
     };
-    FieldOption {
-        name,
+    Ok(FieldOption {
+        name: name?,
         value: match word {
-            Some(word) => OptionValue::Ident(String::from(word)),
+            Some(word) => OptionValue::Ident(kept(word)?),
             None => OptionValue::Int(i128::from(as_int(v))),
         },
         value_pos: Pos::NOWHERE,
-    }
+    })
 }
 
 /// The options a reader acts on of the options message at `number` of `desc`, in the order of the
@@ -423,32 +426,30 @@ fn options_of(
     number: u64,
     plain: fn(u64) -> Option<&'static str>,
     extension: &str,
-) -> Vec<FieldOption> {
+) -> Result<Vec<FieldOption>, Refused> {
     let mut out = Vec::new();
     for (number, raw) in fields(run(desc, number).unwrap_or_default()) {
         match raw {
             Raw::Len(_, set) if number == NANOPB_EXTENSION => {
                 for (number, raw) in fields(set) {
                     if let (Raw::Varint(v), Some((key, written))) = (raw, nanopb_option(number)) {
-                        out.push(option(sentence!["(", extension, ").", key], v, written));
+                        let name = try_sentence!["(", extension, ").", key];
+                        push_heap_row(&mut out, option(name, v, written)?)?;
                     }
                 }
             }
             Raw::Varint(v) => {
                 if let Some(name) = plain(number) {
-                    out.push(option(String::from(name), v, Written::Bool));
+                    push_heap_row(&mut out, option(kept(name), v, Written::Bool)?)?;
                 }
             }
             _ => {}
         }
     }
-    out
+    Ok(out)
 }
 
 // ---- the reader -------------------------------------------------------------
-
-/// A refusal of the set on its way to the door, one word wide.
-type Refused = Box<ProtoDiagnostic>;
 
 /// The refusal of a file of the set for the sentence its pieces are.
 macro_rules! refusal {
@@ -498,7 +499,7 @@ impl<'d> Reader<'d> {
     #[inline(never)]
     fn refuse(&self, file: usize, text: &str, stated: &[Piece<'_>]) -> Refused {
         let name = self.files.get(file).map_or("", |f| f.name);
-        Box::new(ProtoDiagnostic::in_file(name, text_of(text, stated)))
+        Refused::new(Some(name), None, try_text_of(text, stated))
     }
 
     fn syntax_of(&self, file: usize) -> Syntax {
@@ -512,19 +513,19 @@ impl<'d> Reader<'d> {
     /// Take one `FileDescriptorProto`, refusing what this reader does not read.
     fn file(&mut self, desc: &'d [u8]) -> Result<(), Refused> {
         let Some(name) = text(desc, 1) else {
-            return Err(Box::new(ProtoDiagnostic::argument(
-                "a file of the descriptor set has no name",
-            )));
+            let told = kept("a file of the descriptor set has no name");
+            return Err(Refused::new(None, None, told));
         };
         let twice = self.holds_file(name);
         let file = self.files.len();
         // The file is in the table before it is judged, so a refusal names it as any other does.
-        self.files.push(FileIn {
+        let taken = FileIn {
             name,
             package: text(desc, 2).unwrap_or_default(),
             syntax: Syntax::Proto2,
             desc,
-        });
+        };
+        push_heap_row(&mut self.files, taken)?;
         if twice {
             return Err(refusal!(
                 self,
@@ -609,7 +610,7 @@ impl<'d> Reader<'d> {
         let full = self.full_name(named);
         match self.place_of(full) {
             Err(place) => {
-                self.names.insert(place, named);
+                insert_heap_row(&mut self.names, place, named)?;
                 Ok(())
             }
             Ok(_) => Err(refusal!(
@@ -657,19 +658,19 @@ impl<'d> Reader<'d> {
                 "\" has no name"
             ));
         };
-        let full = join(scope, name);
+        let full = join(scope, name)?;
         let message = MessageIn {
-            full_name: full.clone(),
+            full_name: kept(&full)?,
             file,
             parent,
             desc,
         };
         if run(desc, 7).is_some_and(|options| is_set(options, 7)) {
-            self.entries.push(message);
+            push_heap_row(&mut self.entries, message)?;
             return self.declare(file, Named::Entry(self.entries.len() - 1));
         }
         let at = self.messages.len();
-        self.messages.push(message);
+        push_heap_row(&mut self.messages, message)?;
         self.declare(file, Named::Message(at))?;
         for nested in runs(desc, 3) {
             self.register_message(file, &full, Some(at), nested)?;
@@ -691,7 +692,7 @@ impl<'d> Reader<'d> {
                 "\" has no name"
             ));
         };
-        let full_name = join(scope, name);
+        let full_name = join(scope, name)?;
         let mut values = Vec::new();
         for value in runs(desc, 2) {
             let (Some(name), Some(number)) = (text(value, 1), int(value, 2)) else {
@@ -703,13 +704,14 @@ impl<'d> Reader<'d> {
                     "\" has no name or no number"
                 ));
             };
-            values.push((String::from(name), i128::from(number)));
+            push_heap_row(&mut values, (kept(name)?, i128::from(number)))?;
         }
-        self.enums.push(EnumInfo {
+        let made = EnumInfo {
             full_name,
             syntax: self.syntax_of(file),
             values,
-        });
+        };
+        push_heap_row(&mut self.enums, made)?;
         self.declare(file, Named::Enum(self.enums.len() - 1))
     }
 
@@ -815,15 +817,15 @@ impl<'d> Reader<'d> {
 
     /// Link every message's fields and give up the tables.
     fn link(self) -> Result<Tables, Refused> {
-        let mut messages = Vec::with_capacity(self.messages.len());
+        let mut messages = heap_rows(self.messages.len())?;
         for m in &self.messages {
-            messages.push(self.link_message(m)?);
+            push_heap_row(&mut messages, self.link_message(m)?)?;
         }
-        let file_options = self
-            .files
-            .iter()
-            .map(|f| options_of(f.desc, 8, no_option, "nanopb_fileopt"))
-            .collect();
+        let mut file_options = heap_rows(self.files.len())?;
+        for f in &self.files {
+            let options = options_of(f.desc, 8, no_option, "nanopb_fileopt")?;
+            push_heap_row(&mut file_options, options)?;
+        }
         Ok(Tables {
             messages,
             enums: self.enums,
@@ -832,31 +834,32 @@ impl<'d> Reader<'d> {
     }
 
     fn link_message(&self, m: &MessageIn<'d>) -> Result<Msg, Refused> {
-        let (places, oneofs) = oneofs(m.desc);
-        let mut numbers = SortedVecSet::new();
+        let (places, oneofs) = oneofs(m.desc)?;
+        let mut numbers = Vec::new();
         let mut fields = Vec::new();
         for desc in runs(m.desc, 2) {
-            fields.push(self.link_field(m, desc, &mut numbers, &places)?);
+            let field = self.link_field(m, desc, &mut numbers, &places)?;
+            push_heap_row(&mut fields, field)?;
         }
         Ok(Msg::new(
-            m.full_name.clone(),
+            kept(&m.full_name)?,
             m.file,
             m.parent,
             self.syntax_of(m.file),
             fields,
             oneofs,
-            options_of(m.desc, 7, message_option, "nanopb_msgopt"),
+            options_of(m.desc, 7, message_option, "nanopb_msgopt")?,
         ))
     }
 
-    /// The field `desc` of `m`, whose fields read before it have the `numbers` and whose oneofs
-    /// are at `places` among those the text declares.
+    /// The field `desc` of `m`, whose fields read before it have the `numbers`, kept sorted, and
+    /// whose oneofs are at `places` among those the text declares.
     #[inline(never)]
     fn link_field(
         &self,
         m: &MessageIn<'d>,
         desc: &[u8],
-        numbers: &mut SortedVecSet<u64>,
+        numbers: &mut Vec<u64>,
         places: &[Option<usize>],
     ) -> Result<Fld, Refused> {
         let file = m.file;
@@ -869,15 +872,19 @@ impl<'d> Reader<'d> {
                 "\" has no name"
             ));
         };
-        let full = join(&m.full_name, name);
+        let full = join(&m.full_name, name)?;
         let refuse = |what: &str| refusal!(self, file, "the field \"", full, "\" ", what);
         let number = match int(desc, 3).and_then(|n| u64::try_from(n).ok()) {
             Some(n @ 1..=MAX_FIELD_NUMBER) => n,
             _ => {
-                return Err(refuse(&sentence![
-                    "has no number from 1 to ",
+                return Err(refusal!(
+                    self,
+                    file,
+                    "the field \"",
+                    full,
+                    "\" has no number from 1 to ",
                     MAX_FIELD_NUMBER
-                ]))
+                ))
             }
         };
         if (19_000..=19_999).contains(&number) {
@@ -885,12 +892,19 @@ impl<'d> Reader<'d> {
                 "has a number in 19000 through 19999, which the protocol buffer library reserves",
             ));
         }
-        if !numbers.insert(number) {
-            return Err(refuse(&sentence![
-                "has the number ",
-                number,
-                ", which another field of the message has"
-            ]));
+        match numbers.binary_search(&number) {
+            Err(place) => insert_heap_row(numbers, place, number)?,
+            Ok(_) => {
+                return Err(refusal!(
+                    self,
+                    file,
+                    "the field \"",
+                    full,
+                    "\" has the number ",
+                    number,
+                    ", which another field of the message has"
+                ))
+            }
         }
         let Some(ty) = int(desc, 5) else {
             return Err(refuse("has no type"));
@@ -900,11 +914,15 @@ impl<'d> Reader<'d> {
             Some(o) => match usize::try_from(o).ok().and_then(|o| places.get(o)) {
                 Some(place) => *place,
                 None => {
-                    return Err(refuse(&sentence![
-                        "names the oneof ",
+                    return Err(refusal!(
+                        self,
+                        file,
+                        "the field \"",
+                        full,
+                        "\" names the oneof ",
                         o,
                         ", which the message has not"
-                    ]))
+                    ))
                 }
             },
         };
@@ -931,19 +949,28 @@ impl<'d> Reader<'d> {
                             Label::Optional
                         }
                     }
-                    Some(other) => return Err(refuse(&sentence!["has the unknown label ", other])),
+                    Some(other) => {
+                        return Err(refusal!(
+                            self,
+                            file,
+                            "the field \"",
+                            full,
+                            "\" has the unknown label ",
+                            other
+                        ))
+                    }
                     None => return Err(refuse("has no label")),
                 };
                 (kind, label)
             }
         };
         Ok(Fld::new(
-            String::from(name),
+            kept(name)?,
             number,
             kind,
             label,
             oneof,
-            options_of(desc, 8, field_option, "nanopb"),
+            options_of(desc, 8, field_option, "nanopb")?,
         ))
     }
 }
@@ -953,8 +980,11 @@ impl<'d> Reader<'d> {
 ///
 /// The oneof `protoc` makes for each proto3 `optional` field is not one the text declares, and is
 /// nowhere: the text reader gives such a field presence and no oneof.
-fn oneofs(desc: &[u8]) -> (Vec<Option<usize>>, Vec<String>) {
-    let mut places: Vec<Option<usize>> = runs(desc, 8).map(|_| Some(0)).collect();
+fn oneofs(desc: &[u8]) -> Result<(Vec<Option<usize>>, Vec<String>), Refused> {
+    let mut places: Vec<Option<usize>> = Vec::new();
+    for _ in runs(desc, 8) {
+        push_heap_row(&mut places, Some(0))?;
+    }
     for field in runs(desc, 2).filter(|f| is_set(f, 17)) {
         let made = int(field, 9).and_then(|o| usize::try_from(o).ok());
         if let Some(place) = made.and_then(|o| places.get_mut(o)) {
@@ -965,10 +995,10 @@ fn oneofs(desc: &[u8]) -> (Vec<Option<usize>>, Vec<String>) {
     for (place, oneof) in places.iter_mut().zip(runs(desc, 8)) {
         if let Some(at) = place {
             *at = names.len();
-            names.push(String::from(text(oneof, 1).unwrap_or_default()));
+            push_heap_row(&mut names, kept(text(oneof, 1).unwrap_or_default())?)?;
         }
     }
-    (places, names)
+    Ok((places, names))
 }
 
 /// The scalar a `FieldDescriptorProto.Type` value is, if it is one.

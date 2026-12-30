@@ -43,24 +43,22 @@
 //! threads, one call at a time. `_new` makes an owned handle, every door that uses one takes the
 //! loan, and `_drop` releases it and leaves the gravestone.
 
-use alloc::borrow::ToOwned;
-use alloc::boxed::Box;
 use alloc::ffi::CString;
-use alloc::string::{String, ToString};
-use alloc::sync::Arc;
+use alloc::string::String;
 use core::ffi::{c_char, c_void, CStr};
 use core::mem::{align_of, size_of};
+use core::ptr::NonNull;
 
 use crate::lent::Lent;
 use wz_app_frame::message_payload::{Entry, Given, Got, Payload, Refusal, Storage, Wanted};
 use wz_app_frame::proto_decode::SchemaSet;
 use wz_app_frame::proto_types::ProtoDiagnostic;
 use wz_app_frame::proto_write::Narrowing;
+use wz_session_core::bounded::heap_c_string;
+use wz_session_core::kept::Shared;
 
 use crate::abi::z_owned_string_t;
-use crate::e2e::{
-    adopt, behind, bytes_arg, clear_refusal, free_held, locked, utf8_arg, write_refusal,
-};
+use crate::e2e::{adopt, behind, bytes_arg, clear_refusal, free_held, locked, utf8_arg};
 use crate::ffi::{guard_val, guarded};
 use crate::message_catalog::{
     zext_loaned_message_catalog_t, zext_message_catalog_get_entry, zext_message_entry_t,
@@ -68,7 +66,7 @@ use crate::message_catalog::{
 use crate::option_defaults::{defaults, write_defaults, Defaults};
 #[cfg(feature = "proto-text")]
 use crate::proto_file::{proto_files, zext_proto_file_t};
-use crate::refusal_slot::tell_refusal;
+use crate::refusal_slot::{refuse_document, tell_refusal};
 use crate::result::{
     ZResult, ZEXT_ERR_PAYLOAD_ABSENT, ZEXT_ERR_PAYLOAD_PATH, ZEXT_ERR_PAYLOAD_RANGE,
     ZEXT_ERR_PAYLOAD_TYPE, ZEXT_ERR_PAYLOAD_WIRE, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
@@ -234,23 +232,18 @@ impl Storage for ProgramStore {
 /// What a payload handle holds: the payload over its schema in the program's storage, the key its
 /// catalog message is put on, and the sentence of the last refused call.
 struct Held {
-    payload: Payload<Arc<SchemaSet>, ProgramStore>,
+    payload: Payload<Shared<SchemaSet>, ProgramStore>,
     key_expr: CString,
 }
 
-/// The schema behind a loaned handle; `None` for a null pointer or the gravestone.
+/// A share of the schema behind a loaned handle; `None` for a null pointer or the gravestone.
 ///
 /// # Safety
 /// `this_` is null or a loaned schema of this library.
-unsafe fn schema_of<'a>(this_: *const zext_loaned_payload_schema_t) -> Option<&'a Arc<SchemaSet>> {
-    if this_.is_null() {
-        return None;
-    }
-    let handle = (*this_).handle;
-    if handle.is_null() {
-        return None;
-    }
-    Some(&*handle.cast::<Arc<SchemaSet>>())
+unsafe fn schema_of(this_: *const zext_loaned_payload_schema_t) -> Option<Shared<SchemaSet>> {
+    let handle = NonNull::new((*NonNull::new(this_.cast_mut())?.as_ptr()).handle)?;
+    // The handle's own share is held for the call, as the program drops no schema it lends.
+    Some(Shared::another_of(handle.cast()))
 }
 
 /// The handle word of a loaned payload.
@@ -301,11 +294,12 @@ unsafe fn not_encoded(refusal: *mut z_owned_string_t, why: Refusal) -> ZResult {
     answer(refusal, Err(why))
 }
 
-/// A refusal for a value read as one kind and found another, which the reader never gives.
-fn other_kind(path: &str) -> Refusal {
+/// A refusal for a value read as one kind and found another, which the reader never gives. A door
+/// tells the rule's sentence, so its texts are empty.
+fn other_kind() -> Refusal {
     Refusal::Type {
-        path: String::from(path),
-        reason: String::from("the value read is not of the kind asked for"),
+        path: String::new(),
+        reason: String::new(),
     }
 }
 
@@ -368,14 +362,15 @@ unsafe fn get_at<T: Copy>(
         let read = held
             .payload
             .get(path, wanted)
-            .and_then(|got| take(got).ok_or_else(|| other_kind(path)));
+            .and_then(|got| take(got).ok_or_else(|| other_kind()));
         // `out` is not null, and the caller's contract makes it writable.
         let outcome = read.map(|value| *out = value);
         answer(refusal, outcome)
     })
 }
 
-/// Write a schema the reader read to `this_`, or its diagnostic to `refusal`.
+/// Write a schema the reader read to `this_`, or its diagnostic to `refusal`: the code of a heap
+/// with no room for either, and no diagnostic, when that is why.
 ///
 /// # Safety
 /// `this_` is writable and holds the gravestone; `refusal` is null or writable.
@@ -386,13 +381,13 @@ unsafe fn adopt_schema(
 ) -> ZResult {
     match read {
         Ok(schema) => {
-            (*this_).handle = Box::into_raw(Box::new(Arc::new(schema))).cast::<c_void>();
+            let Ok(shared) = Shared::try_boxed(schema) else {
+                return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+            };
+            (*this_).handle = Shared::into_raw(shared).as_ptr().cast();
             Z_OK
         }
-        Err(why) => {
-            write_refusal(refusal, &why.to_string());
-            Z_ERR_CONFIG_INVALID_VALUE
-        }
+        Err(why) => refuse_document(refusal, "", &why, why.is_no_room()),
     }
 }
 
@@ -404,7 +399,8 @@ unsafe fn adopt_schema(
 /// the file when the problem is in one.
 ///
 /// Returns `Z_OK`; `Z_ERR_NULL` for a null `this_`, or a null `bytes` with a length;
-/// `_Z_ERR_CONFIG_INVALID_VALUE` for bytes the descriptor reader refuses.
+/// `_Z_ERR_CONFIG_INVALID_VALUE` for bytes the descriptor reader refuses;
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the schema or for the reason.
 ///
 /// # Safety
 /// `this_` is null or writable; `bytes` is null or readable for `len` bytes; `refusal` is null or
@@ -442,7 +438,8 @@ pub unsafe extern "C" fn zext_payload_schema_from_descriptor_set(
 ///
 /// Returns `Z_OK`; `Z_ERR_NULL` for a null `this_`, a null `files` with a count, or a file with a
 /// null name or text; `Z_EINVAL` for a name or a text that is not UTF-8;
-/// `_Z_ERR_CONFIG_INVALID_VALUE` for files the schema reader refuses.
+/// `_Z_ERR_CONFIG_INVALID_VALUE` for files the schema reader refuses;
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the schema or for the reason.
 ///
 /// # Safety
 /// `this_` is null or writable; `files` is null or readable for `file_count` entries, each holding
@@ -507,7 +504,9 @@ pub unsafe extern "C" fn zext_payload_schema_drop(this_: *mut zext_moved_payload
 /// # Safety
 /// `handle` is a live handle of the type, let go of once.
 unsafe fn free_schema(handle: *mut c_void) {
-    drop(Box::from_raw(handle.cast::<Arc<SchemaSet>>()));
+    if let Some(schema) = NonNull::new(handle) {
+        drop(Shared::<SchemaSet>::from_raw(schema.cast()));
+    }
 }
 
 crate::abi::impl_type_facts!(
@@ -599,8 +598,9 @@ pub unsafe extern "C" fn zext_message_payload_storage_size(
 /// Returns `Z_OK`; `Z_EINVAL` for a message the catalog does not have; `Z_EINVAL` for a name
 /// that is not UTF-8; `_Z_ERR_CONFIG_INVALID_VALUE` for a name the schema has no message of, a
 /// storage shorter than `zext_message_payload_storage_size` gives, or a size that overflows;
-/// `Z_ERR_NULL` for a null `this_`, `catalog`, `schema`, `message` or `options`, a null storage
-/// of a size, or a gravestone.
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the payload; `Z_ERR_NULL` for a
+/// null `this_`, `catalog`, `schema`, `message` or `options`, a null storage of a size, or a
+/// gravestone.
 ///
 /// # Safety
 /// `this_` is null or writable; `catalog` is null or a loaned catalog; `schema` is null or a loaned
@@ -628,7 +628,9 @@ pub unsafe extern "C" fn zext_message_payload_new(
         if found != Z_OK {
             return found;
         }
-        let key_expr = CStr::from_ptr(entry.key_expr).to_owned();
+        let Some(key_expr) = heap_c_string(CStr::from_ptr(entry.key_expr).to_bytes()) else {
+            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        };
         let Some(schema) = schema_of(schema) else {
             return Z_ERR_NULL;
         };
@@ -662,7 +664,7 @@ pub unsafe extern "C" fn zext_message_payload_new(
             }
         };
         let held = Held {
-            payload: Payload::over(Arc::clone(schema), message, Narrowing::Type, store),
+            payload: Payload::over(schema, message, Narrowing::Type, store),
             key_expr,
         };
         adopt(&mut (*this_).handle, held)
@@ -996,7 +998,7 @@ pub unsafe extern "C" fn zext_message_payload_get_string(
         at_path(this_, path, |held, path| {
             let read = match held.payload.get(path, Wanted::Text) {
                 Ok(Got::Text(text)) => Ok(text.as_bytes()),
-                Ok(_) => Err(other_kind(path)),
+                Ok(_) => Err(other_kind()),
                 Err(why) => Err(why),
             };
             copy_out(refusal, read, true, out.cast::<u8>(), capacity, len)
@@ -1030,7 +1032,7 @@ pub unsafe extern "C" fn zext_message_payload_get_bytes(
         at_path(this_, path, |held, path| {
             let read = match held.payload.get(path, Wanted::Bytes) {
                 Ok(Got::Bytes(bytes)) => Ok(bytes),
-                Ok(_) => Err(other_kind(path)),
+                Ok(_) => Err(other_kind()),
                 Err(why) => Err(why),
             };
             copy_out(refusal, read, false, out, capacity, len)

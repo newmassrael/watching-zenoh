@@ -25,12 +25,10 @@
 use core::ffi::{c_char, c_void};
 
 use crate::abi::z_owned_string_t;
-use crate::e2e::{
-    adopt_in, behind, bytes_arg, clear_refusal, free_held, locked, utf8_arg, write_refusal,
-};
+use crate::e2e::{adopt_in, behind, bytes_arg, clear_refusal, free_held, locked, utf8_arg};
 use crate::ffi::{guard_val, guarded};
 use crate::option_defaults::write_defaults;
-use crate::refusal_slot::tell_refusal;
+use crate::refusal_slot::{tell_refusal, write_refusal};
 use crate::result::ZResult;
 use crate::sized::{Out, SizedOut};
 use crate::sized_in::{read_in, SizedIn};

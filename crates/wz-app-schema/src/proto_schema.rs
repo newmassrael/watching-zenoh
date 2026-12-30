@@ -116,21 +116,21 @@
 //! over, is a thousand paths from a ten-line file), so a [`NameSink`] that
 //! writes its names somewhere bounds how many it takes and refuses past that.
 
-use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem;
 
-use wz_session_core::sentence;
+use wz_session_core::bounded::{heap_rows, push_heap_row, push_heap_text, CapacityFull};
 use wz_session_core::sorted_vec::SortedVecMap;
-use wz_session_core::text_out::{self, Piece};
+use wz_session_core::text_out::{try_text_of, Piece};
+use wz_session_core::{sentence, try_sentence};
 
 use crate::proto_lex::Pos;
 use crate::proto_parse::{
     parse_file, EnumDecl, ExtendDecl, FieldDecl, FieldOption, FieldType, FileAst, Import,
     ImportKind, MessageDecl, Syntax, TypeName, ValueType, MAX_FIELD_NUMBER,
 };
-use crate::proto_types::{Blocker, BlockerKind, Target};
+use crate::proto_types::{join, kept, Blocker, BlockerKind, Refused, Target, Told};
 pub use crate::proto_types::{
     EnumInfo, FieldKind, FileOptions, Fld, LinkedTypes, MapValueKind, Msg, ProtoDiagnostic,
 };
@@ -173,6 +173,11 @@ pub trait NameSink {
 ///
 /// The diagnostic, at the first byte that is not UTF-8.
 pub fn text_of<'a>(name: &str, bytes: &'a [u8]) -> Result<&'a str, ProtoDiagnostic> {
+    utf8(name, bytes).map_err(ProtoDiagnostic::from)
+}
+
+/// [`text_of`], its refusal one word wide.
+fn utf8<'a>(name: &str, bytes: &'a [u8]) -> Result<&'a str, Refused> {
     match core::str::from_utf8(bytes) {
         Ok(text) => Ok(text),
         Err(e) => {
@@ -184,20 +189,18 @@ pub fn text_of<'a>(name: &str, bytes: &'a [u8]) -> Result<&'a str, ProtoDiagnost
                 .iter()
                 .rposition(|&b| b == b'\n')
                 .map_or(0, |p| p + 1);
-            Err(ProtoDiagnostic::at(
-                name,
-                Pos {
-                    line: line as u32,
-                    col: (valid - line_start + 1) as u32,
-                },
-                "the file is not valid UTF-8",
+            let pos = Pos {
+                line: line as u32,
+                col: (valid - line_start + 1) as u32,
+            };
+            Err(Refused::new(
+                Some(name),
+                Some(pos),
+                kept("the file is not valid UTF-8"),
             ))
         }
     }
 }
-
-/// A refusal on its way to the door, one word wide.
-type Refused = Box<ProtoDiagnostic>;
 
 /// The refusal at a place of a file that was handed over, for the sentence the pieces after it
 /// make.
@@ -291,13 +294,13 @@ struct FileRead {
     /// The files whose symbols it can name: itself, its direct
     /// imports, and what they export.
     visible: Vec<usize>,
-    /// Its own `option` statements, in the order written.
-    options: Vec<FieldOption>,
 }
 
 pub struct Linker<'f, 'a> {
     files: &'f [ProtoFile<'a>],
     read: Vec<FileRead>,
+    /// Each file's own `option` statements, in the order written.
+    options: Vec<Vec<FieldOption>>,
     symbols: SortedVecMap<String, Symbol>,
     pub msgs: Vec<Msg>,
     pub enums: Vec<EnumInfo>,
@@ -320,7 +323,7 @@ impl<'f, 'a> Linker<'f, 'a> {
                 " file(s) given"
             ]));
         }
-        Self::over(files, root_file, 1).map_err(|refused| *refused)
+        Self::over(files, root_file, 1).map_err(ProtoDiagnostic::from)
     }
 
     /// Check the arguments and read EVERY file given, each with what it imports,
@@ -328,7 +331,7 @@ impl<'f, 'a> Linker<'f, 'a> {
     /// returned. For a question that has no root message (which messages the
     /// files declare), so that a file nothing imports is read too.
     pub fn read_all(files: &'f [ProtoFile<'a>]) -> Result<Self, ProtoDiagnostic> {
-        Self::over(files, 0, files.len()).map_err(|refused| *refused)
+        Self::over(files, 0, files.len()).map_err(ProtoDiagnostic::from)
     }
 
     /// The type tables a link produced and each file's own options, given up by
@@ -336,11 +339,7 @@ impl<'f, 'a> Linker<'f, 'a> {
     /// message after the files are gone, and what a writer that narrows by the
     /// nanopb options reads them from (`wz_app_frame::proto_decode::SchemaSet`).
     pub fn into_types(self) -> (Vec<Msg>, Vec<EnumInfo>, Vec<Vec<FieldOption>>) {
-        let mut options = Vec::with_capacity(self.read.len());
-        for file in self.read {
-            options.push(file.options);
-        }
-        (self.msgs, self.enums, options)
+        (self.msgs, self.enums, self.options)
     }
 
     /// The names of the schema, taken out of a linker that is done linking: what is left answers no
@@ -358,7 +357,8 @@ impl<'f, 'a> Linker<'f, 'a> {
     fn over(files: &'f [ProtoFile<'a>], first: usize, count: usize) -> Result<Self, Refused> {
         let mut linker = Linker {
             files,
-            read: Vec::with_capacity(files.len()),
+            read: heap_rows(files.len())?,
+            options: heap_rows(files.len())?,
             symbols: SortedVecMap::new(),
             msgs: Vec::new(),
             enums: Vec::new(),
@@ -366,13 +366,15 @@ impl<'f, 'a> Linker<'f, 'a> {
         };
         for (i, f) in files.iter().enumerate() {
             if linker.file_named(f.name) != Some(i) {
-                return Err(Box::new(ProtoDiagnostic::argument(sentence![
+                let told = try_sentence![
                     "two files are named `",
                     f.name,
                     "`: imports are resolved by name, so each name can stand for one file"
-                ])));
+                ];
+                return Err(Refused::new(None, None, told));
             }
-            linker.read.push(FileRead::default());
+            push_heap_row(&mut linker.read, FileRead::default())?;
+            push_heap_row(&mut linker.options, Vec::new())?;
         }
         let mut chain = Vec::new();
         for file in first..first.saturating_add(count) {
@@ -444,7 +446,7 @@ fn root_called(
 
 impl FileOptions for Linker<'_, '_> {
     fn options_of_file(&self, file: usize) -> &[FieldOption] {
-        self.read.get(file).map_or(&[][..], |f| &f.options)
+        self.options.get(file).map_or(&[][..], Vec::as_slice)
     }
 }
 
@@ -472,17 +474,20 @@ impl<'a> Linker<'_, 'a> {
     #[cold]
     #[inline(never)]
     fn refused(&self, file: usize, pos: Pos, text: &str, stated: &[Piece<'_>]) -> Refused {
-        Box::new(ProtoDiagnostic::at(
-            self.name_of(file),
-            pos,
-            text_out::text_of(text, stated),
-        ))
+        Refused::new(
+            Some(self.name_of(file)),
+            Some(pos),
+            try_text_of(text, stated),
+        )
     }
 
     /// The syntax tree of the file `idx`.
     fn parsed(&self, idx: usize) -> Result<FileAst, Refused> {
-        let text = text_of(self.name_of(idx), self.files[idx].text).map_err(Box::new)?;
-        parse_file(text).map_err(|e| refused_in!(self, idx, e.pos, e.reason))
+        let text = utf8(self.name_of(idx), self.files[idx].text)?;
+        parse_file(text).map_err(|refused| match refused.told() {
+            Some(e) => Refused::new(Some(self.name_of(idx)), Some(e.pos), Ok(e.reason)),
+            None => Refused::NO_ROOM,
+        })
     }
 
     /// Parse `idx`, load what it imports, then link it -- the order `protoc`
@@ -493,14 +498,15 @@ impl<'a> Linker<'_, 'a> {
             return Ok(());
         }
         self.read[idx].state = State::Loading;
-        chain.push(idx);
+        push_heap_row(chain, idx)?;
         let mut ast = self.parsed(idx)?;
         self.read[idx].imports = mem::take(&mut ast.imports);
 
         // What this file's importers will be able to see, and what this file
         // itself can: `import public` re-exports, a plain `import` does not.
-        let mut exports = alloc::vec![idx];
-        let mut visible = alloc::vec![idx];
+        let (mut exports, mut visible) = (Vec::new(), Vec::new());
+        see(&mut exports, &[idx])?;
+        see(&mut visible, &[idx])?;
         let mut at = 0;
         while let Some(import) = self.read[idx].imports.get(at) {
             let Some(target) = self.file_named(&import.path) else {
@@ -543,18 +549,18 @@ impl<'a> Linker<'_, 'a> {
             let public = import.kind == ImportKind::Public;
             self.load(target, chain)?;
             let exported = &self.read[target].exports;
-            see(&mut visible, exported);
+            see(&mut visible, exported)?;
             if public {
-                see(&mut exports, exported);
+                see(&mut exports, exported)?;
             }
             at += 1;
         }
 
         let file = &mut self.read[idx];
         file.syntax = ast.syntax;
-        file.options = mem::take(&mut ast.options);
         file.exports = exports;
         file.visible = visible;
+        self.options[idx] = mem::take(&mut ast.options);
         self.link_file(idx, ast)?;
         self.read[idx].state = State::Done;
         let left = chain.pop();
@@ -570,11 +576,15 @@ impl<'a> Linker<'_, 'a> {
     #[inline(never)]
     fn cycle(&self, start: usize, chain: &[usize]) -> Refused {
         let from = chain.iter().position(|&f| f == start).unwrap_or(0);
-        let mut names = String::new();
-        for &file in chain.get(from..).unwrap_or(chain) {
-            names.push_str(self.name_of(file));
-            names.push_str(" -> ");
-        }
+        let told = || -> Told {
+            let mut told = kept("file recursively imports itself: ")?;
+            for &file in chain.get(from..).unwrap_or(chain) {
+                push_heap_text(&mut told, self.name_of(file))?;
+                push_heap_text(&mut told, " -> ")?;
+            }
+            push_heap_text(&mut told, self.name_of(start))?;
+            Ok(told)
+        };
         let next = chain.get(from + 1).copied().unwrap_or(start);
         let wanted = self.name_of(next);
         let site = self.read[start]
@@ -582,14 +592,7 @@ impl<'a> Linker<'_, 'a> {
             .iter()
             .find(|import| import.path == wanted)
             .map_or(Pos { line: 1, col: 1 }, |import| import.pos);
-        refused_in!(
-            self,
-            start,
-            site,
-            "file recursively imports itself: ",
-            names,
-            self.name_of(start)
-        )
+        Refused::new(Some(self.name_of(start)), Some(site), told())
     }
 
     // ---- symbols ----------------------------------------------------------
@@ -598,6 +601,7 @@ impl<'a> Linker<'_, 'a> {
     #[inline(never)]
     fn declare(&mut self, full: String, kind: Kind, file: usize, pos: Pos) -> Result<(), Refused> {
         let Some(prev) = self.find(&full) else {
+            self.symbols.make_room()?;
             self.symbols.insert(full, Symbol { kind, file });
             return Ok(());
         };
@@ -636,17 +640,18 @@ impl<'a> Linker<'_, 'a> {
     /// Register one enum: its own name, then its values as siblings.
     #[inline(never)]
     fn declare_enum(&mut self, scope: &str, e: &mut EnumDecl, file: usize) -> Result<(), Refused> {
-        let full_name = join(scope, &e.name.name);
+        let full_name = join(scope, &e.name.name)?;
         let kind = Kind::Enum(self.enums.len());
-        self.declare(full_name.clone(), kind, file, e.name.pos)?;
+        self.declare(kept(&full_name)?, kind, file, e.name.pos)?;
         for ((name, _), pos) in e.values.iter().zip(&e.placed) {
-            self.declare(join(scope, name), Kind::EnumValue, file, *pos)?;
+            self.declare(join(scope, name)?, Kind::EnumValue, file, *pos)?;
         }
-        self.enums.push(EnumInfo {
+        let made = EnumInfo {
             full_name,
             syntax: self.read[file].syntax,
             values: mem::take(&mut e.values),
-        });
+        };
+        push_heap_row(&mut self.enums, made)?;
         Ok(())
     }
 
@@ -661,19 +666,19 @@ impl<'a> Linker<'_, 'a> {
         m: &mut MessageDecl,
         file: usize,
     ) -> Result<(), Refused> {
-        let full = join(scope, &m.name.name);
+        let full = join(scope, &m.name.name)?;
         let idx = self.msgs.len();
-        self.declare(full.clone(), Kind::Message(idx), file, m.name.pos)?;
-        let mut oneofs = Vec::with_capacity(m.oneofs.len());
+        self.declare(kept(&full)?, Kind::Message(idx), file, m.name.pos)?;
+        let mut oneofs = heap_rows(m.oneofs.len())?;
         for o in &mut m.oneofs {
-            self.declare(join(&full, &o.name), Kind::Oneof, file, o.pos)?;
-            oneofs.push(mem::take(&mut o.name));
+            self.declare(join(&full, &o.name)?, Kind::Oneof, file, o.pos)?;
+            push_heap_row(&mut oneofs, mem::take(&mut o.name))?;
         }
         for f in &m.fields {
-            self.declare(join(&full, &f.name.name), Kind::Field, file, f.name.pos)?;
+            self.declare(join(&full, &f.name.name)?, Kind::Field, file, f.name.pos)?;
         }
-        self.msgs.push(Msg {
-            full_name: full.clone(),
+        let made = Msg {
+            full_name: kept(&full)?,
             file,
             parent,
             syntax: self.read[file].syntax,
@@ -682,7 +687,8 @@ impl<'a> Linker<'_, 'a> {
             docs: mem::take(&mut m.docs),
             options: mem::take(&mut m.options),
             blockers: Vec::new(),
-        });
+        };
+        push_heap_row(&mut self.msgs, made)?;
         for n in &mut m.nested {
             self.declare_message(&full, Some(idx), n, file)?;
         }
@@ -697,11 +703,11 @@ impl<'a> Linker<'_, 'a> {
         let mut package = String::new();
         if let Some(p) = &ast.package {
             for part in p.name.split('.') {
-                package = join(&package, part);
-                self.declare(package.clone(), Kind::Package, file, p.pos)?;
+                package = join(&package, part)?;
+                self.declare(kept(&package)?, Kind::Package, file, p.pos)?;
             }
         }
-        self.read[file].package = package.clone();
+        self.read[file].package = kept(&package)?;
         let mut linked = self.msgs.len();
         for m in &mut ast.messages {
             self.declare_message(&package, None, m, file)?;
@@ -710,7 +716,7 @@ impl<'a> Linker<'_, 'a> {
             self.declare_enum(&package, e, file)?;
         }
         for s in &ast.services {
-            self.declare(join(&package, &s.name), Kind::Service, file, s.pos)?;
+            self.declare(join(&package, &s.name)?, Kind::Service, file, s.pos)?;
         }
 
         for m in &mut ast.messages {
@@ -735,26 +741,26 @@ impl<'a> Linker<'_, 'a> {
     /// dotted name is then looked for inside what was found, with no turning
     /// back. A symbol of the right name that a name cannot descend into is
     /// stepped over, and so, under [`Want::Type`], is one that is not a type.
-    fn lookup(&self, name: &str, relative_to: &str, want: Want) -> Option<Symbol> {
+    fn lookup(&self, name: &str, relative_to: &str, want: Want) -> Result<Option<Symbol>, Refused> {
         if let Some(absolute) = name.strip_prefix('.') {
-            return self.find(absolute);
+            return Ok(self.find(absolute));
         }
         let first = name.split('.').next().unwrap_or(name);
         let mut scope = relative_to;
         loop {
             match scope.rsplit_once('.') {
-                None => return self.find(name),
+                None => return Ok(self.find(name)),
                 Some((outer, _)) => scope = outer,
             }
-            let Some(sym) = self.find(&join(scope, first)) else {
+            let Some(sym) = self.find(&join(scope, first)?) else {
                 continue;
             };
             if first.len() != name.len() {
                 if sym.kind.is_aggregate() {
-                    return self.find(&join(scope, name));
+                    return Ok(self.find(&join(scope, name)?));
                 }
             } else if want == Want::Extendee || sym.kind.is_type() {
-                return Some(sym);
+                return Ok(Some(sym));
             }
         }
     }
@@ -781,7 +787,7 @@ impl<'a> Linker<'_, 'a> {
         want: Want,
     ) -> Result<MapValueKind, Refused> {
         let TypeName { text, pos } = written;
-        let Some(sym) = self.lookup(text, relative_to, want) else {
+        let Some(sym) = self.lookup(text, relative_to, want)? else {
             return Err(refused_in!(
                 self,
                 file,
@@ -840,21 +846,23 @@ impl<'a> Linker<'_, 'a> {
         file: usize,
     ) -> Result<(), Refused> {
         for e in extends {
-            let first = join(scope, e.first_field());
+            let first = join(scope, e.first_field())?;
             let extended = self.resolve(file, &first, &e.extendee, Want::Extendee)?;
             if let MapValueKind::Message(target) = extended {
-                self.msgs[target].blockers.push(Blocker {
+                let blocker = Blocker {
                     file,
                     pos: e.pos,
                     kind: BlockerKind::Extend,
-                });
+                };
+                push_heap_row(&mut self.msgs[target].blockers, blocker)?;
             }
             // The block's fields are extensions declared in `scope`; an option that
             // names one is told where it is declared by this record.
             for name in &e.fields {
                 let kind = Kind::Field;
+                self.extensions.make_room()?;
                 self.extensions
-                    .get_or_insert_with(join(scope, name), || Symbol { kind, file });
+                    .get_or_insert_with(join(scope, name)?, || Symbol { kind, file });
             }
         }
         Ok(())
@@ -886,7 +894,11 @@ impl<'a> Linker<'_, 'a> {
         }
         let mut scope = self.msgs[msg].full_name.as_str();
         loop {
-            if let Some(extension) = found(join(scope, inner)) {
+            let name = match scope {
+                "" => String::from(inner),
+                scope => sentence![scope, ".", inner],
+            };
+            if let Some(extension) = found(name) {
                 return Some(extension);
             }
             match scope.rsplit_once('.') {
@@ -908,7 +920,7 @@ impl<'a> Linker<'_, 'a> {
     ) -> Result<(), Refused> {
         let idx = *next;
         *next += 1;
-        let full = self.msgs[idx].full_name.clone();
+        let full = kept(&self.msgs[idx].full_name)?;
         // The highest number so far: one above it is not used already.
         let mut highest = 0;
         for f in &mut m.fields {
@@ -983,7 +995,7 @@ impl<'a> Linker<'_, 'a> {
             }
             highest = highest.max(number);
             let (target, kind, ty_pos) = self.link_type(idx, &full, f, file)?;
-            self.msgs[idx].fields.push(Fld {
+            let linked = Fld {
                 name: mem::take(&mut f.name.name),
                 number,
                 target,
@@ -993,7 +1005,8 @@ impl<'a> Linker<'_, 'a> {
                 oneof: f.oneof,
                 options: mem::take(&mut f.options),
                 docs: mem::take(&mut f.docs),
-            });
+            };
+            push_heap_row(&mut self.msgs[idx].fields, linked)?;
         }
 
         for n in &mut m.nested {
@@ -1034,25 +1047,24 @@ impl<'a> Linker<'_, 'a> {
                 let Some(Symbol {
                     kind: Kind::Message(target),
                     ..
-                }) = self.find(&join(full, group))
+                }) = self.find(&join(full, group)?)
                 else {
-                    return Err(Box::new(ProtoDiagnostic::in_file(
-                        self.name_of(file),
-                        "internal: group message not registered",
-                    )));
+                    let told = kept("internal: group message not registered");
+                    return Err(Refused::new(Some(self.name_of(file)), None, told));
                 };
-                self.msgs[idx].blockers.push(Blocker {
+                let blocker = Blocker {
                     file,
                     pos: f.ty_pos,
-                    kind: BlockerKind::Group(group.clone()),
-                });
+                    kind: BlockerKind::Group(kept(group)?),
+                };
+                push_heap_row(&mut self.msgs[idx].blockers, blocker)?;
                 return Ok((Target::Message(target), FieldKind::Group, f.ty_pos));
             }
         };
         let (value, pos) = match value {
             ValueType::Scalar(scalar) => (MapValueKind::Scalar(*scalar), f.ty_pos),
             ValueType::Named(written) => {
-                let field = join(full, &f.name.name);
+                let field = join(full, &f.name.name)?;
                 let held = self.resolve(file, &field, written, Want::Type)?;
                 (held, written.pos)
             }
@@ -1265,22 +1277,13 @@ impl<'a> Linker<'_, 'a> {
 }
 
 /// Add to `files` those of `more` it does not hold.
-fn see(files: &mut Vec<usize>, more: &[usize]) {
+fn see(files: &mut Vec<usize>, more: &[usize]) -> Result<(), CapacityFull<usize>> {
     for file in more {
         if !files.contains(file) {
-            files.push(*file);
+            push_heap_row(files, *file)?;
         }
     }
-}
-
-/// `scope.name`, or `name` at the root.
-#[inline(never)]
-fn join(scope: &str, name: &str) -> String {
-    if scope.is_empty() {
-        String::from(name)
-    } else {
-        sentence![scope, ".", name]
-    }
+    Ok(())
 }
 
 #[cfg(test)]

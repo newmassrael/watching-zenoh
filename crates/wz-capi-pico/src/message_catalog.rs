@@ -27,7 +27,8 @@ use alloc::vec::Vec;
 use core::ffi::{c_char, c_void, CStr};
 
 use wz_app_frame::message_catalog::{limits_lent, Catalog, LentRows};
-use wz_session_core::sentence;
+use wz_session_core::bounded::{heap_box, heap_c_string, heap_rows, push_heap_row};
+use wz_session_core::try_sentence;
 
 use crate::abi::z_owned_string_t;
 use crate::ffi::{guard_val, guarded};
@@ -37,12 +38,18 @@ use crate::ffi::{guard_val, guarded};
     feature = "e2e-supervision"
 ))]
 use crate::refusal_slot::tell_refusal;
-use crate::refusal_slot::{clear_refusal, write_refusal};
+use crate::refusal_slot::{clear_refusal, refuse_document, refuse_told};
 use crate::result::{
-    ZResult, ZEXT_ERR_NOT_FOUND, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK,
+    ZResult, ZEXT_ERR_NOT_FOUND, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use crate::sized::{Out, SizedOut};
 
+#[cfg(any(
+    feature = "e2e-sender",
+    feature = "e2e-receiver",
+    feature = "e2e-supervision"
+))]
+use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
 #[cfg(any(
     feature = "e2e-sender",
     feature = "e2e-receiver",
@@ -193,7 +200,8 @@ unsafe fn utf8_arg<'a>(text: *const c_char) -> Option<&'a str> {
 /// and a sentence.
 ///
 /// Returns `Z_ERR_NULL` for a null `this_` or `text`; `Z_EINVAL` for text that is not UTF-8;
-/// `_Z_ERR_CONFIG_INVALID_VALUE` for a catalog that is refused; `Z_OK` otherwise.
+/// `_Z_ERR_CONFIG_INVALID_VALUE` for a catalog that is refused; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` where
+/// the heap has no room for the catalog, or for why it is refused; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is writable; `text` is null or a NUL-terminated C string; `refusal` is null or writable.
@@ -227,32 +235,34 @@ pub unsafe extern "C" fn zext_message_catalog_new(
         };
         let catalog = match Catalog::parse(text, limits_lent(lent)) {
             Ok(catalog) => catalog,
-            Err(why) => {
-                write_refusal(refusal, &sentence![why]);
-                return Z_ERR_CONFIG_INVALID_VALUE;
-            }
+            Err(why) => return refuse_document(refusal, "", &why, why.is_no_room()),
         };
-        let mut keys = Vec::with_capacity(catalog.messages().len());
-        for (i, message) in catalog.messages().iter().enumerate() {
-            match CString::new(message.key_expr.as_str()) {
-                Ok(key) => keys.push(key),
-                Err(_) => {
-                    write_refusal(
-                        refusal,
-                        &sentence![
-                            "key_expr at /messages/",
-                            i,
-                            "/key_expr: a NUL byte, which a C string cannot carry"
-                        ],
-                    );
-                    return Z_ERR_CONFIG_INVALID_VALUE;
-                }
-            }
+        let nul = |key: &str| key.contains('\0');
+        if let Some(i) = catalog.messages().iter().position(|m| nul(&m.key_expr)) {
+            let why = "/key_expr: a NUL byte, which a C string cannot carry";
+            return refuse_told(refusal, try_sentence!["key_expr at /messages/", i, why]);
         }
-        let held = Held { catalog, keys };
-        (*this_).handle = Box::into_raw(Box::new(held)).cast::<c_void>();
-        Z_OK
+        let Some(keys) = c_keys(&catalog) else {
+            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        };
+        match heap_box(|| Held { catalog, keys }) {
+            Ok(held) => {
+                (*this_).handle = Box::into_raw(held).cast::<c_void>();
+                Z_OK
+            }
+            Err(_) => Z_ERR_SYSTEM_OUT_OF_MEMORY,
+        }
     })
+}
+
+/// The key of each message of `catalog`, none of which holds a NUL, as a C string: `None` where
+/// the heap has no room for them.
+fn c_keys(catalog: &Catalog) -> Option<Vec<CString>> {
+    let mut keys = heap_rows(catalog.messages().len()).ok()?;
+    for message in catalog.messages() {
+        push_heap_row(&mut keys, heap_c_string(message.key_expr.as_bytes())?).ok()?;
+    }
+    Some(keys)
 }
 
 /// How many messages the catalog declares; 0 for a null catalog or the gravestone.
@@ -474,7 +484,7 @@ pub unsafe extern "C" fn zext_message_catalog_get_supervision_start_delay(
 unsafe fn handle_refused(why: &HandleError, refusal: *mut z_owned_string_t) -> ZResult {
     match why {
         HandleError::NoSuchMessage | HandleError::NoSuchNode => Z_EINVAL,
-        full if full.is_no_room() => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+        full if full.is_no_room() => Z_ERR_SYSTEM_OUT_OF_MEMORY,
         other => {
             tell_refusal(refusal, other.sentence());
             Z_ERR_CONFIG_INVALID_VALUE
@@ -493,8 +503,9 @@ unsafe fn handle_refused(why: &HandleError, refusal: *mut z_owned_string_t) -> Z
 /// Returns `Z_OK`; `Z_EINVAL` for a message or a node the catalog does not have; `Z_EINVAL`
 /// for a rollover this library does not know; `ZEXT_ERR_UNSUPPORTED` for a reserved byte of
 /// `options` set; `_Z_ERR_CONFIG_INVALID_VALUE` when the node does not
-/// publish the message, the message is not protected, or the options are refused; `Z_ERR_NULL`
-/// for a null `this_` or catalog, or the gravestone.
+/// publish the message, the message is not protected, or the options are refused;
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the sender or for the reason;
+/// `Z_ERR_NULL` for a null `this_` or catalog, or the gravestone.
 ///
 /// # Safety
 /// `this_` is null or writable; `catalog` is null or a loaned catalog; `options` is null or
@@ -555,7 +566,8 @@ fn wants_sender_slots(_catalog: &Catalog, _index: usize) -> bool {
 /// Returns `Z_OK`; `Z_EINVAL` for a message or a node the catalog does not have;
 /// `ZEXT_ERR_UNSUPPORTED` for a message that lists senders in a build without
 /// `e2e-sender-demux`; `_Z_ERR_CONFIG_INVALID_VALUE` when the node does not subscribe to the
-/// message or the message is not protected; `Z_ERR_NULL` for a null `this_` or catalog, or the
+/// message or the message is not protected; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no
+/// room for the receiver or for the reason; `Z_ERR_NULL` for a null `this_` or catalog, or the
 /// gravestone.
 ///
 /// # Safety
@@ -598,8 +610,9 @@ pub unsafe extern "C" fn zext_e2e_receiver_from_catalog(
 ///
 /// Returns `Z_OK`; `Z_EINVAL` for a message or a node the catalog does not have;
 /// `_Z_ERR_CONFIG_INVALID_VALUE` when the node does not subscribe to the message or its reception
-/// is not supervised (`refusal` saying which, when it is not null); `Z_ERR_NULL` for a null
-/// catalog or `out_rows`, or the gravestone.
+/// is not supervised (`refusal` saying which, when it is not null); `_Z_ERR_SYSTEM_OUT_OF_MEMORY`
+/// when the heap has no room to list the rows; `Z_ERR_NULL` for a null catalog or `out_rows`, or
+/// the gravestone.
 ///
 /// # Safety
 /// `this_` is null or a loaned catalog; `out_rows` is null or writable; `refusal` is null or
@@ -641,7 +654,8 @@ pub unsafe extern "C" fn zext_message_catalog_get_supervision_rows(
 /// Returns `Z_OK`; `Z_ERR_OVERFLOW` when `capacity` is less than the rows
 /// (`zext_message_catalog_get_supervision_rows`), before any is added; `Z_EINVAL` for a message
 /// or a node the catalog does not have; `_Z_ERR_CONFIG_INVALID_VALUE` when the node does not
-/// subscribe to the message or its reception is not supervised; a code of
+/// subscribe to the message or its reception is not supervised; `_Z_ERR_SYSTEM_OUT_OF_MEMORY`
+/// when the heap has no room to list the rows, before any is added; a code of
 /// `zext_stream_supervisor_add` when the supervisor refuses a row, the rows before it added and
 /// counted in `written`; `Z_ERR_NULL` for a null argument or the gravestone.
 ///
@@ -822,7 +836,7 @@ mod tests {
             let mut refusal: z_owned_string_t = core::mem::zeroed();
             assert_eq!(
                 zext_message_catalog_new(&mut catalog, text.as_ptr(), &mut refusal),
-                Z_ERR_CONFIG_INVALID_VALUE
+                crate::result::Z_ERR_CONFIG_INVALID_VALUE
             );
             assert!(catalog.handle.is_null());
             assert!(z_internal_string_check(&refusal), "refused with no reason");

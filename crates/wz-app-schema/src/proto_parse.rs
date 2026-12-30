@@ -67,10 +67,12 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use wz_session_core::bounded::{push_heap_row, push_heap_text, CapacityFull};
 use wz_session_core::text_out::{PieceOut, Pieces};
-use wz_session_core::{put_pieces, sentence};
+use wz_session_core::{put_pieces, try_sentence};
 
 use crate::proto_lex::{refused, span, Lexer, Pos, Punct, Refused, Tok, Token};
+use crate::proto_types::kept;
 pub use crate::proto_types::{
     Docs, FieldOption, Label, OptionValue, ScalarKind, Syntax, MAX_FIELD_NUMBER,
 };
@@ -259,6 +261,14 @@ impl Pieces for Found<'_> {
             Tok::Eof => out.put("the end of the file"),
         }
     }
+}
+
+/// The comments of `docs`, for the second declaration they are on.
+fn docs_again(docs: &Docs) -> Result<Docs, CapacityFull<()>> {
+    Ok(Docs {
+        leading: docs.leading.as_deref().map(kept).transpose()?,
+        trailing: docs.trailing.as_deref().map(kept).transpose()?,
+    })
 }
 
 /// Where a field is written: a message body, a oneof inside one (by its index among the
@@ -495,7 +505,7 @@ impl<'a> Parser<'a> {
     /// The name of a declaration.
     #[inline(never)]
     fn named(&mut self, what: &str) -> Result<Named, Refused> {
-        let name = String::from(self.expect_ident(what)?);
+        let name = kept(self.expect_ident(what)?)?;
         Ok(Named {
             name,
             pos: self.now.pos,
@@ -515,10 +525,10 @@ impl<'a> Parser<'a> {
     /// `ident(.ident)*`, after `name`: the first is `what`, and each after a dot `then`.
     #[inline(never)]
     fn dotted(&mut self, name: &mut String, what: &str, then: &str) -> Result<(), Refused> {
-        name.push_str(self.expect_ident(what)?);
+        push_heap_text(name, self.expect_ident(what)?)?;
         while self.eat(Punct::DOT) {
-            name.push('.');
-            name.push_str(self.expect_ident(then)?);
+            push_heap_text(name, ".")?;
+            push_heap_text(name, self.expect_ident(then)?)?;
         }
         Ok(())
     }
@@ -540,9 +550,10 @@ impl<'a> Parser<'a> {
             self.held = false;
         }
         let bytes = self.lex.strings.get(from..to).unwrap_or_default();
-        core::str::from_utf8(bytes)
-            .map(String::from)
-            .map_err(|_| refused!(pos, "the string is not valid UTF-8"))
+        match core::str::from_utf8(bytes) {
+            Ok(text) => Ok(kept(text)?),
+            Err(_) => Err(refused!(pos, "the string is not valid UTF-8")),
+        }
     }
 
     // ---- file level -------------------------------------------------------
@@ -584,7 +595,7 @@ impl<'a> Parser<'a> {
             match word {
                 "import" => {
                     let import = self.import_statement()?;
-                    ast.imports.push(import);
+                    push_heap_row(&mut ast.imports, import)?;
                 }
                 "package" => {
                     self.held = false;
@@ -600,7 +611,7 @@ impl<'a> Parser<'a> {
                 }
                 "option" => {
                     let option = self.option_statement()?;
-                    ast.options.push(option);
+                    push_heap_row(&mut ast.options, option)?;
                 }
                 "message" => self.message(0, &mut ast.messages)?,
                 "enum" => self.enum_decl(&mut ast.enums)?,
@@ -609,7 +620,7 @@ impl<'a> Parser<'a> {
                     let name = self.named("a service name")?;
                     self.braces("to open a service", "a service")?;
                     self.end_decl()?;
-                    ast.services.push(name);
+                    push_heap_row(&mut ast.services, name)?;
                 }
                 // A group in the block declares its message at the top
                 // level, beside the block: depth 0, like any top-level one.
@@ -719,12 +730,12 @@ impl<'a> Parser<'a> {
         loop {
             self.bump()?;
             match self.now.tok {
-                Tok::Ident(word) => name.push_str(word),
+                Tok::Ident(word) => push_heap_text(&mut name, word)?,
                 Tok::Sym(Punct::OPEN_PAREN) => {
-                    name.push('(');
+                    push_heap_text(&mut name, "(")?;
                     loop {
                         self.bump()?;
-                        name.push_str(match self.now.tok {
+                        let part = match self.now.tok {
                             Tok::Ident(word) => word,
                             Tok::Sym(Punct::DOT) => ".",
                             Tok::Sym(Punct::CLOSE_PAREN) => break,
@@ -733,16 +744,17 @@ impl<'a> Parser<'a> {
                                     self.expected("`)` to close the extension name in an option")
                                 )
                             }
-                        });
+                        };
+                        push_heap_text(&mut name, part)?;
                     }
-                    name.push(')');
+                    push_heap_text(&mut name, ")")?;
                 }
                 _ => return Err(self.expected("an option name")),
             }
             if !self.eat(Punct::DOT) {
                 break;
             }
-            name.push('.');
+            push_heap_text(&mut name, ".")?;
         }
         self.expect_sym(Punct::EQUALS, "after the option name")?;
         // The value: a signed identifier or number, strings, or an aggregate.
@@ -754,19 +766,19 @@ impl<'a> Parser<'a> {
             Tok::Str { .. } if sign.is_empty() => OptionValue::Str(self.string_value()?),
             Tok::Sym(Punct::OPEN_BRACE) if sign.is_empty() => {
                 let inside = self.braces("to open an option value", "an option value")?;
-                OptionValue::Aggregate(String::from(inside.trim()))
+                OptionValue::Aggregate(kept(inside.trim())?)
             }
             found => {
                 self.held = false;
                 match found {
                     Tok::Int(n) if sign.is_empty() => OptionValue::Int(i128::from(n)),
                     Tok::Int(n) => OptionValue::Int(-i128::from(n)),
-                    Tok::Ident(word) => OptionValue::Ident(sentence![sign, word]),
+                    Tok::Ident(word) => OptionValue::Ident(try_sentence![sign, word]?),
                     Tok::Float => {
                         let Token {
                             start, end, pos, ..
                         } = self.now;
-                        OptionValue::Float(sentence![sign, span(self.src, start, end, pos)?])
+                        OptionValue::Float(try_sentence![sign, span(self.src, start, end, pos)?]?)
                     }
                     _ if sign.is_empty() => return Err(self.expected("an option value")),
                     _ => return Err(self.expected("a number after `-`")),
@@ -784,10 +796,10 @@ impl<'a> Parser<'a> {
     /// order written; none when no bracket opens one.
     #[inline(never)]
     fn bracketed_options(&mut self) -> Result<Vec<FieldOption>, Refused> {
-        let mut kept = Vec::new();
+        let mut options = Vec::new();
         let mut more = self.eat(Punct::OPEN_BRACKET);
         while more {
-            kept.push(self.option_assignment()?);
+            push_heap_row(&mut options, self.option_assignment()?)?;
             self.bump()?;
             more = match self.now.tok {
                 Tok::Sym(Punct::COMMA) => true,
@@ -795,7 +807,7 @@ impl<'a> Parser<'a> {
                 _ => return Err(self.expected("`,` or `]` in the options")),
             };
         }
-        Ok(kept)
+        Ok(options)
     }
 
     // ---- enums ------------------------------------------------------------
@@ -834,22 +846,24 @@ impl<'a> Parser<'a> {
                 }
                 Tok::Ident(value) => {
                     self.held = false;
-                    placed.push(self.now.pos);
+                    push_heap_row(&mut placed, self.now.pos)?;
                     self.expect_sym(Punct::EQUALS, "after the enum value name")?;
                     let negative = self.eat(Punct::MINUS);
                     let number = i128::from(self.int("the enum value's number")?);
                     self.bracketed_options()?;
                     self.end_statement("after the enum value")?;
-                    values.push((String::from(value), if negative { -number } else { number }));
+                    let number = if negative { -number } else { number };
+                    push_heap_row(&mut values, (kept(value)?, number))?;
                 }
                 _ => return Err(self.expected("an enum value")),
             }
         }
-        enums.push(EnumDecl {
+        let made = EnumDecl {
             name,
             values,
             placed,
-        });
+        };
+        push_heap_row(enums, made)?;
         Ok(())
     }
 
@@ -914,7 +928,7 @@ impl<'a> Parser<'a> {
                 "extend" => self.extend_block(depth + 1, &mut msg.nested, &mut msg.extends)?,
                 "option" => {
                     let option = self.option_statement()?;
-                    msg.options.push(option);
+                    push_heap_row(&mut msg.options, option)?;
                 }
                 "extensions" => self.extensions()?,
                 "reserved" => self.reserved(&mut msg)?,
@@ -923,23 +937,23 @@ impl<'a> Parser<'a> {
                     let name = self.named("a oneof name")?;
                     self.open("to open the oneof")?;
                     let scope = Scope::Oneof(msg.oneofs.len());
-                    msg.oneofs.push(name);
+                    push_heap_row(&mut msg.oneofs, name)?;
                     while self.member("a oneof")? {
                         if self.is_ident("option") {
                             self.option_statement()?;
                         } else {
                             let field = self.field(scope, depth + 1, &mut msg.nested)?;
-                            msg.fields.push(field);
+                            push_heap_row(&mut msg.fields, field)?;
                         }
                     }
                 }
                 _ => {
                     let field = self.field(Scope::Message, depth + 1, &mut msg.nested)?;
-                    msg.fields.push(field);
+                    push_heap_row(&mut msg.fields, field)?;
                 }
             }
         }
-        messages.push(msg);
+        push_heap_row(messages, msg)?;
         Ok(())
     }
 
@@ -966,7 +980,7 @@ impl<'a> Parser<'a> {
         self.look()?;
         match self.now.tok {
             Tok::Str { .. } => loop {
-                msg.reserved_names.push(self.string_value()?);
+                push_heap_row(&mut msg.reserved_names, self.string_value()?)?;
                 if !self.eat(Punct::COMMA) {
                     break;
                 }
@@ -996,7 +1010,7 @@ impl<'a> Parser<'a> {
                     _ => return Err(self.expected("a field number or `max` after `to`")),
                 };
             }
-            out.push((first, last));
+            push_heap_row(out, (first, last))?;
             if !self.eat(Punct::COMMA) {
                 return Ok(());
             }
@@ -1131,14 +1145,20 @@ impl<'a> Parser<'a> {
             if body_depth >= MAX_MESSAGE_NESTING {
                 return Err(Self::too_deep(ty_pos));
             }
-            self.message_body(name.clone(), body_depth, groups)?;
-            let lower = name.name.to_ascii_lowercase();
+            let body = Named {
+                name: kept(&name.name)?,
+                pos: name.pos,
+            };
+            self.message_body(body, body_depth, groups)?;
+            let mut lower = kept(&name.name)?;
+            lower.make_ascii_lowercase();
             ty = FieldType::Group(core::mem::replace(&mut name.name, lower));
             // The group is one declaration with two faces, a field and a message, and
             // the comments around its `{` are on both.
             groups
                 .last()
-                .map(|body| body.docs.clone())
+                .map(|body| docs_again(&body.docs))
+                .transpose()?
                 .unwrap_or_default()
         } else {
             self.end_statement("after the field")?;
@@ -1190,14 +1210,16 @@ impl<'a> Parser<'a> {
             if self.now.tok == Tok::Eof {
                 return Err(self.unclosed("an extend block"));
             }
-            fields.push(self.field(Scope::Extend, body_depth, groups)?.name.name);
+            let field = self.field(Scope::Extend, body_depth, groups)?;
+            push_heap_row(&mut fields, field.name.name)?;
             if self.eat(Punct::CLOSE_BRACE) {
                 self.end_decl()?;
-                extends.push(ExtendDecl {
+                let made = ExtendDecl {
                     pos,
                     extendee,
                     fields,
-                });
+                };
+                push_heap_row(extends, made)?;
                 return Ok(());
             }
         }
@@ -1211,7 +1233,7 @@ impl<'a> Parser<'a> {
         let pos = self.now.pos;
         let mut text = String::new();
         if self.eat(Punct::DOT) {
-            text.push('.');
+            push_heap_text(&mut text, ".")?;
         }
         self.dotted(&mut text, what, "a name after `.`")?;
         Ok(TypeName { text, pos })
@@ -1234,13 +1256,14 @@ impl<'a> Parser<'a> {
         self.expect_sym(Punct::LESS, "after `map`")?;
         let written = self.type_ref("the map's key type")?;
         let key = ScalarKind::from_keyword(&written.text).filter(|k| k.may_key_a_map());
-        let key_error = key.is_none().then(|| {
-            sentence![
+        let key_error = match key {
+            Some(_) => None,
+            None => Some(try_sentence![
                 "`",
                 written.text,
                 "` cannot be a map key: a key must be an integral type or `string`"
-            ]
-        });
+            ]?),
+        };
         self.expect_sym(Punct::COMMA, "between the map's key and value types")?;
         let value = self.value_type("the map's value type")?;
         self.expect_sym(Punct::GREATER, "to close the map type")?;
@@ -1255,14 +1278,16 @@ impl<'a> Parser<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proto_lex::SyntaxError;
     use alloc::format;
 
     fn parse(src: &str) -> FileAst {
         parse_file(src).unwrap_or_else(|e| panic!("{src}\n=> {e:?}"))
     }
 
-    fn fail(src: &str) -> Refused {
-        parse_file(src).expect_err("the text must not parse")
+    fn fail(src: &str) -> SyntaxError {
+        let refused = parse_file(src).expect_err("the text must not parse");
+        refused.told().expect("the heap has room")
     }
 
     #[test]

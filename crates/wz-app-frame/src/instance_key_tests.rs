@@ -20,7 +20,7 @@ use crate::e2e_stream_sender::{SenderOptions, StreamSender};
 use crate::instance_key::{
     generated, judge, protect, Counts, Dropped, JudgeError, Judged, KeyValue, KeyedFrame, Keyer,
     LastOutcome, LastValues, Limits, NewError, ProtectError, RecordError, Refusal, Report,
-    StorageTooSmall, DEFAULT_REPORT_INTERVAL_MS, REPORT_HOLD, REPORT_NOW, REPORT_REBASE,
+    StorageRefusal, DEFAULT_REPORT_INTERVAL_MS, REPORT_HOLD, REPORT_NOW, REPORT_REBASE,
 };
 use crate::proto_schema::ProtoFile;
 
@@ -715,17 +715,22 @@ fn the_last_value_of_each_instance_is_kept_in_the_callers_storage() {
 
     assert_eq!(
         LastValues::new(vec![0u8; 7], 2, 4).unwrap_err(),
-        StorageTooSmall {
+        StorageRefusal::TooSmall {
             needed: Some(8),
             given: 7
         }
     );
     assert_eq!(
         LastValues::new(Vec::<u8>::new(), usize::MAX, 2).unwrap_err(),
-        StorageTooSmall {
+        StorageRefusal::TooSmall {
             needed: None,
             given: 0
         }
+    );
+    // Values of no bytes fit any storage, and the lengths of that many no heap.
+    assert_eq!(
+        LastValues::new(Vec::<u8>::new(), usize::MAX, 0).unwrap_err(),
+        StorageRefusal::NoRoom
     );
 }
 
@@ -1056,14 +1061,14 @@ fn the_refusals_are_said_in_these_words() {
         format!("{}", Refusal::NotListed { field: 2 }),
         format!(
             "{}",
-            StorageTooSmall {
+            StorageRefusal::TooSmall {
                 needed: Some(8),
                 given: 7
             }
         ),
         format!(
             "{}",
-            StorageTooSmall {
+            StorageRefusal::TooSmall {
                 needed: None,
                 given: 0
             }

@@ -30,7 +30,9 @@ use std::ffi::c_char;
 use crate::abi::{z_loaned_string_t, z_moved_string_t, z_owned_string_t, z_view_string_t, Handle};
 use crate::ffi::{guard_val, guarded};
 use crate::result::{ZResult, Z_OK};
-use wz_session_core::bounded::{push_heap_bytes, CapacityFull};
+#[cfg(any(feature = "segment-sender", feature = "transfer-endpoint"))]
+use wz_session_core::bounded::heap_copy;
+use wz_session_core::bounded::{heap_box, push_heap_bytes, CapacityFull};
 
 /// Build an OWNED string from bytes, taking a copy the caller then owns.
 ///
@@ -53,10 +55,14 @@ pub(crate) fn owned_string_from(bytes: &[u8]) -> z_owned_string_t {
 /// An OWNED string that takes `text` as its buffer, or the refusal of the heap when it has no
 /// room for the trailing NUL [`owned_string_from`] appends too.
 pub(crate) fn owned_string_of(text: String) -> Result<z_owned_string_t, CapacityFull<()>> {
-    let mut buf = text.into_bytes();
+    owned_string_in(text.into_bytes())
+}
+
+/// An OWNED string that takes `buf` as its buffer, as [`owned_string_of`] does.
+fn owned_string_in(mut buf: Vec<u8>) -> Result<z_owned_string_t, CapacityFull<()>> {
     let len = buf.len();
     push_heap_bytes(&mut buf, &[0])?;
-    let boxed = Box::new(buf);
+    let boxed = heap_box(|| buf)?;
     let ptr = boxed.as_ptr();
     Ok(z_owned_string_t {
         ptr,
@@ -293,10 +299,8 @@ pub(crate) unsafe fn clear_refusal(out: *mut z_owned_string_t) {
 /// `out` is null or writable for a `z_owned_string_t`.
 #[cfg(feature = "transfer-endpoint")]
 pub(crate) unsafe fn tell_refusal(out: *mut z_owned_string_t, rule: &'static std::ffi::CStr) {
-    if !out.is_null() {
-        // SAFETY: the caller's contract.
-        unsafe { *out = owned_string_from(rule.to_bytes()) };
-    }
+    // SAFETY: the caller's contract.
+    unsafe { put_refusal(out, rule.to_bytes()) };
 }
 
 /// Write `text` as the caller's refusal, when it gave a slot for one: an owned string the program
@@ -306,10 +310,23 @@ pub(crate) unsafe fn tell_refusal(out: *mut z_owned_string_t, rule: &'static std
 /// `out` is null or writable for a `z_owned_string_t`.
 #[cfg(any(feature = "segment-sender", feature = "transfer-endpoint"))]
 pub(crate) unsafe fn write_refusal(out: *mut z_owned_string_t, text: &str) {
-    if !out.is_null() {
-        // SAFETY: the caller's contract.
-        unsafe { *out = owned_string_from(text.as_bytes()) };
+    // SAFETY: the caller's contract.
+    unsafe { put_refusal(out, text.as_bytes()) };
+}
+
+/// Copy a refusal's reason into the caller's slot, when it gave one. A slot no copy could be made
+/// for is left null, and the door answers its code all the same.
+///
+/// # Safety
+/// `out` is null or writable for a `z_owned_string_t`.
+#[cfg(any(feature = "segment-sender", feature = "transfer-endpoint"))]
+unsafe fn put_refusal(out: *mut z_owned_string_t, reason: &[u8]) {
+    if out.is_null() {
+        return;
     }
+    let told = heap_copy(reason).and_then(|copy| owned_string_in(copy).ok());
+    // SAFETY: the caller's contract.
+    unsafe { *out = told.unwrap_or_else(null_string) };
 }
 
 /// Construct an EMPTY owned string (zenoh-c `z_string_empty`).

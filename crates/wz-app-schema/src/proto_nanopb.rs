@@ -230,19 +230,16 @@ impl Merged {
             };
             match (rest, &option.value) {
                 // The aggregate form: `(nanopb) = { max_size: 32 max_count: 4 }`.
-                ("", OptionValue::Aggregate(text)) => match aggregate_entries(text) {
-                    Some(entries) => {
-                        for (key, value) in entries {
-                            self.set(key, value);
-                        }
-                    }
-                    // Text this reader does not follow may set any option,
-                    // `int_size` among them.
-                    None => {
+                ("", OptionValue::Aggregate(text)) => {
+                    // Read to its end before any of it is set: text this reader does
+                    // not follow may set any option, `int_size` among them.
+                    if aggregate_entries(text, &mut |_, _| {}).is_some() {
+                        aggregate_entries(text, &mut |key, value| self.set(key, value));
+                    } else {
                         self.unmodelled = true;
                         self.int_size_unreadable = true;
                     }
-                },
+                }
                 // A bare `(nanopb) = 3` is no option this module can read, and
                 // so no `int_size` it can rule out.
                 ("", _) => {
@@ -388,11 +385,11 @@ fn strip_extension<'n>(name: &'n str, extension: &str) -> Option<&'n str> {
     }
 }
 
-/// The `key: value` pairs of an aggregate value, or `None` for text this reader
-/// does not follow (a nested message, a list). Scalars only: an integer, a word.
-fn aggregate_entries(text: &str) -> Option<Vec<(&str, Value<'_>)>> {
+/// Hand `each` the `key: value` pairs of an aggregate value; `None` at text this
+/// reader does not follow (a nested message, a list). Scalars only: an integer, a
+/// word.
+fn aggregate_entries(text: &str, each: &mut dyn FnMut(&str, Value<'_>)) -> Option<()> {
     let bytes = text.as_bytes();
-    let mut out = Vec::new();
     let mut i = 0usize;
     let separator = |b: u8| b.is_ascii_whitespace() || b == b',' || b == b';';
     while i < bytes.len() {
@@ -440,9 +437,9 @@ fn aggregate_entries(text: &str) -> Option<Vec<(&str, Value<'_>)>> {
             Ok(n) => Value::Int(n),
             Err(_) => Value::Word(word),
         };
-        out.push((key, value));
+        each(key, value);
     }
-    Some(out)
+    Some(())
 }
 
 /// `varint_max_size`: how many bytes `value` takes as a varint, a negative one
