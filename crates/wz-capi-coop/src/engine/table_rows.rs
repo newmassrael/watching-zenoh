@@ -278,53 +278,17 @@ pub(crate) const FIRST_PREPARED: usize = {
     bytes
 };
 
-/// How far into a page of the session's block the end of the rows lies, past which the first
-/// program link's queue starts (`crate::arena::ArenaPlan::place_on_pages`): the least where the slot
-/// the first put takes before it and the queue's front after it share the page, so the queue has the
-/// rest of that, and the first rows of the two lists a first subscriber writes, which lie further ahead,
-/// share one of their own, where lists of the build's bound of subscribers can.
+// The first program link's queue starts past the rows, whose end lies as far into a page of the
+// session's block (`crate::arena::ArenaPlan::place_on_pages`): the slot the first put takes before it
+// and the queue's front after it share the page, so the queue has the rest of that.
 #[cfg(wz_rows_apart)]
-pub(super) const PAGE_END: usize = {
-    use crate::arena::BLOCK_PAGE;
-    use wz_session_core::bounded::ARENA_ALIGN;
+const _: () = assert!(
+    FIRST_PREPARED + QUEUE_FRONT_BYTES <= crate::arena::BLOCK_PAGE
+        && FIRST_PREPARED.is_multiple_of(wz_session_core::bounded::ARENA_ALIGN),
+    "one page holds the rows' end and the queue's front"
+);
 
-    #[cfg(not(wz_pushes_apart))]
-    let end = FIRST_PREPARED;
-    #[cfg(wz_pushes_apart)]
-    let end = {
-        let list = super::push::published::NamedRows::<()>::SPAN;
-        let past = sum(&[
-            2 * list,
-            #[cfg(feature = "replay-cache")]
-            super::answered::WaitedRows::SPAN,
-            #[cfg(feature = "queryable")]
-            HELD_SPAN,
-            #[cfg(wz_plans)]
-            super::plan::PlanRows::SPAN,
-            #[cfg(wz_owners)]
-            super::owners::LaterMarks::SPAN,
-            FILTERS_SPAN,
-        ]);
-        let mut at = FIRST_PREPARED;
-        loop {
-            if at + QUEUE_FRONT_BYTES > BLOCK_PAGE {
-                break FIRST_PREPARED;
-            }
-            let lists = at.wrapping_sub(past) & (BLOCK_PAGE - 1);
-            if lists + list + ARENA_ALIGN <= BLOCK_PAGE {
-                break at;
-            }
-            at += ARENA_ALIGN;
-        }
-    };
-    assert!(
-        end + QUEUE_FRONT_BYTES <= BLOCK_PAGE && end.is_multiple_of(ARENA_ALIGN),
-        "one page holds the rows' end and the queue's front"
-    );
-    end
-};
-
-impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
+impl EngineTableRows {
     /// The bytes of the rows of every table ([`Self::laid`]), which the open's plan lays out as one
     /// row: a constant of the build.
     #[cfg(wz_rows_apart)]

@@ -13890,7 +13890,11 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     }
     // The head is whole, so what lies past it is placed by its length.
     #[cfg(feature = "host-pages")]
-    plan.place_on_pages(holds.arena_at, holds.engine_rows, table_rows::PAGE_END);
+    plan.place_on_pages(
+        holds.arena_at,
+        holds.engine_rows,
+        table_rows::FIRST_PREPARED,
+    );
     // Each hold keeps its refusal in the plan, the first one kept, so the plan is asked once,
     // after them all, and answers what the first refused hold would have.
     plan.settled()
