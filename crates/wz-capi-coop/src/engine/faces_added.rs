@@ -261,12 +261,11 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     fn connectors_up(&self) -> impl Iterator<Item = (usize, FaceId, bool)> + '_;
 
     /// Whether a face of one of the session's own endpoints stands by for `node`.
-    #[cfg(all(feature = "listen", any(feature = "gossip", feature = "open-plan")))]
+    #[cfg(any(feature = "gossip", feature = "open-plan"))]
     fn stands_by_for(&self, node: &SessionZid) -> bool;
 
     /// Whether the node the face at `at` stands by for is reached: the link of the face that holds
     /// it is up, and not in its handshake still nor told its end, past which it holds no node.
-    #[cfg(feature = "listen")]
     fn holder_up(&self, at: usize) -> bool;
 
     /// Whether every node a peer's open connected to told the session what the open waits for of
@@ -513,12 +512,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let named = facts.gossip_dials;
             #[cfg(not(feature = "gossip"))]
             let named = false;
-            #[cfg(feature = "listen")]
-            let stood_by = facts.peer.is_some_and(|peer| self.stands_by_for(&peer));
-            // A session that takes no link off a port has no other face to hold a node.
-            #[cfg(not(feature = "listen"))]
-            let stood_by = false;
-            let dialled = place.life.role() != LinkRole::Taken || named || stood_by;
+            let dialled = place.life.role() != LinkRole::Taken
+                || named
+                || facts.peer.is_some_and(|peer| self.stands_by_for(&peer));
             if !dialled {
                 return None;
             }
@@ -531,7 +527,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    #[cfg(all(feature = "listen", any(feature = "gossip", feature = "open-plan")))]
+    #[cfg(any(feature = "gossip", feature = "open-plan"))]
     fn stands_by_for(&self, node: &SessionZid) -> bool {
         let links = &self.engine.transport.links;
         self.faces
@@ -539,7 +535,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .any(|(at, _)| links.stands_by_for(&self.faces, at).as_ref() == Some(node))
     }
 
-    #[cfg(feature = "listen")]
     fn holder_up(&self, at: usize) -> bool {
         let links = &self.engine.transport.links;
         links.stands_by_for(&self.faces, at).is_some_and(|node| {
