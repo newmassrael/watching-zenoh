@@ -51,13 +51,16 @@ reset alone.
 
 Under `fin` the link is let go of unread, and its end is what the peer reads.
 
-The link admission refuses the second link to a node the session holds the same way, at the
-OpenSyn, and a link past the count its listening address states (`max_links`): both had their
-InitAck, then read the Close, or the end alone under `fin`. The listener ends such a link in the
-turn that refuses it, under either value, and its place is free for the next connection whether or
+The link admission refuses a link past the count its listening address states (`max_links`) the same
+way, at the InitSyn: the peer reads the Close in place of the InitAck, or the end alone under `fin`.
+It is the InitSyn that names the node, so a link past the count to a node the session holds is told
+there from one to another node (`LinkAdmission::arrives`). Only a link whose handshake was under way
+when another took the last place is refused for the count at its OpenSyn, behind its InitAck, and
+reads the same there. A second link to a node the session holds is refused at the OpenSyn. The
+listener ends such a link in the turn that refuses it, under either value, and its place is free for the next connection whether or
 not the peer keeps its own end open. A node that died with no word and opens again is refused until
-the lease of its old link ends it, and dials again at its own pace in the meantime, but where it is a
-client of zenoh-pico, which a Close stops (§3.2).
+the lease of its old link ends it, and dials again at its own pace in the meantime. A client of
+zenoh-pico told why has no pace of its own there (§3.2).
 
 ### 3.1 A link of datagrams
 
@@ -67,7 +70,7 @@ decided by what the link was refused for:
 | refused for | `fin` | `close-with-reason` |
 |---|---|---|
 | the faces the session holds (`max_faces`), at the InitSyn | nothing | Close, `MAX_LINKS` |
-| the links its address states (`max_links`), at the OpenSyn | nothing | Close, `MAX_LINKS` |
+| the links its address states (`max_links`), at the InitSyn, or at the OpenSyn where the last place went meanwhile | nothing | Close, `MAX_LINKS` |
 | a node the session holds by another link, at the OpenSyn | Close, `MAX_LINKS` | Close, `MAX_LINKS` |
 
 Past a count nothing is said because a Close is the last word to a client of zenoh-pico (§3.2). Told
@@ -111,7 +114,7 @@ far`), and the node that dialled tells each of its tries (`dial 0: handshake_clo
 A client of zenoh-pico that lost its link opens again by a task of its own
 (`Z_FEATURE_AUTO_RECONNECT`), and the two values end that task differently:
 
-- A Close in place of the InitAck, or of the OpenAck, is a message it did not expect
+- A Close in place of the InitAck is a message it did not expect
   (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
   `if ((_Z_MID(iam._header) != _Z_MID_T_INIT) || !_Z_HAS_FLAG(iam._header, _Z_FLAG_T_INIT_A)) {`):
   it answers `_Z_ERR_MESSAGE_UNEXPECTED`, whatever reason the Close names. That is none of the
@@ -125,6 +128,19 @@ A client of zenoh-pico that lost its link opens again by a task of its own
   which is one of them: the task dials again a second later
   (`vendor/zenoh-pico/src/net/session.c` @ `_Z_DEBUG("Reopen failed, next try in 1s");`), for as
   long as it is refused, and is taken once there is room.
+
+A Close in place of the OpenAck does neither. The client notes the message it did not expect and
+takes the link for open all the same (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+`// THIS LOG STRING USED IN TEST, change with caution`): its open answers success, and its task ends
+as one that succeeded (`vendor/zenoh-pico/src/net/session.c` @ `_Z_DEBUG("Reconnected successfully");`).
+The first read of the session finds the link's end, which starts the task anew, and that dials at
+once (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `f._fut_fn = _z_client_reopen_task_fn;`). A
+listener that refused each of its dials there would have it dial with no pause for as long as it is
+refused. So a full address refuses at the InitSyn, as a full session does. A client refused behind
+its InitAck, since the last place went meanwhile, dials once more and is refused at its InitSyn. A
+second link to a node the session holds still reads its Close there: under `close-with-reason` a
+client of zenoh-pico that dials again before the lease of its old link ended dials with no pause
+until that lease ends. Under `fin` it reads the stream's end and waits a second between its dials.
 
 Of several locators it dials, one that answers with a Close is enough to end the task where no other
 opens (`vendor/zenoh-pico/src/net/session.c` @ `return last_non_retryable_ret;`). So
@@ -146,7 +162,9 @@ keeps one count for the session.
   (`fin`, with its control), `a_link_to_a_node_the_session_holds_is_refused_as_the_link_refusal_policy_says`
   (the admission's refusal of a stream),
   `a_connection_refused_with_a_reason_is_told_and_over_in_the_turn_that_refuses_it` (each of the
-  three bounds: the Close read behind a late message, no wait and no place held), `a_link_refused_over_datagrams_reads_what_the_link_refusal_policy_says`
+  three bounds: the Close read behind a late message, no wait and no place held, and no InitAck ahead
+  of it past a count), `a_link_past_the_count_its_address_states_never_comes_up` (the last place taken
+  between the InitAck and the OpenSyn), `a_link_refused_over_datagrams_reads_what_the_link_refusal_policy_says`
   (each refusal of a link of datagrams, and the same datagram sent again),
   `a_pico_client_refused_over_datagrams_is_taken_once_there_is_room` (the redial of §3.2 over
   `udp/`), `a_node_refused_beside_its_old_link_dials_again_and_waits_out_no_handshake`
