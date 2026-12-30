@@ -811,11 +811,7 @@ pub(super) fn read_shm_with(
 /// Let go of what each table of `set` that reads a payload holds of the session's shared memory:
 /// the reader [`read_shm_with`] installed and the handoff a [`ShmStamp`] wrote, which a row
 /// released where it lies keeps otherwise, as its tables are not dropped.
-#[cfg(all(
-    feature = "transport-shm",
-    wz_face_spans,
-    any(feature = "listen", feature = "group")
-))]
+#[cfg(all(feature = "transport-shm", wz_peer_pools))]
 fn let_go_shm(set: &mut FaceRow) {
     set.peer.subscribers_mut().let_go_shm();
     #[cfg(feature = "query")]
@@ -865,27 +861,25 @@ impl Drop for RowHold {
 /// the drop glue of the session's state, compiled in whichever crate names the engine's links,
 /// carries no copy of the row's.
 ///
-/// Where faces beside the dial role's come and go and the arena lends the rows' tables (the lent
-/// form with `listen` or `group`), the row's peer is given back (`FaceRow::give_back`), which is
-/// its tables' whole release (`PeerTables::forget_peer`) with what they hold of the session's shared
-/// memory ([`let_go_shm`]), their rows lying in the session's pools for the next face's, so no
-/// drop glue of the peer's tables is compiled.
-/// Otherwise the row is dropped, and a build of the dial role's face alone gives no row back while
-/// it runs.
+/// Where what the row's peer wrote lies in the session's pools (`wz_peer_pools`), the row's peer is
+/// given back (`FaceRow::give_back`), which is its tables' whole release
+/// (`PeerTables::forget_peer`) with what they hold of the session's shared memory
+/// ([`let_go_shm`]), so no drop glue of the peer's tables is compiled.
+/// Otherwise the row is dropped, with the rows its tables hold in themselves.
 ///
 /// # Safety
 ///
 /// The row is not used, or released, again.
 #[inline(never)]
 unsafe fn let_go_set(row: &mut RowHold) {
-    #[cfg(all(wz_face_spans, any(feature = "listen", feature = "group")))]
+    #[cfg(wz_peer_pools)]
     {
         #[cfg(feature = "transport-shm")]
         let_go_shm(row);
         row.give_back();
     }
     // SAFETY: the caller's contract.
-    #[cfg(not(all(wz_face_spans, any(feature = "listen", feature = "group"))))]
+    #[cfg(not(wz_peer_pools))]
     unsafe {
         ManuallyDrop::drop(&mut row.0)
     };

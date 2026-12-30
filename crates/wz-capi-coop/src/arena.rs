@@ -798,10 +798,10 @@ const ROOM_ROWS: usize = 1;
 /// The waits a session's read makes at once, a row for each (`ArenaPlan::lay_out`).
 const WAIT_ROWS: usize = 1;
 /// The pools the peers' rows lie in where the faces share them, with the one span naming where those
-/// rows lie, where faces come and go (`wz_face_spans`): the aliases' and the declarations' pools,
-/// and the interests' where the build keeps a peer's (`KEEPS_INTEREST_ROWS`).
+/// rows lie, where the build keeps them there (`wz_peer_pools`): the aliases' and the declarations'
+/// pools, and the interests' where the build keeps a peer's (`KEEPS_INTEREST_ROWS`).
 const PEER_ROWS: usize =
-    cfg!(wz_face_spans) as usize * (3 + KEEPS_INTEREST_ROWS as usize) * SHARES_ROWS as usize;
+    cfg!(wz_peer_pools) as usize * (3 + KEEPS_INTEREST_ROWS as usize) * SHARES_ROWS as usize;
 /// The session's table of its faces, a place's row, told column and the engine's record of its face
 /// for each set of face tables, where the arena lends them (`ArenaPlan::lay_face_rows`): where
 /// faces come and go the places lie in one run.
@@ -1016,7 +1016,7 @@ pub(crate) const TABLES_BESIDE: bool = ROWS_BESIDE && !cfg!(windows);
 /// Whether the links' buffers lie right past the peers' pools, whose slots lie down from them
 /// ([`ROWS_BESIDE`]), so what a first peer declares and what its link reads and sends first share
 /// the page [`ArenaPlan::place_on_pages`] places them in.
-pub(crate) const POOLS_MEET_LINKS: bool = ROWS_BESIDE && cfg!(wz_face_spans) && SHARES_ROWS;
+pub(crate) const POOLS_MEET_LINKS: bool = ROWS_BESIDE && cfg!(wz_peer_pools) && SHARES_ROWS;
 
 /// The page a session's block is made of, the system's.
 #[cfg(feature = "host-pages")]
@@ -2482,11 +2482,11 @@ pub struct SessionRows {
     #[cfg(feature = "connectivity")]
     seats: (At, Count),
     /// Where it laid the directory of the peers' pools out, their heads after it.
-    #[cfg(wz_face_spans)]
+    #[cfg(wz_peer_pools)]
     directory_at: At,
     /// Where it laid the peers' pools out and the bytes of their rows, which their lend lends
     /// several spans of (`lay_peer_pools`).
-    #[cfg(wz_face_spans)]
+    #[cfg(wz_peer_pools)]
     pools_at: (At, Count),
     /// Where it laid the face table's places out and their bytes ([`ArenaPlan::lay_face_rows`]).
     #[cfg(wz_face_spans)]
@@ -2520,9 +2520,9 @@ impl SessionRows {
         gossip_at: At::START,
         #[cfg(feature = "connectivity")]
         seats: (At::START, Count::NONE),
-        #[cfg(wz_face_spans)]
+        #[cfg(wz_peer_pools)]
         directory_at: At::START,
-        #[cfg(wz_face_spans)]
+        #[cfg(wz_peer_pools)]
         pools_at: (At::START, Count::NONE),
         #[cfg(wz_face_spans)]
         face_rows_at: (At::START, Count::NONE),
@@ -2565,13 +2565,13 @@ impl SessionRows {
     }
 
     /// Where the plan laid the directory of the peers' pools out.
-    #[cfg(wz_face_spans)]
+    #[cfg(wz_peer_pools)]
     pub(crate) const fn directory_at(&self) -> At {
         self.directory_at
     }
 
     /// Where the plan laid the peers' pools out, and the bytes of their rows.
-    #[cfg(wz_face_spans)]
+    #[cfg(wz_peer_pools)]
     pub(crate) const fn pools_at(&self) -> (At, usize) {
         let (at, bytes) = self.pools_at;
         (at, bytes.get())
@@ -3087,7 +3087,7 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
     /// `None` where nothing does.
     #[cfg(wz_rows_late)]
     pub(crate) fn waits(&self, rows: bool, places: PlacesWait) -> Option<crate::image::TailWaits> {
-        #[cfg(wz_face_spans)]
+        #[cfg(wz_peer_pools)]
         let (apart, pools) = {
             let rows = pools_of(&self.session.peer_pools);
             let (at, bytes) = self.session.pools_at();
@@ -3106,7 +3106,7 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
                 waits(start.saturating_add(bytes), rows.beside_slots()),
             )
         };
-        #[cfg(not(wz_face_spans))]
+        #[cfg(not(wz_peer_pools))]
         let (apart, pools) = (None, None);
         #[cfg(wz_links_lent)]
         let receive = self.receive_waits();
@@ -3195,7 +3195,7 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
     /// Whether the session holds one face, a link's, so no other peer comes beside its peer: not where
     /// it joins a group, whose members come and go and whose face lies past a first place of its own
     /// ([`places_of`]).
-    #[cfg(wz_face_spans)]
+    #[cfg(wz_peer_pools)]
     pub(crate) fn lone_peer(&self) -> bool {
         self.face_sets() == 1
     }
@@ -3221,7 +3221,7 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
 
     /// The bytes the plan laid out from `at` on in its section: the rows laid out there since that
     /// row, itself among them, which a lender that lends several spans of them is given whole.
-    #[cfg(any(wz_face_spans, all(feature = "host-pages", wz_links_lent)))]
+    #[cfg(wz_peer_pools)]
     const fn laid_since(&self, at: At) -> usize {
         let sum = if at.is_body() { self.body } else { self.head };
         match sum {
@@ -3744,9 +3744,9 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         if POOLS_MEET_LINKS {
             self.lay_room(ArenaPart::LinkBufferRoom);
         }
-        // Each kind one area: a pool every face shares (`pool_rows`); none in a build whose faces
-        // keep those rows inline, as a region of the dial role's face alone does.
-        #[cfg(wz_face_spans)]
+        // Each kind one area: a pool every face shares (`pool_rows`); none in a build whose one face
+        // keeps those rows inline.
+        #[cfg(wz_peer_pools)]
         if SHARES_ROWS {
             let aliases = self.sized(pools.alias_bytes());
             let at = self.put(ArenaPart::PeerAliasPool, 1, aliases);
@@ -4410,7 +4410,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             rows.rx_at = rows.rx_at.ahead(back);
             rows.tx_at = rows.tx_at.ahead(back);
             rows.rx_rest_at = rows.rx_rest_at.ahead(back);
-            #[cfg(wz_face_spans)]
+            #[cfg(wz_peer_pools)]
             if POOLS_MEET_LINKS {
                 let (pools, bytes) = self.laid.session.pools_at;
                 self.laid.session.pools_at = (pools.ahead(back), bytes);
@@ -8298,7 +8298,7 @@ mod tests {
                         "a slot the page has no place for"
                     );
                 }
-                #[cfg(wz_face_spans)]
+                #[cfg(wz_peer_pools)]
                 if POOLS_MEET_LINKS {
                     assert!(pools >= POOL_FRONT_LEAST);
                     let (at, bytes) = plan.session.pools_at();

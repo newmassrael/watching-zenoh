@@ -804,7 +804,7 @@ impl<S: ZeroEmpty> ImageState<S> {
     /// How far the slots of the arena its taker left waiting are committed, those of its `pools`
     /// and those of its `apart` ([`TailWaits`]), for the tables that take them while the block
     /// stands: `None` where none of them waits.
-    #[cfg(all(wz_rows_late, wz_face_spans))]
+    #[cfg(all(wz_rows_late, wz_peer_pools))]
     pub(crate) fn pools_late(&self) -> Option<(LateRows, LateRows)> {
         self.parts()
             .filter(|parts| parts.pools.waiting() > 0)
