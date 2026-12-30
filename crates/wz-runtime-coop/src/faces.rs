@@ -2012,6 +2012,9 @@ impl ReadFacts {
 
     /// The facts `word` holds ([`Self::word`]): a wait for a buffer a buffer came back for since
     /// ([`SiteFacts::buffer_back`]) is input to read at once.
+    // Inlined whatever it weighs: most callers read one fact, whose bit is then all that is read, and
+    // a call would read every other one for them at each step of a link.
+    #[inline(always)]
     fn of_word(word: u32) -> Self {
         let back = word & READ_BUFFER_BACK != 0;
         Self {
@@ -2251,7 +2254,7 @@ impl SiteFacts {
 
     /// What the face's read last told of the link, with the input another link's read took off a
     /// socket the two share since (`Self::tell_sorted`) as input it holds.
-    #[inline]
+    #[inline(always)]
     pub fn read(&self) -> ReadFacts {
         let facts = ReadFacts::of_word(self.read.load(Ordering::Acquire));
         #[cfg(feature = "udp-listen")]
