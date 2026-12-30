@@ -740,8 +740,8 @@ impl<P: Storage> RemoteDeclPeer<P> {
 
     /// Hold what `from` declared as `to` did from here on, two senders the ids of the rows name
     /// ([`crate::wire_id::entity_sender`]): a token under no name its node gave it, as those of `from`
-    /// end with it ([`Self::set_aside`]), but one its node took back, or whose name it gave to another
-    /// ([`Self::spend`]), whose row stays; any other row under its id of `to`, or, where `to` declared
+    /// end with it ([`Self::set_aside`]), but one its node took back, whose row stays; any other row
+    /// under its id of `to`, or, where `to` declared
     /// another key by that id, one of the two under an id it declares nothing by, both marked as not
     /// said again, but one of a key `to` declared by that id itself, whose row stays. Whether any went over, which is then to be asked for. No key's reach
     /// changes, so nothing is told.
@@ -770,8 +770,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
                     continue;
                 };
                 if kind == DeclKind::Token {
-                    let spent = sender_entity_id(0, id) >= SPENT;
-                    if !row.said.taken_back() && !spent {
+                    if !row.said.taken_back() {
                         self.set_aside(keys, kind, id, to);
                         handed = true;
                     }
@@ -788,7 +787,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
                 // stay until it answers.
                 let goes_on = match own.map(|(_, said)| said.unheard()) {
                     Some(own_unsaid) if unsaid || !own_unsaid => {
-                        let Some(free) = self.free_id(keys, kind, to, NAMELESS..=SPENT - 1) else {
+                        let Some(free) = self.free_id(keys, kind, to) else {
                             continue;
                         };
                         free
@@ -1045,18 +1044,12 @@ impl<P: Storage> RemoteDeclPeer<P> {
             .min()
     }
 
-    /// The greatest id of `kind` in `unnamed` the rows hold nothing of the member `sender` under.
+    /// The greatest id past [`NAMELESS`] the rows of `kind` hold nothing of the member `sender` under.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn free_id(
-        &self,
-        keys: &P::Keys,
-        kind: DeclKind,
-        sender: u64,
-        unnamed: core::ops::RangeInclusive<u64>,
-    ) -> Option<u64> {
+    fn free_id(&self, keys: &P::Keys, kind: DeclKind, sender: u64) -> Option<u64> {
         use crate::wire_id::sender_entity_id;
         let rows = Self::declared_ref(&self.declared, keys, kind);
-        (sender_entity_id(sender, *unnamed.start())..=sender_entity_id(sender, *unnamed.end()))
+        (sender_entity_id(sender, NAMELESS)..=sender_entity_id(sender, u64::MAX))
             .rev()
             .find(|id| rows.find(*id).is_none())
     }
@@ -1096,25 +1089,17 @@ impl<P: Storage> RemoteDeclPeer<P> {
     }
 
     /// Hold the row `id` of a group's member as one of the member tagged `to` under an id it declares
-    /// nothing by ([`NAMELESS`]), unheard, so what `to` declares by `id` from here on is another. Of a
+    /// nothing by ([`NAMELESS`]), unheard, so what `to` declares by `id` from here on is another:
+    /// under [`nameless`] of it where that is free, which says by which id its node said it. Of a
     /// token its node took back the row is let go of.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[cold]
     pub(super) fn set_aside(&mut self, keys: &P::Keys, kind: DeclKind, id: u64, to: u64) {
-        if let Some(free) = self.free_id(keys, kind, to, NAMELESS..=SPENT - 1) {
-            self.rename(keys, kind, id, free, true);
-        }
-    }
-
-    /// Hold the token `id` of a group's member under an id from [`SPENT`] on, unheard: its node gave
-    /// the name to another at another address, so it numbers them anew, and what it said before
-    /// ends with the address it said it at.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    #[cold]
-    pub(super) fn spend(&mut self, keys: &P::Keys, id: u64) {
-        let sender = crate::wire_id::entity_sender(id);
-        let (kind, spent) = (DeclKind::Token, SPENT..=u64::MAX);
-        if let Some(free) = self.free_id(keys, kind, sender, spent) {
+        use crate::id_map::IdMap;
+        let rows = Self::declared_ref(&self.declared, keys, kind);
+        let kept = Some(crate::wire_id::sender_entity_id(to, nameless(id)));
+        let kept = kept.filter(|kept| rows.find(*kept).is_none());
+        if let Some(free) = kept.or_else(|| self.free_id(keys, kind, to)) {
             self.rename(keys, kind, id, free, true);
         }
     }
@@ -2840,10 +2825,12 @@ pub fn named_token_key<'k, 'f: 'k, P: Storage, O: Storage>(
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 pub const NAMELESS: u64 = 1 << 31;
 
-/// The least number of the ids past [`NAMELESS`] a token is held under whose name its node gave to
-/// another at another address.
+/// The id past [`NAMELESS`] an entity said by `id` is held under where that name stands no more. One
+/// held under the last few, taken where another is held under this one, is of no id a member reaches.
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-const SPENT: u64 = 3 << 30;
+pub const fn nameless(id: u64) -> u64 {
+    NAMELESS | id
+}
 
 #[cfg(all(test, feature = "alloc", feature = "codec-declare"))]
 mod tests {
@@ -3425,7 +3412,7 @@ mod tests {
     #[test]
     fn what_a_sender_declared_goes_on_as_anothers_but_what_that_one_declared() {
         use crate::wire_id::sender_entity_id;
-        const NAMELESS_LAST: u64 = SPENT - 1;
+        const NAMELESS_LAST: u64 = u32::MAX as u64;
         let keys = <Profile as Storage>::Keys::default();
         let mut peer = RemoteDeclPeer::<Profile>::default();
         let said = RowSaid::entity(true, Met::UNREAD);
@@ -3462,46 +3449,31 @@ mod tests {
         );
         assert_eq!(
             held(token),
-            [of(1, 6, "one/back"), of(2, NAMELESS_LAST, "one/token")]
+            [of(1, 6, "one/back"), of(2, nameless(4), "one/token")]
         );
         assert!(!peer.hand_over(&keys, 1, 2), "CONTROL: nothing goes twice");
     }
 
-    /// A token whose name its node gave to another at another address stays with the address it was
-    /// said at, unheard, where the CONTROL beside it goes on at the other; and the name is free there.
-    /// Turned red by a spent name handed on (`RemoteDeclPeer::hand_over`), or by one no id is left
-    /// for (`RemoteDeclPeer::spend`).
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
+    /// A token held under no name says by which id its node said it, and gives way to none held so: the
+    /// second of one id goes under the greatest left. Turned red by a row that replaces another, or by
+    /// one that keeps its name (`RemoteDeclPeer::set_aside`).
+    #[cfg(feature = "storage-profile")]
     #[test]
-    fn a_token_whose_name_was_given_to_another_ends_with_its_address() {
-        use crate::wire_id::{entity_sender, sender_entity_id};
+    fn a_token_under_no_name_says_the_id_it_had() {
+        use crate::wire_id::sender_entity_id;
         let keys = &<Profile as Storage>::Keys::default();
         let mut peer = RemoteDeclPeer::<Profile>::default();
-        let (kind, spent) = (DeclKind::Token, sender_entity_id(1, 4));
-        for (id, key) in [(spent, "spent"), (sender_entity_id(1, 5), "control")] {
+        let kind = DeclKind::Token;
+        for key in ["first", "second"] {
+            let id = sender_entity_id(1, 4);
             let said = RowSaid::token(7);
             assert!(peer.bind(keys, kind, id, key, said).is_some(), "{key}");
+            peer.set_aside(keys, kind, id, 1);
         }
-        peer.spend(keys, spent);
-        assert!(peer.hand_over(keys, 1, 2));
-        let mut held: Vec<_> = peer
-            .rows(keys, kind)
-            .into_entries()
-            .map(|(id, row)| {
-                let key: &str = row.keyexpr.as_ref();
-                let key = String::from(key);
-                (entity_sender(id), key, row.said.unheard(), id == spent)
-            })
-            .collect();
+        let mut held: Vec<_> = peer.iter_declared(keys, kind).collect();
         held.sort();
-        let of = |sender, key| (sender, String::from(key), true, false);
-        assert_eq!(held, [of(1, "spent"), of(2, "control")]);
+        let of = |id| sender_entity_id(1, id);
+        assert_eq!(held, [(of(nameless(4)), "first"), (of(u64::MAX), "second")]);
     }
 
     /// The mark of a row unheard changes nothing the row states, of either kind at the ends of its
