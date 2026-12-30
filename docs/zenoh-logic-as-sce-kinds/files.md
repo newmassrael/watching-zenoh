@@ -776,6 +776,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/open_table/revision_1.rs` | excluded: test | Bytes of a test, compiled in its tests alone. |
 | `crates/wz-capi-pico/src/open_table/state.rs` | S7 | |
 | `crates/wz-capi-pico/src/open_table/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-pico/src/open_table/text.rs` | S7 | |
 | `crates/wz-capi-pico/src/open_table/values.rs` | S7 | |
 | `crates/wz-capi-pico/src/open_table/write.rs` | S7 | |
 | `crates/wz-capi-pico/src/option_defaults.rs` | S7 | |

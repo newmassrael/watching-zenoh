@@ -47,15 +47,18 @@ pub(crate) struct Field {
     /// Its name.
     #[cfg(feature = "open-table-tool")]
     pub(crate) name: &'static str,
-    kind: Kind,
+    pub(crate) kind: Kind,
 }
 
 /// What a field is written as. One left out of a row, as a library before the field left it, reads
 /// as nothing: an empty text, 0, no bytes and no rows.
 #[derive(Clone, Copy, Debug)]
-enum Kind {
+pub(crate) enum Kind {
     /// A text: its length and its UTF-8 bytes.
     Text,
+    /// A text the device's values stand in where it names them, written as [`Self::Text`] is: a
+    /// locator, or a key's value.
+    Filled,
     /// A number of 32 bits.
     Word,
     /// A number of 64 bits, its low half first.
@@ -126,11 +129,18 @@ const MEMBERS: Kind = Kind::Rows(&[
     },
 ]);
 
-/// Texts, a row each.
-const TEXTS: Kind = Kind::Rows(&[Field {
+/// The names of groups, a row each.
+const NAMES: Kind = Kind::Rows(&[Field {
     #[cfg(feature = "open-table-tool")]
-    name: "text",
+    name: "name",
     kind: Kind::Text,
+}]);
+
+/// Locators, a row each.
+const LOCATORS: Kind = Kind::Rows(&[Field {
+    #[cfg(feature = "open-table-tool")]
+    name: "locator",
+    kind: Kind::Filled,
 }]);
 
 parts! {
@@ -141,7 +151,7 @@ parts! {
     /// The limits stated over it, `unbounded` 1 for one of no number.
     Limits = 3, "a limit", { id: Kind::Text, unbounded: Kind::Word, value: Kind::Long };
     /// The values of the config's keys, a key's values in the order the config reads them.
-    Keys = 4, "a key's value", { key: Kind::Word, value: Kind::Text };
+    Keys = 4, "a key's value", { key: Kind::Word, value: Kind::Filled };
     /// `zext/transport`.
     Transport = 5, "the transport of zext/transport", { id: Kind::Text };
     /// `zext/owned-address`.
@@ -163,15 +173,15 @@ parts! {
     /// The nodes stated to hold it, by the sixteen bytes of each zid.
     KeyHolders = 11, "a node that holds the keys' numbers", { zid: Kind::Raw };
     /// The key forms stated for one link.
-    KeyForms = 12, "a link's own key form", { locator: Kind::Text, form: Kind::Text };
+    KeyForms = 12, "a link's own key form", { locator: Kind::Filled, form: Kind::Text };
     /// The links' statements.
-    Links = 13, "a link's own settings", { locator: Kind::Text, settings: MEMBERS };
+    Links = 13, "a link's own settings", { locator: Kind::Filled, settings: MEMBERS };
     /// The nodes' statements, by the sixteen bytes of each zid.
     Nodes = 14, "a node's own settings", { zid: Kind::Raw, settings: MEMBERS };
     /// The paths. `tasks` is 1 for a task that reads and 2 for one that keeps alive, and a number of
     /// the dispatch task 0 where the path states none.
     Paths = 15, "a path of links", {
-        name: Kind::Text, links: TEXTS, settings: MEMBERS, tasks: Kind::Word,
+        name: Kind::Text, links: LOCATORS, settings: MEMBERS, tasks: Kind::Word,
         dispatch_bytes: Kind::Long, dispatch_events: Kind::Long,
         dispatch_callbacks: Kind::Long, dispatch_overload: Kind::Text
     };
@@ -179,11 +189,11 @@ parts! {
     /// `zext/groups` and 3 for one of the listen list; an unnamed one's `id` is empty, and a number is 0
     /// where the row leaves it to the session.
     Groups = 16, "a group beside the listen key's", {
-        from: Kind::Word, id: Kind::Text, locator: Kind::Text,
+        from: Kind::Word, id: Kind::Text, locator: Kind::Filled,
         loopback: Kind::Word, members: Kind::Word, batch_bytes: Kind::Word
     };
     /// The sets of links, numbered from 1 as they stand: the slots, a bit each, and the groups.
-    LinkSets = 17, "a set of links", { slots: Kind::Long, groups: TEXTS };
+    LinkSets = 17, "a set of links", { slots: Kind::Long, groups: NAMES };
     /// The closed key set, one row, its arrays as `zext_key_set_t` lays them out.
     KeySet = 18, "a closed key set", {
         text: Kind::Raw, ends: Kind::Raw, offsets: Kind::Raw, members: Kind::Raw,
@@ -259,7 +269,7 @@ impl<'t> Bytes<'t> {
     /// The next field, of `kind`.
     fn cell(&mut self, kind: Kind) -> Option<Cell<'t>> {
         Some(match kind {
-            Kind::Text => Cell::Text(core::str::from_utf8(self.counted()?).ok()?),
+            Kind::Text | Kind::Filled => Cell::Text(core::str::from_utf8(self.counted()?).ok()?),
             Kind::Word => Cell::Word(self.word()?),
             Kind::Long => Cell::Long(
                 self.raw(8)?
@@ -303,8 +313,17 @@ pub(crate) struct Row<'t> {
 }
 
 impl<'t> Row<'t> {
-    /// The row `bytes` are, of `fields`.
-    fn of(mut bytes: Bytes<'t>, fields: &'static [Field]) -> Result<Self, ZResult> {
+    /// The row `bytes` are, of `fields`, refused for a field past those that says something.
+    fn of(bytes: Bytes<'t>, fields: &'static [Field]) -> Result<Self, ZResult> {
+        match Self::read(bytes, fields)? {
+            (row, 0) => Ok(row),
+            _ => Err(absent(format_args!("a field past those it reads"))),
+        }
+    }
+
+    /// The row `bytes` are, of `fields`, with how many bytes lie past those fields where any of them
+    /// says something, and 0 where none does.
+    fn read(mut bytes: Bytes<'t>, fields: &'static [Field]) -> Result<(Self, usize), ZResult> {
         let mut cells = [Cell::Unsaid; FIELDS];
         for (cell, field) in cells.iter_mut().zip(fields) {
             if bytes.0.is_empty() {
@@ -312,10 +331,14 @@ impl<'t> Row<'t> {
             }
             *cell = bytes.cell(field.kind).ok_or(NO_TABLE)?;
         }
-        if !all_zero(bytes.0) {
-            return Err(absent(format_args!("a field past those it reads")));
-        }
-        Ok(Self { cells, fields })
+        let past = if all_zero(bytes.0) { 0 } else { bytes.0.len() };
+        Ok((Self { cells, fields }, past))
+    }
+
+    /// Each of its fields with what it holds, for a table's text.
+    #[cfg(feature = "open-table-tool")]
+    pub(crate) fn told(&self) -> impl Iterator<Item = (&'static Field, Cell<'t>)> + use<'t> {
+        self.fields.iter().zip(self.cells)
     }
 
     fn cell(&self, at: usize) -> Cell<'t> {
@@ -374,21 +397,38 @@ pub(crate) struct Rows<'t> {
     fields: &'static [Field],
 }
 
-impl<'t> Iterator for Rows<'t> {
-    type Item = Result<Row<'t>, ZResult>;
-
-    fn next(&mut self) -> Option<Self::Item> {
+impl<'t> Rows<'t> {
+    /// The next row, as `read` reads its bytes.
+    fn next_as<R>(
+        &mut self,
+        read: impl FnOnce(Bytes<'t>, &'static [Field]) -> Result<R, ZResult>,
+    ) -> Option<Result<R, ZResult>> {
         if self.bytes.0.is_empty() {
             return None;
         }
         let row = match self.bytes.counted() {
-            Some(row) => Row::of(Bytes(row), self.fields),
+            Some(row) => read(Bytes(row), self.fields),
             None => Err(NO_TABLE),
         };
         if row.is_err() {
             self.bytes = Bytes(&[]);
         }
         Some(row)
+    }
+
+    /// The next row and what [`Row::read`] says lies past its fields, for a table's text, which tells
+    /// what a later library wrote and does not refuse it.
+    #[cfg(feature = "open-table-tool")]
+    pub(crate) fn next_told(&mut self) -> Option<Result<(Row<'t>, usize), ZResult>> {
+        self.next_as(Row::read)
+    }
+}
+
+impl<'t> Iterator for Rows<'t> {
+    type Item = Result<Row<'t>, ZResult>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.next_as(Row::of)
     }
 }
 
@@ -417,6 +457,9 @@ pub(crate) const fn own_digest() -> [u8; DIGEST_BYTES] {
 /// A table whose head was read: what it is, and its parts.
 #[derive(Clone, Copy)]
 pub(crate) struct Table<'t> {
+    /// How its parts are laid out.
+    #[cfg(feature = "open-table-tool")]
+    pub(crate) revision: u32,
     /// [`BOUND`], [`ASKS_TRANSPORT`] and [`ASKS_VALUES`].
     pub(crate) flags: u32,
     /// The digest of the build that made it.
@@ -485,6 +528,8 @@ impl<'t> Table<'t> {
             )));
         }
         Ok(Self {
+            #[cfg(feature = "open-table-tool")]
+            revision,
             flags,
             digest,
             parts: Bytes(parts),
@@ -674,7 +719,7 @@ impl Out {
             for (put, field) in puts.iter().zip(fields) {
                 match (*put, field.kind) {
                     (Put::Text(text), Kind::Text) => out.counted(&[text.as_bytes()]),
-                    (Put::Filled(text), Kind::Text) => {
+                    (Put::Filled(text), Kind::Filled) => {
                         if super::values::names_a_value(text) {
                             out.ask(ASKS_VALUES);
                         }

@@ -70,6 +70,10 @@ impl StreamSocket for Conn {
     type Error = ();
     type Carried = crate::erased_socket::Present;
 
+    fn lost_cause_of(_: &()) -> wz_session_core::link::LostCause {
+        wz_session_core::link::LostCause::OsError(0)
+    }
+
     fn ends(&self) -> StreamEnds<'_> {
         StreamEnds::Ip {
             proto: LinkProto::Tcp,

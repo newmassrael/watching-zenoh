@@ -20,6 +20,11 @@ use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 #[cfg(feature = "threads")]
 use wz_capi_port::SessionDrive;
 use wz_capi_port::{FilterPlane, PeerLists, SubscriberSink, WireKey};
+#[cfg(all(
+    feature = "threads",
+    feature = "multicast-beside-unicast",
+    target_os = "linux"
+))]
 use wz_host_test_support::free_port;
 use wz_host_test_support::stall::until;
 use wz_runtime_coop::ip_stack::IpLinks;
