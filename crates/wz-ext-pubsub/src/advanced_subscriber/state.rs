@@ -1035,6 +1035,14 @@ impl SourceState {
     /// one brings says nothing of it ([`Self::reaches`]).
     #[cfg(feature = "advanced-history")]
     const LEFT_ANSWER: Marks = Marks(1 << 4);
+    /// The node of this sequenced source gave all of its answer to every get of every publisher's
+    /// history, though another node's is out still ([`State::node_answered`]): a mark of the timestamped
+    /// sources' alone otherwise.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const HEARD_NUMBERED: Marks = Marks(1 << 4);
+    /// As above, of a timestamped source: a mark of the numbered sources' alone otherwise.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const HEARD_TIMED: Marks = Self::FILLS;
     /// An answer brought a new sample of this sequenced source since it was last asked for again
     /// ([`State::asks_holed`]): a mark of the timestamped sources' alone otherwise.
     #[cfg(feature = "engine-host")]
@@ -1107,6 +1115,29 @@ impl SourceState {
     /// mark of the numbered sources' gets otherwise.
     #[cfg(feature = "advanced-history")]
     const BROUGHT: Marks = Marks(1 << 6);
+
+    /// Whether the source, its samples in the order `order`, waits for a get of every publisher's
+    /// history that is out (`history_pending`): not once its own node gave all of its answer, as what
+    /// another node is still to say is of that one's publishers.
+    #[cfg(feature = "advanced-recovery")]
+    fn behind(&self, order: Order, history_pending: bool) -> bool {
+        #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+        return history_pending && !self.went.has(Self::heard(order));
+        #[cfg(not(all(feature = "engine-host", feature = "advanced-history")))]
+        {
+            let _ = (self, order);
+            history_pending
+        }
+    }
+
+    /// The mark of a source whose samples are in the order `order` that says its node was heard.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    fn heard(order: Order) -> Marks {
+        match order {
+            Order::Sn => Self::HEARD_NUMBERED,
+            Order::Time => Self::HEARD_TIMED,
+        }
+    }
 
     /// Whether its cache gives nothing for its history ([`Self::SILENT`]).
     #[cfg(feature = "advanced-recovery")]
@@ -1301,7 +1332,7 @@ impl SourceState {
     #[cfg(feature = "advanced-history")]
     fn passes(&self, source: &SourceKey, held: &Held, history_pending: bool) -> bool {
         matches!(source, SourceKey::Timestamped(_))
-            && (history_pending || self.pending_queries != 0)
+            && (self.behind(source.order(), history_pending) || self.pending_queries != 0)
             && self.first_passes(held).is_some()
             && self.noted().is_some()
             && !self.went.has(Self::KEEPS_ALL)
@@ -1335,7 +1366,8 @@ impl SourceState {
     /// None waits whose cache gives nothing ([`Self::is_silent`]).
     #[cfg(feature = "advanced-recovery")]
     fn waits(&self, source: &SourceKey, history_pending: bool) -> bool {
-        let out = (history_pending || self.pending_queries != 0) && !self.is_silent();
+        let out = (self.behind(source.order(), history_pending) || self.pending_queries != 0)
+            && !self.is_silent();
         #[cfg(feature = "advanced-history")]
         if matches!(source, SourceKey::Timestamped(_)) {
             return out || self.let_go_from().is_some();
@@ -2559,7 +2591,7 @@ fn unanswered(
     };
     let mut slot = 0;
     while let Some((_, source, state)) = sources.next_held(&mut slot) {
-        let out = history_pending || state.pending_queries != 0;
+        let out = state.behind(source.order(), history_pending) || state.pending_queries != 0;
         if out && source.node() == of.node() && state.marks.has(SourceState::ANSWERS) {
             return false;
         }
@@ -2653,6 +2685,7 @@ fn periodic_request(
     waits: bool,
     history_pending: bool,
 ) -> Option<RecoveryRequest> {
+    let history_pending = state.behind(Order::Sn, history_pending);
     if (waits && state.pending_queries != 0) || state.first_waits(history_pending) {
         return None;
     }
@@ -3386,11 +3419,16 @@ impl State {
     /// with. A cache that reads no such time answers with all it has, and what went on goes on no more.
     #[cfg(feature = "advanced-history")]
     pub(super) fn next_rest(&mut self, asks: bool) -> Option<(SourceTag, Option<SourceKey>)> {
-        if !self.rests || self.global_pending_queries != 0 {
+        if !self.rests {
             return None;
         }
-        let mut slot = 0;
+        let history_pending = self.global_pending_queries != 0;
+        let (mut slot, mut waits) = (0, false);
         while let Some((tag, source, state)) = self.sources.next_held(&mut slot) {
+            if state.behind(source.order(), history_pending) {
+                waits = true;
+                continue;
+            }
             let from = match source {
                 SourceKey::Timestamped(_) if state.pending_queries == 0 => state.let_go_from(),
                 _ => None,
@@ -3405,7 +3443,7 @@ impl State {
             let again = state.asks_again(from, held.as_mut()) && asks;
             return Some((tag, again.then(|| source.clone())));
         }
-        self.rests = false;
+        self.rests = waits;
         None
     }
 
@@ -3747,6 +3785,9 @@ impl State {
         // R2621 — delivery is activity.
         #[cfg(feature = "advanced-retention")]
         state.retention.touch(now_ms);
+        // What another source waits for is asked of its own marks.
+        let history_pending = held_for_history;
+        let held_for_history = state.behind(source.order(), history_pending);
         if !live && (held_for_history || state.pending_queries != 0) {
             state.marks.set(SourceState::ANSWERS, true);
             #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
@@ -4024,7 +4065,7 @@ impl State {
                             gives
                         }
                         #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-                        _ if unanswered(sources, held_for_history, tag) => {
+                        _ if unanswered(sources, history_pending, tag) => {
                             return self.waits_no_more(tag);
                         }
                         _ if timed || past => None,
@@ -4112,7 +4153,7 @@ impl State {
         }
         if refused {
             #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-            if unanswered(sources, held_for_history, tag) {
+            if unanswered(sources, history_pending, tag) {
                 return self.waits_no_more(tag);
             }
             if let Some((_, state)) = sources.tagged_mut(tag) {
@@ -4165,21 +4206,22 @@ impl State {
         #[cfg(feature = "engine-host")]
         let waited = matches!(source, SourceKey::Sequenced(_))
             .then(|| watched && !state.delivers() && state.held.len() != 0);
-        #[cfg(not(feature = "engine-host"))]
-        let _ = source;
         let may_flush = state.one_less();
         // One that waited a whole get before this one waits for no other's.
         #[cfg(feature = "engine-host")]
         let history_pending = history_pending && !state.marks.has(SourceState::GOES_ON);
         #[cfg(feature = "advanced-history")]
-        let may_flush = may_flush && !history_pending;
+        let may_flush = may_flush && !state.behind(source.order(), history_pending);
         if may_flush {
             #[cfg(feature = "engine-host")]
             if let Some(waited) = waited {
                 state.went.set(SourceState::WAITED, waited);
             }
             state.marks.set(SourceState::SECOND_GET, false);
-            state.went.set(SourceState::FILLS, false);
+            // The bit is another mark of a source ordered by time ([`SourceState::HEARD_TIMED`]).
+            if matches!(source, SourceKey::Sequenced(_)) {
+                state.went.set(SourceState::FILLS, false);
+            }
             if !answered {
                 state.went.set(SourceState::LET_GO, false);
             }
@@ -4251,6 +4293,8 @@ impl State {
             if state.pending_queries == 0 {
                 state.marks.set(SourceState::SECOND_GET, false);
             }
+            #[cfg(feature = "engine-host")]
+            state.went.set(SourceState::heard(key.order()), false);
             if let SourceKey::Sequenced(_) = key {
                 #[cfg(feature = "engine-host")]
                 if waited
@@ -4336,7 +4380,13 @@ impl State {
     fn silent_to_the_end(&mut self, of: Option<SourceTag>) {
         let mut slot = 0;
         while let Some((tag, source, state)) = self.sources.next_held(&mut slot) {
-            let out = self.global_pending_queries + usize::from(state.pending_queries);
+            // One whose node was heard waits for a get of its own alone.
+            let every = state.behind(source.order(), true);
+            if of.is_none() && !every {
+                continue;
+            }
+            let every = usize::from(every) * self.global_pending_queries;
+            let out = every + usize::from(state.pending_queries);
             let kept = state.held.len() != 0 || state.let_go_from().is_some();
             let waits = match source {
                 // One that goes on already waits for no history.
@@ -4355,7 +4405,8 @@ impl State {
 
     /// The next source, from the slot `from` on, a get of every publisher's history brought a sample
     /// of before it ran out of its time, so its node's answer may be cut short. Passed over are the
-    /// sources of `own`, this session's node, and those that wait for a second get already.
+    /// sources of `own`, this session's node, those whose node gave all of its answer, and those that
+    /// wait for a second get already.
     #[cfg(feature = "engine-host")]
     pub(super) fn node_to_ask_again(
         &mut self,
@@ -4364,7 +4415,8 @@ impl State {
     ) -> Option<(SourceTag, SourceKey)> {
         loop {
             let (tag, source, state) = self.sources.next_held(from)?;
-            if state.begun() && source.node() != own {
+            let waits = state.behind(source.order(), true);
+            if waits && state.begun() && source.node() != own {
                 return Some((tag, source.clone()));
             }
         }
@@ -4431,8 +4483,9 @@ impl State {
     #[cfg(feature = "engine-host")]
     pub(super) fn waited_whole_get(&mut self, alone: bool) {
         let mut slot = 0;
-        while let Some((_, _, state)) = self.sources.next_held(&mut slot) {
-            if state.held.len() != 0 && !state.marks.has(SourceState::AGAIN) {
+        while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
+            let waited = state.held.len() != 0 && state.behind(source.order(), true);
+            if waited && !state.marks.has(SourceState::AGAIN) {
                 if alone {
                     state.marks.set(SourceState::GOES_ON, true);
                 }
@@ -4461,6 +4514,57 @@ impl State {
                 state.marks.set(SourceState::AGAIN, false);
                 state.marks.set(SourceState::GOES_ON, true);
             }
+        }
+    }
+
+    /// The next source, from the slot `from` on, that holds back for a get of every publisher's history
+    /// that is out, or whose token waits for it to bring its own ([`Self::joins_every`]), and whose node
+    /// is not known to have given all of its answer: with the nodes the engine had come to reach as the
+    /// last such get was asked, by which its host asks the engine whether it did ([`Self::node_answered`]). None while such a history is owed, which every node is
+    /// asked.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    pub(super) fn next_unheard(&mut self, from: &mut usize) -> Option<(SourceTag, SourceKey, u32)> {
+        if self.global_pending_queries == 0 || self.marks.has(Self::HISTORY_OWED) {
+            return None;
+        }
+        loop {
+            let (tag, source, state) = self.sources.next_held(from)?;
+            let let_go = match source {
+                SourceKey::Sequenced(_) => state.went.has(SourceState::LET_GO),
+                SourceKey::Timestamped(_) => state.let_go_from().is_some(),
+            };
+            let waits = state.held.len() != 0 || let_go || state.owed == Owes::Every;
+            if waits && state.behind(source.order(), true) {
+                return Some((tag, source.clone(), self.nodes_at_ask));
+            }
+        }
+    }
+
+    /// The node of the source `tag` names gave all of its answer to each get of every publisher's
+    /// history it was asked, and what it sent was walked: the source waits for no other node's, and what
+    /// it holds back goes on, as at the end of a get of its own ([`Self::recovery_ended`]). Until the
+    /// last such get is over, or another is asked of every node.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    pub(super) fn node_answered(&mut self, tag: SourceTag) -> Run {
+        let (watched, by) = (self.marks.has(Self::WATCHED), self.every_by.0);
+        if let Some((source, state)) = self.sources.tagged_mut(tag) {
+            state.went.set(SourceState::heard(source.order()), true);
+            if watched && state.pending_queries == 0 {
+                state.owed_by = by;
+            }
+            // Given back by the end below.
+            state.pending_queries += 1;
+        }
+        self.recovery_ended(tag)
+    }
+
+    /// A get of every publisher's history is about to be asked for more than those out: no source's node
+    /// is known to have answered it.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    fn unhear_nodes(&mut self) {
+        let mut slot = 0;
+        while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
+            state.went.set(SourceState::heard(source.order()), false);
         }
     }
 
@@ -4963,7 +5067,10 @@ impl State {
     #[cfg(feature = "advanced-history")]
     pub fn open_global_history_slot(&mut self) {
         #[cfg(feature = "engine-host")]
-        self.asks_history();
+        {
+            self.asks_history();
+            self.unhear_nodes();
+        }
         self.global_pending_queries += 1;
         // It is asked for more than the gets out before it.
         #[cfg(feature = "engine-host")]
@@ -4997,6 +5104,8 @@ impl State {
             self.marks.set(Self::HISTORY_OWED, false);
             self.unheard.set(Self::CUT, false);
             self.global_pending_queries = 2;
+            #[cfg(feature = "advanced-history")]
+            self.unhear_nodes();
             // Every node there is is asked by it.
             if self.marks.take(Self::AWAITS_LATER) {
                 self.marks.set(Self::ASKED_LATER, true);
@@ -5124,6 +5233,7 @@ impl State {
         while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
             if matches!(source, SourceKey::Timestamped(_))
                 && matches!(state.owed, Owes::Nothing | Owes::Answer | Owes::Every)
+                && state.behind(source.order(), true)
                 && (state.held.len() != 0 || state.let_go_from().is_some())
             {
                 // What it waited for every publisher's to bring is asked of that node too.
@@ -5758,6 +5868,7 @@ impl State {
             state.owed_by = heard_by as u32;
         }
         let by = state.owed_by;
+        let history = state.behind(Order::Sn, history);
         let owes = matches!(state.owed, Owes::Nothing | Owes::Answer)
             && if state.went.has(SourceState::FILLS) {
                 true
@@ -5800,9 +5911,9 @@ impl State {
         let by = by_ms as u32;
         let history = self.global_pending_queries != 0;
         let owes = match self.sources.tagged_mut(tag) {
-            Some((_, state))
+            Some((source, state))
                 if matches!(state.owed, Owes::Nothing | Owes::Answer)
-                    && (!history || state.last_sn().is_some()) =>
+                    && (!state.behind(source.order(), history) || state.last_sn().is_some()) =>
             {
                 (state.owed, state.owed_by) = (Owes::Room, by);
                 true

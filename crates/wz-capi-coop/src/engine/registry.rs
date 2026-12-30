@@ -194,6 +194,19 @@ pub(super) type LinkNotes =
 #[cfg(not(feature = "query"))]
 pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<0, 0>;
 
+/// Whether ending a leg of the get `get` names left it, as `left` says, to other faces, where it is a
+/// subscriber's column's: that hands on what the one answered for (`EngineHalf::face_answered`). Never
+/// in a build that holds none.
+#[cfg(feature = "query")]
+fn leaves_columns<Abi: EngineCallbacks>(
+    tables: &super::CoopTables<Abi>,
+    get: PendingGetHandle,
+    left: Option<wz_session_core::session_tables::LegEnded>,
+) -> bool {
+    use wz_session_core::session_tables::LegEnded;
+    cfg!(feature = "advanced") && left == Some(LegEnded::Owed) && tables.is_columns_query(get)
+}
+
 /// The get whose leg on the session's own queryables a reply or a Final of theirs carrying `rid`
 /// answers: the row the id names, while its column holds [`LOCAL_PLACE`]. `None` for an id that
 /// names no live get, or one the session's own queryables owe nothing.
@@ -2167,7 +2180,8 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
 
     /// What a face's legs and the gets' rows take of `record`, a reply lent where its frame lies: a
     /// ResponseFinal ends its leg at the last its face owes, and then that leg of its get's row, as
-    /// a DeclFinal ends a snapshot's (`Self::dispatch_declare_record`).
+    /// a DeclFinal ends a snapshot's (`Self::dispatch_declare_record`). Whether a column's get is left
+    /// to other faces by it ([`leaves_columns`]).
     #[cfg(feature = "query")]
     fn take_lent_answer(
         &mut self,
@@ -2175,8 +2189,8 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
         #[cfg(feature = "group")] names: wz_session_core::wire_id::RequestNames,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
-    ) {
-        if let Some(response_final) = record.response_final() {
+    ) -> bool {
+        record.response_final().is_some_and(|response_final| {
             self.end_get_leg(
                 face,
                 #[cfg(feature = "group")]
@@ -2187,15 +2201,17 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
                 names.turned(response_final.request_id),
                 #[cfg(not(feature = "group"))]
                 response_final.request_id,
-            );
-        }
+            )
+        })
     }
 
     /// A Final of the get `rid` names came from face `face`: the leg the face owes it ends in the
     /// get's column, a group's member taking one from its group's count, the last leg ending the
     /// get answered, which the delivery after the hold hands out. A Final of a face the get does
     /// not hold owed is stray, and ends nothing. Read by the face's place alone, with no look at
-    /// the face: a face that left holds no bit of any get (`SessionTables::lose_face_legs`).
+    /// the face: a face that left holds no bit of any get (`SessionTables::lose_face_legs`). Whether a
+    /// column's get is left to other faces by it ([`leaves_columns`]), which a member of a group does
+    /// not say, as its group owes for the others.
     #[cfg(feature = "query")]
     fn end_get_leg(
         &mut self,
@@ -2203,8 +2219,8 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         #[cfg(feature = "group")] tag: u64,
         #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
         rid: wz_session_core::wire_id::RequestId,
-    ) {
-        if let Some(get) = wz_session_core::session_tables::get_of_request(rid) {
+    ) -> bool {
+        wz_session_core::session_tables::get_of_request(rid).is_some_and(|get| {
             #[cfg(feature = "group")]
             if tag != 0 {
                 self.app.tables.end_member(get, face.at(), tag);
@@ -2212,14 +2228,17 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             // A get already ended or retired has no leg left to end: nothing to say. A get that
             // takes one member's answers alone is ended by that member's Final alone.
             #[cfg(wz_group_senders)]
-            let _ = self.app.tables.answer_leg_from(
+            let left = self.app.tables.answer_leg_from(
                 get,
                 face.at(),
                 sender.as_ref().map(SessionZid::as_slice),
             );
             #[cfg(not(wz_group_senders))]
-            let _ = self.app.tables.answer_leg(get, face.at());
-        }
+            let left = self.app.tables.answer_leg(get, face.at());
+            #[cfg(feature = "group")]
+            let left = left.filter(|_| tag == 0);
+            leaves_columns(&self.app.tables, get, left)
+        })
     }
 
     /// The DeclFinal of the snapshot `interest_id` names on face `face` came: its leg there ends,
@@ -3542,7 +3561,8 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     /// reply, as a Push is handed to the subscribers' plane alone ([`Self::dispatch_push`]). The
     /// legs and the gets' rows it writes are the session's own asks, so it stages nothing for the
     /// face's peer. A face the face table no longer
-    /// holds hears nothing.
+    /// holds hears nothing. Whether a column's get is left to other faces by it
+    /// ([`leaves_columns`]).
     #[cfg(feature = "query")]
     pub(super) fn dispatch_reply(
         &mut self,
@@ -3550,8 +3570,8 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
         #[cfg(feature = "group")] names: wz_session_core::wire_id::RequestNames,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
-    ) {
-        self.control().take_lent_answer(
+    ) -> bool {
+        let left = self.control().take_lent_answer(
             face,
             #[cfg(wz_group_senders)]
             sender,
@@ -3564,6 +3584,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         if record.response_id().is_none() {
             self.state.delivery.counts.replies_alone += 1;
         }
+        left
     }
 
     /// A Push of face `face` lent where its frame lies, read into the sample its subscribers are
@@ -3893,14 +3914,16 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     }
 
     /// The session's own queryables owe the leg `rid` names no more: it ends, and with it that leg
-    /// of its get's row, the last ending the get answered.
+    /// of its get's row, the last ending the get answered. Whether a column's get is left to the faces
+    /// by it ([`leaves_columns`]).
     #[cfg(feature = "local-queryable")]
-    pub(super) fn end_local_leg(&mut self, rid: wz_session_core::wire_id::RequestId) {
-        if let Some(get) = own_get_of(&self.state.app.tables, rid) {
+    pub(super) fn end_local_leg(&mut self, rid: wz_session_core::wire_id::RequestId) -> bool {
+        own_get_of(&self.state.app.tables, rid).is_some_and(|get| {
             // A get already ended or retired, or no longer owed by the session's own queryables,
             // has no leg left to end there: nothing to say.
-            let _ = self.state.app.tables.answer_leg(get, LOCAL_PLACE);
-        }
+            let left = self.state.app.tables.answer_leg(get, LOCAL_PLACE);
+            leaves_columns(&self.state.app.tables, get, left)
+        })
     }
 
     /// Admit `reply`, which the router routed to the session's get its leg on the router names, as
