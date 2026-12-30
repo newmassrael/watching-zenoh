@@ -26,14 +26,16 @@ use crate::driver_loop::ReassemblyDropReason;
 use crate::session_zid::SessionZid;
 use crate::wire_id::RequestId;
 
-/// A network message of a kind this build reads nothing of, as the walk of a frame's records left
-/// it.
+/// A network message the walk of a frame's records left unread: one of a kind this build reads
+/// nothing of, or one that does not decode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Undecoded {
     /// The message's kind: the id its header's low five bits carry.
     pub kind: u8,
     /// The bytes of the frame from the message on, all of them passed over.
     pub bytes: usize,
+    /// Whether the message is of a kind the build reads and does not decode.
+    pub broken: bool,
 }
 
 impl Undecoded {
@@ -47,7 +49,8 @@ impl Undecoded {
 /// What a session dropped of what a peer sent it, as its log says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dropped {
-    /// A message of a kind the build does not read, with the rest of its frame.
+    /// A message of a kind the build does not read, or one that does not decode where the read goes
+    /// on past it, with the rest of its frame.
     Undecoded(Undecoded),
     /// A reply to a request no query of the session waits for.
     Reply(RequestId),
@@ -126,8 +129,10 @@ impl core::fmt::Display for Dropped {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Undecoded(undecoded) => {
-                // One text for both, the words that differ handed to it.
-                let (named, why) = if undecoded.names_a_kind() {
+                // One text for all, the words that differ handed to it.
+                let (named, why) = if undecoded.broken {
+                    ("kind", "this build cannot decode")
+                } else if undecoded.names_a_kind() {
                     ("kind", "this build does not read")
                 } else {
                     ("id", "names no kind")
@@ -320,7 +325,11 @@ mod tests {
     }
 
     fn kind(kind: u8) -> Dropped {
-        Dropped::Undecoded(Undecoded { kind, bytes: 2 })
+        Dropped::Undecoded(Undecoded {
+            kind,
+            bytes: 2,
+            broken: false,
+        })
     }
 
     /// A peer that repeats one message is told of at the first and at each doubling, each kind of
@@ -471,6 +480,18 @@ mod tests {
              followed it in its frame, 2 bytes in all"
         );
         assert_eq!(
+            alloc::format!(
+                "{}",
+                Dropped::Undecoded(Undecoded {
+                    kind: 0x1D,
+                    bytes: 2,
+                    broken: true,
+                })
+            ),
+            "dropped a network message of kind 0x1d, which this build cannot decode, and what \
+             followed it in its frame, 2 bytes in all"
+        );
+        assert_eq!(
             alloc::format!("{}", Dropped::Reply(999)),
             "dropped a reply to request 999, which no query waits for"
         );
@@ -490,6 +511,7 @@ mod tests {
             Dropped::Undecoded(Undecoded {
                 kind: 0x1F,
                 bytes: 65_535,
+                broken: true,
             }),
             Dropped::Reply(RequestId::MAX),
             Dropped::RepliesEnd(RequestId::MAX),

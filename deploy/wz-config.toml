@@ -1986,6 +1986,39 @@ abis = ["core", "pico"]
 implies = []
 help = "A session opened and closed with its declarations (zext_open, zext_close, wz-own doors)."
 
+# A session opened from what a config states written once as constant bytes (zext_open_from), so the
+# program that opens it reads no config text. The bytes hold what the config states and nothing it
+# leaves unsaid, each under a name or a number never given to anything else, and are judged at the
+# open by the body z_open judges a config by, so a library newer than their maker opens them. Off by
+# default: zenoh-pico opens a session from a config alone. It opens as zext_open does
+# (open-declared), and holds what the bytes state as it holds a document's statements
+# (config-document), whose reader an image that calls no document door does not link.
+[[capability]]
+id = "open-table"
+kconfig = "WZ_CAP_OPEN_TABLE"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["open-declared", "config-document"]
+basis = "use: A program whose sessions are configured as it is built opens each of them from constant bytes, and reads no config text on the device."
+help = "A session opened from constant bytes that hold what a config states, made once as the program is built, with what one device brings handed beside them (zext_open_from, a wz-own door)."
+
+# What makes such bytes of a config and tells them as text (zext_open_table_from_config,
+# zext_open_table_to_text), for a program of the build and not for a device's. It reads what a config
+# states and an open's judgement of it, so the reader and the maker of a table are of one library. Off
+# by default: zenoh-pico has neither, and a library a device carries needs neither.
+[[capability]]
+id = "open-table-tool"
+kconfig = "WZ_CAP_OPEN_TABLE_TOOL"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["open-table"]
+basis = "use: The program that builds a device's image makes the constant bytes its sessions are opened from out of the config it would have stated, and shows a person what they state."
+help = "The constant bytes a session is opened from made of a config and told as text, for a program of the build (zext_open_table_from_config, zext_open_table_to_text, wz-own doors)."
+
 # A close that waits for its session's threads under one deadline (zext_close with
 # ZEXT_CLOSE_STAY_CLOSING and a timeout_ms other than 0), on session-state's close that leaves the
 # session closing: the first call that finds nothing to refuse the close sets the deadline, which
@@ -3723,7 +3756,7 @@ os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
 implies = []
-help = "A group's send socket with no room for a datagram holds it in its slot and the send returns; the next send offers it first, waits for the socket within its own wait and is a congestion drop when the wait ends (wz-own). Off, a send waits on the socket until it takes the datagram, as zenoh-pico's group send blocks on its socket."
+help = "A group's send socket with no room for a datagram holds it in its slot and the send returns; the next send offers it first, waits for the socket within its own wait and is a congestion drop when the wait ends (wz-own). Off, a send waits for the socket to take the datagram within its own wait and is a congestion drop past it, where zenoh-pico's group send blocks on its socket for as long as that takes nothing."
 
 # zenoh-pico preset: zenoh-pico's group send writes the batch at each message outside a batch
 # window (`vendor/zenoh-pico/src/transport/common/tx.c` @
@@ -7982,12 +8015,12 @@ times MAX_REMOTE_DECLS rows past them for the faces whose peers declare
 more, or this many less the kept rows where that is fewer. A face takes one
 of those while it holds fewer than eight times what is left of them, so
 whatever one peer declares some are left for the next; the face of a session
-of one takes them all. The members of a group declare to one face, and each
-takes them by what it holds itself: all of them only while no other declared
-any and the session has no other face. The default is the most rows the pool
-names, so a session of one face takes 65503 of a kind, and one of the default
-MAX_FACES shares 17487 past the kept rows, of which one peer takes 15544 of a
-kind at most.
+of one link takes them all. The members of a group declare to one face, and
+each takes them by what it holds itself, so one alone in it leaves some for
+those that join later. The default is the most rows the pool names, so a
+session of one link takes 65503 of a kind, and one of the default MAX_FACES
+shares 17487 past the kept rows, of which one peer takes 15544 of a kind at
+most.
 '''
 
 [limit.pico]
@@ -8027,7 +8060,7 @@ in one pool its faces share: 16 rows for every face, which no other face
 takes, and four times MAX_INBOUND_SUB_INTERESTS rows past them for the faces
 whose peers ask more, or this many less the kept rows where that is fewer. A
 face takes one of those while it holds fewer than eight times what is left
-of them, and the face of a session of one takes them all. The default is the most rows the pool names, so
+of them, and the face of a session of one link takes them all. The default is the most rows the pool names, so
 it refuses nothing the pool of the default MAX_FACES holds.
 '''
 
@@ -12638,8 +12671,9 @@ wire = "timing"
 on_node = "session"
 since = 2
 help = '''
-What a group's send does when its socket has no room for a datagram. Off, as
-zenoh-pico's group send, it waits on the socket until it takes the datagram.
+What a group's send does when its socket has no room for a datagram. Off, it
+waits for the socket to take the datagram, as zenoh-pico's group send does, but
+within its own wait, and is a congestion drop when the wait ends.
 On, the datagram is held in its slot and the send returns; the next send offers
 it first, waits for the socket within its own wait and is a congestion drop when
 the wait ends. A build without the multicast-send-hold capability has only off.
@@ -13764,7 +13798,9 @@ Off, as zenoh and zenoh-pico, a Close ends the link of the address it came from,
 so a late one ends the session that stands there now. On, a node draws a tag
 for each such link it dials, the messages of its handshake and each Close carry
 it, and an end that knows its peer carries it passes over one with another tag
-or none. It acts between two sessions that both have it on. The tag is an
+or none. It acts between two sessions that both have it on, where the one that
+listens opens a link by that link's own cookie: one whose handshake-cookie is
+fixed or unchecked says no tag, and its links are as with it off. The tag is an
 extension a peer that does not know it reads past, zenoh, zenoh-pico and a
 session with it off among them: none of them ends a session for it, the InitSyn
 alone brings it to them, and with them each end reads a Close as with it off.

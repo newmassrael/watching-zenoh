@@ -3462,8 +3462,9 @@ config WZ_POLICY_MULTICAST_SEND_HOLD
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
 	depends on WZ_CAP_MULTICAST_SEND_HOLD
 	help
-	  What a group's send does when its socket has no room for a datagram. Off, as
-	  zenoh-pico's group send, it waits on the socket until it takes the datagram.
+	  What a group's send does when its socket has no room for a datagram. Off, it
+	  waits for the socket to take the datagram, as zenoh-pico's group send does, but
+	  within its own wait, and is a congestion drop when the wait ends.
 	  On, the datagram is held in its slot and the send returns; the next send offers
 	  it first, waits for the socket within its own wait and is a congestion drop when
 	  the wait ends. A build without the multicast-send-hold capability has only off.
@@ -4704,7 +4705,9 @@ config WZ_POLICY_DATAGRAM_CLOSE_TAG
 	  so a late one ends the session that stands there now. On, a node draws a tag
 	  for each such link it dials, the messages of its handshake and each Close carry
 	  it, and an end that knows its peer carries it passes over one with another tag
-	  or none. It acts between two sessions that both have it on. The tag is an
+	  or none. It acts between two sessions that both have it on, where the one that
+	  listens opens a link by that link's own cookie: one whose handshake-cookie is
+	  fixed or unchecked says no tag, and its links are as with it off. The tag is an
 	  extension a peer that does not know it reads past, zenoh, zenoh-pico and a
 	  session with it off among them: none of them ends a session for it, the InitSyn
 	  alone brings it to them, and with them each end reads a Close as with it off.

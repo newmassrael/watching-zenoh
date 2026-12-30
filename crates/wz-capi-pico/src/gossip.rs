@@ -69,7 +69,7 @@ impl<T: Copy> ByMode<T> {
     }
 
     /// The value the table gives a session of role `mode`.
-    fn of(&self, mode: WhatAmI) -> Option<T> {
+    pub(crate) fn of(&self, mode: WhatAmI) -> Option<T> {
         match mode {
             WhatAmI::Router => self.router,
             WhatAmI::Peer => self.peer,
@@ -92,6 +92,150 @@ pub(crate) struct DocumentGossip {
     pub(crate) autoconnect: ByMode<WhatAmIMatcher>,
     /// `scouting/gossip/autoconnect_strategy`.
     pub(crate) autoconnect_strategy: ByMode<AutoConnectStrategies>,
+}
+
+/// The keys as an open table holds them (`crate::open_table`), a row for each and each role: the
+/// key's number, the role it is stated for by its bit on the wire (0 for a key of no role), and the
+/// value: 1 or 0 for a flag, the roles' bits for a list of roles, and for a tie-break 1 for `always`, 2
+/// for `greater-zid` and 0 for one of each target's own, whose three follow it, 0 for one not stated.
+#[cfg(feature = "open-table")]
+mod table {
+    use wz_router_core::gossip::AutoConnectStrategy;
+
+    use super::{AutoConnectStrategies, ByMode, DocumentGossip, WhatAmI, WhatAmIMatcher};
+    use crate::open_table::frame::{absent, Row};
+    use crate::result::ZResult;
+
+    const ENABLED: u32 = 1;
+    const MULTIHOP: u32 = 2;
+    const TARGET: u32 = 3;
+    const AUTOCONNECT: u32 = 4;
+    const STRATEGY: u32 = 5;
+
+    const ROLES: [WhatAmI; 3] = [WhatAmI::Router, WhatAmI::Peer, WhatAmI::Client];
+
+    /// The roles `bits` name, `None` for a bit of no role.
+    fn roles_of(bits: u32) -> Option<WhatAmIMatcher> {
+        let mut roles = WhatAmIMatcher::empty();
+        let mut left = bits;
+        for role in ROLES {
+            let bit = u32::from(role.to_api());
+            if left & bit != 0 {
+                roles = match role {
+                    WhatAmI::Router => roles.router(),
+                    WhatAmI::Peer => roles.peer(),
+                    WhatAmI::Client => roles.client(),
+                };
+                left &= !bit;
+            }
+        }
+        (left == 0).then_some(roles)
+    }
+
+    /// The tie-break numbered `number`: `Some(None)` for 0, which states none.
+    fn strategy_of(number: u32) -> Option<Option<AutoConnectStrategy>> {
+        match number {
+            0 => Some(None),
+            1 => Some(Some(AutoConnectStrategy::Always)),
+            2 => Some(Some(AutoConnectStrategy::GreaterZid)),
+            _ => None,
+        }
+    }
+
+    impl DocumentGossip {
+        /// What `row` states.
+        pub(crate) fn state_row(&mut self, row: &Row<'_>) -> Result<(), ZResult> {
+            let (key, role, value) = (row.word(0), row.word(1), row.word(2));
+            let refused = || {
+                absent(format_args!(
+                    "the gossip key {key} as {value} of role {role}"
+                ))
+            };
+            let mode = ROLES
+                .into_iter()
+                .find(|mode| u32::from(mode.to_api()) == role);
+            let flag = Some(value == 1).filter(|_| value <= 1 && role == 0);
+            match (key, mode) {
+                (ENABLED, None) => self.enabled = Some(flag.ok_or_else(refused)?),
+                (MULTIHOP, None) => self.multihop = Some(flag.ok_or_else(refused)?),
+                (TARGET, Some(mode)) => {
+                    *self.target.row_mut(mode) = Some(roles_of(value).ok_or_else(refused)?);
+                }
+                (AUTOCONNECT, Some(mode)) => {
+                    *self.autoconnect.row_mut(mode) = Some(roles_of(value).ok_or_else(refused)?);
+                }
+                (STRATEGY, Some(mode)) => {
+                    let of = |at: usize| strategy_of(row.word(at)).ok_or_else(refused);
+                    let stated = match of(2)? {
+                        Some(every) => AutoConnectStrategies::Unique(every),
+                        None => AutoConnectStrategies::PerTarget {
+                            to_router: of(3)?,
+                            to_peer: of(4)?,
+                            to_client: of(5)?,
+                        },
+                    };
+                    *self.autoconnect_strategy.row_mut(mode) = Some(stated);
+                }
+                _ => return Err(refused()),
+            }
+            Ok(())
+        }
+
+        /// A row for each key and role stated, each a number for each of its fields.
+        #[cfg(feature = "open-table-tool")]
+        pub(crate) fn each_row(&self, mut write: impl FnMut([u32; 6])) {
+            // Destructured whole, so a key added is refused here until a table holds it.
+            let Self {
+                enabled,
+                multihop,
+                target,
+                autoconnect,
+                autoconnect_strategy,
+            } = self;
+            for (key, stated) in [(ENABLED, enabled), (MULTIHOP, multihop)] {
+                if let Some(stated) = *stated {
+                    write([key, 0, u32::from(stated), 0, 0, 0]);
+                }
+            }
+            let mut lists = |key: u32, rows: &ByMode<WhatAmIMatcher>| {
+                for mode in ROLES {
+                    if let Some(roles) = rows.of(mode) {
+                        let bits = ROLES
+                            .into_iter()
+                            .filter(|role| roles.matches(*role))
+                            .fold(0, |bits, role| bits | u32::from(role.to_api()));
+                        write([key, u32::from(mode.to_api()), bits, 0, 0, 0]);
+                    }
+                }
+            };
+            lists(TARGET, target);
+            lists(AUTOCONNECT, autoconnect);
+            let number = |stated: Option<AutoConnectStrategy>| match stated {
+                None => 0,
+                Some(AutoConnectStrategy::Always) => 1,
+                Some(AutoConnectStrategy::GreaterZid) => 2,
+            };
+            for mode in ROLES {
+                let [every, router, peer, client] = match autoconnect_strategy.of(mode) {
+                    None => continue,
+                    Some(AutoConnectStrategies::Unique(every)) => [number(Some(every)), 0, 0, 0],
+                    Some(AutoConnectStrategies::PerTarget {
+                        to_router,
+                        to_peer,
+                        to_client,
+                    }) => [0, number(to_router), number(to_peer), number(to_client)],
+                };
+                write([
+                    STRATEGY,
+                    u32::from(mode.to_api()),
+                    every,
+                    router,
+                    peer,
+                    client,
+                ]);
+            }
+        }
+    }
 }
 
 impl DocumentGossip {

@@ -310,6 +310,7 @@ where
                 &mut on_stage,
             );
         }
+        (statics.run.borrow_mut()).peer_turn(&mut |bytes| peer_send(&peer, bytes));
 
         if session
             .as_ref()

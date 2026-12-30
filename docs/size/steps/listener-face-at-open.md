@@ -1704,3 +1704,58 @@ A bound that is none is every bit of the word set, as it was of the machine's: a
 word so that this value stays every bit set, with no comparison. The last value of the word is so no
 bound, as it always was on a 32-bit target, and a larger one that a config states is refused.
 Estimated and not measured: about nine lines of data fewer in an open.
+
+### 8.25 What a first link writes, on pages of a count
+
+A session's first link writes the front of six rows that lie far apart: its peers' pools, its receive
+buffer, its transmit slot, the engine's rows, the program's first queue, and its face's row. Where in
+a page each front fell was the sum of what the plan laid out before it, so a field added anywhere
+ahead could push one over a page's end, and it did: rows grown by 1,104 B took two pages that held no
+new byte. This step (`AO-warm-pages`) lets the plan choose the place instead of inheriting it.
+
+| the run | what meets in it | where it lies |
+|---|---|---|
+| the peers and the links | the pools' slots, down; the first receive buffer and the first transmit slot, up | the two meet where the first slot ends on the page, whole if the pools keep their part of it |
+| the engine and the program | the engine's rows, whose end the first prepared put takes; the first program link's queue, up | the rows end as far before the page's end as the first prepared put's takes do (`FIRST_PREPARED`) |
+
+- A room of a page less one span lies ahead of each run (`ArenaPart::LinkBufferRoom`,
+  `ArenaPart::EngineRowRoom`), and `ArenaPlan::place_on_pages` moves the run back into it once every
+  row is laid out. No open writes the room.
+- The first receive buffer lies ahead of the rings and the pool's others past them, however many the
+  session's links share, so the first buffer and the first slot lie side by side in every session
+  (`LinkRows::laid_apart`, `CountedByteCells::apart`). The table knows two places, the first cell's
+  and the others': on a host the cells' length is counted from the buffers', so the table is no
+  longer, and a target with no pages keeps its cells in one run and this code out.
+- The process's dictionary of key ids starts on the page of the pools' marks, where it took two of
+  its own.
+- The first page is shared by the batch (`TransportRows::meeting`): the first transmit slot lies on
+  it whole where the pools keep 256 bytes beside it, and else by room for a Put of 1500 payload
+  bytes, and the pools have the rest. Two batches of 2048 bytes and their heads are longer than a
+  page, so at that batch a longer record writes the page after. A slot that not even a handshake's
+  bytes of fit, past the heads of a hundred rings or at a batch that fills the page, lies on a page
+  of its own, which the count below takes in.
+- `Session::OPEN_PAGES` counts the pages each run lies on from the layout as the compiler reads it, and
+  `OPEN_PAGES_MOST` holds the count, so a row that would push a front over a page's end fails the
+  build and not a measurement.
+
+The count is of every page the open and its first link write, in a session of one face, from the
+block's first byte: seven at most, in each shipped form. A first form of it counted from the page the
+arena starts in, four at most, and rose where a state grew shorter: the arena then starts a page
+earlier, and a page the engine fills anyway is counted. By that count the single-threaded extended
+form had five. By this one it has seven, before and after its state lost 1,312 B.
+
+What lay on a page too many was held in the front of the block and written by no open, so it lies in
+rows past the faces' now, or in what already held it:
+
+| what | bytes in the front | where it lies |
+|---|--:|---|
+| the seats of the faces' changes held untold, for the members of every group the build admits | 2,992 | `ArenaPart::FaceSeats`, for the session's own faces and groups |
+| the publishers' history gates | 1,144 | the engine's late rows, made by the first gated publisher |
+| the counts of a group's ended joins | 608 | the links' ledger, which keeps an ended link's |
+| the gossip's dials under way | 568 at most, with its heads | `ArenaPart::GossipDials` |
+
+Left of this step: the count goes to six once the listener's small tables take one stride with the
+program's link rows and the write filters' verdicts, 552 B, leave the engine's front. The watches of
+the peers' declarations, 1,224 B, lie in the front too. Where the memory
+commits its pages in parts, the rooms lie in the runs that are committed whole at the open: they cost
+such a system less than two pages a session of memory committed and not written.

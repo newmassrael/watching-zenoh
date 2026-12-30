@@ -30,7 +30,7 @@ use {
     crate::held_gates::{ClaimRefused, GatesFull, Owed, SessionKey},
     crate::ip_link::OwnedLink,
     crate::link_cells::{release_owned, CellRc, HeapCells, HeapHalves},
-    crate::session_drive::{DefaultRouter, OpenedLink, SessionDriveConfig, SessionPump},
+    crate::session_drive::{DefaultStage, OpenedLink, SessionDriveConfig, SessionPump},
     crate::session_runtime::{CoopActions, EntropyOf, SessionHandle},
     crate::{yield_now, ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime},
     core::mem::MaybeUninit,
@@ -429,7 +429,7 @@ where
     K: LockKind,
     L: SessionDatagramLink,
 {
-    pump: SessionPump<C, L, D, DefaultRouter, K>,
+    pump: SessionPump<C, L, D, DefaultStage, K>,
     held: SessionLinkHold<C, D, K>,
 }
 
@@ -473,14 +473,14 @@ where
 
     /// The session's receive ([`SessionPump::receive`]): what a build that counts the paths of
     /// the units it read reads them off (`UnicastRx::path_counts`).
-    pub fn receive(&self) -> &UnicastRx<DefaultRouter> {
+    pub fn receive(&self) -> &UnicastRx<DefaultStage> {
         self.pump.receive()
     }
 
-    /// The session's reassembly Router ([`SessionPump::reassembly`]), and through it the arena
+    /// The session's own buffers ([`SessionPump::reassembly`]), and through them the arena
     /// and its table: what a caller reads to account the slots a delivered payload was staged in.
     #[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
-    pub fn reassembly(&self) -> &crate::reassembly_rx::InPlaceReassembly {
+    pub fn reassembly(&self) -> &DefaultStage {
         self.pump.reassembly()
     }
 

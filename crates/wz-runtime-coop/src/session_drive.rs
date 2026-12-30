@@ -76,9 +76,14 @@ use wz_session_core::unicast_rx::{RxReassembly, UnicastRx};
 use wz_session_core::unicast_transport::{InputTurn, UnicastTransport};
 
 #[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
-use crate::reassembly_rx::{in_place_reassembly, InPlaceReassembly, PoolStorage, ReassemblyArena};
+use crate::reassembly_rx::{PoolStorage, ReassemblyArena, MCU_REASSEMBLY_SLOTS};
+#[cfg(feature = "reassembly")]
+use {crate::reassembly_rx::MCU_REASSEMBLY_SLOT_SIZE, wz_session_core::face_rejoin::FaceRejoin};
 #[cfg(all(feature = "reassembly", not(feature = "reassembly-slots")))]
-use crate::reassembly_rx::{mcu_reassembly, CoopReassembly};
+use {
+    wz_session_core::chain_staging::{BuildsOwnStorage, HeapStaging},
+    wz_session_core::sn::PEER_CHANNELS,
+};
 
 use crate::session_runtime::{EntropyOf, SessionEntropy, SessionHandle};
 use crate::sync::LockKind;
@@ -4009,7 +4014,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
 
     /// Whether every group the stack joins holds a sender that waits on its socket for a group
     /// that paces its fragments (`group_transport::GroupJoiner::HOLDS`): `true` for a stack that
-    /// joins no group. A session whose group's sends wait on the socket (its
+    /// joins no group. A session whose group keeps nothing its socket refused (its
     /// `multicast-send-hold` policy off) refuses the `datagram-fragment-pacing` policy over a
     /// stack that answers `false`.
     #[cfg(feature = "fragment-pacing")]
@@ -5133,20 +5138,29 @@ where
     }
 }
 
-/// The reassembly Router a pump builds for itself when its maker hands it none (`SessionPump::try_new`):
-/// the generated pool's Router of growable chains, or with `reassembly-slots` the session's own Router
-/// staging into the slots of a `reassembly_pool_mcu` table it owns (`ReassemblyArena`), where a
-/// fragment is read where the link holds it and copied once, into its slot.
+/// What a pump rejoins its link's messages in when its maker hands it nothing
+/// (`SessionPump::try_new`): the link's own buffers, one for each channel its peer numbers its
+/// fragments on, each at most a slot of the generated pool long, as an engine's link holds its own
+/// (`reassembly_rx::SessionFaceRejoin`). A message under way waits for its next fragment with no
+/// deadline, and one that finds no buffer ends the link: nothing is dropped with nobody told.
+///
+/// This form grows each buffer as its message is staged; with `reassembly-slots` each is a slot of
+/// the `reassembly_pool_mcu` table the session owns (`ReassemblyArena`), where a fragment is read
+/// where the link holds it and copied once, into its slot.
 #[cfg(all(feature = "reassembly", not(feature = "reassembly-slots")))]
-pub type DefaultRouter = CoopReassembly;
+pub type DefaultStage = FaceRejoin<
+    PEER_CHANNELS,
+    MCU_REASSEMBLY_SLOT_SIZE,
+    HeapStaging<PEER_CHANNELS, MCU_REASSEMBLY_SLOT_SIZE>,
+>;
 
 /// See the form of growable chains.
 #[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
-pub type DefaultRouter = InPlaceReassembly;
+pub type DefaultStage = FaceRejoin<MCU_REASSEMBLY_SLOTS, MCU_REASSEMBLY_SLOT_SIZE, ReassemblyArena>;
 
-/// Without `reassembly` a pump rejoins no fragment and holds no Router.
+/// Without `reassembly` a pump rejoins no fragment and holds no buffer.
 #[cfg(not(feature = "reassembly"))]
-pub type DefaultRouter = ();
+pub type DefaultStage = ();
 
 /// What a [`SessionPump`] is built of besides the runtime it runs on, its receive and its
 /// engine, handed to every builder of a pump together: the session's link, its actions (whose
@@ -5185,15 +5199,15 @@ pub struct PumpFields<
 /// driver's own type for the profile whose image names it, which is what makes the calls the
 /// engine's actions make through the link direct ones.
 ///
-/// `R` is the reassembly Router the session's receive stages its fragments in ([`RxReassembly`]):
-/// the one the pump builds for itself ([`DefaultRouter`]), or one its maker hands it.
+/// `R` is what the session's receive stages its fragments in ([`RxReassembly`]): what the pump
+/// builds for itself ([`DefaultStage`]), or what its maker hands it.
 ///
 /// `K` is how the runtime locks the values it lends the session ([`LockKind`]).
 pub struct SessionPump<
     C: ClockSource,
     L: SessionDatagramLink,
     D: BoxedLinkDriver + ?Sized + 'static = dyn BoxedLinkDriver,
-    R = DefaultRouter,
+    R = DefaultStage,
     K: LockKind = crate::sync::Shared,
 > {
     /// The record of the pump's one link: its session and the transport it is stepped with.
@@ -5224,7 +5238,7 @@ pub struct LinkRecord<
     C: ClockSource,
     L: SessionDatagramLink,
     D: BoxedLinkDriver + ?Sized + 'static = dyn BoxedLinkDriver,
-    R = DefaultRouter,
+    R = DefaultStage,
     K: LockKind = crate::sync::Shared,
 > {
     transport: UnicastTransport<R>,
@@ -5300,7 +5314,7 @@ impl<
         L: SessionDatagramLink,
         D: BoxedLinkDriver + ?Sized + 'static,
         K: LockKind,
-    > SessionPump<C, L, D, DefaultRouter, K>
+    > SessionPump<C, L, D, DefaultStage, K>
 {
     /// Build the engine, activate the configured role, and arm the
     /// handshake deadline tracker — everything `run_session` does before
@@ -5339,14 +5353,10 @@ impl<
         entropy: EntropyOf<C, D, K>,
         config: SessionDriveConfig,
     ) -> Option<Self> {
-        // The reassembly is the session's, so it is built from the session's own snapshot.
         #[cfg(all(feature = "reassembly", not(feature = "reassembly-slots")))]
-        let reasm = mcu_reassembly(&actions.params.policy);
+        let reasm = DefaultStage::new(HeapStaging::new());
         #[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
-        let reasm = in_place_reassembly(
-            ReassemblyArena::new(PoolStorage::try_owned()?),
-            &actions.params.policy,
-        );
+        let reasm = DefaultStage::new(ReassemblyArena::new(PoolStorage::try_owned()?));
         Some(Self::build(
             runtime,
             link,
@@ -5373,15 +5383,15 @@ impl<
         config: SessionDriveConfig,
         arena: ReassemblyArena,
     ) -> Self {
-        let reasm = in_place_reassembly(arena, &actions.params.policy);
+        let reasm = DefaultStage::new(arena);
         Self::build(runtime, link, actions, entropy, config, reasm)
     }
 
-    /// `reassembly-slots` with `reassembly` — the session's reassembly Router, and
-    /// through it the arena and its table (slot accounting, the address
+    /// `reassembly-slots` with `reassembly` — the buffers the session's link rejoins its
+    /// messages in, and through them the arena and its table (slot accounting, the address
     /// witness of a delivered payload).
     #[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
-    pub fn reassembly(&self) -> &InPlaceReassembly {
+    pub fn reassembly(&self) -> &DefaultStage {
         self.record.transport.rx().router()
     }
 }
@@ -7288,9 +7298,8 @@ impl<
             let place = unsafe { &mut *cell.pool.get() };
             ReassemblyArena::new(PoolStorage::zeroed_in(place))
         };
-        // The reassembly is the session's, so it is built from the session's own snapshot.
         #[cfg(feature = "reassembly")]
-        let reasm = in_place_reassembly(arena, &actions.params.policy);
+        let reasm = DefaultStage::new(arena);
         // SAFETY: the cell is `taken` by this call alone, and its pump is
         // uninitialised: either it was never written or its last pump was dropped
         // in place by the `PumpRef` that freed the cell. The pump is built in the cell,

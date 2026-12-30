@@ -270,10 +270,10 @@ the night takes is the second, hosted judgement on main.
 | `differential-coop` | nightly | E19, zenoh on the cooperative engine against upstream's; the postsubmit tier runs it after each landing that moves it |
 | `interop`, `cross-mcu`, `zephyr-mcu`, `zephyr-admin` | nightly | the cross-implementation proofs, the MCU builds and QEMU, the Zephyr images: a push builds for the host only |
 | `feature-gates`, `feature-gates-peel`, `routing-adminspace`, `adminspace-lanes`, `transport-modes`, `isolated-crates`, `tokio-matrices` | nightly | each feature set, transport mode and isolated crate; the defaults run in C1 and C2 |
-| `allfeat-clippy` (6 shards) | nightly | C1bf, clippy at each crate's largest sets; clippy at the defaults stays on the push (C2) |
+| `allfeat-clippy` (its count of shards derived) | nightly | C1bf, clippy at each crate's largest sets; clippy at the defaults stays on the push (C2) |
 | `analyzer-crates`, `analyzer-docs` | nightly | C1bt, C1bw, C1bx, C1by, C1bz |
 | `capi-c-arms` | nightly (`nightly.yml`) | C1cc, C1ce, C1st, C1sp, P, the ABI arms and the second oracle |
-| `e2e-demo`, `e2e-demo-pico`, `e2e-router-scale` | nightly (`nightly.yml`) | the demo-spawning e2e lanes; `release.yml` runs E on a tag push too, and the postsubmit tier after each landing that moves it |
+| `e2e-demo`, `e2e-demo-pico`, `e2e-pico-library`, `e2e-router-scale` | nightly (`nightly.yml`) | the demo-spawning e2e lanes, and the programs linked to wz's pico library; `release.yml` runs E on a tag push too, and the postsubmit tier after each landing that moves it |
 | `upper-testers` | nightly (`nightly.yml`) | C1ut, the conformance suite's upper testers above every library; the postsubmit tier runs it after each landing that moves it |
 | `portability` | nightly (`nightly.yml`) | the macOS and Windows build; `platform.yml` judges those hosts once a night as well |
 

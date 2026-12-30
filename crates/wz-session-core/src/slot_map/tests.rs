@@ -2354,7 +2354,7 @@ fn a_chain_leaves_some_of_the_shared_slots_whatever_it_asks() {
     assert_eq!(fill(unweighed, 0).len(), SHARED, "CONTROL: every slot");
 
     let chain = made();
-    chain.share(SHARED, 2, false);
+    chain.share(SHARED, 2);
     let many = fill(chain, 0);
     assert_eq!(many.len(), 6, "six held is twice the three left");
     let few = fill(chain, 0);

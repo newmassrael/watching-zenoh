@@ -87,10 +87,9 @@
 //! those ([`ChainSlots::take`](crate::slot_map::ChainSlots)): what one peer declares past its own
 //! takes nothing another peer was kept, and leaves some of the shared rows whatever it declares. In
 //! the one table of a group each member is a peer of its own by that rule, so what one declares
-//! leaves some to the others, those that join later among them. A pool of one table of a kind, which
-//! leaves its rows to no other, holds none back from a peer that is the table's only one. Tables of
-//! several kinds whose rows are laid out alike lie in one pool, whose rows none of them then holds
-//! back from the others.
+//! leaves some to the others, and one alone in the group to those that join later. A pool of a session
+//! of one link, whose peer no other comes beside, holds none back. Tables of several kinds whose rows
+//! are laid out alike lie in one pool, whose rows none of them then holds back from the others.
 //!
 //! # Refusal
 //!
@@ -124,11 +123,12 @@
 use core::fmt;
 use core::marker::PhantomData;
 use core::mem::{align_of, needs_drop, size_of};
+use core::ops::RangeInclusive;
 use core::ptr::{self, addr_of, addr_of_mut, NonNull};
 
 use crate::bounded::{Arena, BoundedVec, CapacityFull, LendRefused, SeqsGrow};
 use crate::slot_map::{ChainCounts, ChainSlots, Side};
-use crate::wire_id::{entity_member, entity_sender, sender_entity_id, MEMBER_IDS_END};
+use crate::wire_id::{entity_member, entity_sender, sender_entity_id};
 
 /// The most rows past its run a keyed table walks, in a build that hangs the rows of a larger one in a
 /// tree: a walk of this many costs what hanging a row does.
@@ -1126,35 +1126,18 @@ impl RawRows {
         Some(unsafe { self.past_of_one(pool, next) })
     }
 
-    /// What [`Self::past_kept`] answers of a table refused one more for all it holds: none for the one
-    /// peer that declared all the table holds in a pool with no other table of the kind, which leaves
-    /// the rows to nobody.
+    /// What [`Self::past_kept`] answers of a table refused one more for all it holds.
     ///
     /// # Safety
     /// As [`Self::past_kept`]'s.
     #[cold]
     #[inline(never)]
     unsafe fn past_of_one(&self, pool: Pool, next: Option<(u64, &RowShape)>) -> u16 {
-        let member = next.and_then(|(id, shape)| Some((entity_member(id)?, shape)));
-        let held = match member {
+        let held = match next.and_then(|(id, shape)| Some((entity_member(id)?, shape))) {
             // SAFETY: the caller's.
             Some((member, shape)) => unsafe { self.held_of(pool, shape, member) },
             None => self.len,
         };
-        // What no member's id is on is counted as the whole table, which is one peer's where it holds
-        // no member's row.
-        let beside_members = || {
-            next.is_some_and(|(id, shape)| {
-                let members = (sender_entity_id(1, 0), MEMBER_IDS_END - 1);
-                let space = RawSpace(Some(pool));
-                // SAFETY: the caller's.
-                let least = || unsafe { self.least_row(space, shape, members, &mut |_| true) };
-                entity_member(id).is_none() && least().is_some()
-            })
-        };
-        if held == self.len && pool.alone() && !beside_members() {
-            return 0;
-        }
         held.saturating_sub(WALKED_ROWS)
     }
 
@@ -2908,13 +2891,12 @@ impl SlotSpace {
     }
 
     /// Let the tables take at most `shared` rows past those the pool keeps for each
-    /// ([`OWN_ROWS`]), `kept` of a kind: one peer fewer than [`SHARED_WEIGHT`] times what is left of
-    /// them, or, where `kept` is no more than one table's and the peer is the table's only one, every
-    /// one.
-    pub(crate) fn share(&self, shared: usize, kept: usize) {
+    /// ([`OWN_ROWS`]): one peer fewer than [`SHARED_WEIGHT`] times what is left of them, or every one
+    /// where `lone` says that no other peer comes beside the one of the pool's one table of a kind.
+    pub(crate) fn share(&self, shared: usize, lone: bool) {
         // A build whose tables hold no more than their own rows takes none of the shared.
         if let Some(pool) = self.raw.0.filter(|_| SHARES) {
-            pool.share(shared, SHARED_WEIGHT, kept <= OWN_ROWS);
+            pool.share(shared, if lone { u16::MAX } else { SHARED_WEIGHT });
         }
     }
 
@@ -4396,6 +4378,7 @@ mod tests {
     /// one to the other, beside rows of ids a table numbers itself. Turned red by a row hung or taken
     /// out uncounted (`RawRows::recount`), by a count left with a row that is none of the two least, or
     /// by a run read past another member's first id (`RawRows::held_of`).
+    #[cfg(feature = "session-multicast")]
     #[test]
     fn a_members_rows_are_counted_whatever_comes_and_goes() {
         use std::collections::BTreeSet;
@@ -4418,7 +4401,7 @@ mod tests {
             let mut table = lent(&mut head, &space);
             let low = u64::from(draw(30)) << (8 * draw(3));
             let id = match draw(4) {
-                0 => MEMBER_IDS_END + low,
+                0 => crate::wire_id::MEMBER_IDS_END + low,
                 member => sender_entity_id(u64::from(member), low),
             };
             match draw(400) {
@@ -4484,20 +4467,21 @@ mod tests {
     }
 
     /// What each of the peers of one table takes of the rows its pool shares, one asking after the
-    /// other until it is refused: a member of a group fewer than eight times what is left, so that the
-    /// next finds some; every row for the one peer of the one table of its pool, a member too; and a
-    /// link's peer the same by whichever ids its table holds what it declares. Turned red by a table
-    /// whose members are counted as one (`RawRows::past_of_one`), or by a peer alone held back.
-    #[cfg(feature = "peer-row-pools")]
+    /// other until it is refused: a member of a group fewer than eight times what is left, whether it is
+    /// alone there or not, so that the next finds some; and a link's peer the same by whichever ids its
+    /// table holds what it declares, or every row where no other comes beside it. Turned red by a table
+    /// whose members are counted as one (`RawRows::past_of_one`), or by a lone peer held back.
+    #[cfg(all(feature = "peer-row-pools", feature = "session-multicast"))]
     #[test]
     fn each_member_of_a_group_is_a_peer_by_the_rule_of_the_shared_rows() {
         const SHARED: usize = 90;
         const ROWS: usize = OWN_ROWS + SHARED;
         // The ids count up, in runs, or lie apart, in a tree.
         for apart in [1, 1_000_003] {
-            let holds = |alone: bool, asks: &[(&dyn Fn(u64) -> u64, u64)]| -> Vec<u64> {
+            let holds = |lone: bool, asks: &[(&dyn Fn(u64) -> u64, u64)]| -> Vec<u64> {
                 let pool = pool_of::<Keyed<u32>>(ROWS);
-                pool.pool.share(SHARED, SHARED_WEIGHT, alone);
+                pool.pool
+                    .share(SHARED, if lone { u16::MAX } else { SHARED_WEIGHT });
                 let space = pool.space();
                 let mut head = PooledRows::<Keyed<u32>, ROWS>::new();
                 let mut table = lent(&mut head, &space);
@@ -4513,23 +4497,17 @@ mod tests {
             let (one, two) = (of(1), of(2));
             // Eight ninths of the shared rows, and the rows kept for the table.
             assert_eq!(holds(false, &[(&one, 200), (&two, 200)]), [96, 10]);
-            assert_eq!(holds(true, &[(&one, 200)]), [106], "the only one");
             let again = |nth: u64| two(nth + 1);
             assert_eq!(
-                holds(true, &[(&two, 1), (&one, 200), (&again, 200)]),
+                holds(false, &[(&two, 1), (&one, 200), (&again, 200)]),
                 [1, 96, 9],
-                "one of two, whatever else its pool is lent to"
+                "each by what it holds itself"
             );
             let link = |nth: u64| nth * apart;
-            let unnumbered = |nth: u64| MEMBER_IDS_END + nth;
-            assert_eq!(
-                holds(true, &[(&two, 1), (&unnumbered, 200)]),
-                [1, 95],
-                "what is under no member's id, beside a member"
-            );
-            for (alone, most) in [(false, 96), (true, 106)] {
-                let held = holds(alone, &[(&unnumbered, 20), (&link, 200)]);
-                assert_eq!(held, [20, most - 20], "a link's peer, alone: {alone}");
+            let unnumbered = |nth: u64| crate::wire_id::MEMBER_IDS_END + nth;
+            for (lone, most) in [(false, 96), (true, 106)] {
+                let held = holds(lone, &[(&unnumbered, 20), (&link, 200)]);
+                assert_eq!(held, [20, most - 20], "a link's peer, lone: {lone}");
             }
         }
     }

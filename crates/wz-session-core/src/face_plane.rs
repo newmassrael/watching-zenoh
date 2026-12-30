@@ -271,23 +271,6 @@ impl SeatCells {
     }
 }
 
-/// Room for the `SEATS` seats of a plane's queue, which an owner that fixes the cells of its faces
-/// reserves apart from the plane: none of it is written as the plane is made, so it lies past what
-/// the owner writes.
-#[repr(transparent)]
-pub struct SeatRoom<const SEATS: usize>([MaybeUninit<Seat>; SEATS]);
-
-impl<const SEATS: usize> SeatRoom<SEATS> {
-    /// The cells of the room at `at`, to lend the plane it is reserved for.
-    ///
-    /// # Safety
-    /// As [`SeatCells::lent`] asks of the room's cells.
-    pub unsafe fn cells(at: NonNull<Self>) -> SeatCells {
-        // SAFETY: the caller's contract; the room is its cells alone (`repr(transparent)`).
-        unsafe { SeatCells::lent(NonNull::slice_from_raw_parts(at.cast(), SEATS)) }
-    }
-}
-
 /// The most seats a plane's queue holds: past it a growth is refused, so the ring's sums stay in a
 /// word.
 pub const MOST_SEATS: usize = 1 << 31;

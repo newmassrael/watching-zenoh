@@ -81,6 +81,7 @@ import argparse
 import pathlib
 import statistics
 import sys
+from collections.abc import Mapping
 
 HERE = pathlib.Path(__file__).resolve().parent
 WEIGHTS = HERE / "c1cn_census_weights.tsv"
@@ -115,9 +116,14 @@ def read_members(text: str) -> list[tuple[str, str]]:
 def plan(members: list[tuple[str, str]], weights: dict[str, int], shards: int,
          notes: list[str]) -> list[list[str]]:
     """The members of each shard, dealt heaviest first to the least loaded shard."""
+    return _deal(costs(members, weights, notes), shards)
+
+
+def costs(members: list[tuple[str, str]], weights: dict[str, int], notes: list[str]) -> dict[str, float]:
+    """What `plan` weighs each member at: its row, or the median of the members' rows."""
     known = [weights[name] for name, _ in members if name in weights]
     fallback = int(statistics.median(known)) if known else 1
-    cost: dict[str, int] = {}
+    cost: dict[str, float] = {}
     for name, tier in members:
         if tier == "excluded":
             cost[name] = 0  # the census only names it, it lists nothing
@@ -129,10 +135,15 @@ def plan(members: list[tuple[str, str]], weights: dict[str, int], shards: int,
     names = {name for name, _ in members}
     for name in sorted(set(weights) - names):
         notes.append(f"{name} has a weight but is no member; the row is ignored")
-    return _deal(cost, shards)
+    return cost
 
 
-def _deal(cost: dict[str, float], shards: int) -> list[list[str]]:
+def heaviest(cost: Mapping[str, float], shards: int) -> float:
+    """What the heaviest shard carries of the items `cost` weighs, dealt to `shards` as the plans deal them."""
+    return max(sum(cost[name] for name in part) for part in _deal(cost, shards))
+
+
+def _deal(cost: Mapping[str, float], shards: int) -> list[list[str]]:
     """The items of each shard, heaviest first to the least loaded shard, ties by name."""
     loads = [0.0] * shards
     out: list[list[str]] = [[] for _ in range(shards)]
@@ -244,6 +255,8 @@ def selftest() -> int:
     # Heaviest first to the least loaded, ties by name: a 100, b 60, e 60 (the median of the
     # members' weights), d 50, c 0.
     assert parts == [["a", "d"], ["b", "e", "c"]], parts
+    # Red if the heaviest is of another deal than the plan's, or of what it does not weigh.
+    assert [heaviest(costs(members, weights, []), n) for n in (1, 2, 9)] == [270, 150, 100]
     # The unmeasured member and the stale row are named, not refused.
     assert any(n.startswith("e has no weight") for n in notes), notes
     assert any(n.startswith("z has a weight") for n in notes), notes
@@ -272,9 +285,9 @@ def selftest() -> int:
         "legs-b-3 b b:w\n"
     )
     unit_notes: list[str] = []
-    costs = unit_costs(units, {"a": 100, "a:z": 60, "stale": 3}, unit_notes)
-    assert costs == {"pop-a": 25.0, "legs-a-0": 120.0, "legs-a-2": 60.0, "pop-b": 50.0,
-                     "legs-b-3": 60.0}, costs
+    weighed = unit_costs(units, {"a": 100, "a:z": 60, "stale": 3}, unit_notes)
+    assert weighed == {"pop-a": 25.0, "legs-a-0": 120.0, "legs-a-2": 60.0, "pop-b": 50.0,
+                     "legs-b-3": 60.0}, weighed
     unit_parts = plan_units(units, {"a": 100, "a:z": 60, "stale": 3}, 2, [])
     assert sorted(n for p in unit_parts for n in p) == sorted(u[0] for u in units), unit_parts
     # legs-a-0 at 120, legs-a-2 and legs-b-3 at 60 to the other, pop-b at 50 to the first on the

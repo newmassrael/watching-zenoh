@@ -230,7 +230,7 @@ mod of_a_group {
         fn new(zid: u8) -> Self {
             let host = IpAddr::V4(Ipv4Addr::new(10, 0, 1, zid));
             let socket = SimUdpSocket::bind(SocketAddr::new(host, 7_500)).expect("a free port");
-            socket.send_to_group_of(GROUP_AT, false);
+            socket.send_to_group_of(GROUP_AT);
             Self { socket, zid }
         }
 
@@ -542,6 +542,57 @@ mod of_a_group {
         });
     }
 
+    /// What a member's frame, or a message it sends in fragments, holds from a message that does not
+    /// decode on is counted, one for all of it, and the messages before it are handed: the frame
+    /// passed the gate of the member's numbers, so nothing else tells of it. The CONTROLs are the
+    /// same two whole. Turned red by a walk that ends at such a message in silence
+    /// (`network_message::pull::hand_records`).
+    #[test]
+    fn what_a_member_sends_that_does_not_decode_is_counted_once() {
+        // The records of a frame of one put, behind its header and its number of one byte.
+        let put = frame(0, true)[2..].to_vec();
+        let whole = [put.as_slice(), &put].concat();
+        let cut = &whole[..whole.len() - 1];
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let member = open_member_under(&sim, SESSION_HOST, 0xa1, |_| {}, |_| {});
+            let mut node = Node::new(7);
+            let join = node.join(0, 0);
+            node.sends(&sim, &member, &join);
+            let framed = |sn, records: &[u8]| {
+                let mut datagram = frame(sn, true);
+                datagram.truncate(2);
+                datagram.extend_from_slice(records);
+                vec![datagram]
+            };
+            let parted = |sn, records: &[u8]| {
+                let (head, tail) = records.split_at(records.len() / 2);
+                vec![
+                    build_fragment_wire(sn, head, true, true, true, false, None),
+                    build_fragment_wire(sn + 1, tail, true, false, false, false, None),
+                ]
+            };
+            for (what, datagrams, messages) in [
+                ("CONTROL: a frame that decodes", framed(0, &whole), 0),
+                ("a frame that does not", framed(1, cut), 1),
+                ("CONTROL: fragments that decode", parted(2, &whole), 1),
+                ("fragments that do not", parted(4, cut), 2),
+                ("CONTROL: a frame after them", framed(6, &whole), 2),
+            ] {
+                for datagram in &datagrams {
+                    node.sends(&sim, &member, datagram);
+                }
+                let counts = SessionApi::session_counts(&*member).expect("an open session");
+                assert_eq!(
+                    (counts.messages_dropped, counts.frames_missed),
+                    (messages, 0),
+                    "{what} (seed {seed:#x})"
+                );
+            }
+            SessionDrive::close(&*member);
+        });
+    }
+
     /// A put and a query a member names by a number and the rest of a key longer than the session's own are
     /// handed under the whole of it, as a link's are (`tests::long_keys`), and what they took of the key
     /// arena goes back. Turned red by a group's record handed by another body than a link's.
@@ -699,6 +750,105 @@ mod of_a_group {
                 }
                 SessionDrive::close(&*member);
             }
+        });
+    }
+
+    /// A token told gone with a node its lease ran out for, whose row went to another before the node
+    /// came back, is counted once as a declaration let go of: with the node, where another node takes
+    /// the row that remembered it, and by itself, where the token of another takes its row past the
+    /// session's quota of them. The CONTROLs are the node back in another life, whose tokens ended with
+    /// the one before, and a node that takes no row of another. Turned red by a row taken with nothing
+    /// said (`MulticastDispatcher::took_over`), or by a token bound in the place of another as in an
+    /// empty one (`DeclareCame::lost_a_row`).
+    #[test]
+    fn each_token_let_go_of_for_room_while_its_node_is_away_is_counted() {
+        use wz_capi_port::{ListenerAsk, LivelinessSink, WireKey};
+        use wz_session_core::declare::liveliness_sample::LivelinessSample;
+        use wz_session_core::frame_encode::encode_frame_with_declare;
+        use wz_session_core::limit_binding::Quota;
+        use wz_session_core_test_support as fx;
+        // The rows the table has before it grows, each of which remembers a node here.
+        const ROWS: usize = if crate::arena::MADE_MEMBERS == 0 {
+            1
+        } else {
+            crate::arena::MADE_MEMBERS
+        };
+        let token = |id: u64| {
+            let key = format!("demo/alive/{id}");
+            let token = fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some(&key)));
+            encode_frame_with_declare(0, fx::stamped(token), true)
+        };
+        let dropped = |member: &EngineHold<MemberEngine>| {
+            let counts = SessionApi::session_counts(&**member).expect("an open session");
+            (counts.messages_dropped, counts.unread_key_dropped)
+        };
+        let watches = |member: &EngineHold<MemberEngine>| {
+            let sink = LivelinessSink::shared(|_: LivelinessSample<'_>| {});
+            let ask = ListenerAsk::liveliness_subscriber(false, sink);
+            member
+                .declare_entity_on_wire("demo/alive/**", WireKey::literal(), None, ask)
+                .expect("the engine has liveliness");
+        };
+        let lease_ms = params(7).lease_ms;
+        each_seed(|seed| {
+            for comes_back in [false, true] {
+                let case = format!("comes back {comes_back} (seed {seed:#x})");
+                let sim = Sim::new(seed);
+                let member = member(&sim, GroupJoinRule::Pico, ROWS);
+                watches(&member);
+                let mut nodes: Vec<Node> = (0..ROWS)
+                    .map(|nth| Node::new(7 + u8::try_from(nth).expect("a host of the net")))
+                    .collect();
+                for node in &mut nodes {
+                    let join = node.join(0, 0);
+                    node.sends(&sim, &member, &join);
+                    node.sends(&sim, &member, &token(5));
+                }
+                assert_eq!(member.group_member_zids().len(), ROWS, "CONTROL: {case}");
+                sim.advance_ms(lease_ms + 1_000);
+                sim.rest(&member);
+                assert_eq!(member.group_member_zids().len(), 0, "CONTROL: {case}");
+                assert_eq!(dropped(&member), (0, 0), "CONTROL: each kept, {case}");
+                let mut comes = if comes_back {
+                    nodes.swap_remove(0)
+                } else {
+                    Node::new(250)
+                };
+                let join = comes.join(0, 0);
+                comes.sends(&sim, &member, &join);
+                assert_eq!(member.group_member_zids().len(), 1, "CONTROL: {case}");
+                assert_eq!(dropped(&member), (u64::from(!comes_back), 0), "{case}");
+                SessionDrive::close(&*member);
+            }
+
+            let case = format!("past the quota (seed {seed:#x})");
+            let sim = Sim::new(seed);
+            let limits = super::super::entity_tables::lowered(|limits| {
+                limits.select_max_remote_decls(Quota::at_most(1))
+            });
+            let member = open_member_under(
+                &sim,
+                SESSION_HOST,
+                0xa1,
+                |config| config.limits = limits,
+                |_| {},
+            );
+            watches(&member);
+            let [mut silent, mut other] = [7, 8].map(Node::new);
+            let join = silent.join(0, 0);
+            silent.sends(&sim, &member, &join);
+            silent.sends(&sim, &member, &token(5));
+            sim.advance_ms(lease_ms / 2);
+            sim.rest(&member);
+            let join = other.join(0, 0);
+            other.sends(&sim, &member, &join);
+            sim.advance_ms(lease_ms / 2 + 1_000);
+            sim.rest(&member);
+            assert_eq!(member.group_member_zids().len(), 1, "CONTROL: {case}");
+            assert_eq!(dropped(&member), (0, 0), "CONTROL: {case}");
+            other.sends(&sim, &member, &token(5));
+            assert_eq!(dropped(&member), (1, 0), "{case}");
+            SessionDrive::close(&*member);
         });
     }
 }

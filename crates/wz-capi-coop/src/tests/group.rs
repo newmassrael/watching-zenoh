@@ -3339,7 +3339,7 @@ fn a_group_is_not_counted_among_max_faces() {
 /// What a member's group received is in the session's message reading, and stays there when the
 /// group's join is replaced by a join again and when the session closes. Turned red by a reading
 /// of the links alone, or by a join whose end was read, or one let go of at the close, with its
-/// count not retired (`EngineHalf::retired_groups`), or retired from the cells of the join that
+/// count not retired (`LinkSupervisor::retire_reading`), or retired from the cells of the join that
 /// replaced it. Run under each seed of `SEEDS`, every member stepped by the test's turns.
 #[cfg(feature = "resource-snapshot")]
 #[test]
@@ -3393,7 +3393,7 @@ fn what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_th
 /// What a member's group counted is in the session's counts, and stays there when the group's
 /// join is replaced by a join again: the new join counts on from what the ended one had counted.
 /// Turned red by counts of the joins up alone, or by a join whose end was read with its counts
-/// not retired (`EngineHalf::retired_group_totals`), or read again from the join that ended
+/// not retired (`LinkSupervisor::retire_totals`), or read again from the join that ended
 /// (the join's totals read for a join whose end was read). Run under each seed of `SEEDS`, both
 /// members stepped by the test's turns.
 #[cfg(feature = "session-counts")]
@@ -7455,6 +7455,54 @@ mod alive {
             opens_anew(&network, ANOTHER, 0, &[(4, SHARED)]);
             turns.for_ms(50);
             assert_eq!(taken(&heard), [(Put, SHARED.to_owned())], "CONTROL");
+            SessionDrive::close(&*session);
+        });
+    }
+
+    /// A token a member declares by its key alone, under the id `0`, is that member's as one it numbers
+    /// is: another member's on the same key is another, each goes with its own member, and one said
+    /// again at another address of its node is the same token, which its node takes back there. The
+    /// CONTROL is both told alive. Turned red by a token held under no member
+    /// (`MappingSpaces::sourced`), which stays as its member goes, or by one that stays at the address
+    /// it was said at (`registry::name_token`). Run under each seed of `SEEDS`.
+    #[test]
+    fn a_token_a_member_declares_by_its_key_is_that_members() {
+        use LivelinessSampleKind::{Delete, Put};
+        const MOVES: u8 = 9;
+        const LEAVES: u8 = 10;
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            let (_subscriber, heard) = subscribe(&session, "demo/alive/**", true);
+            turns.for_ms(50);
+            opens_anew(&network, MOVES, 0, &[(0, SHARED), (0, OF_TWO)]);
+            turns.for_ms(50);
+            let both = [(Put, SHARED.to_owned()), (Put, OF_TWO.to_owned())];
+            assert_eq!(taken(&heard), both, "CONTROL");
+            opens_anew(&network, LEAVES, 0, &[(0, SHARED), (0, OF_THREE)]);
+            turns.for_ms(50);
+            let others = [(Put, SHARED.to_owned()), (Put, OF_THREE.to_owned())];
+            assert_eq!(taken(&heard), others, "the other's too");
+            opens_anew(&network, MOVES, 1, &[(0, SHARED), (0, OF_TWO)]);
+            turns.for_ms(50);
+            assert_eq!(taken(&heard), [], "one node's, at whichever address");
+            let from = moved_to(MOVES, 1);
+            let back = fx::declare(fx::undecl_token_naming(0, 0, OF_TWO));
+            let back = encode_frame_with_declare(2, fx::stamped(back), true);
+            hand_in_from(&network, 1, &from, &back);
+            turns.for_ms(50);
+            assert_eq!(taken(&heard), [(Delete, OF_TWO.to_owned())], "taken back");
+            let mut close = [0u8; 8];
+            let len = encode_multicast_close_into_slice(&mut close).expect("a close");
+            for (member, nth, own) in [(LEAVES, 0, OF_THREE), (MOVES, 1, SHARED)] {
+                hand_in_from(&network, 1, &moved_to(member, nth), &close[..len]);
+                turns.for_ms(50);
+                let gone = [(Delete, own.to_owned())];
+                assert_eq!(taken(&heard), gone, "with member {member}");
+            }
             SessionDrive::close(&*session);
         });
     }
@@ -13886,6 +13934,74 @@ fn a_member_of_a_compressing_group_hears_another_leave_before_its_lease() {
                 &[T_MID_CLOSE, 0x00]
             };
             assert_eq!(departure, written, "compression {compression}");
+            SessionDrive::close(&*first);
+        }
+    });
+}
+
+/// A put stated on a band crosses a group whose members each offer a conduit a priority, in a frame of
+/// that band; in a group whose members offer none the same put leaves in a frame of the default band
+/// (CONTROL), the one conduit such a group numbers. Turned red by a group whose profile's offer does
+/// not reach its send place, which then frames every band as the default one, or its receive, which
+/// then drops a frame of another. Run under each seed of `SEEDS`, every member stepped by the test's
+/// turns.
+#[cfg(feature = "transport-qos")]
+#[test]
+fn a_put_crosses_a_group_of_conduits_in_a_frame_of_its_band() {
+    use wz_session_core::inbound::{parse_inbound, InboundFrame};
+    use wz_session_core::qos::Priority;
+
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        for (is_qos, band) in [
+            (false, Priority::DEFAULT),
+            (true, Priority::InteractiveHigh),
+        ] {
+            let network = Arc::new(Network::default());
+            let (first, second) = two_world_members(&turns, &network, |member| {
+                let mut config = member_config(member, GROUP);
+                for group in &mut config.groups {
+                    group.profile.is_qos = is_qos;
+                }
+                config
+            });
+            members_know_each_other(&turns, &first, &second);
+            let heard = subscribe(&second, "demo/group/**");
+
+            let payload = b"on-its-band";
+            let since = network.datagrams.lock().unwrap().len();
+            first
+                .publish_on_wire_all(
+                    "demo/group/a",
+                    &WireKey::literal(),
+                    payload,
+                    &PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_priority(Priority::InteractiveHigh),
+                )
+                .expect("a put the group carries");
+            turns.until("the second member to hear the put", || {
+                heard.lock().unwrap().iter().any(|value| value == payload)
+            });
+            let bands: Vec<Priority> = network.datagrams.lock().unwrap()[since..]
+                .iter()
+                .filter(|(member, _)| *member == 1)
+                .filter_map(|(_, datagram)| match parse_inbound(datagram) {
+                    Ok(InboundFrame::Frame {
+                        priority,
+                        payload: records,
+                        ..
+                    }) if records
+                        .windows(payload.len())
+                        .any(|window| window == payload) =>
+                    {
+                        Some(priority)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(bands, [band], "conduits offered: {is_qos}");
+            SessionDrive::close(&*second);
             SessionDrive::close(&*first);
         }
     });

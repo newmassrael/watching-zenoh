@@ -20,6 +20,11 @@ use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 #[cfg(feature = "threads")]
 use wz_capi_port::SessionDrive;
 use wz_capi_port::{FilterPlane, PeerLists, SubscriberSink, WireKey};
+#[cfg(all(
+    feature = "threads",
+    feature = "multicast-beside-unicast",
+    target_os = "linux"
+))]
 use wz_host_test_support::free_port;
 use wz_host_test_support::stall::until;
 use wz_runtime_coop::ip_stack::IpLinks;
@@ -454,11 +459,7 @@ mod counted_when_lost {
 
     /// Its link is over a socket of its own bound on the loopback, which no other reads.
     impl GroupSocket<host::UdpSocket> for Sender {
-        fn open_link<O: OverGroup<host::UdpSocket>>(
-            self,
-            _holds: bool,
-            over: O,
-        ) -> Result<(), LinkOpenError> {
+        fn open_link<O: OverGroup<host::UdpSocket>>(self, over: O) -> Result<(), LinkOpenError> {
             if let Some(refused) = self.1 {
                 return Err(refused);
             }

@@ -72,10 +72,39 @@ impl Node {
     }
 }
 
-/// Run `cell` under every policy of [`policies`] and every seed, and tell of each that failed.
-fn each_policy(cell: impl Fn(u64, SessionPolicy) -> Result<(), String>) {
+/// The cookies by which an OpenSyn opens the one link they were made for. A build that mints none holds
+/// every accept, and reads `stateless` as the configured one.
+const OF_ITS_LINK: &[HandshakeCookie] = if cfg!(feature = "accept-cookie") {
+    &[HandshakeCookie::Drawn, HandshakeCookie::Stateless]
+} else {
+    &[HandshakeCookie::Drawn]
+};
+
+/// The cookies that are no link's own.
+const OF_NO_LINK: &[HandshakeCookie] = &[HandshakeCookie::Fixed, HandshakeCookie::Unchecked];
+
+/// Run `cell` under every value of what an acceptor makes of a message out of its step ([`policies`]),
+/// each cookie of `cookies` and every seed, and tell of each that failed.
+fn each_policy(
+    cookies: &[HandshakeCookie],
+    cell: impl Fn(u64, SessionPolicy) -> Result<(), String>,
+) {
+    let mut each: Vec<SessionPolicy> = Vec::new();
+    for mut policy in policies() {
+        for cookie in cookies {
+            if policy.select_handshake_cookie(*cookie).is_ok()
+                && !each.iter().any(|had| named(had) == named(&policy))
+            {
+                each.push(policy);
+            }
+        }
+    }
+    assert!(
+        !each.is_empty(),
+        "CONTROL: the build has none of {cookies:?}"
+    );
     let red = Mutex::new(Vec::new());
-    for policy in policies() {
+    for policy in each {
         each_seed(|seed| {
             if let Err(why) = cell(seed, policy) {
                 let cell = format!("seed {seed:#x}, {}", named(&policy));
@@ -93,7 +122,7 @@ fn each_policy(cell: impl Fn(u64, SessionPolicy) -> Result<(), String>) {
 /// says none, by a session that reads each Close as its own (`SessionLinkActions::hears`).
 #[test]
 fn a_late_close_ends_no_later_session_of_the_address() {
-    each_policy(|seed, policy| {
+    each_policy(OF_ITS_LINK, |seed, policy| {
         let sim = Sim::new(seed);
         let listener = udp_listening(&sim, 1, 4, tagging(policy));
         let _steps = sim.beside(&listener);
@@ -131,7 +160,7 @@ fn a_late_close_ends_no_later_session_of_the_address() {
 /// (`SessionLinkActions::hears`).
 #[test]
 fn a_dialled_session_ends_by_the_close_of_its_own_tag_alone() {
-    each_policy(|seed, policy| {
+    each_policy(OF_ITS_LINK, |seed, policy| {
         let policy = tagging(policy);
         let sim = Sim::new(seed);
         let listener = udp_listening(&sim, 1, 4, policy);
@@ -203,14 +232,23 @@ impl DialledSession {
     }
 }
 
-/// Two ends that know the tag say the one of the InitSyn on the whole handshake. Where either does not,
+/// Two ends that know the tag say the one of the InitSyn on the whole handshake, where the listener
+/// opens a link by that link's cookie alone. Where either does not know it, or it opens by another,
 /// nothing but the InitSyn of a dialler that does says one, and the Close that says none ends the
 /// session at each end. Turned red by an end that says a tag its peer did not say back, and by one that
 /// passes over a Close of a peer it never heard say one.
 #[test]
 fn an_end_that_knows_no_tag_is_heard_as_before() {
-    for (dials, listens) in [(true, true), (true, false), (false, true), (false, false)] {
-        each_policy(|seed, policy| {
+    for (dials, listens, cookies) in [
+        (true, true, OF_ITS_LINK),
+        (true, true, OF_NO_LINK),
+        (true, false, OF_ITS_LINK),
+        (false, true, OF_ITS_LINK),
+        (false, true, OF_NO_LINK),
+        (false, false, OF_ITS_LINK),
+    ] {
+        let both = dials && listens && cookies == OF_ITS_LINK;
+        each_policy(cookies, |seed, policy| {
             let of = |tags| if tags { tagging(policy) } else { policy };
             let cell = |why: String| format!("dialler {dials}, listener {listens}: {why}");
             let sim = Sim::new(seed);
@@ -224,12 +262,12 @@ fn an_end_that_knows_no_tag_is_heard_as_before() {
             }
             for (from, bytes) in &sent[1..] {
                 let message = udp_message(*from, bytes);
-                let expected = own.filter(|_| listens && HANDSHAKE.contains(&message));
+                let expected = own.filter(|_| both && HANDSHAKE.contains(&message));
                 if said(bytes) != expected {
                     return Err(cell(format!("{message:?} says {:?}", said(bytes))));
                 }
             }
-            if !(dials && listens) && !dialled.ends_by(&sim, &close_of(None)) {
+            if !both && !dialled.ends_by(&sim, &close_of(None)) {
                 return Err(cell("a Close that says none ends it not".to_owned()));
             }
             Ok(())
@@ -237,7 +275,7 @@ fn an_end_that_knows_no_tag_is_heard_as_before() {
         if dials {
             continue;
         }
-        each_policy(|seed, policy| {
+        each_policy(cookies, |seed, policy| {
             let sim = Sim::new(seed);
             let policy = if listens { tagging(policy) } else { policy };
             let listener = udp_listening(&sim, 1, 4, policy);
@@ -253,13 +291,55 @@ fn an_end_that_knows_no_tag_is_heard_as_before() {
     }
 }
 
+/// A listener that opens a link for an OpenSyn that echoes no cookie of that link, configured or not
+/// read, says no tag to a dialler that said one: the OpenSyn of a try that knew none may then open the
+/// link of the next one, which knows it, and each end of that link hears the Close the other says.
+/// Turned red by a listener that answers a tag whatever its cookie
+/// (`SessionLinkActions::opens_by_its_own_cookie`).
+#[test]
+fn a_link_another_tries_open_syn_opened_hears_its_peers_close() {
+    each_policy(OF_NO_LINK, |seed, policy| {
+        let sim = Sim::new(seed);
+        let listener = udp_listening(&sim, 1, 4, tagging(policy));
+        let _steps = sim.beside(&listener);
+        let mut node = Node::on(DIALLER);
+        let untagged = Node::cookie(&node.says(&sim, &Node::init_syn(Node::ZID)))?;
+
+        let heard = node.says(&sim, &saying(2, &Node::init_syn(Node::ZID)));
+        Node::cookie(&heard)?;
+        // What the dialler of this try says from here on, and takes of its peer.
+        let of_try = said(&heard[0]);
+        let heard = node.says(&sim, &Node::open_syn(&untagged));
+        let answer = heard.first().map_or(&[][..], Vec::as_slice);
+        if Message::of_header(answer.first().copied()) != Message::OpenAck
+            || listener.faces_up() != 1
+        {
+            return Err(format!(
+                "CONTROL: the late OpenSyn opens the link: {heard:02x?}"
+            ));
+        }
+        if said(answer) != of_try {
+            return Err(format!(
+                "the dialler of {of_try:?} is deaf to {answer:02x?}"
+            ));
+        }
+        node.says(&sim, &close_of(of_try));
+        match listener.faces_up() {
+            0 => Ok(()),
+            up => Err(format!("{up} links behind the Close of {of_try:?}")),
+        }
+    });
+}
+
 /// An open between two ends that say the tag is made as any is, whatever its network does to one message
 /// of the handshake, each dial from a port of its own or all from one address: a try that begins anew
-/// has a tag of its own, and what the network brings of the last one is not the new one's.
+/// has a tag of its own, and what the network brings of the last one is not the new one's. So is one to
+/// a listener whose cookie is no link's own, which answers none.
 #[test]
 fn an_open_that_says_the_tag_is_made_past_a_lost_or_repeated_message() {
+    let cookies = [OF_ITS_LINK, OF_NO_LINK].concat();
     for (relayed, fault) in relays().flat_map(|relayed| faults().map(move |f| (relayed, f))) {
-        each_policy(|seed, policy| {
+        each_policy(&cookies, |seed, policy| {
             let policy = tagging(policy);
             let sim = Sim::new(seed);
             let listener = udp_listening(&sim, 1, 4, policy);
@@ -281,7 +361,7 @@ fn an_open_that_says_the_tag_is_made_past_a_lost_or_repeated_message() {
 #[test]
 fn a_refused_link_is_told_so_by_a_close_of_its_tag() {
     for on in [true, false] {
-        each_policy(|seed, policy| {
+        each_policy(OF_ITS_LINK, |seed, policy| {
             let mut policy = if on { tagging(policy) } else { policy };
             policy
                 .select_link_refusal(LinkRefusal::CloseWithReason)
