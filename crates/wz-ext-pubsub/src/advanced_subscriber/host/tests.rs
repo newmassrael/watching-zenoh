@@ -4149,6 +4149,54 @@ fn a_cut_history_that_brings_the_same_again_is_waited_for_no_longer() {
     }
 }
 
+/// A numbered history its link was cut from is counted by the clock, with nothing held and no sample
+/// after to walk the subscriber: at the end of the time the get would have waited on its last answer
+/// where no node came to ask over, and by none where one did, whose answer was whole. The CONTROL is the
+/// count a millisecond before. Turned red by a count made for a history that was asked again
+/// (`State::waits_for_no_node`), or by one no clock is asked for (`State::wait_ends`).
+#[test]
+fn a_numbered_history_cut_short_is_counted_unless_a_node_comes_to_ask() {
+    for comes in [true, false] {
+        let losses = AtomicU64::new(0);
+        let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+        let mut words = Vec::new();
+        let given = AtomicU64::new(0);
+        let script = Script::new(1);
+        let lent = lent_core_over(
+            &mut core,
+            &mut words,
+            bytes_of_records(4, &sample(0, 0).record()),
+            crate::advanced_cache::Overflow::EvictOldest,
+            &given,
+        );
+        // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after both.
+        let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
+        let (subscriber, delivered) = asking_history_in(&script, lent);
+        let lost = || losses.load(Ordering::SeqCst);
+        script.time_comes(1_000);
+        script.reply(0, 0, &reply(3, 13));
+        script.cut_leg(0, 0);
+        assert_eq!(*delivered.lock().unwrap(), [13], "its number orders it");
+        let by = 1_000 + get_timeout();
+        assert_eq!(script.told_by.swap(0, Ordering::SeqCst), by);
+        if comes {
+            script.came.fetch_add(1, Ordering::SeqCst);
+            tell_room(&script, false);
+            assert_eq!(script.get_count(), 2, "its next node is asked");
+            script.reply(1, 0, &reply(4, 14));
+            script.answer_leg(1, 0);
+        }
+        script.time_comes(by - 1);
+        tell_room(&script, false);
+        assert_eq!(lost(), 0, "CONTROL: it is not over");
+        script.time_comes(by);
+        tell_room(&script, true);
+        assert_eq!(lost(), u64::from(!comes));
+        drop(subscriber);
+        drop(script);
+    }
+}
+
 /// A node that came while the get was out may be the one that went, back again: the cut get's
 /// history is asked at once, and once more of the next node, as the one that went may be that one.
 /// What is live is held until the first of the two ends. Turned red by a wait that counts the nodes

@@ -2761,7 +2761,7 @@ unsafe fn pay_recoveries<E: SubscriberHost>(shared: &Shared<E>, now: u64, mut ro
     if !unsafe { decide(shared, |state| state.takes_owed_recoveries(now, room)) } {
         return;
     }
-    let mut from = 0;
+    let (mut from, told) = (0, room);
     // SAFETY: the caller's.
     while let Some(owed) = unsafe { decide(shared, |state| state.next_owed(&mut from, now, room)) }
     {
@@ -2809,7 +2809,13 @@ unsafe fn pay_recoveries<E: SubscriberHost>(shared: &Shared<E>, now: u64, mut ro
     }
     if let Some(engine) = E::upgrade(&shared.engine) {
         // SAFETY: the caller's.
-        unsafe { watch(shared, &engine, now) };
+        unsafe {
+            if let Some(by) = decide(shared, |state| state.wait_ends(now, told)) {
+                // A node that came meanwhile is told of already.
+                let _ = engine.awaits_node_after(engine.nodes_came(), Some(by));
+            }
+            watch(shared, &engine, now);
+        }
     }
 }
 
@@ -2915,7 +2921,15 @@ unsafe fn get_ended<E: SubscriberHost>(
     // SAFETY: the caller's.
     if matches!(end, GetOutcome::Cut) && (of_every || unsafe { is_of_time(shared, finish) }) {
         // SAFETY: the caller's.
-        unsafe { await_next_node(shared, true) };
+        unsafe {
+            await_next_node(shared, true);
+            if let Some(by) = decide(shared, |state| state.history_cut(now)) {
+                if let Some(engine) = E::upgrade(&shared.engine) {
+                    // A node that came meanwhile is told of already.
+                    let _ = engine.awaits_node_after(engine.nodes_came(), Some(by));
+                }
+            }
+        }
     }
     if matches!(end, GetOutcome::Unasked) {
         // SAFETY: the caller's.
