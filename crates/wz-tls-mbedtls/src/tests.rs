@@ -40,7 +40,8 @@ pub(crate) fn library() -> MutexGuard<'static, ()> {
 #[cfg(feature = "alloc")]
 #[test]
 fn a_base64_token_decodes_as_picos_link_reads_it() {
-    use crate::channel::decode_base64;
+    let decode_base64 =
+        |token: &[u8]| crate::channel::decode_base64(token).expect("the heap has room");
     assert_eq!(
         decode_base64(b"U0VTU0lPTg==").as_deref(),
         Some(b"SESSION".as_slice())

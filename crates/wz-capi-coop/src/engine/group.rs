@@ -511,6 +511,8 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
                 answers_ms: Cell::new(0),
                 #[cfg(any(wz_peer_progress, wz_owes_answers))]
                 taken: Cell::new(1),
+                #[cfg(all(wz_peer_progress, wz_face_places, wz_send_waits))]
+                stood: Cell::new(0),
                 #[cfg(wz_group_beside)]
                 dues: Cell::new(KeptDues::NONE_YET),
             },
@@ -3717,6 +3719,10 @@ struct RowSteps {
     /// say it, as one the link drops takes a number too.
     #[cfg(any(wz_peer_progress, wz_owes_answers))]
     taken: Cell<u32>,
+    /// That count as the put that waits for the group's room left it, zero while none does
+    /// ([`GroupTx::put_waits`]).
+    #[cfg(all(wz_peer_progress, wz_face_places, wz_send_waits))]
+    stood: Cell<u32>,
     /// When the group's own sends are due next, as the last of them left it: whichever makes them,
     /// a step of the group or a sender beside it ([`GroupTx::keep_beside`]), reads them here under
     /// the row's send place, so each is made once.
@@ -3724,11 +3730,14 @@ struct RowSteps {
     dues: Cell<KeptDues>,
 }
 
-// The words of the turn and of the answers lie in what the mark of a first JOIN leaves of its own.
+// The words of the turn and of the answers lie in what the mark of a first JOIN leaves of its own,
+// where a `u64` is aligned to its size. Where it is aligned to less, the mark leaves that much less, and
+// the word of the turn is the row's own.
 #[cfg(feature = "interest-answer")]
 const _: () = assert!(
     core::mem::size_of::<(Cell<bool>, Cell<u64>, Cell<u32>, Cell<u16>)>()
         == core::mem::size_of::<Cell<Option<u64>>>()
+            + (core::mem::size_of::<u64>() - core::mem::align_of::<u64>())
 );
 
 #[cfg(feature = "interest-answer")]
@@ -3875,7 +3884,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let room = true;
         let numbered = self.actions.frames_numbered();
         #[cfg(any(wz_peer_progress, wz_owes_answers))]
-        let taken = self.taken();
+        let taken = self.steps.taken.get();
         self.actions.begin_told_window(room);
         let said = say();
         let all = self.actions.end_told_window();
@@ -4096,10 +4105,48 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     }
 
     /// How often the group's link took something of a message, a count that wraps and is no other
-    /// while it takes nothing.
+    /// while it takes nothing. While a put waits for the group's room it is what the puts' own passes
+    /// made of it (`Self::put_waits`).
     #[cfg(any(wz_peer_progress, wz_owes_answers))]
     pub(super) fn taken(&self) -> u32 {
+        #[cfg(all(wz_peer_progress, wz_face_places, wz_send_waits))]
+        if self.steps.stood.get() != 0 {
+            return self.steps.stood.get();
+        }
         self.steps.taken.get()
+    }
+
+    /// The count (`Self::taken`) before a pass after the first of a put that waits for the group's
+    /// room, for `Self::put_waits` to read what the pass made of it.
+    #[cfg(all(wz_peer_progress, wz_face_places, wz_send_waits))]
+    pub(super) fn counted(&self) -> u32 {
+        self.steps.taken.get()
+    }
+
+    /// A pass of a put asked the group for room, `before` its count ahead of a pass after the first,
+    /// and the put `waits` for it still. What the session itself says to the group meanwhile is no
+    /// room of the put's: it is numbered as it is laid in a frame that is still to leave, and one short
+    /// enough may leave where the put does not. Counted, it would have the put wait as long as the
+    /// session talks. So the count stands from the put's first pass but for what the passes of the
+    /// puts in the group's line take, whose number is finite, and is that again once the wait is over.
+    // The first pass stands ahead of every other put, or was passed over behind one.
+    #[cfg(all(wz_peer_progress, wz_face_places, wz_send_waits))]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn put_waits(&self, before: Option<u32>, waits: bool) {
+        let steps = &self.steps;
+        let (now, stood) = (steps.taken.get(), steps.stood.get());
+        let took = before != Some(now);
+        if waits {
+            if took || stood == 0 {
+                steps.stood.set(now);
+            }
+        } else {
+            if !took && stood != 0 {
+                steps.taken.set(stood);
+            }
+            steps.stood.set(0);
+        }
     }
 
     /// `send`, its messages named by `sender` (`SessionLinkActions::set_chain_sender`).
@@ -4759,6 +4806,20 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             .map_or(KeptDue::Nothing, |kept_ms| {
                 KeptDue::At(kept_ms.saturating_mul(1000))
             })
+    }
+
+    /// Whether the link keeps a datagram its socket has no room for still, offered it once more here.
+    #[cfg(feature = "multicast-send-hold")]
+    fn keeps_refused(&self) -> bool {
+        use wz_session_core::link::{LinkRoom, RoomWait};
+        if self.actions.link_pace_due_ms().is_none() {
+            return false;
+        }
+        let now = RoomWait::Drop { wait_us: 0 };
+        let link = self.actions.link.tx.hold();
+        link.is_some_and(|link| {
+            link.wait_for_room(Priority::DEFAULT, now).room == LinkRoom::Congested
+        })
     }
 
     /// Send what the link keeps that came due, and a frame a message left open: ahead of the group's
@@ -7389,6 +7450,44 @@ impl<
     /// member's answer through once a step is made (`Session::group_step`).
     pub(super) fn notes(&self) -> GroupNotes<K, C, G, Abi> {
         GroupNotes::of(self.row.slot)
+    }
+
+    /// Whether the group's session, which a close had told all it had room for, waits for its link's
+    /// room to be told the rest: a declaration it was never told ([`HELD`]), or a datagram its link
+    /// keeps, offered again here (`GroupTx::keeps_refused`) under the row's send place, which `key`
+    /// names and is waited for. None on a link that carries nothing any more.
+    pub(super) fn waits_for_room(&self, key: PlaceKey<'_>) -> bool {
+        if !self.holds_session() || !self.place().carries() {
+            return false;
+        }
+        #[cfg(not(wz_told_at_once))]
+        let owes = |owed: u32| owed & HELD != 0;
+        // The walk of all that stands is what tells it there, and one of what a member's answer left
+        // out is told again.
+        #[cfg(wz_told_at_once)]
+        let owes = |owed: u32| owed & WALK_PLACE != 0 && owed & DECLARATIONS_ALONE == 0;
+        let notes = self.notes();
+        if owes(notes.cells().untold.load(Ordering::Acquire)) {
+            return true;
+        }
+        #[cfg(feature = "multicast-send-hold")]
+        {
+            let mut keeps = false;
+            notes.hold_row(key, LendTx::new(&mut |tx| keeps = tx.keeps_refused()));
+            keeps
+        }
+        #[cfg(not(feature = "multicast-send-hold"))]
+        {
+            let _ = key;
+            false
+        }
+    }
+
+    /// Whether the group's link lies on a transport of the program's, whose room comes of the
+    /// program's own calls.
+    pub(super) fn by_the_program(&self) -> bool {
+        let input = self.place().receive().and_then(|rx| rx.input_wait());
+        matches!(input, Some(WaitOn::AppLink(_)))
     }
 
     /// Whether the group owes its members anything (`GroupNotes::owes_members`), which

@@ -720,7 +720,11 @@ fn nodes_that_ask_on_and_on_are_answered_together() {
 /// and in one of twenty once the members' last answer, to what the node asked as it joined, is as long
 /// ago as they keep two apart. Turned red by a get that waits as an ask for what is owed does
 /// (`NextAsk::apart_ms`), or by answers that lie further apart (`GroupNotes::answers_apart_ms`). Run under each seed of `SEEDS`.
-#[cfg(all(feature = "query", feature = "queryable", feature = "interest-answer"))]
+#[cfg(all(
+    feature = "queryable",
+    feature = "liveliness-get",
+    feature = "interest-answer"
+))]
 #[test]
 fn a_late_nodes_first_get_is_answered_soon_in_a_group_of_many() {
     /// How long the members of the largest group keep two answers apart, and a look and the way there
@@ -792,7 +796,7 @@ fn get(session: &WorldMember, key: &str, of: wz_capi_port::GetOf<'_>) -> Heard {
 /// answered: the member that serves both says its JOIN to each as it meets it, however lately it
 /// answered another. Turned red by an answer that waits for any time past the last
 /// (`multicast_dispatch::JoinDebt::owe`). Run under each seed of `SEEDS`.
-#[cfg(all(feature = "query", feature = "queryable"))]
+#[cfg(all(feature = "queryable", feature = "liveliness-get"))]
 #[test]
 fn nodes_that_join_together_each_have_their_first_gets_answered() {
     /// Enough for a build of one thread, which reads one datagram a step, to read what the nodes

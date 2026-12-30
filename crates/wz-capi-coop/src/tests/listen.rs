@@ -1158,7 +1158,14 @@ fn a_connection_refused_with_a_reason_is_told_and_over_in_the_turn_that_refuses_
 
 /// The next datagram the test's `socket` holds, the world turned until it holds one with its clock
 /// standing.
-#[cfg(all(feature = "link-admission", feature = "udp-listen"))]
+#[cfg(all(
+    feature = "connectivity",
+    feature = "link-admission",
+    feature = "link-capacity",
+    feature = "push",
+    feature = "std",
+    feature = "udp-listen"
+))]
 fn next_datagram(sim: &Sim, socket: &mut super::sim::SimUdpSocket, what: &str) -> Vec<u8> {
     use wz_runtime_coop::udp_link::DatagramSocket;
     let mut read = Vec::new();

@@ -125,6 +125,58 @@ fn read_from<S: DatagramSocket>(socket: &mut S, buf: &mut [u8]) -> Received {
     }
 }
 
+/// Each allocation of the making of a dial's and a port's keys, and of the port's opening, refused
+/// alone: each is made whole or refused for want of memory. Turned red by a block asked for by a
+/// door that ends the program.
+#[test]
+fn keys_and_a_port_are_whole_or_refused_at_each_allocation_refused_alone() {
+    use super::redial_heap::refused_at;
+    use wz_session_core::transport_refusal::LinkOpenError;
+
+    let sim = Sim::new(1);
+    let tls = SessionTls {
+        endpoints: vec![
+            own(TlsRole::Dial, 0, DIALLED, keyed(KEY)),
+            own(TlsRole::Listen, 0, ANY, keyed(KEY)),
+        ],
+        ..SessionTls::default()
+    };
+    let host = || Host::from_session((), IpAddr::V4(Ipv4Addr::LOCALHOST), &tls, sim.clock());
+    // The library starts once for the process, on memory of its own.
+    let whole = host().unwrap_or_else(|refused| panic!("CONTROL: {refused}"));
+    for given in 0.. {
+        let mut made = None;
+        let (_, reached) = refused_at(given, || made = Some(host()));
+        match made.expect("the making answered") {
+            Ok(_) => assert!(!reached, "whole without allocation {given}"),
+            Err(refused) => assert!(reached && refused.is_out_of_memory(), "{given}: {refused}"),
+        }
+        if !reached {
+            assert!(
+                given >= 8,
+                "CONTROL: a row, a text, a key and an identity for each"
+            );
+            break;
+        }
+    }
+    for given in 0.. {
+        let at = "127.0.0.1:0".parse().unwrap();
+        let mut port = None;
+        let (_, reached) = refused_at(given, || port = Some(whole.listen(at, ANY, Some(0))));
+        match port.expect("the port answered") {
+            Ok(_) => assert!(!reached, "whole without allocation {given}"),
+            Err(refused) => {
+                assert!(reached, "CONTROL: {refused:?}");
+                assert_eq!(refused, LinkOpenError::NoMemory, "allocation {given}");
+            }
+        }
+        if !reached {
+            assert!(given > 0, "CONTROL: the port's block");
+            break;
+        }
+    }
+}
+
 /// A dial and a port of one key meet over the world's sockets, the port holding the dial's
 /// session by its address, and a datagram crosses each way opened. Turned red by a dial or a port
 /// that finds no key for its own row, or one that binds without a cookie key of its own.

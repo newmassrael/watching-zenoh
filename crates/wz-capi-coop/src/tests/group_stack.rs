@@ -92,19 +92,33 @@ pub(super) type Fates = Box<dyn FnMut() -> Fate + Send>;
 
 /// What a network does with a datagram, the same for each member that would hear it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(all(feature = "advanced", feature = "queryable", feature = "liveliness")),
-    expect(
-        dead_code,
-        reason = "the group of an advanced subscriber's test alone loses any"
-    )
-)]
 pub(super) enum Fate {
     /// It is heard in its turn.
     Carried,
     /// None hears it.
+    #[cfg_attr(
+        not(all(feature = "liveliness", feature = "multicast-beside-unicast")),
+        expect(
+            dead_code,
+            reason = "the groups of a crowd and of an advanced subscriber alone lose any"
+        )
+    )]
     Lost,
     /// It is heard after the one sent next.
+    #[cfg_attr(
+        not(all(
+            feature = "advanced",
+            feature = "liveliness",
+            feature = "multicast-beside-unicast",
+            feature = "query",
+            feature = "queryable",
+            feature = "ticker"
+        )),
+        expect(
+            dead_code,
+            reason = "the group of an advanced subscriber's test alone hands any on late"
+        )
+    )]
     Late,
 }
 

@@ -384,8 +384,8 @@ fn declarations_of_another_thread_past_a_batch_all_leave_the_group_once() {
 
 /// The declarations of another thread past a batch are lost by nobody where they leave in the next step,
 /// or in a close with no step before it, though each found no room as it was made; where the stack takes
-/// nothing of the close, each past the batch is counted once, and those of the batch as the link ends with
-/// it. CONTROL: more than one batch leaves. Turned red by a declaration counted as its group had no room
+/// nothing of the close, each past the batch is counted once by then, those of the batch being the link's
+/// to count as it ends. CONTROL: more than one batch leaves. Turned red by a declaration counted as its group had no room
 /// for it (`GroupFace::tell_held`), and by a close that counts none of what it left untold
 /// (`GroupFace::count_untold`).
 #[test]

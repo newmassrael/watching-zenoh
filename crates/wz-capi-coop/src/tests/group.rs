@@ -4021,7 +4021,7 @@ mod asked {
             };
             let server = open(1);
             serve(&server, "demo/q/0", b"served");
-            #[cfg(feature = "liveliness")]
+            #[cfg(feature = "liveliness-get")]
             server
                 .declare_entity_on_wire(
                     "demo/q/0",
@@ -4044,7 +4044,7 @@ mod asked {
                 assert_eq!(seen.lock().unwrap().replies.len(), 1, "{after_ms} ms");
                 SessionDrive::close(&*node);
 
-                #[cfg(feature = "liveliness")]
+                #[cfg(feature = "liveliness-get")]
                 {
                     let beats = network.beacons_of(1);
                     turns.until("the next beacon", || network.beacons_of(1) > beats);

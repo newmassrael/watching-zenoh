@@ -2006,3 +2006,129 @@ fn an_open_that_leaves_its_dials_stands_its_port_and_dials_at_the_first_step() {
         assert_eq!(sim.addressed_to(STAND_IN_AT), 0, "seed {seed:#x}");
     });
 }
+
+/// What the checker searches of a session's first steps beside another thread that holds the place
+/// of the link they dial, as a put of the program's finds a link not up yet
+/// (`wz_host_sync::model`).
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "model",
+    debug_assertions,
+    wz_place_waits
+))]
+mod searches {
+    use super::super::sim::{every_schedule, IpEngine};
+    use super::*;
+    use crate::EngineHold;
+    use alloc::sync::Arc;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use wz_host_sync::{model::scope, Parker};
+
+    /// Where the node the session dials listens.
+    const NODE_AT: &str = "10.0.0.1:7447";
+
+    /// More reads than the opening needs.
+    const READS: usize = 256;
+
+    /// A session that dials the node at [`NODE_AT`], its links left to its first step.
+    fn dialling_not_begun(sim: &Sim) -> EngineHold<IpEngine> {
+        listening_not_begun(sim, vec![format!("tcp/{NODE_AT}")])
+    }
+
+    /// Read `engine` until its link is up, the world's clock standing: a read that slept past the
+    /// let go it waited for would spend its wait's bound of that clock.
+    fn reads_until_up(sim: &Sim, engine: &IpEngine) {
+        let from_us = sim.clock().now_us();
+        let mut reads = 0;
+        while engine.faces_up() == 0 {
+            assert!(reads < READS, "the session's link comes up");
+            let _ = SessionDrive::read(engine, false);
+            reads += 1;
+        }
+        assert_eq!(
+            sim.clock().now_us(),
+            from_us,
+            "the link comes up with no wait's bound spent"
+        );
+    }
+
+    /// The first step begins the dial while another thread holds the place of its link, and the
+    /// placing of that link meets the place held as well: the read leaves the placing to the holder,
+    /// sleeps, and is woken by its let go, whenever that comes, so the link comes up with no
+    /// wait's bound spent. CONTROL: a schedule in which the read slept behind the holder with the
+    /// placing left. Turned red by a place told its reader at the first step, which finds it held
+    /// (`Session::begin_links`), and not as the session is made (`Session::know_dial_reader`):
+    /// the holder then has nobody to wake.
+    #[test]
+    fn a_link_dialled_at_the_first_step_beside_a_holder_of_its_place_comes_up() {
+        let slept = Arc::new(AtomicUsize::new(0));
+        let seen_slept = slept.clone();
+        every_schedule(move |sim| {
+            let _node =
+                sim.tcp_stand_in(NODE_AT.parse().expect("an address"), 0xb1, CatchAll::None);
+            let session = dialling_not_begun(sim);
+            sim.spend_idle_waits();
+            let engine: &IpEngine = &session;
+            let (held, let_go, gone) = (Parker::new(), Parker::new(), Arc::new(Parker::new()));
+            let rested = Arc::new(AtomicUsize::new(0));
+            scope(|threads| {
+                let holding = threads.spawn(|| {
+                    engine
+                        .holding_the_place_of(0, || {
+                            held.unpark();
+                            let_go.park();
+                        })
+                        .expect("the dial role's row is made");
+                    gone.unpark();
+                });
+                held.park();
+                SessionDrive::step_once(engine, 0).expect("the first step");
+                let left = session.clone();
+                let (came, resting) = (gone.clone(), rested.clone());
+                sim.beside_idle_wait(
+                    move || left.takes.placings_left.load(Ordering::SeqCst) > 0,
+                    move || {
+                        resting.fetch_add(1, Ordering::SeqCst);
+                        came.park();
+                    },
+                );
+                let_go.unpark();
+                reads_until_up(sim, engine);
+                holding.join();
+            });
+            seen_slept.fetch_add(rested.load(Ordering::SeqCst), Ordering::SeqCst);
+            SessionDrive::close(engine);
+        });
+        assert!(
+            slept.load(Ordering::SeqCst) > 0,
+            "CONTROL: a schedule in which the read slept behind the held place"
+        );
+    }
+
+    /// A close of another thread, which holds the place of the link as it lets go of it, beside the
+    /// session's first steps: the session is closed, in every order searched. Turned red, by the
+    /// assertion of `FaceSite::know_reader`, by a place told its reader at the first step, where the
+    /// close holds it.
+    #[test]
+    fn a_close_beside_the_first_step_ends_the_session() {
+        every_schedule(|sim| {
+            let _node =
+                sim.tcp_stand_in(NODE_AT.parse().expect("an address"), 0xb1, CatchAll::None);
+            let session = dialling_not_begun(sim);
+            let engine: &IpEngine = &session;
+            scope(|threads| {
+                let closing = threads.spawn(|| SessionDrive::close(engine));
+                for _ in 0..3 {
+                    let _ = SessionDrive::read(engine, false);
+                }
+                closing.join();
+            });
+            assert!(Session::is_closed(engine), "the session is closed");
+        });
+    }
+}

@@ -75,6 +75,12 @@ jump_label!("_aullrem", crate::int64::aullrem);
 jump_label!("_alldiv", crate::int64::alldiv);
 #[cfg(target_arch = "x86")]
 jump_label!("_allrem", crate::int64::allrem);
+#[cfg(target_arch = "x86")]
+jump_label!("_allshl", crate::int64::allshl);
+#[cfg(target_arch = "x86")]
+jump_label!("_allshr", crate::int64::allshr);
+#[cfg(target_arch = "x86")]
+jump_label!("_aullshr", crate::int64::aullshr);
 
 // `_fltused`: the marker every object that uses floating point names, read by nothing.
 global_asm!(

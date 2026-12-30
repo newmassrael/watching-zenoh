@@ -1599,7 +1599,7 @@ fn document_refused_for(why: core::fmt::Arguments<'_>) -> ZResult {
 
 /// `code`, the answer of a door whose document's file the system did not read, for its number
 /// `native`, told in the log and in the call's cause.
-#[cfg(feature = "config-document")]
+#[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
 #[cold]
 #[inline(never)]
 fn file_unread(code: ZResult, native: i32) -> ZResult {

@@ -1531,6 +1531,7 @@ impl<'t> DocumentKeys<'t> {
 
 /// `locator` decoded: `Z_ERR_CONFIG_INVALID_VALUE` for one that does not decode, and
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` where the heap has no room for its text.
+#[cfg(any(feature = "session-groups", feature = "listen-set"))]
 pub(crate) fn decoded(locator: Json5Str<'_>) -> Result<alloc::string::String, ZResult> {
     wz_session_core::json5_rows::decoded(locator).map_err(code_of)
 }

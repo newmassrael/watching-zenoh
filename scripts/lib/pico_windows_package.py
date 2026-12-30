@@ -1063,6 +1063,7 @@ RUNTIME_SYMBOLS = frozenset({
     "__security_cookie", "__security_check_cookie", "__GSHandlerCheck", "__report_rangecheckfailure",
     "_load_config_used", "__guard_check_icall_fptr", "__guard_dispatch_icall_fptr",
     "_alldiv", "_aulldiv", "_allrem", "_aullrem", "_allmul",
+    "_allshl", "_allshr", "_aullshr",
 })
 # The source of the C runtime the DLL links in Visual Studio's place (`wz-msvc-runtime`), each of its
 # names an assembly label there, which `--runtime-needs` reads the names it defines from.

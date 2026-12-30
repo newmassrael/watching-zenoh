@@ -755,8 +755,7 @@ impl World {
                 feature = "transfer-endpoint",
                 feature = "publication-fallback",
                 feature = "face-send-places",
-                feature = "link-peer",
-                feature = "config-limits"
+                feature = "link-peer"
             )
         ),
         feature = "config-policy"

@@ -48,17 +48,16 @@ impl ClockSource for Clock {
     }
 }
 
-/// The test's socket, whose state is its thread's, aligned as a socket's handle is, so that a
-/// place can be aligned short of it.
-#[repr(align(8))]
-struct Held;
+/// The test's socket, whose state is its thread's, aligned as a `u64` of the target is, which is as
+/// much as a look's place gives a socket (`place_of`), so that a place can be aligned short of it.
+struct Held([u64; 0]);
 
 impl LookupSockets for Held {
     fn open(_ask: &ScoutAsk, _sockets: &AskSockets<'_>) -> Result<Self, LinkOpenError> {
         NOW_US.with(|now| now.set(now.get() + OPEN_TAKES_US.with(Cell::get)));
         let opened = OPENS.with(Cell::get).then(|| {
             LIVE.with(|live| live.set(live.get() + 1));
-            Self
+            Self([])
         });
         opened.ok_or(LinkOpenError::Refused)
     }
