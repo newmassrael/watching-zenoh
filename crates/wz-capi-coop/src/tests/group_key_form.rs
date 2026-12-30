@@ -572,6 +572,79 @@ fn a_listed_key_goes_by_number_while_every_member_holds_the_list() {
     });
 }
 
+/// What a member that named a key by the list's number says against it, a listed key declared in full
+/// or another key declared under the number, holds from the next thing said on: a put made as what
+/// came with it is handed out names the key in full, no step of the group between. It stays so for as
+/// long as the member lives, however quiet it is after. The CONTROL is the put ahead of it. Turned red
+/// by a naming that waits for the group's next step (`MulticastDispatcher::hear_shown`).
+#[test]
+fn what_a_member_says_against_the_list_holds_before_the_next_put() {
+    use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_push};
+    use wz_session_core_test_support as fx;
+    const SPEAKS: u8 = 9;
+    let token = |sn, key| {
+        let token = fx::declare_envelope_decl_token(fx::decl_token(1, 0, Some(key)));
+        encode_frame_with_declare(sn, fx::stamped(token), true)
+    };
+    let another = fx::declare_envelope_decl_kexpr(fx::decl_kexpr(NUMBER.into(), ELSE));
+    let mut another = encode_frame_with_declare(1, fx::stamped(another), true);
+    another.extend(token(2, OUTSIDE));
+    let against = [(token(1, KEY), 2), (another, 3)];
+    each_seed(|seed| {
+        for (against, next) in &against {
+            let world = World::new(seed);
+            let says = world.open(1, Holds::Same);
+            world.turns.for_ms(200);
+            world.opened();
+            let beacon = |sent: u32| {
+                let params = params(SPEAKS);
+                let mut conduits = MulticastTxConduits::new(mask_from_res(params.seq_num_res));
+                for _ in 0..sent {
+                    conduits.mint(wz_session_core::qos::Priority::DEFAULT, true);
+                }
+                let mut out = [0; JOIN_MAX_BYTES];
+                let len = encode_join_of_list(&params, &conduits, None, &mut out)
+                    .expect("the beacon fits");
+                hand_in(&world.network, 1, SPEAKS, &out[..len]);
+            };
+            beacon(0);
+            let numbered = build_push_aliased(NUMBER, None, b"number").expect("a put");
+            let numbered = encode_frame_with_push(0, numbered, true);
+            hand_in(&world.network, 1, SPEAKS, &numbered);
+            world.turns.for_ms(20);
+            assert!(world.by_number(&says, 1), "CONTROL: it named a key by it");
+
+            let speaker = Arc::new(Mutex::new(Some(says.clone())));
+            let puts = Arc::clone(&speaker);
+            let sink = LivelinessSink::shared(move |_: LivelinessSample<'_>| {
+                let member = puts.lock().unwrap().take();
+                put(&member.expect("one token"), KEY, b"at once");
+            });
+            declare(
+                &says,
+                "lab/**",
+                ListenerAsk::liveliness_subscriber(false, sink),
+            );
+            world.turns.for_ms(20);
+            world.forget();
+            hand_in(&world.network, 1, SPEAKS, against);
+            world.turns.for_ms(20);
+            assert!(speaker.lock().unwrap().is_none(), "the token was told");
+            let named = world.said_with("at once");
+            assert!(!named.is_empty(), "CONTROL: the put left");
+            assert_eq!(world.said_with(KEY).len(), named.len(), "{named:?}");
+            for _ in 0..7 {
+                beacon(*next);
+                world.turns.passes(2_500);
+                world.turns.for_ms(20);
+                assert!(!world.by_number(&says, 1), "while it lives");
+            }
+            assert_eq!(says.group_member_zids().len(), 1, "CONTROL: it stands");
+            close(&[&says]);
+        }
+    });
+}
+
 /// The node of member `member` as the deployment states one that holds the list.
 fn stated(member: u8) -> ListHolders {
     ListHolders::new(vec![u128::from_le_bytes(params(member).zid.to_padded())])
