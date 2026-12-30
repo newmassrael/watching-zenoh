@@ -749,7 +749,7 @@ mod tests {
         }
 
         let held = Shared::try_boxed(Woken::default()).ok().expect("room");
-        let woken = || held.0.load(Ordering::SeqCst);
+        let woken = || (*held).0.load(Ordering::SeqCst);
         let waker = Shared::into_waker(held.clone());
         assert_eq!(Shared::holders(&held), 2, "the waker holds the value");
         let clone = waker.clone();

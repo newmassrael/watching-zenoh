@@ -1302,9 +1302,9 @@ pub(crate) struct OwnerPool {
     /// Whether the pool's threads are refused, as a host out of threads refuses them.
     #[cfg(test)]
     refuse_threads: AtomicBool,
-    /// How many of the rows its owners take in next the heap refuses.
+    /// Whether the heap refuses the next row an owner takes in.
     #[cfg(test)]
-    refuse_rows: AtomicUsize,
+    refuse_row: AtomicBool,
 }
 
 /// The pool as its first start laid it (`OwnerPool::lay`): its lock and as many places as the
@@ -1431,7 +1431,7 @@ impl OwnerPool {
             #[cfg(test)]
             refuse_threads: AtomicBool::new(false),
             #[cfg(test)]
-            refuse_rows: AtomicUsize::new(0),
+            refuse_row: AtomicBool::new(false),
         }
     }
 
@@ -1730,10 +1730,7 @@ impl OwnerPool {
     /// Whether the heap has room for the row an owner takes in, as a test has it.
     #[cfg(test)]
     fn row_room(&self) -> bool {
-        let taken = |left: usize| left.checked_sub(1);
-        self.refuse_rows
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, taken)
-            .is_err()
+        !self.refuse_row.swap(false, Ordering::Relaxed)
     }
 
     /// The set of the owner `member`, once one was made.
@@ -3811,6 +3808,9 @@ mod tests {
     /// the other, or that leaves an owner behind it.
     #[test]
     fn a_start_refused_its_set_says_whether_the_heap_refused_it() {
+        use wz_platform::os;
+        use wz_session_core::link::HeapRefused;
+
         let pool = pool(1);
         let fake = Fake::new();
         let start = |made: &dyn Fn() -> Result<Option<AnySet>, HeapRefused>| {
@@ -3845,7 +3845,7 @@ mod tests {
         let pool = pool(1);
         let fake = Fake::new();
         assert!(fake.open(pool), "the start makes its owner");
-        pool.refuse_rows.store(1, Ordering::Relaxed);
+        pool.refuse_row.store(true, Ordering::Relaxed);
         assert!(fake.give(pool, 0, RUN), "an owner is told of it");
         until("the face given back to the seat", || {
             fake.given_back.load(Ordering::SeqCst) == 1

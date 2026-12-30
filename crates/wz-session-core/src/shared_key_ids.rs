@@ -1375,7 +1375,7 @@ impl LinkKeyForms {
         session: KeyWireForm,
         links: &[(String, KeyWireForm)],
         holds_dictionary: bool,
-        rows: impl Iterator<Item = (EndpointAt, &'e str)>,
+        rows: impl Iterator<Item = (EndpointAt, &'e str)> + Clone,
     ) -> Result<Self, KeyIdsRefused> {
         Self::judge(session, links, holds_dictionary)?;
         if links.is_empty() {
@@ -1390,18 +1390,20 @@ impl LinkKeyForms {
     fn bound<'e>(
         session: KeyWireForm,
         links: &[(String, KeyWireForm)],
-        rows: impl Iterator<Item = (EndpointAt, &'e str)>,
+        rows: impl Iterator<Item = (EndpointAt, &'e str)> + Clone,
     ) -> Result<Self, HeapRefused> {
-        let mut bound = Vec::new();
-        for (at, text) in rows {
-            if let Some((_, form)) = links.iter().find(|(stated, _)| stated == text) {
-                bound.try_reserve(1).map_err(|_| HeapRefused)?;
-                bound.push((at, *form));
-            }
-        }
+        let bound = rows.filter_map(|(at, text)| {
+            let (_, form) = links.iter().find(|(stated, _)| stated == text)?;
+            Some((at, *form))
+        });
+        // Taken as long as they are, so the boxed rows ask the heap for nothing again.
+        let mut links = Vec::new();
+        let count = bound.clone().count();
+        links.try_reserve_exact(count).map_err(|_| HeapRefused)?;
+        links.extend(bound);
         Ok(Self {
             session,
-            links: bound,
+            links: links.into_boxed_slice(),
             holders: ListHolders::NONE,
         })
     }
@@ -1508,7 +1510,7 @@ impl KeyIdsAtOpen {
     pub fn forms<'e>(
         &self,
         session: KeyWireForm,
-        rows: impl Iterator<Item = (EndpointAt, &'e str)>,
+        rows: impl Iterator<Item = (EndpointAt, &'e str)> + Clone,
     ) -> Result<LinkKeyForms, KeyIdsRefused> {
         let forms = LinkKeyForms::new(session, &self.links, self.holds_dictionary(), rows)?;
         Ok(LinkKeyForms {
@@ -1537,7 +1539,7 @@ impl KeyIdsAtOpen {
     pub fn forms_under<'e>(
         &self,
         policy: &SessionPolicy,
-        rows: impl Iterator<Item = (EndpointAt, &'e str)>,
+        rows: impl Iterator<Item = (EndpointAt, &'e str)> + Clone,
     ) -> Result<LinkKeyForms, KeyIdsRefused> {
         #[cfg(feature = "carries-group-key-form")]
         check_groups(policy, self.holds_dictionary())?;
