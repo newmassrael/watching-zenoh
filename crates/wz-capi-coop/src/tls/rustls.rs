@@ -11,6 +11,7 @@
 //! refused at its next handshake.
 
 use alloc::boxed::Box;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use wz_platform::os::Mutex;
@@ -45,7 +46,7 @@ impl HostChannel for RustlsTls {
         let made = OPEN.of(chain, key, || {
             Identity::from_pem(chain, key).map_err(HostTlsError::Material)
         })?;
-        Ok(made)
+        Ok(Arc::new(made))
     }
 
     /// The public authorities and the roots `roots` (PEM) names, made once for each distinct

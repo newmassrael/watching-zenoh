@@ -322,9 +322,12 @@ impl Identity {
 /// (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
 /// `static z_result_t _z_tls_decode_base64(`): line breaks, and spaces before one, are passed over;
 /// any other byte outside the alphabet, a quad left unfinished or padding before the end refuses,
-/// as `None`. Needs no [`start`]: the decoder keeps no state.
+/// as `None`. The heap with no room for the bytes is the error. Needs no [`start`]: the decoder
+/// keeps no state.
 #[cfg(feature = "alloc")]
-pub fn decode_base64(token: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+pub fn decode_base64(
+    token: &[u8],
+) -> Result<Option<alloc::vec::Vec<u8>>, alloc::collections::TryReserveError> {
     let mut len = 0;
     // SAFETY: a null buffer of no bytes asks for the decoded length alone; `token` is read for its
     // length and `len` is a live out-pointer.
@@ -333,12 +336,14 @@ pub fn decode_base64(token: &[u8]) -> Option<alloc::vec::Vec<u8>> {
     };
     if rc == 0 {
         // A null buffer is answered with success only for a token that spells no byte.
-        return Some(alloc::vec::Vec::new());
+        return Ok(Some(alloc::vec::Vec::new()));
     }
     if rc != ffi::BASE64_BUFFER_TOO_SMALL {
-        return None;
+        return Ok(None);
     }
-    let mut out = alloc::vec![0u8; len];
+    let mut out = alloc::vec::Vec::new();
+    out.try_reserve_exact(len)?;
+    out.resize(len, 0);
     // SAFETY: `out` is the `len` bytes the first call asked for; `token` and `len` as above.
     let rc = unsafe {
         ffi::mbedtls_base64_decode(
@@ -349,7 +354,7 @@ pub fn decode_base64(token: &[u8]) -> Option<alloc::vec::Vec<u8>> {
             token.len(),
         )
     };
-    (rc == 0 && len == out.len()).then_some(out)
+    Ok((rc == 0 && len == out.len()).then_some(out))
 }
 
 /// The most bytes the certificate of a made identity is, DER: [`make_identity_der`]'s buffer.

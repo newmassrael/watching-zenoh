@@ -5,44 +5,70 @@
 //! or a pre-shared key is made once for the sessions that are open with it, and wiped with the
 //! last of them.
 //!
-//! The table holds no count of its own ([`Weak`]), so a value ends when the last policy and the
-//! last session made of it are dropped, on whichever thread that is, and an open that comes after
-//! makes another. An open that finds a value takes its count in the same step: either it holds the
+//! The table holds no count of its own: a row names its value by a pointer, and the value's drop
+//! takes its row out, on whichever thread lets go of it last. So a value ends when the last policy
+//! and the last session made of it are dropped, and an open that comes after makes another. An open
+//! that finds a value takes its count in the same step, under the table's lock: either it holds the
 //! value and the last session's drop is no longer the last, or it finds none.
 
-use alloc::boxed::Box;
-use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
+use core::ptr::NonNull;
 
+use wz_heap::Block;
 use wz_platform::os::Mutex;
 use wz_platform::secret_bytes::SecretBytes;
+use wz_runtime_coop::kept::Shared;
+use wz_session_core::bounded::heap_copy;
 
-/// A value the library made of a secret, beside what it was made of, which an open is compared
-/// with to share it.
-pub struct Made<T> {
+use super::HostTlsError;
+
+/// A value the library made of a secret, held by a count: one of its holders.
+pub struct OpenValue<T: 'static>(Shared<Made<T>>);
+
+impl<T> Clone for OpenValue<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T> AsRef<T> for OpenValue<T> {
+    fn as_ref(&self) -> &T {
+        &self.0.value
+    }
+}
+
+/// A value and the table its drop takes its row out of.
+struct Made<T: 'static> {
     value: T,
+    table: &'static OpenMaterial<T>,
+}
+
+impl<T> Drop for Made<T> {
+    fn drop(&mut self) {
+        let row = self.table.take_row(NonNull::from(&*self));
+        // What the value was made of goes once the table is let go of.
+        drop(row);
+    }
+}
+
+/// What one value was made of, which an open is compared with to share it.
+struct Row<T: 'static> {
+    /// The value, whose place stands while its row is here: its drop takes the row out first.
+    at: NonNull<Made<T>>,
     /// What names the value and is no secret: a certificate chain, a pre-shared key's identity.
     public: Vec<u8>,
     secret: SecretBytes,
 }
 
-impl<T> Made<T> {
-    fn is_of(&self, public: &[u8], secret: &SecretBytes) -> bool {
-        self.public == public && self.secret == *secret
-    }
-}
-
-impl<T> AsRef<T> for Made<T> {
-    fn as_ref(&self) -> &T {
-        &self.value
-    }
-}
+// SAFETY: a row reaches its value by taking a count of it, and hands that holder to the thread that
+// asks, as a `Shared` sent there would be.
+unsafe impl<T: Send + Sync> Send for Row<T> {}
 
 /// The values the open sessions hold, by what each was made of; none until the first is asked for,
 /// so a static of it is zero, and a library's file holds none of its bytes.
-pub(crate) struct OpenMaterial<T>(Mutex<Option<OpenValues<T>>>);
+pub(crate) struct OpenMaterial<T: 'static>(Mutex<Option<OpenRows<T>>>);
 
-type OpenValues<T> = Box<Vec<Weak<Made<T>>>>;
+type OpenRows<T> = Block<Vec<Row<T>>>;
 
 impl<T> OpenMaterial<T> {
     pub(crate) const fn new() -> Self {
@@ -50,30 +76,60 @@ impl<T> OpenMaterial<T> {
     }
 
     /// The value of `public` and `secret` that a session holds, or else the one `make` makes now;
-    /// nothing is kept of one it refuses to make.
-    pub(crate) fn of<E>(
-        &self,
+    /// nothing is kept of one it refuses to make, or the heap has no room for.
+    pub(crate) fn of<E, M>(
+        &'static self,
         public: &[u8],
         secret: &SecretBytes,
-        make: impl FnOnce() -> Result<T, E>,
-    ) -> Result<Arc<Made<T>>, E> {
-        let mut held = self.0.lock();
-        let held = held.get_or_insert_default();
-        held.retain(|made| made.strong_count() > 0);
-        let found = held
+        make: impl FnOnce() -> Result<T, HostTlsError<E, M>>,
+    ) -> Result<OpenValue<T>, HostTlsError<E, M>> {
+        let mut table = self.0.lock();
+        let rows = match &mut *table {
+            Some(rows) => rows,
+            none => {
+                let rows = Block::try_new(Vec::new()).map_err(|_| HostTlsError::NoMemory)?;
+                none.insert(rows)
+            }
+        };
+        let found = rows
             .iter()
-            .filter_map(Weak::upgrade)
-            .find(|made| made.is_of(public, secret));
-        if let Some(made) = found {
-            return Ok(made);
+            .filter(|row| row.public == public && row.secret == *secret)
+            // SAFETY: the value's place stands while its row is in the table, which is locked.
+            .find_map(|row| unsafe { Shared::retain_live(row.at) });
+        if let Some(value) = found {
+            return Ok(OpenValue(value));
         }
-        let made = Arc::new(Made {
+        rows.try_reserve(1).map_err(|_| HostTlsError::NoMemory)?;
+        let public = heap_copy(public).ok_or(HostTlsError::NoMemory)?;
+        let secret = secret.try_clone().ok_or(HostTlsError::NoMemory)?;
+        let made = Made {
             value: make()?,
-            public: public.to_vec(),
-            secret: secret.clone(),
-        });
-        held.push(Arc::downgrade(&made));
-        Ok(made)
+            table: self,
+        };
+        match Shared::try_boxed(made) {
+            Ok(value) => {
+                rows.push(Row {
+                    at: Shared::as_ptr(&value),
+                    public,
+                    secret,
+                });
+                Ok(OpenValue(value))
+            }
+            Err(made) => {
+                // Its drop looks for its row.
+                drop(table);
+                drop(made);
+                Err(HostTlsError::NoMemory)
+            }
+        }
+    }
+
+    /// The row of the value at `at` taken out of the table, if it has one.
+    fn take_row(&self, at: NonNull<Made<T>>) -> Option<Row<T>> {
+        let mut table = self.0.lock();
+        let rows = table.as_mut()?;
+        let row = rows.iter().position(|row| row.at == at)?;
+        Some(rows.swap_remove(row))
     }
 }
 
@@ -81,13 +137,26 @@ impl<T> OpenMaterial<T> {
 mod tests {
     use super::*;
 
-    use core::convert::Infallible;
+    use alloc::boxed::Box;
+
+    /// Why a value is not made, of a channel that says nothing of its own.
+    type Refused = HostTlsError<&'static str>;
+
+    /// A table for the test's life, as a channel's static is for the program's.
+    fn table<T>() -> &'static OpenMaterial<T> {
+        Box::leak(Box::new(OpenMaterial::new()))
+    }
+
+    /// Whether `table` names no value.
+    fn is_empty<T>(table: &OpenMaterial<T>) -> bool {
+        table.0.lock().as_ref().is_none_or(|rows| rows.is_empty())
+    }
 
     /// A value that counts itself in `live` for as long as it lives.
     struct Counted(&'static core::sync::atomic::AtomicUsize);
 
     impl Counted {
-        fn new(live: &'static core::sync::atomic::AtomicUsize) -> Result<Self, Infallible> {
+        fn new(live: &'static core::sync::atomic::AtomicUsize) -> Result<Self, Refused> {
             live.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
             Ok(Self(live))
         }
@@ -101,22 +170,26 @@ mod tests {
 
     /// Two opens of one secret share one value, which stays until the last lets go and is then
     /// dropped, not kept for the program; the next open makes another. Another secret, or another
-    /// public half, has a value of its own. Turned red by a table that holds a count itself, one
-    /// that finds a value by half of what it was made of, or one that never finds any.
+    /// public half, has a value of its own, and the table names none once all are gone. Turned red
+    /// by a table that holds a count itself, one that finds a value by half of what it was made of,
+    /// one that never finds any, or a drop that leaves its row.
     #[test]
     fn a_value_is_shared_by_the_open_sessions_and_ends_with_the_last() {
         use core::sync::atomic::{AtomicUsize, Ordering};
         static LIVE: AtomicUsize = AtomicUsize::new(0);
         let live = || LIVE.load(Ordering::SeqCst);
-        let shared = OpenMaterial::new();
+        let shared = table();
         let key = SecretBytes::from(b"a key".to_vec());
         let open = |public: &[u8], key: &SecretBytes| {
-            let Ok(made) = shared.of(public, key, || Counted::new(&LIVE));
-            made
+            let made = shared.of(public, key, || Counted::new(&LIVE));
+            made.expect("a value")
         };
         let first = open(b"chain", &key);
         let second = open(b"chain", &SecretBytes::from(b"a key".to_vec()));
-        assert!(Arc::ptr_eq(&first, &second), "one value for two sessions");
+        assert!(
+            Shared::ptr_eq(&first.0, &second.0),
+            "one value for two sessions"
+        );
         assert_eq!(live(), 1);
         let other_key = open(b"chain", &SecretBytes::from(b"b key".to_vec()));
         let other_chain = open(b"other", &key);
@@ -129,21 +202,50 @@ mod tests {
         assert_eq!(live(), 1, "made again");
         drop(again);
         assert_eq!(live(), 0);
+        assert!(is_empty(shared));
     }
 
     /// A value that could not be made leaves nothing behind, and the next open tries again. Turned
     /// red by a table that keeps an entry of a refused value.
     #[test]
     fn a_refused_value_is_not_kept() {
-        let shared: OpenMaterial<u32> = OpenMaterial::new();
+        let shared = table::<u32>();
         let key = SecretBytes::from(b"a key".to_vec());
-        assert_eq!(
-            shared.of(b"chain", &key, || Err("refused")).err(),
-            Some("refused")
-        );
-        assert!(shared.0.lock().as_ref().is_none_or(|held| held.is_empty()));
-        let made = shared.of(b"chain", &key, || Ok::<_, Infallible>(7));
-        assert!(made.is_ok_and(|made| *(*made).as_ref() == 7));
+        let refused = shared.of(b"chain", &key, || Err(Refused::Tls("refused")));
+        assert_eq!(refused.err(), Some(Refused::Tls("refused")));
+        assert!(is_empty(shared));
+        let made = shared.of(b"chain", &key, || Ok::<_, Refused>(7));
+        assert!(made.is_ok_and(|made| *made.as_ref() == 7));
+    }
+
+    /// Each allocation of the making of a value refused alone: the value is refused for want of
+    /// memory with nothing of it left, or is made whole: the table's own block, the value's row, its
+    /// text, its key's copy and its block. Turned red by a block asked for by a door that ends the program, a value
+    /// the heap refused that keeps its row, or one dropped while the table is locked (the test never
+    /// ends).
+    #[test]
+    fn a_value_is_whole_or_refused_at_each_allocation_refused_alone() {
+        use crate::tests::redial_heap::refused_at;
+
+        let key = SecretBytes::from(b"a key".to_vec());
+        for given in 0.. {
+            let shared = table::<u32>();
+            let mut made = None;
+            let (_, reached) = refused_at(given, || {
+                made = Some(shared.of(b"chain", &key, || Ok::<_, Refused>(7)));
+            });
+            let made = made.expect("the making answered");
+            assert_eq!(made.as_ref().err().is_some(), reached, "allocation {given}");
+            match made {
+                Ok(value) => assert_eq!(*value.as_ref(), 7),
+                Err(refused) => assert_eq!(refused, Refused::NoMemory, "allocation {given}"),
+            }
+            assert!(is_empty(shared), "allocation {given}");
+            if !reached {
+                assert_eq!(given, 5, "CONTROL: each was asked for");
+                break;
+            }
+        }
     }
 }
 
@@ -154,7 +256,7 @@ mod tests {
 mod searches {
     use super::*;
 
-    use core::convert::Infallible;
+    use alloc::boxed::Box;
 
     use wz_host_sync::atomic::{AtomicU32, Ordering};
     use wz_host_sync::model::check;
@@ -168,7 +270,7 @@ mod searches {
     const KEY: u32 = 0x5ec2_e75e;
 
     impl Material {
-        fn made() -> Result<Self, Infallible> {
+        fn made() -> Result<Self, HostTlsError<()>> {
             Ok(Self(AtomicU32::new(KEY)))
         }
 
@@ -183,15 +285,27 @@ mod searches {
         }
     }
 
-    type Table = Arc<OpenMaterial<Material>>;
+    type Table = &'static OpenMaterial<Material>;
 
-    fn open(table: &Table) -> Arc<Made<Material>> {
-        let key = SecretBytes::from(b"a key".to_vec());
-        let Ok(made) = table.of(b"chain", &key, Material::made);
-        made
+    /// A table of one search, given back at its end by [`end`].
+    fn table() -> Table {
+        Box::leak(Box::new(OpenMaterial::new()))
     }
 
-    fn read(made: &Made<Material>) {
+    /// The table names no value, and goes.
+    fn end(table: Table) {
+        let left = table.0.lock().as_ref().map_or(0, |rows| rows.len());
+        assert_eq!(left, 0, "a value outlived its last session");
+        // SAFETY: the box `table` leaked, whose values and threads are gone.
+        drop(unsafe { Box::from_raw(core::ptr::from_ref(table).cast_mut()) });
+    }
+
+    fn open(table: Table) -> OpenValue<Material> {
+        let key = SecretBytes::from(b"a key".to_vec());
+        table.of(b"chain", &key, Material::made).expect("a value")
+    }
+
+    fn read(made: &OpenValue<Material>) {
         let material: &Material = made.as_ref();
         material.read();
     }
@@ -203,27 +317,18 @@ mod searches {
     #[test]
     fn a_close_beside_an_open_leaves_the_opened_session_its_material() {
         check(|| {
-            let table: Table = Arc::new(OpenMaterial::new());
-            let closing = open(&table);
-            let opener = {
-                let table = Arc::clone(&table);
-                spawn_fn(move || {
-                    let made = open(&table);
-                    read(&made);
-                    read(&made);
-                })
-                .expect("a thread of the model")
-            };
+            let table = table();
+            let closing = open(table);
+            let opener = spawn_fn(move || {
+                let made = open(table);
+                read(&made);
+                read(&made);
+            })
+            .expect("a thread of the model");
             read(&closing);
             drop(closing);
             opener.join();
-            let held = table.0.lock();
-            assert!(
-                held.iter()
-                    .flat_map(|held| held.iter())
-                    .all(|made| made.strong_count() == 0),
-                "a value outlived its last session"
-            );
+            end(table);
         });
     }
 
@@ -234,10 +339,10 @@ mod searches {
     #[test]
     fn a_link_under_way_keeps_the_material_of_a_session_that_closed() {
         check(|| {
-            let table: Table = Arc::new(OpenMaterial::new());
-            let owner = open(&table);
+            let table = table();
+            let owner = open(table);
             let link = {
-                let presented = Arc::clone(&owner);
+                let presented = owner.clone();
                 spawn_fn(move || {
                     read(&presented);
                     read(&presented);
@@ -245,18 +350,12 @@ mod searches {
                 .expect("a thread of the model")
             };
             drop(owner);
-            let again = open(&table);
+            let again = open(table);
             read(&again);
             link.join();
             read(&again);
             drop(again);
-            let held = table.0.lock();
-            assert!(
-                held.iter()
-                    .flat_map(|held| held.iter())
-                    .all(|made| made.strong_count() == 0),
-                "a value outlived its last session"
-            );
+            end(table);
         });
     }
 }

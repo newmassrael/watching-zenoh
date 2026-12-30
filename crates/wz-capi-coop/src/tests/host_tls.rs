@@ -533,6 +533,88 @@ fn a_channel_made_in_place_is_the_one_made_by_value() {
     );
 }
 
+/// Each allocation of a channel's making refused alone, at every form of its material: the channel
+/// is made whole, or is refused for want of memory. The forms are the session's own certificates, for
+/// a dial of an endpoint and for one only a found node takes, a client's beside them, an endpoint's
+/// own, and a pre-shared key; the CONTROL is the making whose every allocation is given, the last of
+/// each. Turned red by a block asked for by a door that ends the program, or a dial left out where
+/// memory is why.
+#[cfg(feature = "tls-mbedtls")]
+#[test]
+fn a_channel_is_whole_or_refused_at_each_allocation_refused_alone() {
+    use super::redial_heap::refused_at;
+    use wz_platform::tls_material::{EndpointTls, SessionDial, SessionTls, TlsRole};
+
+    type Channel = HostTls<host::TcpDial, host::Clock, crate::tls::MbedTls>;
+    let own = |role, tls| EndpointTls {
+        endpoint: "tls/127.0.0.1:7447".to_owned(),
+        row: 0,
+        role,
+        tls,
+        dials: true,
+        handshake_timeout_ms: None,
+    };
+    let of_endpoints = |tls: CapiTlsConfig| SessionTls {
+        endpoints: vec![
+            own(TlsRole::Dial, tls.clone()),
+            own(TlsRole::Listen, tls.clone()),
+        ],
+        ..SessionTls::default()
+    };
+    // Another material at each making: what the program keeps of one is not asked for again.
+    let forms: &[(&str, &dyn Fn() -> SessionTls)] = &[
+        ("a session's certificates", &|| tls_material().into()),
+        ("a found node's dial", &|| SessionTls {
+            dial: SessionDial::Found,
+            ..tls_material().into()
+        }),
+        ("a client's certificate", &|| {
+            let mut tls = tls_material();
+            tls.connect_cert_pem = tls.listen_cert_pem.take();
+            tls.connect_key_pem = tls.listen_key_pem.take();
+            tls.require_client_auth = true;
+            tls.into()
+        }),
+        ("an endpoint's certificates", &|| {
+            of_endpoints(tls_material())
+        }),
+        #[cfg(feature = "link-tls-psk")]
+        ("a pre-shared key", &|| {
+            of_endpoints(psk_material(b"0123456789abcdef0123456789abcdef"))
+        }),
+    ];
+    // The library starts once for the process, on memory of its own.
+    crate::tls::MbedTls::start().expect("the library starts");
+    for (name, material) in forms {
+        for given in 0.. {
+            let tls = material();
+            let mut made = None;
+            let (_, reached) = refused_at(given, || {
+                made = Some(Channel::from_session(
+                    host::TcpDial::DEFAULT,
+                    &tls,
+                    10_000,
+                    &host::Clock,
+                ));
+            });
+            match made.expect("the making answered") {
+                Ok(channel) => {
+                    assert!(!reached, "{name}: whole without allocation {given}");
+                    assert!(channel.carries_any(), "CONTROL: {name}");
+                }
+                Err(refused) => {
+                    assert!(reached, "CONTROL: {name}: {refused}");
+                    assert!(refused.is_out_of_memory(), "{name}, {given}: {refused}");
+                }
+            }
+            if !reached {
+                assert!(given > 0, "CONTROL: {name} asks for memory");
+                break;
+            }
+        }
+    }
+}
+
 /// A session's material that only a found node's dial is made of (`SessionTls::dial`) refuses that
 /// dial and not the channel: one that makes no dial, and one the edge could not read, whose dial
 /// is made of nothing else in its place. The CONTROLs are the same material of a stated dial,
@@ -598,34 +680,37 @@ impl ChannelPolicy for NoRoom {
     }
 }
 
+/// Why [`Full`] makes nothing.
+type FullRefused = HostTlsError<PolicyError<NoRoom>>;
+
 impl HostChannel for Full {
-    type Error = ();
+    type Error = PolicyError<NoRoom>;
     type Material = Infallible;
     type Identity = ();
     type Roots = ();
     type Policy = NoRoom;
 
-    fn start() -> Result<(), ()> {
+    fn start() -> Result<(), PolicyError<NoRoom>> {
         Ok(())
     }
 
-    fn identity(_chain: &[u8], _key: &SecretBytes) -> Result<(), HostTlsError<()>> {
+    fn identity(_chain: &[u8], _key: &SecretBytes) -> Result<(), FullRefused> {
         Ok(())
     }
 
-    fn roots(_roots: &[u8]) -> Result<&'static (), HostTlsError<()>> {
+    fn roots(_roots: &[u8]) -> Result<&'static (), FullRefused> {
         Ok(&())
     }
 
-    fn public_roots() -> Result<Option<&'static ()>, HostTlsError<()>> {
+    fn public_roots() -> Result<Option<&'static ()>, FullRefused> {
         Ok(None)
     }
 
-    fn roots_fault(_roots: &[u8], _refuses_empty: bool) -> Option<(PemFault, HostTlsError<()>)> {
+    fn roots_fault(_roots: &[u8], _refuses_empty: bool) -> Option<(PemFault, FullRefused)> {
         None
     }
 
-    fn pair_fault(_chain: &[u8], _key: &SecretBytes) -> Option<(PemFault, HostTlsError<()>)> {
+    fn pair_fault(_chain: &[u8], _key: &SecretBytes) -> Option<(PemFault, FullRefused)> {
         None
     }
 
@@ -634,7 +719,7 @@ impl HostChannel for Full {
         _roots: Option<&'static ()>,
         _mutual: bool,
         _verify_name: bool,
-    ) -> Result<NoRoom, HostTlsError<()>> {
+    ) -> Result<NoRoom, FullRefused> {
         Ok(NoRoom)
     }
 
