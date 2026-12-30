@@ -4763,15 +4763,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// Whether the link keeps a datagram its socket has no room for still, offered it once more here.
     #[cfg(feature = "multicast-send-hold")]
     fn keeps_refused(&self) -> bool {
-        use wz_session_core::link::{BoxedLinkDriver, LinkRoom, RoomWait};
+        use wz_session_core::link::{LinkRoom, RoomWait};
         if self.actions.link_pace_due_ms().is_none() {
             return false;
         }
         let now = RoomWait::Drop { wait_us: 0 };
         let link = self.actions.link.tx.hold();
         link.is_some_and(|link| {
-            BoxedLinkDriver::wait_for_room(&*link, Priority::DEFAULT, now).room
-                == LinkRoom::Congested
+            link.wait_for_room(Priority::DEFAULT, now).room == LinkRoom::Congested
         })
     }
 
