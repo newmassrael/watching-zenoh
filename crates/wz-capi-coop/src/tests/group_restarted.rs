@@ -88,6 +88,8 @@ enum Asked {
     Answers,
     /// The first ask for its tokens is lost on the way, with those made beside it.
     LosesFirst,
+    /// The end of its answer to the first ask is lost on the way, and nothing else.
+    LosesEnd,
     /// It answers none, as a node that knows no Interest does.
     Silent,
 }
@@ -177,6 +179,7 @@ fn runs(run: Run) -> Told {
     let mut next = 1;
     let mut knows = false;
     let mut loses = run.asked == Asked::LosesFirst;
+    let mut loses_end = run.asked == Asked::LosesEnd;
     let says = |next, asked| id.map(|id| token(next, (id, NEW), asked));
     let first = says(0, None).unwrap_or_default();
     match comes {
@@ -238,8 +241,10 @@ fn runs(run: Run) -> Told {
             }
             let ends = fx::declare_envelope_decl_final_with_interest(ask);
             let ends = encode_frame_with_declare(next, fx::stamped(ends), true);
-            hand_in_from(&network, 1, new_at, &ends);
             next += 1;
+            if !core::mem::take(&mut loses_end) {
+                hand_in_from(&network, 1, new_at, &ends);
+            }
         }
     }
     let heard = told.lock().unwrap().clone();
@@ -361,6 +366,33 @@ fn the_end_of_a_life_no_answer_names_comes_from_its_lease() {
                 let waits = asked == Asked::Silent && new_at == NEW_AT;
                 let gone_ms = LEASE_MS * if waits { 2 } else { 1 } + GONE_MS;
                 judges(&mut wrong, gone_ms, Run { id, asked, ..run });
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+/// A node that starts again in place within its lease, and whose answer comes but for its end: what
+/// its old life said is told gone as that life's lease ends at the latest, whatever of the asks and
+/// answers is out by then, whenever in the lease it starts again. Turned red by a time to answer
+/// counted from anything but the last word of the old life (`MulticastDispatcher::begins`).
+#[test]
+fn a_life_whose_answer_lost_its_end_is_over_by_its_lease() {
+    let mut wrong = Vec::new();
+    for lease_ms in [LEASE_MS, PICO_LEASE_MS] {
+        for part in 0..20 {
+            for id in [None, Some(2)] {
+                let run = Run {
+                    lease_ms,
+                    new_at: OLD_AT,
+                    comes: Comes::TwoDatagrams,
+                    past_ms: 7 + part * lease_ms / 20,
+                    stated: 1,
+                    id,
+                    asked: Asked::LosesEnd,
+                    steps: 1,
+                };
+                judges(&mut wrong, lease_ms + GONE_MS, run);
             }
         }
     }
