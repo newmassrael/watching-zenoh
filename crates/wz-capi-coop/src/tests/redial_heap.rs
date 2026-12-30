@@ -348,6 +348,16 @@ pub(crate) fn unrefused<T>(f: impl FnOnce() -> T) -> T {
     out
 }
 
+/// The memory a link of the simulated world asks the heap for as it is made, as a host's group does
+/// for the datagrams it reads: an allocation a [`refused_at`] around it counts and may refuse, which
+/// takes nothing of the heap.
+pub(super) fn link_memory() -> Result<(), LinkOpenError> {
+    match Counting::refuses_this() {
+        true => Err(LinkOpenError::NoMemory),
+        false => Ok(()),
+    }
+}
+
 /// What `f` returns, with what it allocates on this thread left out of the count of a
 /// [`counted`] around it: the work of the simulated world (`tests::sim`), which stands in for a
 /// network and a peer, is not the work of the session a test counts.
@@ -1331,11 +1341,12 @@ fn an_endpoints_keepalives_a_tick_spends_the_lease_with_are_refused_before_a_dia
 
 /// Each allocation of an open refused alone, at every form of an open: the open is made whole
 /// without it, or is refused as the heap's with every byte it took given back. The forms are a
-/// stream and a datagram link dialled, a port of each listened on, and a group joined, each as the
-/// config's defaults leave it and with the links' tasks stated; the CONTROL is the open whose every
-/// allocation is given, the last of each form. Turned red by an open that takes a block of the heap
-/// by a door that ends the program, that answers a refusal of the heap by another name, or that
-/// keeps a block past its refusal.
+/// stream and a datagram link dialled, a port of each listened on, a group joined, and a port
+/// listened on beside one, each as the config's defaults leave it, with the links' tasks stated, and
+/// in a session that requires none of its endpoints and tries them again behind its open; the
+/// CONTROL is the open whose every allocation is given, the last of each form. Turned red by an open that takes a block of the heap
+/// by a door that ends the program, that answers a refusal of the heap by another name, that goes on
+/// without the endpoint the heap had no room for, or that keeps a block past its refusal.
 #[cfg(all(
     feature = "link-dispatch",
     feature = "group",
@@ -1348,7 +1359,9 @@ fn an_endpoints_keepalives_a_tick_spends_the_lease_with_are_refused_before_a_dia
 fn an_open_is_whole_or_refused_as_the_heaps_at_each_allocation_refused_alone() {
     use super::sim::{Sim, SESSION_HOST, STAND_IN_AT};
     use super::ROUTER_ZID;
+    use crate::{OpenPersistence, OpenRetry, Refusal};
     use std::num::NonZeroUsize;
+    use wz_session_core::link_restriction::LinkSlot;
     use wz_session_core::link_settings::{LinkSettings, LinkStatements, PathTasks};
     use wz_session_core::policy::ConcurrentReads;
 
@@ -1364,21 +1377,70 @@ fn an_open_is_whole_or_refused_as_the_heaps_at_each_allocation_refused_alone() {
             .expect("a path of one endpoint");
         statements
     };
-    let policy_of = |config: &crate::tests::Stated, tasks: bool| {
-        let mut policy = crate::engine::resolve_policy(config);
-        if tasks {
+    let select = |policy: &mut SessionPolicy, how: How| {
+        if how.tasks {
             policy
                 .select_concurrent_reads(ConcurrentReads::On)
                 .expect("a build with link-dispatch admits concurrent-reads on");
         }
-        policy
+        #[cfg(feature = "listen-in-background")]
+        if how.persists.is_some() {
+            policy
+                .select_listen_in_background(wz_session_core::policy::ListenInBackground::On)
+                .expect("a build carrying listen-in-background admits it");
+        }
     };
+    let requires = |config: crate::tests::Stated, how: How| {
+        config.with(|config| CoopConfig {
+            whatami: match how.persists {
+                Some(_) => wz_session_core::WhatAmI::Peer,
+                None => config.whatami,
+            },
+            persistence: match how.persists {
+                Some(connect) => OpenPersistence {
+                    connect,
+                    listen: OpenRetry::Endless,
+                    connect_required: false,
+                    listen_required: false,
+                    ..config.persistence
+                },
+                None => config.persistence,
+            },
+            ..config
+        })
+    };
+    // How the open is stated: with the links' tasks, and as one that requires none of its endpoints
+    // and tries each again as `persists` says.
+    #[derive(Clone, Copy, Debug)]
+    struct How {
+        tasks: bool,
+        persists: Option<OpenRetry>,
+    }
     type Form<'f> = (
         &'f str,
-        &'f dyn Fn(&Sim, bool, usize) -> (Option<OpenError>, i64, bool),
+        &'f dyn Fn(&Sim, How, usize) -> (Result<bool, OpenError>, i64, bool),
     );
-    let unicast = |sim: &Sim, dials: bool, endpoint: &str, tasks: bool, given: usize| {
-        let mut answer = None;
+    // The refusal the open answers, or of one it does not whether a try of an endpoint failed.
+    fn answered<S: wz_capi_port::SessionApi>(
+        opened: Result<EngineHold<S>, OpenError>,
+        slots: &[Option<LinkSlot>],
+    ) -> Result<bool, OpenError> {
+        let session = opened?;
+        #[cfg(feature = "call-cause")]
+        let failed = slots.iter().any(|slot| {
+            let facts = session.endpoint_facts(slot.expect("a slot"));
+            let facts = facts.expect("the session is open");
+            facts.expect("an endpoint of the config's").failed > 0
+        });
+        #[cfg(not(feature = "call-cause"))]
+        let failed = {
+            let _ = (&session, slots);
+            false
+        };
+        Ok(failed)
+    }
+    let unicast = |sim: &Sim, dials: bool, endpoint: &str, how: How, given: usize| {
+        let mut answer = Ok(false);
         let (held, reached) = refused_at(given, || {
             let (config, policy) = unrefused(|| {
                 let config = match dials {
@@ -1390,90 +1452,116 @@ fn an_open_is_whole_or_refused_as_the_heaps_at_each_allocation_refused_alone() {
                         })
                         .listen(vec![endpoint.to_owned()]),
                 };
-                let config = match tasks {
+                let config = match how.tasks {
                     true => config.stating(stated(endpoint)),
                     false => config,
                 };
-                let policy = policy_of(&config, tasks);
+                let config = requires(config, how);
+                let mut policy = crate::engine::resolve_policy(&config);
+                select(&mut policy, how);
                 (config, policy)
             });
-            answer = sim
-                .open_ip_keyed(SESSION_HOST, config, policy, OpenKeyIds::none())
-                .err();
+            let slot = match dials {
+                true => LinkSlot::dial(0),
+                false => LinkSlot::listener(0),
+            };
+            answer = answered(
+                sim.open_ip_keyed(SESSION_HOST, config, policy, OpenKeyIds::none()),
+                &[slot],
+            );
         });
         (answer, held, reached)
     };
-    let dial = |sim: &Sim, tasks: bool, given: usize| {
+    let dial = |sim: &Sim, how: How, given: usize| {
         let _router = uncounted(|| sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None));
-        unicast(sim, true, &format!("tcp/{STAND_IN_AT}"), tasks, given)
+        unicast(sim, true, &format!("tcp/{STAND_IN_AT}"), how, given)
     };
-    let dial_datagram = |sim: &Sim, tasks: bool, given: usize| {
+    let dial_datagram = |sim: &Sim, how: How, given: usize| {
         let _router = sim.stand_in(CatchAll::None);
-        unicast(sim, true, &format!("udp/{STAND_IN_AT}"), tasks, given)
+        unicast(sim, true, &format!("udp/{STAND_IN_AT}"), how, given)
     };
-    let listen = |sim: &Sim, tasks: bool, given: usize| {
-        unicast(
-            sim,
-            false,
-            &format!("tcp/{SESSION_HOST}:7447"),
-            tasks,
-            given,
-        )
+    let listen = |sim: &Sim, how: How, given: usize| {
+        unicast(sim, false, &format!("tcp/{SESSION_HOST}:7447"), how, given)
     };
-    let listen_datagram = |sim: &Sim, tasks: bool, given: usize| {
-        unicast(
-            sim,
-            false,
-            &format!("udp/{SESSION_HOST}:7447"),
-            tasks,
-            given,
-        )
+    let listen_datagram = |sim: &Sim, how: How, given: usize| {
+        unicast(sim, false, &format!("udp/{SESSION_HOST}:7447"), how, given)
     };
-    let join = |sim: &Sim, tasks: bool, given: usize| {
-        let mut answer = None;
+    let join_beside = |sim: &Sim, port: Option<&str>, how: How, given: usize| {
+        let mut answer = Ok(false);
+        let slots = [LinkSlot::group(0), LinkSlot::listener(0)];
         let tune = |config: &mut crate::tests::Stated| {
-            if tasks {
-                let joins = core::mem::replace(config, client_config());
-                *config = joins.stating(stated(super::world_group::GROUP));
+            let mut joins = core::mem::replace(config, client_config());
+            if how.tasks {
+                joins = joins.stating(stated(super::world_group::GROUP));
             }
-        };
-        let select = |policy: &mut SessionPolicy| {
-            if tasks {
-                policy
-                    .select_concurrent_reads(ConcurrentReads::On)
-                    .expect("a build with link-dispatch admits concurrent-reads on");
+            if let Some(port) = port {
+                joins = joins.listen(vec![port.to_owned()]);
             }
+            *config = requires(joins, how);
         };
+        let select = |policy: &mut SessionPolicy| select(policy, how);
         let (held, reached) = refused_at(given, || {
-            answer = super::world_group::try_open_member(sim, SESSION_HOST, 1, tune, select).err();
+            answer = answered(
+                super::world_group::try_open_member(sim, SESSION_HOST, 1, tune, select),
+                &slots[..if port.is_some() { 2 } else { 1 }],
+            );
         });
         (answer, held, reached)
     };
-    let forms: [Form<'_>; 5] = [
+    let join = |sim: &Sim, how: How, given: usize| join_beside(sim, None, how, given);
+    #[cfg(feature = "multicast-beside-unicast")]
+    let port_and_group = |sim: &Sim, how: How, given: usize| {
+        join_beside(sim, Some(&format!("tcp/{SESSION_HOST}:7447")), how, given)
+    };
+    let forms: &[Form<'_>] = &[
         ("a group joined", &join),
+        #[cfg(feature = "multicast-beside-unicast")]
+        ("a port beside a group", &port_and_group),
         ("a stream dialled", &dial),
         ("a datagram link dialled", &dial_datagram),
         ("a stream port listened on", &listen),
         ("a datagram port listened on", &listen_datagram),
     ];
+    let persists = [
+        None,
+        Some(OpenRetry::Endless),
+        #[cfg(feature = "link-times")]
+        Some(OpenRetry::Behind),
+    ];
+    let hows: Vec<How> = [false, true]
+        .into_iter()
+        .flat_map(|tasks| {
+            persists
+                .iter()
+                .map(move |&persists| How { tasks, persists })
+        })
+        .collect();
     for (name, open) in forms {
-        for tasks in [false, true] {
+        for how in &hows {
             let whole = (0..).find(|&given| {
                 let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
-                let (answer, held, reached) = open(&sim, tasks, given);
-                let at = format!("{name}, tasks {tasks}, allocation {given}");
+                let (answer, held, reached) = open(&sim, *how, given);
+                let at = format!("{name}, {how:?}, allocation {given}");
                 if !reached {
-                    assert_eq!(answer, None, "CONTROL: {at}: every allocation given");
-                } else if let Some(refused) = answer {
+                    assert_eq!(answer, Ok(false), "CONTROL: {at}: every allocation given");
+                } else if let Err(refused) = answer {
+                    let of_an_endpoint = matches!(
+                        &refused,
+                        OpenError::Group(at) | OpenError::Listen(at) | OpenError::Unreachable(at)
+                            if at.why == Refusal::Link(LinkOpenError::NoMemory)
+                    );
                     assert!(
-                        matches!(
-                            refused,
-                            OpenError::HeapRefused
-                                | OpenError::Arena(crate::arena::ArenaRefused::NoMemory { .. })
-                        ),
+                        of_an_endpoint
+                            || matches!(
+                                refused,
+                                OpenError::HeapRefused
+                                    | OpenError::Arena(crate::arena::ArenaRefused::NoMemory { .. })
+                            ),
                         "{at}: {refused:?}"
                     );
                     assert_eq!(held, 0, "{at}: the open left bytes of the heap held");
+                } else {
+                    assert_eq!(answer, Ok(false), "{at}: the session goes on without it");
                 }
                 !reached
             });
