@@ -2051,10 +2051,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         rid: wz_session_core::wire_id::RequestId,
         release: super::query::Release,
     ) {
-        use super::let_go_later::LetGoLater;
-        use super::query::Release;
         // A turn holds nothing of the query, and no link's replies.
-        if release == Release::Turn || self.leaves(LetGoLater::Routed(rid, release)) {
+        if release == super::query::Release::Turn {
+            return;
+        }
+        #[cfg(feature = "app-transport")]
+        if self.leaves(super::let_go_later::LetGoLater::Routed(rid, release)) {
             return;
         }
         let turn = self.end_hold(ROUTED_QUERY, rid, release, false);
