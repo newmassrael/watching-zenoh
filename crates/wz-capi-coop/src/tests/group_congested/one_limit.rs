@@ -8,7 +8,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 
-use wz_capi_port::{FanoutError, ListenerAsk, PeerLists, SessionDrive, SubscriberSink, WireKey};
+use wz_capi_port::{FanoutError, ListenerAsk, SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::sink::SampleRef;
