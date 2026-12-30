@@ -287,7 +287,13 @@ fn a_put_the_programs_full_stack_never_takes_ends_with_its_own_wait() {
 /// session has to say to the group meanwhile: its JOINs, each refused, and what a member that asks
 /// again every JOIN's time is answered. CONTROL: the asks were read in the wait. Turned red by a message
 /// of the session's laid in a frame, not taken by the stack, that begins the rest of the group anew.
-#[cfg(all(feature = "threads", feature = "interest-answer"))]
+#[cfg(all(
+    feature = "threads",
+    feature = "interest-answer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable"
+))]
 #[test]
 fn what_the_session_says_lengthens_no_wait_for_the_programs_full_group() {
     use crate::tests::group_stack::source;
@@ -325,27 +331,24 @@ fn what_the_session_says_lengthens_no_wait_for_the_programs_full_group() {
         let _steps = {
             let (engine, clock, asked) = (member.engine.clone(), member.sim.clock(), asked.clone());
             let next_us = std::cell::Cell::new(clock.now_us() + JOIN_MS * 1_000 / 2);
-            member.sim.beside_stepping(
-                &member.engine,
-                std::rc::Rc::new(move || {
-                    if clock.now_us() >= next_us.get() {
-                        next_us.set(clock.now_us() + JOIN_MS * 1_000);
-                        let nth = asked.get();
-                        let ask = build_interest_exact(
-                            nth + 1,
-                            InterestKinds::SUBSCRIBERS,
-                            true,
-                            false,
-                            None,
-                        );
-                        let ask = ask.expect("an Interest");
-                        hand_in(&encode_frame_with_interest(nth, ask, true));
-                        asked.set(nth + 1);
-                    }
-                    let _ = engine.path_lease_turn(0);
-                    let _ = engine.read_as_its_own(0);
-                }),
-            )
+            member.sim.beside_each_turn(move || {
+                if clock.now_us() >= next_us.get() {
+                    next_us.set(clock.now_us() + JOIN_MS * 1_000);
+                    let nth = asked.get();
+                    let ask = build_interest_exact(
+                        nth + 1,
+                        InterestKinds::SUBSCRIBERS,
+                        true,
+                        false,
+                        None,
+                    );
+                    let ask = ask.expect("an Interest");
+                    hand_in(&encode_frame_with_interest(nth, ask, true));
+                    asked.set(nth + 1);
+                }
+                let _ = engine.path_lease_turn(0);
+                let _ = engine.read_as_its_own(0);
+            })
         };
         let (sent, took_us) = member.put(b"full", CongestionControl::Block);
         assert_eq!(sent, Err(FanoutError::Expired), "{limit_us}");
