@@ -8504,16 +8504,17 @@ struct DeclareLeft {
 /// told the program by the error reply before its end, so the port's outcome says no more of it. One
 /// made while links were still to be opened lost no node it asked: who asks for a history is told of
 /// each node the opening comes to (`Session::node_after`), and would ask all of them again
-/// for a cut.
+/// for a cut. One a reply of which was lost lost no node either, so none comes for it to wait for: its
+/// answer is one with a hole.
 #[cfg(feature = "query")]
 fn outcome_of(fate: GetFate) -> wz_capi_port::GetOutcome {
     match fate {
         GetFate::TimedOut => wz_capi_port::GetOutcome::TimedOut,
         GetFate::Closed => wz_capi_port::GetOutcome::Closed,
         GetFate::Cancelled => wz_capi_port::GetOutcome::Cancelled,
-        GetFate::Lost | GetFate::Short => wz_capi_port::GetOutcome::Cut,
+        GetFate::Lost => wz_capi_port::GetOutcome::Cut,
         GetFate::Unasked => wz_capi_port::GetOutcome::Unasked,
-        GetFate::Holed => wz_capi_port::GetOutcome::Holed,
+        GetFate::Holed | GetFate::Short => wz_capi_port::GetOutcome::Holed,
         GetFate::Standing | GetFate::Answered | GetFate::Unlinked | GetFate::Refused => {
             wz_capi_port::GetOutcome::Answered
         }
