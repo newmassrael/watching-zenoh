@@ -49,6 +49,7 @@ use crate::{
 };
 
 mod past_time;
+mod silent_beside;
 mod unanswered;
 
 const KEY: &CStr = c"demo/cache/one";
