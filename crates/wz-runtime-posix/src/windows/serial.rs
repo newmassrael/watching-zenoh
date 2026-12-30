@@ -31,8 +31,8 @@ use core::ptr;
 
 use windows_sys::Win32::Devices::Communication as comm;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE,
-    INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    CloseHandle, GetLastError, ERROR_IO_PENDING, ERROR_TOO_MANY_OPEN_FILES, GENERIC_READ,
+    GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
@@ -43,6 +43,7 @@ use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED
 use wz_runtime_coop::serial_link::{SerialDevice, SerialOpen};
 use wz_runtime_coop::session_drive::{SerialLocator, SERIAL_PATH_LEN};
 use wz_runtime_coop::ClockSource;
+use wz_session_core::link::LinkCause;
 use wz_session_core::locator_grammar::SerialAddress;
 use wz_session_core::transport_refusal::LinkOpenError;
 
@@ -388,16 +389,31 @@ pub struct WindowsSerialOpen;
 
 /// A failed open of a COM port as the stack's refusal of the link: what the locator names wrongly
 /// for a host is permanent, a port absent or held by another may answer later, and anything else
-/// is worth a later try.
+/// is worth a later try. The system's number is told beside it, as a tty's is on a POSIX host.
 fn open_refused(error: WindowsSerialError) -> LinkOpenError {
     match error {
         WindowsSerialError::Pins
         | WindowsSerialError::Path
         | WindowsSerialError::Rate(_)
         | WindowsSerialError::NotACommPort => LinkOpenError::Unsupported,
-        WindowsSerialError::Event(_) => LinkOpenError::Exhausted,
+        WindowsSerialError::Open(ERROR_TOO_MANY_OPEN_FILES) | WindowsSerialError::Event(_) => {
+            LinkOpenError::Exhausted
+        }
         _ => LinkOpenError::Refused,
     }
+    .told_by(|| match error {
+        WindowsSerialError::Open(code)
+        | WindowsSerialError::Settings(code)
+        | WindowsSerialError::Purge(code)
+        | WindowsSerialError::Write(code)
+        | WindowsSerialError::Read(code)
+        | WindowsSerialError::Event(code) => LinkCause::of_os_error(code.cast_signed()),
+        // Each is refused as the endpoint's own fault above, which no number tells.
+        WindowsSerialError::Pins
+        | WindowsSerialError::Path
+        | WindowsSerialError::Rate(_)
+        | WindowsSerialError::NotACommPort => LinkCause::UNSTATED,
+    })
 }
 
 impl SerialOpen for WindowsSerialOpen {
@@ -495,7 +511,8 @@ mod tests {
         );
         assert_eq!(
             open("serial/COM250#baudrate=9600"),
-            Err(LinkOpenError::Refused)
+            Err(LinkOpenError::Refused
+                .told_by(|| LinkCause::of_os_error(ERROR_FILE_NOT_FOUND.cast_signed())))
         );
     }
 
@@ -548,7 +565,8 @@ mod tests {
         );
         assert_eq!(
             open(&std::format!("serial/{first}#baudrate=9600")),
-            Err(LinkOpenError::Refused)
+            Err(LinkOpenError::Refused
+                .told_by(|| LinkCause::of_os_error(ERROR_ACCESS_DENIED.cast_signed())))
         );
     }
 }

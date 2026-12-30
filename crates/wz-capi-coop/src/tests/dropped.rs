@@ -632,6 +632,138 @@ fn a_reply_on_a_key_the_session_cannot_read_is_told_to_its_get() {
     });
 }
 
+/// A get a reply of which a datagram link lost is told that its answer was cut short, before its end
+/// and after the replies that came, whether it was the first or the last of them: the frame behind it
+/// shows the loss. A get asked once the loss was seen, all of whose answer came, is told nothing, and so is one
+/// over a stream, which loses none. Turned red by a jump of the peer's numbers told in the log alone
+/// (`drive::refuse_frame`), which leaves the get to take what came for the whole answer.
+#[cfg(feature = "push")]
+#[test]
+fn a_reply_a_datagram_link_lost_is_told_to_its_get() {
+    use wz_session_core::reply_sink::ReplyKind;
+    each_seed(|seed| {
+        for (stream, lost) in [(false, 0), (false, 1), (true, 0)] {
+            let sim = Sim::new(seed);
+            warnings::keep();
+            let router = if stream {
+                sim.stream_stand_in()
+            } else {
+                sim.stand_in(CatchAll::None)
+            };
+            let engine = sim.open_ip(if stream {
+                sim.stream_config()
+            } else {
+                sim.config()
+            });
+            settle(&sim, &router, &engine, Command::Silence);
+            // What a get of two replies hears, a frame of the peer's skipped in the place of the reply
+            // `skips`.
+            let answers = |skips: Option<usize>| {
+                let (issued, leg) = ask(&engine, "demo/lossy/**", &remote_get(), None);
+                assert_eq!(issued, Ok(1), "one leg: the link's peer");
+                sim.rest(&engine);
+                let rid = router
+                    .seen(|seen| seen.request_ids.last().copied())
+                    .expect("the peer was asked");
+                for (at, key) in ["demo/lossy/a", "demo/lossy/b"].into_iter().enumerate() {
+                    let says = if skips == Some(at) {
+                        Command::SkipReliable
+                    } else {
+                        Command::ReplyBatch(rid, key, 1)
+                    };
+                    settle(&sim, &router, &engine, says);
+                }
+                assert!(!leg.lock().unwrap().ended, "CONTROL: its end is to come");
+                settle(&sim, &router, &engine, Command::EndReplies(rid));
+                let mut heard = leg.lock().unwrap();
+                assert!(heard.ended, "the end came");
+                core::mem::take(&mut heard.replies)
+            };
+            let put = |key: &str| (ReplyKind::Put, key.to_owned(), b"v".to_vec());
+            let both = [put("demo/lossy/a"), put("demo/lossy/b")];
+            assert_eq!(answers(None), both, "CONTROL: both came");
+            let mut told = vec![both[1 - lost].clone()];
+            if !stream {
+                let cut = b"the answer was cut short".to_vec();
+                told.push((ReplyKind::Err, String::new(), cut));
+            }
+            assert_eq!(answers(Some(lost)), told, "stream {stream}, {lost} lost");
+            assert_eq!(answers(None), both, "stream {stream}: asked after the loss");
+            warnings::take();
+        }
+    });
+}
+
+/// A get all of whose answer came over a datagram link is told nothing, whatever else the link did:
+/// the first get after the open and the first after the peer came back, whose numbers begin where its
+/// Open says, one asked past a reliable message that was lost and shown before it, and one with a
+/// message of the best-effort channel lost between its replies. Turned red by a loss of either
+/// channel told (`drive::refuse_frame`), by a peer's first number read against the one before it, or
+/// by a loss kept for the gets asked after it.
+#[cfg(all(feature = "push", feature = "listen"))]
+#[test]
+fn a_get_whose_whole_answer_came_over_datagrams_is_told_nothing() {
+    use wz_session_core::reply_sink::ReplyKind;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        warnings::keep();
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config().with(|config| crate::CoopConfig {
+            redial_ms: core::num::NonZeroU64::new(50),
+            open_timeout_ms: 300,
+            ..config
+        }));
+        settle(&sim, &router, &engine, Command::Silence);
+        let answers = |router: &StandIn, amid: Vec<Command>, what: &str| {
+            let (issued, leg) = ask(&engine, "demo/whole/**", &remote_get(), None);
+            assert_eq!(issued, Ok(1), "{what}: one leg");
+            sim.rest(&engine);
+            let rid = router
+                .seen(|seen| seen.request_ids.last().copied())
+                .expect("the peer was asked");
+            settle(
+                &sim,
+                router,
+                &engine,
+                Command::ReplyBatch(rid, "demo/whole/a", 1),
+            );
+            for command in amid {
+                settle(&sim, router, &engine, command);
+            }
+            settle(
+                &sim,
+                router,
+                &engine,
+                Command::ReplyBatch(rid, "demo/whole/b", 1),
+            );
+            settle(&sim, router, &engine, Command::EndReplies(rid));
+            let heard = leg.lock().unwrap();
+            assert!(heard.ended, "{what}: the end came");
+            let put = |key: &str| (ReplyKind::Put, key.to_owned(), b"v".to_vec());
+            let whole = ["demo/whole/a", "demo/whole/b"].map(put);
+            assert_eq!(heard.replies, whole, "{what}");
+        };
+        let beside = || Command::PushBestEffort("demo/beside", b"v");
+        answers(&router, Vec::new(), "the first get of the link");
+        let lost = vec![beside(), Command::SkipBestEffort, beside()];
+        answers(&router, lost, "a best-effort message lost");
+        settle(&sim, &router, &engine, Command::SkipReliable);
+        let shows = Command::Push("demo/beside", b"v");
+        settle(&sim, &router, &engine, shows);
+        answers(&router, Vec::new(), "asked past the loss");
+        router.send(Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the link to be lost", || engine.faces_up() == 0);
+        let router = sim.stand_in(CatchAll::None);
+        sim.steps_with_time(&engine, 10, "the link to be dialled again", || {
+            engine.faces_up() == 1
+        });
+        settle(&sim, &router, &engine, Command::Silence);
+        answers(&router, Vec::new(), "the first get of the peer come back");
+        warnings::take();
+    });
+}
+
 /// A reply longer than the longest the session rejoins is told in the log and counted as a put is,
 /// and its get is told that a reply was lost before it ends; one just within it answers its get.
 /// Turned red by a reply dropped in silence (`PeerRejoin::fragment` reading nothing of what it

@@ -3559,6 +3559,61 @@ config WZ_POLICY_GROUP_LINK_ONCE_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_GROUP_KEY_FORM
+	prompt "group-key-form"
+	default WZ_POLICY_GROUP_KEY_FORM_WHOLE
+	depends on WZ_CAP_GROUP_KEY_FORM
+	help
+	  How a session names its keys to the groups it holds. `whole` names each whole,
+	  or by the declaration the group was told where multicast declarations are on, as
+	  zenoh-pico does. `shared` names it by the list of keys every node of the
+	  deployment holds (the shared-key-ids capability): a put, a get, a reply, an
+	  Interest and a declaration name a key of the list by its number, or by the
+	  number of the entry it goes on from and the rest, whichever is shorter than the
+	  whole key, and no declaration of a key of the list goes ahead of them, so a
+	  member that joins late reads them too. A key outside the list is named as under
+	  `whole`, and what a routing node hands on to a group names its keys whole. The
+	  session's JOIN says which list it holds. A member that says another in its own
+	  is still sent the numbers, reads none of them, and none of its numbers is read
+	  in this session's list; one that says none is held to share the list, and its
+	  numbers are read by it. The log names each such member once. Every member of the
+	  group holds the list: a zenoh-pico without it leaves the group and joins it
+	  again at each number it is sent, and hears little of what is named whole either,
+	  and a zenoh drops what is named by a number. A JOIN does not tell either from a
+	  node that holds the list and does not say so. A session opened with `shared` and
+	  no list is refused, and so is one in a build without the group-key-form
+	  capability, which has only `whole`. A link is named keys as key-wire-form says,
+	  whatever this one.
+	  Upstream: Names a key on a group whole, or by the id of a declaration its
+	  members heard where the build's multicast declarations are on
+	  (`vendor/zenoh-pico/src/session/keyexpr.c` @
+	  `#if Z_FEATURE_MULTICAST_DECLARATIONS == 0`).
+
+config WZ_POLICY_GROUP_KEY_FORM_WHOLE
+	bool "whole"
+
+config WZ_POLICY_GROUP_KEY_FORM_SHARED
+	bool "shared"
+
+endchoice
+
+config WZ_POLICY_GROUP_KEY_FORM_ALLOWS_WHOLE
+	bool "group-key-form allows whole" if !WZ_POLICY_GROUP_KEY_FORM_WHOLE
+	default y
+	help
+	  Whether `whole` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_GROUP_KEY_FORM_ALLOWS_SHARED
+	bool "group-key-form allows shared" if !WZ_POLICY_GROUP_KEY_FORM_SHARED
+	default y
+	depends on WZ_CAP_GROUP_KEY_FORM
+	help
+	  Whether `shared` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_GOVERN_MULTICAST
 	bool "govern-multicast"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
@@ -4589,14 +4644,17 @@ config WZ_POLICY_GET_TELLS_CUT_SHORT
 	  no link whose read could stop before it: of the session's own queryables or
 	  tokens, of a member of a group, or passed on by a router; or where a reply was
 	  longer than the longest message the session rejoins, or named its key by an id
-	  the session holds no key of, and "Not linked yet" where
+	  the session holds no key of, and "the answer was cut short" where a datagram link or
+	  a group lost a message of a node that still owed the end of its answer, as the node's
+	  next one shows, or a group's message in fragments found no buffer free: nothing says
+	  what it carried, so the replies may be all there are, and "Not linked yet" where
 	  the get was made while the session's links were still to be opened, as an open
 	  that returned before them leaves them (`link-activation`): until its first dials
 	  were answered or refused, and after that where no link or group was there to ask
 	  and an endpoint that never answered is still dialled, and in each case only of a
 	  get nobody answered, the session's own queryables and tokens among them. One is
 	  told: the deadline's where it ended the get, else the first of "Link lost", "Link
-	  full" and "Reply lost" that came, else "Not linked yet".
+	  full", "Reply lost" and "the answer was cut short" that came, else "Not linked yet".
 	  A liveliness get is told so too. Off, as in zenoh-pico, the end comes
 	  alone and a program that counts what came cannot tell a cut answer from a
 	  whole one. A get the program ended itself, by its cancellation token, its

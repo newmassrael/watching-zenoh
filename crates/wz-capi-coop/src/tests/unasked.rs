@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{FanoutError, GetOf, GetOrder, GetsOwner, Refusal, ReplyCallback, WireKey};
-#[cfg(feature = "app-transport")]
+#[cfg(any(feature = "app-transport", wz_request_waits, wz_asks_again))]
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;

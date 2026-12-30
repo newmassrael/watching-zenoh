@@ -583,6 +583,14 @@ pub enum IterationEvent<'a, 'f> {
     /// so a host tells who asked that a reply is missing. A message whose staged bytes end before
     /// the id it answers is told by the drop alone. `Copy`.
     AnswerOverlong(crate::network_message::Answered),
+    /// Numbers of the peer's reliable channel were jumped over where what carries them may lose a
+    /// message, a datagram link or a group: what they carried is lost and nothing says what it was,
+    /// an answer to whoever asked that peer it may be. Told, in a build whose gets may be told of it
+    /// (`crate::session_tables::MAY_TELL_CUT`), as the loss is seen and before the message that
+    /// showed it is read, so ahead of the end of the answers it cut. A group names the member just
+    /// before ([`IterationEvent::MulticastSource`]), and its records' tag is carried here
+    /// ([`InPlaceRecord::sender`]), 0 for a link's peer. `Copy`.
+    AnswersMissed(u64),
 }
 
 /// Which ids of a link's records, that no declaration names, are read in the dictionary the session was
@@ -4156,6 +4164,34 @@ pub(crate) struct ChainFace<'a> {
     )
 ))]
 impl<'a> ChainFace<'a> {
+    /// The member of a group the chain is from; none for a link's.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "storage-profile",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close"
+    ))]
+    pub(crate) fn source(&self) -> Option<crate::session_zid::SessionZid> {
+        self.source
+    }
+
+    /// The tag that member's records are handed under ([`InPlaceRecord::sender`]), 0 where the build
+    /// keeps no members apart.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "storage-profile",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close"
+    ))]
+    pub(crate) fn sender(&self) -> u64 {
+        #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+        return self.member.unwrap_or(0);
+        #[cfg(not(all(feature = "alloc", feature = "codec-declare")))]
+        0
+    }
+
     /// The face of a chain from `source` (a group's member, or none for a link's), its records
     /// judged by `rules`, reporting a chain that does not decode or not, counting each record lent
     /// with `count`; handed no member's column and no namespace.

@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{ListenerAsk, LivelinessSink, SessionDrive, WireKey};
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
+use wz_session_core::declare::remote::NAMELESS;
 use wz_session_core::frame_encode::encode_frame_with_declare;
 use wz_session_core::interest_build::interest_body;
 use wz_session_core::join_decode::read_join;
@@ -419,6 +420,13 @@ impl Group {
                 return Err("heard and not told".to_owned());
             }
         }
+        let read = self.session.group_read();
+        for held in read.tokens.iter().filter(|held| held.holds) {
+            let row = &read.rows[(held.id >> 32) as usize - 1];
+            if u64::from(held.id as u32) >= NAMELESS && !row.waits {
+                return Err("held of a node under no name it gave and not asked for".to_owned());
+            }
+        }
         Ok(())
     }
 
@@ -756,7 +764,7 @@ fn walks_every_way(replays: bool) {
 /// Of two nodes that say nothing of what they hold as they open again, the session is told what
 /// stands, never one gone that does, and owes nothing at rest. Turned red by a token taken for its
 /// node's last where another address or node holds the key (`registry::name_token`), by what
-/// a node declared gone on with no ask for it (`MulticastDispatcher::note_unread`), or by what it
+/// a node declared gone on with no ask for it (`MulticastDispatcher::note_handed_on`), or by what it
 /// did not say again kept (`MemberRows::unheard_of`).
 #[test]
 fn every_way_of_two_nodes_is_told_as_they_stand() {

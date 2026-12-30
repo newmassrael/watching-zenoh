@@ -129,8 +129,9 @@ fn a_face_whose_arrival_is_owed_is_told_by_the_history_alone() {
 /// An address that states one link holds the first peer's and refuses the next, whose open fails: no
 /// watcher is told of it and it counts among no faces, though the session holds room for more. Once
 /// the first goes, a peer is taken in its place. The CONTROL is an address that states no count,
-/// where both come up. Turned red by a link past the count that comes up before it is refused, and
-/// by a count kept for a link that went (`LinkBook::port_is_full`).
+/// where both come up. The listener's log says which peer it refused and for which count. Turned red
+/// by a link past the count that comes up before it is refused, by a count kept for a link that went
+/// (`LinkBook::port_is_full`), and by a refusal told as the end of an endpoint dialled.
 #[cfg(all(feature = "push", feature = "listen", feature = "link-capacity"))]
 #[test]
 fn an_address_holds_the_links_it_states_and_takes_another_once_one_goes() {
@@ -138,6 +139,7 @@ fn an_address_holds_the_links_it_states_and_takes_another_once_one_goes() {
     each_seed(|seed| {
         for most in [Some(1), None] {
             let sim = Sim::new(seed);
+            super::warnings::keep();
             let mut config = super::client_config().with(|config| CoopConfig {
                 max_faces: 3,
                 ..config
@@ -171,6 +173,17 @@ fn an_address_holds_the_links_it_states_and_takes_another_once_one_goes() {
                 continue;
             }
             assert!(second.is_err(), "seed {seed:#x}: the address is full");
+            #[cfg(feature = "query")]
+            {
+                let mut told = super::warnings::take();
+                told.retain(|line| line.starts_with("link from tcp/10.0.0.4:"));
+                assert!(
+                    told.first().is_some_and(|line| line.contains(
+                        ": the session does not take it: none of the max_links 1 of tcp/"
+                    ) && line.ends_with("; 1 so far")),
+                    "seed {seed:#x}: the listener's log: {told:?}"
+                );
+            }
             assert_eq!(listener.faces_up(), 1, "seed {seed:#x}: the first stands");
             assert_eq!(*told.lock(), [FaceEventKind::Up], "seed {seed:#x}");
             drop(first);

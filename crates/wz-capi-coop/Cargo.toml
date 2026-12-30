@@ -1205,6 +1205,16 @@ group-link-once = [
     "wz-session-core/group-link-once",
     "wz-session-core/carries-group-link-once",
 ]
+# The keys of what a session says to its groups named by the list its nodes share, for a session whose
+# policy of the same name is `shared`: a put, a get and its replies, an Interest and a declaration
+# name a key of the list by its number, with no declaration ahead of it, and the JOIN says which list
+# the session holds. Off, a group is named each key as zenoh-pico names it there.
+group-key-form = [
+    "group",
+    "shared-key-ids",
+    "wz-session-core/group-key-form",
+    "wz-session-core/carries-group-key-form",
+]
 # The Pushes of one link handed as a run (`build.rs`, `wz_push_runs`;
 # `docs/design/one-message-paths.md`, R1 and R2): a link's read keeps the bytes before the body of
 # one Push it read, and hands each that says the same but for its key and its body, with what its own

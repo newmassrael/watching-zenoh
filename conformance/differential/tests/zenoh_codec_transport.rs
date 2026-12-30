@@ -29,6 +29,11 @@
 //! A write differs in one place: a lease of more milliseconds than sixty-four bits hold is written
 //! cut by upstream and refused by wz.
 //!
+//! A JOIN a wz session writes with the digest of its list of keys
+//! (`wz_session_core::multicast_join::encode_join_of_list`), an extension no message of zenoh states,
+//! is read by upstream as the JOIN without it (`commons/zenoh-codec/src/transport/join.rs` @
+//! `has_ext = extension::skip(reader, "Join", ext)?;`).
+//!
 //! The crates are built without `shared-memory`.
 
 use rand::{rngs::StdRng, Rng, SeedableRng};
@@ -1281,4 +1286,69 @@ fn the_comparison_sees_a_message_that_differs() {
     );
     let t = wz::batch_trace();
     assert_ne!(t[1], t[2]);
+}
+
+/// Upstream reads a JOIN that says the digest of a list of keys as the same JOIN that says none, so
+/// a member of it neither refuses its sender nor meets another node in the group. The control is the
+/// same entry marked mandatory, which it refuses, so it did read the entry.
+#[test]
+fn a_join_that_says_a_list_is_read_by_upstream_as_one_that_says_none() {
+    use up_codec::{RCodec, Zenoh080};
+    use up_protocol::transport::Join;
+    use wz_session_core::extkeytable::DICTIONARY_EXT_HEADER;
+    use wz_session_core::limits::SessionLimits;
+    use wz_session_core::multicast_join::{encode_join_of_list, JOIN_MAX_BYTES};
+    use wz_session_core::multicast_params::MulticastParams;
+    use wz_session_core::policy::{Original, SessionPolicy};
+    use wz_session_core::session_init_params::{LinkRxConf, TxQueueConf};
+    use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
+    use wz_session_core::WhatAmI;
+
+    const MANDATORY: u8 = 0x10;
+    // An identity of no byte the extension's header is, so the header is found by its value.
+    const ZID: [u8; 3] = [0x01, 0x02, 0x03];
+    let read = |mut bytes: &[u8]| {
+        let join: Option<Join> = Zenoh080.read(&mut bytes).ok();
+        assert!(join.is_none() || bytes.is_empty(), "upstream reads it all");
+        join
+    };
+    for is_qos in [false, true] {
+        let policy = SessionPolicy::of_original(Original::Zenoh);
+        let params = MulticastParams {
+            whatami: WhatAmI::Peer,
+            zid: ZID.into(),
+            lease_ms: 8_000,
+            join_interval_ms: 1_000,
+            seq_num_res: 0x02,
+            req_id_res: 0x02,
+            batch_size: 2_048,
+            is_qos,
+            compression: false,
+            tx_queue: TxQueueConf::of_snapshot(&policy, &SessionLimits::BUILD),
+            link_rx: LinkRxConf::default(),
+            max_sessions: None,
+            policy,
+            limits: SessionLimits::BUILD,
+        };
+        let sent = |list| {
+            let tx = MulticastTxConduits::new(mask_from_res(params.seq_num_res));
+            let mut out = [0; JOIN_MAX_BYTES];
+            let len = encode_join_of_list(&params, &tx, list, &mut out).expect("wz writes a JOIN");
+            out[..len].to_vec()
+        };
+        let none = read(&sent(None));
+        let qos = none.as_ref().map(|join| join.ext_qos.is_some());
+        assert_eq!(qos, Some(is_qos), "upstream reads the JOIN of no list");
+        for digest in [1, 127, 128, u64::MAX] {
+            let mut wire = sent(Some(digest));
+            assert_eq!(read(&wire), none, "{digest:#x}: {wire:02x?}");
+            // The last extension of the chain, so its header carries no mark of another.
+            let at = wire
+                .iter()
+                .rposition(|&byte| byte == DICTIONARY_EXT_HEADER)
+                .expect("the digest is on the chain");
+            wire[at] |= MANDATORY;
+            assert_eq!(read(&wire), None, "CONTROL: {digest:#x}");
+        }
+    }
 }
