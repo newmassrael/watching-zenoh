@@ -57,7 +57,7 @@ use crate::dial::{Begun, DialOver};
 use crate::link_cells::{CountKind, FaceParts, OneTask};
 use crate::session_drive::{
     CloseClock, CloseTurn, LinkBody, LinkReadiness, LinkWait, LinkWaits, MadeHold, OpenedLink,
-    PendingDial, SessionDatagramLink, SessionLinks, SharedPump, WaitOn, LOOK_US,
+    PendingDial, SessionDatagramLink, SessionLinks, SharedPump, WaitOn, CLOSE_OVER_US, LOOK_US,
 };
 #[cfg(wz_link_owes)]
 use crate::session_drive::{InputStore, ReadBy};
@@ -6792,7 +6792,8 @@ impl<
     /// link is left owing, and its session's caller gives it its further turns. One `once` names, of
     /// whether it is the program's ([`FaceWire::by_the_program`]), is offered what it holds once: where
     /// it owes still, and `leaves` does not name it, it is ended by this turn as by one past its due,
-    /// what it owes counted lost.
+    /// what it owes counted lost: at the close's limit ([`CLOSE_OVER_US`]) where one that is not the
+    /// program's would be too.
     #[inline(never)]
     pub fn close_turn<P: FacePlaces<K, N>>(
         &self,
@@ -6817,7 +6818,8 @@ impl<
                 CloseTurn::Owes { due_us } if leaves.leaves(&wire) => read_by = read_by.max(due_us),
                 CloseTurn::Owes { due_us } => {
                     if once(wire.by_the_program()) {
-                        let _ = wire.close_turn(u64::MAX);
+                        let over = once(false);
+                        let _ = wire.close_turn(if over { CLOSE_OVER_US } else { u64::MAX });
                         continue;
                     }
                     first_due = first_due.min(due_us);

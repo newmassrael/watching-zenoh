@@ -1926,6 +1926,14 @@ pub trait BoxedLinkDriver {
         LostFrames::NONE
     }
 
+    /// Whether the link's close came to its limit with a peer that lived and had not ended its
+    /// stream, since this was last asked: what the peer's end still held unread may be lost, and is
+    /// in no count of this end's. The default is a link whose close waits for no peer.
+    #[cfg(feature = "link-loss-count")]
+    fn take_unread(&self) -> bool {
+        false
+    }
+
     /// [`Self::tx_slot_send_carrying`] of a frame its sender can keep: `None` where the link cannot begin a
     /// frame now, as a stream link still writing the rest of an earlier one cannot, nothing of
     /// `slot` read and the slot still the sender's, to offer again or give back; otherwise what
@@ -2277,6 +2285,9 @@ pub struct NeverLeft {
     pub messages: u64,
     /// Their bytes on the wire: with their frames where they were framed, else the messages' own.
     pub bytes: u64,
+    /// Whether a link's close gave up on a peer that lived and had not read all it was sent
+    /// ([`BoxedLinkDriver::take_unread`]).
+    pub unread: bool,
 }
 
 #[cfg(feature = "link-loss-count")]
@@ -2285,6 +2296,7 @@ impl NeverLeft {
     pub fn add(&mut self, more: Self) {
         self.messages = self.messages.saturating_add(more.messages);
         self.bytes = self.bytes.saturating_add(more.bytes);
+        self.unread |= more.unread;
     }
 }
 
