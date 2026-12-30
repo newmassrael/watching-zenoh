@@ -8568,27 +8568,224 @@ fn a_first_sample_waits_one_gets_time_however_often_the_same_answer_comes() {
 }
 
 /// A first sample waits for its source's history for as long as that brings new ones, past the time
-/// of a get, and for a get's time after the last. Turned red by a wait counted from the ask, or from
-/// the sample held.
+/// of a get, and for a get's time after the last; for a silence alone where the first its publisher
+/// put is among them, as nothing comes before that and no number is missing. Turned red by a wait
+/// counted from the ask, or from the sample held.
 #[test]
 fn a_first_sample_waits_for_as_long_as_its_history_brings_new_ones() {
     const NEW: u32 = 12;
+    for (first, waits) in [(1, get_timeout()), (0, SILENCE)] {
+        let script = Script::new(1);
+        let (_subscriber, delivered, misses) = told_of_silence(&script);
+        script.callback(0)(&sample(NEW, NEW as u8).record());
+        let mut now = 0;
+        for sn in first..NEW {
+            now += SILENCE - 100;
+            silence_comes(&script, now);
+            script.reply(1, 0, &reply(sn, sn as u8));
+            assert!(delivered.lock().unwrap().is_empty(), "held at {now}");
+        }
+        assert!(now > get_timeout(), "CONTROL: longer than a get's time");
+        let at = handed_on_at(&script, &delivered, NEW as u8, now, |_| {});
+        assert_eq!(at, now + waits, "from {first}");
+        let whole: Vec<u8> = (first as u8..=NEW as u8).collect();
+        assert_eq!(*delivered.lock().unwrap(), whole);
+        assert!(misses.lock().unwrap().is_empty());
+    }
+}
+
+/// A first sample waits no longer than a get's time from when its history left a hole, though each get
+/// that asks again brings one more that is new; an answer that still comes by then is heard to its last
+/// word, and a silence past it. Turned red by an answer that begins the wait of a hole anew
+/// (`State::brought_new`), or by one that comes still and is given up.
+#[test]
+fn a_first_sample_waits_on_a_hole_of_its_history_by_one_instant() {
+    const LIVE: u32 = 40;
+    const HOLE: u64 = 1_000;
+    for streams in [false, true] {
+        let script = Script::new(1);
+        let (_subscriber, delivered, misses) = told_of_silence(&script);
+        script.callback(0)(&sample(LIVE, LIVE as u8).record());
+        silence_comes(&script, HOLE);
+        for sn in [1, 3] {
+            script.reply(1, 0, &reply(sn, sn as u8));
+        }
+        let (mut now, mut next) = (HOLE, 4);
+        while streams && now < HOLE + get_timeout() + SILENCE {
+            now += SILENCE - 100;
+            silence_comes(&script, now);
+            script.reply(1, 0, &reply(next, next as u8));
+            assert!(delivered.lock().unwrap().is_empty(), "held at {now}");
+            next += 1;
+        }
+        let at = handed_on_at(&script, &delivered, 3, now, |get| {
+            script.reply(get, 0, &reply(next, next as u8));
+            next += 1;
+        });
+        let over = if streams {
+            now + SILENCE
+        } else {
+            HOLE + get_timeout()
+        };
+        assert!(next > 5, "CONTROL: a new one came past the hole");
+        assert_eq!(at, over, "streams {streams}");
+        let whole: Vec<u8> = (1..next as u8).filter(|&v| v != 2).collect();
+        assert_eq!(delivered.lock().unwrap()[..whole.len()], whole);
+        assert_eq!(misses.lock().unwrap()[0], 1, "the hole is told");
+    }
+}
+
+/// The hole a history leaves before a first sample held is asked for within what is left of that
+/// sample's wait, and a silence at the most past it, whichever of the history's gets was answered:
+/// `ended` of them lost their end first, and no get for the hole is answered. Turned red by a hole
+/// asked for with a whole get's time after the history's (`get_ended`).
+#[test]
+fn a_hole_after_a_history_does_not_begin_a_first_samples_wait_again() {
+    const NEW: u64 = 1_000;
+    let waited = [0, 1, 2].map(|ended| {
+        let script = Script::new(1);
+        let (_subscriber, delivered, misses) = told_of_silence(&script);
+        script.callback(0)(&sample(5, 15).record());
+        script.time_comes(NEW);
+        let mut own = 0;
+        let mut brings = |get: usize| {
+            let of_source = script.gets.lock().unwrap()[get].keyexpr.contains("/7/");
+            if !of_source || own > ended {
+                return;
+            }
+            script.reply(get, 0, &reply(3, 13));
+            if own == ended {
+                script.answer_leg(get, 0);
+            }
+            own += 1;
+        };
+        brings(1);
+        let at = handed_on_at(&script, &delivered, 15, NEW, brings);
+        assert_eq!(*delivered.lock().unwrap(), [13, 15]);
+        assert_eq!(*misses.lock().unwrap(), [1]);
+        at
+    });
+    let most = NEW + get_timeout() + SILENCE;
+    assert!(waited.iter().all(|&at| at <= most), "{waited:?}");
+}
+
+/// What comes before the least sample held of a source nothing was handed on of is asked for again, by
+/// its number, and at once where the answer to that may have a hole of its own; the hole between is
+/// asked for once that went on. Turned red by an answer with a hole that leaves the need to the first
+/// get, whose own answer is lost (`State::takes_end`), or by a whole history asked for again
+/// (`State::asked_more`).
+#[test]
+fn a_history_with_a_hole_is_asked_again_at_once_for_what_it_left() {
     let script = Script::new(1);
     let (_subscriber, delivered, misses) = told_of_silence(&script);
-    script.callback(0)(&sample(NEW, NEW as u8).record());
-    let mut now = 0;
-    for sn in 0..NEW {
-        now += SILENCE - 100;
-        silence_comes(&script, now);
-        script.reply(1, 0, &reply(sn, sn as u8));
-        assert!(delivered.lock().unwrap().is_empty(), "held at {now}");
+    script.callback(0)(&sample(5, 15).record());
+    script.reply(1, 0, &reply(3, 13));
+    let own = |from: usize| -> Vec<(usize, String)> {
+        let gets = script.gets.lock().unwrap();
+        (gets.iter().enumerate().skip(from))
+            .filter(|(_, get)| get.keyexpr.contains("/7/"))
+            .map(|(at, get)| (at, get.parameters.clone()))
+            .collect()
+    };
+    let asked = script.get_count();
+    silence_comes(&script, SILENCE);
+    let again = own(asked);
+    assert_eq!(again.len(), 1, "asked again: {again:?}");
+    assert!(again[0].1.contains("_sn=..2"), "{again:?}");
+    script.reply(again[0].0, 0, &reply(1, 11));
+    script.hole_leg(again[0].0, 0);
+    let rest = own(again[0].0 + 1);
+    assert_eq!(rest.len(), 1, "at once: {rest:?}");
+    assert!(rest[0].1.contains("_sn=..0"), "{rest:?}");
+    assert!(delivered.lock().unwrap().is_empty(), "held for it");
+    script.reply(rest[0].0, 0, &reply(0, 10));
+    script.answer_leg(rest[0].0, 0);
+    let hole = own(rest[0].0 + 1);
+    assert!(hole[0].1.contains("_sn=2.."), "{hole:?}");
+    for sn in [2, 4] {
+        script.reply(hole[0].0, 0, &reply(sn, 10 + sn as u8));
     }
-    assert!(now > get_timeout(), "CONTROL: longer than a get's time");
-    let at = handed_on_at(&script, &delivered, NEW as u8, now, |_| {});
-    assert_eq!(at, now + get_timeout());
-    let whole: Vec<u8> = (0..=NEW as u8).collect();
-    assert_eq!(*delivered.lock().unwrap(), whole);
+    assert_eq!(*delivered.lock().unwrap(), [10, 11, 12, 13, 14, 15]);
     assert!(misses.lock().unwrap().is_empty());
+}
+
+/// An answer that left a hole of a source heard already is asked again at once for the rest where it
+/// brought a sample, and once it falls silent where it brought none; the hole is told as missed in
+/// neither. Turned red by an answer that may have a hole taken for the word that what it lacks is gone
+/// (`State::asks_holed`).
+#[test]
+fn a_recovery_whose_answer_may_have_a_hole_is_asked_again() {
+    for brought in [true, false] {
+        let script = Script::new(1);
+        let (_subscriber, delivered, misses) = told_of_silence(&script);
+        script.answer_leg(0, 0);
+        script.callback(0)(&sample(0, 10).record());
+        script.callback(0)(&sample(3, 13).record());
+        assert_eq!(script.get_count(), 2, "CONTROL: the hole's get");
+        if brought {
+            script.reply(1, 0, &reply(1, 11));
+        }
+        script.hole_leg(1, 0);
+        assert_eq!(script.get_count(), 2 + usize::from(brought));
+        silence_comes(&script, SILENCE);
+        let asked = asked_past(&script, 2);
+        let from = if brought { "_sn=2.." } else { "_sn=1.." };
+        assert!(asked[0].contains(from), "{asked:?}");
+        assert!(misses.lock().unwrap().is_empty(), "brought {brought}");
+        for sn in [1, 2] {
+            script.reply(2, 0, &reply(sn, 10 + sn as u8));
+        }
+        assert_eq!(*delivered.lock().unwrap(), [10, 11, 12, 13]);
+        assert!(misses.lock().unwrap().is_empty());
+    }
+}
+
+/// A history bounded by a count is asked for again whole, as what comes before the least held may be
+/// older than its bound. Turned red by a range asked for in its place (`State::asked_more`), which
+/// brings more than the subscriber asked for.
+#[test]
+fn a_bounded_history_is_asked_again_under_its_bound() {
+    let script = Script::new(1);
+    script.silence.store(SILENCE as u32, Ordering::SeqCst);
+    script.tells_room.store(true, Ordering::SeqCst);
+    let options = AdvancedSubscriberOptions::new()
+        .with_recovery(RecoveryConfig::new())
+        .with_history(HistoryConfig::new().max_samples(4));
+    let (_subscriber, delivered, _misses) = recording(&script, options);
+    script.callback(0)(&sample(9, 19).record());
+    script.reply(1, 0, &reply(7, 17));
+    let asked = script.get_count();
+    silence_comes(&script, SILENCE);
+    let again = asked_past(&script, asked);
+    assert!(!again.is_empty(), "asked again");
+    assert!(again.iter().all(|get| get.contains("_max=4")), "{again:?}");
+    assert!(delivered.lock().unwrap().is_empty(), "held for it");
+}
+
+/// The instant a first sample's wait was over at bounds no hole seen after what was held went on: a
+/// later one has a get's time of its own. Turned red by a wait that stands with nothing held for it
+/// (`State::admit`), which gives the later hole up as it is asked for.
+#[test]
+fn a_hole_after_a_wait_that_is_over_has_a_time_of_its_own() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, misses) = told_of_silence(&script);
+    script.callback(0)(&sample(4, 14).record());
+    script.reply(1, 0, &reply(1, 11));
+    script.reply(1, 0, &reply(3, 13));
+    let now = handed_on_at(&script, &delivered, 14, 0, |_| {});
+    assert_eq!(
+        *misses.lock().unwrap(),
+        [1],
+        "CONTROL: the first is given up"
+    );
+    let asked = script.get_count();
+    script.callback(0)(&sample(6, 16).record());
+    assert_eq!(script.get_count(), asked + 1, "the later hole is asked for");
+    let waits_ms = script.gets.lock().unwrap()[asked].waits_ms;
+    assert_eq!(waits_ms, get_timeout());
+    silence_comes(&script, now + SILENCE);
+    script.reply(asked, 0, &reply(5, 15));
+    assert_eq!(*delivered.lock().unwrap(), [11, 13, 14, 15, 16]);
 }
 
 /// A history longer than a get's time whose last sample and end are lost comes again from its start,

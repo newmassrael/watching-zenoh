@@ -199,8 +199,6 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("handed_limits", offset_of!(Engine, handed_limits)));
     #[cfg(feature = "transport-stats")]
     engine.push(("unsent_drops", offset_of!(Engine, unsent_drops)));
-    #[cfg(feature = "transport-stats")]
-    engine.push(("reassembly_drops", offset_of!(Engine, reassembly_drops)));
     #[cfg(wz_owes_answers)]
     engine.push(("answers_owed", offset_of!(Engine, answers_owed)));
     #[cfg(wz_owes_answers)]
@@ -230,6 +228,10 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("transmit_holder", offset_of!(Engine, transmit_holder)));
     engine.push(("rooms", offset_of!(Engine, rooms)));
     engine.push(("held_back_puts", offset_of!(Engine, held_back_puts)));
+    #[cfg(feature = "publish-target")]
+    engine.push(("unreached_puts", offset_of!(Engine, unreached_puts)));
+    #[cfg(feature = "query")]
+    engine.push(("unasked_gets", offset_of!(Engine, unasked_gets)));
     #[cfg(feature = "link-history-gate")]
     engine.push(("gated_once", offset_of!(Engine, gated_once)));
     engine.push(("releases", offset_of!(Engine, releases)));
@@ -441,16 +443,18 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     half.push(("retired_groups", offset_of!(Half, retired_groups)));
     #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
     half.push(("face_stats", offset_of!(Half, face_stats)));
-    #[cfg(feature = "link-facts")]
+    #[cfg(feature = "session-counts")]
     half.push(("links_lost", offset_of!(Half, links_lost)));
-    #[cfg(feature = "link-facts")]
-    half.push(("unread_key_lost", offset_of!(Half, unread_key_lost)));
+    #[cfg(any(feature = "session-counts", feature = "transport-stats"))]
+    half.push(("received_dropped", offset_of!(Half, received_dropped)));
+    #[cfg(feature = "session-counts")]
+    half.push(("unread_key_dropped", offset_of!(Half, unread_key_dropped)));
     #[cfg(all(feature = "session-counts", feature = "group"))]
     half.push((
         "retired_group_totals",
         offset_of!(Half, retired_group_totals),
     ));
-    #[cfg(feature = "link-loss-detail")]
+    #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
     half.push(("declared_links_lost", offset_of!(Half, declared_links_lost)));
     #[cfg(all(feature = "session-close-ingress", feature = "router"))]
     half.push(("other_nodes", offset_of!(Half, other_nodes)));

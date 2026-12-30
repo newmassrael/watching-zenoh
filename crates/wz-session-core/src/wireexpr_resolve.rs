@@ -1565,11 +1565,6 @@ pub fn resolve_wireexpr_viewed_held_over<'k, 'f: 'k, P: Storage, O: Storage, T: 
 /// What a wireexpr read as its view carries, read off it once: its id, its suffix, and whether
 /// the id names the sender's space (`M=1`). A receive that both resolves a key and asks what the
 /// key's id names reads the wireexpr once for both.
-#[cfg(any(
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-push"
-))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ViewedParts<'f> {
     /// The id, `0` for none.
@@ -1580,11 +1575,6 @@ pub struct ViewedParts<'f> {
     pub senders: bool,
 }
 
-#[cfg(any(
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-push"
-))]
 impl<'f> ViewedParts<'f> {
     /// The parts of `body`.
     #[inline]

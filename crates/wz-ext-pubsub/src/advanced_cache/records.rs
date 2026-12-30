@@ -2058,21 +2058,11 @@ impl RecordQueue {
         }
     }
 
-    /// Call `each` with the records the queue keeps, oldest first, until it answers `false`.
+    /// The id of the oldest record the queue keeps.
     #[cfg(feature = "owed-answers")]
-    pub(crate) fn each_while(
-        &self,
-        table: &CacheTable,
-        each: &mut dyn FnMut(NonNull<Record>) -> bool,
-    ) {
+    pub(crate) fn first(&self, table: &CacheTable) -> Option<NonZeroU32> {
         // SAFETY: `Self::at`'s; read whole, for this line alone.
-        let mut next = unsafe { (*self.at(table)).chain }.first();
-        while let Some(id) = next {
-            next = Chain::next(table.area(), id);
-            if !each(at(table.area(), id)) {
-                return;
-            }
-        }
+        unsafe { (*self.at(table)).chain }.first()
     }
 
     /// One admitted put is kept or withdrawn.

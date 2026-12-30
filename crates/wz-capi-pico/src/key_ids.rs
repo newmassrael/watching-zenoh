@@ -187,8 +187,8 @@ pub(crate) fn admit_at_open(
     };
     at_open.check_under(policy).map_err(form_refused)?;
     #[cfg(feature = "shared-key-ids")]
-    if let Err(KeyIdsRefused::TooMany { .. }) = at_open.check_limits(limits) {
-        return Err(Z_ERR_OVERFLOW);
+    if let Err(refused @ KeyIdsRefused::TooMany { .. }) = at_open.check_limits(limits) {
+        return Err(form_refused(refused));
     }
     #[cfg(not(feature = "shared-key-ids"))]
     let _ = limits;
@@ -203,18 +203,28 @@ pub(crate) fn admit_none(policy: &SessionPolicy) -> Result<(), ZResult> {
     wz_session_core::shared_key_ids::check_open(policy.key_wire_form(), false).map_err(form_refused)
 }
 
-/// The code of a key-wire form the open refuses.
+/// The code of a key-wire form, or of a list of key ids, the open refuses.
 #[cfg(feature = "key-wire-forms")]
+#[cold]
 fn form_refused(refused: KeyIdsRefused) -> ZResult {
-    match refused {
+    // Each says which rule the config breaks: of its codes, one is several rules'. An endpoint is
+    // named by none of those an open judges (`KeyIdsAtOpen::check_under`).
+    wz_session_core::diag_warn!("z_open: the open refuses this config: {refused}");
+    let code = match refused {
         KeyIdsRefused::OnUseNotCarried => ZEXT_ERR_UNSUPPORTED,
         #[cfg(feature = "group-key-form")]
-        KeyIdsRefused::GroupsWithoutDictionary => {
-            wz_session_core::diag_warn!("z_open: the open refuses this config: {refused}");
-            ZEXT_ERR_UNSUPPORTED
-        }
+        KeyIdsRefused::GroupsWithoutDictionary => ZEXT_ERR_UNSUPPORTED,
+        #[cfg(feature = "shared-key-ids")]
+        KeyIdsRefused::TooMany { .. } => Z_ERR_OVERFLOW,
         _ => Z_EINVAL,
+    };
+    #[cfg(feature = "call-cause")]
+    {
+        use crate::call_cause::{because, Why};
+        because(code, Why::of(wz_session_core::link::LinkCauseKind::Config))
     }
+    #[cfg(not(feature = "call-cause"))]
+    code
 }
 
 /// See the twin with the capability. A build without the forms names keys as upstream does and no other

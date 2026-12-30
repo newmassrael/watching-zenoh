@@ -26,6 +26,8 @@ struct Narrow {
     /// those was.
     goes_on: bool,
     promised: Vec<bool>,
+    /// How many of the replies after one its link takes with it.
+    beside: usize,
 }
 
 impl ReplyOut for Narrow {
@@ -41,7 +43,20 @@ impl ReplyOut for Narrow {
             return Err(ReplyError::NoRoom);
         }
         self.room -= 1;
-        self.took.send(parts)
+        let sent = self.took.send(parts);
+        let mut went = 0;
+        if let Some(after) = parts.after {
+            after.each(&mut |next| {
+                let rides = went < self.beside;
+                if rides {
+                    went += 1;
+                    self.took.send(*next).expect("the recorder takes each");
+                }
+                rides
+            });
+            after.went(went);
+        }
+        sent
     }
     fn send_err(&mut self, _: ErrParts<'_>) -> Result<(), ReplyError> {
         Ok(())
@@ -106,10 +121,11 @@ fn answered_by(
     rows: &CacheRows,
     span: &mut Span,
     params: Option<&'static [u8]>,
-    each: usize,
+    (each, beside): (usize, usize),
 ) -> Vec<u32> {
     let mut out = Narrow {
         room: each,
+        beside,
         ..Narrow::default()
     };
     let mut went = match begin(rows, span, params, &mut out, &|| Some(row(1))) {
@@ -135,8 +151,10 @@ fn answered_by(
 
 /// An answer its link takes some of at a time is the answer a link with room for all of it is sent,
 /// whatever its query asks: the sample refused is the next one sent, none is sent twice and none is
-/// passed over. Turned red by an answer that goes on past the refused sample, or that reads the
-/// query's `_max`, `_sn` or `_time` in its first part alone.
+/// passed over, whether its link takes each alone or with those after it. Turned red by an answer that
+/// goes on past the refused sample, one that reads the query's `_max`, `_sn` or `_time` in its first
+/// part alone, one that sends again what left with a sample before it, and one that names a sample
+/// after another its query did not ask for (`After`).
 #[test]
 fn an_answer_that_goes_on_is_the_whole_answer_whatever_was_asked() {
     let mut span = Span::of(QUEUE + 12 * PLAIN + OWED);
@@ -154,11 +172,13 @@ fn an_answer_that_goes_on_is_the_whole_answer_whatever_was_asked() {
     ];
     for (params, whole) in asked {
         for each in 1..=12 {
-            assert_eq!(
-                answered_by(&rows, &mut span, params, each),
-                whole,
-                "{params:?} {each} at a time"
-            );
+            for beside in 0..=12 {
+                assert_eq!(
+                    answered_by(&rows, &mut span, params, (each, beside)),
+                    whole,
+                    "{params:?} {each} at a time, {beside} beside each"
+                );
+            }
         }
     }
 }

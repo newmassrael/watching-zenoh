@@ -29,9 +29,7 @@ use crate::bounded::{PlacedRows, ZeroOption};
 #[cfg(feature = "call-cause")]
 use crate::link::LinkCause;
 use crate::session_zid::SessionZid;
-#[cfg(feature = "call-cause")]
-use crate::transport_refusal::EndpointRefusal;
-use crate::transport_refusal::{EndpointAt, Refusal, TransportRefusal};
+use crate::transport_refusal::{EndpointAt, EndpointRefusal, Refusal, TransportRefusal};
 use crate::WhatAmI;
 
 /// What a place of the face table holds: the dial role's face, a face whose link was taken from a
@@ -90,29 +88,34 @@ impl FaceUp {
     /// Keep why `endpoint` came to no link, `why`, in place of what was kept before: the last
     /// endpoint's refusal is the one the session ends with.
     pub fn keep(&mut self, endpoint: EndpointAt, why: Refusal) {
+        self.keep_told(EndpointRefusal::new(endpoint, why));
+    }
+
+    /// [`Self::keep`] of `refused`, whatever it is told as.
+    fn keep_told(&mut self, refused: EndpointRefusal) {
+        let lost = matches!(refused.why, Refusal::LinkLost);
         // Every endpoint that came to no link is kept here, in each engine, so the library's log
         // is told of it here; a lost link was told of with its cause where it ended. Told by its
         // row and its cause's word: the refusal's text is the door's to write.
-        if !matches!(why, Refusal::LinkLost) {
-            let (list, row) = endpoint.row();
+        if !lost {
+            let (list, row) = refused.endpoint.row();
             crate::diag_warn!(
                 target: crate::diag::LINK_TARGET,
                 "{list} {row}: {}",
-                why.cause()
+                refused.told()
             );
         }
         // A link that was up and went is no try that came to none.
         #[cfg(feature = "call-cause")]
-        if !matches!(why, Refusal::LinkLost) {
-            self.uncounted = why.link_cause().to_bits();
+        if !lost {
+            self.uncounted = refused.cause.to_bits();
         }
         #[cfg(not(feature = "call-cause"))]
-        self.refusal
-            .put(TransportRefusal::unreachable(endpoint, why));
+        self.refusal.put(TransportRefusal::Unreachable(refused));
         #[cfg(feature = "call-cause")]
         {
             let before = self.refusal.take();
-            self.keep_after(before, EndpointRefusal::new(endpoint, why));
+            self.keep_after(before, refused);
         }
     }
 
@@ -131,10 +134,8 @@ impl FaceUp {
     /// of the end, read before the link went.
     #[cfg(feature = "call-cause")]
     pub fn keep_ended(&mut self, endpoint: EndpointAt, why: Refusal, cause: LinkCause) {
-        let before = self.refusal.take();
-        self.keep(endpoint, why);
+        self.keep_told(EndpointRefusal::new(endpoint, why).told_as(cause));
         self.uncounted = cause.to_bits();
-        self.keep_after(before, EndpointRefusal::new(endpoint, why).told_as(cause));
     }
 
     /// Keep `why`, which names its endpoint, as [`Self::keep`] keeps one: a group's join the stack

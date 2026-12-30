@@ -152,10 +152,16 @@ impl<W: WordCell> PeerCommon<W> {
     }
 
     /// Name `zid` in a row that holds no peer: the peer it held, let go of while it may still
-    /// stand, which its table knows by it when it is met again. Nothing else of the row is told of
-    /// it, and the next admission writes over it.
-    pub fn remember(&mut self, zid: SessionZid) {
+    /// stand, which its table knows by it when it is met again, and by `at`, what its table makes of
+    /// the address it stood at. The next admission writes over both.
+    pub fn remember(&mut self, zid: SessionZid, at: u32) {
         self.zid = Some(zid);
+        self.heard_ms.store(at.into(), Ordering::Relaxed);
+    }
+
+    /// What [`Self::remember`] was told of the address of the peer the row remembers.
+    pub fn remembered_at(&self) -> u64 {
+        self.heard_ms.load(Ordering::Relaxed)
     }
 
     /// The peer's zenoh id, `None` while the row holds no peer and remembers none.

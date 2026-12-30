@@ -210,7 +210,7 @@ impl HeldFacts {
 
     /// Keep that the session began to tell the link's peer its declarations
     /// ([`UpFacts::declared_to`]). Nothing for a face whose link is not up.
-    #[cfg(feature = "link-loss-detail")]
+    #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
     pub(super) fn declare_to(&mut self) {
         if let Some(facts) = self.facts.as_mut() {
             facts.declared_to = true;

@@ -56,6 +56,10 @@ use core::ffi::{c_char, CStr};
 
 #[cfg(feature = "config-document")]
 use wz_session_core::caps;
+#[cfg(feature = "config-document")]
+use wz_session_core::diag::Doublings;
+#[cfg(feature = "config-document")]
+use wz_session_core::json5_lex::Json5Error;
 #[cfg(all(feature = "config-document", feature = "gossip"))]
 use wz_session_core::json5_lex::Json5Keyword;
 #[cfg(all(
@@ -332,7 +336,8 @@ impl PolicyStatements {
                 .document
                 .limits
                 .max_shared_key_ids(self.profile_in_force(), &crate::session::opening_limits());
-            ids.within(quota).map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+            ids.within(quota)
+                .map_err(|refused| document_refused_for(format_args!("{refused}")))?;
         }
         Ok(())
     }
@@ -857,7 +862,11 @@ impl RuntimeRows {
             &mut session,
             Some(&mut runtime),
         )
-        .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+        .map_err(|_| {
+            document_refused_for(format_args!(
+                "a limit it states is past this build's or outside its domain"
+            ))
+        })?;
         Ok(runtime)
     }
 }
@@ -1440,8 +1449,113 @@ fn read_document_text<'r, 't: 'r>(
     {
         rows.document = text;
     }
-    crate::config_members::read_document(&mut Lexer::new(text), keys, &mut rows)
-        .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)
+    let mut lex = Lexer::new(text);
+    crate::config_members::read_document(&mut lex, keys, &mut rows)
+        .map_err(|_| document_refused_at(text, lex.pos()))
+}
+
+/// The code of the document `text`, refused where its reader stopped at `stopped`, and why in the
+/// log: where the text leaves JSON5, or, of one that does not, where it states what the build does not
+/// take. The place is all a record holds of the text, whose values may be secrets.
+// The text is walked again to tell the two apart, which a reader that refuses at the first fault does
+// not say; a build that tells neither the log nor a cause walks nothing.
+#[cfg(feature = "config-document")]
+#[cold]
+#[inline(never)]
+fn document_refused_at(text: &str, stopped: usize) -> ZResult {
+    fn walk(lex: &mut Lexer<'_>) -> Result<(), Json5Error> {
+        lex.skip_trivia()?;
+        lex.skip_value(caps::CONFIG_DOCUMENT_DEPTH)?;
+        lex.skip_trivia()?;
+        match lex.at_end() {
+            true => Ok(()),
+            false => Err(lex.err("the end of the document")),
+        }
+    }
+    if !Doublings::TELLS && !cfg!(feature = "call-cause") {
+        return Z_ERR_CONFIG_INVALID_VALUE;
+    }
+    match walk(&mut Lexer::new(text)) {
+        Err(fault) => refused_in(
+            text.as_bytes(),
+            fault.offset,
+            fault.expected,
+            "expected there",
+        ),
+        Ok(()) => refused_in(
+            text.as_bytes(),
+            stopped,
+            "what stands there or just before",
+            "none this build takes",
+        ),
+    }
+}
+
+/// The code of the document `text`, refused at the byte `at` as `subject` is `fault`: the log is told
+/// so with the line and the column an editor shows, and the call's cause has the line.
+#[cfg(feature = "config-document")]
+#[cold]
+fn refused_in(text: &[u8], at: usize, subject: &str, fault: &str) -> ZResult {
+    let before = text.get(..at).unwrap_or(text);
+    let line = before.iter().filter(|byte| **byte == b'\n').count();
+    // A character is counted by its first byte.
+    let column = before
+        .iter()
+        .rev()
+        .take_while(|byte| **byte != b'\n')
+        .filter(|byte| **byte & 0xC0 != 0x80)
+        .count();
+    let (line, column) = (line.saturating_add(1), column.saturating_add(1));
+    wz_session_core::diag_warn!(
+        "the document is refused at line {line}, column {column}: {subject} is {fault}"
+    );
+    #[cfg(feature = "call-cause")]
+    {
+        use crate::call_cause::{because, Why};
+        let line = i32::try_from(line).unwrap_or(i32::MAX);
+        let why = Why::with_native(wz_session_core::link::LinkCauseKind::Config, line);
+        because(Z_ERR_CONFIG_INVALID_VALUE, why)
+    }
+    #[cfg(not(feature = "call-cause"))]
+    Z_ERR_CONFIG_INVALID_VALUE
+}
+
+/// The code of a document refused for `why`, which no place of its text tells, and why in the log.
+#[cfg(feature = "config-document")]
+#[cold]
+#[inline(never)]
+fn document_refused_for(why: core::fmt::Arguments<'_>) -> ZResult {
+    wz_session_core::diag_warn!("the document is refused: {why}");
+    Z_ERR_CONFIG_INVALID_VALUE
+}
+
+/// `code`, the answer of a door whose document's file the system did not read, for its number
+/// `native`, told in the log and in the call's cause.
+#[cfg(feature = "config-document")]
+#[cold]
+#[inline(never)]
+fn file_unread(code: ZResult, native: i32) -> ZResult {
+    wz_session_core::diag_warn!("the document's file cannot be read (native {native})");
+    #[cfg(feature = "call-cause")]
+    {
+        use crate::call_cause::{because, Why};
+        let kind = wz_session_core::link::LinkCauseKind::File;
+        because(code, Why::with_native(kind, native))
+    }
+    #[cfg(not(feature = "call-cause"))]
+    code
+}
+
+/// Hands on what the log was told while a door took a document or refused it, as it is dropped at the
+/// door's end, when the config is let go of: the program waits for no later call to read why.
+#[cfg(feature = "config-document")]
+struct HandsOn;
+
+#[cfg(feature = "config-document")]
+impl Drop for HandsOn {
+    fn drop(&mut self) {
+        wz_session_core::diag::flush();
+    }
 }
 
 /// The mark an editor may write before a document's text.
@@ -1757,6 +1871,7 @@ pub unsafe extern "C" fn zext_config_apply_document(
     config: *mut z_loaned_config_t,
     json5: *const c_char,
 ) -> ZResult {
+    let _told = HandsOn;
     stating(config, |state| apply_document(state, bytes_of(json5)?))
 }
 
@@ -1818,7 +1933,9 @@ fn take_document(state: &mut ConfigState, text: &[u8]) -> Result<(), ZResult> {
         return judge_document(&state.policies);
     }
     let document = text;
-    let text = core::str::from_utf8(text).map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+    let text = core::str::from_utf8(text).map_err(|refused| {
+        refused_in(text, refused.valid_up_to(), "UTF-8 text", "expected there")
+    })?;
     #[cfg(feature = "shared-key-ids")]
     let states_keys = read_document(state, text, live.as_ref())?;
     #[cfg(not(feature = "shared-key-ids"))]
@@ -1871,6 +1988,12 @@ fn judge_document(statements: &PolicyStatements) -> Result<(), ZResult> {
 fn write_document(state: &mut ConfigState, keys: &DocumentKeys<'_>) -> ZResult {
     let written = match keys.written(state.get(crate::config::Z_CONFIG_MODE_KEY)) {
         Ok(written) => written,
+        Err(Z_ERR_CONFIG_INVALID_VALUE) => {
+            return document_refused_for(format_args!(
+                "a list it states for the session's mode names more endpoints than its key takes, \
+                 or ones that are not opened together"
+            ))
+        }
         Err(code) => return code,
     };
     #[cfg(feature = "session-groups")]
@@ -1957,6 +2080,7 @@ pub unsafe extern "C" fn zext_config_apply_file(
 ) -> ZResult {
     use crate::result::{Z_ERR_SYSTEM_GENERIC, Z_ERR_SYSTEM_OUT_OF_MEMORY};
     use wz_platform::file::ReadRefused;
+    let _told = HandsOn;
     stating(config, |state| {
         if path.is_null() {
             return Err(Z_ERR_NULL);
@@ -1967,8 +2091,10 @@ pub unsafe extern "C" fn zext_config_apply_file(
         }
         let read = wz_platform::file::read(path, ZEXT_CONFIG_FILE_MOST_BYTES);
         let bytes = read.map_err(|refused| match refused {
-            ReadRefused::Unreadable => Z_ERR_SYSTEM_GENERIC,
-            ReadRefused::PastBound => Z_ERR_CONFIG_INVALID_VALUE,
+            ReadRefused::Unreadable(native) => file_unread(Z_ERR_SYSTEM_GENERIC, native),
+            ReadRefused::PastBound => document_refused_for(format_args!(
+                "its file holds more than {ZEXT_CONFIG_FILE_MOST_BYTES} bytes"
+            )),
             ReadRefused::NoMemory => Z_ERR_SYSTEM_OUT_OF_MEMORY,
         })?;
         apply_document(state, &bytes)
@@ -1990,7 +2116,9 @@ fn runtime_limits_of(text: &str) -> Result<RuntimeLimits, ZResult> {
     let rows = RowsReader::of(&mut document, DocumentOf::Runtime(&mut runtime), None);
     read_document_text(text, None, rows)?;
     if !document.states_nothing() {
-        return Err(Z_ERR_CONFIG_INVALID_VALUE);
+        return Err(document_refused_for(format_args!(
+            "it states for the runtime what a session's config states"
+        )));
     }
     let limits = runtime.resolve()?;
     #[cfg(feature = "log-sink")]
@@ -2039,12 +2167,13 @@ pub unsafe extern "C" fn zext_runtime_limits_apply_document(json5: *const c_char
     use wz_session_core::process_limits::snapshot::{self, StateRefused};
 
     guarded(|| {
-        let limits = match text_of(json5).and_then(runtime_limits_of) {
+        let limits = text_of(json5).and_then(runtime_limits_of);
+        // Handed on on the caller's thread, which holds nothing of the library's.
+        wz_session_core::diag::flush();
+        let limits = match limits {
             Ok(limits) => limits,
             Err(code) => return code,
         };
-        // Handed on on the caller's thread, which holds nothing of the library's.
-        wz_session_core::diag::flush();
         match snapshot::state(&limits) {
             Ok(_) => Z_OK,
             Err(StateRefused::Limit(_)) => Z_ERR_CONFIG_INVALID_VALUE,

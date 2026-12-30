@@ -121,6 +121,12 @@ fn main() {
     );
     // Whether the scheme of the DTLS link is a tag of the grammar (`link-dtls`), likewise.
     println!("cargo:dtls={}", u8::from(on("CARGO_FEATURE_LINK_DTLS")));
+    // Whether a link's session keeps the transport counters (`transport-stats`), for a dependent
+    // that sums them past the link's life.
+    println!(
+        "cargo:transport_stats={}",
+        u8::from(on("CARGO_FEATURE_TRANSPORT_STATS"))
+    );
     // Which default the limits that a zenoh preset takes upstream's value of were compiled with
     // (`limits-zenoh`, `caps_generated.rs`), for a C ABI crate's conformance statement.
     println!(

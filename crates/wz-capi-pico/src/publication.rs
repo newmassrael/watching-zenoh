@@ -133,9 +133,9 @@ pub const ZEXT_SEND_SENT: zext_send_outcome_t = 0;
     feature = "switch-doors"
 ))]
 pub const ZEXT_SEND_HELD_BACK: zext_send_outcome_t = 1;
-/// Addressed to a node no established link reached when the write was made, or, of a write that asks
-/// for its links' report, made with no link up and no subscriber of the session's own to take it:
-/// nothing was sent, and the door answers `Z_OK`.
+/// Addressed to a node no established link reached when the write was made, or made with no link up
+/// and no subscriber of the session's own to take it: nothing was sent, and the door answers
+/// `Z_OK`.
 #[cfg(any(
     feature = "publication-options",
     feature = "publish-retry",
@@ -1284,11 +1284,18 @@ impl WriteStatements {
             self.link_report =
                 Some(unsafe { crate::link_report::ReportOut::of(members.link_report) }?);
         }
-        // A list is answered by what each of its links made of the write, which its report counts
-        // whether or not the program handed one.
-        #[cfg(feature = "publication-reached-targets")]
-        if self.link_report.is_none() && members.targets_mode == ZEXT_TARGETS_REACHED {
-            self.link_report = Some(crate::link_report::ReportOut::unread());
+        // A list is answered by what each of its links made of the write, and the write's own report
+        // says whether a link was there for it: its links are counted for either, whether or not the
+        // program handed a report of them.
+        #[cfg(feature = "publication-fallback")]
+        {
+            #[cfg(feature = "publication-reached-targets")]
+            let to_a_list = members.targets_mode == ZEXT_TARGETS_REACHED;
+            #[cfg(not(feature = "publication-reached-targets"))]
+            let to_a_list = false;
+            if self.link_report.is_none() && (to_a_list || self.report.is_some()) {
+                self.link_report = Some(crate::link_report::ReportOut::unread());
+            }
         }
         Ok(())
     }
@@ -1465,8 +1472,8 @@ impl WriteStatements {
         }
     }
 
-    /// Whether the write states nothing but the levels it rides by and that it is left to the nodes,
-    /// and none of it refused: a put of a payload alone that does is asked of its publisher's plan before anything is made of it
+    /// Whether the write states nothing but the levels it rides by, its own report and that it is
+    /// left to the nodes, and none of it refused: a put of a payload alone that does is asked of its publisher's plan before anything is made of it
     /// (`crate::pubsub::publisher_door`).
     #[inline(always)]
     pub(crate) fn levels_alone(&self) -> bool {
@@ -1482,11 +1489,12 @@ impl WriteStatements {
             feature = "switch-doors"
         )))]
         let once = true;
-        #[cfg(feature = "replay-cache")]
-        let asks = self.asks().is_some_and(|asks| !asks.left_alone());
-        #[cfg(not(feature = "replay-cache"))]
-        let asks = self.asks().is_some();
-        once && self.goes_by_plan() && self.attachment().is_none() && !asks
+        #[cfg(feature = "publication-fallback")]
+        let of_links = (self.link_report.as_ref()).is_some_and(|report| report.is_handed())
+            || self.asks().is_some_and(|asks| asks.names_nodes().is_some());
+        #[cfg(not(feature = "publication-fallback"))]
+        let of_links = false;
+        once && self.goes_by_plan() && self.attachment().is_none() && !of_links
     }
 
     /// What a write its publisher's plan sends asks of the faces it goes to ([`Self::goes_by_plan`]):
@@ -2948,6 +2956,19 @@ mod members {
             ..zext_put_options_t::default()
         };
         assert_eq!(alone(&leveled), cfg!(feature = "publication-options"));
+        #[cfg(feature = "publication-options")]
+        {
+            let mut report = zext_send_report_t {
+                struct_size: core::mem::size_of::<zext_send_report_t>(),
+                outcome: ZEXT_SEND_SENT,
+                reserved: [0; 7],
+            };
+            let reported = zext_put_options_t {
+                report: &mut report,
+                ..leveled
+            };
+            assert!(alone(&reported), "its own report");
+        }
         let retried = zext_put_options_t {
             retry: zext_retry_t {
                 attempts: 1,
@@ -3440,10 +3461,10 @@ mod tests {
         assert_eq!(answer(&reserved, policy), ZEXT_ERR_UNSUPPORTED);
     }
 
-    /// A write with a report of its links reads no route where no link was there to take it, none
-    /// noted or each gone before it took it, and no subscriber of the session's own did. The
-    /// CONTROLS: a link that took it, one with no room, the session's own subscriber, and a write
-    /// that hands no report of its links. Turned red by such a write read as sent.
+    /// A write reads no route where no link was there to take it, none noted or each gone before it
+    /// took it, and no subscriber of the session's own did, whether or not it hands a report of its
+    /// links beside its own. The CONTROLS: a link that took it, one with no room and the session's own
+    /// subscriber. Turned red by such a write read as sent.
     #[cfg(feature = "publication-fallback")]
     #[test]
     fn a_write_no_link_was_there_for_reads_no_route() {
@@ -3491,12 +3512,14 @@ mod tests {
             ZEXT_SEND_PARTIAL,
             "owed to each and taken by one"
         );
-        assert_eq!(outcome(true, &[], Ok(0)), ZEXT_SEND_NO_ROUTE);
-        assert_eq!(outcome(true, &[NoRoute], Ok(0)), ZEXT_SEND_NO_ROUTE);
-        assert_eq!(outcome(true, &[NoRoute, Sent], Ok(0)), ZEXT_SEND_SENT);
-        assert_eq!(outcome(true, &[Dropped], Ok(0)), ZEXT_SEND_SENT);
-        assert_eq!(outcome(true, &[], Ok(1)), ZEXT_SEND_SENT, "its own took it");
-        assert_eq!(outcome(false, &[], Ok(0)), ZEXT_SEND_SENT, "no report");
+        for reported in [true, false] {
+            let outcome = |noted, sent| outcome(reported, noted, sent);
+            assert_eq!(outcome(&[], Ok(0)), ZEXT_SEND_NO_ROUTE);
+            assert_eq!(outcome(&[NoRoute], Ok(0)), ZEXT_SEND_NO_ROUTE);
+            assert_eq!(outcome(&[NoRoute, Sent], Ok(0)), ZEXT_SEND_SENT);
+            assert_eq!(outcome(&[Dropped], Ok(0)), ZEXT_SEND_SENT);
+            assert_eq!(outcome(&[], Ok(1)), ZEXT_SEND_SENT, "its own took it");
+        }
     }
 
     /// A write to a list reads by what each of its links made of it: every link's send taken is
@@ -3526,6 +3549,13 @@ mod tests {
             let stated = unsafe { WriteStatements::of(core::ptr::from_ref(&options)) };
             let mut opts = PublishOptions::default();
             stated.apply(&mut opts);
+            // As the engine asks of a set's report, whose sends it notes nowhere.
+            if mode == ZEXT_TARGETS_ALL_OR_NONE {
+                assert!(
+                    !opts.report_refused(false),
+                    "a report no program handed refuses nothing"
+                );
+            }
             for link in links {
                 // Noted dropped and settled, as the engine notes a write's links.
                 if let Some(noted) = opts.link_report {
@@ -3851,6 +3881,10 @@ mod tests {
                 crate::result::ZEXT_ERR_BUSY,
                 ZEXT_SEND_DROPPED,
             ),
+            (&|stated| stated.sent(&Ok(1)), Z_OK, ZEXT_SEND_SENT),
+            #[cfg(feature = "publication-fallback")]
+            (&|stated| stated.sent(&Ok(0)), Z_OK, ZEXT_SEND_NO_ROUTE),
+            #[cfg(not(feature = "publication-fallback"))]
             (&|stated| stated.sent(&Ok(0)), Z_OK, ZEXT_SEND_SENT),
         ];
         for &(body, code, outcome) in cases {
@@ -4087,6 +4121,16 @@ mod sessions {
     /// listener otherwise, its `targeted-publication` stated `targeted`, which the test build's
     /// domain holds both values of, with room for a subscriber and two publishers.
     fn open(world: &Arc<World>, key: u8, targeted: &'static CStr) -> Node {
+        open_stating(world, key, targeted, &[])
+    }
+
+    /// [`open`]'s session with each policy of `also` stated too.
+    fn open_stating(
+        world: &Arc<World>,
+        key: u8,
+        targeted: &'static CStr,
+        also: &'static [(&'static CStr, &'static CStr)],
+    ) -> Node {
         world.configure_next_open(move |config| {
             // SAFETY: the config of the world's next open, loaned mutably.
             unsafe {
@@ -4107,6 +4151,13 @@ mod sessions {
                     Z_OK,
                     "the test build's domain of targeted-publication holds {targeted:?}"
                 );
+                for (policy, value) in also {
+                    assert_eq!(
+                        zext_config_set_policy(config, policy.as_ptr(), value.as_ptr()),
+                        Z_OK,
+                        "{policy:?} = {value:?}"
+                    );
+                }
             }
         });
         if key == Z_CONFIG_LISTEN_KEY {
@@ -5770,6 +5821,118 @@ mod sessions {
                 z_subscriber_drop(z_subscriber_move(subscriber));
             }
             world.end([y, x, hub]);
+        }
+    }
+
+    /// A write that asks its own report alone reads no route while no link is there to take it, a
+    /// session's put and delete and a put that states a retry alike, and is `Z_OK` as its upstream
+    /// twin is; a publisher's put, which nothing matches, reads held back. The CONTROL is the same
+    /// writes with a node linked: each reads sent. Turned red by a write that reads sent with no link
+    /// up, and by one refused for a report its program did not ask (`LinkReport::goes_without`).
+    #[cfg(feature = "publication-fallback")]
+    #[test]
+    fn a_write_that_asks_its_own_report_alone_reads_no_route_with_no_link_up() {
+        let world = World::new();
+        let heard = Mutex::new(Vec::<Heard>::new());
+        // SAFETY: every pointer is to a live value of this frame; each owned block starts null
+        // and is let go before the frame ends.
+        unsafe {
+            #[cfg(feature = "publish-retry")]
+            let also = &[(c"publisher-admission-retry", c"on")];
+            #[cfg(not(feature = "publish-retry"))]
+            let also = &[];
+            let hub = open_stating(&world, Z_CONFIG_LISTEN_KEY, c"off", also);
+            let zs = z_session_loan(&*hub);
+            let mut publisher: z_owned_publisher_t = core::mem::zeroed();
+            assert_eq!(
+                z_declare_publisher(zs, &mut publisher, &key("demo/alone/a"), core::ptr::null()),
+                Z_OK
+            );
+            let outcomes = || {
+                let mut outcomes = Vec::new();
+                let mut report = fresh_report();
+                let stated = zext_put_options_t {
+                    report: &mut report,
+                    ..zext_put_options_t::default()
+                };
+                let mut bytes = payload();
+                let put_key = key("demo/alone/a");
+                let code = zext_put(
+                    zs,
+                    &put_key,
+                    z_bytes_move(&mut bytes),
+                    core::ptr::null(),
+                    &stated,
+                );
+                outcomes.push(("put", code, report.outcome));
+                #[cfg(feature = "publish-retry")]
+                {
+                    let mut report = fresh_report();
+                    let stated = zext_put_options_t {
+                        report: &mut report,
+                        retry: zext_retry_t {
+                            attempts: 1,
+                            delay_us: 0,
+                        },
+                        ..zext_put_options_t::default()
+                    };
+                    let mut bytes = payload();
+                    let code = zext_put(
+                        zs,
+                        &put_key,
+                        z_bytes_move(&mut bytes),
+                        core::ptr::null(),
+                        &stated,
+                    );
+                    outcomes.push(("retried put", code, report.outcome));
+                }
+                let mut report = fresh_report();
+                let stated = zext_delete_options_t {
+                    report: &mut report,
+                    ..zext_delete_options_t::default()
+                };
+                let code = zext_delete(zs, &put_key, core::ptr::null(), &stated);
+                outcomes.push(("delete", code, report.outcome));
+                let mut report = fresh_report();
+                let stated = zext_publisher_put_options_t {
+                    report: &mut report,
+                    ..zext_publisher_put_options_t::default()
+                };
+                let mut bytes = payload();
+                let code = zext_publisher_put(
+                    z_publisher_loan(&publisher),
+                    z_bytes_move(&mut bytes),
+                    core::ptr::null(),
+                    &stated,
+                );
+                outcomes.push(("publisher's put", code, report.outcome));
+                outcomes
+            };
+            for (write, code, outcome) in outcomes() {
+                let expected = match write {
+                    "publisher's put" => ZEXT_SEND_HELD_BACK,
+                    _ => ZEXT_SEND_NO_ROUTE,
+                };
+                assert_eq!((code, outcome), (Z_OK, expected), "{write}");
+            }
+
+            let x = open(&world, Z_CONFIG_CONNECT_KEY, c"off");
+            let mut subscriber = subscribe(z_session_loan(&*x), "demo/alone/**", &heard);
+            world.turns_until("a put to be heard", || {
+                let mut bytes = payload();
+                z_put(
+                    zs,
+                    &key("demo/alone/ready"),
+                    z_bytes_move(&mut bytes),
+                    core::ptr::null(),
+                );
+                !heard_on(&heard, "demo/alone/ready").is_empty()
+            });
+            for (write, code, outcome) in outcomes() {
+                assert_eq!((code, outcome), (Z_OK, ZEXT_SEND_SENT), "CONTROL: {write}");
+            }
+            z_subscriber_drop(z_subscriber_move(&mut subscriber));
+            z_publisher_drop(z_publisher_move(&mut publisher));
         }
     }
 
