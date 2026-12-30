@@ -482,6 +482,10 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
         self.0.record(record);
     }
 
+    fn late_key(&mut self, record: crate::driver_loop::InPlaceRecord<'_, '_>) {
+        self.0.late_key(record);
+    }
+
     fn takes_asks(&self) -> bool {
         self.0.takes_asks()
     }

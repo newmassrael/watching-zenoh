@@ -308,7 +308,7 @@ type MarkCell = crate::atomic::portable::AtomicU8;
 /// a column's get that did (`Session::look_unasked`): apart from the debts, as neither is an answer.
 /// `INPUT` marks input of the link the store keeps for its
 /// next steps (`parked::KeptRequests::keep_input`). The bits above them say where the Finals kept beside the word
-/// begin and end, which of them are written, and how many a group's read dropped for want of room.
+/// begin and end, and which of them are written.
 ///
 /// Laid out as declared (`repr(C)`), the word each step reads first (`peer_row`, "Lines").
 #[repr(C)]
@@ -329,11 +329,10 @@ pub(super) struct OwesMark {
 #[cfg(wz_owes_answers)]
 unsafe impl Sync for OwesMark {}
 
-/// How many Finals of refused Requests a face's mark keeps while its link or group has no room
-/// for them, or another send holds its send place (docs/design/reader-stops-for-room.md, section
-/// "The bounds"). A link's read stops once it keeps one (`Session::reads_stop_for_room`), so a
-/// link keeps one, or one a link that joined its face: a group's read never stops for room, and
-/// past these its congestion drops them as it drops a reply.
+/// How many Finals of refused Requests a face's mark keeps while its link has no room for them, or
+/// another send holds its send place (docs/design/reader-stops-for-room.md, section "The bounds"). A
+/// link's read stops once it keeps one (`Session::reads_stop_for_room`), so a link keeps one, or one a
+/// link that joined its face. A group's lie in its row (`owed_finals`).
 #[cfg(wz_owes_answers)]
 pub(super) const REFUSED_FINALS: usize = 4;
 
@@ -534,10 +533,6 @@ const READY_SHIFT: u32 = TAIL_SHIFT + 3;
 /// The ready bit of the ring's first slot; a slot's is this one shifted by the slot.
 #[cfg(wz_owes_answers)]
 const READY: usize = 1 << READY_SHIFT;
-/// Where the count starts of the Finals a group's read dropped for want of a slot, which the
-/// sender of the group's answers counts as its congestion's drops.
-#[cfg(wz_owes_answers)]
-const DROPS_SHIFT: u32 = READY_SHIFT + REFUSED_FINALS as u32;
 
 // The places count to twice the slots, the ready bits are one a slot, and every field lies apart
 // from the debts' bits and from each other.
@@ -549,8 +544,7 @@ const _: () = {
             && TAIL_SHIFT >= HEAD_SHIFT + 3
             && READY_SHIFT >= TAIL_SHIFT + 3
     );
-    // The count of the drops goes no further than its bits hold (`OwesMark::count_drop`).
-    assert!(DROPS_SHIFT + 2 <= usize::BITS);
+    assert!(READY_SHIFT + REFUSED_FINALS as u32 <= usize::BITS);
 };
 
 /// What a face's mark said when it was read ([`OwesMark::word`]): a read of the face asks it of
@@ -744,6 +738,13 @@ impl Debts {
     #[inline(always)]
     pub(super) fn holds_final(self) -> bool {
         self.0 & FINAL != 0
+    }
+
+    /// Whether a refused Request's Final whose wait for room was settled is all the face owes within a
+    /// wait: it waits for the room, or for a row that comes free.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn waits_for_row(self) -> bool {
+        self.0 & (OWES | LATE) == FINAL | LATE
     }
 
     /// Whether the read may have kept Requests of the face's link ([`OwesMark::keep_requests`]).
@@ -1137,30 +1138,6 @@ impl OwesMark {
             ring_at(made, HEAD_SHIFT).wrapping_add(1) & RING_BITS == ring_at(made, TAIL_SHIFT);
         emptied.then_some(made)
     }
-
-    /// Count a refused Request's Final a group's read had no slot for, for the sender of the
-    /// group's answers to count as its congestion's drop (`Self::take_drops`).
-    #[cfg(wz_owes_answers)]
-    fn count_drop(&self) {
-        let _ = self
-            .word
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |was| {
-                (was >> DROPS_SHIFT != usize::MAX >> DROPS_SHIFT)
-                    .then(|| was.wrapping_add(1 << DROPS_SHIFT))
-            });
-    }
-
-    /// Take the count of the Finals the group's read dropped (`Self::count_drop`), by the sender
-    /// of the group's answers under its send place.
-    #[cfg(all(wz_owes_answers, any(test, feature = "group")))]
-    pub(super) fn take_drops(&self) -> usize {
-        if self.word.load(Ordering::Acquire) >> DROPS_SHIFT == 0 {
-            return 0;
-        }
-        self.word
-            .fetch_and((1 << DROPS_SHIFT) - 1, Ordering::AcqRel)
-            >> DROPS_SHIFT
-    }
 }
 
 /// The count of the field at `shift` of a mark's word.
@@ -1330,11 +1307,9 @@ impl OwedAnswers {
 
     /// Keep `to`, the Final of a Request a read of `mark`'s face refused for want of a row, in the
     /// mark, with no lock and no wait ([`OwesMark::keep_refused`]), the face counted as owing.
-    /// One the mark has no slot for is a group's (`dropped`), dropped and counted as its
-    /// congestion drops a reply by the next sender of its answers ([`OwesMark::take_drops`]), or
-    /// a link's, whose read stops once it keeps one, so a fault of that stop: counted
-    /// ([`Self::unheld`]) and the session kept.
-    pub(super) fn keep_refused(&self, mark: &OwesMark, to: UnsentFinal, dropped: bool) {
+    /// A link's read stops once it keeps one, so one the mark has no slot for is a fault of that stop:
+    /// counted ([`Self::unheld`]) and the session kept.
+    pub(super) fn keep_refused(&self, mark: &OwesMark, to: UnsentFinal) {
         let mut kept = false;
         self.marking(|| match mark.keep_refused(to) {
             Ok(was) => {
@@ -1347,12 +1322,8 @@ impl OwedAnswers {
         if kept {
             return;
         }
-        if dropped {
-            mark.count_drop();
-        } else {
-            debug_assert!(dropped, "a link's read keeps one refused Final at a time");
-            self.count_unheld();
-        }
+        debug_assert!(kept, "a link's read keeps one refused Final at a time");
+        self.count_unheld();
     }
 
     /// Let go of the first Final `mark` keeps ([`OwesMark::first_refused`]), sent or gone, by
@@ -1931,11 +1902,11 @@ mod tests {
             !one.owes() && owing(&owed) == 0,
             "CONTROL: a let go of nothing counts nothing"
         );
-        owed.keep_refused(&one, to, false);
-        owed.keep_refused(&two, to, false);
+        owed.keep_refused(&one, to);
+        owed.keep_refused(&two, to);
         assert!(one.owes() && two.owes());
         assert_eq!(owing(&owed), 2);
-        owed.keep_refused(&one, to, true);
+        owed.keep_refused(&one, to);
         assert_eq!(owing(&owed), 2, "a second Final of a face counts it once");
         owed.pop_refused(&one);
         assert!(one.owes(), "one Final is still kept");
@@ -1944,7 +1915,7 @@ mod tests {
         assert_eq!(owing(&owed), 1, "the other face is still marked");
         owed.pop_refused(&two);
         assert!(!owed.owing_any(), "every mark cleared");
-        owed.keep_refused(&one, to, false);
+        owed.keep_refused(&one, to);
         assert!(owed.hold(to, &one, reply(1, 0)).is_ok());
         assert_eq!(
             owing(&owed),
@@ -1975,8 +1946,8 @@ mod tests {
         let owed = store();
         let mark = OwesMark::new();
         let of = |rid| UnsentFinal::of(1, rid, 3, QosLevel::DEFAULT);
-        owed.keep_refused(&mark, of(1).refusal(), true);
-        owed.keep_refused(&mark, of(2).refusal(), true);
+        owed.keep_refused(&mark, of(1).refusal());
+        owed.keep_refused(&mark, of(2).refusal());
         assert_eq!(mark.first_refused(), Some(of(1).refusal()));
         mark.refusal_told();
         assert_eq!(mark.first_refused(), Some(of(1)), "its Final alone");
@@ -2011,7 +1982,7 @@ mod tests {
         owed.ask_puts(&mark, true);
         assert_eq!(stands(), (true, true, false, 1));
         assert!(mark.word().puts_at_once());
-        owed.keep_refused(&mark, UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT), false);
+        owed.keep_refused(&mark, UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT));
         assert_eq!(stands(), (true, true, true, 1), "one face");
         owed.pop_refused(&mark);
         assert_eq!(stands(), (true, true, false, 1), "the put waits still");
@@ -2052,26 +2023,22 @@ mod tests {
     }
 
     /// The Finals a mark keeps leave in the order they were kept, across more than twice its slots
-    /// so the head and the tail wrap; a group's Final past its slots is dropped and counted once
-    /// for its sender to take, nothing kept in its place, and the take leaves no count behind.
-    /// The CONTROL is a new mark, which keeps none and has dropped none. Turned red by a ring that
-    /// hands its Finals out of order or loses one at the wrap (`RING_BITS` the slots and not
-    /// twice them), a full mark that keeps one more over its first (the room's test), or a drop
-    /// counted as a Final no row had a place for (`count_unheld` for a group's).
+    /// so the head and the tail wrap. The CONTROL is a new mark, which keeps none. Turned red by a
+    /// ring that hands its Finals out of order or loses one at the wrap (`RING_BITS` the slots and
+    /// not twice them), or by a mark that keeps fewer than its slots.
     #[test]
-    fn the_finals_a_mark_keeps_leave_in_order_and_a_groups_past_its_slots_are_counted_drops() {
+    fn the_finals_a_mark_keeps_leave_in_the_order_they_were_kept() {
         let owed = store();
         let mark = OwesMark::new();
         let final_of = |rid| UnsentFinal::of(1, rid, 3, QosLevel::DEFAULT);
         assert_eq!(mark.first_refused(), None, "CONTROL: none kept");
-        assert_eq!(mark.take_drops(), 0, "CONTROL: none dropped");
         let mut next = 0;
         let mut out = 0;
         for round in 0..5 {
             let keep = 1 + round % REFUSED_FINALS;
             for _ in 0..keep {
                 next += 1;
-                owed.keep_refused(&mark, final_of(next), true);
+                owed.keep_refused(&mark, final_of(next));
             }
             for _ in 0..keep {
                 out += 1;
@@ -2086,18 +2053,7 @@ mod tests {
             assert!(!mark.owes() && !owed.owing_any());
         }
         assert!(next > 2 * REFUSED_FINALS as u32, "the ring wrapped");
-        for rid in 1..=REFUSED_FINALS as u32 + 1 {
-            owed.keep_refused(&mark, final_of(100 + rid), true);
-        }
-        assert_eq!(mark.take_drops(), 1, "the one past the slots is dropped");
-        assert_eq!(mark.take_drops(), 0, "and taken once");
-        assert_eq!(owed.unheld(), 0, "a group's drop is no Final unheld");
-        for rid in 1..=REFUSED_FINALS as u32 {
-            assert_eq!(mark.first_refused().map(|of| of.rid()), Some(100 + rid));
-            owed.pop_refused(&mark);
-        }
-        assert_eq!(mark.first_refused(), None, "the dropped one was never kept");
-        assert!(!owed.owing_any());
+        assert_eq!(owed.unheld(), 0, "each had a slot");
     }
 
     /// A face owed changes of the declarations is no face owed answers: it is neither read as
@@ -2115,7 +2071,7 @@ mod tests {
             "CONTROL: the debt is set"
         );
         assert!(!mark.owes() && !owed.owing_any(), "no answer is owed");
-        owed.keep_refused(&mark, UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT), false);
+        owed.keep_refused(&mark, UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT));
         assert!(
             mark.word().holds_final() && mark.owes_told(),
             "a Final's mark keeps it"
@@ -2157,7 +2113,7 @@ mod tests {
         assert!(!owed.take_row(&mark), "once");
         assert!(!mark.owes() && !owed.owing_any(), "the face counted once");
         owed.mark_row(&mark);
-        owed.keep_refused(&mark, UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT), false);
+        owed.keep_refused(&mark, UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT));
         assert!(mark.word().holds_final() && mark.word().owes());
         assert!(owed.take_row(&mark));
         assert!(
@@ -2219,7 +2175,7 @@ mod tests {
         mark.keep_requests();
         assert!(mark.word().keeps_requests());
         assert!(!mark.owes() && !mark.word().owes() && !owed.owing_any());
-        owed.keep_refused(&mark, UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT), false);
+        owed.keep_refused(&mark, UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT));
         owed.pop_refused(&mark);
         assert!(mark.word().keeps_requests(), "the Final's marks keep it");
         assert!(
@@ -2244,7 +2200,7 @@ mod tests {
         assert!(mark.word().leaves_one());
         assert!(!mark.word().owes() && !mark.word().keeps_requests());
         let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
-        owed.keep_refused(&mark, to, false);
+        owed.keep_refused(&mark, to);
         assert_eq!(mark.first_refused().map(|of| of.rid()), Some(to.rid()));
         owed.pop_refused(&mark);
         assert!(mark.word().leaves_one());
@@ -2270,7 +2226,7 @@ mod tests {
         );
         assert!(mark.keep_input() && !mark.keep_input(), "told anew once");
         let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
-        owed.keep_refused(&mark, to, false);
+        owed.keep_refused(&mark, to);
         assert_eq!(mark.first_refused().map(|of| of.rid()), Some(to.rid()));
         owed.pop_refused(&mark);
         let word = mark.word();
@@ -2300,7 +2256,7 @@ mod tests {
         assert!(!mark.word().owes() && !mark.word().leaves_one() && !mark.word().requests_wait());
         assert!(!mark.word().looked_for() && !mark.word().link_over());
         let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
-        owed.keep_refused(&mark, to, false);
+        owed.keep_refused(&mark, to);
         assert_eq!(mark.first_refused().map(|of| of.rid()), Some(to.rid()));
         owed.pop_refused(&mark);
         assert!(mark.word().behind());
@@ -2328,7 +2284,7 @@ mod tests {
         mark.go_ahead();
         assert!(!mark.word().owes() && !mark.word().link_over() && !mark.word().looked_for());
         let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
-        owed.keep_refused(&mark, to, false);
+        owed.keep_refused(&mark, to);
         assert_eq!(mark.first_refused().map(|of| of.rid()), Some(to.rid()));
         owed.pop_refused(&mark);
         mark.read_after_older();
@@ -2362,7 +2318,7 @@ mod tests {
         assert!(mark.word().amid() && mark.word().requests_wait());
         assert!(!mark.word().owes() && !mark.word().serves() && !owed.owing_any());
         let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
-        owed.keep_refused(&mark, to, false);
+        owed.keep_refused(&mark, to);
         assert_eq!(mark.first_refused().map(|of| of.rid()), Some(to.rid()));
         owed.pop_refused(&mark);
         assert!(mark.word().amid(), "the Finals' marks keep it");

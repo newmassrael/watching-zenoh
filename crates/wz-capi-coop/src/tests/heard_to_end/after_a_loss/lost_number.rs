@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A datagram link that lost the declaration of a key's number: the peer is asked for the key of that
-//! number, and what it sends on the key is heard from its answer on. A peer that answers no such ask
-//! has a link it can be heard on again closed for a new one, once.
+//! number, and what it sends on the key is heard from its answer on, or from the declaration on where
+//! that only came late. A peer that answers no such ask keeps its link, and what it sends on the key is
+//! dropped and told of.
 
 use wz_capi_port::{GetOf, GetOrder, KeyHold, ListenerAsk, LivelinessSink, ReplyCallback};
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
@@ -327,19 +328,18 @@ fn a_number_never_declared_is_asked_for_once() {
 }
 
 /// A token the peer declared by a number the link lost is known once the peer was asked for what it
-/// declares, the link kept, or, of a peer that answers no such ask, once the link was dialled again;
-/// and a query that names its key by one is heard from the next on. Turned red by a declaration let
+/// declares, the link kept; and a query that names its key by one is heard from the next on. Turned red by a declaration let
 /// go of that asks nothing (`Session::declaration_unread`).
 #[test]
 fn what_is_declared_or_asked_by_a_lost_number_is_known_after_the_ask() {
     use wz_session_core::policy::InterestAnswer;
     each_seed(|seed| {
-        for (answers, hears_dials) in [(InterestAnswer::On, false), (InterestAnswer::Off, true)] {
-            let what = format!("{answers:?} (seed {seed:#x})");
+        for hears_dials in [false, true] {
+            let what = format!("dials {hears_dials} (seed {seed:#x})");
             let sim = Sim::new(seed);
             let mut policy = policy_of(ReliableGapReconnect::Off);
             policy
-                .select_interest_answer(answers)
+                .select_interest_answer(InterestAnswer::On)
                 .expect("a test build carries every value");
             let two = Two::open_under(&sim, policy, (WhatAmI::Peer, WhatAmI::Peer), hears_dials);
             let tokens: Arc<Mutex<Vec<(LivelinessSampleKind, String)>>> = Arc::default();
@@ -505,127 +505,235 @@ fn silent_at(sim: &Sim) -> StandIn {
     peer
 }
 
-/// A peer that answers no ask for a key has the link the session dialled closed for a new one after
-/// one answer's wait, once: what it declares over the new link is heard, and a number still unknown
-/// there closes no other. Turned red by a link that is kept, whose key is heard no more
-/// (`Reask::named`), and by one closed at each such number.
+/// A peer that answers no ask for a key, as zenoh-pico answers none, keeps its link whichever end
+/// dialled it, though its key is heard no more: it is asked a few times and then no more, the log told
+/// of the number, and a declaration it makes after all is heard. Turned red by a link closed for a key
+/// (`Reask::named`), whose every other key would be lost with it, and by asks with no end.
 #[test]
-fn a_silent_peer_is_dialled_again_once() {
+fn a_silent_peer_is_asked_a_few_times_and_keeps_its_link() {
     each_seed(|seed| {
-        for gap in GAPS {
-            for whatami in [WhatAmI::Peer, WhatAmI::Client] {
-                for declares in [true, false] {
-                    let what = format!("{gap:?} {whatami:?} {declares} (seed {seed:#x})");
-                    let sim = Sim::new(seed);
-                    let (engine, peer) = dialled_a_silent(&sim, gap, whatami);
-                    let heard = hears(&engine);
-                    says(&sim, &engine, &peer, by_number("push"));
-                    says(&sim, &engine, &peer, by_number("push"));
-                    assert_eq!(asked(&peer, NUMBER), 1, "{what}");
-                    passes(&sim, &engine, ANSWER_MS / 2);
-                    assert_eq!(engine.faces_up(), 1, "within the answer's wait, {what}");
-                    let mut waited = ANSWER_MS / 2;
-                    while !peer.seen(|seen| seen.read_a_close) {
-                        assert!(waited < 2 * ANSWER_MS, "the link stands, {what}");
-                        passes(&sim, &engine, 250);
-                        waited += 250;
-                    }
-                    drop(peer);
-                    let peer = silent_at(&sim);
-                    let mut waited = 0;
-                    while !peer.established() || engine.faces_up() == 0 {
-                        assert!(waited < LONG_MS, "not dialled again, {what}");
-                        passes(&sim, &engine, 250);
-                        waited += 250;
-                    }
-                    if declares {
-                        peer.send(Command::DeclareKeyexpr(NUMBER, KEY));
-                    }
-                    says(&sim, &engine, &peer, by_number("push"));
-                    let after = [(KEY.to_owned(), 1)];
-                    let expected = if declares { &after[..] } else { &[] };
-                    assert_eq!(taken(&heard), expected, "{what}");
-                    for _ in 0..8 {
-                        passes(&sim, &engine, ROUTER_LEASE_MS);
-                        says(&sim, &engine, &peer, by_number("push"));
-                    }
-                    assert_eq!(engine.faces_up(), 1, "closed once, {what}");
-                    assert!(!peer.seen(|seen| seen.read_a_close), "closed once, {what}");
-                    let asks = asked(&peer, NUMBER);
-                    assert!(asks <= 6, "{asks} asks, {what}");
-                    SessionDrive::close(&*engine);
-                }
-            }
-        }
-    });
-}
-
-/// A peer that dialled the session and dials no link again keeps its link, though its key is heard no
-/// more: it is asked a few times and then no more, the log told of the number, and a declaration it
-/// makes after all is heard. A client that dialled, which dials again, has its link closed. Turned
-/// red by a link closed whoever dialled it (`Session::turn_reask`), and by asks with no end.
-#[test]
-fn the_link_a_silent_peer_dialled_is_kept() {
-    each_seed(|seed| {
-        for whatami in [WhatAmI::Peer, WhatAmI::Client] {
-            let what = format!("{whatami:?} (seed {seed:#x})");
+        for (dialled, whatami) in [
+            (true, WhatAmI::Peer),
+            (true, WhatAmI::Client),
+            (false, WhatAmI::Peer),
+            (false, WhatAmI::Client),
+        ] {
+            let what = format!("dialled {dialled} {whatami:?} (seed {seed:#x})");
             warnings::keep();
-            let (sim, engine, peer) =
-                dialled_by_under(ReliableGapReconnect::Off, seed, "udp", whatami);
-            peer.send(Command::MuteInterests);
+            let gap = ReliableGapReconnect::Off;
+            let (sim, engine, peer) = if dialled {
+                let sim = Sim::new(seed);
+                let (engine, peer) = dialled_a_silent(&sim, gap, whatami);
+                (sim, engine, peer)
+            } else {
+                let (sim, engine, peer) = dialled_by_under(gap, seed, "udp", whatami);
+                peer.send(Command::MuteInterests);
+                (sim, engine, peer)
+            };
             let heard = hears(&engine);
             sim.rest(&engine);
             let _ = warnings::take();
             says(&sim, &engine, &peer, by_number("push"));
             let warned = warnings::take();
             assert_eq!(warned.len(), 1, "{what}: {warned:?}");
-            assert!(warned[0].contains("key number 7"), "{what}: {warned:?}");
+            assert!(
+                warned[0].contains("the values of number 7"),
+                "{what}: {warned:?}"
+            );
             for _ in 0..24 {
                 passes(&sim, &engine, ROUTER_LEASE_MS / 2);
-                if peer.ended() || peer.seen(|seen| seen.read_a_close) {
-                    break;
-                }
                 says(&sim, &engine, &peer, by_number("push"));
             }
-            if whatami == WhatAmI::Client {
-                assert!(peer.seen(|seen| seen.read_a_close), "{what}");
-                assert_eq!(asked(&peer, NUMBER), 1, "{what}");
-            } else {
-                assert_eq!(engine.faces_up(), 1, "{what}");
-                assert_eq!(asked(&peer, NUMBER), 6, "{what}");
-                let deaf = warnings::take();
-                let last = deaf
-                    .iter()
-                    .filter(|line| line.contains("did not say the key"));
-                assert_eq!(last.count(), 1, "{what}: {deaf:?}");
-                peer.send(Command::DeclareKeyexpr(NUMBER, KEY));
-                says(&sim, &engine, &peer, by_number("push"));
-                assert_eq!(taken(&heard), [(KEY.to_owned(), 1)], "{what}");
-            }
+            assert!(!peer.seen(|seen| seen.read_a_close), "{what}");
+            assert_eq!(engine.faces_up(), 1, "{what}");
+            assert_eq!(asked(&peer, NUMBER), 6, "{what}");
+            let deaf = warnings::take();
+            let last = deaf
+                .iter()
+                .filter(|line| line.contains("did not say the key"));
+            assert_eq!(last.count(), 1, "{what}: {deaf:?}");
+            peer.send(Command::DeclareKeyexpr(NUMBER, KEY));
+            says(&sim, &engine, &peer, by_number("push"));
+            assert_eq!(taken(&heard), [(KEY.to_owned(), 1)], "{what}");
             warnings::take();
             SessionDrive::close(&*engine);
         }
     });
 }
 
-/// A message that overtook the declaration of its number closes no link: the declaration that comes
-/// after it settles the ask. Turned red by an ask that only its own answer settles
+/// A session that holds no dictionary and a silent peer that dialled it over datagrams, and what the
+/// session's subscriber is handed.
+fn beside_a_dialler(seed: u64) -> (Sim, EngineHold<IpEngine>, StandIn, Samples) {
+    let (sim, engine, peer) =
+        dialled_by_under(ReliableGapReconnect::Off, seed, "udp", WhatAmI::Peer);
+    peer.send(Command::MuteInterests);
+    let heard = hears(&engine);
+    sim.rest(&engine);
+    (sim, engine, peer, heard)
+}
+
+/// What `command` has `peer` send, held by the network: the one datagram, which no end reads until it
+/// arrives (`Sim::arrive_again`).
+fn held_back(
+    sim: &Sim,
+    engine: &IpEngine,
+    peer: &StandIn,
+    command: Command,
+) -> super::super::super::sim::KeptDatagram {
+    sim.keep_datagrams();
+    sim.lose_datagram(0);
+    peer.send(command);
+    sim.rest(engine);
+    let kept = sim.kept_datagrams();
+    assert_eq!(kept.len(), 1, "CONTROL: one datagram");
+    kept[0].clone()
+}
+
+/// The declaration of a number that comes behind what named it, or behind a message of another key
+/// alone, is read though the reliable channel is past it: the values after it are heard, those before
+/// it are lost, and the ask of a peer that answers none ends. Turned red by a late frame dropped whole
+/// (`SessionLinkActions::brings_late_keys`), and by an ask that only its answer settles
 /// (`Reask::said`).
 #[test]
-fn a_value_ahead_of_its_declaration_closes_no_link() {
+fn a_declaration_that_comes_late_is_read() {
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (engine, peer) = dialled_a_silent(&sim, ReliableGapReconnect::Off, WhatAmI::Peer);
-        let heard = hears(&engine);
-        says(&sim, &engine, &peer, by_number("push"));
-        passes(&sim, &engine, ANSWER_MS / 4);
+        for (late_ms, named) in [(5, true), (60, true), (500, true), (60, false)] {
+            let what = format!("{late_ms} ms, named {named} (seed {seed:#x})");
+            let (sim, engine, peer, heard) = beside_a_dialler(seed);
+            let declared = Command::DeclareKeyexpr(NUMBER, KEY);
+            let late = held_back(&sim, &engine, &peer, declared);
+            if named {
+                says(&sim, &engine, &peer, by_number("push"));
+                says(&sim, &engine, &peer, by_number("push"));
+            } else {
+                peer.push("beside/key", b"\x09");
+            }
+            sim.advance_ms(late_ms);
+            sim.rest(&engine);
+            assert_eq!(taken(&heard), [], "CONTROL: {what}");
+            sim.arrive_again(&late);
+            sim.rest(&engine);
+            for _ in 0..2 {
+                says(&sim, &engine, &peer, by_number("push"));
+            }
+            let after = [(KEY.to_owned(), 1), (KEY.to_owned(), 1)];
+            assert_eq!(taken(&heard), after, "{what}");
+            passes(&sim, &engine, LONG_MS);
+            assert_eq!(asked(&peer, NUMBER), usize::from(named), "{what}");
+            assert_eq!(engine.faces_up(), 1, "{what}");
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
+/// Nothing but a key is read of a frame that comes late: a value in one is lost, as it was, and so is a
+/// subscriber, which no filter is told of. Turned red by a late frame read whole (`tell_late_key`).
+#[test]
+fn a_late_frame_brings_its_keys_alone() {
+    each_seed(|seed| {
+        let what = format!("(seed {seed:#x})");
+        let (sim, engine, peer, heard) = beside_a_dialler(seed);
+        let filter = engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                KEY,
+                &WireKey::literal(),
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
         peer.send(Command::DeclareKeyexpr(NUMBER, KEY));
+        peer.send(Command::FinishInitial);
+        sim.rest(&engine);
+        for kind in ["push", "subscriber"] {
+            let message = Command::Say(Box::new(by_number(kind)));
+            let late = held_back(&sim, &engine, &peer, message);
+            says(&sim, &engine, &peer, by_number("push"));
+            assert_eq!(taken(&heard).len(), 1, "CONTROL: {kind} {what}");
+            sim.arrive_again(&late);
+            sim.rest(&engine);
+            assert_eq!(taken(&heard), [], "{kind} {what}");
+            assert!(engine.write_filter_active(filter), "{kind} {what}");
+        }
+        says(&sim, &engine, &peer, by_number("subscriber"));
+        assert!(!engine.write_filter_active(filter), "CONTROL: {what}");
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// A copy of a declaration the network brings again after its key was taken back, or its number given
+/// to another key, declares nothing; a declaration the peer made after it last took a key back is
+/// read. Turned red by a late key read whatever its peer took back
+/// (`SessionLinkActions::note_key_taken_back`), and by none read again once it took back any.
+#[test]
+fn a_copy_of_a_declaration_brings_no_key_back() {
+    const OTHER: &str = "demo/other";
+    let takes_back = |number: ExprId| {
+        let taken = fx::stamped(fx::declare(fx::undecl_kexpr(number.into())));
+        Command::Say(Box::new(NetworkMessage::Declare(Box::new(taken))))
+    };
+    each_seed(|seed| {
+        for again in [false, true] {
+            let what = format!("numbered again {again} (seed {seed:#x})");
+            let (sim, engine, peer, heard) = beside_a_dialler(seed);
+            sim.keep_datagrams();
+            peer.send(Command::DeclareKeyexpr(NUMBER, KEY));
+            sim.rest(&engine);
+            let copy = sim.kept_datagrams().remove(0);
+            says(&sim, &engine, &peer, by_number("push"));
+            assert_eq!(taken(&heard).len(), 1, "CONTROL: {what}");
+            peer.send(takes_back(NUMBER));
+            if again {
+                peer.send(Command::DeclareKeyexpr(NUMBER, OTHER));
+            }
+            sim.rest(&engine);
+            sim.arrive_again(&copy);
+            sim.rest(&engine);
+            says(&sim, &engine, &peer, by_number("push"));
+            let other = [(OTHER.to_owned(), 1)];
+            let expected = if again { &other[..] } else { &[] };
+            assert_eq!(taken(&heard), expected, "{what}");
+            SessionDrive::close(&*engine);
+        }
+        let (sim, engine, peer, heard) = beside_a_dialler(seed);
+        peer.send(Command::DeclareKeyexpr(NUMBER + 1, OTHER));
+        peer.send(takes_back(NUMBER + 1));
+        sim.rest(&engine);
+        let declared = Command::DeclareKeyexpr(NUMBER, KEY);
+        let late = held_back(&sim, &engine, &peer, declared);
+        says(&sim, &engine, &peer, by_number("push"));
+        sim.arrive_again(&late);
+        sim.rest(&engine);
         says(&sim, &engine, &peer, by_number("push"));
         assert_eq!(taken(&heard), [(KEY.to_owned(), 1)], "(seed {seed:#x})");
-        passes(&sim, &engine, LONG_MS);
-        assert_eq!(engine.faces_up(), 1, "(seed {seed:#x})");
-        assert_eq!(asked(&peer, NUMBER), 1, "(seed {seed:#x})");
         SessionDrive::close(&*engine);
+    });
+}
+
+/// Between two sessions of this library a declaration that comes after the answer to the ask for its
+/// key changes nothing: each value after the answer is handed once and in order.
+#[test]
+fn a_declaration_later_than_the_answer_changes_nothing() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let roles = (WhatAmI::Peer, WhatAmI::Peer);
+        let two = Two::open(&sim, ReliableGapReconnect::Off, roles, false);
+        sim.keep_datagrams();
+        let (held, id) = two.loses_the_number_of(&sim, KEY);
+        let late = sim.kept_datagrams().remove(0);
+        for value in 1..=3 {
+            two.puts(KEY, id, value);
+            sim.turns_to_rest();
+        }
+        sim.arrive_again(&late);
+        sim.turns_to_rest();
+        two.puts(KEY, id, 4);
+        sim.turns_to_rest();
+        let after = [2, 3, 4].map(|value| (KEY.to_owned(), value));
+        assert_eq!(taken(&two.heard), after, "(seed {seed:#x})");
+        two.close(vec![held]);
     });
 }
 
@@ -853,8 +961,8 @@ fn beside_a_silent(seed: u64, dialled: bool) -> (Sim, EngineHold<IpEngine>, Stan
 }
 
 /// The values of a peer that answers no ask and whose first or second number the link lost are heard
-/// on no key of the dictionary: over a link the session dialled they are heard on their own once it
-/// dialled again, and over one the peer dialled on none. Turned red as the test above.
+/// on no key of the dictionary, whichever end dialled, and on their own from its declaration on where
+/// that comes late. Turned red as the test above.
 #[test]
 fn a_silent_peers_lost_number_is_no_key_of_the_dictionary() {
     each_seed(|seed| {
@@ -865,26 +973,20 @@ fn a_silent_peers_lost_number_is_no_key_of_the_dictionary() {
             if second {
                 peer.send(Command::DeclareKeyexpr(1, "demo/first"));
             }
-            peer.send(Command::SkipReliable);
+            sim.rest(&engine);
+            let declared = Command::DeclareKeyexpr(NUMBER, KEY);
+            let late = held_back(&sim, &engine, &peer, declared);
             for _ in 0..3 {
                 says(&sim, &engine, &peer, by_number("push"));
             }
             assert_eq!(asked(&peer, NUMBER), 1, "{what}");
-            passes(&sim, &engine, 2 * ANSWER_MS);
+            passes(&sim, &engine, 8 * ANSWER_MS);
             assert_eq!(taken(&heard), [], "{what}");
-            if dialled {
-                assert!(peer.seen(|seen| seen.read_a_close), "{what}");
-                drop(peer);
-                let peer = silent_at(&sim);
-                passes(&sim, &engine, 4 * ANSWER_MS);
-                peer.send(Command::DeclareKeyexpr(NUMBER, KEY));
-                says(&sim, &engine, &peer, by_number("push"));
-                assert_eq!(taken(&heard), [(KEY.to_owned(), 1)], "{what}");
-            } else {
-                says(&sim, &engine, &peer, by_number("push"));
-                assert_eq!(engine.faces_up(), 1, "{what}");
-                assert_eq!(taken(&heard), [], "{what}");
-            }
+            sim.arrive_again(&late);
+            sim.rest(&engine);
+            says(&sim, &engine, &peer, by_number("push"));
+            assert_eq!(taken(&heard), [(KEY.to_owned(), 1)], "{what}");
+            assert_eq!(engine.faces_up(), 1, "{what}");
             SessionDrive::close(&*engine);
         }
     });
