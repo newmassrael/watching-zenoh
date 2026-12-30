@@ -311,13 +311,13 @@ fn face_facts<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Eng
                 .remote_subscribers()
                 .initial_declarations_final(),
         ),
-        lost_frames: loss.map(|loss| loss.frames),
+        frames_lost_this_life: loss.map(|loss| loss.frames),
         messages_lost_this_life: loss.map(|loss| loss.messages_this_life),
         // The lives that ended, the face's, and the one up now, its link's.
         messages_lost_every_life: loss
             .map(|loss| face.lost.saturating_add(loss.messages_this_life)),
         // The session's paths are read past the engine's lock (`Session`).
-        dispatch_lost: None,
+        dispatch_dropped: None,
         #[cfg(feature = "link-loss-detail")]
         framed_data_lost_this_life: loss.map(|loss| loss.framed_data_this_life),
     };
@@ -409,12 +409,10 @@ pub(super) trait Telling<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
         from: usize,
     ) -> Option<CountedFace>;
 
-    /// Add to `counts` what the session counts beside its faces: the unicast links that went since
-    /// the open, the messages whose key it could not read, what each group's link lost in its join's
-    /// life, each group once, however many members it has, and what every link and every join lost
-    /// since the open, those that ended among them.
-    #[cfg(feature = "link-facts")]
-    fn count_session(&self, counts: &mut wz_capi_port::SessionLinkCounts);
+    /// Add to `counts` what each group's link lost in its join's life, each group once, however many
+    /// members it has.
+    #[cfg(all(feature = "link-facts", feature = "group"))]
+    fn count_groups(&self, counts: &mut wz_capi_port::SessionLinkCounts);
 
     /// What the link whose row names `said` said of itself as it came up, lent to `read`: read
     /// from the record of the face at the place `said` names while that face stands on the link
@@ -710,14 +708,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .find_map(|(at, face)| counted(direct, at, face))
     }
 
-    #[cfg(feature = "link-facts")]
-    fn count_session(&self, counts: &mut wz_capi_port::SessionLinkCounts) {
-        counts.links_lost = self.engine.links_lost;
-        #[cfg(feature = "link-loss-detail")]
-        {
-            counts.declared_links_lost = self.engine.declared_links_lost;
-        }
-        #[cfg(feature = "group")]
+    #[cfg(all(feature = "link-facts", feature = "group"))]
+    fn count_groups(&self, counts: &mut wz_capi_port::SessionLinkCounts) {
         for group in groups_of(&self.faces).joins() {
             counts.add_messages_lost(group.messages_lost_this_life());
             #[cfg(feature = "link-loss-detail")]

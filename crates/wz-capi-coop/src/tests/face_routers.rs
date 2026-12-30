@@ -454,7 +454,11 @@ fn a_best_effort_message_that_finds_the_pool_held_is_dropped_and_counted() {
         drop(rejoined);
         #[cfg(feature = "session-counts")]
         {
-            let dropped = || engine.session_counts().map(|counts| counts.rx_n_dropped);
+            let dropped = || {
+                engine
+                    .session_counts()
+                    .map(|counts| counts.messages_dropped)
+            };
             assert_eq!(dropped(), Some(1), "the session counts the dropped message");
             // The face whose message was dropped goes; what the session counted stays.
             let dropping = if one.unwrap_or(0) > 0 {

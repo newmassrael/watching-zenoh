@@ -5,7 +5,7 @@
 //! (`wz_session_core::dropped`): the drop, the link or the group it came by, and how many of its
 //! kind came by it since it came up. Read and written under the session's lock, where the count
 //! lies in the face's row, so a link that is lost starts its next count anew. The session's own count
-//! of the messages it received and let go of (`SessionCounts::rx_n_dropped`) is made in the same
+//! of the messages it received and let go of (`SessionCounts::messages_dropped` and `unread_key_dropped`) is made in the same
 //! place, whatever log is compiled in, and only grows. A build with neither asks none of it
 //! ([`HEARD`]).
 
@@ -29,7 +29,7 @@ fn zid(bytes: &[u8]) -> u128 {
 pub(super) const HEARD: bool =
     DroppedLog::WRITES || cfg!(any(feature = "session-counts", feature = "transport-stats"));
 
-/// Count one message received and let go of (`SessionCounts::rx_n_dropped`), saturating: the one
+/// Count one message received and let go of (`EngineHalf::received_dropped`), saturating: the one
 /// place each such message is counted, once, whatever let go of it. Nothing in a build that keeps
 /// no such count.
 #[inline(always)]

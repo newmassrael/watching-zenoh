@@ -439,18 +439,18 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     half.push(("retired_groups", offset_of!(Half, retired_groups)));
     #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
     half.push(("face_stats", offset_of!(Half, face_stats)));
-    #[cfg(feature = "link-facts")]
+    #[cfg(feature = "session-counts")]
     half.push(("links_lost", offset_of!(Half, links_lost)));
     #[cfg(any(feature = "session-counts", feature = "transport-stats"))]
     half.push(("received_dropped", offset_of!(Half, received_dropped)));
     #[cfg(feature = "session-counts")]
-    half.push(("unread_key_lost", offset_of!(Half, unread_key_lost)));
+    half.push(("unread_key_dropped", offset_of!(Half, unread_key_dropped)));
     #[cfg(all(feature = "session-counts", feature = "group"))]
     half.push((
         "retired_group_totals",
         offset_of!(Half, retired_group_totals),
     ));
-    #[cfg(feature = "link-loss-detail")]
+    #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
     half.push(("declared_links_lost", offset_of!(Half, declared_links_lost)));
     #[cfg(all(feature = "session-close-ingress", feature = "router"))]
     half.push(("other_nodes", offset_of!(Half, other_nodes)));

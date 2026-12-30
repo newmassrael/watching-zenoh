@@ -1923,7 +1923,7 @@ mod searches {
             .map(|((kind, key, _), by)| (*kind, key.clone(), *by == reader))
             .collect();
         let dropped = wz_capi_port::SessionApi::session_counts(&*engine);
-        (handed, dropped.map(|counts| counts.rx_n_dropped))
+        (handed, dropped.map(|counts| counts.messages_dropped))
     }
 
     /// The session's own tokens and the peer's are handed each key once, one call after another,

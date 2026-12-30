@@ -163,14 +163,9 @@ fn client(bytes: &[u8]) {
             accepted: usize::MAX,
             dialled_synced: usize::MAX,
             accepted_synced: usize::MAX,
-            lost_frames: u64::MAX,
+            frames_lost_this_life: u64::MAX,
             messages_lost_this_life: u64::MAX,
-            links_lost: u64::MAX,
             framed_data_lost_this_life: u64::MAX,
-            declared_links_lost: u32::MAX,
-            loss_detail_result: i8::MAX,
-            reserved: [u8::MAX; 3],
-            dispatch_lost: u64::MAX,
         },
     };
     // SAFETY: the listening session is live until it is dropped below; `links` is writable.

@@ -632,7 +632,7 @@ fn counted(engine: &EngineHold<SimEngine>, dropped: u64) {
 }
 
 /// How many messages `engine` received and let go of, in a build that counts them, the same at each
-/// place that is asked.
+/// place that is asked: the counts that tell them apart, added up, as no message is in two.
 fn received_dropped(engine: &SimEngine) -> Option<u64> {
     #[cfg(feature = "transport-stats")]
     let reported = Some(engine.transport_stats().rx.n_dropped as u64);
@@ -641,8 +641,9 @@ fn received_dropped(engine: &SimEngine) -> Option<u64> {
     #[cfg(feature = "session-counts")]
     let reported = {
         let counts = engine.session_counts().expect("the session is open");
-        assert_eq!(reported.unwrap_or(counts.rx_n_dropped), counts.rx_n_dropped);
-        Some(counts.rx_n_dropped)
+        let dropped = counts.messages_dropped + counts.dispatch_dropped + counts.unread_key_dropped;
+        assert_eq!(reported.unwrap_or(dropped), dropped);
+        Some(dropped)
     };
     #[cfg(not(any(feature = "session-counts", feature = "transport-stats")))]
     let _ = engine;
@@ -831,7 +832,9 @@ fn a_reply_a_datagram_link_lost_is_told_to_its_get() {
             assert_eq!(answers(None), both, "stream {stream}: asked after the loss");
             #[cfg(feature = "session-counts")]
             assert_eq!(
-                engine.session_counts().map(|counts| counts.rx_n_dropped),
+                engine
+                    .session_counts()
+                    .map(|counts| counts.messages_dropped),
                 Some(0),
                 "what the network lost was not received"
             );
