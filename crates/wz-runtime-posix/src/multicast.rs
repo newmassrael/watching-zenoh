@@ -5214,6 +5214,80 @@ mod tests {
             assert_eq!(buffers(), stated, "as laid again");
         }
 
+        /// The sender a link laid again leaves by waits for room as the link's first one did, and one
+        /// that keeps what it refuses answers at once still, though both sockets are made to
+        /// answer at once. Turned red by a socket put in the place of another in its own mode
+        /// (`PosixUdpSocket::take_number`), whose link would refuse a put its host has no room
+        /// for.
+        #[cfg(all(target_os = "linux", feature = "host-multicast"))]
+        #[test]
+        #[cfg_attr(miri, ignore = "the test binds UDP sockets on the host's loopback, which the interpreter does not have")]
+        fn a_link_laid_again_waits_for_room_as_it_did() {
+            use wz_runtime_coop::group_transport::GroupSocket;
+            use wz_session_core::group_locator::parse_group_locator;
+            use wz_session_core::locator_grammar::PairRule;
+            use wz_session_core::transport_refusal::LinkOpenError;
+
+            /// The socket a link is opened over, kept open as the link keeps it.
+            struct Keeps<'a>(&'a mut Option<PosixUdpSocket>);
+
+            impl wz_runtime_coop::group_transport::OverGroup<PosixUdpSocket> for Keeps<'_> {
+                fn stack(
+                    self,
+                    socket: PosixUdpSocket,
+                    _group: SocketAddr,
+                ) -> Result<(), LinkOpenError> {
+                    *self.0 = Some(socket);
+                    Ok(())
+                }
+
+                fn other<S: wz_runtime_coop::udp_link::DatagramSocket + Send + Sync + 'static>(
+                    self,
+                    _socket: S,
+                    _group: SocketAddr,
+                ) -> Result<(), LinkOpenError> {
+                    Err(LinkOpenError::Unsupported)
+                }
+            }
+
+            let text = alloc::format!("udp/{GROUP}:7475#iface={LOOPBACK_IFACE}");
+            let named = parse_group_locator(&text, PairRule::OF_THE_BUILD).expect("a group");
+            let group = named.udp().expect("a udp group");
+            let cfg = SocketConfig::of_group(group, false, Loopback::OsDefault);
+            for holds in [false, true] {
+                let link =
+                    bind_link::<PosixUdpSocket>(group.group().ip(), group.group().port(), &cfg)
+                        .expect("a link on the loopback");
+                let mut stands = link.stands.expect("a link on an interface");
+                // No interface of the host: the loopback is another than the link was laid on.
+                stands.index = u32::MAX;
+                let GroupHalves { transport, mut receive } =
+                    halves_of(link.read, link.write, group.group(), None);
+                receive.stand_on(Some(stands));
+                let mut sender = None;
+                transport
+                    .open_link(holds, Keeps(&mut sender))
+                    .expect("a link");
+                let sender = sender.expect("the link's sender");
+                let blocks = || {
+                    // SAFETY: the socket's own descriptor, open for the call; no memory is passed.
+                    let flags = unsafe { libc::fcntl(sender.fd(), libc::F_GETFL) };
+                    assert!(flags >= 0, "the sender is open");
+                    flags & libc::O_NONBLOCK == 0
+                };
+                assert_eq!(blocks(), !holds, "CONTROL: as joined, holds: {holds}");
+                let was = receive.own;
+                let looked = receive.look_at_interface(InterfaceLook {
+                    group: Some(group),
+                    refused: true,
+                    lays_again: true,
+                });
+                assert!(matches!(looked, LookedAt::LaidAgain(_)), "{looked:?}");
+                assert_ne!(receive.own, was, "a sender of its own port");
+                assert_eq!(blocks(), !holds, "as laid again, holds: {holds}");
+            }
+        }
+
         /// A buffer the session lent goes back with the receive half made apart from the group, as
         /// the half is dropped, and the transport beside it holds none. Turned red by a transport
         /// that holds the buffer, or a half whose drop keeps it.
