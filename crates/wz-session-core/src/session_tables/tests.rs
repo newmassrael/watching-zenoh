@@ -6830,7 +6830,7 @@ fn a_reply_with_no_room_to_wait_is_told_of_at_the_gets_end() {
         }
         assert!(matches!(
             tables.admit_reply(get, GetKind::Query, ASKED_AT, &reply),
-            ReplyAdmitted::Dropped
+            ReplyAdmitted::Lost
         ));
         match ends {
             Ends::Answered => {
