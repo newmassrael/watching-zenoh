@@ -404,7 +404,11 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * written, link by link (zext_link_report_t, zext/publication.h); NULL for
  * none. A report the call cannot fill refuses the get with the code its
  * reading answers, nothing asked; a library that cannot say what became of
- * each send apart answers ZEXT_ERR_UNSUPPORTED, nothing asked. Since revision
+ * each send apart answers ZEXT_ERR_UNSUPPORTED, nothing asked. A get that asked
+ * no node, no link and no group being there for it, is Z_OK and ends at once,
+ * and its report counts no send: count and past_capacity are 0. The library's
+ * log is told of a get that asked nobody, the session's own queryables
+ * included, at ZEXT_LOG_LEVEL_INFO (zext/node.h). Since revision
  * @abi-revision(get-link-report): the base of the struct ends where
  * report begins, so a program built before it states none.
  *
