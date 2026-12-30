@@ -55,18 +55,15 @@ pub(super) struct PlacedTables {
 
 /// The places of a session's region its state's own values are written in: see the module
 /// documentation. `Rec` is the engine's record of each face. Laid out as declared (`repr(C)`), what
-/// the open writes whole first and the seats of the faces' changes last: they are as many as the
-/// build's limits make them and the open leaves them unwritten, so a field after them would lie on a
-/// page of its own.
+/// the open writes whole first, then what it leaves unwritten and the build's limits size: the places
+/// of the faces' rooms, the plain tables' rows and, last, the seats of the faces' changes. A field the
+/// open writes after one of those would lie on a page of its own.
 #[repr(C)]
 pub(crate) struct StatePlaces<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> {
     /// A form that lends no link the registry keeps nothing of the record.
     record: PhantomData<fn() -> (Rec, Abi)>,
     #[cfg(feature = "queryable")]
     queries: MaybeUninit<QueryPlane<Abi>>,
-    /// What the face holding each set names for a wait for its room, a place for each set the
-    /// region holds (`crate::engine::RoomPlaces`).
-    room_places: [MaybeUninit<Option<RoomPlace>>; FACE_SETS],
     #[cfg(feature = "connectivity")]
     faces: MaybeUninit<FacePlane<Abi>>,
     /// The program's watches of what the peers declare: of the build's size, so a field here,
@@ -76,6 +73,10 @@ pub(crate) struct StatePlaces<Rec: wz_session_core::peer_row::PeerParts, Abi: En
         feature = "declarations-synced-event"
     ))]
     decl_watches: MaybeUninit<DeclWatches<Abi::DeclWatch>>,
+    /// What the face holding each set names for a wait for its room, a place for each set the
+    /// region holds (`crate::engine::RoomPlaces`): as many as the build's faces, which the open
+    /// leaves unwritten, so past every field it writes.
+    room_places: [MaybeUninit<Option<RoomPlace>>; FACE_SETS],
     /// The rows of the session's plain tables, each table's at the build's bound: the queries the
     /// queryables' plane answers and the replies refused of them. Where the engine's own tables' rows
     /// lie apart these lie with them (`table_rows::HELD_SPAN`), which the open leaves unwritten.

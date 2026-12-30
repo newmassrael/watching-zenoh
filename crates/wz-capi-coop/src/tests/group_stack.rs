@@ -588,7 +588,8 @@ const TURNS: usize = 8_192;
 ))]
 pub(super) struct Turns {
     sim: super::sim::Sim,
-    members: core::cell::RefCell<Vec<EngineHold<WorldMember>>>,
+    /// Each member by the order it was opened in, none in the place of one a turn found closed.
+    members: core::cell::RefCell<Vec<Option<EngineHold<WorldMember>>>>,
 }
 
 #[cfg(any(
@@ -638,7 +639,7 @@ impl Turns {
         config: crate::tests::Stated,
     ) -> Result<EngineHold<WorldMember>, OpenError> {
         let engine = WorldMember::open_stated(links, self.sim.clock(), self.sim.entropy(), config)?;
-        self.members.borrow_mut().push(engine.clone());
+        self.members.borrow_mut().push(Some(engine.clone()));
         Ok(engine)
     }
 
@@ -690,7 +691,7 @@ impl Turns {
             .and_then(|engine| {
                 WorldMember::open_assembled_until(engine, crate::OpenUntil::DialBegun)
             })?;
-        self.members.borrow_mut().push(engine.clone());
+        self.members.borrow_mut().push(Some(engine.clone()));
         Ok(engine)
     }
 
@@ -731,7 +732,7 @@ impl Turns {
             self.sim.entropy_on(of_its_own),
             config,
         )?;
-        self.members.borrow_mut().push(engine.clone());
+        self.members.borrow_mut().push(Some(engine.clone()));
         Ok(engine)
     }
 
@@ -805,7 +806,7 @@ impl Turns {
             config,
             policy,
         )?;
-        self.members.borrow_mut().push(engine.clone());
+        self.members.borrow_mut().push(Some(engine.clone()));
         Ok(engine)
     }
 
@@ -845,7 +846,7 @@ impl Turns {
             crate::OpenKeyIds::none(),
             storage,
         )?;
-        self.members.borrow_mut().push(engine.clone());
+        self.members.borrow_mut().push(Some(engine.clone()));
         Ok(engine)
     }
 
@@ -910,13 +911,17 @@ impl Turns {
         self.sim.advance_ms(ms);
     }
 
-    /// Step every member once, a closed one not at all.
+    /// Step every member once, a closed one not at all. A closed one is let go of: its memory is
+    /// the test's to keep, so a world of many members holds that of those open at once.
     fn step_every(&self) {
         // A copy of the list: a member's callbacks run inside its step.
         let members = self.members.borrow().clone();
-        for engine in &members {
+        for (nth, engine) in members.iter().enumerate() {
+            let Some(engine) = engine else { continue };
             match wz_capi_port::SessionDrive::step_once(&**engine, 0) {
-                Ok(()) | Err(wz_capi_port::StepRefused::Closed) => {}
+                Ok(()) => {}
+                // The copy holds it to the end of this turn, so it goes with the list not borrowed.
+                Err(wz_capi_port::StepRefused::Closed) => self.members.borrow_mut()[nth] = None,
                 Err(refused) => panic!("a member the turns step runs no read task: {refused:?}"),
             }
         }
