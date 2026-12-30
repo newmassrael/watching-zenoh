@@ -87,7 +87,7 @@ use crate::form::{lend_guarded, LentGuarded};
 use crate::form::{lock_ranked, RankedGuard, StateGuard};
 
 #[cfg(wz_plans)]
-use super::plan::{self, Draft, OnFull, PlanSlot};
+use super::plan::{self, Draft, PlanSlot};
 #[cfg(any(
     wz_plans,
     wz_owes_answers,
@@ -27178,7 +27178,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.is_in_program_call() {
             return None;
         }
-        let slot = self.plans.take(OnFull::Block(None), || 0)?;
+        let slot = self.plans.take()?;
         let held = PlanHeld(self.live()?);
         Some(Planning {
             engine: self,
@@ -27334,9 +27334,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
                 LegsLeft::NotAtTurn => {
-                    let _ = self
-                        .plans
-                        .wait_moved(|| self.any_at_turn(slot).then_some(()), || None);
+                    self.plans
+                        .wait_moved(|| self.any_at_turn(slot).then_some(()));
                 }
             }
         }
