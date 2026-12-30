@@ -27244,12 +27244,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Have the reader of each link whose Requests wait look at them again, a run that went on with an
-    /// answer having returned.
+    /// answer having returned. Not of a link whose room is asked for still, by an answer that goes on
+    /// there: that room brings the look (`Self::ask_room`), and one before it finds the Requests waiting and
+    /// runs the same answer again, which brings the next.
     #[cfg(all(feature = "replay-cache", wz_owes_answers))]
     pub(super) fn wake_kept(&self) {
         for (at, face) in self.direct.slots().enumerate() {
             let kept = u32::try_from(at).is_ok_and(|at| self.request_kept_at(at));
-            if let Some(face) = face.filter(|_| kept) {
+            if let Some(face) = face.filter(|face| kept && !face.words.owes.asks_room()) {
                 self.wake_face(face);
             }
         }
