@@ -59,7 +59,6 @@ impl MulticastSocket for WindowsUdpSocket {
         WindowsNetError::InterfaceFamily
     }
 
-    #[cfg(feature = "host-multicast")]
     fn make_nonblocking(&self) -> Result<(), WindowsNetError> {
         WindowsUdpSocket::make_nonblocking(self)
     }
@@ -112,13 +111,11 @@ impl MulticastSocket for WindowsUdpSocket {
         WindowsUdpSocket::set_traffic_class(self, class)
     }
 
-    #[cfg(feature = "host-multicast")]
     fn found_no_room(error: &WindowsNetError) -> bool {
         matches!(error, WindowsNetError::Send(ws::SOCKET_ERROR, code)
             if matches!(*code, ws::WSAEWOULDBLOCK | ws::WSAEINTR))
     }
 
-    #[cfg(feature = "host-multicast")]
     fn wait_writable(&self, timeout_us: u64) -> bool {
         WindowsUdpSocket::wait_writable(self, timeout_us)
     }

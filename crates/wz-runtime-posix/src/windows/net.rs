@@ -255,7 +255,6 @@ impl WindowsUdpSocket {
     /// Make every call of this socket return at once (`ioctlsocket(FIONBIO)`): a send that finds
     /// no room fails with `WSAEWOULDBLOCK` rather than wait for it, and a read that finds nothing
     /// queued says so with no poll before it.
-    #[cfg(feature = "host-multicast")]
     pub(crate) fn make_nonblocking(&self) -> Result<(), WindowsNetError> {
         super::set_nonblocking(self.socket).map_err(WindowsNetError::NonBlocking)?;
         self.nonblocking.store(true, Ordering::Relaxed);
@@ -290,7 +289,6 @@ impl WindowsUdpSocket {
     }
 
     /// Wait up to `timeout_us` microseconds for this socket to take another datagram.
-    #[cfg(feature = "host-multicast")]
     pub(crate) fn wait_writable(&self, timeout_us: u64) -> bool {
         super::poll_writable(
             self.socket,

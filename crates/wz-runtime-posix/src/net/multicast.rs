@@ -11,9 +11,10 @@ use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use wz_runtime_coop::group_transport::GroupInterface;
 
-use super::{bound_at, call_at, name_of, set_option, PosixNetError, PosixUdpSocket};
-#[cfg(feature = "host-multicast")]
-use super::{poll_writable, set_nonblocking};
+use super::{
+    bound_at, call_at, name_of, poll_writable, set_nonblocking, set_option, PosixNetError,
+    PosixUdpSocket,
+};
 #[cfg(any(
     all(
         feature = "host-multicast",
@@ -299,7 +300,6 @@ impl PosixUdpSocket {
 
     /// Make every call of this socket return at once: a send that finds no room fails with
     /// `EAGAIN` rather than wait for it.
-    #[cfg(feature = "host-multicast")]
     pub(crate) fn make_nonblocking(&self) -> Result<(), PosixNetError> {
         set_nonblocking(self.fd, true).map_err(PosixNetError::NonBlocking)
     }
@@ -350,7 +350,6 @@ impl PosixUdpSocket {
     }
 
     /// Wait up to `timeout_us` microseconds for this socket to take another datagram.
-    #[cfg(feature = "host-multicast")]
     pub(crate) fn wait_writable(&self, timeout_us: u64) -> bool {
         poll_writable(self.fd, timeout_us)
     }
