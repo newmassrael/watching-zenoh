@@ -29,6 +29,12 @@
 //! every step is a walk. An arena of more, which a host's session may reserve the addresses of, keeps a
 //! key no near block holds among its far blocks (`far`), whose steps do not grow with what it holds.
 //!
+//! # What a peer leaves
+//!
+//! The keys a session's peers declare lie beside its own, so a peer's key takes a new block only where
+//! that leaves a part of the arena free (`OWN_SHARE`), in one piece past every block: whatever its
+//! peers declare, a declaration of the session's own finds room.
+//!
 //! # Sharing
 //!
 //! A row that copies another's key shares its block: cloning a [`KeyRef`] counts one more holder,
@@ -203,8 +209,13 @@ impl FarArea {
 }
 
 /// The share of an arena, one part of so many, that is left to the keys of the session's own bound
-/// ([`KeySpace::spares`]).
+/// ([`KeySpace::spares`]) by the longer keys of the peers and by the replies held back.
 const KEYS_SHARE: usize = 4;
+
+/// The share of an arena, one part of so many, that is left to the session's own keys whatever its
+/// peers declare ([`KeySpace::left_by_peers`]): with as much for the joined keys, the most that leaves
+/// the default arena what 65,535 keys of the length its limit's text names take.
+const OWN_SHARE: usize = 32;
 
 /// Whether an arena of the build may have far blocks, where bytes that are no key's lie
 /// ([`KeySpace::apart`]).
@@ -401,10 +412,17 @@ impl KeyStore {
     }
 
     /// [`Self::take_top`] of an arena with a free block, whose first that holds the bytes is taken
-    /// before the bump area is, or of one whose near blocks do not hold them.
+    /// before the bump area is, or of one whose near blocks do not hold them. One that is of no free
+    /// block leaves `keep` bytes, in the far area where the arena has one, that no block has reached.
     #[cold]
     #[inline(never)]
-    fn take_past_top(&self, need: u32, len: u32, kind: BlockKind) -> Option<(u32, u32)> {
+    fn take_past_top(
+        &self,
+        need: u32,
+        len: u32,
+        kind: BlockKind,
+        keep: usize,
+    ) -> Option<(u32, u32)> {
         let (mut prev, mut at) = (NIL, self.free.get());
         while at != NIL {
             let (size, next) = (self.word(at, SIZE), self.word(at, LINK));
@@ -426,8 +444,14 @@ impl KeyStore {
             self.hold(at, len, kind, slack);
             return Some((at, need.wrapping_add(slack)));
         }
-        self.take_top(need, len, kind)
-            .or_else(|| FAR.then(|| self.take_far(len, kind)).flatten())
+        // `top` is never past `bytes`, so the difference is exact.
+        let near = self.bytes.wrapping_sub(self.top.get()) as usize;
+        let top = if (need as usize).saturating_add(keep.saturating_sub(self.far_room())) <= near {
+            self.take_top(need, len, kind)
+        } else {
+            None
+        };
+        top.or_else(|| FAR.then(|| self.take_far(len, kind, keep)).flatten())
     }
 
     /// Count the `size` bytes of a block just held.
@@ -615,17 +639,40 @@ impl KeySpace {
     }
 
     /// Whether a block of `len` bytes leaves a quarter of the arena to the keys.
-    #[cold]
-    #[inline(never)]
     fn spares(&self, len: usize) -> bool {
-        let KeyCounts { bytes, used, .. } = self.counts();
-        block_bytes(len).is_some_and(|need| {
-            used.saturating_add(need) <= bytes.saturating_sub(bytes / KEYS_SHARE)
-        })
+        self.leaves(len, self.counts().bytes / KEYS_SHARE)
     }
 
-    /// The longest key of a peer's that takes room as the session's own do, with no share kept from it
-    /// ([`Self::spares`]): four times as long as those.
+    /// Whether a block of `len` bytes leaves `left` bytes of the arena no block holds.
+    #[cold]
+    #[inline(never)]
+    fn leaves(&self, len: usize, left: usize) -> bool {
+        let KeyCounts { bytes, used, .. } = self.counts();
+        block_bytes(len).is_some_and(|need| used.saturating_add(need) <= bytes.saturating_sub(left))
+    }
+
+    /// The bytes a peer's block leaves free, and in one piece where it reaches past the blocks before it:
+    /// the session's own share ([`OWN_SHARE`]) and what the joined keys may take still. Two
+    /// known rules: a trunk reservation, which refuses the calls of one kind while no more than so many
+    /// places are free, so nothing counts whose a block is, which one that both hold has no answer to; and
+    /// the wilderness preservation of an allocator (Korn and Vo, 1985), which keeps its last bytes for what
+    /// no other place holds.
+    fn left_by_peers(&self) -> usize {
+        (self.counts().bytes / OWN_SHARE).saturating_add(self.store().joined_room())
+    }
+
+    /// The bytes a peer's key of `len` leaves free: a quarter past [`Self::unshared`], else
+    /// [`Self::left_by_peers`].
+    fn left_by_key(&self, len: usize) -> usize {
+        if !self.holds_key(len) && len > self.unshared() {
+            self.counts().bytes / KEYS_SHARE
+        } else {
+            self.left_by_peers()
+        }
+    }
+
+    /// The longest key of a peer's that leaves the session's own no more than their share
+    /// ([`Self::left_by_key`]): four times as long as those.
     fn unshared(&self) -> usize {
         let own = self.store().longest.get().most();
         own.map_or(0, |own| own.saturating_mul(4))
@@ -638,17 +685,17 @@ impl KeySpace {
         refused.set(refused.get().wrapping_add(1));
     }
 
-    /// `text`, longer than the session's own keys, kept as [`Self::key`] keeps one: past
-    /// [`Self::unshared`] only where it spares the others their quarter ([`Self::spares`]).
-    #[cold]
+    /// A peer's `text` kept as [`Self::key`] keeps one: the block that keeps it already, or a new one
+    /// where that leaves the session what is its own ([`Self::left_by_key`]).
     #[inline(never)]
-    fn long_key(&self, text: &str) -> Result<KeyRef, KeyUnkept> {
+    fn peer_key(&self, text: &str) -> Result<KeyRef, KeyUnkept> {
         let found = self.find(text);
-        if text.len() > self.unshared() && !found.is_kept() && !self.spares(text.len()) {
+        if !found.is_kept() && !self.leaves(text.len(), self.left_by_key(text.len())) {
             self.refuse();
             return Err(KeyUnkept::NoRoom);
         }
-        self.key_found(found).map_err(|_| KeyUnkept::NoRoom)
+        self.key_leaving(found, self.left_by_peers())
+            .map_err(|_| KeyUnkept::NoRoom)
     }
 
     /// The key a peer names by `base`, the key of an id, and `rest`, what its message says after the
@@ -675,7 +722,10 @@ impl KeySpace {
         } else {
             block_bytes(len)
                 .filter(|_| self.spares(len))
-                .and_then(|need| store.take_past_top(need as u32, len as u32, BlockKind::BYTES))
+                .and_then(|need| {
+                    let keep = self.left_by_peers();
+                    store.take_past_top(need as u32, len as u32, BlockKind::BYTES, keep)
+                })
         };
         let Some((at, size)) = taken else {
             self.refuse();
@@ -713,7 +763,8 @@ impl KeySpace {
     }
 
     /// Whether the arena holds one more key of the longest it is sure to keep, a peer's among them, in
-    /// the bytes no block of it has reached: the room its keys left between them is not looked through.
+    /// the bytes no block of it has reached, beside what a peer's leaves free ([`Self::left_by_peers`]):
+    /// the room its keys left between them is not looked through.
     /// That is as long as a message's, and never more than a session of so small an arena can hold
     /// beside its own. An arena with no bound on a key holds not every one.
     #[cfg(wz_owes_interest)]
@@ -734,16 +785,19 @@ impl KeySpace {
         let Some(need) = block_bytes(longest) else {
             return false;
         };
+        let left = self.left_by_peers();
+        let beside = need.saturating_add(left.saturating_sub(store.far_room()));
         // `top` is never past `bytes`, so the difference is exact.
-        (store.bytes.wrapping_sub(store.top.get()) as usize >= need
-            || FAR && store.far_holds(longest))
-            && (longest <= self.unshared() || self.spares(longest))
+        (store.bytes.wrapping_sub(store.top.get()) as usize >= beside
+            || FAR && store.far_spares(longest, left))
+            && self.leaves(longest, self.left_by_key(longest))
     }
 
     /// `len` bytes of the arena for bytes that are no key's, unwritten and the caller's until it gives
     /// them back ([`Self::give_apart`]); `None` where the arena has none to spare. They lie in the far
     /// blocks alone, so no walk of the near ones passes them, and a quarter of the arena is left to
-    /// the keys whatever is asked here, so none of such bytes keeps out a key that quarter holds.
+    /// the keys whatever is asked here, the session's own share of it in one piece
+    /// ([`Self::left_by_peers`]), so none of such bytes keeps out a key that quarter holds.
     #[cfg(feature = "storage-profile")]
     #[cold]
     #[inline(never)]
@@ -756,7 +810,7 @@ impl KeySpace {
         if !self.spares(len) {
             return None;
         }
-        let (at, size) = store.take_far(len as u32, BlockKind::BYTES)?;
+        let (at, size) = store.take_far(len as u32, BlockKind::BYTES, self.left_by_peers())?;
         store.took(size);
         // SAFETY: the block at `at` holds its header and at least `len` bytes after it.
         Some(unsafe { store.blocks.add(at as usize).add(BLOCK_HEADER) })
@@ -785,15 +839,21 @@ impl KeySpace {
     /// and not the bump area holds them. The block is of the bytes' kind, so a key's text is never
     /// found in it ([`Self::kept`]); a key's text is kept by [`Self::key`] alone.
     pub fn bytes(&self, held: &[u8]) -> Result<ArenaBytes, KeysExhausted> {
-        self.block(held, BlockKind::BYTES)
+        self.block(held, BlockKind::BYTES, 0)
     }
 
     /// A block of `kind` holding `held`, or none for no bytes: what [`Self::bytes`] and
-    /// [`Self::key`] keep their bytes in. Out of line: a build whose bound on a key is a constant
+    /// [`Self::key`] keep their bytes in. It leaves `keep` bytes as `take_past_top` of the arena's state
+    /// does. Out of line: a build whose bound on a key is a constant
     /// leaves its callers small enough that the body was copied into each of them.
     #[inline(never)]
-    fn block(&self, held: &[u8], kind: BlockKind) -> Result<ArenaBytes, KeysExhausted> {
-        self.block_of(held.len(), kind, |at| {
+    fn block(
+        &self,
+        held: &[u8],
+        kind: BlockKind,
+        keep: usize,
+    ) -> Result<ArenaBytes, KeysExhausted> {
+        self.block_of(held.len(), kind, keep, |at| {
             // SAFETY: `at` starts `held.len()` writable bytes of the arena's blocks, which the
             // bytes handed in are none of.
             unsafe { core::ptr::copy_nonoverlapping(held.as_ptr(), at, held.len()) }
@@ -804,7 +864,7 @@ impl KeySpace {
     /// of the bytes' kind, or none for no bytes; refused and counted as [`Self::bytes`] is.
     #[cfg(feature = "filter-room")]
     pub fn room(&self, len: usize) -> Result<ArenaBytes, KeysExhausted> {
-        self.block_of(len, BlockKind::BYTES, |at| {
+        self.block_of(len, BlockKind::BYTES, 0, |at| {
             // SAFETY: `at` starts `len` writable bytes of the arena's blocks.
             unsafe { core::ptr::write_bytes(at, 0, len) }
         })
@@ -816,6 +876,7 @@ impl KeySpace {
         &self,
         len: usize,
         kind: BlockKind,
+        keep: usize,
         write: impl FnOnce(*mut u8),
     ) -> Result<ArenaBytes, KeysExhausted> {
         if len == 0 {
@@ -839,10 +900,11 @@ impl KeySpace {
         // The bump area's own block lies in one run of code, every other in a body of its own.
         let (need32, len32) = (need as u32, len as u32);
         let top = match store.free.get() {
-            NIL => store.take_top(need32, len32, kind),
+            NIL if keep == 0 => store.take_top(need32, len32, kind),
             _ => None,
         };
-        let Some((at, size)) = top.or_else(|| store.take_past_top(need32, len32, kind)) else {
+        let taken = top.or_else(|| store.take_past_top(need32, len32, kind, keep));
+        let Some((at, size)) = taken else {
             return Err(refused(Some(need)));
         };
         store.took(size);
@@ -1397,15 +1459,13 @@ impl KeyMaker<KeyRef> for LentKeys {
     }
 
     fn peer_key(&self, text: &str) -> Result<KeyRef, KeyUnkept> {
-        if crate::caps::PEER_KEYS_RUN_LONGER {
-            if let Some(keys) = &self.0 {
-                let len = text.len();
-                if !keys.holds_key(len) && keys.store().longest.admits_peer_key(len) {
-                    return keys.long_key(text);
-                }
-            }
+        let Some(keys) = &self.0 else {
+            return Err(KeyUnkept::NoRoom);
+        };
+        if !keys.store().longest.admits_peer_key(text.len()) {
+            return Err(KeyUnkept::TooLong);
         }
-        self.key(text)
+        keys.peer_key(text)
     }
 
     fn joined(&self, base: &str, rest: &str) -> Option<LongKey> {
@@ -1677,10 +1737,20 @@ mod interned {
         /// the arena is behind its owner's one lock, and a holder makes no key and lets go of none
         /// between its find and this, so a text found in no block is in none here either.
         pub fn key_found(&self, found: TextFound<'_>) -> Result<KeyRef, KeysExhausted> {
+            self.key_leaving(found, 0)
+        }
+
+        /// [`Self::key_found`], a new block of the text leaving `keep` bytes of those no block has
+        /// reached.
+        pub(super) fn key_leaving(
+            &self,
+            found: TextFound<'_>,
+            keep: usize,
+        ) -> Result<KeyRef, KeysExhausted> {
             match found.kept {
                 Some(kept) => Ok(kept),
                 None => self
-                    .block(found.text.as_bytes(), BlockKind::TEXT)
+                    .block(found.text.as_bytes(), BlockKind::TEXT, keep)
                     .map(KeyRef),
             }
         }
@@ -2076,7 +2146,9 @@ mod tests {
         let longest = crate::limits::MaxKeyexprBytesHeld::select(Quota::at_most(LONGEST))
             .expect("the build admits a shorter key");
         let block = block_bytes(LONGEST).expect("short");
-        for (bytes, near) in [(3 * block, 3), (super::far::NEAR_KEY_BYTES + 8 * block, 0)] {
+        // Beside the blocks, what a peer's key would leave free.
+        let small = 3 * block + block / 2;
+        for (bytes, near) in [(small, 3), (super::far::NEAR_KEY_BYTES + 16 * block, 0)] {
             let keys = keys_held_to(bytes, longest);
             let mut held = std::vec::Vec::new();
             while keys.holds_any() {
@@ -2115,13 +2187,14 @@ mod tests {
         };
         let own = block_bytes(MAX_KEYEXPR_BYTES).expect("the longest of its own");
         let peers = block_bytes(PEERS).expect("the longest of a peer's");
-        let short = LentKeys::from(keys_of(own));
+        // Each arena with what a peer's key leaves free beside the block.
+        let short = LentKeys::from(keys_of(own + own / 16));
         assert_eq!(KeyMaker::holds_any(&short), !PEER_KEYS_RUN_LONGER);
         assert!(
             short.key(&"k".repeat(MAX_KEYEXPR_BYTES)).is_ok(),
             "CONTROL: the longest of its own finds room there"
         );
-        let lent = LentKeys::from(keys_of(peers));
+        let lent = LentKeys::from(keys_of(peers + peers / 16));
         assert!(KeyMaker::holds_any(&lent));
         let held = lent.peer_key(&"p".repeat(PEERS));
         assert!(held.is_ok(), "it said it holds any");
@@ -2283,9 +2356,9 @@ mod tests {
         }
     }
 
-    /// The keys a peer declares of as many as four times the session's own bound fill the arena to its end,
-    /// as shorter ones do. Turned red by a share kept from them, which refuses a declaration while the arena
-    /// has the room.
+    /// The keys a peer declares of as many as four times the session's own bound fill the arena but for what
+    /// it leaves the session's own, as shorter ones do. Turned red by a greater share kept from them, which
+    /// refuses a declaration while the arena has the room.
     #[test]
     fn a_peers_declared_keys_of_a_message_fill_the_arena() {
         let len = if crate::caps::PEER_KEYS_RUN_LONGER {
@@ -2310,8 +2383,9 @@ mod tests {
 
     /// While as many joined keys stand as the arena takes, and beside them as many of the bytes that are
     /// no key's (`KeySpace::apart`) as it takes, the 4,096 keys a session may declare find room at their
-    /// longest; and with the joined keys alone, 65,535 of 216 bytes do. Each time the last joined key went
-    /// the arena takes as many again. Turned red by joined keys that take the room of the declared.
+    /// longest; and with the joined keys alone, 65,535 of 216 bytes a peer declares do. Each time the last
+    /// joined key went the arena takes as many again. Turned red by joined keys that take the room of the
+    /// declared, or by a peer's keys that leave the session's own more than the arena is said to.
     #[test]
     fn joined_keys_stand_beside_as_many_declared_as_an_arena_is_said_to_hold() {
         use crate::caps::MAX_KEYEXPR_BYTES;
@@ -2319,6 +2393,7 @@ mod tests {
         const ALL: usize = if SMALL { 512 } else { 65_535 };
         const OWN: usize = if SMALL { 32 } else { 4_096 };
         let keys = keys_of(ALL.next_power_of_two() * 256);
+        let lent = LentKeys::from(keys);
         let rest = "/r".repeat(if SMALL { 500 } else { 30_000 });
         let stand = || -> std::vec::Vec<LongKey> {
             (0..).map_while(|_| keys.joined("demo", &rest)).collect()
@@ -2326,7 +2401,10 @@ mod tests {
         let first = stand();
         assert!(!first.is_empty(), "the arena takes one");
         let declared: std::vec::Vec<KeyRef> = (0..ALL)
-            .map(|n| keys.key(&std::format!("{n:0>216}")).expect("room for all"))
+            .map(|n| {
+                lent.peer_key(&std::format!("{n:0>216}"))
+                    .expect("room for all")
+            })
             .collect();
         let took = first.len();
         first.into_iter().for_each(|key| keys.give_back(key));

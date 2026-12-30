@@ -4944,11 +4944,13 @@ that finds its table full is; one a peer sends is not held, which a log line
 tells and, of a subscriber or a queryable, a listener of the peers' declarations
 (ZEXT_DECLARATION_LOST). The peers' declarations share the arena with the
 session's own, so it bounds them beside MAX_REMOTE_DECLS and
-SESSION_MAX_REMOTE_DECLS, whichever is reached first: 4,194,304 bytes hold
-32,781 liveliness tokens whose keys, no two alike, are of 100 bytes, and 18,726
-of 200, and where the tokens filled it the session's next subscriber on a key
-of its own is refused. The default holds 65,535 keys of up to 216 bytes. A key
-given back is taken again. The replies
+SESSION_MAX_REMOTE_DECLS, whichever is reached first, and never more of it than
+leaves the session a thirty-second part for keys of its own, and the keys below
+that a message names theirs: 4,194,304 bytes hold 30,736 liveliness tokens whose
+keys, no two alike, are of 100 bytes, and 17,557 of 200, and the session's next
+subscriber on a key of its own finds room beside them. The default holds 65,535
+keys a peer declares of up to 216 bytes. A key given back is taken again. The
+replies
 the session's gets hold back past what its tables hold lie in it too
 (MAX_PENDING_REPLIES), and leave a quarter of it to the keys. So does a key a
 message names by an id with more after it, where that is longer than
@@ -4971,7 +4973,7 @@ reason = "No key of upstream's configuration bounds it: a zenoh session keeps ea
 
 [limit.no_os]
 value = 11984
-reason = "A microcontroller's image reserves the arena's memory whether a key goes there or not. The value holds, with keys of the 20 bytes the keys of zenoh-pico's c11 examples average (`vendor/zenoh-pico/examples/unix/c11/z_pub.c` @ `demo/example/zenoh-pico-pub`) in blocks of 28 bytes, one key for each of the 332 entities a session holds at the defaults for no operating system (100 subscribers, 100 queryables, 100 publishers, 16 queriers, 8 tokens and 8 liveliness subscribers, whose declarations, write filters, Interests and matching listeners name the same key and share its block), the 16 of one face's pending gets and the 80 rows of what one face's peer declares and asks, 428 keys and 11,984 bytes. Every keyed row holding a key of MAX_KEYEXPR_BYTES (256) apart would take 908 blocks of 264 bytes, 239,712 bytes (the one table set's 548, the engine record's 264, then 16 and 80). A declaration past the budget is refused with an out-of-memory error (crates/wz-capi-pico/src/keyexpr.rs, KeyNotHeld::NoRoom)."
+reason = "A microcontroller's image reserves the arena's memory whether a key goes there or not. The value holds, with keys of the 20 bytes the keys of zenoh-pico's c11 examples average (`vendor/zenoh-pico/examples/unix/c11/z_pub.c` @ `demo/example/zenoh-pico-pub`) in blocks of 28 bytes, one key for each of the 332 entities a session holds at the defaults for no operating system (100 subscribers, 100 queryables, 100 publishers, 16 queriers, 8 tokens and 8 liveliness subscribers, whose declarations, write filters, Interests and matching listeners name the same key and share its block), the 16 of one face's pending gets and the 80 rows of what one face's peer declares and asks, 428 keys and 11,984 bytes. Of these a peer's keys leave a thirty-second part free, 374 bytes, so beside every entity declared 66 of the peer's 80 rows find room for a key none of them names. Every keyed row holding a key of MAX_KEYEXPR_BYTES (256) apart would take 908 blocks of 264 bytes, 239,712 bytes (the one table set's 548, the engine record's 264, then 16 and 80). A declaration past the budget is refused with an out-of-memory error (crates/wz-capi-pico/src/keyexpr.rs, KeyNotHeld::NoRoom)."
 
 [[limit]]
 id = "OPEN_COMMITTED_ROWS"

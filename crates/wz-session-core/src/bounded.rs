@@ -1102,9 +1102,9 @@ pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
     /// made of bytes kept for something else.
     fn key(&self, text: &str) -> Result<K, KeyUnkept>;
 
-    /// [`Self::key`] of a text a peer declared under an id: where the policy keeps a key at its own
-    /// length, one past the session's own bound is kept too, and one past four times that only while a
-    /// quarter of the room is left to the rest.
+    /// [`Self::key`] of a text a peer declares or asks for: where the policy keeps a key at its own
+    /// length, one past the session's own bound is kept too, and one of any length only while a part of
+    /// the room is left to the session's own keys, a quarter past four times their bound.
     fn peer_key(&self, text: &str) -> Result<K, KeyUnkept> {
         self.key(text)
     }
