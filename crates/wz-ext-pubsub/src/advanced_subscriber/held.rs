@@ -46,50 +46,72 @@ std::thread_local! {
     pub(crate) static NOTES_READ: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
-/// The words before what a block of notes notes ([`Held::note`]).
+/// The words before what a block of notes notes ([`Held::note`]): the two blocks past it by their ids,
+/// how many names it notes and how many it can, and of the first block alone the bytes of them all and
+/// the latest time handed on ([`Held::passed`]).
 #[cfg(feature = "advanced-history")]
-const NOTES_HEAD: usize = 2;
+const NOTES_HEAD: usize = 4;
 
-/// The words of one note: which key it is of ([`key_of_notes`]) and the latest time handed on of it.
+/// The words of one note: whose it is ([`name_of_notes`]), with the marks below, and the earliest and the
+/// latest time it is of.
 #[cfg(feature = "advanced-history")]
-const NOTE: usize = 2;
+const NOTE: usize = 3;
 
-/// What a note names the key `keyexpr` by: 64-bit FNV-1a, as good as another for each key.
+/// The samples a note is of came the latest first, as zenoh-pico's cache answers.
 #[cfg(feature = "advanced-history")]
-pub(crate) fn key_of_notes(keyexpr: &str) -> u64 {
-    keyexpr.bytes().fold(0xcbf2_9ce4_8422_2325, |fnv, byte| {
+const LATEST_FIRST: u64 = 1;
+
+/// The samples a note is of are more than one publisher's, which its name does not tell apart.
+#[cfg(feature = "advanced-history")]
+const SHARED_NAME: u64 = 1 << 1;
+
+/// None of the samples a note is of was handed on: they came once nothing more went for the room.
+#[cfg(feature = "advanced-history")]
+const NONE_WENT: u64 = 1 << 2;
+
+/// Every mark of a note.
+#[cfg(feature = "advanced-history")]
+const MARKS: u64 = LATEST_FIRST | SHARED_NAME | NONE_WENT;
+
+/// 64-bit FNV-1a of `bytes`.
+#[cfg(feature = "advanced-history")]
+fn fnv(bytes: impl Iterator<Item = u8>) -> u64 {
+    bytes.fold(0xcbf2_9ce4_8422_2325, |fnv, byte| {
         (fnv ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
     })
 }
 
-/// The first word of a block of notes ([`Held::note`]): the next block's id, zero for none, in its low
-/// half, how many keys it notes past that and how many it can past those.
+/// What the notes name the entity `eid` of the node `zid` by, which an answer named as its maker: none of
+/// the marks of a note, and zero for an entity zero, by which zenoh-pico names every one of its node.
 #[cfg(feature = "advanced-history")]
-#[derive(Clone, Copy)]
-struct Notes(u64);
+pub(crate) fn answerer_of_notes((zid, eid): (&[u8], u32)) -> u32 {
+    if eid == 0 {
+        return 0;
+    }
+    let hash = fnv(zid.iter().copied().chain(eid.to_le_bytes()));
+    ((hash >> 32) as u32 ^ hash as u32) & !(MARKS as u32) | (MARKS as u32 + 1)
+}
 
+/// What a note names the samples of the key `keyexpr` by that `answerer` answered with
+/// ([`answerer_of_notes`]): the key in its upper half.
 #[cfg(feature = "advanced-history")]
-impl Notes {
-    /// A block that notes one key and can note `most`, before `next`.
-    fn of(next: Option<NonZeroU32>, most: usize) -> Self {
-        Self(u64::from(next.map_or(0, NonZeroU32::get)) | 1 << 32 | (most as u64) << 48)
-    }
+pub(crate) fn name_of_notes(keyexpr: &str, answerer: u32) -> u64 {
+    let hash = fnv(keyexpr.bytes());
+    (hash ^ hash << 32) & !u64::from(u32::MAX) | u64::from(answerer)
+}
 
-    fn next(self) -> Option<NonZeroU32> {
-        NonZeroU32::new(self.0 as u32)
-    }
-
-    fn len(self) -> usize {
-        usize::from((self.0 >> 32) as u16)
-    }
-
-    fn most(self) -> usize {
-        usize::from((self.0 >> 48) as u16)
-    }
-
-    fn with_one_more(self) -> Self {
-        Self(self.0 + (1 << 32))
-    }
+/// What the notes say of a sample ([`Held::seen`]).
+#[cfg(feature = "advanced-history")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Seen {
+    /// It came never before.
+    New,
+    /// It came before, and is held or was let go of for the room.
+    Known,
+    /// It came before and was handed on.
+    Again,
+    /// One of that name and a time among those handed on was, and may be another publisher's.
+    Unsure,
 }
 
 /// How high the record `id` hangs in its tree: another number for each id, and none that follows from
@@ -306,13 +328,39 @@ impl Held {
         unsafe { at(self.area, id).cast::<u8>().add(GRANULE).cast() }
     }
 
-    /// Where the latest time noted of `key` lies among the notes from `first` on.
-    // Out of line: only a source that handed samples on for the room notes any.
+    /// The block of notes the way of `key` goes to past `id`, `deep` blocks into it: every note of one key
+    /// lies on its one way, so a note is found among any number of them in as many blocks as they are deep.
+    /// Where that block's id lies too.
+    ///
+    /// # Safety
+    /// `id` is a block of notes, kept until [`Self::let_go_notes`].
     #[cfg(feature = "advanced-history")]
-    #[cold]
+    unsafe fn next_notes(
+        &self,
+        id: NonZeroU32,
+        key: u32,
+        deep: u32,
+    ) -> (NonNull<u32>, Option<NonZeroU32>) {
+        let side = key.wrapping_mul(0x9E37_79B9).rotate_left(deep + 1) & 1;
+        // SAFETY: the caller's: the block's first word is the ids of the two past it.
+        unsafe {
+            let place = self.notes_at(id).cast::<u32>().add(side as usize);
+            (place, NonZeroU32::new(place.read()))
+        }
+    }
+
+    /// Hand each note of the key of `name` from `first` on to `each`, where it lies, until that says so.
+    // Out of line: only a source whose history has no number has any.
+    #[cfg(feature = "advanced-history")]
     #[inline(never)]
-    fn note_of(&self, first: Option<NonZeroU32>, key: u64) -> Option<NonNull<u64>> {
-        let mut next = first;
+    fn each_note(
+        &self,
+        first: Option<NonZeroU32>,
+        name: u64,
+        each: &mut dyn FnMut(NonNull<[u64; NOTE]>) -> bool,
+    ) {
+        let key = (name >> 32) as u32;
+        let (mut next, mut deep) = (first, 0);
         while let Some(id) = next {
             #[cfg(test)]
             NOTES_READ.with(|read| read.set(read.get() + 1));
@@ -320,112 +368,196 @@ impl Held {
             // SAFETY: a block of notes, written to its count ([`Self::note`]) and kept until
             // [`Self::let_go_notes`].
             unsafe {
-                let head = Notes(words.read());
-                for nth in 0..head.len() {
+                for nth in 0..words.add(1).read() as u32 as usize {
                     let note = words.add(NOTES_HEAD + nth * NOTE);
-                    if note.read() == key {
-                        return Some(note.add(1));
+                    if (note.read() >> 32) as u32 == key && each(note.cast()) {
+                        return;
                     }
                 }
-                next = head.next();
+                next = self.next_notes(id, key, deep).1;
+            }
+            deep += 1;
+        }
+    }
+
+    /// What the notes from `first` on say of the sample at `time` that `name` names, of any answerer where
+    /// it is a `live` one, which names none. Each cache answers in the order it keeps its samples in, so
+    /// between two of one name that came all did; none past the latest handed on was. Of a name with no
+    /// note, where some came with none (`unnoted`), one no later than that may have been.
+    #[cfg(feature = "advanced-history")]
+    pub(crate) fn seen(
+        &self,
+        first: NonZeroU32,
+        (name, time): (u64, u64),
+        live: bool,
+        unnoted: bool,
+    ) -> Seen {
+        let (mut names, mut inside, mut marks) = (0, false, 0);
+        self.each_note(Some(first), name, &mut |note| {
+            // SAFETY: a note [`Self::each_note`] hands, read alone.
+            let [of, earliest, latest] = unsafe { note.read() };
+            if !live && of & !MARKS != name {
+                return false;
+            }
+            names += 1;
+            if (earliest..=latest).contains(&time) {
+                inside = true;
+                marks |= of & MARKS;
+            }
+            !live
+        });
+        // SAFETY: the first block's head.
+        let passed = time <= unsafe { self.notes_at(first).add(3).read() };
+        match (inside, passed && marks & NONE_WENT == 0) {
+            (true, false) => Seen::Known,
+            (true, true) if names == 1 && marks & SHARED_NAME == 0 => Seen::Again,
+            (true, true) => Seen::Unsure,
+            (false, true) if names == 0 && unnoted => Seen::Unsure,
+            (false, _) => Seen::New,
+        }
+    }
+
+    /// Whether a sample `name` names is noted from `first` on.
+    #[cfg(feature = "advanced-history")]
+    pub(crate) fn notes(&self, first: NonZeroU32, name: u64) -> bool {
+        let mut noted = false;
+        self.each_note(Some(first), name, &mut |note| {
+            // SAFETY: a note [`Self::each_note`] hands, read alone.
+            noted = unsafe { note.cast::<u64>().read() } & !MARKS == name;
+            noted
+        });
+        noted
+    }
+
+    /// The first block of notes, of none yet, where the share has room for it.
+    #[cfg(feature = "advanced-history")]
+    pub(crate) fn first_notes(&mut self) -> Option<NonZeroU32> {
+        self.take_notes(0)
+    }
+
+    /// A block of notes, of none yet, beside `taken` bytes of others: they take half the share at most, as
+    /// the samples held back need the rest.
+    ///
+    /// It is long where the share is, none where that holds but a few samples, its words those of [`NOTES_HEAD`] and each note's ([`NOTE`]).
+    #[cfg(feature = "advanced-history")]
+    fn take_notes(&mut self, taken: usize) -> Option<NonZeroU32> {
+        // SAFETY: the arena's bounds, which no operation writes.
+        let share = unsafe { self.table.as_ref().area_bytes() };
+        for (most, part) in [(19, 16), (2, 4)] {
+            let bytes = (NOTES_HEAD + most * NOTE) * size_of::<u64>() + GRANULE;
+            if bytes > share / part || taken + bytes > share / 2 {
+                continue;
+            }
+            if let Some((id, _)) = take(self.table(), bytes) {
+                let head = [0, (most as u64) << 32, bytes as u64, 0];
+                // SAFETY: the block just taken, so many words past its head.
+                unsafe { self.notes_at(id).cast::<[u64; NOTES_HEAD]>().write(head) };
+                return Some(id);
             }
         }
         None
     }
 
-    /// Whether a sample of `key` at `time` or later is noted from `first` on. Each publisher's go on in the
-    /// order of their times, so what a second get brings of it up to there went on already.
+    /// Note beside the notes from `first` on that the sample at `time` that `name` names came: whether they
+    /// had room for it ([`Self::take_notes`]). `repeats` where an answer may bring one again; else one
+    /// between two that came is another publisher's. `none_goes` where nothing more goes for the room.
     #[cfg(feature = "advanced-history")]
-    pub(crate) fn is_noted(&self, first: Option<NonZeroU32>, key: u64, time: u64) -> bool {
-        // SAFETY: as [`Self::note_of`]'s.
-        (self.note_of(first, key)).is_some_and(|latest| time <= unsafe { latest.read() })
-    }
-
-    /// Whether one key more may be noted from `first` on: the notes take no more than half the
-    /// share, which the samples held back need too.
-    #[cfg(feature = "advanced-history")]
-    pub(crate) fn may_note(&self, first: Option<NonZeroU32>) -> bool {
-        // SAFETY: the arena's bounds, which no operation writes, and as [`Self::note_of`]'s.
-        let (share, noted) = unsafe {
-            let noted = first.map_or(0, |id| self.notes_at(id).add(1).read());
-            (self.table.as_ref().area_bytes(), noted)
-        };
-        noted < share as u64 / 2
-    }
-
-    /// Note that the sample of `key` at `time` was handed on, beside the notes from `first` on, which it
-    /// moves where the key begins a new block: whether the share had room for it.
-    ///
-    /// A block of notes is this many words: the next block, how many it notes and how many it can
-    /// ([`Notes`]), the bytes of it and of the blocks after it, then each key and its latest time.
-    #[cfg(feature = "advanced-history")]
-    pub(crate) fn note(&mut self, first: &mut Option<NonZeroU32>, key: u64, time: u64) -> bool {
-        /// The words of a block, long where the share is, and no longer than the shortest record's,
-        /// whose room the note of its own time takes.
-        const LONG: [usize; 2] = [62, 10];
-        if let Some(latest) = self.note_of(*first, key) {
-            // SAFETY: as [`Self::note_of`]'s, this one word of it written.
-            unsafe { latest.write(latest.read().max(time)) };
+    pub(crate) fn note(
+        &mut self,
+        first: NonZeroU32,
+        (name, time): (u64, u64),
+        repeats: bool,
+        none_goes: bool,
+    ) -> bool {
+        let mut noted = false;
+        self.each_note(Some(first), name, &mut |note| {
+            // SAFETY: a note [`Self::each_note`] hands, no other reference to it.
+            let [of, earliest, latest] = unsafe { &mut *note.as_ptr() };
+            if *of & !MARKS != name {
+                return false;
+            }
+            if (*earliest..=*latest).contains(&time) {
+                if !repeats {
+                    *of |= SHARED_NAME;
+                }
+            } else if time < *earliest && (earliest == latest || *of & LATEST_FIRST != 0) {
+                *of |= LATEST_FIRST;
+                *earliest = time;
+            } else if time > *latest && *of & LATEST_FIRST == 0 {
+                *latest = time;
+            }
+            noted = true;
+            true
+        });
+        if noted {
             return true;
         }
-        if let Some(id) = *first {
+        let key = (name >> 32) as u32;
+        let marks = if none_goes { NONE_WENT } else { 0 };
+        let (mut id, mut deep) = (first, 0);
+        loop {
             let words = self.notes_at(id);
-            // SAFETY: as [`Self::note_of`]'s, the note written within the block.
+            // SAFETY: as [`Self::each_note`]'s, the note written within the block and the first block's
+            // head past its making by this alone.
             unsafe {
-                let head = Notes(words.read());
-                if head.len() < head.most() {
-                    let note = words.add(NOTES_HEAD + head.len() * NOTE);
-                    note.write(key);
-                    note.add(1).write(time);
-                    words.write(head.with_one_more().0);
+                let count = words.add(1).read();
+                let (len, most) = (count as u32 as usize, (count >> 32) as usize);
+                if len < most {
+                    (words.add(NOTES_HEAD + len * NOTE).cast()).write([name | marks, time, time]);
+                    words.add(1).write(count + 1);
                     return true;
                 }
+                let (place, past) = self.next_notes(id, key, deep);
+                id = match past {
+                    Some(past) => past,
+                    None => {
+                        let taken = self.notes_at(first).add(2);
+                        let Some(past) = self.take_notes(taken.read() as usize) else {
+                            return false;
+                        };
+                        place.write(past.get());
+                        taken.write(taken.read() + self.notes_at(past).add(2).read());
+                        past
+                    }
+                };
             }
+            deep += 1;
         }
-        // SAFETY: as [`Self::may_note`]'s.
-        let (share, noted) = unsafe {
-            let noted = first.map_or(0, |id| self.notes_at(id).add(1).read());
-            (self.table.as_ref().area_bytes(), noted)
-        };
-        for long in LONG {
-            let bytes = long * size_of::<u64>() + GRANULE;
-            if long != LONG[1] && bytes > share / 16 {
-                continue;
-            }
-            let Some((id, _)) = take(self.table(), bytes) else {
-                continue;
-            };
-            let words = self.notes_at(id);
-            // SAFETY: the block just taken, so many words past its head.
-            unsafe {
-                words.write(Notes::of(*first, (long - NOTES_HEAD) / NOTE).0);
-                words.add(1).write(noted + bytes as u64);
-                words.add(NOTES_HEAD).write(key);
-                words.add(NOTES_HEAD + 1).write(time);
-            }
-            *first = Some(id);
-            return true;
-        }
-        false
     }
 
-    /// Let go of the notes from `first` on: the latest of their times.
+    /// The sample at `time` that is noted from `first` on was handed on.
+    #[cfg(feature = "advanced-history")]
+    pub(crate) fn passed(&mut self, first: NonZeroU32, time: u64) {
+        // SAFETY: the first block's head, which this alone writes past its making.
+        unsafe {
+            let latest = self.notes_at(first).add(3);
+            latest.write(latest.read().max(time));
+        }
+    }
+
+    /// Let go of the notes from `first` on: the latest time handed on beside them, if any was.
     #[cfg(feature = "advanced-history")]
     pub(crate) fn let_go_notes(&mut self, first: Option<NonZeroU32>) -> Option<u64> {
-        let (mut next, mut latest) = (first, None);
+        // SAFETY: the first block's head.
+        let latest = first.map_or(0, |id| unsafe { self.notes_at(id).add(3).read() });
+        let mut next = first;
         while let Some(id) = next {
-            let words = self.notes_at(id);
-            // SAFETY: as [`Self::note_of`]'s, each block given back once and read no more.
+            // SAFETY: as [`Self::each_note`]'s, each block given back once and read no more: what lies
+            // past it on one side goes past the last there is on the other.
             unsafe {
-                let head = Notes(words.read());
-                for nth in 0..head.len() {
-                    latest = latest.max(Some(words.add(NOTES_HEAD + nth * NOTE + 1).read()));
+                let sides = |id| self.notes_at(id).cast::<u32>();
+                let [one, other] = [0, 1].map(|side| NonZeroU32::new(sides(id).add(side).read()));
+                if let (Some(mut end), Some(other)) = (one, other) {
+                    while let Some(past) = NonZeroU32::new(sides(end).read()) {
+                        end = past;
+                    }
+                    sides(end).write(other.get());
                 }
-                next = head.next();
+                next = one.or(other);
                 give(self.table(), id);
             }
         }
-        latest
+        (latest != 0).then_some(latest)
     }
 
     /// The key `order` reads off the record `id`: a sequenced source's holds its stamp too
@@ -476,16 +608,6 @@ impl Held {
     pub(crate) fn first(&self, tree: &Tree, order: Order) -> Option<(u64, NonZeroU32)> {
         let (_, id) = self.first_place(tree)?;
         Some((self.key_at(id, order), id))
-    }
-
-    /// What the notes name the key of the first record of `tree` by, held by its time ([`key_of_notes`]).
-    #[cfg(feature = "advanced-history")]
-    pub(crate) fn first_note_key(&self, tree: &Tree) -> Option<u64> {
-        let (_, id) = self.first_place(tree)?;
-        // SAFETY: a record its tree holds, read for this call alone.
-        Some(key_of_notes(
-            unsafe { Record::view(at(self.area, id)) }.keyexpr,
-        ))
     }
 
     /// Where the record of `tree` held under `key`, read in `order`, hangs, and the record.
@@ -1098,38 +1220,77 @@ mod tests {
         }
     }
 
-    /// Of each key noted every time up to its latest is found, whatever order they came in, and none of
-    /// another key or past it, up to half the share, and the blocks they lie in come back with the
-    /// latest of them. One more time of a key takes no more room. Turned red by a note that writes past
-    /// its block, by a search that stops at the first, or by a note for each time.
+    /// Of each name noted every time between two that came is found, in the order either cache answers
+    /// in, and none of another name of its key or beside them, up to half the share, in few blocks
+    /// however many they are; the blocks come back with the latest time handed on. One more time of a
+    /// name takes no more room. Turned red by a note that writes past its block, by a search that leaves
+    /// its way, or by a note for each time.
     #[cfg(feature = "advanced-history")]
     #[test]
-    fn a_key_noted_is_found_up_to_its_latest_time_until_the_notes_are_let_go_of() {
-        for blocks in [40 * block(), 400 * block()] {
+    fn a_name_noted_is_found_between_its_times_until_the_notes_are_let_go_of() {
+        for blocks in [40 * block(), 4000 * block()] {
             let mut span = Span::of(blocks);
             let mut held = span.held();
             let mut tree = Tree::default();
             assert!(hold(&mut held, &mut tree, &numbered(7)));
             let whole = held.free();
-            let mut first = None;
+            let first = held.first_notes().expect("room for the notes");
+            // Two answerers of each key.
+            let name = |nth: u64| {
+                let answerer = answerer_of_notes((&[1, 2], 1 + (nth % 2) as u32));
+                name_of_notes(&alloc::format!("demo/{}", nth / 2), answerer)
+            };
+            let at = |nth: u64| 100 * nth + 50;
             let mut noted = 0;
-            while held.may_note(first) {
-                assert!(held.note(&mut first, noted, 10 * noted), "room for a note");
+            while held.note(first, (name(noted), at(noted)), false, false) {
                 noted += 1;
             }
             assert!(whole - held.free() < blocks / 2 + blocks / 16 + GRANULE);
-            assert!(noted > 15, "CONTROL: {noted}");
+            assert!(noted > 5, "CONTROL: {noted}");
             let taken = held.free();
-            for key in 0..noted {
-                assert!(held.note(&mut first, key, 10 * key + 5));
-                assert!(held.note(&mut first, key, 10 * key + 1), "an earlier one");
-                assert!(held.is_noted(first, key, 10 * key + 5));
-                assert!(held.is_noted(first, key, 0));
-                assert!(!held.is_noted(first, key, 10 * key + 6));
+            let all = at(noted);
+            held.passed(first, all);
+            NOTES_READ.with(|read| read.set(0));
+            let seen = |held: &Held, nth, time| held.seen(first, (name(nth), time), false, false);
+            for nth in 0..noted {
+                let latest_first = nth % 3 == 0;
+                let to = |by: u64| {
+                    if latest_first {
+                        at(nth) - by
+                    } else {
+                        at(nth) + by
+                    }
+                };
+                for by in [5, 9] {
+                    assert_eq!(seen(&held, nth, to(by)), Seen::New);
+                    assert!(held.note(first, (name(nth), to(by)), false, false));
+                }
+                for by in [0, 3, 9] {
+                    assert_eq!(seen(&held, nth, to(by)), Seen::Again, "{nth}, {by}");
+                }
+                assert_eq!(seen(&held, nth, to(10)), Seen::New);
+                let live = |time| held.seen(first, (name(nth), time), true, false);
+                // It names neither of the two that answer on its key.
+                let alone = nth + 1 == noted && nth % 2 == 0;
+                let met = if alone { Seen::Again } else { Seen::Unsure };
+                assert_eq!((live(to(3)), live(to(10))), (met, Seen::New));
             }
+            let read = NOTES_READ.with(core::cell::Cell::get) as u64;
+            assert!(read < 14 * 16 * noted, "{read} blocks for {noted} names");
             assert_eq!(held.free(), taken, "no more room");
-            assert!(!held.is_noted(first, noted, 0), "another key");
-            assert_eq!(held.let_go_notes(first), Some(10 * (noted - 1) + 5));
+            // Of a name not noted, nothing past the latest handed on is taken to have been.
+            let unnoted = |time| held.seen(first, (name(noted + 1), time), false, true);
+            assert_eq!((unnoted(all), unnoted(all + 1)), (Seen::Unsure, Seen::New));
+            assert_eq!(seen(&held, noted + 1, 70), Seen::New);
+            // One more inside what came is another publisher's under the same name, but where answers
+            // bring one again.
+            for (repeats, met) in [(true, Seen::Again), (false, Seen::Unsure)] {
+                assert!(held.note(first, (name(1), at(1) + 4), repeats, false));
+                assert_eq!(seen(&held, 1, at(1) + 4), met);
+            }
+            assert!(held.note(first, (name(noted - 1), all + 1), true, false));
+            assert_eq!(seen(&held, noted - 1, all + 1), Seen::Known, "none went");
+            assert_eq!(held.let_go_notes(Some(first)), Some(all));
             assert_eq!(held.free(), whole, "every block comes back");
             assert_eq!(
                 handed(&mut held, &mut tree),

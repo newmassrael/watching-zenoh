@@ -496,8 +496,9 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * Since revision @abi-revision(link-deadlines), send_ms is how long a message
  * that may not be dropped (a blocking put, a declaration, a query, a reply)
  * waits for room on the link or the group, in place of the session's wait for
- * room, and on a link at most the lease it advertises; 0 for the session's. A
- * message that may be dropped waits no longer than that, and never longer than
+ * room, and on a link at most the lease it advertises; 0 for the session's, but
+ * for a reply made outside its query's callback, which waits 5 seconds (below).
+ * A message that may be dropped waits no longer than that, and never longer than
  * it would without it. A reply waits as a blocking message does, whatever
  * congestion control its get stated, as zenoh-pico's does.
  * The library keeps some replies for a link with no room. Since revision
@@ -848,6 +849,12 @@ ZEXT_API void ZEXT_CALL zext_group_options_default(zext_group_options_t *options
  * letters, digits, '_' and '-', the first a letter), with what options states
  * of its group (NULL for nothing stated). A row whose id another row the
  * function added has replaces that row in place, its slot kept.
+ *
+ * In a library with link-settings a group's locator, here, in a document and
+ * in the listen key, may state the buffers of its sockets in bytes:
+ * "#so_rcvbuf=" holds what the group's members send in one burst, and
+ * "#so_sndbuf=" what this node sends. The system holds a size to its own
+ * maximum (net.core.rmem_max on Linux), which the log tells.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL config or locator; Z_EINVAL for a
  * struct_size under the struct, text that is not UTF-8, a locator that names

@@ -379,6 +379,12 @@ impl Script {
         self.end_leg(get, leg);
     }
 
+    /// End leg `leg` of get `get`, its last, as its Final does after a message of the node was lost.
+    fn hole_leg(&self, get: usize, leg: usize) {
+        self.calling(get, leg).note_end(GetOutcome::Holed);
+        self.end_leg(get, leg);
+    }
+
     /// End leg `leg` of get `get`, its last, as a node its link had no room to ask does once that
     /// has some.
     fn leave_unasked(&self, get: usize, leg: usize) {
@@ -6700,6 +6706,7 @@ fn a_long_history_of_small_samples_costs_as_much_as_it_is_long() {
                 *source_info = None;
                 *timestamp = Some(TimestampHint::new(u64::from(at) + 1, &[0x02]).unwrap());
             }
+            reply.responder = Some((vec![0x02], publisher + 1));
             reply
         };
         let given = AtomicU64::new(0);
@@ -6780,6 +6787,8 @@ fn a_long_history_of_small_samples_costs_as_much_as_it_is_long() {
         (1, 0, false),
         (2, 0, false),
         (1, 0, true),
+        (2, 0, true),
+        (3, 0, true),
         (1, 1_000, false),
         (2, 1_000, false),
     ] {
@@ -7818,25 +7827,47 @@ fn a_lost_final_holds_a_first_sample_for_a_silence_and_not_for_the_gets_time() {
 
 /// A source whose own get is answered waits no longer for the get of every publisher's history,
 /// which one idle member's lost end holds out, and that get is asked again after a silence. Turned
-/// red by an answered source that waits for every member (`State::takes_end`), or by a history asked
-/// again by no silence (`State::silent_every`).
+/// red by an answered source that waits for every member (`State::takes_end`), one whose answer may have
+/// a hole too, or by a history asked again by no silence (`State::silent_every`).
 #[test]
 fn an_answered_source_waits_for_no_member_that_is_not_heard_to_the_end() {
+    for ends in [Script::answer_leg, Script::hole_leg] {
+        let script = Script::new(1);
+        let (_subscriber, delivered, _misses) = told_of_silence(&script);
+        script.callback(0)(&sample(5, 15).record());
+        assert!(delivered.lock().unwrap().is_empty(), "CONTROL: held");
+        script.reply(1, 0, &reply(4, 14));
+        ends(&script, 1, 0);
+        assert!(!script.get_over(0), "CONTROL: the history is out");
+        assert_eq!(*delivered.lock().unwrap(), [14, 15]);
+        silence_comes(&script, SILENCE);
+        assert_eq!(keys_asked(&script)[2..], ["demo/data/@adv/**"]);
+        script.answer_leg(2, 0);
+        silence_comes(&script, get_timeout());
+        assert_eq!(script.get_count(), 3, "answered, though the first never is");
+        script.callback(0)(&sample(6, 16).record());
+        assert_eq!(*delivered.lock().unwrap(), [14, 15, 16]);
+    }
+}
+
+/// Where a hole was asked for again, the first answer that may have a hole of its own leaves the need
+/// to the get out beside it, whose answer is waited for. Turned red by such an answer taken for a whole
+/// one (`Attempt::ended`), which gives the hole up.
+#[test]
+fn an_answer_that_may_have_a_hole_leaves_the_need_to_the_other_get() {
     let script = Script::new(1);
-    let (_subscriber, delivered, _misses) = told_of_silence(&script);
-    script.callback(0)(&sample(5, 15).record());
-    assert!(delivered.lock().unwrap().is_empty(), "CONTROL: held");
-    script.reply(1, 0, &reply(4, 14));
-    script.answer_leg(1, 0);
-    assert!(!script.get_over(0), "CONTROL: the history is out");
-    assert_eq!(*delivered.lock().unwrap(), [14, 15]);
+    let (_subscriber, delivered, misses) = told_of_silence(&script);
+    script.answer_leg(0, 0);
+    script.callback(0)(&sample(0, 10).record());
+    script.callback(0)(&sample(2, 12).record());
     silence_comes(&script, SILENCE);
-    assert_eq!(keys_asked(&script)[2..], ["demo/data/@adv/**"]);
+    assert_eq!(script.get_count(), 3, "CONTROL: asked again");
+    script.hole_leg(1, 0);
+    assert_eq!(*delivered.lock().unwrap(), [10], "held for the other");
+    script.reply(2, 0, &reply(1, 11));
     script.answer_leg(2, 0);
-    silence_comes(&script, get_timeout());
-    assert_eq!(script.get_count(), 3, "answered, though the first never is");
-    script.callback(0)(&sample(6, 16).record());
-    assert_eq!(*delivered.lock().unwrap(), [14, 15, 16]);
+    assert_eq!(*delivered.lock().unwrap(), [10, 11, 12]);
+    assert!(misses.lock().unwrap().is_empty());
 }
 
 /// A hole whose query or answer is lost is asked for again by its number after a silence, and what

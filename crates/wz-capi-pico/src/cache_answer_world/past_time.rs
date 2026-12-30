@@ -28,6 +28,8 @@ const KEYS: [&CStr; 4] = [
 struct Late {
     /// How many publishers of one session keep the history, a key for each.
     publishers: usize,
+    /// Whether they put on the first key, all of them.
+    one_key: bool,
     /// Whether they number their samples, and so tell a heartbeat.
     numbered: bool,
     /// Whether the subscriber recovers what it missed.
@@ -53,6 +55,7 @@ struct Late {
 impl Late {
     const PLAIN: Self = Self {
         publishers: 1,
+        one_key: false,
         numbered: false,
         recovers: false,
         detects: false,
@@ -122,6 +125,7 @@ unsafe fn heard_of(of: Late) -> Came {
     let serving = world.listening();
     let publishers: Vec<_> = KEYS[..of.publishers]
         .iter()
+        .map(|&key| if of.one_key { KEYS[0] } else { key })
         .map(|key| publisher(&of, &serving, key))
         .collect();
     let put = |nth: usize| put_on(&publishers[nth % of.publishers], nth, of.bytes) == Z_OK;
@@ -342,6 +346,26 @@ fn a_history_longer_than_the_hold_back_is_heard_whole() {
             ..Late::PLAIN
         }));
     }
+}
+
+/// The publishers of one session on one key, whose samples have no number, are each heard whole though
+/// their histories are longer than the hold-back, are asked for twice at once, every one's and each
+/// publisher's as it is told of, and are cut. Turned red by a cache whose answers do not say whose they
+/// are, or by a sample taken for one another publisher's answer brought.
+#[test]
+fn the_histories_of_publishers_of_one_key_are_heard_whole() {
+    each_is_whole([2, 3].into_iter().flat_map(|publishers| {
+        [(true, &[][..]), (false, &[180]), (true, &[320])].map(|(detects, cuts)| Late {
+            publishers,
+            one_key: true,
+            detects,
+            cuts,
+            kept: 140,
+            takes: 4_000,
+            timeout_ms: 10_000,
+            ..Late::PLAIN
+        })
+    }));
 }
 
 /// What a recovery asks for comes whole however much of the subscriber's timeout it takes: the samples

@@ -165,6 +165,19 @@ impl<
     }
 }
 
+/// How a run of Pushes goes on (`Session::hand_repeats`), as the step it is handed in judges the calls
+/// so far (`StepCalls`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::engine) enum RunGoes {
+    /// None is handed from the next on.
+    Stops,
+    /// The next is handed alone, and the calls are judged behind it.
+    #[cfg(wz_step_ends)]
+    One,
+    /// Those of one key are handed in one call.
+    On,
+}
+
 /// The Push a link's read keeps, with the one subscriber's row it reached.
 ///
 /// Laid out as declared (`repr(C)`; `peer_row`, "Lines"): from the marks that end `push` on, what each
@@ -361,15 +374,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand the Pushes at the front of `rest`, the records of a frame of face `face` not read yet, for
     /// as long as each says what the one `repeats` keeps says but for its key and its body, until the
-    /// frame's records end or `stops` answers that none is handed so from the next on: how many bytes
-    /// those handed lie in. Each is handed with its payload named as its range of `frame`, where the
-    /// link lent the records in one. The run's call ends here, so none is held as another record is read.
+    /// frame's records end or `goes` answers that none is handed so from the next on, or one alone, told
+    /// whether one was handed since: how many bytes those handed lie in. Each is handed with its payload
+    /// named as its range of `frame`, where the link lent the records in one. The run's call ends here, so none is held as another record is read.
     pub(in crate::engine) fn hand_repeats<'f>(
         &self,
         repeats: &mut PushRepeats<Abi>,
         (rest, frame): Unread<'f>,
         (face, reliable, priority): (HeldFace, bool, Priority),
-        stops: impl Fn() -> bool,
+        goes: impl Fn(bool) -> RunGoes,
     ) -> usize {
         // What a judge or a clock that stamps says of one Push it does not say of the next.
         let runs = true;
@@ -395,7 +408,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Read before what a stretch stands on: an event told after this is read between two
             // Pushes, and one told before it wrote what is asked below before it was told.
             let cut_at = self.runs_cut();
-            if self.shut().is_some() || stops() {
+            let goes = goes(left.len() != rest.len());
+            if self.shut().is_some() || goes == RunGoes::Stops {
                 cold_path();
                 break;
             }
@@ -431,7 +445,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
             let before = left.len();
-            self.hand_stretch(repeats, &mut run, cut_at, &mut left, frame);
+            #[cfg(wz_step_ends)]
+            let one = goes == RunGoes::One;
+            #[cfg(not(wz_step_ends))]
+            let one = false;
+            self.hand_stretch(repeats, &mut run, cut_at, &mut left, frame, one);
             // Nothing handed: the read of the whole Push says what becomes of it.
             if left.len() == before {
                 cold_path();
@@ -748,8 +766,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Hand the Pushes at the front of `left`, the first of which repeats the one `repeats` keeps, in
-    /// one delivery of this thread's, `left` moved past those handed: it stands where none was. What the
-    /// stretch stands on was asked after `cut_at` was read: the session open, no link joined, the rows
+    /// one delivery of this thread's, or that first alone (`one`), `left` moved past those handed: it
+    /// stands where none was. What the stretch stands on was asked after `cut_at` was read: the session open, no link joined, the rows
     /// unmoved. Before each Push that one count is asked, which whatever changes those moves
     /// ([`Self::runs_cut`]).
     #[inline(always)]
@@ -760,6 +778,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         cut_at: usize,
         left: &mut &'f [u8],
         frame: UnitFrame<'f>,
+        one: bool,
     ) {
         #[cfg(test)]
         self.takes.stretches.fetch_add(1, Ordering::Relaxed);
@@ -793,7 +812,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             sample.payload_cell = self.rx_shares.cell();
         }
         // A let-go owed already waits for this delivery's end, which a second Push would put off.
-        let owed = self.deliveries.owes();
+        let one = one || self.deliveries.owes();
         // A side subscription, and a row whose callbacks share a machine, are handed each sample
         // by its own walk; any other row's callback is handed the stretch in one call of its own.
         #[cfg(feature = "advanced")]
@@ -816,15 +835,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 self.takes.repeat_deliveries.fetch_add(1, Ordering::Relaxed);
             }
-            if each_alone || owed {
-                return self.hand_apart((entity, row), &mut sample, next, owed);
+            if each_alone || one {
+                return self.hand_apart((entity, row), &mut sample, next, one);
             }
             row.hand_each(&mut sample, next);
         });
     }
 
     /// Hand each Push of the stretch `next` to the subscriber `row`, the record of the row `entity`, by
-    /// itself (`Self::hand_subscriber`): the first alone where a let-go is `owed`.
+    /// itself (`Self::hand_subscriber`): the first and no other for `one`.
     #[cold]
     #[inline(never)]
     fn hand_apart<'s, 'f: 's>(
@@ -832,11 +851,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (entity, row): (&EntityLatched<Abi>, &SubscriberRow<Abi>),
         sample: &mut SampleRef<'s>,
         mut next: FrameStretch<'_, 'f, L, C, Abi>,
-        owed: bool,
+        one: bool,
     ) {
         while next.next_apart(sample) {
             self.hand_subscriber(entity, row, sample);
-            if owed {
+            if one {
                 // Told as one more event, a count no other asking answers.
                 next.cut_at = next.cut_at.wrapping_sub(1);
             }
