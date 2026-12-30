@@ -6842,6 +6842,53 @@ fn a_reply_beside_a_running_call_waits_for_its_end() {
     assert_eq!(taken.end, GetFate::TimedOut);
 }
 
+/// The replies of two gets wait, and each get is brought another while its call hands one: the gets are
+/// served by turns, so one that is never done holds the other's back for one call. Turned red by a take
+/// that looks for a get from the table's first row each time (`SessionTables::take_waiting`).
+#[cfg(feature = "storage-profile")]
+#[test]
+fn gets_whose_replies_wait_are_served_by_turns() {
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    let mut tables = keys_open(latched_tables());
+    let admit = |tables: &mut LatchedTables, get| {
+        let reply = ReplyRef::new(0, "k", ReplyKind::Put, b"1");
+        tables.admit_reply(get, GetKind::Query, ASKED_AT, &reply)
+    };
+    let gets = [1, 2].map(|callback| {
+        let ask = PendingGetAsk {
+            kind: GetKind::Query,
+            accept: ReplyAcceptance::Any,
+            mode: ConsolidationMode::None,
+            deadline: u64::MAX,
+        };
+        let get = tables.begin_get(ask, latched(callback)).unwrap().handle;
+        assert!(tables.owe_leg(get, ASKED_AT, crate::get_legs::LegOwes::Final));
+        get
+    });
+    for get in gets {
+        let ReplyAdmitted::Passed(Some(first)) = admit(&mut tables, get) else {
+            panic!("CONTROL: no call of the get runs");
+        };
+        assert!(matches!(admit(&mut tables, get), ReplyAdmitted::Held));
+        let _ = ended(first);
+    }
+    let served: Vec<_> = (0..6)
+        .map(|_| {
+            let waited = tables.take_waiting().expect("each get has one that waits");
+            let get = waited.handle;
+            assert!(
+                matches!(admit(&mut tables, get), ReplyAdmitted::Held),
+                "brought another meanwhile"
+            );
+            // SAFETY: no row is read.
+            unsafe { waited.held.give_back() };
+            let _ = ended(waited.call);
+            gets.iter().position(|&one| one == get)
+        })
+        .collect();
+    assert_eq!(served, [0, 1, 0, 1, 0, 1].map(Some));
+}
+
 /// A reply with no room to wait for its get's running call is let go of, and the get is told so by
 /// one error once its Finals came, a link lost after it telling nothing more; one its deadline ended
 /// is told of that alone. Turned red by a loss that marks nothing (`SessionTables::admit_reply`), by
