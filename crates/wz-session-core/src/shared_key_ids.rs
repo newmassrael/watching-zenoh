@@ -2666,7 +2666,10 @@ impl LinkKeys {
     /// session names whole by the id `named`, 0 where it names it by none.
     #[cfg(all(
         feature = "shared-key-ids",
-        any(test, all(feature = "storage-profile", feature = "session-unicast"))
+        any(
+            all(test, feature = "declare-keyexpr"),
+            all(feature = "storage-profile", feature = "session-unicast")
+        )
     ))]
     pub(crate) fn owed_first(
         &self,
