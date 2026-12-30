@@ -16,9 +16,12 @@
 //!
 //! - WHERE: a `CurrentFuture` interest goes to every gateway, a `Current` one to at most one,
 //!   so that a stateless answer is not duplicated
-//!   (`zenoh/src/net/routing/hat/peer/interests.rs` @ `let dsts = if msg.mode == InterestMode::Current {`).
-//!   The pin's third destination, a peer whose initial interest is not finalized, has no wz
-//!   counterpart: wz peers flood declarations rather than exchange an initial interest.
+//!   (`zenoh/src/net/routing/hat/peer/interests.rs` @ `let dsts = if msg.mode == InterestMode::Current {`),
+//!   and to every peer that has not ended its initial declarations. What such a peer holds may not
+//!   be in this node's tables yet, so an answer read from them alone would end without it; a peer
+//!   that has ended them is in the tables whole. A `CurrentFuture` interest leaves the peers out:
+//!   what they declare after the answer reaches the client as declarations to come. A client may
+//!   be told a token twice, by the tables and by the peer, as by the pin (`FIXME(regions)` there).
 //! - THE TABLE: one pending entry for each propagated copy, kept in
 //!   [`PendingCurrentInterests`](crate::interest_broker::PendingCurrentInterests), whose
 //!   reference count is the pin's `Arc<CurrentInterest>` made explicit. The client's final is
@@ -182,14 +185,36 @@ impl<
 {
     /// R2903 — WHERE a client's interest is brokered: every gateway for a `CurrentFuture`
     /// interest, one for a `Current` one (`let dsts = if msg.mode == InterestMode::Current {`),
-    /// never the face it came from.
-    fn interest_upstreams(&self, inbound: FaceId, future: bool) -> Vec<FaceId> {
-        let mut gateways = self.gateway_faces();
-        gateways.retain(|g| *g != inbound);
-        if !future {
-            gateways.truncate(1);
+    /// never the face it came from. A `Current` one for tokens goes to the peers that owe the end
+    /// of their initial declarations as well ([`Self::owes_initial_end`]); one that names another
+    /// kind does not, since the pin answers none
+    /// (`zenoh/src/net/routing/dispatcher/interests.rs` @
+    /// `Current interests may only refer to tokens (illegal)`) and the client would wait it out.
+    fn interest_upstreams(
+        &self,
+        inbound: FaceId,
+        kinds: InterestKinds,
+        future: bool,
+    ) -> Vec<FaceId> {
+        let mut upstreams = self.gateway_faces();
+        upstreams.retain(|up| *up != inbound);
+        if future {
+            return upstreams;
         }
-        gateways
+        upstreams.truncate(1);
+        if kinds.contains(InterestKinds::TOKENS)
+            && !kinds.contains(InterestKinds::SUBSCRIBERS)
+            && !kinds.contains(InterestKinds::QUERYABLES)
+        {
+            upstreams.extend(
+                self.tables
+                    .faces
+                    .of_tier(NORTH_REGION)
+                    .filter(|(id, face)| *id != inbound && self.owes_initial_end(face))
+                    .map(|(id, _)| id),
+            );
+        }
+        upstreams
     }
 
     /// PROPAGATE a client's interest to `upstreams`, recording one pending entry per copy.
@@ -303,20 +328,21 @@ impl<
         sent
     }
 
-    /// Ask one gateway of the node for the liveliness tokens alive on `target`, for the node's
-    /// own face under `interest_id`, as upstream's peer hat sends its session's `Current`
-    /// interest to one gateway (`zenoh/src/net/routing/hat/peer/interests.rs` @
+    /// Ask the nodes an answer read from this node's tables alone could miss for the liveliness
+    /// tokens alive on `target`, for the node's own face under `interest_id`: one gateway, and
+    /// every peer that owes the end of its initial declarations ([`Self::interest_upstreams`]), as
+    /// upstream's peer hat sends its session's `Current` interest (`zenoh/src/net/routing/hat/peer/interests.rs` @
     /// `if msg.mode == InterestMode::Current {`): the answers are relayed to the face under that
-    /// id, and the gateway's end of them, or the deadline, ends it there
+    /// id, and the last end of them, or the deadline, ends it there
     /// ([`super::LocalFaceEvent::InterestFinal`]). A router tells a peer below it no token it was
     /// not asked for, so a node that only read its own tables would not see a token beyond its
-    /// router. Answers how many gateways were asked: none for a node that asks no router.
+    /// router. Answers how many nodes were asked.
     #[cfg(feature = "routing-token-tables")]
-    pub(super) fn ask_gateways_current_tokens(&self, interest_id: u64, target: &str) -> usize {
+    pub(super) fn ask_upstreams_current_tokens(&self, interest_id: u64, target: &str) -> usize {
         if !self.tables.routes_interest_north() {
             return 0;
         }
-        let upstreams = self.interest_upstreams(super::LOCAL_FACE, false);
+        let upstreams = self.interest_upstreams(super::LOCAL_FACE, InterestKinds::TOKENS, false);
         self.propagate_current_kinds(
             super::LOCAL_FACE,
             interest_id,
@@ -365,7 +391,7 @@ impl<
         if asked.future {
             self.hold_beside_the_stores(inbound, asked.interest_id, &asked.ask);
         }
-        let upstreams = self.interest_upstreams(inbound, asked.future);
+        let upstreams = self.interest_upstreams(inbound, asked.ask.kinds, asked.future);
         let sent = self.propagate_current_interest(inbound, asked, upstreams);
         if sent > 0 && answers_once(&self.policy) {
             L::with(&self.broker.pending, |pending| pending.note(inbound, asked));
@@ -419,7 +445,7 @@ impl<
         self.hold_beside_the_stores(inbound, src_interest_id, ask);
         let target = ask.target.as_deref();
         let mut sent = 0usize;
-        for up in self.interest_upstreams(inbound, true) {
+        for up in self.interest_upstreams(inbound, ask.kinds, true) {
             let up_id = self.mint_interest_id();
             let Ok(msg) = build_interest_propagated_as(
                 up_id,
