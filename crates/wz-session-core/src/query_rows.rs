@@ -20,15 +20,36 @@ use crate::sample::QosLevel;
 use crate::wire_dialect::WireDialect;
 use crate::wire_id::RequestId;
 
+/// Which query a row or a Final is of: the link its Request came on, by the low bits of the link's
+/// generation ([`generation_key`]), and the request id it has there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LinkQuery {
+    generation: u32,
+    rid: RequestId,
+}
+
+impl LinkQuery {
+    const fn of(generation: u64, rid: RequestId) -> Self {
+        Self {
+            generation: generation_key(generation),
+            rid,
+        }
+    }
+
+    /// Whether `other` is the same query.
+    const fn is(&self, other: &Self) -> bool {
+        self.generation == other.generation && self.rid == other.rid
+    }
+}
+
 /// One query the session answers, from its Request's arrival until its Final leaves: held by the
 /// dispatch it arrived by, by each queryable's call and by each keep of a program, owing its Final
 /// once its dispatch says so, which leaves when the last of them lets go. What each reply to the query is
 /// built from lies in it, so a reply finds it by the query's own id from whichever thread makes it
 /// ([`FinalHolds::answer_of`]).
 pub struct FinalHold {
-    /// The generation of the link the Request came on, as its low bits ([`generation_key`]).
-    generation: u32,
-    rid: RequestId,
+    /// The row's own query, the first of those it stands for.
+    query: LinkQuery,
     /// Where the query's replies and Final go, as its engine resolved it when the Request arrived:
     /// the place of the face or of the group it came by ([`FinalHolds::place_of`]). The
     /// generation names the session of that place the Request came on, which its answer is for.
@@ -156,21 +177,24 @@ impl FinalHold {
         Went::of_map(self.past().wrapping_shr(at.wrapping_mul(2)) & 0b11)
     }
 
-    /// Whether the row is of the query `rid` of the link `generation` keys, its Final left or not.
-    fn stands_for(&self, generation: u32, rid: RequestId) -> bool {
-        self.generation == generation && self.went_at(rid.wrapping_sub(self.rid)).is_some()
+    /// Whether the row is of `query`, its Final left or not.
+    fn stands_for(&self, query: LinkQuery) -> bool {
+        self.query.generation == query.generation
+            && self
+                .went_at(query.rid.wrapping_sub(self.query.rid))
+                .is_some()
     }
 
     /// Whether the row is of the query `of` names, its Final left or not.
     fn answers(&self, of: &UnsentFinal) -> bool {
-        self.stands_for(of.generation, of.rid)
+        self.stands_for(of.query)
     }
 
     /// Whether both rows stand for Finals owed alone, of the same link.
     const fn owes_beside(&self, other: &Self) -> bool {
         !self.is_live()
             && !other.is_live()
-            && self.generation == other.generation
+            && self.query.generation == other.query.generation
             && self.at == other.at
     }
 
@@ -196,12 +220,12 @@ impl FinalHold {
             return None;
         }
         let next_rid = |row: &Self| {
-            let last = row.rid.wrapping_add(u32::from(row.past()));
+            let last = row.query.rid.wrapping_add(u32::from(row.past()));
             last.wrapping_add(1)
         };
-        let (first, next) = if next_rid(self) == other.rid {
+        let (first, next) = if next_rid(self) == other.query.rid {
             (self, other)
-        } else if next_rid(other) == self.rid {
+        } else if next_rid(other) == self.query.rid {
             (other, self)
         } else {
             return None;
@@ -228,11 +252,11 @@ impl FinalHold {
     /// `None` where they lie further apart, where the Err of any but the very first left, and where
     /// two of them have one number.
     fn map_with(&self, other: &Self) -> Option<Self> {
-        let past = other.rid.wrapping_sub(self.rid);
+        let past = other.query.rid.wrapping_sub(self.query.rid);
         let (first, next, past) = if past <= MAP {
             (self, other, past)
         } else {
-            (other, self, self.rid.wrapping_sub(other.rid))
+            (other, self, self.query.rid.wrapping_sub(other.query.rid))
         };
         let before = past.checked_sub(1).filter(|&before| before < MAP)?;
         if next.first_told() {
@@ -277,14 +301,14 @@ impl FinalHold {
         if self.has_map() {
             let at = past.trailing_zeros().wrapping_shr(1);
             let left = past.wrapping_shr(at.wrapping_mul(2));
-            self.rid = self.rid.wrapping_add(at).wrapping_add(1);
+            self.query.rid = self.query.rid.wrapping_add(at).wrapping_add(1);
             if let Some(went) = Went::of_map(left & 0b11) {
                 self.marks.set_went(went);
             }
             let left = left.wrapping_shr(2);
             self.set_past(left, left != 0);
         } else {
-            self.rid = self.rid.wrapping_add(1);
+            self.query.rid = self.query.rid.wrapping_add(1);
             self.set_past(past.saturating_sub(1), false);
         }
         self.marks.set(Marks::FIRST_TOLD, false);
@@ -461,8 +485,7 @@ pub struct RowAnswer {
 /// it goes and its QoS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UnsentFinal {
-    generation: u32,
-    rid: RequestId,
+    query: LinkQuery,
     at: u16,
     qos: QosLevel,
     /// The Err that leaves before it.
@@ -486,8 +509,7 @@ impl UnsentFinal {
     /// with, and the address of a reply it holds for its link's room.
     pub fn of(generation: u64, rid: RequestId, at: usize, qos: QosLevel) -> Self {
         Self {
-            generation: generation_key(generation),
-            rid,
+            query: LinkQuery::of(generation, rid),
             at: u16::try_from(at).unwrap_or(u16::MAX),
             qos,
             behind: ErrFirst::Nothing,
@@ -532,17 +554,17 @@ impl UnsentFinal {
 
     /// Whether `other` ends or answers the same query: the same link, request id and place.
     pub const fn same_query(&self, other: &Self) -> bool {
-        self.generation == other.generation && self.rid == other.rid && self.at == other.at
+        self.query.is(&other.query) && self.at == other.at
     }
 
     /// Whether `other` goes over the same link as this: the same place and link generation.
     pub const fn same_link(&self, other: &Self) -> bool {
-        self.generation == other.generation && self.at == other.at
+        self.query.generation == other.query.generation && self.at == other.at
     }
 
     /// The request id of the query the Final ends.
     pub const fn rid(&self) -> RequestId {
-        self.rid
+        self.query.rid
     }
 
     /// The QoS of the Final.
@@ -558,7 +580,7 @@ impl UnsentFinal {
     /// Whether the query came on the link of `generation`, as far as a row tells it
     /// (`generation_key`): a place that holds a link of another generation never asked it.
     pub const fn is_of(&self, generation: u64) -> bool {
-        self.generation == generation_key(generation)
+        self.query.generation == generation_key(generation)
     }
 }
 
@@ -851,14 +873,14 @@ impl<P: Storage> FinalHolds<P> {
     fn at(&self, generation: u64, rid: RequestId) -> Option<usize> {
         self.holds
             .iter()
-            .position(|h| h.is_live() && h.generation == generation_key(generation) && h.rid == rid)
+            .position(|h| h.is_live() && h.query.is(&LinkQuery::of(generation, rid)))
     }
 
     /// The row of `rid` on link `generation`, while its Final has not begun to leave.
     fn row(&mut self, generation: u64, rid: RequestId) -> Option<&mut FinalHold> {
         self.holds
             .iter_mut()
-            .find(|h| h.is_live() && h.generation == generation_key(generation) && h.rid == rid)
+            .find(|h| h.is_live() && h.query.is(&LinkQuery::of(generation, rid)))
     }
 
     /// The Request `rid` of link `generation` arrives at place `at` of its engine, before any
@@ -895,8 +917,7 @@ impl<P: Storage> FinalHolds<P> {
         // stage of a peer's) no row is taken, as where every row is.
         let taken = self.admits_query()
             && self.put(FinalHold {
-                generation: generation_key(generation),
-                rid,
+                query: LinkQuery::of(generation, rid),
                 at: u16::try_from(at).unwrap_or(u16::MAX),
                 holds: 1,
                 keeps: 0,
@@ -986,8 +1007,7 @@ impl<P: Storage> FinalHolds<P> {
             ErrFirst::Cut => Went::Cut,
         });
         let end = FinalHold {
-            generation: of.generation,
-            rid: of.rid,
+            query: of.query,
             at: of.at,
             holds: 0,
             keeps: 0,
@@ -1228,7 +1248,7 @@ impl<P: Storage> FinalHolds<P> {
         let mut lost = 0u32;
         for refused in self.refused_replies.iter_mut() {
             let row = self.holds.get(usize::from(refused.row));
-            if row.is_some_and(|row| row.generation == generation_key(generation)) {
+            if row.is_some_and(|row| row.query.generation == generation_key(generation)) {
                 lost = lost.saturating_add(refused.unsaid());
                 refused.unsaid = 0;
             }
@@ -1277,7 +1297,7 @@ impl<P: Storage> FinalHolds<P> {
         let Some(row) = self.holds.get_mut(at) else {
             return;
         };
-        let past = of.rid.wrapping_sub(row.rid);
+        let past = of.query.rid.wrapping_sub(row.query.rid);
         let own = row.marks.went();
         if row.past() > 0 && (row.has_map() || own == Went::Whole) {
             if let Some(map) = row.map() {
@@ -1293,13 +1313,19 @@ impl<P: Storage> FinalHolds<P> {
             } else if parts {
                 let run = |rid: RequestId, past: u32| {
                     let past = u16::try_from(past.checked_sub(1)?).ok()?;
-                    let mut run = FinalHold { rid, ..*row };
+                    let mut run = FinalHold {
+                        query: LinkQuery { rid, ..row.query },
+                        ..*row
+                    };
                     run.set_past(past, false);
                     Some(run)
                 };
                 let left = u32::from(row.past()).saturating_sub(past);
-                let runs = [run(row.rid, past), run(of.rid.wrapping_add(1), left)];
-                row.rid = of.rid;
+                let runs = [
+                    run(row.query.rid, past),
+                    run(of.query.rid.wrapping_add(1), left),
+                ];
+                row.query.rid = of.query.rid;
                 row.set_past(0, false);
                 row.marks.set_went(Went::Short);
                 for run in runs.into_iter().flatten() {
@@ -1337,7 +1363,7 @@ impl<P: Storage> FinalHolds<P> {
     /// Whether the query `of` names lost a reply its program was told went (`Self::fall_short`).
     pub fn is_short(&self, of: &UnsentFinal) -> bool {
         self.holds.iter().any(|row| {
-            let past = of.rid.wrapping_sub(row.rid);
+            let past = of.query.rid.wrapping_sub(row.query.rid);
             row.answers(of) && row.went_at(past).is_some_and(|went| went >= Went::Short)
         })
     }
@@ -1377,7 +1403,7 @@ impl<P: Storage> FinalHolds<P> {
         for row in self
             .holds
             .iter_mut()
-            .filter(|row| row.generation == generation_key(generation))
+            .filter(|row| row.query.generation == generation_key(generation))
         {
             if lost && row.marks.has(Marks::HELD) {
                 row.marks.set_went(row.marks.went().max(Went::Short));
@@ -1437,7 +1463,7 @@ impl<P: Storage> FinalHolds<P> {
     pub fn has_row(&self, generation: u64, rid: RequestId) -> bool {
         self.holds
             .iter()
-            .any(|h| h.stands_for(generation_key(generation), rid))
+            .any(|h| h.stands_for(LinkQuery::of(generation, rid)))
     }
 
     /// The query of `rid` on link `generation` owes its Final, of `qos`: it leaves when the last
@@ -1594,10 +1620,10 @@ impl<P: Storage> FinalHolds<P> {
         while let Some(at) = self
             .holds
             .iter()
-            .position(|h| !h.is_live() && h.generation == generation_key(generation))
+            .position(|h| !h.is_live() && h.query.generation == generation_key(generation))
         {
             if let Some(row) = self.holds.get(at) {
-                send(row.rid, row.owed().unwrap_or(QosLevel::DEFAULT));
+                send(row.query.rid, row.owed().unwrap_or(QosLevel::DEFAULT));
             }
             if !self.end_goes(at) {
                 break;
@@ -1660,8 +1686,7 @@ impl<P: Storage> FinalHolds<P> {
         self.owed()
             .find(|h| usize::from(h.at) == at)
             .map(|row| UnsentFinal {
-                generation: row.generation,
-                rid: row.rid,
+                query: row.query,
                 at: row.at,
                 qos: row.owed().unwrap_or(QosLevel::DEFAULT),
                 behind: if row.marks.went() == Went::Unasked && !row.first_told() {
@@ -1697,7 +1722,7 @@ impl<P: Storage> FinalHolds<P> {
         let row = self
             .holds
             .iter()
-            .position(|h| !h.is_live() && h.generation == unsent.generation && h.rid == unsent.rid);
+            .position(|h| !h.is_live() && h.query.is(&unsent.query));
         row.is_some_and(|row| self.end_goes(row))
     }
 

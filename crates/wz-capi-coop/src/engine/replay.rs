@@ -3777,6 +3777,7 @@ pub(super) fn entity_kind(table: DeclaredTable) -> Option<DeclaredKind> {
 /// What a group member's Interest asks of the session's declarations (`answer_member`): the kinds
 /// it names, and the key it restricts them to, `None` for every key.
 #[cfg(feature = "group")]
+#[derive(Clone, Copy)]
 pub(super) struct MemberAsk<'k> {
     pub(super) id: u64,
     pub(super) keyexprs: bool,
@@ -3798,6 +3799,16 @@ impl MemberAsk<'_> {
             tokens: false,
             ..self
         }
+    }
+
+    /// The kinds it asks for, the bits of `InterestKinds`.
+    #[cfg(feature = "interest-answer")]
+    pub(super) fn kinds(&self) -> u8 {
+        let kind = |asked, kind: InterestKinds| if asked { kind.bits() } else { 0 };
+        kind(self.keyexprs, InterestKinds::KEYEXPRS)
+            | kind(self.subscribers, InterestKinds::SUBSCRIBERS)
+            | kind(self.queryables, InterestKinds::QUERYABLES)
+            | kind(self.tokens, InterestKinds::TOKENS)
     }
 
     /// Whether `key` meets the key it asks about.

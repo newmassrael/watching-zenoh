@@ -239,8 +239,8 @@ fn a_tokens_end_is_no_token_come_alive_to_a_member_that_never_held_it() {
 /// Members that open together, at once or some turns apart, each asking the group for what stands,
 /// say the JOIN a member opens with and one for each that opens after it at the most, so eight at one
 /// time say sixty-four at the very most, and never one for each ask; at rest the beats alone, however many
-/// the members. A member asks again, once, at the next beat of one that opened after it asked, which
-/// heard nothing of that ask; the last to open asks once. The CONTROL is every member's token told to
+/// the members. One member asks again at the next beat of one that opened after it asked, which heard
+/// nothing of that ask, and those that hear it ask take the ask as their own. The CONTROL is every member's token told to
 /// each member. Turned red by a JOIN ahead of every answer (`DirectSink::answer_member`), for every
 /// member met at each of its JOINs (`DirectSink::answer_arrival`), or for one that answered it
 /// (`JoinDebt::answered_by`). Run under each seed of `SEEDS`.
@@ -284,9 +284,11 @@ fn members_that_open_together_say_no_join_for_each_ask() {
             let asks: Vec<usize> = (1..=count)
                 .map(|member| asks_of(&network, member))
                 .collect();
-            let mut expected = vec![2; usize::from(count)];
-            expected[usize::from(count) - 1] = 1;
-            assert_eq!(asks, expected, "{count} members {apart_ms} ms apart");
+            let again: usize = asks.iter().map(|asks| asks - 1).sum();
+            assert!(
+                (1..=2).contains(&again),
+                "{count} members {apart_ms} ms apart: {asks:?}"
+            );
             for (at, session) in members.iter().enumerate() {
                 let (_row, heard) = watch(session);
                 let others = usize::from(count) - 1;
@@ -358,11 +360,403 @@ fn an_ask_made_again_takes_no_join_ahead() {
             let asks: Vec<usize> = (1..=COUNT)
                 .map(|member| asks_of(&network, member))
                 .collect();
-            assert!(asks[0] > 1, "CONTROL: {asks:?}, a lease of {lease_ms} ms");
+            assert!(
+                asks.iter().any(|asks| *asks > 1),
+                "CONTROL: {asks:?}, a lease of {lease_ms} ms"
+            );
             for session in &members {
                 SessionDrive::close(&**session);
             }
         }
+    });
+}
+
+/// How the members of [`carried`] come to stand together.
+#[cfg(feature = "push")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Comes {
+    /// All at one time.
+    Together,
+    /// One 100 ms after another.
+    Apart,
+    /// Half of them once the others stood.
+    Late,
+    /// One heard nothing of the others, nor they of it, for longer than a lease.
+    Returned,
+}
+
+/// What a scene of [`carried`] is.
+#[cfg(feature = "push")]
+#[derive(Clone, Copy, Debug)]
+struct Crowd {
+    count: u8,
+    comes: Comes,
+    /// Each member holds a token and a liveliness subscriber beside its subscriber.
+    alive: bool,
+    /// One datagram of so many is lost, 0 for none.
+    loses: u64,
+    /// How long the members stand before each puts a value, and after.
+    stands_ms: u64,
+}
+
+#[cfg(feature = "push")]
+impl Crowd {
+    const fn of(count: u8, comes: Comes) -> Self {
+        Self {
+            count,
+            comes,
+            alive: true,
+            loses: 0,
+            stands_ms: 3_000,
+        }
+    }
+}
+
+/// What a group carried in a while.
+#[cfg(feature = "push")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Carried {
+    datagrams: usize,
+    joins: usize,
+    /// The Interests that ask, and those that end one.
+    asks: usize,
+    ends: usize,
+    /// The declarations, and the ends of answers.
+    declares: usize,
+    finals: usize,
+    values: usize,
+    /// How many the members' sockets had no room for.
+    dropped: usize,
+    /// How many tokens and how many values of the others the members heard nothing of.
+    unheard: (usize, usize),
+}
+
+/// What the members of `crowd`, a subscriber each, carry from where they come to stand together to
+/// [`Crowd::stands_ms`] after each put a value.
+#[cfg(feature = "push")]
+fn carried(seed: u64, crowd: Crowd) -> Carried {
+    use super::group_stack::Fate;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::sink::SampleRef;
+    const JOIN_MS: u64 = 2_500;
+    /// What a socket holds where nothing asks for more (`net.core.rmem_default`).
+    const SOCKET_BYTES: usize = 212_992;
+    let Crowd { count, comes, .. } = crowd;
+    let turns = Turns::new(seed);
+    let network = Arc::new(Network::default());
+    network.keeps.store(true, Ordering::SeqCst);
+    network.socket_bytes.store(SOCKET_BYTES, Ordering::SeqCst);
+    if crowd.loses != 0 {
+        let mut drawn = seed;
+        *network.fate.lock().unwrap() = Some(Box::new(move || {
+            drawn = drawn.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+            if (drawn >> 33).is_multiple_of(crowd.loses) {
+                Fate::Lost
+            } else {
+                Fate::Carried
+            }
+        }));
+    }
+    let heard: Arc<Mutex<std::collections::HashSet<(u8, String)>>> = Arc::default();
+    let opens = |member: u8| {
+        let mut config = member_config(member, GROUP);
+        config.groups[0].profile.join_interval_ms = JOIN_MS;
+        let session = turns.open(&network, member, config).expect("it joins");
+        let declares = |key: &str, ask| {
+            session
+                .declare_entity_on_wire(key, WireKey::literal(), None, ask)
+                .expect("a session with ids left declares");
+        };
+        let into = Arc::clone(&heard);
+        let values = wz_capi_port::SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            (into.lock().unwrap()).insert((member, sample.keyexpr.to_owned()));
+        });
+        declares(
+            "demo/value/**",
+            ListenerAsk::subscriber(Locality::Any, values),
+        );
+        if crowd.alive {
+            let into = Arc::clone(&heard);
+            let alive = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                (into.lock().unwrap()).insert((member, sample.keyexpr.to_owned()));
+            });
+            declares(
+                "demo/alive/**",
+                ListenerAsk::liveliness_subscriber(true, alive),
+            );
+            declares(&key_of(member), ListenerAsk::token(()));
+        }
+        if comes == Comes::Apart {
+            turns.for_ms(100);
+        }
+        session
+    };
+    let mut members: Vec<_> = Vec::new();
+    let first = match comes {
+        Comes::Late => count / 2,
+        Comes::Returned => count,
+        Comes::Together | Comes::Apart => 0,
+    };
+    if first != 0 {
+        members.extend((1..=first).map(opens));
+        turns.for_ms(3 * JOIN_MS);
+    }
+    if comes == Comes::Returned {
+        let cut = (2..=count).flat_map(|other| [(1, other), (other, 1)]);
+        *network.unheard.lock().unwrap() = cut.collect();
+        turns.for_ms(11_000);
+        network.unheard.lock().unwrap().clear();
+    }
+    let since = network.datagrams.lock().unwrap().len();
+    network.dropped.store(0, Ordering::SeqCst);
+    members.extend((first + 1..=count).map(opens));
+    let value_of = |member: u8| format!("demo/value/{member}");
+    turns.for_ms(crowd.stands_ms);
+    for (session, member) in members.iter().zip(1..) {
+        session
+            .publish_on_wire_all(
+                &value_of(member),
+                &WireKey::literal(),
+                b"said",
+                &wz_session_core::publish_options::PublishOptions::put(),
+            )
+            .expect("a put the group carries");
+    }
+    turns.for_ms(crowd.stands_ms);
+    let mut carried = Carried {
+        dropped: network.dropped.load(Ordering::SeqCst),
+        ..Carried::default()
+    };
+    for (_, datagram) in &network.datagrams.lock().unwrap()[since..] {
+        carried.datagrams += 1;
+        walk_datagram(datagram, |message| {
+            let of = match message {
+                None => &mut carried.joins,
+                Some(NetworkMessage::Interest(asked)) if asked.c() || asked.f() => {
+                    &mut carried.asks
+                }
+                Some(NetworkMessage::Interest(_)) => &mut carried.ends,
+                Some(NetworkMessage::Declare(declare)) => match &declare.body {
+                    DeclareVariantIn::CodecZenohDeclFinal(_) => &mut carried.finals,
+                    _ => &mut carried.declares,
+                },
+                Some(_) => &mut carried.values,
+            };
+            *of += 1;
+        });
+    }
+    let heard = heard.lock().unwrap();
+    for by in 1..=count {
+        for of in (1..=count).filter(|of| *of != by) {
+            let hears = |key: String| heard.contains(&(by, key));
+            carried.unheard.0 += usize::from(crowd.alive && !hears(key_of(of)));
+            carried.unheard.1 += usize::from(!hears(value_of(of)));
+        }
+    }
+    for session in &members {
+        SessionDrive::close(&**session);
+    }
+    carried
+}
+
+/// A group carries no more, as its members come and each puts once, than twice what one carried whose
+/// members asked it once each and no more, and no socket of the size a host gives overflows: one
+/// member asks for all that want what stands and each answers all that ask meanwhile together.
+/// Every token and value is heard; where datagrams are lost, the asks for what they bore go with the
+/// number of the members. The CONTROL is the members' own values. Turned red by a member
+/// that takes no other's ask as its own (`MulticastDispatcher::takes_anothers`), by an ask at each JOIN
+/// of a member that lost some (`NextAsk::pause_ms`), or by an answer to each ask
+/// (`GroupNotes::keep_asked`). Run under each seed of `SEEDS`.
+#[cfg(feature = "push")]
+#[test]
+fn what_a_group_carries_as_its_members_come_goes_with_their_number() {
+    each_seed(|seed| {
+        for count in [2, 10, 20] {
+            for comes in [Comes::Together, Comes::Apart, Comes::Late, Comes::Returned] {
+                for loses in [0, 20] {
+                    // What is lost is asked for again by the lease, 10 s of it.
+                    let crowd = Crowd {
+                        loses,
+                        stands_ms: if loses == 0 { 3_000 } else { 8_500 },
+                        ..Crowd::of(count, comes)
+                    };
+                    holds(crowd, &carried(seed, crowd));
+                }
+            }
+        }
+    });
+}
+
+/// [`what_a_group_carries_as_its_members_come_goes_with_their_number`] of as many members as the
+/// largest groups have, and of members that stand together for 17 s with a token each and with none:
+/// what they carry ends once they know each other.
+#[cfg(feature = "push")]
+#[test]
+fn what_a_crowd_carries_ends_once_its_members_know_each_other() {
+    const SEED: u64 = 0x5eed_0001;
+    for (count, comes) in [
+        (33, Comes::Together),
+        (33, Comes::Apart),
+        (33, Comes::Late),
+        (64, Comes::Apart),
+    ] {
+        let crowd = Crowd::of(count, comes);
+        holds(crowd, &carried(SEED, crowd));
+    }
+    for count in [10, 20, 33, 64] {
+        // Of sixty-four that open at one time each socket drops most of what they say first.
+        for alive in [false, true].into_iter().skip(usize::from(count == 64)) {
+            let crowd = Crowd {
+                alive,
+                stands_ms: 8_500,
+                ..Crowd::of(count, Comes::Together)
+            };
+            holds(crowd, &carried(SEED, crowd));
+        }
+    }
+}
+
+/// Assert that `carried` is no more than the members of `crowd` are to carry.
+#[cfg(feature = "push")]
+fn holds(crowd: Crowd, carried: &Carried) {
+    let members = usize::from(crowd.count);
+    let lossless = crowd.loses == 0;
+    // Twice what members of one subscriber each carried in 17 s before any asked again, and twice
+    // what they did with a sign of life each second, which leaves room for what is lost.
+    let most = match (crowd.count, lossless) {
+        (0..=2, _) => 60,
+        (3..=10, true) => 360,
+        (3..=10, false) => 908,
+        (11..=20, true) => 1_120,
+        (11..=20, false) => 2_210,
+        (21..=33, _) => 2_706,
+        _ => usize::MAX,
+    };
+    assert!(carried.datagrams <= most, "{crowd:?}: {carried:?}");
+    // One that loses the answers asks on by the lease, whichever the number of the members.
+    let asks = if lossless {
+        3 * members
+    } else {
+        6 * members + 8
+    };
+    assert!(carried.asks <= asks, "{crowd:?}: {carried:?}");
+    if lossless {
+        assert_eq!(carried.unheard, (0, 0), "{crowd:?}: {carried:?}");
+    }
+    // A JOIN for each member that opens after it is more than the socket holds of more members.
+    if members <= 20 {
+        assert_eq!(carried.dropped, 0, "{crowd:?}: {carried:?}");
+    }
+    assert_eq!(carried.values, members, "CONTROL: {crowd:?}: {carried:?}");
+}
+
+/// Nodes that ask a group on and on, whatever the others ask, as a zenoh-pico peer does, are each
+/// answered by its end, and a member says what stands to those that ask at one time in two datagrams,
+/// to the first and to all the others. The CONTROL is each node's ends. Turned red by an answer that
+/// waits for no other ask (`GroupNotes::answers_apart_ms`). Run under each seed of `SEEDS`.
+#[cfg(feature = "interest-answer")]
+#[test]
+fn nodes_that_ask_on_and_on_are_answered_together() {
+    const MEMBERS: u8 = 6;
+    const NODES: [u8; 4] = [0x71, 0x72, 0x73, 0x74];
+    const ROUNDS: u64 = 25;
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        network.keeps.store(true, Ordering::SeqCst);
+        let members = open_members(&turns, &network, MEMBERS, 0, 600_000);
+        turns.for_ms(1_000);
+        for member in 1..=MEMBERS {
+            for node in NODES {
+                hand_in(&network, member, node, &beacon(node));
+            }
+        }
+        turns.for_ms(1_000);
+        let since = network.datagrams.lock().unwrap().len();
+        for round in 0..ROUNDS {
+            for node in NODES {
+                let asked = build_interest_exact(
+                    u64::from(node),
+                    InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES,
+                    true,
+                    false,
+                    None,
+                )
+                .expect("an Interest");
+                let frame = encode_frame_with_interest(round, asked, true);
+                for member in 1..=MEMBERS {
+                    hand_in(&network, member, node, &frame);
+                }
+            }
+            turns.for_ms(100);
+        }
+        let mut ends = 0;
+        let mut answers = 0;
+        for (_, datagram) in &network.datagrams.lock().unwrap()[since..] {
+            let before = ends;
+            walk_datagram(datagram, |message| {
+                if let Some(NetworkMessage::Declare(declare)) = message {
+                    let of_node = (declare.interest_id.as_option())
+                        .is_some_and(|id| NODES.iter().any(|node| u64::from(*node) == *id));
+                    let is_end = matches!(&declare.body, DeclareVariantIn::CodecZenohDeclFinal(_));
+                    ends += usize::from(of_node && is_end);
+                }
+            });
+            answers += usize::from(ends != before);
+        }
+        let rounds = ROUNDS as usize * usize::from(MEMBERS);
+        assert_eq!(ends, rounds * NODES.len(), "CONTROL: each is answered");
+        assert!(
+            answers <= 2 * rounds,
+            "{answers} answers to {rounds} rounds"
+        );
+        for session in &members {
+            SessionDrive::close(&**session);
+        }
+    });
+}
+
+/// The first get of a node that joins a group its members stand in ends in one turn in a group of two,
+/// and in one of twenty once the members' last answer, to what the node asked as it joined, is as long
+/// ago as they keep two apart. Turned red by a get that waits as an ask for what is owed does
+/// (`NextAsk::apart_ms`), or by answers that lie further apart (`GroupNotes::answers_apart_ms`). Run under each seed of `SEEDS`.
+#[cfg(all(feature = "query", feature = "queryable", feature = "interest-answer"))]
+#[test]
+fn a_late_nodes_first_get_is_answered_soon_in_a_group_of_many() {
+    /// How long the members of the largest group keep two answers apart, and a look and the way there
+    /// and back.
+    const MOST_MS: u64 = 16 + 3 * TURN_MS;
+    each_seed(|seed| {
+        let took = [1, 9, 19].map(|count| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            network.keeps.store(true, Ordering::SeqCst);
+            let members = open_members(&turns, &network, count, 0, 2_500);
+            turns.for_ms(3_000);
+            let node = turns
+                .open(&network, count + 1, member_config(count + 1, GROUP))
+                .expect("the node joins");
+            // It meets them all in the millisecond it joins in.
+            turns.turn_of(128, 0);
+            let heard = get(&node, "demo/alive/**", wz_capi_port::GetOf::tokens(3_000));
+            let mut took = 0;
+            while !heard.lock().unwrap().1 && took < 1_000 {
+                turns.turn();
+                took += 1;
+            }
+            assert_eq!(
+                heard.lock().unwrap().0.len(),
+                usize::from(count),
+                "every token"
+            );
+            for session in members.iter().chain([&node]) {
+                SessionDrive::close(&**session);
+            }
+            took
+        });
+        assert_eq!(took[0], 1, "in a group of two");
+        let most = MOST_MS.div_ceil(TURN_MS);
+        assert!(took.iter().all(|turns| *turns <= most), "turns {took:?}");
     });
 }
 
@@ -923,8 +1317,9 @@ fn members_that_open_anew_again_and_again_are_met_with_one_join_an_interval() {
                 // Of every ask, as each names the one id: whole answers behind the last JOIN, and
                 // behind one before it where that left as the node opened.
                 for told in [&stock.tokens, &stock.ends] {
+                    let told: Vec<_> = told.iter().filter(|(id, _)| *id == 1).collect();
                     let whole = !told.is_empty() && told.len() % STOCKS.len() == 0;
-                    assert!(whole && told.iter().all(|said| *said == (1, 1)), "{told:?}");
+                    assert!(whole && told.iter().all(|said| said.1 == 1), "{told:?}");
                 }
             }
 

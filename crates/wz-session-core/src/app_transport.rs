@@ -74,6 +74,7 @@ use crate::limits::SessionLimits;
 // The links of a session share the transport, and the count of its holds needs atomic pointers.
 #[cfg(target_has_atomic = "ptr")]
 use crate::program_storage::StorageHold;
+use crate::transport_refusal::LinkOpenError;
 
 /// The program's side of a transport: what the session calls. Each call is made with no lock of
 /// the transport held, from a thread of the session's whose link it is for: the drive thread alone
@@ -901,14 +902,14 @@ impl AppTransport {
     /// engine names it: a port then holds every locator it is handed in a row of
     /// [`AppLinkKind::LONGEST_LOCATOR`] bytes.
     pub fn begin_open(&self, kind: AppLinkKind, locator: &str, queue: Quota) -> LinkHandle {
-        // Never refused: only a lender's rows run out.
+        // Refused by a heap with no room alone, with the handle of no link.
         self.open_in(kind, locator, queue, None, CallsAt::NOBODY, 0)
             .unwrap_or_default()
     }
 
     /// [`Self::begin_open`], in a row of `lender`'s for a link of a session that lent the table
-    /// some ([`HeldTable::reserve_open_lent`]): `None`, with the program not asked, when every
-    /// one of them holds a link. For a session driven on the thread whose word is `drive`, 0 for one
+    /// some ([`HeldTable::reserve_open_lent`]): refused, with the program not asked, when every
+    /// one of them holds a link and when the heap has no room for it. For a session driven on the thread whose word is `drive`, 0 for one
     /// the library drives, an open on any other is refused, the program not asked.
     fn open_in(
         &self,
@@ -918,7 +919,7 @@ impl AppTransport {
         lender: Option<Lender>,
         calls_at: CallsAt,
         drive: usize,
-    ) -> Option<LinkHandle> {
+    ) -> Result<LinkHandle, LinkOpenError> {
         // What a call of the program's left for the library to let go of, where no session's step
         // settles: a row this open takes may lie in a run that one retired.
         if ONE_THREAD_LETS_GO {
@@ -935,10 +936,10 @@ impl AppTransport {
                 table.drive_on(handle, drive);
             }
             self.called();
-            Some(handle)
+            Ok(handle)
         })?;
         self.ask_open(handle, kind, locator, drive == 0 || drive == caller);
-        Some(handle)
+        Ok(handle)
     }
 
     /// Ask the program to open `handle`, whose row holds what it says meanwhile, and keep what it
@@ -1209,9 +1210,14 @@ impl SessionTransport {
     }
 
     /// [`AppTransport::begin_open`] of a link held to the session's bound, in a row of the
-    /// session's where it lent the table some ([`Self::lend_rows`]): `None`, the program not
-    /// asked, when every one of them holds a link.
-    pub fn begin_open(&self, kind: AppLinkKind, locator: &str) -> Option<LinkHandle> {
+    /// session's where it lent the table some ([`Self::lend_rows`]): refused, the program not
+    /// asked, as exhausted when every one of them holds a link and as out of memory when the heap has
+    /// no room for it.
+    pub fn begin_open(
+        &self,
+        kind: AppLinkKind,
+        locator: &str,
+    ) -> Result<LinkHandle, LinkOpenError> {
         self.transport.open_in(
             kind,
             locator,
@@ -1375,7 +1381,7 @@ mod tests {
             .expect("the lent row");
         assert_eq!(
             session.begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.2:7447"),
-            None,
+            Err(LinkOpenError::Exhausted),
             "no row left"
         );
         assert_eq!(
@@ -1598,7 +1604,7 @@ mod tests {
         );
         assert_eq!(
             second.begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.3:7447"),
-            None,
+            Err(LinkOpenError::Exhausted),
             "the closed session's row is not the other session's to take"
         );
         let later = heap
@@ -1647,7 +1653,7 @@ mod tests {
         assert_eq!(session.rows, None);
         assert!(session
             .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
-            .is_some());
+            .is_ok());
     }
 
     /// The transport tells which links have something to read, however often it is asked, until

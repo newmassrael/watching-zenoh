@@ -1336,6 +1336,32 @@ impl<E> StatementsOf<E> {
 }
 
 impl LinkStatements {
+    /// These statements again, or `None` where the heap has no room for them.
+    pub fn try_copy(&self) -> Option<Self> {
+        let mut copy = Self::new();
+        copy.links.try_reserve_exact(self.links.len()).ok()?;
+        for (locator, settings) in &self.links {
+            copy.links.push((owned(locator)?, *settings));
+        }
+        copy.nodes.try_reserve_exact(self.nodes.len()).ok()?;
+        copy.nodes.extend_from_slice(&self.nodes);
+        copy.paths.try_reserve_exact(self.paths.len()).ok()?;
+        for path in &self.paths {
+            let mut members = Vec::new();
+            members.try_reserve_exact(path.members.len()).ok()?;
+            for member in &path.members {
+                members.push(owned(member)?);
+            }
+            copy.paths.push(PathOf {
+                name: owned(&path.name)?,
+                members,
+                settings: path.settings,
+                tasks: path.tasks,
+            });
+        }
+        Some(copy)
+    }
+
     /// State `settings` for the link to `locator`, in place of whatever was stated for it before,
     /// once every member is judged ([`LinkSettings::judged`]). A refused statement leaves the
     /// statements as they were, the earlier one for `locator` included; so does a heap with no

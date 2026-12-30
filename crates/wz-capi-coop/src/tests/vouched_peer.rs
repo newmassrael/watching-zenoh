@@ -232,7 +232,7 @@ impl Shows {
             let node = u128::from_le_bytes(node.to_padded());
             return OpenKeyIds::new(KeyIdsAtOpen {
                 ids: Some(dictionary()),
-                holders: ListHolders::new(vec![node]),
+                holders: ListHolders::new(vec![node]).expect("the heap has room"),
                 ..KeyIdsAtOpen::default()
             });
         }
