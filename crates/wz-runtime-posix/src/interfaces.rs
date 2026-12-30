@@ -3015,18 +3015,19 @@ mod adapter_table_tests {
     }
 
     /// Each adapter of this host that is up is found by its `AdapterName`, by its first address of
-    /// each family, the index of one that holds an IPv6 address the one that address finds; a name
-    /// no adapter has is not found. Turned red by a table read for one family, an index of another
-    /// adapter, or a status read wrong.
+    /// each family with the index the family has there, by which the system finds that address's own
+    /// row; the index of one that holds an IPv6 address is the one that address finds, and a name no
+    /// adapter has is not found. Turned red by a table read for one family, an index of the other
+    /// family or of another adapter, or a status read wrong.
     #[test]
     fn an_adapter_of_this_host_is_found_by_its_name() {
-        let mut adapters: Vec<(String, u32, Vec<IpAddr>)> = Vec::new();
+        let mut adapters: Vec<(String, [u32; 2], Vec<IpAddr>)> = Vec::new();
         assert!(
             each_adapter(u32::from(AF_UNSPEC), &mut |adapter| {
                 if adapter.up && !adapter.unicast.is_empty() {
                     adapters.push((
                         String::from_utf8_lossy(adapter.adapter_name).into_owned(),
-                        adapter.ipv6_if_index,
+                        [adapter.if_index, adapter.ipv6_if_index],
                         adapter.unicast.to_vec(),
                     ));
                 }
@@ -3034,21 +3035,27 @@ mod adapter_table_tests {
             "the adapter table is read"
         );
         assert!(!adapters.is_empty(), "the host's loopback is up");
-        for (name, index, unicast) in &adapters {
+        for (name, indices, unicast) in &adapters {
             for v6 in [false, true] {
                 let first = unicast
                     .iter()
                     .find(|address| address.is_ipv6() == v6)
                     .map(|address| MulticastInterface {
-                        index: if v6 { *index } else { 0 },
+                        index: indices[usize::from(v6)],
                         address: *address,
                     });
                 assert_eq!(interface_named(name, v6), Ok(first), "{name}");
+                #[cfg(feature = "host-multicast")]
+                if let Some(MulticastInterface { index, address }) = first {
+                    assert_ne!(index, 0, "{name}: 0 names no interface");
+                    let row = address_row(address, 0, index).map(|_| ());
+                    assert_eq!(row, Ok(()), "{name}: {address} by its index {index}");
+                }
             }
             if let Some(v6) = unicast.iter().find(|address| address.is_ipv6()) {
-                let mut indices = [0u32; 16];
-                let kept = interface_indices_of_address(*v6, &mut indices).expect("the table");
-                assert!(indices[..kept.len].contains(index), "{name} holds {v6}");
+                let mut held = [0u32; 16];
+                let kept = interface_indices_of_address(*v6, &mut held).expect("the table");
+                assert!(held[..kept.len].contains(&indices[1]), "{name} holds {v6}");
             }
         }
         assert_eq!(
