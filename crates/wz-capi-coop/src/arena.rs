@@ -2360,6 +2360,15 @@ pub struct SessionRows {
 }
 
 impl SessionRows {
+    /// Whether the links' buffers lie right past the peers' pools, whose slots lie down from them:
+    /// in a session of more than one set of face tables, one that joins a group alone among them.
+    /// The one answer the walk that lays the buffers out, the placing that moves them with the
+    /// pools, and what an open leaves waiting of them ask.
+    #[cfg(wz_links_lent)]
+    const fn buffers_follow_pools(&self) -> bool {
+        ROWS_BESIDE && self.face_sets.get() > 1
+    }
+
     /// The rows of no session, whose tables are those of one face: a vacant plan's.
     const NONE: Self = Self {
         face_sets: Count(1),
@@ -3016,10 +3025,8 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
         /// The buffers an open commits: one read into and one a link keeps a part of a batch in.
         const RX_KEPT: usize = 2;
         let rows = self.transport.link_rows();
-        let late = ROWS_BESIDE
-            && LINKS_SHARE_POOLS
-            && self.session.face_sets.get() > 1
-            && rows.rx_buffers > RX_KEPT;
+        let late =
+            LINKS_SHARE_POOLS && self.session.buffers_follow_pools() && rows.rx_buffers > RX_KEPT;
         let stride = CountedByteCells::<core::cell::Cell<bool>>::stride_for(rows.rx_len)?;
         late.then(|| {
             debug_assert!(
@@ -3390,6 +3397,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         // are asked, and refused here, under the limit's name, where they are past the build's.
         self.lent_asked(key_bytes_limit(limits));
         let faces = self.sized(shape.faces());
+        // Counted before the links' buffers, which lie by it (`SessionRows::buffers_follow_pools`).
+        self.laid.session.face_sets = self.held(places_of(faces, shape.groups));
         // The texts of the endpoints the session dials and listens on, a text a row of one table
         // each, written once when it opens and named by place after
         // (`TransportRows::endpoints_from`): one row of the plan, the two tables' spans.
@@ -3410,7 +3419,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         #[cfg(wz_links_lent)]
         {
             // Those of a session whose peers' slots meet them lie past its peers' pools, below.
-            if !(ROWS_BESIDE && faces > 1) {
+            if !self.laid.session.buffers_follow_pools() {
                 self.lay_link_buffers(links, link_bytes);
             }
         }
@@ -3535,7 +3544,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 NO_POOL_ROWS
             }
         };
-        self.laid.session.face_sets = self.held(places_of(faces, shape.groups));
         self.laid.session.dial_set = shape.dial_role();
         self.laid.session.peer_pools = PeerPoolRows {
             aliases: self.held(pools.aliases),
@@ -3576,7 +3584,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         // from there: the first buffer's page is written before any peer declares. One that dials
         // alone keeps them beside its one face's row, which its open writes with them.
         #[cfg(wz_links_lent)]
-        if ROWS_BESIDE && faces > 1 {
+        if self.laid.session.buffers_follow_pools() {
             self.lay_link_buffers(links, link_bytes);
         }
         #[cfg(feature = "queryable")]
@@ -4219,7 +4227,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         let (rx, tx) = (self.laid.transport.rx_at, self.laid.transport.tx_at);
         let into = self.page_offset(arena_at, rx);
         #[cfg(wz_face_spans)]
-        if self.laid.session.face_sets.get() > 1 {
+        if self.laid.session.buffers_follow_pools() {
             let front = self.laid.transport.first_receive_front();
             if front > LINK_PAGE {
                 return;
@@ -8108,21 +8116,37 @@ mod tests {
     /// page, wherever in its page the arena starts, so all that is written of it is one page and the
     /// slots of the peers' pools, which lie down from it, have the rest of that page; of a buffer
     /// longer than a page the front of a handshake ends there. The pools and both buffers move as
-    /// one and stay in the room the plan left. Turned red by a start of the arena left out, a room
-    /// too short, a front counted short, or pools left where they were laid.
+    /// one and stay in the room the plan left, those of a session that joins a group alone too, whose
+    /// one face counted has two sets of tables: the buffers lie right past the pools before they move
+    /// and after, so neither reaches a row beside them. Turned red by a start of the arena left out, a
+    /// room too short, a front counted short, pools left where they were laid, or buffers laid by
+    /// another count of faces than they are moved by.
     #[cfg(all(feature = "host-pages", wz_links_lent, wz_face_spans))]
     #[test]
     fn many_faces_buffers_end_their_first_front_with_a_page() {
         let policy = wz_session_core::policy::SessionPolicy::defaults();
-        let shape = PlanShape {
+        let many = PlanShape {
             max_faces: 3,
             ..PlanShape::dial_only(1, 2048, &policy)
         };
+        buffers_end_their_first_front_with_a_page(many);
+        #[cfg(feature = "group")]
+        buffers_end_their_first_front_with_a_page(PlanShape {
+            groups: 1,
+            group_batch: 1450,
+            dials: 0,
+            ..PlanShape::dial_only(1, 2048, &policy)
+        });
+    }
+
+    /// The buffers and the pools of a session of `shape` where each start of its arena places them.
+    #[cfg(all(feature = "host-pages", wz_links_lent, wz_face_spans))]
+    fn buffers_end_their_first_front_with_a_page(shape: PlanShape) {
         let laid =
             ArenaPlan::planned(shape, &SessionLimits::defaults()).expect("the build's limits");
         assert!(
             laid.session.face_sets.get() > 1,
-            "CONTROL: more than one face"
+            "CONTROL: more than one set of tables"
         );
         let (rx, tx) = (laid.transport.rx_at, laid.transport.tx_at);
         let (pools, bytes) = laid.session.pools_at();
@@ -8133,6 +8157,13 @@ mod tests {
             CELL_HEAD + LINK_HANDSHAKE_BYTES
         };
         assert!(front <= LINK_PAGE, "CONTROL: a page holds the front");
+        if SHARES_ROWS {
+            assert_eq!(
+                pools.past(bytes),
+                rx,
+                "the buffers lie right past the pools"
+            );
+        }
         for arena_at in (0..LINK_PAGE).step_by(ARENA_ALIGN) {
             let mut plan = laid.clone();
             plan.place_link_buffers(arena_at);
