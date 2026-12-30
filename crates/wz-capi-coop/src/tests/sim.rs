@@ -2719,6 +2719,26 @@ fn run_beside_stream_write() {
     });
 }
 
+/// Run what the test set beside the wakes of the owners' sets (`Sim::beside_set_wakes`), on the waking
+/// thread, with nothing of the world borrowed while it runs. A wake made meanwhile runs nothing.
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "std"
+))]
+fn run_beside_set_wake() {
+    let Some(mut beside) = WORLD.with(|world| world.beside_set_wakes.borrow_mut().take()) else {
+        return;
+    };
+    beside();
+    WORLD.with(|world| *world.beside_set_wakes.borrow_mut() = Some(beside));
+}
+
 /// Run what the test set beside the waits of a stream for its peer's input
 /// (`Sim::beside_stream_waits`), on the waiter's thread, with nothing of the world borrowed while it
 /// runs.
@@ -3170,6 +3190,17 @@ impl ReadySet for SimSet {
         if let Some(set) = self.net.state().sets.get_mut(&self.id) {
             set.woken = true;
         }
+        #[cfg(all(
+            wz_owners,
+            feature = "driven-reader",
+            feature = "listen",
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads",
+            feature = "std"
+        ))]
+        run_beside_set_wake();
     }
 
     fn wait(&self, keys: &mut [usize], _timeout_ms: u32) -> usize {
@@ -4684,6 +4715,18 @@ struct World {
     /// (`Sim::beside_stream_waits`).
     #[cfg(feature = "push")]
     beside_waits: RefCell<Option<Box<dyn FnMut()>>>,
+    /// What the test runs inside each wake of an owner's set (`Sim::beside_set_wakes`).
+    #[cfg(all(
+        wz_owners,
+        feature = "driven-reader",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "std"
+    ))]
+    beside_set_wakes: RefCell<Option<Box<dyn FnMut()>>>,
     /// Whether the seat of a team the world drives is in a turn (`Sim::hand_team`).
     #[cfg(all(
         wz_owners,
@@ -7717,6 +7760,22 @@ impl Sim {
         WORLD.with(|world| *world.beside_writes.borrow_mut() = Some(Box::new(beside)));
     }
 
+    /// Run `beside` inside each wake of an owner's set from now on, on the thread that wakes it: what
+    /// the owner does before its waker goes on, on a host whose one processor runs the owner first.
+    #[cfg(all(
+        wz_owners,
+        feature = "driven-reader",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "std"
+    ))]
+    pub(super) fn beside_set_wakes(&self, beside: impl FnMut() + 'static) {
+        WORLD.with(|world| *world.beside_set_wakes.borrow_mut() = Some(Box::new(beside)));
+    }
+
     /// Run nothing more beside the world's stream writes ([`Self::beside_stream_writes`]).
     #[cfg(any(
         all(
@@ -8636,6 +8695,17 @@ impl Drop for Sim {
                 world.beside_drop.borrow_mut().take(),
                 #[cfg(feature = "push")]
                 world.beside_waits.borrow_mut().take(),
+                #[cfg(all(
+                    wz_owners,
+                    feature = "driven-reader",
+                    feature = "listen",
+                    feature = "push",
+                    feature = "query",
+                    feature = "queryable",
+                    feature = "threads",
+                    feature = "std"
+                ))]
+                world.beside_set_wakes.borrow_mut().take(),
             )
         });
         drop(handed);
@@ -8923,6 +8993,32 @@ impl TeamSession {
     pub(super) fn driver_beside(&self) -> impl Fn() -> DrivenTurn + 'static {
         let (engine, run) = (self.engine.clone(), self.run);
         move || engine.driven_turn(run, u32::MAX, &mut Vec::new())
+    }
+
+    /// A turn of the team's one owner, made where the test calls it as the owner's thread would, with
+    /// none of the marks of the locks the calling thread holds: whether the owner then looks again
+    /// with no wait. `None` before the owner is made and inside a turn of it.
+    // Made by the tests of owned faces alone (`tests::owned_faces`), built where they are.
+    #[cfg(all(
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "std"
+    ))]
+    pub(super) fn owner_beside(&self, sim: &Sim) -> impl FnMut() -> Option<bool> + 'static {
+        let (owners, clock) = (Rc::clone(&self.owners), sim.clock());
+        move || {
+            let mut owners = owners.try_borrow_mut().ok()?;
+            let owner = owners.first_mut()?;
+            let now_us = clock.now_us();
+            let turn = || owner.turn(now_us, &mut Vec::new());
+            #[cfg(debug_assertions)]
+            wz_runtime_coop::sync::RankHeld::on_another_thread(turn);
+            #[cfg(not(debug_assertions))]
+            turn();
+            Some(owner.due_us <= now_us)
+        }
     }
 
     /// A hold of the session, for a call that closes it from inside.

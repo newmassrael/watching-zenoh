@@ -104,14 +104,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// none, whatever it still does. The task has its set hold the link as it takes the face in, as
     /// it alone does: the number of a socket its turn closed may be the new link's, and the set lets
     /// go of the ended one after that turn. Its caller holds the reader's lock,
-    /// under which `run` is the run now.
+    /// under which `run` is the run now, and wakes the task (`Session::give_owner`).
     pub(in super::super) fn give_path(&self, at: usize, on: WaitOn, run: usize) -> Option<bool> {
         let index = self.paths.read_of(self.paths.of_row(at)?)?;
         let task = self.paths.tasks.get(index)?;
         let mut held = lock(&task.held);
         let row = self.direct.get(at)?;
         let reader = held.read.reader.filter(|reader| reader.run() == run);
-        let (Some(reader), Some(set)) = (reader, held.read.set.clone()) else {
+        let Some(reader) = reader.filter(|_| held.read.set.is_some()) else {
             return Some(false);
         };
         if self.shut().is_some() {
@@ -125,8 +125,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             room: false,
             owed: true,
         });
-        drop(held);
-        set.wake();
         Some(true)
     }
 

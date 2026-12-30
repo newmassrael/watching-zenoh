@@ -700,18 +700,17 @@ fn a_link_past_the_count_its_address_states_never_comes_up() {
     });
 }
 
-/// The link an owner's turn found ended is let go of by the owner's set in that turn, so the owner is
-/// woken for the end once: the set here finds each link it holds ready at every wait, as a host's does
-/// an ended one whose socket a send still keeps open. CONTROL: the set holds the link while it is up,
-/// and the turn gave the face back. Turned red by a turn that only forgets the link its set holds
-/// (`Owned::is_of`): every wait after it ends at once. Run under each seed of `SEEDS`.
+/// What an owner of the pool holds one face of a session with, turned by the test
+/// (`PooledSession::own_pass`): its set, which finds each link it holds ready at every wait, as a
+/// host's does one whose input or end nobody takes.
 #[cfg(wz_owners)]
-#[test]
-fn an_owner_asks_once_for_a_link_that_ended() {
-    use crate::engine::owners::{Owned, OwnedRun, PooledSession, RowOwner};
-    use wz_runtime_coop::session_drive::{AnySet, ReadySet, WaitOn};
-    use wz_session_core::policy::ConcurrentReads;
+struct OwnerOfOne {
+    set: wz_runtime_coop::session_drive::AnySet,
+    mine: crate::engine::owners::OwnedRun,
+}
 
+#[cfg(wz_owners)]
+impl OwnerOfOne {
     const MEMBER: usize = 0;
     // No read task was started, so the session's run of them is its first.
     const RUN: usize = 0;
@@ -720,86 +719,161 @@ fn an_owner_asks_once_for_a_link_that_ended() {
     /// The waits an owner that asks without end is given.
     const ENOUGH: usize = 8;
 
-    /// The links held, each found ready at every wait.
-    struct AlwaysReady(Mutex<Vec<(WaitOn, usize)>>);
-    impl ReadySet for AlwaysReady {
-        fn hold(&self, on: WaitOn, key: usize, _room: bool) -> bool {
-            let mut held = self.0.lock().unwrap();
-            held.retain(|(of, _)| *of != on);
-            held.push((on, key));
-            true
+    /// The owner of `session`'s first row, its first turn of it owed.
+    fn of(session: &IpEngine) -> Self {
+        use crate::engine::owners::{Owned, OwnedRun, PooledSession, RowOwner};
+        use wz_runtime_coop::session_drive::{AnySet, ReadySet, WaitOn};
+
+        /// The links held, each with its key.
+        struct AlwaysReady(Mutex<Vec<(WaitOn, usize)>>);
+        impl ReadySet for AlwaysReady {
+            fn hold(&self, on: WaitOn, key: usize, _room: bool) -> bool {
+                let mut held = self.0.lock().unwrap();
+                held.retain(|(of, _)| *of != on);
+                held.push((on, key));
+                true
+            }
+            fn let_go(&self, on: WaitOn) {
+                self.0.lock().unwrap().retain(|(of, _)| *of != on);
+            }
+            fn wake(&self) {}
+            fn wait(&self, keys: &mut [usize], _timeout_ms: u32) -> usize {
+                let held = self.0.lock().unwrap();
+                let found = keys.iter_mut().zip(held.iter());
+                found.map(|(into, (_, key))| *into = *key).count()
+            }
         }
-        fn let_go(&self, on: WaitOn) {
-            self.0.lock().unwrap().retain(|(of, _)| *of != on);
-        }
-        fn wake(&self) {}
-        fn wait(&self, keys: &mut [usize], _timeout_ms: u32) -> usize {
-            let held = self.0.lock().unwrap();
-            let found = keys.iter_mut().zip(held.iter());
-            found.map(|(into, (_, key))| *into = *key).count()
+
+        PooledSession::owners(session).give(Self::AT, RowOwner::new(Self::MEMBER, Self::RUN));
+        Self {
+            set: AnySet::new(AlwaysReady(Mutex::default())),
+            mine: OwnedRun {
+                faces: vec![Owned {
+                    at: Self::AT,
+                    on: None,
+                    link: 0,
+                    room: false,
+                    owed: true,
+                }],
+                ..OwnedRun::default()
+            },
         }
     }
 
+    /// A turn of `session` with what the last wait found, `came`, and what the pool does of the
+    /// faces it gave back (`OwnerPool::leave`): how long the next wait may be.
+    fn turn(&mut self, session: &IpEngine, came: &[usize]) -> u32 {
+        use crate::engine::owners::PooledSession;
+
+        let (mine, set) = (&mut self.mine, &self.set);
+        let pass = PooledSession::own_pass(session, Self::MEMBER, Self::RUN, 0, mine, came, set);
+        mine.faces.retain(|owned| {
+            let gone = pass.gone.holds(owned.at);
+            if let Some(on) = owned.on.filter(|_| gone) {
+                set.let_go(on);
+            }
+            !gone
+        });
+        pass.wait_ms.expect("the run goes on")
+    }
+
+    /// Whether a wait on the set finds the face ready.
+    fn found(&self) -> bool {
+        self.set.wait(&mut [0; 2], 0) != 0
+    }
+
+    /// How many looks the owner makes at `session` until one leaves it a wait that nothing ends, at
+    /// most `ENOUGH`: `owed` says one is due now.
+    fn looks(&mut self, session: &IpEngine, mut owed: bool) -> usize {
+        let mut looks = 0;
+        while looks < Self::ENOUGH {
+            let found = self.found();
+            if !(owed || found) {
+                break;
+            }
+            looks += 1;
+            let came: &[usize] = if found { &[Self::AT] } else { &[] };
+            owed = self.turn(session, came) == 0;
+        }
+        looks
+    }
+}
+
+/// A session of the world listening for one peer, its reads concurrent, and the endpoint.
+#[cfg(wz_owners)]
+fn listener_owners_read(sim: &Sim) -> (EngineHold<IpEngine>, String) {
+    use wz_session_core::policy::ConcurrentReads;
+
+    world_listener_under(
+        sim,
+        SESSION_HOST,
+        |config| config.max_faces = 3,
+        |config| {
+            let mut policy = crate::engine::resolve_policy(config);
+            policy
+                .select_concurrent_reads(ConcurrentReads::On)
+                .expect("a build carrying concurrent-reads admits it on");
+            policy
+        },
+    )
+}
+
+/// The link an owner's turn found ended is let go of by the owner's set in that turn, so the owner is
+/// woken for the end once, though a send may still keep the link's socket open. CONTROL: the set
+/// holds the link while it is up, and the turn gave the face back. Turned red by a turn that only
+/// forgets the link its set holds (`Owned::is_of`): every wait after it ends at once. Run under each
+/// seed of `SEEDS`.
+#[cfg(wz_owners)]
+#[test]
+fn an_owner_asks_once_for_a_link_that_ended() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = world_listener_under(
-            &sim,
-            SESSION_HOST,
-            |config| config.max_faces = 3,
-            |config| {
-                let mut policy = crate::engine::resolve_policy(config);
-                policy
-                    .select_concurrent_reads(ConcurrentReads::On)
-                    .expect("a build carrying concurrent-reads admits it on");
-                policy
-            },
-        );
+        let (listener, endpoint) = listener_owners_read(&sim);
         let listener = sim.hand(listener);
         let peer = world_client(&sim, &endpoint, 3, 0xc1);
         sim.turns_until("CONTROL: the face up", || listener.faces_up() == 1);
         sim.turns_to_rest();
-        PooledSession::owners(&*listener).give(AT, RowOwner::new(MEMBER, RUN));
-        let set = AnySet::new(AlwaysReady(Mutex::default()));
-        let mut mine = OwnedRun {
-            faces: vec![Owned {
-                at: AT,
-                on: None,
-                link: 0,
-                room: false,
-                owed: true,
-            }],
-            ..OwnedRun::default()
-        };
-        // A turn, and what the pool does of the faces it gave back (`OwnerPool::leave`).
-        let mut turn = |came: &[usize]| {
-            let pass = PooledSession::own_pass(&*listener, MEMBER, RUN, 0, &mut mine, came, &set);
-            assert!(pass.wait_ms.is_some(), "the run goes on (seed {seed:#x})");
-            mine.faces.retain(|owned| {
-                let gone = pass.gone.holds(owned.at);
-                if let Some(on) = owned.on.filter(|_| gone) {
-                    set.let_go(on);
-                }
-                !gone
-            });
-            mine.faces.len()
-        };
-        let mut keys = [0usize; 2];
+        let mut owner = OwnerOfOne::of(&listener);
         for _ in 0..2 {
-            assert_eq!(turn(&[]), 1, "CONTROL: the face stays (seed {seed:#x})");
-            assert_eq!(set.wait(&mut keys, 0), 1, "CONTROL: held (seed {seed:#x})");
+            owner.turn(&listener, &[]);
+            assert!(owner.found(), "CONTROL: the set holds it (seed {seed:#x})");
         }
         drop(peer);
-        let mut asked = 0;
-        while asked < ENOUGH {
-            let found = set.wait(&mut keys, 0);
-            if found == 0 {
-                break;
-            }
-            asked += 1;
-            let left = turn(&keys[..found]);
-            assert_eq!(left, 0, "CONTROL: the turn took the end (seed {seed:#x})");
+        assert_eq!(owner.looks(&listener, false), 1, "seed {seed:#x}: looks");
+        assert!(
+            owner.mine.faces.is_empty(),
+            "CONTROL: given back ({seed:#x})"
+        );
+    });
+}
+
+/// An owner that finds a face's read slot held elsewhere looks at it once and waits, whether the
+/// face's first turn is owed it or its set held the link, which is ready at every wait: the holder
+/// runs meanwhile, on a host of one processor too. The turn after the holder let go of the slot
+/// makes the turn owed and has the set hold the link. Turned red by a turn owed that leaves no wait
+/// whoever holds the slot (`Session::owned_wait_ms`), and by a link the set holds on
+/// (`Owned::left_to_the_holder`). Run under each seed of `SEEDS`.
+#[cfg(wz_owners)]
+#[test]
+fn an_owner_looks_once_at_a_face_whose_slot_is_held() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listener_owners_read(&sim);
+        let listener = sim.hand(listener);
+        let _peer = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("CONTROL: the face up", || listener.faces_up() == 1);
+        sim.turns_to_rest();
+        let mut owner = OwnerOfOne::of(&listener);
+        for held_before in [false, true] {
+            assert_eq!(owner.found(), held_before, "CONTROL (seed {seed:#x})");
+            let looks = listener
+                .beside_held_slot(OwnerOfOne::AT, || owner.looks(&listener, !held_before))
+                .expect("the face's row");
+            assert_eq!(looks, 1, "held before: {held_before}, seed {seed:#x}");
+            assert_eq!(owner.mine.faces.len(), 1, "still its face ({seed:#x})");
+            owner.turn(&listener, &[]);
+            assert!(owner.found(), "held once the slot is free ({seed:#x})");
         }
-        assert_eq!(asked, 1, "seed {seed:#x}: waits the ended link ended");
     });
 }
 
