@@ -26,7 +26,7 @@ use crate::result::{
 };
 use crate::sized::{Out, SizedOut};
 
-/// The parts of a record: its number, the links lost, the system's number, and the code, the kind
+/// The parts of a record: its number, the links it failed on, the system's number, and the code, the kind
 /// and the slot in one.
 const PARTS: usize = 4;
 
@@ -48,7 +48,7 @@ pub(crate) struct Why {
     /// The system's own number, 0 for none.
     pub(crate) native: i32,
     /// The links and groups that did not take a write.
-    pub(crate) links_lost: u32,
+    pub(crate) links_failed: u32,
     /// The first of them, `None` where none is told.
     pub(crate) slot: Option<u8>,
 }
@@ -67,7 +67,7 @@ impl Why {
         Self {
             kind: failed.cause.kind,
             native: failed.cause.native,
-            links_lost: failed.links as u32,
+            links_failed: failed.links as u32,
             slot: failed.slot,
         }
     }
@@ -82,7 +82,7 @@ impl Why {
         Self {
             kind: refused.cause.kind,
             native: refused.cause.native,
-            links_lost: 0,
+            links_failed: 0,
             slot,
         }
     }
@@ -92,7 +92,7 @@ impl Why {
         Self {
             kind,
             native: 0,
-            links_lost: 0,
+            links_failed: 0,
             slot: None,
         }
     }
@@ -117,7 +117,7 @@ impl Failure {
         let slot = !self.why.slot.unwrap_or(u8::MAX);
         let parts = [
             self.serial,
-            self.why.links_lost,
+            self.why.links_failed,
             u32::from_ne_bytes(self.why.native.to_ne_bytes()),
             u32::from_ne_bytes([code, self.why.kind.code(), slot, 0]),
         ];
@@ -141,7 +141,7 @@ impl Failure {
                 *part = u32::from_ne_bytes(*from);
             }
         }
-        let [serial, links_lost, native, packed] = parts;
+        let [serial, links_failed, native, packed] = parts;
         let [code, kind, slot, _] = packed.to_ne_bytes();
         let slot = !slot;
         Self {
@@ -150,7 +150,7 @@ impl Failure {
             why: Why {
                 kind: LinkCauseKind::from_code(kind).unwrap_or(LinkCauseKind::Other),
                 native: i32::from_ne_bytes(native.to_ne_bytes()),
-                links_lost,
+                links_failed,
                 slot: (slot != u8::MAX).then_some(slot),
             },
         }
@@ -173,7 +173,7 @@ pub struct zext_call_cause_t {
     /// The system's own number for it, 0 for none.
     pub native: i32,
     /// The links and groups that did not take the write.
-    pub links_lost: u32,
+    pub links_failed: u32,
     /// The code the call answered, 0 where none failed.
     pub result: ZResult,
     /// `ZEXT_LINK_CAUSE_*` or `ZEXT_CAUSE_*`.
@@ -189,7 +189,7 @@ const _: () = {
     use core::mem::offset_of;
     assert!(offset_of!(zext_call_cause_t, serial) == 8);
     assert!(offset_of!(zext_call_cause_t, native) == 12);
-    assert!(offset_of!(zext_call_cause_t, links_lost) == 16);
+    assert!(offset_of!(zext_call_cause_t, links_failed) == 16);
     assert!(offset_of!(zext_call_cause_t, result) == 20);
     assert!(offset_of!(zext_call_cause_t, kind) == 21);
     assert!(offset_of!(zext_call_cause_t, slot) == 22);
@@ -210,7 +210,7 @@ impl zext_call_cause_t {
             reserved_size: [0; 8 - size_of::<usize>()],
             serial: failure.serial,
             native: failure.why.native,
-            links_lost: failure.why.links_lost,
+            links_failed: failure.why.links_failed,
             result: failure.result,
             kind: failure.why.kind.code(),
             // `ZEXT_LINK_SLOT_NONE`.
@@ -431,7 +431,7 @@ mod tests {
             let why = Why {
                 kind: LinkCauseKind::SendRoom,
                 native: 11,
-                links_lost: 1,
+                links_failed: 1,
                 slot: Some(2),
             };
             let refused = || guarded(|| because(Z_ERR_TRANSPORT_TX_FAILED, why));
@@ -502,13 +502,13 @@ mod tests {
                 write_failure::on_link(Some(5), room);
                 assert_eq!(refuse(FanoutError::HeldConduit), Z_ERR_TRANSPORT_TX_FAILED);
                 let inside = told();
-                assert_eq!((inside.links_lost, inside.slot), (1, 5));
+                assert_eq!((inside.links_failed, inside.slot), (1, 5));
             });
             write_failure::on_link(None, room);
             assert_eq!(refuse(FanoutError::LinkLost), Z_ERR_TRANSPORT_TX_FAILED);
             let told_of = told();
             assert_eq!(told_of.result, Z_ERR_TRANSPORT_TX_FAILED);
-            assert_eq!((told_of.links_lost, told_of.slot), (2, 2));
+            assert_eq!((told_of.links_failed, told_of.slot), (2, 2));
             assert_eq!(
                 (told_of.kind, told_of.native),
                 (LinkCauseKind::Reset.code(), 104)
@@ -516,10 +516,10 @@ mod tests {
 
             write_failure::on_link(Some(3), reset);
             assert_eq!(guarded(|| Z_EINVAL), Z_EINVAL);
-            assert_eq!(told().links_lost, 0, "no write's failure");
+            assert_eq!(told().links_failed, 0, "no write's failure");
             refuse(FanoutError::HeldConduit);
             let after = told();
-            assert_eq!((after.links_lost, after.slot), (0, u8::MAX));
+            assert_eq!((after.links_failed, after.slot), (0, u8::MAX));
             assert_eq!(after.kind, LinkCauseKind::SendRoom.code());
         });
     }
@@ -542,11 +542,11 @@ mod tests {
             let none = told();
             assert_eq!((none.serial, none.result), (0, 0));
             assert_eq!((none.kind, none.native), (0, 0));
-            assert_eq!((none.links_lost, none.slot), (0, u8::MAX));
+            assert_eq!((none.links_failed, none.slot), (0, u8::MAX));
             let why = Why {
                 kind: LinkCauseKind::SendRoom,
                 native: -11,
-                links_lost: 2,
+                links_failed: 2,
                 slot: Some(0),
             };
             guarded(|| because(Z_ERR_TRANSPORT_TX_FAILED, why));
@@ -556,7 +556,7 @@ mod tests {
                 (1, Z_ERR_TRANSPORT_TX_FAILED)
             );
             assert_eq!((failed.kind, failed.native), (65, -11));
-            assert_eq!((failed.links_lost, failed.slot), (2, 0));
+            assert_eq!((failed.links_failed, failed.slot), (2, 0));
             assert_eq!((failed.struct_size, failed.reserved), (24, 0));
             a_short_struct_is_refused_untouched(
                 // SAFETY: the helper's struct.
@@ -584,7 +584,7 @@ mod tests {
         };
         assert_eq!(Failure::of_words([0; WORDS]), none);
         assert_eq!(none.to_words(), [0; WORDS]);
-        for (serial, native, links_lost, slot) in [
+        for (serial, native, links_failed, slot) in [
             (1, 0, 0, None),
             (u32::MAX, i32::MIN, 1, Some(0)),
             (7, -1, u32::MAX, Some(254)),
@@ -596,7 +596,7 @@ mod tests {
                 why: Why {
                     kind: LinkCauseKind::Other,
                     native,
-                    links_lost,
+                    links_failed,
                     slot,
                 },
             };
@@ -637,7 +637,7 @@ mod tests {
             let why = Why {
                 kind: LinkCauseKind::SendRoom,
                 native: 11,
-                links_lost: 2,
+                links_failed: 2,
                 slot: Some(0),
             };
             let refuse = || guarded(|| because(Z_ERR_TRANSPORT_TX_FAILED, why));
