@@ -1365,6 +1365,29 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
         self.state.lose_batch();
     }
 
+    /// [`Self::lose_batch`] of a batch lost with the link it was to leave by: the messages it held,
+    /// each answered as sent, for the holder of that link to count lost on it.
+    #[cfg(all(
+        feature = "link-loss-count",
+        feature = "transport-batching",
+        feature = "transport-tx-lend",
+        feature = "session-unicast",
+        wz_data_send
+    ))]
+    pub(crate) fn lose_batch_with_link(&mut self) -> LostMessages {
+        let state = &mut self.state;
+        let messages = core::mem::take(&mut state.messages);
+        let lost = LostMessages {
+            all: state.loss.settled(false, messages),
+            own: 0,
+            bytes: state.len,
+            #[cfg(feature = "link-loss-detail")]
+            framed_data: state.loss.data,
+        };
+        state.lose_batch();
+        lost
+    }
+
     /// Open the batch window (zenoh-pico `zp_batch_start`): a message joins the open frame of its
     /// lane until the frame fills, an express message takes it, or the window is flushed or
     /// stopped.
@@ -1555,8 +1578,8 @@ impl PlaceState {
         {
             self.kept = None;
         }
-        // A batch forgotten went with its link's bytes, so with the link's life, whose count
-        // ends there.
+        // Counted by who lets go of it, where its link's end tells what never left
+        // (`SendPlace::lose_batch_with_link`).
         #[cfg(wz_place_loss)]
         {
             self.loss = BatchLoss::default();
@@ -7741,6 +7764,45 @@ mod tests {
         );
         assert_eq!(socket.seen().len(), 1, "CONTROL: the next batch left");
         assert_eq!(socket.lost.get(), 1, "a batch that left loses nothing");
+    }
+
+    /// A batch lost with the link it was to leave by loses every message its frame held, none of
+    /// them the answer of a push, with the bytes of that frame, and nothing is left to lose after.
+    /// The CONTROL is the same frame left to its flush, which loses as many. Turned red by a batch
+    /// forgotten with what it held (`SendPlace::lose_batch_with_link`).
+    #[cfg(all(
+        feature = "link-loss-count",
+        feature = "transport-batching",
+        feature = "transport-tx-lend",
+        feature = "session-unicast"
+    ))]
+    #[test]
+    fn lost_messages_of_a_batch_lost_with_its_link_are_all_of_its_frame() {
+        let socket = Socket::with_room(8);
+        let window = || {
+            let mut window = place(64, false);
+            window.batch_start();
+            for bytes in [b"a", b"b", b"c"] {
+                assert_eq!(
+                    push(&mut window, &socket, message(true, false), bytes),
+                    PushOutcome::Pushed
+                );
+            }
+            window
+        };
+        let mut flushed = window();
+        socket.fail.set(true);
+        assert!(flushed.flush(&socket));
+        assert_eq!(socket.lost.get(), 3, "CONTROL: the frame its link failed");
+
+        let mut left = window();
+        let held = left.batch_len();
+        let lost = left.lose_batch_with_link();
+        assert_eq!((lost.all, lost.own, lost.bytes), (3, 0, held));
+        let after = left.lose_batch_with_link();
+        assert_eq!((after.all, after.own, after.bytes), (0, 0, 0));
+        assert!(!left.flush(&socket), "nothing of it is left to send");
+        assert_eq!(socket.lost.get(), 3, "and none is counted again");
     }
 
     /// A held reply is one message, and the only one its link's read holds; a pair is two and none

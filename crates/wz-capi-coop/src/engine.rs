@@ -21860,6 +21860,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held.0.engine.transport.links.messages_lost(&held.0.faces)
     }
 
+    /// The frames the session's links lost, read as [`Self::messages_lost_on_the_books`] reads their
+    /// messages.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "session-counts",
+        wz_runtime_link_owes
+    ))]
+    pub(crate) fn frames_lost_on_the_books(&self) -> u64 {
+        let held = self.lock();
+        let totals = held.0.engine.transport.links.link_totals(&held.0.faces);
+        totals.lost_frames
+    }
+
     /// Where the link of the face at row `at` stands, as the life of its record says: what a test
     /// of a face beside the dial role's reads. `None` for a row no face holds. Read under the
     /// lock, uncounted as a take.

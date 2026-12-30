@@ -1319,6 +1319,21 @@ impl<R: SessionRuntime> LinkTx<R> {
         );
     }
 
+    /// Count `messages`, what a batch given up on this link lost. What a batch open as its link
+    /// ended held was answered as sent, and is told as never left ([`Self::count_never_left`]).
+    #[cfg(all(feature = "link-loss-count", wz_data_send))]
+    pub(crate) fn count_lost_batch(&self, messages: crate::send_place::LostMessages) {
+        let answered = messages.all.saturating_sub(messages.own);
+        if self.transport_available.is_open() || answered == 0 {
+            self.count_lost_messages(u64::from(messages.all));
+        } else {
+            self.count_lost_messages(u64::from(messages.own));
+            self.count_never_left(answered, messages.bytes as u64);
+        }
+        #[cfg(feature = "link-loss-detail")]
+        self.count_framed_data_lost(u64::from(messages.framed_data));
+    }
+
     /// Count lost what the link answered sent and dropped unwritten since this was last asked
     /// ([`BoxedLinkDriver::take_unwritten`](crate::link::BoxedLinkDriver::take_unwritten)): a link
     /// that ended with frames its wire had not taken, the messages of a put answered as sent among
