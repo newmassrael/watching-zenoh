@@ -1339,9 +1339,9 @@ impl<R: SessionRuntime> LinkTx<R> {
     /// Whether a message the calling thread sends on the link waits for the program's next step
     /// ([`crate::link::BoxedLinkDriver::left_to_step`]): one load of the link's facts where no
     /// program steps it.
-    #[cfg(all(feature = "app-link", feature = "transport-batching", wz_data_send))]
+    #[cfg(all(feature = "app-link", feature = "transport-batching"))]
     #[inline]
-    fn left_to_step(&self) -> bool {
+    pub(crate) fn left_to_step(&self) -> bool {
         self.facts().is_stepped()
             && self
                 .hold()

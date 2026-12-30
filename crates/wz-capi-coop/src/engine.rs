@@ -10765,6 +10765,16 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
         self.actions.begins_to_owe();
     }
 
+    #[cfg(feature = "app-transport")]
+    fn left_to_step(&self) -> bool {
+        self.actions.left_to_step()
+    }
+
+    #[cfg(feature = "app-transport")]
+    fn step_writes(&self) {
+        self.actions.step_writes();
+    }
+
     fn close_reason(&self) -> Option<CloseReason> {
         self.actions.close_reason()
     }

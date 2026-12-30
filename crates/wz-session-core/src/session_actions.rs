@@ -14390,6 +14390,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// Whether what the calling thread sends on the link waits for the program's next step
+    /// ([`crate::link::BoxedLinkDriver::left_to_step`]), which the link then notes that it owes.
+    #[cfg(all(feature = "app-link", feature = "transport-batching"))]
+    pub fn left_to_step(&self) -> bool {
+        self.link.tx.left_to_step()
+    }
+
     /// Send what other threads left the program's step on a link it steps
     /// ([`crate::link::BoxedLinkDriver::left_to_step`]): the batches their messages lie in, in the
     /// order of the conduits, behind what the link kept before them. Made under the hold the link's
