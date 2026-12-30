@@ -389,6 +389,29 @@ is kept, in order, since a frame is never past a batch. Once the link takes byte
 answers leave, then each kept query is handed and answered, its replies and its Final in the order
 the frame asked them.
 
+### What passes a Request kept, and what is to change
+
+A Request kept is handed after the records the same link brought behind it: a Push, a Declare, a
+Response and its Final each go as they are read. Nothing is lost, and the asker may be answered from a
+value its node put after it asked. A group and a session of datagram links alone keep no Request, so
+nothing passes one there. The header of the callbacks tells the program so
+(`crates/wz-capi-port/include/zext/handles.h`, "A QUERY MAY COME LATE").
+
+Decided: the order is to be kept, together with the new structure of the sends and not before it. The
+read then leaves the first Request that has to wait where it lies, and takes everything behind it
+off the link as bytes into the store it has now (`KeptRequests::keep_input`), as it does while a reply
+waits in a callback (section 6), so every record is handed in the order it came. To keep a Push
+alone behind the Request is not enough: a Declare, a Response or a Final would then pass that Push.
+
+- The bodies that keep a Request apart go with it: `DirectSink::keep_request`,
+  `DirectSink::keep_long` and `DirectSink::hand_kept`. No room is added.
+- A link's data and its answers wait with the Request until the link has room or that wait is spent.
+- Past one batch the read of a stream stops, as it does now for Requests alone. A datagram link of
+  a session that has streams loses what is past its socket's queue.
+- Whether two sessions that fill each other's stream still both finish where an answer owed is longer
+  than a batch is to be shown before it is built.
+  `tests::queryable::two_sessions_that_fill_each_others_stream_with_answers_both_finish` is to hold.
+
 ### The cycle that remains, and how it ends
 
 A cycle of waits needs each session's read to wait for room only the other's read makes. A
