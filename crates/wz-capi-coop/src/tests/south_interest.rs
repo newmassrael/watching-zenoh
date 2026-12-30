@@ -526,6 +526,22 @@ fn a_snapshot_whose_token_closes_the_session_is_answered_closed() {
 ))]
 #[test]
 fn the_tokens_a_peer_numbers_are_not_read_again_for_each_of_them() {
+    let read = numbered::tokens_read(0);
+    assert_eq!(read.by_the_snapshot, 1, "for the session's own alone");
+    assert_eq!(read.by_the_losses, 0);
+}
+
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "declare",
+    feature = "query",
+    feature = "queryable",
+    feature = "shared-key-ids",
+    feature = "liveliness-get",
+    feature = "liveliness-to-self"
+))]
+mod numbered {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -534,8 +550,9 @@ fn the_tokens_a_peer_numbers_are_not_read_again_for_each_of_them() {
     use wz_session_core::network_message::NetworkMessage;
     use wz_session_core_test_support as fx;
 
-    use super::snapshot::{ask, keys};
-    use super::Command;
+    use super::super::snapshot::{ask, keys};
+    use super::super::Command;
+    use super::*;
     use crate::engine::{READ_AGAIN, TOKEN_ROWS_READ};
 
     const TOKENS: u16 = 200;
@@ -545,58 +562,93 @@ fn the_tokens_a_peer_numbers_are_not_read_again_for_each_of_them() {
         0xc2,
         WhatAmI::Client,
     );
-    let sim = Sim::new(0x5eed_70c3);
-    let told = Some(crate::LivelinessToSelf::EachToken);
-    let (listener, clients) = dialled_by_told(&sim, &[CLIENT, BESIDE], told);
-    let gone = Arc::new(AtomicUsize::new(0));
-    let count = gone.clone();
-    listener
-        .declare_entity_on_wire(
-            "lab/alive/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::liveliness_subscriber(
-                false,
-                LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
-                    if sample.kind == LivelinessSampleKind::Delete {
-                        count.fetch_add(1, Ordering::Relaxed);
-                    }
-                }),
-            ),
-        )
-        .expect("the peer has liveliness");
-    listener
-        .declare_entity_on_wire(
-            "lab/alive/own",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::token(()),
-        )
-        .expect("the peer has liveliness");
-    for client in &clients {
-        let say = |declare| {
-            let declare = NetworkMessage::Declare(Box::new(fx::stamped(declare)));
-            client.send(Command::Say(Box::new(declare)));
-        };
-        for id in 1..=TOKENS {
-            let key = format!("lab/alive/{id}");
-            say(fx::declare(fx::decl_kexpr(id.into(), &key)));
-            say(fx::declare(fx::decl_token(id.into(), id, None)));
+
+    /// What the scene read again of the tokens it had read already.
+    pub(super) struct ReadAgain {
+        /// The keys of a snapshot whose tokens were walked again, each for itself.
+        pub(super) by_the_snapshot: usize,
+        /// The rows walked for the tokens of the two links lost, one after the other.
+        pub(super) by_the_losses: usize,
+    }
+
+    /// Two nodes declare a token on each of the same [`TOKENS`] keys, the second numbering its own
+    /// `apart` past the first's, a snapshot reads them all, and then one link after the other is
+    /// lost: each key's end is told once, at the second.
+    pub(super) fn tokens_read(apart: u16) -> ReadAgain {
+        let sim = Sim::new(0x5eed_70c3);
+        let told = Some(crate::LivelinessToSelf::EachToken);
+        let (listener, clients) = dialled_by_told(&sim, &[CLIENT, BESIDE], told);
+        let gone = Arc::new(AtomicUsize::new(0));
+        let count = gone.clone();
+        listener
+            .declare_entity_on_wire(
+                "lab/alive/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::liveliness_subscriber(
+                    false,
+                    LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                        if sample.kind == LivelinessSampleKind::Delete {
+                            count.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }),
+                ),
+            )
+            .expect("the peer has liveliness");
+        listener
+            .declare_entity_on_wire(
+                "lab/alive/own",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::token(()),
+            )
+            .expect("the peer has liveliness");
+        for (client, apart) in clients.iter().zip([0, apart]) {
+            let say = |declare| {
+                let declare = NetworkMessage::Declare(Box::new(fx::stamped(declare)));
+                client.send(Command::Say(Box::new(declare)));
+            };
+            for id in 1..=TOKENS {
+                let key = format!("lab/alive/{id}");
+                say(fx::declare(fx::decl_kexpr(id.into(), &key)));
+                say(fx::declare(fx::decl_token((id + apart).into(), id, None)));
+            }
+            sim.turns_to_rest();
         }
-        sim.turns_to_rest();
+
+        let tokens = usize::from(TOKENS);
+        let before = READ_AGAIN.get();
+        let (_, leg) = ask(&listener, "lab/alive/**", 0, None);
+        assert_eq!(keys(&leg).len(), tokens + 1, "each key once");
+        let by_the_snapshot = READ_AGAIN.get() - before;
+
+        let before = TOKEN_ROWS_READ.get();
+        for (client, retracted) in clients.iter().zip([0, tokens]) {
+            client.send(Command::Close);
+            sim.turns_to_rest();
+            assert_eq!(gone.load(Ordering::Relaxed), retracted);
+        }
+        ReadAgain {
+            by_the_snapshot,
+            by_the_losses: TOKEN_ROWS_READ.get() - before,
+        }
     }
 
-    let tokens = usize::from(TOKENS);
-    let before = READ_AGAIN.get();
-    let (_, leg) = ask(&listener, "lab/alive/**", 0, None);
-    assert_eq!(keys(&leg).len(), tokens + 1, "each key once");
-    assert_eq!(READ_AGAIN.get() - before, 1, "for the session's own alone");
-
-    let before = TOKEN_ROWS_READ.get();
-    for (client, retracted) in clients.iter().zip([0, tokens]) {
-        client.send(Command::Close);
-        sim.turns_to_rest();
-        assert_eq!(gone.load(Ordering::Relaxed), retracted);
+    /// The loss of a link reads, for each token of its node, the rows on that token's key alone,
+    /// where another node says the same keys under ids of its own: as a node that declared them in
+    /// another order does. Turned red by a walk of every row for each (`still_said`).
+    #[test]
+    fn a_lost_link_reads_the_rows_on_each_tokens_key_alone() {
+        let read = tokens_read(TOKENS).by_the_losses;
+        let most = 2 * usize::from(TOKENS);
+        assert!(read <= most, "{read} rows read of {most}");
     }
-    assert_eq!(TOKEN_ROWS_READ.get() - before, 0);
+
+    /// A snapshot the session's own tokens answer too hands each key once and walks no token's rows
+    /// again for it, where two nodes say the same keys under ids of their own. Turned red by a look,
+    /// for each token, for one read before it on its key (`registry::first_on_its_key`).
+    #[test]
+    fn a_snapshot_walks_no_tokens_again_for_a_key_two_nodes_say() {
+        assert_eq!(tokens_read(TOKENS).by_the_snapshot, 0);
+    }
 }
