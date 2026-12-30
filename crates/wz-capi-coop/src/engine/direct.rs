@@ -2002,6 +2002,24 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         });
     }
 
+    /// Tell each get the face still owes an answer that a reply may have been lost, as messages of its
+    /// link, or of the member a group just named, whose records come under the tag `sender`, were: its
+    /// caller is told so at its end.
+    #[cold]
+    #[inline(never)]
+    fn answers_missed(&mut self, sender: u64) {
+        let at = self.records.face.at();
+        #[cfg(wz_group_senders)]
+        let named = self.sender();
+        self.under_hold(|core| {
+            #[cfg(wz_group_senders)]
+            let member = named.as_ref().map(|zid| zid.as_slice());
+            #[cfg(not(wz_group_senders))]
+            let member = None;
+            tables_mut(&mut core.app).miss_replies(at, member, sender);
+        });
+    }
+
     /// Run `with` over the session's state: under the hold the step is made under where it has
     /// one, else a take of its own. A closed session runs nothing.
     fn under_hold(&mut self, with: impl FnOnce(&mut EngineState<L, C, Abi>)) {
@@ -2133,6 +2151,14 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(all(feature = "group", feature = "advanced", feature = "query"))]
         if matches!(event, IterationEvent::MulticastPeerArrived(_)) {
             held.0.engine.node_came();
+        }
+        #[cfg(all(feature = "group", feature = "query"))]
+        if let (IterationEvent::MulticastPeerArrived(arrived), Some(group)) = (&event, &self.group)
+        {
+            if let Some(sender) = group.notes.met_at(arrived.addr) {
+                let at = self.records.face.at();
+                tables_mut(&mut held.0.app).member_came(at, sender);
+            }
         }
         self.engine
             .dispatch_records(&mut held, &self.records, event);
@@ -3755,6 +3781,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "query")]
         if let IterationEvent::AnswerOverlong(answered) = event {
             self.answer_lost(answered);
+            return;
+        }
+        if let IterationEvent::AnswersMissed(sender) = event {
+            self.answers_missed(sender);
             return;
         }
         if wz_session_core::dropped::DroppedLog::WRITES {
