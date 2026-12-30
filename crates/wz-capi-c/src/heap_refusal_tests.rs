@@ -58,7 +58,7 @@ fn context_of(counter: &AtomicUsize) -> *mut c_void {
 
 /// How many allocations a door asks for: `attempt` is called with each one refused in turn, and
 /// answers whether its call asked for that many.
-fn each_refused(mut attempt: impl FnMut(usize) -> bool) -> usize {
+pub(crate) fn each_refused(mut attempt: impl FnMut(usize) -> bool) -> usize {
     let mut given = 0;
     while attempt(given) {
         given += 1;
