@@ -282,6 +282,19 @@ impl DropWait {
         }
     }
 
+    /// [`Self::new`] of a message that carries `bytes` ([`SendWait::carrying`]).
+    #[cfg(any(wz_drop_marks, all(wz_face_places, feature = "group")))]
+    #[inline(always)]
+    pub(super) fn carrying(bytes: usize) -> Self {
+        #[cfg(not(wz_drop_marks))]
+        let _ = bytes;
+        Self {
+            #[cfg(wz_drop_marks)]
+            bytes: u32::try_from(bytes).unwrap_or(u32::MAX),
+            ..Self::new()
+        }
+    }
+
     /// What is left of `whole_us` at `now_us`, the wait begun now where it had not.
     #[cfg(wz_behind_waiters)]
     pub(super) fn left_us(&self, whole_us: u64, now_us: u64) -> u64 {
@@ -512,12 +525,24 @@ impl SendWait {
         let _ = bytes;
         Self {
             #[cfg(wz_drop_marks)]
-            began: DropWait {
-                bytes: u32::try_from(bytes).unwrap_or(u32::MAX),
-                ..self.began
-            },
+            began: DropWait::carrying(bytes),
             ..self
         }
+    }
+
+    /// The wait of a put its groups had no room for on a first pass made with no wait: `began` is that
+    /// pass's own where the put may be dropped, `took` says whether a group took the put, and `chain`
+    /// how many fragments left of the furthest chain a group keeps for it, `None` where none does.
+    #[cfg(all(wz_face_places, wz_send_waits, feature = "group"))]
+    pub(super) fn after_first(self, began: Drops<'_>, took: bool, chain: Option<usize>) -> Self {
+        if let Some(began) = began {
+            self.began.began_us.set(began.began_us.get());
+        }
+        if took {
+            self.answered(LegFate::Took, None, || None);
+        }
+        self.kept(None, chain);
+        self
     }
 
     /// The wait of what the session asks, which a link with no room for it loses though no other took
@@ -3302,6 +3327,32 @@ mod tests {
             50,
             "what its lease leaves, from the first pass at 10, over a longer wait it states"
         );
+    }
+
+    /// The wait of a put's groups goes on from the pass made before it was: the time it began, the
+    /// furthest chain kept and that a group took it. Turned red by a wait made anew without one of them.
+    #[cfg(all(wz_face_places, wz_behind_waiters, feature = "group", feature = "push"))]
+    #[test]
+    fn the_wait_of_a_puts_groups_goes_on_from_the_pass_before_it() {
+        let began = super::DropWait::carrying(8);
+        assert_eq!(
+            began.left_us(100, 1_000),
+            100,
+            "it begins at the first pass"
+        );
+        let wait = SendWait::of(true).after_first(Some(&began), true, Some(3));
+        assert_eq!(wait.began.left_us(100, 1_060), 40, "one wait in all");
+        assert_eq!(wait.sent.get(), 3, "the furthest chain");
+        assert!(wait.left.get(), "something of the put left");
+        assert_eq!(
+            wait.answer(Err(wz_capi_port::FanoutError::HeldConduit)),
+            Ok(0),
+            "a group took it"
+        );
+        let none = SendWait::of(false).after_first(None, false, None);
+        assert_eq!(none.sent.get(), 0);
+        assert!(!none.left.get(), "nothing left on the first pass");
+        assert_eq!(none.began.left_us(100, 5_000), 100, "none had begun");
     }
 
     /// Two faces keep a chain of the send's each, and only the second's goes on, below the first's

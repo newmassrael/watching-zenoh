@@ -4053,7 +4053,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if waits != 0 {
             let (found, mut past) = (&refused, DroppedOn::none(0));
             let (by, first) = ((&wait, waits), (found, sent));
-            let mut behind = GroupsBehind::of(&group_put, groups_to, by, first);
+            let mut behind = GroupsBehind::of(&group_put, groups_to.as_ref(), by, first);
             let beside = (&mut behind, &mut past);
             let faces = self.legs_beside_groups(Leg::Taken(&leg), &reached, &wait, beside);
             let groups = wait.beside(behind.sent);

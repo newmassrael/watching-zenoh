@@ -625,14 +625,35 @@ fn past_u32(len: usize) -> bool {
 /// out, for a field past its protocol bound: the key's `u16` length, a payload's and an
 /// attachment's `u32`, a schema past 255, and for a timestamp whose id names no clock.
 ///
-/// Out of line, so the count, the store into a slot and the store in turn are one compiled body.
 /// Written by hand until the codec writes a chain's known extensions from typed fields (SCE request
 /// SR30), as zenoh-pico's `_z_push_encode` and `_z_push_body_encode` write them; the codec's writer
 /// replaces it then (size register step `codec-tx-W`), and the tests that hold these bytes to the
 /// owned builders', which are the generated codec's, hold that writer.
+// In line, so what lays the body out does not lie under what the envelope was laid out with.
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+#[inline(always)]
+fn lay_push(
+    out: &mut Layout<'_>,
+    mapping_id: crate::wire_id::ExprId,
+    suffix: Option<&str>,
+    put: bool,
+    value: &crate::byte_run::RunRef<'_>,
+    qos: crate::sample::QosLevel,
+    body: &BodyParts<'_>,
+) -> Result<(), CodecError> {
+    lay_envelope(out, mapping_id, suffix, put, value, qos, body)?;
+    lay_fields(out, put, body);
+    if put {
+        out.zbuf_run(value);
+    }
+    Ok(())
+}
+
+/// The envelope of the Push [`lay_push`] lays out, and every refusal of the Push.
+// Out of line, so the count, the store into a slot and the store in turn are one compiled body.
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 #[inline(never)]
-fn lay_push(
+fn lay_envelope(
     out: &mut Layout<'_>,
     mapping_id: crate::wire_id::ExprId,
     suffix: Option<&str>,
@@ -691,10 +712,6 @@ fn lay_push(
         out.vle(u64::from(number));
     }
     let _ = left;
-    lay_fields(out, put, body);
-    if put {
-        out.zbuf_run(value);
-    }
     Ok(())
 }
 
