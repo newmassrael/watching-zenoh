@@ -9472,6 +9472,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Each step blocks in the read of the session's links, so the loop waits there and spins
         // nowhere; it ends once the engine starts another run or the session's read fails.
         while running() {
+            // A callback the task ran kept the hold of every link. The task reads nothing under it,
+            // as any read of the thread that keeps it, and asks again soon whether its run is over.
+            #[cfg(wz_transmit_hold)]
+            if self.engine.keeps_transmit() {
+                if self.engine.shut().is_some() {
+                    break;
+                }
+                os::sleep_ms(1);
+                continue;
+            }
             let read = match seat.as_deref_mut() {
                 Some(own) => self.engine.read_on_task(own, self.run),
                 #[cfg(wz_leaders)]
@@ -9482,10 +9492,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The pass is over and the task holds nothing of the session: what the library's log
             // kept meanwhile is handed on here, on the task's thread.
             wz_session_core::diag::flush();
-            if read.is_err() {
+            if read.is_err() && !self.engine.keeps_transmit() {
                 break;
             }
         }
+        // No callback runs on this thread again to let go of the hold it keeps.
+        #[cfg(wz_transmit_hold)]
+        let _ = self.engine.hold_transmit(false, 0);
         // A close from inside a call of the session's waits for no task: one that found this
         // thread in the seat left it the session's links.
         drop(seat);
@@ -9537,9 +9550,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.hand_owned(at, from, to, run)
     }
 
-    fn held_link(&self, at: usize, link: u16) -> owners::HeldLink {
+    fn held_link(&self, at: usize, link: u16) -> owners::LinkInSet {
         let face = self.direct.get(at);
-        face.map_or(owners::HeldLink::Closed, |face| {
+        face.map_or(owners::LinkInSet::Closed, |face| {
             direct::held_link(face, link)
         })
     }
@@ -16849,6 +16862,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if (groups_of(&self.faces).joins()).any(GroupFace::read_left) {
                 return None;
             }
+            // Nor a node's: its router leaves so what other threads put on its groups.
+            #[cfg(all(wz_read_leaves, feature = "router"))]
+            if self.engine.config.node.is_some() || self.engine.config.node_at_south.is_some() {
+                return None;
+            }
             self.engine
                 .wake
                 .as_ref()
@@ -23247,7 +23265,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         let done = core.0.engine.tickers.rearm(id, tick, goes_on, now_ms);
                         done.map(|done| (id, done))
                     });
-                    (done, core.0.engine.tickers.take_next_due(started_ms))
+                    // A job that kept the hold of every link leaves the jobs still due to the read
+                    // after its let go: one of the session's own writes on the links
+                    // (`direct::Session::goes_on`).
+                    let next = if self.keeps_transmit() {
+                        None
+                    } else {
+                        core.0.engine.tickers.take_next_due(started_ms)
+                    };
+                    (done, next)
                 }
                 // The session closed during the run: the job is its runner's to let go of.
                 None => (ran.map(|(id, tick, _)| (id, tick)), None),
@@ -28264,6 +28290,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn run_waiting(&self, query: Option<wz_capi_port::QueryRow>, quiet: bool) {
         use wz_session_core::after_answer::OverAsk;
+        // What a run sends would wait for the hold of every link this thread keeps, so what waits runs
+        // as it lets go (`Self::hold_transmit`), which names no query: an end named once is told here.
+        if self.keeps_transmit() {
+            if let Some(query) = query {
+                self.answered.end_told(query);
+            }
+            return;
+        }
         let names = |row: wz_capi_port::QueryRow| match query {
             Some(query) => row == query,
             None => !is_of_no_link(row),
@@ -28661,6 +28695,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn matching_moved(&self, core: &EngineState<L, C, Abi>) -> bool {
         core.publish_verdicts(self.published());
         core.matching.take_owed()
+    }
+
+    /// Whether a matching listener is owed its telling by what the peers and the session itself
+    /// declare now, left owed for the end of the hold `core` is read under
+    /// (`CoreGuard::let_go_telling`).
+    #[cfg(all(wz_transmit_hold, feature = "declare"))]
+    fn owes_matching(&self, core: &EngineState<L, C, Abi>) -> bool {
+        core.publish_verdicts(self.published());
+        core.matching.owed()
     }
 
     /// Hand the snapshot `get` names each token the session knows on its key `keyexpr` that no link
@@ -32429,10 +32472,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_transmit_hold)]
     pub fn hold_transmit(&self, hold: bool, most_ms: u32) -> Result<(), TransmitHoldRefused> {
         if hold {
-            self.keep_transmit(most_ms)
-        } else {
-            self.let_go_transmit()
+            return self.keep_transmit(most_ms);
         }
+        self.let_go_transmit()?;
+        #[cfg(feature = "replay-cache")]
+        self.run_answered(None);
+        Ok(())
     }
 
     /// The session's [`SessionApi::write_filter_links`].

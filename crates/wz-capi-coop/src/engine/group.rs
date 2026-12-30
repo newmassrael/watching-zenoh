@@ -1603,8 +1603,16 @@ impl RowCells {
     /// Count one message of the session the link told the group it dropped, in a build that reads
     /// the count.
     fn count_told_drop(&self) {
+        self.count_told_drops(1);
+    }
+
+    /// [`Self::count_told_drop`] of `many`.
+    #[inline(always)]
+    fn count_told_drops(&self, many: usize) {
         #[cfg(feature = "link-facts")]
-        self.drops.told.fetch_add(1, Ordering::Relaxed);
+        self.drops.told.fetch_add(many, Ordering::Relaxed);
+        #[cfg(not(feature = "link-facts"))]
+        let _ = many;
     }
 
     /// Count one reply dropped, in a build that reads the count.
@@ -4189,10 +4197,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     }
 
     /// Whether the group's read left what it owes to this holder of the row's send place
-    /// ([`GroupNotes::leave`]).
+    /// ([`GroupNotes::leave`]), or the session's router what it routed to the group meanwhile.
     #[cfg(wz_read_leaves)]
     #[inline(always)]
     pub(super) fn read_left(&self) -> bool {
+        #[cfg(feature = "router")]
+        if self.steps.wake.routed().any() {
+            return true;
+        }
         self.cells().left.load(Ordering::Acquire)
     }
 
@@ -4283,9 +4295,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// parts by the session core's publication writer, as a link's is, framed with the sequence
     /// number of its channel and written by this call.
     /// A group whose first JOIN did not leave yet, or whose session ended, is sent nothing. A group whose link was lost, before the put
-    /// or by its send, answers so (`FanoutError::LinkLost`), as zenoh-pico's put answers a send its
+    /// or by its send, answers so (`FanoutError::LinkLost`) in a session that tells of a write its
+    /// link failed (`SessionLinkActions::fails_unsent`), as zenoh-pico's put answers a send its
     /// link failed (`vendor/zenoh-pico/src/transport/common/tx.c` @
-    /// `static z_result_t _z_transport_tx_flush_buffer(`); one not joined yet lost nothing. The
+    /// `static z_result_t _z_transport_tx_flush_buffer(`), and is passed over in one that does not,
+    /// as a face whose link was lost is; one not joined yet lost nothing. The
     /// group took the put where its link was open, still is and the send did not fail. Its room is
     /// asked for as `ask` says: `None`, with nothing dropped, where there was none for a put that
     /// tries, which its caller offers again.
@@ -4306,6 +4320,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         };
         // Read once behind the send, which answers for the loss before it and by it alike.
         if lost::<C, K>(&self.actions) {
+            if !self.actions.fails_unsent() {
+                return Some(GroupsSent::NONE);
+            }
             // A send that met the loss was noted by what its stack said.
             #[cfg(feature = "call-cause")]
             if !sent.is_some_and(|sent| sent.failed()) {
@@ -4567,7 +4584,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// `promises`. The put is the one [`Self::publish`] sends: its key as the group is told it, and
     /// the descriptor of its buffer on a group of shared memory. A group not joined yet, or whose
     /// session ended, takes no part, and one whose rules refuse the put none either; one whose link
-    /// was lost ends the put before anything of it is sent, as every put on it is answered.
+    /// was lost ends the put before anything of it is sent where the session tells of the loss, and
+    /// takes no part in it where it does not, as every put on it is answered ([`Self::publish`]).
     #[cfg(wz_atomic_tx)]
     #[inline(never)]
     pub(super) fn promise_put(
@@ -4577,7 +4595,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         verdicts: &mut atomic::Verdicts,
         promises: &mut atomic::Promises,
     ) -> Result<LegRoom, FanoutError> {
-        if lost::<C, K>(&self.actions) {
+        if lost::<C, K>(&self.actions) && self.actions.fails_unsent() {
             #[cfg(feature = "call-cause")]
             self.actions
                 .note_send_failed(wz_session_core::link::LinkCauseKind::Other);
@@ -4650,7 +4668,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// (`LinkLeg::send_under_promise_at`), in the pass `pass` of its sends: put in `rest` where the
     /// group's link has more of it to take. A chain cut once the wait for its room was spent is
     /// counted as a message the group had no room for, and a group whose link was lost, before the
-    /// send or by it, answers so.
+    /// send or by it, answers as its put does ([`Self::publish`]).
     #[cfg(wz_atomic_tx)]
     #[inline(never)]
     pub(super) fn send_promised_put(
@@ -4675,6 +4693,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
         self.arm_if_lost();
         if lost::<C, K>(&self.actions) {
+            if !self.actions.fails_unsent() {
+                return Ok(0);
+            }
             #[cfg(feature = "call-cause")]
             if sent.is_ok() {
                 self.actions
@@ -4729,6 +4750,21 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
                     .push(&message, RoomAsk::Spent)),
                 Some(PushOutcome::Pushed)
             )
+    }
+
+    /// Send what the router handed the group while another send held the row's place
+    /// (`wz_router_core::group_held::GroupHeld`), each as [`Self::relay`] sends one, by a holder of that place.
+    #[cfg(all(wz_read_leaves, feature = "router"))]
+    pub(super) fn relay_kept(&self) {
+        let routed = self.steps.wake.routed();
+        if !routed.any() {
+            return;
+        }
+        let kept = routed.take();
+        self.cells().count_told_drops(kept.dropped);
+        for send in &kept.sends {
+            let _ = self.relay(send);
+        }
     }
 
     /// Send the group its JOIN now, through the row's send place its caller holds, as zenoh-pico's

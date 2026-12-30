@@ -80,6 +80,25 @@ const _: () = assert!(PROGRAM_SENDER > NAMED_SENDER | (1 << 62));
 #[cfg(wz_keeps_puts)]
 pub(super) const KEPT_PUTS: u64 = (u32::MAX as u64) << 32;
 
+/// The names of a router's offers to a face (`Offer::chain_sender`) stand past those of the answers'
+/// sends and are neither the kept puts' nor one that comes back, and each names every message of its
+/// lane.
+#[cfg(feature = "router")]
+const _: () = {
+    use wz_router_core::face_io::Offer;
+    use wz_session_core::tx_deadline::{answer_sender, same_sender, MANY_MESSAGES};
+    let (data, control) = (
+        Offer::DataAgain.chain_sender(),
+        Offer::ControlAgain.chain_sender(),
+    );
+    assert!(data > answer_sender(u32::MAX) && control > data);
+    assert!(data & control & MANY_MESSAGES != 0 && !same_sender(data, control));
+    #[cfg(wz_keeps_puts)]
+    assert!(data > KEPT_PUTS);
+    #[cfg(any(feature = "replay-cache", wz_keeps_puts))]
+    assert!(control < COMES_BACK_FIRST);
+};
+
 /// Past the names of the answers' sends and before those of the puts that come back, and of many
 /// messages, so a chain kept under it is told by its bytes.
 #[cfg(wz_keeps_puts)]
@@ -100,7 +119,7 @@ pub(super) const fn names_one_back(sender: u64) -> bool {
 /// Whether `sender` names a send whose thread waits for its link's room itself and comes back as soon
 /// as there is some (`Session::until_room`), which ends its chain whatever the session's reader does:
 /// one the count or a plan's leg named. The names past those are of senders that wait for no room:
-/// the program's of a session it drives, an answer's, and those that come back.
+/// the program's of a session it drives, an answer's, the router's, and those that come back.
 #[cfg(wz_place_waits)]
 pub(super) fn waits_itself(sender: u64) -> bool {
     sender != 0 && sender < PROGRAM_SENDER
@@ -692,6 +711,13 @@ impl SendWait {
         #[cfg(not(feature = "push"))]
         let drops = false;
         !drops
+    }
+
+    /// The session's router sent the message as it routed it, and a link of a face took it where
+    /// `took`.
+    #[cfg(feature = "router")]
+    pub(super) fn routed(&self, took: bool) {
+        self.took.set(self.took.get() || took);
     }
 
     /// Wait as a `first` message, one sent block-first: a link with no room keeps the one that asks
@@ -2820,7 +2846,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the sends of this side's program, and a get there for its Final, for as long as they keep
     /// the link full.
     #[cfg(all(wz_behind_waiters, feature = "queryable"))]
-    fn owed_first(&self, at: usize) -> bool {
+    pub(super) fn owed_first(&self, at: usize) -> bool {
         self.face_owes(at)
     }
 
@@ -2878,7 +2904,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         any(wz_passes_over, wz_behind_waiters),
         not(all(wz_behind_waiters, feature = "queryable"))
     ))]
-    fn owed_first(&self, _at: usize) -> bool {
+    pub(super) fn owed_first(&self, _at: usize) -> bool {
         false
     }
 

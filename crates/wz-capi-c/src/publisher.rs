@@ -41,6 +41,7 @@ use wz_session_core::link_restriction::EntityLinks;
 #[cfg(feature = "switch-doors")]
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
+use wz_session_core::policy::SendWithoutLink;
 use wz_session_core::publish_options::{PublishEncoding, PublishOptions, QosLevels};
 use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::sample::SampleKind;
@@ -57,7 +58,7 @@ use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults, Preset};
 #[cfg(feature = "switch-doors")]
 use crate::result::Z_EUNAVAILABLE;
-use crate::result::{publish_refusal, ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
+use crate::result::{delete_code, publish_refusal, ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
 use crate::statement::stated_on;
 // The engine is its own type and answers the port's calls by the traits: the session's id
@@ -404,6 +405,21 @@ impl RowLoan {
 #[cfg(feature = "switch-doors")]
 const STATED: u32 = 1 << FilterFacts::KIND_AT;
 
+/// The bit of a publisher's facts word that says its session answers a write its link failed as a
+/// failed one (`send-without-link = refuse`): written as the publisher is declared, since a write on
+/// it is made without the session's handle.
+const TELLS_UNSENT: u32 = 1 << (FilterFacts::KIND_AT + 1);
+
+/// What the session of the publisher whose row keeps `facts` answers a write its link failed. Read
+/// before the write is made: the row goes with a session closed under it.
+fn unsent_of(facts: &FilterFacts) -> SendWithoutLink {
+    if facts.word().load(Ordering::Relaxed) & TELLS_UNSENT != 0 {
+        SendWithoutLink::Refuse
+    } else {
+        SendWithoutLink::Accept
+    }
+}
+
 /// What a publisher's statement states beside its links, in the bytes its filter's row keeps for
 /// this ABI where it states either: a retry of `attempts` further passes, zero for none, and
 /// whether each write goes to all of its links or to none.
@@ -526,10 +542,10 @@ impl PublisherState {
     /// of this ABI's is one ([`wz_capi_port::StatementNotHonoured::StampedPut`]). The time the
     /// session gives a write that states none is not asked about, nor are the advanced publisher's.
     #[inline(always)]
-    fn admits_time(&self, states_time: bool) -> Result<(), ZResult> {
+    fn admits_time(&self, states_time: bool, unsent: SendWithoutLink) -> Result<(), ZResult> {
         self.engine
             .admit_stamped_put(|| states_time)
-            .map_err(|refused| publish_refusal(refused.into()))
+            .map_err(|refused| publish_refusal(refused.into(), unsent))
     }
 
     /// Publish `payload` with `opts` through the publisher's filter, which names the key as its
@@ -980,6 +996,11 @@ pub(crate) unsafe fn declare_publisher_stated(
         } else {
             word | STATED
         };
+        let word = if held.unsent().refuses_unlinked() {
+            word | TELLS_UNSENT
+        } else {
+            word
+        };
         // A publisher declared over a key the caller declared on this session names it by that
         // declaration, of which its row takes a hold. One declared over any other key declares
         // the key itself, as zenoh-pico does for every publisher: the peer then reads each put as
@@ -1112,8 +1133,9 @@ pub unsafe extern "C" fn z_publisher_put(
     guarded(|| unsafe { put_answering(this_, payload, options, publish_refusal) })
 }
 
-/// [`z_publisher_put`], a put the engine refused answered as `refused` says: the caller that puts the
-/// pieces of one message goes on past one that a peer took and another missed.
+/// [`z_publisher_put`], a put the engine refused answered as `refused` says, handed the refusal and
+/// what the session answers a write its link failed: the caller that puts the pieces of one message
+/// goes on past one that a peer took and another missed.
 ///
 /// # Safety
 /// As [`z_publisher_put`]'s, inside a panic guard.
@@ -1122,7 +1144,7 @@ pub(crate) unsafe fn put_answering(
     this_: *const z_loaned_publisher_t,
     payload: *mut z_moved_bytes_t,
     options: *mut z_publisher_put_options_t,
-    refused: impl Fn(wz_capi_port::FanoutError) -> ZResult,
+    refused: impl Fn(wz_capi_port::FanoutError, SendWithoutLink) -> ZResult,
 ) -> ZResult {
     // Taken FIRST and unconditionally — see the doc note. The options'
     // owned fields go the same way, and for the same reason, which is why
@@ -1143,7 +1165,8 @@ pub(crate) unsafe fn put_answering(
     let Some((loan, facts)) = state.row() else {
         return crate::result::Z_ESESSION_CLOSED;
     };
-    if let Err(untimed) = state.admits_time(overrides.timestamp.is_some()) {
+    let unsent = unsent_of(facts);
+    if let Err(untimed) = state.admits_time(overrides.timestamp.is_some(), unsent) {
         return untimed;
     }
     // The loan names the key a shared-memory put is sent on.
@@ -1176,7 +1199,7 @@ pub(crate) unsafe fn put_answering(
             &publish,
         ) {
             Ok(_) => Z_OK,
-            Err(why) => refused(why),
+            Err(why) => refused(why, unsent),
         };
     }
     // A put that brings nothing of its own goes the plain way its filter's row keeps, and with
@@ -1194,7 +1217,7 @@ pub(crate) unsafe fn put_answering(
     if let Some(sent) = bare.and_then(|bytes| state.put_bare(bytes, facts)) {
         return match sent {
             Ok(_) => Z_OK,
-            Err(why) => refused(why),
+            Err(why) => refused(why, unsent),
         };
     }
     // What the publisher's row keeps is the base; the per-put options taken above override
@@ -1221,7 +1244,7 @@ pub(crate) unsafe fn put_answering(
     };
     match sent {
         Ok(_) => Z_OK,
-        Err(why) => refused(why),
+        Err(why) => refused(why, unsent),
     }
 }
 
@@ -1248,6 +1271,7 @@ pub unsafe extern "C" fn z_publisher_delete(
         let Some((_, facts)) = held.row() else {
             return crate::result::Z_EGENERIC;
         };
+        let unsent = unsent_of(facts);
         // R311y545 — the publisher's declare-time QoS applies to its Del as
         // well as its Put, which is upstream's shape (`z_publisher_delete`
         // resolves off the same `Publisher`). Only the kind differs; the
@@ -1273,12 +1297,12 @@ pub unsafe extern "C" fn z_publisher_delete(
                 }
             }
         };
-        if let Err(refused) = held.admits_time(options.timestamp.is_some()) {
+        if let Err(refused) = held.admits_time(options.timestamp.is_some(), unsent) {
             return refused;
         }
         match held.publish(&[], &options) {
             Ok(_) => Z_OK,
-            Err(why) => publish_refusal(why),
+            Err(why) => delete_code(publish_refusal(why, unsent)),
         }
     })
 }

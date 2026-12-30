@@ -598,9 +598,13 @@ macro_rules! zero_empty {
 ///
 /// The flag lies first (`repr(C)`): none is written without a byte of the value's place
 /// ([`Self::write_none`]), so a value that ends what is written as a session opens may lie past it.
+///
+/// `B` is what its holder keeps whether or not there is a value, between the flag and the value: in
+/// the bytes the value's alignment leaves there, which a field of the holder's own would add.
 #[repr(C)]
-pub struct ZeroOption<T> {
+pub struct ZeroOption<T, B = ()> {
     held: bool,
+    beside: B,
     value: core::mem::MaybeUninit<T>,
 }
 
@@ -608,6 +612,7 @@ impl<T> ZeroOption<T> {
     /// No value, as all zero bytes are.
     pub const NONE: Self = Self {
         held: false,
+        beside: (),
         value: core::mem::MaybeUninit::uninit(),
     };
 
@@ -615,6 +620,7 @@ impl<T> ZeroOption<T> {
     pub const fn some(value: T) -> Self {
         Self {
             held: true,
+            beside: (),
             value: core::mem::MaybeUninit::new(value),
         }
     }
@@ -631,6 +637,27 @@ impl<T> ZeroOption<T> {
     pub unsafe fn write_none(at: *mut Self) {
         // SAFETY: the caller's contract; one field's place is written.
         unsafe { core::ptr::addr_of_mut!((*at).held).write(false) }
+    }
+}
+
+impl<T, B> ZeroOption<T, B> {
+    /// No value, and `beside` in the bytes ahead of its place.
+    pub const fn none_beside(beside: B) -> Self {
+        Self {
+            held: false,
+            beside,
+            value: core::mem::MaybeUninit::uninit(),
+        }
+    }
+
+    /// What the holder keeps ahead of the value's place, which no step of the value moves.
+    pub const fn beside(&self) -> &B {
+        &self.beside
+    }
+
+    /// [`Self::beside`], to write it.
+    pub fn beside_mut(&mut self) -> &mut B {
+        &mut self.beside
     }
 
     /// Whether a value is held.
@@ -725,7 +752,7 @@ impl<T> ZeroOption<T> {
     }
 }
 
-impl<T> Drop for ZeroOption<T> {
+impl<T, B> Drop for ZeroOption<T, B> {
     fn drop(&mut self) {
         // A value with nothing to give back is left as it lies.
         if core::mem::needs_drop::<T>() {
@@ -749,15 +776,15 @@ impl<T> From<Option<T>> for ZeroOption<T> {
     }
 }
 
-impl<T: fmt::Debug> fmt::Debug for ZeroOption<T> {
+impl<T: fmt::Debug, B> fmt::Debug for ZeroOption<T, B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.as_ref().fmt(f)
     }
 }
 
-// SAFETY: `false` is a valid `bool` and says no value is held; a `MaybeUninit` is valid as any
-// bytes; and dropping a value that holds none drops nothing.
-unsafe impl<T> ZeroEmpty for ZeroOption<T> {}
+// SAFETY: `false` is a valid `bool` and says no value is held; what lies beside it is `ZeroEmpty`; a
+// `MaybeUninit` is valid as any bytes; and dropping a value that holds none drops nothing.
+unsafe impl<T, B: ZeroEmpty> ZeroEmpty for ZeroOption<T, B> {}
 
 /// A policy each of whose sequences and texts is [`ZeroEmpty`] whatever it holds: a table of it is
 /// empty at all zero bytes for every row type, which a bound on each sequence could state only by
@@ -2033,6 +2060,16 @@ pub fn push_heap_row<T>(rows: &mut Vec<T>, value: T) -> Result<(), CapacityFull<
     // SAFETY: the first cell past the length holds the row written just above.
     unsafe { rows.set_len(len.saturating_add(1)) };
     Ok(())
+}
+
+/// `text` as a C string on the heap, its NUL laid in the one block it takes: `None` where the heap
+/// has no room for it, or where `text` holds a NUL, which ends a C string.
+#[cfg(feature = "alloc")]
+pub fn heap_c_string(text: &[u8]) -> Option<alloc::ffi::CString> {
+    let mut held = heap_rows(text.len().saturating_add(1)).ok()?;
+    push_heap_bytes(&mut held, text).ok()?;
+    push_heap_bytes(&mut held, &[0]).ok()?;
+    alloc::ffi::CString::from_vec_with_nul(held).ok()
 }
 
 /// Place `value` at `at` in `rows` on the heap, the rows from `at` moved one down, or hand it
@@ -8056,6 +8093,27 @@ mod tests {
         );
         assert!(ZeroOption::from(None::<u8>).is_none());
         assert_eq!(ZeroOption::from(Some(3u8)).as_ref(), Some(&3));
+    }
+
+    /// What a holder keeps beside a `ZeroOption`'s value stays through every step of the value, and
+    /// lies in the bytes ahead of it. Turned red by a step that writes the whole option anew, or by a
+    /// place past the value, which makes the option longer.
+    #[test]
+    fn what_lies_beside_a_value_stays_as_the_value_moves() {
+        let zero = zeroed::<ZeroOption<u64, u8>>();
+        assert_eq!((zero.is_none(), *zero.beside()), (true, 0));
+        let mut place = ZeroOption::<u64, u8>::none_beside(3);
+        place.put(7);
+        assert_eq!((place.as_ref(), *place.beside()), (Some(&7), 3));
+        *place.beside_mut() |= 4;
+        assert_eq!(place.take(), Some(7));
+        place.insert(8);
+        place.clear();
+        assert_eq!((place.is_none(), *place.beside()), (true, 7));
+        assert_eq!(
+            core::mem::size_of::<ZeroOption<u64, u8>>(),
+            core::mem::size_of::<ZeroOption<u64>>()
+        );
     }
 
     /// A `ZeroOption` lets go of its value where it lies: `put` of the one held before, `clear` of

@@ -1614,7 +1614,7 @@ impl HistoryCursor {
 /// The key a record names, as the hand of one the lent form does not represent reads it
 /// (`Dispatch::long_key`).
 #[cfg(any(feature = "push", feature = "queryable", feature = "query"))]
-pub(super) enum NamedKey {
+pub(super) enum LongKeyRead {
     /// It names none the session knows.
     Unnamed,
     /// It is read where it lies, or fits the row it is composed in.
@@ -3833,7 +3833,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         face: HeldFace,
         sender: u64,
         parts: &wz_session_core::wireexpr_resolve::ViewedParts<'_>,
-    ) -> NamedKey {
+    ) -> LongKeyRead {
         let keys = LentKeys::from(self.state.keys);
         let looked = face_set(
             #[cfg(all(test, feature = "std"))]
@@ -3842,20 +3842,20 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             face,
         );
         let Some(looked) = looked else {
-            return NamedKey::Unnamed;
+            return LongKeyRead::Unnamed;
         };
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
         let spaces = looked.peer.subscribers().mapping_spaces_over(own);
         let Some((base, rest)) = parts.named(&spaces.from_sender(sender)) else {
-            return NamedKey::Unnamed;
+            return LongKeyRead::Unnamed;
         };
         let len = base.len().saturating_add(rest.len());
         if parts.id == 0 || len <= wz_session_core::wireexpr_resolve::KeyexprRow::CAPACITY {
-            return NamedKey::Short;
+            return LongKeyRead::Short;
         }
         match KeyMaker::joined(&keys, base, rest) {
-            Some(key) => NamedKey::Long(key),
-            None => NamedKey::NoRoom(len),
+            Some(key) => LongKeyRead::Long(key),
+            None => LongKeyRead::NoRoom(len),
         }
     }
 

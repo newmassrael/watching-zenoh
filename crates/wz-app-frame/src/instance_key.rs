@@ -76,6 +76,7 @@ use core::fmt;
 
 use wz_app_schema::key_plan::{KeyField, KeyPlan};
 pub use wz_app_schema::key_plan::{KeyValue, Limits, NewError, DEFAULT_REPORT_INTERVAL_MS};
+use wz_session_core::bounded::heap_rows;
 use wz_session_core::instance_admission::{admit, Admission};
 use wz_session_core::put_pieces;
 use wz_session_core::text_out::{show, PieceOut, Pieces};
@@ -400,31 +401,42 @@ fn position(values: &[KeyValue], value: Item<'_>) -> Option<usize> {
 
 /// Why the last values were not given their storage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StorageTooSmall {
-    /// The bytes the instances need, `None` when the product overflows.
-    pub needed: Option<usize>,
-    /// The bytes given.
-    pub given: usize,
+pub enum StorageRefusal {
+    /// The storage has fewer bytes than the instances need.
+    TooSmall {
+        /// The bytes the instances need, `None` when the product overflows.
+        needed: Option<usize>,
+        /// The bytes given.
+        given: usize,
+    },
+    /// The heap has no room for the length of each instance's value.
+    NoRoom,
 }
 
-wz_session_core::nested_pieces!(StorageTooSmall);
+wz_session_core::nested_pieces!(StorageRefusal);
 
-impl Pieces for StorageTooSmall {
+impl Pieces for StorageRefusal {
     fn put_to(&self, out: &mut dyn PieceOut) {
-        match self.needed {
-            Some(needed) => put_pieces!(
+        match self {
+            Self::TooSmall {
+                needed: Some(needed),
+                given,
+            } => put_pieces!(
                 out,
                 "the storage is ",
-                self.given,
+                given,
                 " bytes and the last values need ",
                 needed
             ),
-            None => out.put("the last values need more bytes than an address can count"),
+            Self::TooSmall { needed: None, .. } => {
+                out.put("the last values need more bytes than an address can count")
+            }
+            Self::NoRoom => out.put("no memory is left for the lengths of the last values"),
         }
     }
 }
 
-impl fmt::Display for StorageTooSmall {
+impl fmt::Display for StorageRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         show(self, f)
     }
@@ -499,17 +511,20 @@ impl<S: AsRef<[u8]> + AsMut<[u8]>> LastValues<S> {
     ///
     /// # Errors
     ///
-    /// Storage of fewer than `instances * capacity` bytes.
-    pub fn new(storage: S, instances: usize, capacity: usize) -> Result<Self, StorageTooSmall> {
+    /// Storage of fewer than `instances * capacity` bytes, or a heap with no room for the
+    /// lengths.
+    pub fn new(storage: S, instances: usize, capacity: usize) -> Result<Self, StorageRefusal> {
         let given = storage.as_ref().len();
         let needed = instances.checked_mul(capacity);
         if !matches!(needed, Some(n) if n <= given) {
-            return Err(StorageTooSmall { needed, given });
+            return Err(StorageRefusal::TooSmall { needed, given });
         }
+        let mut lens = heap_rows(instances).map_err(|_| StorageRefusal::NoRoom)?;
+        lens.resize(instances, None);
         Ok(Self {
             storage,
             capacity,
-            lens: alloc::vec![None; instances],
+            lens,
         })
     }
 

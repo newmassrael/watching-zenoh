@@ -561,6 +561,7 @@ use crate::router_engine::RouterEngine;
 use crate::router_locks::{LockCell, RouterLocks};
 use crate::tables_hold::{Publish, TablesHold};
 pub use egress::{EgressBudget, EgressView};
+pub use local_publish::{MakesSends, OwedPush, OwnSends, PublishSends};
 pub use shed::{ShedBatch, ShedRegistry};
 use tables_cell::TablesCell;
 pub use taken_over::{AskedBefore, HandedFace, HeldByPeer, ToldBefore};
@@ -5499,35 +5500,88 @@ router_entry_points! { shared on_tables:
 /// wait for room with the tables held: the route is made with the tables read, and what the route
 /// found no room for is sent once they are released (`local_publish`, a private module).
 impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
-    /// Route a publish with the tables read, then make the sends it owes with them released.
-    fn publishing<R>(&self, publish: impl FnOnce(OnTables<'_, C::Read<'_>, F, L, C>) -> R) -> R {
-        let scope = local_publish::Scope::enter();
+    /// Route a publish with the tables read, then make the sends it owes with them released. What
+    /// the links of its faces made of it, unless the route refused it: a publish made inside
+    /// another's callback is told nothing, its sends being made as the outer one ends.
+    fn publishing<E>(
+        &self,
+        own: Option<&OwnSends<'_, F>>,
+        publish: impl FnOnce(OnTables<'_, C::Read<'_>, F, L, C>) -> Result<(), E>,
+    ) -> Result<PublishSends, E> {
+        let scope = local_publish::Scope::enter(own.is_some_and(|own| own.apart));
         // Declared before the tables are taken, so that it ends after they are let go.
         let deliveries = local_publish::DeliveryScope::enter(self);
         let result = publish(self.on_tables());
+        // Taken before the callbacks run: what publishes inside one is no send of this publish.
+        let (owed, mut sends) = scope.take::<F>();
         // The subscribers of the node's own session are handed what they were owed first: they
         // are the program's callbacks, which may use the session, and no send that waits for room
         // holds them up.
         deliveries.finish();
-        for owed in scope.finish::<F>() {
+        let (owed_inside, _) = scope.take::<F>();
+        drop(scope);
+        sends.join(self.send_owed(owed, own));
+        let _ = self.send_owed(owed_inside, own);
+        result.map(|()| sends)
+    }
+
+    /// Make the sends of `owed`, waiting, in order, by `own` where the publisher makes them. What
+    /// their links answered.
+    fn send_owed(
+        &self,
+        owed: Vec<local_publish::Owed<F>>,
+        own: Option<&OwnSends<'_, F>>,
+    ) -> PublishSends {
+        let mut sends = PublishSends::default();
+        let mut run = Vec::new();
+        for owed in owed {
             match owed {
-                local_publish::Owed::Send(send) => send.send(&*self.clock),
-                local_publish::Owed::LeftOut(left) => self.look_again(left),
+                local_publish::Owed::Send(send) => run.push(send),
+                local_publish::Owed::LeftOut(left) => {
+                    self.make_sends(core::mem::take(&mut run), own, &mut sends);
+                    sends.join(self.look_again(left, own));
+                }
             }
         }
-        result
+        self.make_sends(run, own, &mut sends);
+        sends
+    }
+
+    /// Make the sends of `run` in order, what their links answered told to `sends`.
+    fn make_sends(
+        &self,
+        run: Vec<OwedPush<F>>,
+        own: Option<&OwnSends<'_, F>>,
+        sends: &mut PublishSends,
+    ) {
+        if run.is_empty() {
+            return;
+        }
+        if let Some(make) = own.and_then(|own| own.make) {
+            return make(run, sends);
+        }
+        for send in run {
+            sends.note(send.send(&*self.clock));
+        }
     }
 
     /// Route the put of `left` to its gateway where that is not left out now, the sends that went
     /// before it made, and make the send it owes with the tables released.
-    fn look_again(&self, left: handing_over::PassedGateway) {
-        let scope = local_publish::Scope::enter();
+    fn look_again(
+        &self,
+        left: handing_over::PassedGateway,
+        own: Option<&OwnSends<'_, F>>,
+    ) -> PublishSends {
+        let scope = local_publish::Scope::enter(own.is_some_and(|own| own.apart));
         self.on_tables().look_at_left_out(left);
-        for owed in scope.finish::<F>() {
-            if let local_publish::Owed::Send(send) = owed {
-                send.send(&*self.clock);
-            }
-        }
+        let (owed, mut sends) = scope.take::<F>();
+        drop(scope);
+        let owed = owed.into_iter().filter_map(|owed| match owed {
+            local_publish::Owed::Send(send) => Some(send),
+            local_publish::Owed::LeftOut(_) => None,
+        });
+        self.make_sends(owed.collect(), own, &mut sends);
+        sends
     }
 
     /// Call the subscribers and the queryables of the node's own session with what a route owed
@@ -5680,8 +5734,8 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     }
 
     /// The router's `publish`, with the sends it must wait for made after its tables are released.
-    pub fn publish(&self, keyexpr: &str, payload: &[u8]) -> Result<(), PublishError> {
-        self.publishing(|on| on.publish(keyexpr, payload))
+    pub fn publish(&self, keyexpr: &str, payload: &[u8]) -> Result<PublishSends, PublishError> {
+        self.publishing(None, |on| on.publish(keyexpr, payload))
     }
 
     /// The router's `publish_with`, with the sends it must wait for made after its tables are
@@ -5691,33 +5745,8 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         keyexpr: &str,
         payload: &[u8],
         options: &PublishOptions,
-    ) -> Result<(), PublishError> {
-        self.publishing(|on| on.publish_with(keyexpr, payload, options))
-    }
-
-    /// The router's `publish_to`, with the sends it must wait for made after its tables are
-    /// released.
-    pub fn publish_to(
-        &self,
-        keyexpr: &str,
-        payload: &[u8],
-        options: &PublishOptions,
-        node: &[u8],
-    ) -> Result<(), PublishError> {
-        self.publishing(|on| on.publish_to(keyexpr, payload, options, node))
-    }
-
-    /// The router's `publish_shm_to`, with the sends it must wait for made after its tables are
-    /// released.
-    #[cfg(feature = "transport-shm")]
-    pub fn publish_shm_to(
-        &self,
-        keyexpr: &str,
-        payload: wz_session_core::extshm::ShmSendHandle,
-        options: &PublishOptions,
-        node: &[u8],
-    ) -> Result<(), CodecError> {
-        self.publishing(|on| on.publish_shm_to(keyexpr, payload, options, node))
+    ) -> Result<PublishSends, PublishError> {
+        self.publishing(None, |on| on.publish_with(keyexpr, payload, options))
     }
 
     /// The router's `publish_shm_with`, with the sends it must wait for made after its tables
@@ -5728,38 +5757,46 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         keyexpr: &str,
         payload: wz_session_core::extshm::ShmSendHandle,
         options: &PublishOptions,
-    ) -> Result<(), CodecError> {
-        self.publishing(|on| on.publish_shm_with(keyexpr, payload, options))
+    ) -> Result<PublishSends, CodecError> {
+        self.publishing(None, |on| on.publish_shm_with(keyexpr, payload, options))
     }
 
-    /// [`Self::publish_with`], or [`Self::publish_to`] where `to` names a node, of a publisher
-    /// whose history gates its links: sent to the faces `goes` admits alone. `goes` is asked with
-    /// the tables read.
-    #[cfg(feature = "link-history-gate")]
-    pub fn publish_gated(
+    /// [`Self::publish_with`], sent as `own` says: a put addressed to one node goes to that node's
+    /// face alone, compared as [`wz_session_core::peer_target::names_node`] compares a node and
+    /// sent as that face's region is sent a Put, where that node declared a subscriber that matches
+    /// the key ([`Self::matching_to`]), and to nothing otherwise; no subscriber the node hosts is
+    /// handed it, a node no face reaches is sent nothing and the Put is not widened. Upstream has no
+    /// write addressed to a node: a Put is routed by its key to each destination face
+    /// (`zenoh/src/net/routing/dispatcher/pubsub.rs` @ `fn get_data_route(`), which this route
+    /// narrows to one, as [`Self::local_get_to`] narrows a query.
+    pub fn publish_own(
         &self,
         keyexpr: &str,
         payload: &[u8],
         options: &PublishOptions,
-        to: Option<&[u8]>,
-        goes: &dyn Fn(FaceId) -> bool,
-    ) -> Result<(), PublishError> {
-        let held_back = held_back::HeldBack::unless(goes);
-        self.publishing(|on| on.publish_own(keyexpr, payload, options, to, held_back))
+        own: &OwnSends<'_, F>,
+    ) -> Result<PublishSends, PublishError> {
+        let held_back = held_back::HeldBack::of(own);
+        self.publishing(Some(own), |on| {
+            on.publish_own(keyexpr, payload, options, own.to, held_back)
+        })
     }
 
-    /// [`Self::publish_gated`] for a payload that is a chunk of shared memory its owner holds.
-    #[cfg(all(feature = "link-history-gate", feature = "transport-shm"))]
-    pub fn publish_shm_gated(
+    /// [`Self::publish_own`] for a payload that is a chunk of shared memory its owner holds: the
+    /// face of a node it is addressed to is sent the descriptor if it negotiated shared memory, the
+    /// bytes otherwise.
+    #[cfg(feature = "transport-shm")]
+    pub fn publish_shm_own(
         &self,
         keyexpr: &str,
         payload: wz_session_core::extshm::ShmSendHandle,
         options: &PublishOptions,
-        to: Option<&[u8]>,
-        goes: &dyn Fn(FaceId) -> bool,
-    ) -> Result<(), CodecError> {
-        let held_back = held_back::HeldBack::unless(goes);
-        self.publishing(|on| on.publish_shm_own(keyexpr, payload, options, to, held_back))
+        own: &OwnSends<'_, F>,
+    ) -> Result<PublishSends, CodecError> {
+        let held_back = held_back::HeldBack::of(own);
+        self.publishing(Some(own), |on| {
+            on.publish_shm_own(keyexpr, payload, options, own.to, held_back)
+        })
     }
 
     /// The router's `publish_qos`, with the sends it must wait for made after its tables are
@@ -5770,15 +5807,17 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         payload: &[u8],
         priority: Priority,
         express: bool,
-    ) -> Result<(), PublishError> {
-        self.publishing(|on| on.publish_qos(keyexpr, payload, priority, express))
+    ) -> Result<PublishSends, PublishError> {
+        self.publishing(None, |on| {
+            on.publish_qos(keyexpr, payload, priority, express)
+        })
     }
 
     /// The router's `publish_delete`, with the sends it must wait for made after its tables are
     /// released.
     #[cfg(feature = "pubsub-delete")]
-    pub fn publish_delete(&self, keyexpr: &str) -> Result<(), PublishError> {
-        self.publishing(|on| on.publish_delete(keyexpr))
+    pub fn publish_delete(&self, keyexpr: &str) -> Result<PublishSends, PublishError> {
+        self.publishing(None, |on| on.publish_delete(keyexpr))
     }
 }
 
@@ -7126,26 +7165,23 @@ impl<
         priority: Priority,
     ) -> bool {
         #[cfg(feature = "transport-shm")]
-        {
+        let sent = {
             use crate::shm_relay::RelaySend;
             match self
                 .shm_relay
                 .send(actions, msg, reliable, express, priority)
             {
-                RelaySend::Sent => true,
+                RelaySend::Sent => Ok(()),
                 RelaySend::Dropped => {
                     self.shm_relay_dropped.bump();
-                    false
+                    return false;
                 }
-                RelaySend::Failed => false,
+                RelaySend::Failed(error) => Err(error),
             }
-        }
+        };
         #[cfg(not(feature = "transport-shm"))]
-        {
-            actions
-                .send_network_message_qos(msg, reliable, express, priority)
-                .is_ok()
-        }
+        let sent = actions.send_network_message_qos(msg, reliable, express, priority);
+        sent.is_ok()
     }
 
     /// C4 double-delivery guard witness — the number of local-client deliveries a
@@ -8668,12 +8704,21 @@ impl<
         // tables held: it is owed to the publisher, who sends it once they are released
         // ([`local_publish`]). Anything else is sent as it always was.
         let sent = if local_publish::defers(&msg) {
+            #[cfg(feature = "transport-shm")]
+            let mut msg = msg;
+            #[cfg(feature = "transport-shm")]
+            let Some(shm) = self.shm_relay.map_for(&face.actions, &mut msg) else {
+                self.shm_relay_dropped.bump();
+                return false;
+            };
             local_publish::send_or_owe(
                 &face.actions,
                 msg,
                 reliable,
                 express,
                 priority,
+                #[cfg(feature = "transport-shm")]
+                shm,
                 &*self.clock,
             )
         } else {
@@ -14305,8 +14350,8 @@ impl<
     /// a face sends a message past its batch as a fragment chain, as upstream's pipeline cuts
     /// what does not fit a batch (`io/zenoh-transport/src/common/pipeline.rs` @
     /// `// too large for the current batch size: we need to fragment.`), and a receiver that
-    /// cannot stage the chain drops it. What a face does with a message it was handed is not
-    /// reported here, as upstream's routed put reports none.
+    /// cannot stage the chain drops it. What the faces' links made of it is told by
+    /// [`FaceRouter::publish_with`], once every send is made.
     pub fn publish_with(
         &self,
         keyexpr: &str,
@@ -14322,32 +14367,7 @@ impl<
         )
     }
 
-    /// [`Self::publish_with`] addressed to the one node `node` names (the session's
-    /// `publish-target`), compared as [`wz_session_core::peer_target::names_node`] compares a node:
-    /// sent to the face whose peer is that node alone, as that face's region is sent a Put, when
-    /// that node declared a subscriber that matches the key ([`Self::matching_to`]), and to nothing
-    /// otherwise; no subscriber the node hosts is handed it, a node no face reaches is sent nothing
-    /// and the Put is not widened. Upstream has no write addressed to a node: a Put is routed by
-    /// its key to each destination face (`zenoh/src/net/routing/dispatcher/pubsub.rs` @
-    /// `fn get_data_route(`), which this route narrows to one, as [`Self::local_get_to`] narrows
-    /// a query. Refused as [`Self::publish_with`] is.
-    pub fn publish_to(
-        &self,
-        keyexpr: &str,
-        payload: &[u8],
-        options: &PublishOptions,
-        node: &[u8],
-    ) -> Result<(), PublishError> {
-        self.publish_own(
-            keyexpr,
-            payload,
-            options,
-            Some(node),
-            held_back::HeldBack::from_none(),
-        )
-    }
-
-    /// [`Self::publish_with`], or [`Self::publish_to`] where `to` names a node.
+    /// [`Self::publish_with`], or to the one node `to` names ([`FaceRouter::publish_own`]).
     fn publish_own(
         &self,
         keyexpr: &str,
@@ -14426,27 +14446,7 @@ impl<
         )
     }
 
-    /// [`Self::publish_to`] for a payload that is a chunk of shared memory its owner holds, as
-    /// [`Self::publish_shm_with`] is for one routed by its key: the face of the node `node` names
-    /// is sent the descriptor if it negotiated shared memory, the bytes otherwise.
-    #[cfg(feature = "transport-shm")]
-    pub fn publish_shm_to(
-        &self,
-        keyexpr: &str,
-        payload: wz_session_core::extshm::ShmSendHandle,
-        options: &PublishOptions,
-        node: &[u8],
-    ) -> Result<(), CodecError> {
-        self.publish_shm_own(
-            keyexpr,
-            payload,
-            options,
-            Some(node),
-            held_back::HeldBack::from_none(),
-        )
-    }
-
-    /// [`Self::publish_shm_with`], or [`Self::publish_shm_to`] where `to` names a node.
+    /// [`Self::publish_shm_with`], or to the one node `to` names ([`FaceRouter::publish_shm_own`]).
     #[cfg(feature = "transport-shm")]
     fn publish_shm_own(
         &self,
@@ -14590,7 +14590,7 @@ impl<
     }
 
     /// Route a Put of this node's own session addressed to the one node `node` names
-    /// ([`publish_to`](Self::publish_to)): stamped as every Put of the session is, and sent to
+    /// (`OwnSends::to`): stamped as every Put of the session is, and sent to
     /// that node's face alone, under the rewrite its region sends a Put of this node's with (a
     /// leaf's, or a mesh's origin with a fresh hop budget), when that node declared a subscriber
     /// that matches `keyexpr` ([`node_declares`](Self::node_declares)) or the session's writes
@@ -15036,7 +15036,7 @@ impl<
     /// Whether the one node `node` names, compared as
     /// [`wz_session_core::peer_target::names_node`] compares a node, declared what `plane` counts
     /// on `keyexpr`: what a write filter or a matching listener addressed to that node reads, and
-    /// what decides whether [`publish_to`](Self::publish_to) sends that node a Put. The
+    /// what decides whether [`publish_own`](Self::publish_own) sends that node a Put. The
     /// declarations of the face whose peer is that node alone are read
     /// ([`node_declares`](Self::node_declares)); a node no face reaches declares nothing, and
     /// none of the node's own session counts. `keyexpr` is the session's, as
@@ -17660,8 +17660,8 @@ impl<
         self.reap_timed_out_interests();
         self.take_replay_turns();
         // What destinations hold back: offered the room they have, and a destination that has
-        // not taken its oldest message in `wait_before_close` is closed, as a send that waited
-        // that long would have closed it.
+        // taken nothing for its `wait_before_close` is closed, as a send that waited that long would
+        // have closed it.
         self.drain_egress();
         self.sweep_egress();
     }
@@ -24900,6 +24900,50 @@ mod tests {
             2,
             "the next Put is a fan-out of its own, encoded once"
         );
+    }
+
+    /// A put of the node's own that may be dropped and is offered to each face apart
+    /// (`OwnSends::apart`) is told to its publisher as each link answers it, and each subscriber is
+    /// sent it once. The CONTROL is the same put offered as any is: one encoding serves both faces
+    /// and the publisher is told nothing. Turned red by a put sent apart that leaves as the
+    /// fan-out's shared bytes (`SharedCarrier::sends_unheld`).
+    #[cfg(not(feature = "pubsub-ts-stack"))]
+    #[test]
+    fn a_droppable_local_put_offered_to_each_face_apart_is_told_of() {
+        let (fwd, sinks, _) = clients_subscribed_to("demo/fan", 2);
+        let droppable = PublishOptions::put()
+            .with_locality(wz_session_core::locality::Locality::Remote)
+            .with_congestion_control(wz_session_core::qos::CongestionControl::Drop);
+        for apart in [false, true] {
+            for sink in &sinks {
+                sink.reset();
+            }
+            let encodes = fwd.client_carrier_encodes();
+            let sends = fwd
+                .publish_own(
+                    "demo/fan",
+                    FAN_PAYLOAD,
+                    &droppable,
+                    &OwnSends {
+                        to: None,
+                        #[cfg(feature = "link-history-gate")]
+                        goes: None,
+                        make: None,
+                        apart,
+                    },
+                )
+                .expect("publish");
+            assert_eq!(sends.took, apart, "whether a link's answer was told");
+            assert_eq!(
+                fwd.client_carrier_encodes() - encodes,
+                usize::from(!apart),
+                "apart: {apart}"
+            );
+            assert!(
+                sinks.iter().all(|sink| sink.frame_count() == 1),
+                "apart: {apart}: each subscriber is sent the put once"
+            );
+        }
     }
 
     /// A Put relayed within the router mesh reaches every child as the same message, re-keyed as a
@@ -36587,11 +36631,17 @@ mod tests {
                     b"x",
                     &PublishOptions::put().with_locality(Locality::Remote),
                 ),
-                Some(node) => fwd.publish_to(
+                Some(node) => fwd.publish_own(
                     "demo/pub",
                     b"x",
                     &PublishOptions::put(),
-                    zid(node).as_slice(),
+                    &OwnSends {
+                        to: Some(zid(node).as_slice()),
+                        #[cfg(feature = "link-history-gate")]
+                        goes: None,
+                        make: None,
+                        apart: false,
+                    },
                 ),
             }
             .expect("publish");

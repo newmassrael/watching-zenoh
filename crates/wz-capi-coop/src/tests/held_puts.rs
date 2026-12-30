@@ -361,6 +361,37 @@ fn a_run_with_more_to_put_leaves_the_thread_it_is_on() {
     });
 }
 
+/// The query a get of the session's own asks a queryable of its own, kept, `node` waiting for the end of
+/// its answer, and what the get comes to.
+///
+/// # Safety
+/// `node` and what it runs outlive the session.
+#[cfg(feature = "local-queryable")]
+unsafe fn asked_by_itself(
+    sim: &Sim,
+    engine: &EngineHold<IpEngine>,
+    node: &AfterAnswer,
+) -> (QueryRow, Arc<Mutex<super::get::Leg>>) {
+    use wz_session_core::query_options::QueryOptions;
+
+    const OWN: &str = "demo/own";
+    let kept: Kept = Arc::default();
+    let slot = kept.clone();
+    super::local_query::declare(
+        engine,
+        OWN,
+        Locality::SessionLocal,
+        move |engine, _query, row| {
+            *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+        },
+    );
+    let to_itself = QueryOptions::get().with_allowed_destination(Locality::SessionLocal);
+    let (issued, leg) = super::get::ask(engine, OWN, &to_itself, None);
+    assert_eq!(issued, Ok(1));
+    // SAFETY: the caller's.
+    (unsafe { asked(sim, engine, &kept, node) }, leg)
+}
+
 /// The puts held for the answer to the session's own get, over while those of another answer wait for
 /// their link's room, go out behind them, once each. The CONTROL is the get, which ended, and no run
 /// before the link has room. Turned red by an end only the call that told it knows
@@ -369,7 +400,6 @@ fn a_run_with_more_to_put_leaves_the_thread_it_is_on() {
 #[test]
 fn puts_held_for_an_own_get_go_behind_those_that_wait_for_room() {
     use super::sim::SESSION_HOST;
-    use wz_session_core::query_options::QueryOptions;
 
     each_seed(|seed| {
         let world = Dialled::opened(seed, |sim, config| {
@@ -383,21 +413,8 @@ fn puts_held_for_an_own_get_go_behind_those_that_wait_for_room() {
         let _closes = Closes(engine);
         // SAFETY: both stand until the session is closed.
         let row = unsafe { asked(sim, engine, &world.kept, &nodes[0]) };
-        let kept: Kept = Arc::default();
-        let slot = kept.clone();
-        super::local_query::declare(
-            engine,
-            "demo/own",
-            Locality::SessionLocal,
-            move |engine, _query, row| {
-                *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
-            },
-        );
-        let to_itself = QueryOptions::get().with_allowed_destination(Locality::SessionLocal);
-        let (issued, leg) = super::get::ask(engine, "demo/own", &to_itself, None);
-        assert_eq!(issued, Ok(1));
         // SAFETY: as above.
-        let own_row = unsafe { asked(sim, engine, &kept, &nodes[1]) };
+        let (own_row, leg) = unsafe { asked_by_itself(sim, engine, &nodes[1]) };
         sim.cut_the_next_write(STAND_IN_AT, usize::MAX);
         engine.release_query(row);
         assert!(first.came_back() >= 1, "CONTROL: the link filled");
@@ -412,6 +429,84 @@ fn puts_held_for_an_own_get_go_behind_those_that_wait_for_room() {
         let mut all = waits;
         all.push(b"own".to_vec());
         assert!(world.heard() == all, "in the order of their turns");
+    });
+}
+
+/// What a run left goes on after the hold of every link's transmit a callback keeps: the callback
+/// ends the answer, whose run stops at its most puts, and returns with the hold taken, and the rest
+/// is put from the let go on, each once and in order. The CONTROL is that puts were left as the hold was
+/// taken. Turned red by a run made under the hold (`Session::run_waiting`), whose puts find every
+/// link held by their own thread, or by one no step makes after it (`Session::hold_transmit`).
+#[cfg(wz_transmit_hold)]
+#[test]
+fn puts_left_as_a_callback_keeps_the_hold_go_after_the_let_go() {
+    use wz_capi_port::StepRefused;
+
+    /// The queryable whose callback ends the other's answer and keeps the hold.
+    const KEEPS: &str = "demo/keeps";
+    each_seed(|seed| {
+        let waits = payloads(MANY + 16, 8);
+        let world = Dialled::new(seed);
+        let (sim, engine) = (&world.sim, &world.engine);
+        let program = Program::holding(engine, waits.clone(), CongestionControl::Block);
+        let node = program.node();
+        let _closes = Closes(engine);
+        // SAFETY: both stand until the session is closed.
+        let row = unsafe { asked(sim, engine, &world.kept, &node) };
+        declare(engine, KEEPS, move |engine, _query, _row| {
+            engine.release_query(row);
+            assert_eq!(SessionDrive::hold_transmit(&**engine, true, 0), Ok(()));
+        });
+        sim.rest(engine);
+        let started = sim.clock().now_us();
+        world.router.send(Command::Query(6, KEEPS));
+        let refused = (0..1_000).find_map(|_| {
+            sim.turn();
+            SessionDrive::step_once(&**engine, 0).err()
+        });
+        assert_eq!(refused, Some(StepRefused::ReadUnderWay), "seed {seed}");
+        assert_eq!(program.runs.get(), 1, "seed {seed}: none under the hold");
+        assert!(!program.waits.borrow().is_empty(), "CONTROL: puts are left");
+        assert_eq!(SessionDrive::hold_transmit(&**engine, false, 0), Ok(()));
+        sim.rest(engine);
+        program.assert_all_sent(&waits);
+        assert!(world.heard() == waits, "seed {seed}");
+        assert_eq!(sim.clock().now_us(), started, "no wait was made");
+    });
+}
+
+/// The puts held for the answer to the session's own get, over while its thread keeps the hold of every
+/// link's transmit, go from the let go on, under both congestion controls. The CONTROL is the get, which
+/// ended under the hold. Turned red by a run as the end is told (`Session::run_waiting`), whose droppable
+/// put is dropped and whose blocking one waits for its own thread, or by an end forgotten with the call
+/// that told it (`AnswerWaits::end_told`), whose puts would wait for the session's close.
+#[cfg(all(wz_transmit_hold, feature = "local-queryable"))]
+#[test]
+fn puts_held_for_an_own_get_ended_under_the_hold_go_after_the_let_go() {
+    use super::sim::SESSION_HOST;
+
+    each_seed(|seed| {
+        for congestion in [CongestionControl::Drop, CongestionControl::Block] {
+            let world = Dialled::opened(seed, |sim, config| {
+                sim.open_delivering_on(SESSION_HOST, config)
+            });
+            let (sim, engine) = (&world.sim, &world.engine);
+            let waits = [b"own".to_vec()];
+            let program = Program::holding(engine, waits.clone(), congestion);
+            let node = program.node();
+            let _closes = Closes(engine);
+            // SAFETY: both stand until the session is closed.
+            let (row, leg) = unsafe { asked_by_itself(sim, engine, &node) };
+            assert_eq!(SessionDrive::hold_transmit(&**engine, true, 0), Ok(()));
+            engine.release_query(row);
+            assert!(leg.lock().unwrap().ended, "CONTROL: the get is over");
+            assert_eq!(program.runs.get(), 0, "{congestion:?}: under the hold");
+            assert_eq!(SessionDrive::hold_transmit(&**engine, false, 0), Ok(()));
+            assert_eq!(program.runs.get(), 1, "{congestion:?}: as it lets go");
+            sim.rest(engine);
+            program.assert_all_sent(&waits);
+            assert!(world.heard() == waits, "{congestion:?}, seed {seed}");
+        }
     });
 }
 

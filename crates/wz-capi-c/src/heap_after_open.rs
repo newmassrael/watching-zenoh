@@ -18,7 +18,7 @@ use std::ptr::{null, null_mut};
 use std::sync::Arc;
 use std::thread::LocalKey;
 
-use wz_host_test_support::heap_count::{uncounted, CountedHeap, Families, Whose};
+use wz_host_test_support::heap_count::{uncounted, Families, Whose};
 
 use crate::abi::*;
 use crate::bytes::*;
@@ -47,9 +47,6 @@ use crate::sub::*;
 use crate::sync::*;
 use crate::timestamp::*;
 use crate::zid::*;
-
-#[global_allocator]
-static HEAP: CountedHeap = CountedHeap;
 
 const DATA: &CStr = c"noheap/data";
 const OWN: &CStr = c"noheap/own";

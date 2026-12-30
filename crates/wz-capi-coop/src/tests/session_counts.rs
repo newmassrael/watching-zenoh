@@ -295,6 +295,23 @@ mod of_a_group {
         (counts.frames_missed, counts.frames_refused)
     }
 
+    /// The rules the build carries.
+    fn rules() -> impl Iterator<Item = GroupJoinRule> {
+        [GroupJoinRule::Pico, GroupJoinRule::Zenoh]
+            .into_iter()
+            .filter(|rule| {
+                let carried = SessionPolicy::defaults()
+                    .select_group_join_rule(*rule)
+                    .is_ok();
+                // A build that holds the rule at one value tests that value alone.
+                assert!(
+                    carried || *rule == GroupJoinRule::Zenoh,
+                    "zenoh-pico's is in every build"
+                );
+                carried
+            })
+    }
+
     /// Each number of a member's two channels that never came is counted once, by the frame, the
     /// fragment or the JOIN that shows it, and none that came, came late, or was left out by its
     /// sender. Under zenoh's rule a JOIN shows none, and the frame after it does. Turned red by a gap
@@ -304,15 +321,7 @@ mod of_a_group {
     #[test]
     fn each_frame_a_member_sent_and_the_group_lost_is_counted_once() {
         each_seed(|seed| {
-            for rule in [GroupJoinRule::Pico, GroupJoinRule::Zenoh] {
-                // A build that holds the rule at one value tests that value alone.
-                if SessionPolicy::defaults()
-                    .select_group_join_rule(rule)
-                    .is_err()
-                {
-                    assert_eq!(rule, GroupJoinRule::Zenoh, "zenoh-pico's is in every build");
-                    continue;
-                }
+            for rule in rules() {
                 let sim = Sim::new(seed);
                 let member = member(&sim, rule, 2);
                 let mut node = Node::new(7);
@@ -343,6 +352,40 @@ mod of_a_group {
                 for (what, datagram, missed) in steps {
                     node.sends(&sim, &member, &datagram);
                     let what = format!("{what}, {rule:?} (seed {seed:#x})");
+                    assert_eq!(unread(&member), (missed, 0), "{what}");
+                }
+                SessionDrive::close(&*member);
+            }
+        });
+    }
+
+    /// A best-effort frame lost right ahead of a JOIN is counted though the member's reliable channel
+    /// said nothing since the JOIN before it, whether it ever did or not: by that JOIN, or under
+    /// zenoh's rule by the frame behind it. The CONTROLs are a JOIN that shows none, and a member that
+    /// began again, which lost nothing. Turned red by a JOIN that states the reliable number the one
+    /// before it did read as one of a member that began again
+    /// (`MulticastDispatcher::frames_missed_by`).
+    #[test]
+    fn a_best_effort_frame_lost_ahead_of_a_join_is_counted_while_the_reliable_channel_rests() {
+        each_seed(|seed| {
+            for (rule, reliable) in rules().flat_map(|rule| [(rule, 0), (rule, 3)]) {
+                let sim = Sim::new(seed);
+                let member = member(&sim, rule, 2);
+                let mut node = Node::new(7);
+                let joined = u64::from(rule == GroupJoinRule::Pico);
+                let steps = [
+                    ("its first JOIN", node.join(reliable, 0), 0),
+                    ("its first frame", frame(0, false), 0),
+                    ("CONTROL: a JOIN that shows none", node.join(reliable, 1), 0),
+                    ("a JOIN past the one lost", node.join(reliable, 2), joined),
+                    ("the frame behind it", frame(2, false), 1),
+                    ("the one lost, come late", frame(1, false), 1),
+                    ("CONTROL: one that began again", node.join(0, 0), 1),
+                    ("its first frame again", frame(0, false), 1),
+                ];
+                for (what, datagram, missed) in steps {
+                    node.sends(&sim, &member, &datagram);
+                    let what = format!("{what}, {rule:?}, {reliable} (seed {seed:#x})");
                     assert_eq!(unread(&member), (missed, 0), "{what}");
                 }
                 SessionDrive::close(&*member);

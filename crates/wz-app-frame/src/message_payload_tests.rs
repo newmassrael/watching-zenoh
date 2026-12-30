@@ -984,3 +984,15 @@ fn each_rule_a_payload_refuses_by_has_a_sentence_of_its_own() {
         assert!(!told[..at].contains(one), "told twice: {one:?}");
     }
 }
+
+/// A store of the heap answers that it has no room, and keeps what it holds, where the heap has
+/// none for what is asked.
+#[test]
+fn a_store_the_heap_cannot_grow_answers_so() {
+    let mut store = HeapStorage::default();
+    assert!(store.reserve(2, 3));
+    assert_eq!((store.entries().len(), store.bytes().len()), (2, 3));
+    assert!(!store.reserve(usize::MAX, 3));
+    assert!(!store.reserve(2, usize::MAX));
+    assert_eq!((store.entries().len(), store.bytes().len()), (2, 3));
+}

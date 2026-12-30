@@ -37,7 +37,7 @@ use crate::publisher::{
 };
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 use crate::publisher::{z_reliability_t, Z_RELIABILITY_RELIABLE};
-use crate::result::{publish_refusal, ZResult, Z_EINVAL, Z_ENULL, Z_OK};
+use crate::result::{delete_code, publish_refusal, ZResult, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
 use crate::statement::stated_on;
 
@@ -378,11 +378,11 @@ pub(crate) unsafe fn put_stated(
     // SAFETY: the caller's contract, delegated.
     match unsafe { put_published(session, key_expr, payload, options, statement) } {
         Ok(Ok(_)) => Z_OK,
-        // The only fan-out failure is a message too large to send (a payload
-        // past the session's cap, or a key the bounded codec cannot carry): a
-        // condition of the value, not of the network, and it has a code of its
-        // own. Nothing left and no sequence number was used.
-        Ok(Err(why)) => publish_refusal(why),
+        // SAFETY: the caller's contract, delegated.
+        Ok(Err(why)) => match unsafe { session_handle(session) } {
+            Some(held) => publish_refusal(why, held.unsent()),
+            None => Z_ENULL,
+        },
         Err(refused) => refused,
     }
 }
@@ -554,7 +554,7 @@ pub(crate) unsafe fn delete_stated(
         let wire = unsafe { crate::keyexpr::keyexpr_wire(key_expr, held.engine_ref()) };
         match delete_outbound(held.engine_ref(), keyexpr, &wire, &publish) {
             Ok(_) => Z_OK,
-            Err(why) => publish_refusal(why),
+            Err(why) => delete_code(publish_refusal(why, held.unsent())),
         }
     })
 }

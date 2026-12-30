@@ -11,7 +11,7 @@ use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use super::port::{outcome_of, PutLinks};
+use super::port::{outcome_of, watch_closed, PutLinks};
 use super::tests::{take_text, PLACE_BYTES, PROTOCOL, TARGET};
 use super::*;
 use crate::abi::{
@@ -21,7 +21,8 @@ use crate::abi::{
 use crate::bytes::z_bytes_copy_from_buf;
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
 use crate::result::{
-    WZ_CAPI_C_E_NOT_FOUND, WZ_CAPI_C_E_POLICY_OFF, WZ_CAPI_C_E_UNSUPPORTED, Z_EINVAL, Z_ENULL, Z_OK,
+    WZ_CAPI_C_E_FULL, WZ_CAPI_C_E_NOT_FOUND, WZ_CAPI_C_E_POLICY_OFF, WZ_CAPI_C_E_UNSUPPORTED,
+    Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK,
 };
 use crate::session::z_session_loan;
 use crate::sim_world::{Node, World};
@@ -29,6 +30,7 @@ use crate::sub::{z_closure_sample, z_declare_subscriber, z_undeclare_subscriber}
 use crate::zid::z_info_zid;
 use wz_app_frame::transfer_endpoint::Outcome;
 use wz_capi_port::FanoutError;
+use wz_host_test_support::heap_count::refused_at;
 
 const CONTROL: &CStr = c"demo/transfer/control";
 const PIECES: &CStr = c"demo/transfer/pieces";
@@ -322,6 +324,104 @@ unsafe fn ready(world: &World, from: &End, to: &End) {
 /// A message the test sends: 50 bytes, each its own index.
 fn message() -> Vec<u8> {
     (0..50u8).collect()
+}
+
+/// `door`, handed a refusal's slot, refuses by `code` and tells why; with each allocation it asks
+/// for refused alone it tells no reason, and answers that code or that there is no memory.
+fn each_refused_of_a_refusal(code: ZResult, door: impl Fn(*mut z_owned_string_t) -> ZResult) {
+    for given in 0.. {
+        let mut refusal = crate::string::null_string();
+        let (answer, reached) = refused_at(given, || door(&mut refusal));
+        // SAFETY: a local slot, null or holding a string the door made.
+        let said = unsafe { take_text(&mut refusal) };
+        if !reached {
+            assert_eq!(answer, code);
+            assert!(!said.is_empty() && given > 0);
+            return;
+        }
+        assert!(
+            answer == code || answer == WZ_CAPI_C_E_FULL,
+            "{given}: {answer}"
+        );
+        assert!(said.is_empty(), "{given}: {said}");
+    }
+}
+
+/// A full heap leaves an endpoint's refusal untold, whether it is a sentence of the library's or
+/// one made of what the program wrote: its code is answered, or that there is no memory. Turned
+/// red by a copy of the reason that ends the program.
+#[test]
+fn a_refusal_a_full_heap_cannot_tell_is_answered_by_its_code() {
+    let mut storage = vec![0u8; PLACE_BYTES];
+    let shape = wz_capi_c_transfer_endpoint_shape_t {
+        messages: 1,
+        receivers: 1,
+        ..wz_capi_c_transfer_endpoint_shape_t::default()
+    };
+    let options = wz_capi_c_transfer_endpoint_options_t {
+        me: 1,
+        piece_bytes: 10,
+        ..wz_capi_c_transfer_endpoint_options_t::default()
+    };
+    each_refused_of_a_refusal(Z_EPARSE, |refusal| {
+        let mut made = wz_capi_c_owned_transfer_endpoint_t {
+            handle: core::ptr::null_mut(),
+        };
+        // SAFETY: locals that outlive the call, which makes no endpoint.
+        unsafe {
+            wz_capi_c_transfer_endpoint_new_in(
+                &mut made,
+                core::ptr::null_mut(),
+                0,
+                &shape,
+                c"{channels: 1}".as_ptr(),
+                &options,
+                refusal,
+            )
+        }
+    });
+    let world = World::new();
+    let node = peer(&world, true, "on");
+    // SAFETY: the endpoint is dropped before its session, and the session before the world ends.
+    unsafe {
+        let mut this = endpoint(1, &mut storage);
+        let short = wz_capi_c_transfer_binding_options_t {
+            struct_size: 1,
+            ..defaults()
+        };
+        let keys = [CONTROL.as_ptr(), PIECES.as_ptr()];
+        each_refused_of_a_refusal(Z_EINVAL, |refusal| {
+            wz_capi_c_transfer_endpoint_bind(
+                wz_capi_c_transfer_endpoint_loan(&this),
+                z_session_loan(&*node),
+                keys.as_ptr(),
+                keys.len(),
+                &short,
+                refusal,
+            )
+        });
+        wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut this));
+    }
+}
+
+/// A watch of the transports that close, which a bound endpoint keeps, is refused by a full heap as
+/// the binding is, and is made once there is room. Turned red by a watcher whose making ends the
+/// program.
+#[test]
+fn a_full_heap_is_answered_by_the_watch_of_a_binding() {
+    let world = World::new();
+    let node = peer(&world, true, "on");
+    // SAFETY: a live session of the world's.
+    let session = unsafe { &*z_session_loan(&*node) };
+    for given in 0.. {
+        // SAFETY: as above.
+        let (watch, reached) = refused_at(given, || unsafe { watch_closed(session, |_| {}) });
+        match watch.err() {
+            None if !reached => return assert!(given > 0, "a watch made of no memory"),
+            None => {}
+            Some(code) => assert_eq!((code, reached), (WZ_CAPI_C_E_FULL, true), "{given}"),
+        }
+    }
 }
 
 /// Two endpoints bound to the sessions of a link move a message of five pieces, the offer and

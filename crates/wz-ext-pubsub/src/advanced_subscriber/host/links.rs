@@ -186,7 +186,7 @@ pub(super) unsafe fn ask_lapsed<E: SubscriberHost>(shared: &Shared<E>) {
         };
         // SAFETY: the caller's.
         unsafe {
-            decide(shared, |state| state.note_nodes(count));
+            decide(shared, |state| state.note_room(count));
             let peer = node.map(|node| node.to_padded());
             let lapsed = with_gates(shared, |gates| gates.lapsed(peer.as_ref()));
             if let Some(Some(peer)) = lapsed {

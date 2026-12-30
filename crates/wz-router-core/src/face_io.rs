@@ -31,6 +31,37 @@ use wz_session_core::session_actions::{Unsent, UnsentShared};
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::tx_deadline::TxExpiry;
 
+/// Whether the router offers a face the same message again once its link has room, and from which
+/// lane of what it holds for the face: what an engine whose send place keeps a chain of fragments
+/// cut for want of room (`tx-kept-chain`) keeps it by, so the message goes on from the fragment its
+/// link stopped at. Begun again at each room, a message longer than the room its link makes at once
+/// would send its first fragment for ever and never arrive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Offer {
+    /// Once: a message its sender sends another way, or drops, where it finds no room.
+    Once,
+    /// Again, ahead of all else of the data lane.
+    DataAgain,
+    /// Again, ahead of all else of the control lane.
+    ControlAgain,
+}
+
+impl Offer {
+    /// The name the offer is sent under (`SessionLinkActions::set_chain_sender`), zero for one that
+    /// does not come back: a lane's, past those of the sends of answers and past the one after them,
+    /// which is left to the engine. It names every message of the lane
+    /// (`tx_deadline::MANY_MESSAGES`), as the one offered next may be another where the first was let
+    /// go of.
+    pub const fn chain_sender(self) -> u64 {
+        const LANES: u64 = (u32::MAX as u64) << 32;
+        match self {
+            Self::Once => 0,
+            Self::DataAgain => LANES | 1,
+            Self::ControlAgain => LANES | 2,
+        }
+    }
+}
+
 /// The session at the other end of a router face, as the router reads and writes it.
 pub trait FaceIo: Clone + Send + Sync + 'static {
     /// The peer's zid as its INIT carried it, `None` before the INIT exchange named it.
@@ -79,22 +110,40 @@ pub trait FaceIo: Clone + Send + Sync + 'static {
         priority: Priority,
     ) -> Result<(), SendWireError>;
 
-    /// Sends `msg` on the face if its link has room now, and hands back why it did not.
+    /// Sends `msg` on the face if its link has room now, and hands back why it did not. A face may
+    /// begin a chain here for an `offer` that comes again, and keep the rest of it for that:
+    /// [`Unsent::NoRoom`] then, and [`Unsent::Chain`] of a face that begins none.
     fn try_send_network_message_qos(
         &self,
         msg: &NetworkMessage,
         reliable: bool,
         express: bool,
         priority: Priority,
+        offer: Offer,
     ) -> Result<(), Unsent>;
 
-    /// Sends an encoded Push on the face if its link has room now, and hands back why it did not.
+    /// [`Self::try_send_network_message_qos`] of a put of the node's own session, which its
+    /// publisher comes back with (`router_forward::local_publish`) and the router does
+    /// not: a face whose publisher makes every such send itself, with no table held, sends none of
+    /// it here and answers [`Unsent::NoRoom`].
+    fn try_send_own_put(
+        &self,
+        msg: &NetworkMessage,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+    ) -> Result<(), Unsent> {
+        self.try_send_network_message_qos(msg, reliable, express, priority, Offer::Once)
+    }
+
+    /// [`Self::try_send_network_message_qos`] of an encoded Push.
     fn try_send_encoded_push_qos(
         &self,
         push: SplicedPush<'_>,
         reliable: bool,
         express: bool,
         priority: Priority,
+        offer: Offer,
     ) -> Result<(), UnsentShared>;
 
     /// Holds the answers sent on the face from here to [`Self::release_replies`], where its session
@@ -108,8 +157,17 @@ pub trait FaceIo: Clone + Send + Sync + 'static {
     /// Asks the face's link to call `waker` when it has room again (`None` stops asking).
     fn watch_link_room(&self, waker: Option<Arc<dyn Fn() + Send + Sync>>);
 
-    /// How long a message that found the link full may wait before the session is closed.
+    /// How long a peer that takes nothing of what it is sent is waited for before its session is
+    /// closed.
     fn wait_before_close(&self) -> Duration;
+
+    /// For how long the face's peer took nothing of what it was sent, by `now_us` of the router's
+    /// clock, asked while the router holds something the link has no room for. `None` where the
+    /// session counts nothing of it: the age of what is held stands for it.
+    fn peer_rested(&self, now_us: u64) -> Option<Duration> {
+        let _ = now_us;
+        None
+    }
 
     /// Counts one message the full link refused, and closes the session when the run of them
     /// says it is kept no longer.
@@ -175,6 +233,16 @@ pub trait FaceIo: Clone + Send + Sync + 'static {
         priority: Priority,
         holds: &dyn wz_session_core::extshm::ShmRelayHolds,
     ) -> Result<bool, SendWireError>;
+
+    /// Maps the shared-memory slices of `msg`'s payload as [`Self::send_network_message_relayed`]
+    /// does, for a send made later: the references it took for the descriptors, to commit once the
+    /// link took the message. `None` when the message is not to be sent.
+    #[cfg(feature = "transport-shm")]
+    fn map_relayed(
+        &self,
+        msg: &mut NetworkMessage,
+        holds: &dyn wz_session_core::extshm::ShmRelayHolds,
+    ) -> Option<alloc::vec::Vec<alloc::boxed::Box<dyn wz_session_core::extshm::ShmReservation>>>;
 
     /// Acknowledges one shared-memory slice of priority band `band` the face's link received.
     #[cfg(feature = "session-extshm")]

@@ -7,10 +7,11 @@
 //! A face is handed to the router as a handle on its row ([`CoopFace`]), and every call the router
 //! makes of it lends the link's actions through the face's own send place, as a publish's leg is
 //! written: a send waits for the place, a try that finds it held reads as no room, and a face whose
-//! place holds no link reads as one whose transport is gone. What the router is handed of a face's
-//! records is the read's to give it: a look of a face hands the router the face's link once it
-//! is up and takes it back once it is not, and the walk of a face whose link the router holds
-//! reads it through the router's read of the face, which routes each record it reads.
+//! place holds no link reads as one whose transport is gone. What it hands a group whose place is
+//! held waits in the group's row for the next holder ([`wz_router_core::group_held`]). What the
+//! router is handed of a face's records is the read's to give it: a look of a face hands the router
+//! the face's link once it is up and takes it back once it is not, and the walk of a face whose link
+//! the router holds reads it through the router's read of the face, which routes each record it reads.
 //!
 //! The session is the router's local face: once the router is made it speaks for the session on
 //! every face it holds, and the session tells its faces' peers nothing of its own (its
@@ -31,6 +32,7 @@
 //! has returned and the program let go of every keep of it.
 
 mod becomes;
+mod own_put;
 
 use super::push::PutOn;
 use super::*;
@@ -40,7 +42,7 @@ use core::ptr::NonNull;
 use core::time::Duration;
 
 use wz_router_core::face::FaceId as RouterFaceId;
-use wz_router_core::face_io::FaceIo;
+use wz_router_core::face_io::{FaceIo, Offer};
 #[cfg(feature = "gossip")]
 use wz_router_core::host_router::{HostDial, HostDialQueue};
 use wz_router_core::host_router::{HostRouter, HostSide, HostWake};
@@ -54,6 +56,7 @@ use wz_session_core::extregion::RegionName;
 use wz_session_core::face::{EndNames, FaceLinkRow, FaceSnapshot};
 use wz_session_core::link::LinkSubject;
 use wz_session_core::network_message::NetworkMessage;
+use wz_session_core::owned_send::OwnedSend;
 use wz_session_core::qos::Priority;
 use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_actions::{Unsent, UnsentShared};
@@ -92,26 +95,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Hos
     for CoopHost<L, C, Abi>
 {
     type Runtime = LinkRuntime<C, SinkOf<L>>;
-    type OffloadRefused = std::io::Error;
+    type OffloadRefused = Infallible;
 
-    // A chain of fragments waits for room between its fragments: sent on a thread of its own,
-    // so no read of the engine's faces waits behind a slow face, as the tokio engine sends it on
-    // a blocking thread. The router keeps one chain at a time for each destination and lane.
-    fn offload(send: impl FnOnce() + Send + 'static) -> Result<(), std::io::Error> {
-        // In the span the read that moves it off runs in, as the read's own work is.
-        let caller = wz_platform::caller_span::CallerSpan::current();
-        static CHAIN: wz_host_sync::ThreadRole = wz_host_sync::ThreadRole::new("zext-chain");
-        wz_host_sync::std_thread::spawn(&CHAIN, move || caller.in_scope(send)).map(drop)
+    // The router offloads a chain a face does not begin, and a face of this engine begins each
+    // (`CoopFace::try_send_network_message_qos`), its link keeping the rest until the router comes
+    // back with it. No send of the router's leaves the thread that makes it, so none can hold a
+    // face past the session that owns its row.
+    fn offload(send: impl FnOnce() + Send + 'static) -> Result<(), Infallible> {
+        send();
+        Ok(())
     }
 
     // A group the session joined is a face of its router (`Session::route_groups`), reached
     // through the group's row as the session's own put on the group reaches it.
     #[cfg(feature = "group")]
-    type GroupTx = CoopFace<L, C, Abi>;
+    type GroupTx = CoopGroup<L, C, Abi>;
 
     #[cfg(feature = "group")]
-    fn group_push(tx: &CoopFace<L, C, Abi>, send: wz_session_core::owned_send::OwnedSend) -> bool {
-        tx.face().relay_to_group(&send)
+    fn group_push(tx: &CoopGroup<L, C, Abi>, send: OwnedSend) -> bool {
+        tx.face.face().relay_to_group(
+            send,
+            #[cfg(wz_read_leaves)]
+            tx.quiet,
+        )
     }
 
     // A build that joins no group hands its router none: the handle has no value.
@@ -119,7 +125,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Hos
     type GroupTx = Infallible;
 
     #[cfg(not(feature = "group"))]
-    fn group_push(tx: &Infallible, _: wz_session_core::owned_send::OwnedSend) -> bool {
+    fn group_push(tx: &Infallible, _: OwnedSend) -> bool {
         match *tx {}
     }
 
@@ -502,6 +508,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Coo
             f,
         )
     }
+
+    /// [`Self::read`] with the sends of `f` named `sender`'s, whose chain the link keeps where a
+    /// fragment finds no room until `sender` comes back with the message
+    /// (`SessionLinkActions::set_chain_sender`).
+    fn send_as<U>(&self, sender: u64, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U) -> Option<U> {
+        self.read(|actions| {
+            let named = actions.set_chain_sender(sender);
+            let sent = f(actions);
+            actions.set_chain_sender(named);
+            sent
+        })
+    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Clone
@@ -527,6 +545,18 @@ unsafe impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
 unsafe impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Sync
     for CoopFace<L, C, Abi>
 {
+}
+
+/// A group of the session as the router holds it: a handle on the group's row, through whose send
+/// place the router hands it what it routes there (`DirectFace::relay_to_group`).
+#[cfg(feature = "group")]
+pub(super) struct CoopGroup<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
+{
+    face: CoopFace<L, C, Abi>,
+    /// The look the session's last read left for the steps after it, which what the row keeps for the
+    /// group's next step takes away.
+    #[cfg(wz_read_leaves)]
+    quiet: &'static direct::SessionQuiet,
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> FaceIo
@@ -601,9 +631,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
         reliable: bool,
         express: bool,
         priority: Priority,
+        offer: Offer,
     ) -> Result<(), Unsent> {
-        self.read(|actions| actions.try_send_network_message_qos(msg, reliable, express, priority))
+        let send = |actions: &LinkHandle<C, SinkOf<L>>| {
+            actions.try_send_network_message_qos(msg, reliable, express, priority)
+        };
+        self.send_as(offer.chain_sender(), send)
             .unwrap_or(Err(Unsent::Failed(SendWireError::TransportUnavailable)))
+    }
+
+    // The session makes each of these once the router let go of its tables
+    // (`Session::owed_legs`).
+    fn try_send_own_put(
+        &self,
+        _msg: &NetworkMessage,
+        _reliable: bool,
+        _express: bool,
+        _priority: Priority,
+    ) -> Result<(), Unsent> {
+        Err(Unsent::NoRoom)
     }
 
     fn try_send_encoded_push_qos(
@@ -612,8 +658,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
         reliable: bool,
         express: bool,
         priority: Priority,
+        offer: Offer,
     ) -> Result<(), UnsentShared> {
-        self.read(|actions| actions.try_send_encoded_push_qos(push, reliable, express, priority))
+        let send = |actions: &LinkHandle<C, SinkOf<L>>| {
+            actions.try_send_encoded_push_qos(push, reliable, express, priority)
+        };
+        self.send_as(offer.chain_sender(), send)
             .unwrap_or(Err(UnsentShared::Failed(
                 SendWireError::TransportUnavailable,
             )))
@@ -635,6 +685,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
     fn wait_before_close(&self) -> Duration {
         self.read(|actions| actions.wait_before_close())
             .unwrap_or(Duration::ZERO)
+    }
+
+    #[cfg(wz_peer_progress)]
+    fn peer_rested(&self, now_us: u64) -> Option<Duration> {
+        direct::peer_rested_us(self.face(), now_us).map(Duration::from_micros)
     }
 
     // A face whose link is gone has no session left to close.
@@ -719,6 +774,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
             actions.send_network_message_relayed(msg, reliable, express, priority, holds)
         })
         .unwrap_or(Err(SendWireError::TransportUnavailable))
+    }
+
+    // A face with no link maps nothing, and takes no message either.
+    #[cfg(wz_router_transport_shm)]
+    fn map_relayed(
+        &self,
+        msg: &mut NetworkMessage,
+        holds: &dyn wz_session_core::extshm::ShmRelayHolds,
+    ) -> Option<Vec<Box<dyn wz_session_core::extshm::ShmReservation>>> {
+        self.read(|actions| actions.map_relayed(msg, holds))
+            .flatten()
     }
 
     #[cfg(wz_router_session_extshm)]
@@ -875,8 +941,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         for (at, row) in self.direct.group_rows() {
+            let group = CoopGroup {
+                face: CoopFace::of(row),
+                // SAFETY: the session outlives its router, which alone holds the handle, where it lay
+                // when the handle was made, as the row does (`CoopFace::of`).
+                #[cfg(wz_read_leaves)]
+                quiet: unsafe { NonNull::from(&self.quiet).as_ref() },
+            };
             role.router
-                .attach_mcast_group(CoopFace::of(row), self.group_reads_shm(at));
+                .attach_mcast_group(group, self.group_reads_shm(at));
         }
         #[cfg(feature = "access-acl-multicast")]
         self.tell_group_links();
@@ -1450,75 +1523,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 role.router.forget_local_tokens(interest);
             }
         }
-    }
-
-    /// Send the session's own `put` on `keyexpr` by `opts` to the faces, through
-    /// its `router`, which routes it as a put of its local face: to each face whose peer declared
-    /// its key. A payload that lies in a buffer of shared memory is routed as the buffer
-    /// (`FaceRouter::publish_shm_with`): each face whose peer reads its protocol is sent its
-    /// descriptor, any other its bytes, as the session's own legs send it without the router. The
-    /// session's own subscribers are handed it by the session (`Self::publish_to_subscribers`),
-    /// so the router is asked for the faces alone. Refused when
-    /// the router cannot build the put or it is past what a face may be sent whole, a bound every
-    /// face shares. A put addressed to one node, by its options or by its publisher's row (`node`),
-    /// is sent to that node's face alone, where that node declared its key.
-    pub(super) fn route_own_put(
-        &self,
-        router: &CoopRouter<L, C, Abi>,
-        keyexpr: &str,
-        put: &PutOn<'_>,
-        opts: &wz_session_core::publish_options::PublishOptions,
-        #[cfg(feature = "publish-target")] node: Option<SessionZid>,
-        #[cfg(feature = "link-history-gate")] gate: Option<GatedBy>,
-    ) -> Result<(), FanoutError> {
-        let payload = put.payload;
-        #[cfg(feature = "transport-shm")]
-        let shm = put.shm;
-        let remote = opts.clone().with_locality(Locality::Remote);
-        // A gated publisher's put goes to the faces its gates admit alone, asked as the router
-        // picks each.
-        #[cfg(feature = "link-history-gate")]
-        if let Some(gate) = gate {
-            #[cfg(feature = "publish-target")]
-            let to = node.as_ref().map(SessionZid::as_slice);
-            #[cfg(not(feature = "publish-target"))]
-            let to = None;
-            let goes = |face: RouterFaceId| {
-                usize::try_from(face.0).map_or(true, |at| self.gate_admits(gate, at))
-            };
-            #[cfg(feature = "transport-shm")]
-            if let Some(buffer) = shm {
-                return router
-                    .publish_shm_gated(keyexpr, buffer.clone(), &remote, to, &goes)
-                    .map_err(|_| FanoutError::ExceedsCapacity);
-            }
-            return router
-                .publish_gated(keyexpr, payload, &remote, to, &goes)
-                .map_err(|_| FanoutError::ExceedsCapacity);
-        }
-        // A put addressed to one node goes to that node's face alone, and only where that node
-        // declared its key (`FaceRouter::publish_to`).
-        #[cfg(feature = "publish-target")]
-        if let Some(node) = node {
-            #[cfg(feature = "transport-shm")]
-            if let Some(buffer) = shm {
-                return router
-                    .publish_shm_to(keyexpr, buffer.clone(), &remote, node.as_slice())
-                    .map_err(|_| FanoutError::ExceedsCapacity);
-            }
-            return router
-                .publish_to(keyexpr, payload, &remote, node.as_slice())
-                .map_err(|_| FanoutError::ExceedsCapacity);
-        }
-        #[cfg(feature = "transport-shm")]
-        if let Some(buffer) = shm {
-            return router
-                .publish_shm_with(keyexpr, buffer.clone(), &remote)
-                .map_err(|_| FanoutError::ExceedsCapacity);
-        }
-        router
-            .publish_with(keyexpr, payload, &remote)
-            .map_err(|_| FanoutError::ExceedsCapacity)
     }
 
     /// Hand out what the router handed the subscribers it hosts for the session, oldest first,
@@ -2572,11 +2576,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let encoded = wz_session_core::encoded_push::RelayPush::leaf(&push, keyexpr)
                 .expect("a literal key")
                 .encode();
-            face.try_send_encoded_push_qos(encoded.spliced(), true, false, Priority::Data)
-                .is_ok()
+            let (reliable, express, offer) = (true, false, Offer::Once);
+            face.try_send_encoded_push_qos(
+                encoded.spliced(),
+                reliable,
+                express,
+                Priority::Data,
+                offer,
+            )
+            .is_ok()
         } else {
             let msg = NetworkMessage::Push(Box::new(push));
-            face.try_send_network_message_qos(&msg, true, false, Priority::Data)
+            face.try_send_network_message_qos(&msg, true, false, Priority::Data, Offer::Once)
                 .is_ok()
         })
     }

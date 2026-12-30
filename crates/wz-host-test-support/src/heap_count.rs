@@ -17,6 +17,9 @@
 //!
 //! With `WZ_NO_HEAP_SITES` set, one more window says where each allocation is made
 //! (`no-heap-site:`).
+//!
+//! The same allocator refuses a thread one allocation it asks for ([`refused_at`]), so a test of an
+//! operation met by a full heap needs no executable of its own.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::backtrace::Backtrace;
@@ -47,10 +50,33 @@ thread_local! {
     static APART: Cell<bool> = const { Cell::new(false) };
     /// Whether this thread records a site, whose own blocks are none of the program's.
     static RECORDING: Cell<bool> = const { Cell::new(false) };
+    /// The allocations this thread is still given before one is refused, while it asks for that.
+    static GIVEN_BEFORE_ONE_REFUSED: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
-/// The system's allocator, counting what the process and each of its threads take.
+/// The system's allocator, counting what the process and each of its threads take, and refusing the
+/// one allocation a thread asks to be refused.
 pub struct CountedHeap;
+
+/// `run`'s answer, the one allocation the calling thread asks for after `given` others refused and
+/// every other given, and whether `run` asked for that many: a caller that counts `given` up from 0
+/// until it was not reached has met each allocation of `run` refused alone.
+pub fn refused_at<T>(given: usize, run: impl FnOnce() -> T) -> (T, bool) {
+    GIVEN_BEFORE_ONE_REFUSED.set(Some(given));
+    let out = run();
+    let reached = GIVEN_BEFORE_ONE_REFUSED.take().is_none();
+    (out, reached)
+}
+
+/// Whether the allocation this thread asks for is the one refused.
+fn refused() -> bool {
+    let turn = |left: &Cell<Option<usize>>| {
+        let given = left.get();
+        left.set(given.and_then(|given| given.checked_sub(1)));
+        given == Some(0)
+    };
+    GIVEN_BEFORE_ONE_REFUSED.try_with(turn).unwrap_or(false)
+}
 
 /// Whether `flag` is up on this thread; down once the thread's own state is gone.
 fn up(flag: &'static LocalKey<Cell<bool>>) -> bool {
@@ -88,10 +114,14 @@ fn sites() -> MutexGuard<'static, Vec<Backtrace>> {
     SITES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-// SAFETY: every call is forwarded to the system's allocator unchanged; counting takes no block, and
+// SAFETY: every call is forwarded to the system's allocator unchanged, or refused (null), which
+// hands out no memory and leaves a block that was to grow as it was; counting takes no block, and
 // recording a site takes its own from under a flag that keeps it from counting them.
 unsafe impl GlobalAlloc for CountedHeap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if refused() {
+            return std::ptr::null_mut();
+        }
         // SAFETY: the caller's contract, handed on.
         let ptr = unsafe { System.alloc(layout) };
         took(ptr, layout.size());
@@ -99,6 +129,9 @@ unsafe impl GlobalAlloc for CountedHeap {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if refused() {
+            return std::ptr::null_mut();
+        }
         // SAFETY: the caller's contract, handed on.
         let ptr = unsafe { System.alloc_zeroed(layout) };
         took(ptr, layout.size());
@@ -112,6 +145,9 @@ unsafe impl GlobalAlloc for CountedHeap {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        if refused() {
+            return std::ptr::null_mut();
+        }
         // SAFETY: the caller's contract, handed on.
         let moved = unsafe { System.realloc(ptr, layout, size) };
         if !moved.is_null() {
@@ -315,6 +351,22 @@ mod tests {
         families.count("not read", || {
             panic!("a family that allocates, in a run that is not wide")
         });
+    }
+
+    /// The one allocation asked for is refused, growth and all, and the ones around it given.
+    /// Turned red by a refusal that outlives its turn, or by a block grown past it.
+    #[test]
+    fn one_allocation_is_refused_and_no_other() {
+        let grown = || {
+            let mut bytes: Vec<u8> = Vec::new();
+            let first = bytes.try_reserve_exact(1).is_ok();
+            let more = bytes.try_reserve_exact(64).is_ok();
+            (first, more)
+        };
+        assert_eq!(refused_at(0, grown), ((false, true), true));
+        assert_eq!(refused_at(1, grown), ((true, false), true));
+        assert_eq!(refused_at(2, grown), ((true, true), false));
+        assert_eq!(grown(), (true, true));
     }
 
     /// A site is its innermost wz frame and its outermost door.

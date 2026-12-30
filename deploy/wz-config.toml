@@ -3912,7 +3912,7 @@ help = "The shared value of the group-key-form policy (wz-own): what a session s
 # chosen as the group is first joined and kept from then on. zenoh and zenoh-pico have no such word:
 # each reads what the key names as an interface's name or address
 # (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
-# `unsigned long addrlen = __get_ip_from_iface(iface, rep._iptcp->ai_family, &lsockaddr);`). It acts
+# `unsigned int addrlen = __get_ip_from_iface(iface, rep._iptcp->ai_family, &lsockaddr);`). It acts
 # only where an endpoint of the program writes the word, so it has no policy.
 [[capability]]
 id = "group-interface-auto"

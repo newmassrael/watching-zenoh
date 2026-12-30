@@ -391,6 +391,12 @@ pub mod session_step;
     feature = "session-step"
 ))]
 mod sim_world;
+// The unit tests' one allocator: it counts what a thread takes (`heap_after_open`) and refuses it an
+// allocation where a test asks (`transfer_endpoint`).
+#[cfg(test)]
+#[global_allocator]
+static TEST_HEAP: wz_host_test_support::heap_count::CountedHeap =
+    wz_host_test_support::heap_count::CountedHeap;
 // What the sessions of the simulated world allocate after they open, by operation family.
 #[cfg(all(
     test,

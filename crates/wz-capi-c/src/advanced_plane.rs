@@ -15,11 +15,12 @@
 //! that comes up, the session's own plane included, so ONE publisher (one cache ring, one token)
 //! serves every peer.
 
+use core::cell::Cell;
 #[cfg(feature = "zenoh-c-shared-memory")]
 use std::sync::Arc;
 
 use wz_capi_port::SessionApi;
-use wz_capi_port::{FilterId, FilterPlane, WireKey};
+use wz_capi_port::{FanoutError, FilterId, FilterPlane, WireKey};
 #[cfg(all(
     test,
     feature = "timestamping",
@@ -125,10 +126,9 @@ impl CPlane {
         keyexpr: &str,
         payload: &[u8],
         options: &PublishOptions<'_>,
-    ) -> Result<usize, PublishError> {
+    ) -> Result<usize, FanoutError> {
         self.engine
             .publish_on_wire_all(keyexpr, &WireKey::literal(), payload, options)
-            .map_err(|_| PublishError::ExceedsCapacity)
     }
 
     /// Send a chunk of shared memory: the descriptor where a face negotiated shared memory, for a
@@ -140,21 +140,18 @@ impl CPlane {
         keyexpr: &str,
         payload: &Arc<dyn wz_ext_pubsub::advanced_publisher::ShmChunk>,
         options: &PublishOptions<'_>,
-    ) -> Result<usize, PublishError> {
+    ) -> Result<usize, FanoutError> {
         match Arc::clone(payload)
             .into_any()
             .downcast::<wz_shm_host::shm_buffer::IssuedBuffer>()
         {
             #[cfg(feature = "os-host")]
-            Ok(chunk) => self
-                .engine
-                .publish_shm_on_wire_all(
-                    keyexpr,
-                    &WireKey::literal(),
-                    wz_shm_host::shm_buffer::IssuedBuffer::into_send_handle(chunk),
-                    options,
-                )
-                .map_err(|_| PublishError::ExceedsCapacity),
+            Ok(chunk) => self.engine.publish_shm_on_wire_all(
+                keyexpr,
+                &WireKey::literal(),
+                wz_shm_host::shm_buffer::IssuedBuffer::into_send_handle(chunk),
+                options,
+            ),
             Err(_) => self.publish(keyexpr, payload.bytes(), options),
         }
     }
@@ -174,6 +171,41 @@ impl Drop for PublisherInterest {
             self.engine.undeclare_write_filter(id);
         }
     }
+}
+
+/// Why a sample of an advanced publisher was not sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SampleRefused {
+    /// The publisher made none: its session has no time to stamp one with, or its cache no room.
+    Unmade,
+    /// It was made, and the session's engine refused it, as it refuses a put of the session's own.
+    Unsent(FanoutError),
+}
+
+/// What a publisher's block makes of a sample that `make` hands it, with the engine's own refusal
+/// of the sample, which the block's answer has no words for, read from where `make` had it kept
+/// ([`keeping`]).
+fn told(
+    make: impl FnOnce(&Cell<Option<FanoutError>>) -> Result<usize, PublishError>,
+) -> Result<usize, SampleRefused> {
+    let refused = Cell::new(None);
+    make(&refused).map_err(|_| {
+        refused
+            .get()
+            .map_or(SampleRefused::Unmade, SampleRefused::Unsent)
+    })
+}
+
+/// What the engine made of a sample, as the block that sent it is told, its refusal kept in
+/// `refused`.
+fn keeping(
+    refused: &Cell<Option<FanoutError>>,
+    sent: Result<usize, FanoutError>,
+) -> Result<usize, PublishError> {
+    sent.map_err(|why| {
+        refused.set(Some(why));
+        PublishError::TransportUnavailable
+    })
 }
 
 /// An advanced publisher of a zenoh-c session: the question its plain publisher asks, its `@adv`
@@ -275,13 +307,18 @@ impl SessionPublisher {
         &self,
         payload: &[u8],
         options: AdvancedPutOptions<'_>,
-    ) -> Result<usize, PublishError> {
+    ) -> Result<usize, SampleRefused> {
         let options = self.put_options(options);
-        self.block
-            .put_with(self.plane.clock(), payload, options, |payload, options| {
-                self.plane
-                    .publish(self.block.keyexpr(), payload, &self.through(options))
-            })
+        told(|refused| {
+            self.block
+                .put_with(self.plane.clock(), payload, options, |payload, options| {
+                    keeping(
+                        refused,
+                        self.plane
+                            .publish(self.block.keyexpr(), payload, &self.through(options)),
+                    )
+                })
+        })
     }
 
     /// Publish a chunk of shared memory, kept as the chunk.
@@ -290,13 +327,18 @@ impl SessionPublisher {
         &self,
         chunk: &Arc<dyn wz_ext_pubsub::advanced_publisher::ShmChunk>,
         options: AdvancedPutOptions<'_>,
-    ) -> Result<usize, PublishError> {
+    ) -> Result<usize, SampleRefused> {
         let options = self.put_options(options);
-        self.block
-            .put_shm_with(self.plane.clock(), chunk, options, |publish| {
-                self.plane
-                    .publish_shm(self.block.keyexpr(), chunk, &self.through(publish))
-            })
+        told(|refused| {
+            self.block
+                .put_shm_with(self.plane.clock(), chunk, options, |publish| {
+                    keeping(
+                        refused,
+                        self.plane
+                            .publish_shm(self.block.keyexpr(), chunk, &self.through(publish)),
+                    )
+                })
+        })
     }
 
     /// Publish a Del on the publisher's key, with `timestamp` where the caller states one and the
@@ -304,12 +346,17 @@ impl SessionPublisher {
     pub(crate) fn delete_at(
         &self,
         timestamp: Option<TimestampHint>,
-    ) -> Result<usize, PublishError> {
-        self.block
-            .delete_at(self.plane.clock(), timestamp, |payload, options| {
-                self.plane
-                    .publish(self.block.keyexpr(), payload, &self.through(options))
-            })
+    ) -> Result<usize, SampleRefused> {
+        told(|refused| {
+            self.block
+                .delete_at(self.plane.clock(), timestamp, |payload, options| {
+                    keeping(
+                        refused,
+                        self.plane
+                            .publish(self.block.keyexpr(), payload, &self.through(options)),
+                    )
+                })
+        })
     }
 
     /// The cache's samples, if the publisher keeps a cache.

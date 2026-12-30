@@ -18,6 +18,8 @@
 //! Values transcribed from `zenoh_concrete.h`, which defines them as plain
 //! `#define`s.
 
+use wz_session_core::policy::SendWithoutLink;
+
 /// zenoh-c's status type: `int8_t`.
 pub type ZResult = i8;
 
@@ -26,8 +28,9 @@ pub type ZResult = i8;
 /// sends". A statement the engine does not honour (a set of links, a retry, the
 /// all-or-none form) is `Z_EUNAVAILABLE`, the code a node answers for a
 /// statement it does not carry, and so are a retry refused on a link and a
-/// publish to an engine built without the Push.
-pub fn publish_refusal(why: wz_capi_port::FanoutError) -> ZResult {
+/// publish to an engine built without the Push. `unsent` is what the session's `send-without-link`
+/// policy has it answer of a message its link failed.
+pub fn publish_refusal(why: wz_capi_port::FanoutError, unsent: SendWithoutLink) -> ZResult {
     match why {
         wz_capi_port::FanoutError::ExceedsCapacity => WZ_CAPI_C_E_VALUE_TOO_LARGE,
         wz_capi_port::FanoutError::NotHonoured(_)
@@ -47,10 +50,12 @@ pub fn publish_refusal(why: wz_capi_port::FanoutError) -> ZResult {
         // A blocking message refused for want of room by a sender that may not wait for it (a
         // callback's): a put that failed, the session kept, as an expiry that kept it is answered.
         wz_capi_port::FanoutError::NoRoom => Z_EGENERIC,
-        // No link took the message and one was lost: a group's, or a face's where the session states
-        // `send-without-link = refuse`, which is not the value this ABI opens at. zenoh-c's put hands
-        // the message to its transports and is told nothing of a link that failed under one, so its
-        // caller is answered success, as a congestion drop is.
+        // No link took the message and one was lost, a group's or a face's. The engine tells it under
+        // `refuse`, whose session asked to be told: a put that failed, as one a link took in part is.
+        // zenoh-c's put hands the message to its transports and is told nothing of a link that failed
+        // under one, so under `accept`, the value this ABI opens at, a loss the engine still told
+        // (a put held back for a run behind an answer) is success, as a congestion drop is.
+        wz_capi_port::FanoutError::LinkLost if unsent.refuses_unlinked() => Z_EGENERIC,
         wz_capi_port::FanoutError::LinkLost => Z_OK,
         // A message a link took and another it waited for did not, which had no room for one that may
         // not be dropped or was lost first: a put that failed for a peer, as one refused for want of
@@ -64,6 +69,17 @@ pub fn publish_refusal(why: wz_capi_port::FanoutError) -> ZResult {
         wz_capi_port::FanoutError::EntityGone => Z_EGENERIC,
         // The session's close overtook the message: answered as one its door finds closed.
         wz_capi_port::FanoutError::SessionClosed => Z_ESESSION_CLOSED,
+    }
+}
+
+/// What a delete answers where a put is answered `code` ([`publish_refusal`]): the same, but that a
+/// closed session has no code of its own, as zenoh-c answers every refusal of its deletes with the one
+/// (`zenoh-c/src/put.rs` @ `match del.wait() {`, `zenoh-c/src/publisher.rs` and
+/// `zenoh-c/src/advanced_publisher.rs` @ `if let Err(e) = del.wait() {`).
+pub(crate) fn delete_code(code: ZResult) -> ZResult {
+    match code {
+        Z_ESESSION_CLOSED => Z_EGENERIC,
+        code => code,
     }
 }
 
@@ -263,8 +279,18 @@ mod tests {
     #[test]
     fn each_fanout_refusal_has_its_code() {
         use wz_capi_port::{FanoutError, StatementNotHonoured};
+        // Of these the policy says nothing: each is asked under both its values.
+        let refusal = |why| {
+            let told = publish_refusal(why, SendWithoutLink::Accept);
+            assert_eq!(
+                publish_refusal(why, SendWithoutLink::Refuse),
+                told,
+                "{why:?}"
+            );
+            told
+        };
         assert_eq!(
-            publish_refusal(FanoutError::ExceedsCapacity),
+            refusal(FanoutError::ExceedsCapacity),
             WZ_CAPI_C_E_VALUE_TOO_LARGE
         );
         for statement in [
@@ -275,60 +301,87 @@ mod tests {
             StatementNotHonoured::StampedPut,
         ] {
             assert_eq!(
-                publish_refusal(FanoutError::NotHonoured(statement)),
+                refusal(FanoutError::NotHonoured(statement)),
                 Z_EUNAVAILABLE,
                 "{statement:?}"
             );
         }
         assert_eq!(
-            publish_refusal(FanoutError::HeldConduit),
+            refusal(FanoutError::HeldConduit),
             Z_OK,
             "a congestion drop is a success to zenoh-c's caller"
         );
         assert_eq!(
-            publish_refusal(FanoutError::Expired),
+            refusal(FanoutError::Expired),
             Z_EGENERIC,
             "a blocking message dropped past its deadline is a failed put, never a success"
         );
         assert_eq!(
-            publish_refusal(FanoutError::RetrySpent),
+            refusal(FanoutError::RetrySpent),
             Z_OK,
             "a retry no link had room for ends as a congestion drop"
         );
         assert_eq!(
-            publish_refusal(FanoutError::RetriedChain),
+            refusal(FanoutError::RetriedChain),
             Z_EUNAVAILABLE,
             "a retry refused on a link is a statement not carried there"
         );
         assert_eq!(
-            publish_refusal(FanoutError::NoRoom),
+            refusal(FanoutError::NoRoom),
             Z_EGENERIC,
             "a blocking message refused for want of room is a failed put, never a success"
         );
         assert_eq!(
-            publish_refusal(FanoutError::TookInPart),
+            refusal(FanoutError::TookInPart),
             Z_EGENERIC,
             "a blocking message a standing link never took is a failed put, never a success"
         );
         assert_eq!(
-            publish_refusal(FanoutError::EntityGone),
+            refusal(FanoutError::EntityGone),
             Z_EGENERIC,
             "a put of an undeclared publisher is a failed put, never a success"
         );
         assert_eq!(
-            publish_refusal(FanoutError::SessionClosed),
+            refusal(FanoutError::SessionClosed),
             Z_ESESSION_CLOSED,
             "a put the session's close overtook is one on a closed session"
         );
         assert_eq!(
-            publish_refusal(FanoutError::NoPush),
+            refusal(FanoutError::NoPush),
             Z_EUNAVAILABLE,
             "an engine built without the Push does not carry a publish"
         );
         assert_eq!(
-            publish_refusal(FanoutError::LinkLost),
+            publish_refusal(FanoutError::LinkLost, SendWithoutLink::Accept),
             Z_OK,
-            "a group's lost link is nothing zenoh-c's put is told of"
+            "a lost link is nothing zenoh-c's put is told of"
+        );
+    }
+
+    /// A delete is answered as a put refused for the same is, but for a session that closed, which
+    /// is a failed delete like any other. Turned red by a delete that names the closed session.
+    #[test]
+    fn a_delete_names_no_closed_session() {
+        use wz_capi_port::FanoutError;
+        let deleted = |why| delete_code(publish_refusal(why, SendWithoutLink::Accept));
+        assert_eq!(deleted(FanoutError::SessionClosed), Z_EGENERIC);
+        assert_eq!(deleted(FanoutError::HeldConduit), Z_OK, "CONTROL");
+        assert_eq!(deleted(FanoutError::NoPush), Z_EUNAVAILABLE, "CONTROL");
+    }
+
+    /// A put whose link was lost is a failed put to the caller of a session that states
+    /// `send-without-link = refuse`, as one its links took in part is. Turned red by a lost link
+    /// answered success whatever the session states.
+    #[test]
+    fn a_lost_link_is_told_to_a_session_that_refuses_a_write_with_no_link() {
+        // A build whose domain leaves `refuse` out has no such session.
+        let told = match SendWithoutLink::MAY_REFUSE_UNLINKED {
+            true => Z_EGENERIC,
+            false => Z_OK,
+        };
+        assert_eq!(
+            publish_refusal(wz_capi_port::FanoutError::LinkLost, SendWithoutLink::Refuse),
+            told
         );
     }
 

@@ -147,7 +147,12 @@ impl<'a> PutBy<'a> {
 
     /// Whether the put is block-first: one of its priority waits for a link's room with its caller
     /// gone on (`SendWait::goes_first`).
-    #[cfg(all(wz_link_pipeline, wz_send_waits, wz_dial_alone, not(wz_one_link)))]
+    #[cfg(all(
+        wz_link_pipeline,
+        wz_send_waits,
+        any(wz_dial_alone, feature = "router"),
+        not(wz_one_link)
+    ))]
     pub(in crate::engine) fn block_first(&self) -> bool {
         self.rides().1 == wz_session_core::qos::CongestionControl::BlockFirst
     }
@@ -285,7 +290,7 @@ pub(in crate::engine) struct PutOn<'a> {
 impl<'a> PutOn<'a> {
     /// The bytes the put carries, its payload and its attachment.
     #[cfg(not(any(wz_send_lock, wz_one_link)))]
-    fn carries(&self) -> usize {
+    pub(in crate::engine) fn carries(&self) -> usize {
         let attachment = match self.by {
             PutBy::Options(opts) => opts.attachment,
             PutBy::Bare(..) => self.by.body().and_then(|body| body.attachment),
@@ -299,7 +304,7 @@ impl<'a> PutOn<'a> {
     /// The caller's report of the put's sends, link by link, to be noted as the put is decided and
     /// sent; `None` for a plain put and for options that state none.
     #[cfg(wz_write_reports)]
-    fn reported(&self) -> Option<link_report::ReportedLegs<'a>> {
+    pub(in crate::engine) fn reported(&self) -> Option<link_report::ReportedLegs<'a>> {
         match self.by {
             PutBy::Options(opts) => opts.link_report,
             #[cfg(wz_kept_reports)]
@@ -962,7 +967,7 @@ impl link_report::ReportedLegs<'_> {
     /// unwritten, and its reaching the peer is not known. One whose own wait for room was spent is
     /// dropped though the link ends for it (`link_report::of_closed`). A send left to wait for room is
     /// not settled here.
-    fn settle_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    pub(in crate::engine) fn settle_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
         at: usize,
         fate: LegFate,
@@ -2044,10 +2049,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     wz_capi_port::StatementNotHonoured::TargetNodes.into()
                 ));
             }
-            // Its router sends the session's publishes to the faces by its own routes, noting no
-            // face a report could name.
-            #[cfg(all(feature = "link-report", feature = "router"))]
-            if router.is_some() && opts.report_refused(false) {
+            // Its router sends the session's publishes to the groups it holds by its own routes,
+            // noting no group a report could name; the session sends them to the faces itself.
+            #[cfg(all(feature = "link-report", feature = "router", feature = "group"))]
+            if router.is_some() && self.routes_groups() && opts.report_refused(false) {
                 return FilteredPut::Sent(Err(
                     wz_capi_port::StatementNotHonoured::LinkReport.into()
                 ));
@@ -2240,6 +2245,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Answer::Again => return self.put_once(put),
             Answer::Through(_) => {}
         }
+        // The faces' leg of a put the router speaks for the session on, which no face's leg above
+        // sent (`Self::put_on_faces`). One a group beside it failed goes on to the faces where it
+        // goes on to the session's own subscribers, and is answered by that failure.
+        #[cfg(feature = "router")]
+        let sent = match (remote, answer, put.by, router) {
+            (true, Answer::Through(keyexpr), PutBy::Options(opts), Some(router))
+                if self.goes_past(sent) =>
+            {
+                // A node the put's options name is the one it goes to; otherwise its publisher's,
+                // read by a take of its own, which a session that routes nothing is not asked.
+                #[cfg(feature = "publish-target")]
+                let node = opts.target_peer.or_else(|| self.row_node(put.filter()));
+                // The gates its publisher's put reads are the ones the session's own way reads:
+                // the filter's whose row names the put, or the publisher's its options name.
+                #[cfg(feature = "link-history-gate")]
+                let Some(gate) = self.gate_of(put.filter(), opts.publisher) else {
+                    return FilteredPut::Sent(Err(FanoutError::EntityGone));
+                };
+                let routed = self.route_own_put(
+                    router,
+                    keyexpr,
+                    put,
+                    opts,
+                    droppable,
+                    #[cfg(feature = "publish-target")]
+                    node,
+                    #[cfg(feature = "link-history-gate")]
+                    gate,
+                );
+                sent.and_then(|sent| routed.map(|_| sent))
+            }
+            _ => sent,
+        };
         // A put no link took that goes on to the session's own subscribers (`Self::hands_on`) is
         // told unsent where none of them took it either.
         #[cfg(feature = "local-subscriber")]
@@ -2257,35 +2295,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Ok(sent) => sent,
             Err(error) => return FilteredPut::Sent(Err(error)),
         };
-        // The faces' leg of a put the router speaks for the session on, which no face's leg above
-        // sent (`Self::put_on_faces`).
-        #[cfg(feature = "router")]
-        if let (true, Answer::Through(keyexpr), PutBy::Options(opts), Some(router)) =
-            (remote, answer, put.by, router)
-        {
-            // A node the put's options name is the one it goes to; otherwise its publisher's, read
-            // by a take of its own, which a session that routes nothing is not asked.
-            #[cfg(feature = "publish-target")]
-            let node = opts.target_peer.or_else(|| self.row_node(put.filter()));
-            // The gates its publisher's put reads are the ones the session's own way reads: the
-            // filter's whose row names the put, or the publisher's its options name.
-            #[cfg(feature = "link-history-gate")]
-            let Some(gate) = self.gate_of(put.filter(), opts.publisher) else {
-                return FilteredPut::Sent(Err(FanoutError::EntityGone));
-            };
-            if let Err(error) = self.route_own_put(
-                router,
-                keyexpr,
-                put,
-                opts,
-                #[cfg(feature = "publish-target")]
-                node,
-                #[cfg(feature = "link-history-gate")]
-                gate,
-            ) {
-                return FilteredPut::Sent(Err(error));
-            }
-        }
         // The session's own subscribers after the link, and nothing local when the link refused
         // it; a plain put one of them wants was answered `NotPlain` for the general publish. A put
         // addressed to one node is that node's alone, and no subscriber of the session's; one
@@ -2439,6 +2448,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "call-cause")]
         wz_session_core::write_failure::forget();
         Ok(0)
+    }
+
+    /// Whether a put its groups answered `sent` goes on past them: one none of them failed, and one
+    /// that goes on to the session's own subscribers all the same.
+    #[cfg(feature = "router")]
+    fn goes_past(&self, sent: Result<usize, FanoutError>) -> bool {
+        #[cfg(feature = "local-subscriber")]
+        {
+            sent.err()
+                .is_none_or(|error| error == FanoutError::TookInPart || self.hands_on(error))
+        }
+        #[cfg(not(feature = "local-subscriber"))]
+        {
+            sent.is_ok()
+        }
     }
 
     /// Whether the session's own subscribers are handed a put no link took
@@ -7955,7 +7979,7 @@ fn spent_after(told: Result<usize, FanoutError>) -> FanoutError {
 /// went, fails it there (`FanoutError::LinkLost`) and is skipped elsewhere, a link that is up but
 /// took nothing within the deadline fails it, and anything else is a message no link could have
 /// carried; `None` where it fails none, small enough to come back in a register.
-fn leg_failure(error: SendWireError, fails: bool) -> Option<FanoutError> {
+pub(in crate::engine) fn leg_failure(error: SendWireError, fails: bool) -> Option<FanoutError> {
     // A link that lent no slot for the frame refused it before a byte left. Read as a link that is
     // down, as its publish error reads it, a blocking put would be answered as sent and never
     // reach the peer; it is a send that failed, as the refusal of a declaration is.
@@ -8032,7 +8056,7 @@ fn leg_failure_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// What a send of a put's leg that answered `sent` on the link of `actions` came to, and the
 /// publish's failure it means, if any ([`leg_failure`]). `uncounted` where the link leaves the count of
 /// a put it refused past its wait to its sender ([`counts_refused_itself`]).
-fn leg_sent<C: ClockSource + 'static, D: ?Sized + DynSink>(
+pub(in crate::engine) fn leg_sent<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
     sent: Result<Probed, SendWireError>,
     uncounted: bool,

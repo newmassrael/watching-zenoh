@@ -30,10 +30,16 @@ impl<'a> HeldBack<'a> {
         }
     }
 
-    /// A publication that goes to the faces `goes` admits.
-    #[cfg(feature = "link-history-gate")]
-    pub(super) const fn unless(goes: &'a dyn Fn(FaceId) -> bool) -> Self {
-        Self { goes: Some(goes) }
+    /// The faces a publication sent as `own` says goes to.
+    pub(super) fn of<F: FaceIo>(own: &OwnSends<'a, F>) -> Self {
+        #[cfg(not(feature = "link-history-gate"))]
+        let _ = own;
+        Self {
+            #[cfg(feature = "link-history-gate")]
+            goes: own.goes,
+            #[cfg(not(feature = "link-history-gate"))]
+            goes: core::marker::PhantomData,
+        }
     }
 
     /// Whether the message goes to the face `id`.

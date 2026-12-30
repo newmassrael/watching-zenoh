@@ -71,11 +71,11 @@ use alloc::vec::Vec;
 use core::ffi::CStr;
 
 use wz_app_schema::catalog_plan::{read_catalog, CatalogJudge, CatalogPlan, ProtectionRefusal};
-use wz_session_core::bounded::CapacityFull;
+use wz_session_core::bounded::{heap_rows, heap_text_copy, push_heap_row, CapacityFull};
 use wz_session_core::json5::Json5Value;
 use wz_session_core::kept::Shared;
-use wz_session_core::sentence;
 use wz_session_core::text_out::{show, PieceOut, Pieces};
+use wz_session_core::try_sentence;
 
 use crate::e2e_frame::Values;
 use crate::e2e_profile::{read_json, DocError, Pointer, Profile};
@@ -156,6 +156,12 @@ impl HandleError {
     }
 }
 
+impl<T> From<CapacityFull<T>> for HandleError {
+    fn from(full: CapacityFull<T>) -> Self {
+        Self::Document(full.into())
+    }
+}
+
 wz_session_core::nested_pieces!(HandleError);
 
 impl Pieces for HandleError {
@@ -198,15 +204,19 @@ fn values_for(tree: &Json5Value, node: &Node) -> Result<Values, DocError> {
 }
 
 /// How a receiver of `message` keeps its streams: one per listed sender, else one.
-fn keying(message: &Message) -> Keying {
-    if message.senders.is_empty() {
-        Keying::Indexed { streams: 1 }
-    } else {
-        Keying::Senders {
-            slots: message.senders.len(),
-            bound: Some(message.senders.iter().map(|s| s.id).collect()),
-        }
+fn keying(message: &Message) -> Result<Keying, DocError> {
+    let slots = message.senders.len();
+    if slots == 0 {
+        return Ok(Keying::Indexed { streams: 1 });
     }
+    let mut bound = heap_rows(slots)?;
+    for sender in &message.senders {
+        push_heap_row(&mut bound, sender.id)?;
+    }
+    Ok(Keying::Senders {
+        slots,
+        bound: Some(bound),
+    })
 }
 
 /// The rules of a catalog that depend on what a profile says, which the catalog's reader asks:
@@ -214,23 +224,24 @@ fn keying(message: &Message) -> Keying {
 /// for every node that publishes it and its receiver for every node that subscribes to it.
 struct Judge;
 
-/// The header values refused for `node`.
+/// The header values refused for `node`, or the heap's refusal of the judging (`no_room`) or of the
+/// reason.
 #[inline(never)]
-fn refused_for(node: &Node, error: &dyn Pieces) -> ProtectionRefusal {
-    ProtectionRefusal::Values(sentence!["for `", node.name, "`: ", error])
+fn refused_for(node: &Node, error: &dyn Pieces, no_room: bool) -> ProtectionRefusal {
+    if no_room {
+        return ProtectionRefusal::NoRoom;
+    }
+    let told = try_sentence!["for `", node.name, "`: ", error];
+    told.map_or(ProtectionRefusal::NoRoom, ProtectionRefusal::Values)
 }
 
 impl CatalogJudge for Judge {
-    fn e2e_profile(&self, tree: &Json5Value) -> Result<(), String> {
-        Profile::from_tree(tree)
-            .map(|_| ())
-            .map_err(|e| sentence![e])
+    fn e2e_profile(&self, tree: &Json5Value) -> Result<(), DocError> {
+        Profile::from_tree(tree).map(drop)
     }
 
-    fn segment_profile(&self, tree: &Json5Value) -> Result<(), String> {
-        SegmentProfile::from_tree(tree)
-            .map(|_| ())
-            .map_err(|e| sentence![e])
+    fn segment_profile(&self, tree: &Json5Value) -> Result<(), DocError> {
+        SegmentProfile::from_tree(tree).map(drop)
     }
 
     fn protection(
@@ -245,17 +256,18 @@ impl CatalogJudge for Judge {
         };
         // Each sender and receiver is judged as its maker would refuse it, and none is made: the
         // catalog's reader links no header writer, CRC or judge of its own.
-        let profile =
-            Profile::from_tree(profile).map_err(|e| ProtectionRefusal::Profile(sentence![e]))?;
+        let profile = Profile::from_tree(profile).map_err(ProtectionRefusal::Profile)?;
+        let values_of = |node: &Node| {
+            values_for(&protection.values, node).map_err(|e| refused_for(node, &e, e.is_no_room()))
+        };
         // A message names nodes of the catalog's own: its reader refused any other.
         for node in message
             .publishers
             .iter()
             .filter_map(|&node| nodes.get(node))
         {
-            let values = values_for(&protection.values, node).map_err(|e| refused_for(node, &e))?;
-            StreamSender::check(&profile, values, &SenderOptions::default())
-                .map_err(|e| refused_for(node, &e))?;
+            StreamSender::check(&profile, values_of(node)?, &SenderOptions::default())
+                .map_err(|e| refused_for(node, &e, e.is_no_room()))?;
         }
         // A message no node subscribes to is still judged as a receiver would judge it: one with
         // no address of its own.
@@ -266,13 +278,14 @@ impl CatalogJudge for Judge {
         let subscribers = message.subscribers.iter().filter_map(|&n| nodes.get(n));
         let unsubscribed = message.subscribers.is_empty().then_some(&no_address);
         for node in subscribers.chain(unsubscribed) {
-            let values = values_for(&protection.values, node).map_err(|e| refused_for(node, &e))?;
-            match Receiver::check(&profile, &values, keying(message), None, sender_slots) {
+            let values = values_of(node)?;
+            let keying = keying(message).map_err(|_| ProtectionRefusal::NoRoom)?;
+            match Receiver::check(&profile, &values, keying, None, sender_slots) {
                 Ok(_) => {}
                 Err(NewError::NoSenderInCell | NewError::BadBoundList) => {
                     return Err(ProtectionRefusal::SendersUnsupported);
                 }
-                Err(e) => return Err(refused_for(node, &e)),
+                Err(e) => return Err(refused_for(node, &e, e.is_no_room())),
             }
         }
         Ok(())
@@ -483,8 +496,8 @@ impl Catalog {
             return Err(HandleError::NotSubscriber);
         }
         let (profile, values) = self.protected(entry, of, read)?;
-        Receiver::sharing(profile, &values, keying(entry), None, slot_limit)
-            .map_err(HandleError::Receiver)
+        let keying = keying(entry).map_err(HandleError::Document)?;
+        Receiver::sharing(profile, &values, keying, None, slot_limit).map_err(HandleError::Receiver)
     }
 
     /// The rows a reception supervisor of `node` is given for `message`, in the order of the
@@ -509,30 +522,66 @@ impl Catalog {
             sender: sender as u32,
             awaited: supervision.awaited,
         };
-        Ok(if entry.senders.is_empty() {
-            entry
-                .publishers
-                .iter()
-                .take(1)
-                .map(|&node| row(node))
-                .collect()
-        } else {
-            entry.senders.iter().map(|s| row(s.node)).collect()
-        })
+        let first = entry.publishers.iter().copied().take(1);
+        let first = first.filter(|_| entry.senders.is_empty());
+        let listed = entry.senders.iter().map(|sender| sender.node);
+        let mut rows = heap_rows(entry.senders.len().max(1))?;
+        for sender in first.chain(listed) {
+            push_heap_row(&mut rows, row(sender))?;
+        }
+        Ok(rows)
     }
 }
 
-fn number(value: impl Into<u64>) -> Json5Value {
+/// What a table's rows are written into, or the refusal of the heap.
+type Written<T> = Result<T, CapacityFull<()>>;
+
+fn number(value: impl Into<u64>) -> Written<Json5Value> {
     let value: u64 = value.into();
-    Json5Value::Number(sentence![value])
+    Ok(Json5Value::Number(try_sentence![value]?))
 }
 
-fn text(value: &str) -> Json5Value {
-    Json5Value::String(String::from(value))
+fn text(value: &str) -> Written<Json5Value> {
+    let copy = heap_text_copy(value).ok_or(CapacityFull(()))?;
+    Ok(Json5Value::String(copy))
 }
 
-fn member(key: &str, value: Json5Value) -> (String, Json5Value) {
-    (String::from(key), value)
+/// The value of one member more, `key`, of the object `entries` holds the members of.
+fn put(entries: &mut Vec<(String, Json5Value)>, key: &str, value: Json5Value) -> Written<()> {
+    let key = heap_text_copy(key).ok_or(CapacityFull(()))?;
+    push_heap_row(entries, (key, value)).map_err(|_| CapacityFull(()))
+}
+
+/// The object of `members`.
+fn object<const N: usize>(members: [(&str, Json5Value); N]) -> Written<Json5Value> {
+    let mut entries = heap_rows(N)?;
+    for (key, value) in members {
+        put(&mut entries, key, value)?;
+    }
+    Ok(Json5Value::Object(entries))
+}
+
+/// The list of what `item` writes of each of `rows`, which it is handed with its index.
+fn list<T, E: From<CapacityFull<()>>>(
+    rows: &[T],
+    mut item: impl FnMut(usize, &T) -> Result<Json5Value, E>,
+) -> Result<Json5Value, E> {
+    let mut items = heap_rows(rows.len())?;
+    for (i, row) in rows.iter().enumerate() {
+        push_heap_row(&mut items, item(i, row)?).map_err(|_| CapacityFull(()))?;
+    }
+    Ok(Json5Value::Array(items))
+}
+
+/// The document `text` of a table's row at `at`, refused by the rule `invalid`.
+fn table_text(text: &str, at: &Pointer<'_>, invalid: RefusalKind) -> Result<Json5Value, Refusal> {
+    read_json(text).map_err(|refused| {
+        let why = DocError::from(refused);
+        match why.is_no_room() {
+            true => CapacityFull(()).into(),
+            false => Refusal::new(invalid, at, try_sentence![why]),
+        }
+    })
 }
 
 /// A table's document of profiles: each read from its text.
@@ -541,100 +590,87 @@ fn table_documents(
     at: &Pointer<'_>,
     invalid: RefusalKind,
 ) -> Result<Json5Value, Refusal> {
-    let mut entries = Vec::with_capacity(rows.len());
+    let mut entries = heap_rows(rows.len())?;
     for row in rows {
-        let tree = read_json(row.text)
-            .map_err(|e| Refusal::new(invalid, &at.key(row.name), sentence![DocError::from(e)]))?;
-        entries.push(member(row.name, tree));
+        let tree = table_text(row.text, &at.key(row.name), invalid)?;
+        put(&mut entries, row.name, tree)?;
     }
     Ok(Json5Value::Object(entries))
 }
 
-/// The names of the nodes a table's list numbers.
-fn table_nodes(table: &Table, list: &[u16], at: &Pointer<'_>) -> Result<Json5Value, Refusal> {
-    let mut out = Vec::with_capacity(list.len());
-    for (j, &index) in list.iter().enumerate() {
-        let Some(node) = table.nodes.get(usize::from(index)) else {
-            return Err(Refusal::new(
-                RefusalKind::UnknownNode,
-                &at.index(j),
-                sentence!["the table has no node ", index],
-            ));
-        };
-        out.push(text(node.name));
+/// The name of the node a table numbers `index` at `at`.
+fn table_node(table: &Table, index: u16, at: &Pointer<'_>) -> Result<Json5Value, Refusal> {
+    match table.nodes.get(usize::from(index)) {
+        Some(node) => Ok(text(node.name)?),
+        None => Err(Refusal::new(
+            RefusalKind::UnknownNode,
+            at,
+            try_sentence!["the table has no node ", index],
+        )),
     }
-    Ok(Json5Value::Array(out))
+}
+
+/// The names of the nodes a table's list numbers.
+fn table_nodes(table: &Table, numbers: &[u16], at: &Pointer<'_>) -> Result<Json5Value, Refusal> {
+    list(numbers, |j, &index| table_node(table, index, &at.index(j)))
 }
 
 /// A generator's table as the catalog document it was generated from, up to spelling: the
 /// numbers in decimal and every member a row holds a value for.
 fn table_document(table: &Table) -> Result<Json5Value, Refusal> {
     let mut root = Vec::new();
-    let nodes = table
-        .nodes
-        .iter()
-        .map(|node| {
-            let mut entries = alloc::vec![member("name", text(node.name))];
-            if let Some(address) = node.address {
-                entries.push(member("address", number(address)));
-            }
-            Json5Value::Object(entries)
-        })
-        .collect();
-    root.push(member("nodes", Json5Value::Array(nodes)));
+    let nodes = list(table.nodes, |_, node| -> Written<Json5Value> {
+        let name = ("name", text(node.name)?);
+        match node.address {
+            Some(address) => object([name, ("address", number(address)?)]),
+            None => object([name]),
+        }
+    })?;
+    put(&mut root, "nodes", nodes)?;
     if !table.e2e_profiles.is_empty() {
-        root.push(member(
-            "e2e_profiles",
-            table_documents(
-                table.e2e_profiles,
-                &Pointer::text("/e2e_profiles"),
-                RefusalKind::E2eProfileInvalid,
-            )?,
-        ));
+        let profiles = table_documents(
+            table.e2e_profiles,
+            &Pointer::text("/e2e_profiles"),
+            RefusalKind::E2eProfileInvalid,
+        )?;
+        put(&mut root, "e2e_profiles", profiles)?;
     }
     if !table.segment_profiles.is_empty() {
-        root.push(member(
-            "segment_profiles",
-            table_documents(
-                table.segment_profiles,
-                &Pointer::text("/segment_profiles"),
-                RefusalKind::SegmentProfileInvalid,
-            )?,
-        ));
+        let profiles = table_documents(
+            table.segment_profiles,
+            &Pointer::text("/segment_profiles"),
+            RefusalKind::SegmentProfileInvalid,
+        )?;
+        put(&mut root, "segment_profiles", profiles)?;
     }
     if table.supervision_start_delay_ms != 0 {
-        root.push(member(
+        let delay = number(table.supervision_start_delay_ms)?;
+        put(
+            &mut root,
             "supervision",
-            Json5Value::Object(alloc::vec![member(
-                "start_delay_ms",
-                number(table.supervision_start_delay_ms)
-            )]),
-        ));
+            object([("start_delay_ms", delay)])?,
+        )?;
     }
     let messages_at = Pointer::text("/messages");
-    let mut messages = Vec::with_capacity(table.messages.len());
-    for (i, row) in table.messages.iter().enumerate() {
-        messages.push(table_message(table, row, &messages_at.index(i))?);
-    }
-    root.push(member("messages", Json5Value::Array(messages)));
+    let messages = list(table.messages, |i, row| {
+        table_message(table, row, &messages_at.index(i))
+    })?;
+    put(&mut root, "messages", messages)?;
     Ok(Json5Value::Object(root))
 }
 
 fn table_message(table: &Table, row: &MessageRow, at: &Pointer<'_>) -> Result<Json5Value, Refusal> {
-    let mut entries = alloc::vec![
-        member("key_expr", text(row.key_expr)),
-        member("id", number(row.id)),
-        member(
-            "publishers",
-            table_nodes(table, row.publishers, &at.key("publishers"))?
-        ),
-        member(
-            "subscribers",
-            table_nodes(table, row.subscribers, &at.key("subscribers"))?
-        ),
-    ];
+    let mut entries = Vec::new();
+    put(&mut entries, "key_expr", text(row.key_expr)?)?;
+    put(&mut entries, "id", number(row.id)?)?;
+    for (key, nodes) in [
+        ("publishers", row.publishers),
+        ("subscribers", row.subscribers),
+    ] {
+        put(&mut entries, key, table_nodes(table, nodes, &at.key(key))?)?;
+    }
     if let Some(period) = row.period_ms {
-        entries.push(member("period_ms", number(period)));
+        put(&mut entries, "period_ms", number(period)?)?;
     }
     if let Some(protection) = row.protection {
         let here = at.key("protection");
@@ -642,85 +678,54 @@ fn table_message(table: &Table, row: &MessageRow, at: &Pointer<'_>) -> Result<Js
             return Err(Refusal::new(
                 RefusalKind::UnknownE2eProfile,
                 &here.key("profile"),
-                sentence!["the table has no e2e profile ", protection.profile],
+                try_sentence!["the table has no e2e profile ", protection.profile],
             ));
         };
-        let values = read_json(protection.values).map_err(|e| {
-            Refusal::new(
-                RefusalKind::ValuesInvalid,
-                &here.key("values"),
-                sentence![DocError::from(e)],
-            )
-        })?;
-        entries.push(member(
-            "protection",
-            Json5Value::Object(alloc::vec![
-                member("profile", text(profile.name)),
-                member("values", values),
-            ]),
-        ));
+        let values = table_text(
+            protection.values,
+            &here.key("values"),
+            RefusalKind::ValuesInvalid,
+        )?;
+        let stated = object([("profile", text(profile.name)?), ("values", values)])?;
+        put(&mut entries, "protection", stated)?;
     }
     if !row.senders.is_empty() {
         let here = at.key("senders");
-        let mut senders = Vec::with_capacity(row.senders.len());
-        for (j, sender) in row.senders.iter().enumerate() {
-            let Some(node) = table.nodes.get(usize::from(sender.node)) else {
-                let item = here.index(j);
-                return Err(Refusal::new(
-                    RefusalKind::UnknownNode,
-                    &item.key("node"),
-                    sentence!["the table has no node ", sender.node],
-                ));
-            };
-            senders.push(Json5Value::Object(alloc::vec![
-                member("node", text(node.name)),
-                member("id", number(sender.id)),
-            ]));
-        }
-        entries.push(member("senders", Json5Value::Array(senders)));
+        let senders = list(row.senders, |j, sender| -> Result<_, Refusal> {
+            let node = table_node(table, sender.node, &here.index(j).key("node"))?;
+            Ok(object([("node", node), ("id", number(sender.id)?)])?)
+        })?;
+        put(&mut entries, "senders", senders)?;
     }
     if !row.instance_key.is_empty() {
-        let fields = row
-            .instance_key
-            .iter()
-            .map(|field| {
-                let values = field
-                    .values
-                    .iter()
-                    .map(|value| match value {
-                        KeyValueRow::Number(n) => number(*n),
-                        KeyValueRow::Text(t) => text(t),
-                    })
-                    .collect();
-                Json5Value::Object(alloc::vec![
-                    member("field", text(field.field)),
-                    member("values", Json5Value::Array(values)),
-                ])
-            })
-            .collect();
-        entries.push(member("instance_key", Json5Value::Array(fields)));
+        let fields = list(row.instance_key, |_, field| -> Written<Json5Value> {
+            let values = list(field.values, |_, value| match value {
+                KeyValueRow::Number(n) => number(*n),
+                KeyValueRow::Text(t) => text(t),
+            })?;
+            object([("field", text(field.field)?), ("values", values)])
+        })?;
+        put(&mut entries, "instance_key", fields)?;
     }
     if let Some(depth) = row.replay_depth {
-        entries.push(member("replay_depth", number(depth)));
+        put(&mut entries, "replay_depth", number(depth)?)?;
     }
     if let Some(supervision) = row.supervision {
-        entries.push(member(
-            "supervision",
-            Json5Value::Object(alloc::vec![
-                member("factor", number(supervision.factor)),
-                member("awaited", Json5Value::Bool(supervision.awaited)),
-            ]),
-        ));
+        let stated = object([
+            ("factor", number(supervision.factor)?),
+            ("awaited", Json5Value::Bool(supervision.awaited)),
+        ])?;
+        put(&mut entries, "supervision", stated)?;
     }
     if let Some(index) = row.segment_profile {
         let Some(profile) = table.segment_profiles.get(usize::from(index)) else {
             return Err(Refusal::new(
                 RefusalKind::UnknownSegmentProfile,
                 &at.key("segment_profile"),
-                sentence!["the table has no segment profile ", index],
+                try_sentence!["the table has no segment profile ", index],
             ));
         };
-        entries.push(member("segment_profile", text(profile.name)));
+        put(&mut entries, "segment_profile", text(profile.name)?)?;
     }
     Ok(Json5Value::Object(entries))
 }

@@ -5679,24 +5679,36 @@ mod tests {
         assert!(no_push.contains("without the Push"), "{no_push}");
     }
 
-    /// A publication a lost group's link could not carry answers its caller as sent, as
-    /// upstream's put is told nothing of a link that failed under its transports, while any other
-    /// refusal is still the error. Turned red by `port_glue::publish_answer` passing
-    /// `FanoutError::LinkLost` on as an error.
+    /// A publication whose link was lost answers its caller as sent under
+    /// `send-without-link = accept`, as upstream's put is told nothing of a link that failed under
+    /// its transports, and as the failure it is under `refuse`, while any other refusal is the error
+    /// under either. Turned red by `port_glue::publish_answer` answering `FanoutError::LinkLost`
+    /// alike under both.
     #[test]
-    fn a_publication_on_a_lost_group_answers_its_caller_as_sent() {
+    fn a_publication_on_a_lost_link_answers_its_caller_as_the_session_states() {
         use wz_capi_port::FanoutError;
+        use wz_session_core::policy::SendWithoutLink::{self, Accept, Refuse};
         let publication = stated_publication(SampleKind::Put);
-        assert!(port_glue::publish_answer(Err(FanoutError::LinkLost), &publication).is_ok());
-        assert!(
-            port_glue::publish_answer(Err(FanoutError::RetrySpent), &publication).is_ok(),
-            "a retry no link had room for is a congestion drop, which upstream's put does not tell"
+        let answered =
+            |answer, unsent| port_glue::publish_answer(answer, unsent, &publication).is_ok();
+        assert!(answered(Err(FanoutError::LinkLost), Accept));
+        assert_eq!(
+            answered(Err(FanoutError::LinkLost), Refuse),
+            !SendWithoutLink::MAY_REFUSE_UNLINKED,
+            "a build whose domain leaves `refuse` out has no such session"
         );
-        assert!(port_glue::publish_answer(Ok(0), &publication).is_ok());
-        assert!(
-            port_glue::publish_answer(Err(FanoutError::ExceedsCapacity), &publication).is_err(),
-            "CONTROL: a refusal is still told"
-        );
+        for unsent in [Accept, Refuse] {
+            assert!(
+                answered(Err(FanoutError::RetrySpent), unsent),
+                "a retry no link had room for is a congestion drop, which upstream's put does not \
+                 tell"
+            );
+            assert!(answered(Ok(0), unsent));
+            assert!(
+                !answered(Err(FanoutError::ExceedsCapacity), unsent),
+                "CONTROL: a refusal is still told"
+            );
+        }
     }
 
     #[test]
