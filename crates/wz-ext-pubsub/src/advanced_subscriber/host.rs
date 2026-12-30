@@ -3240,9 +3240,9 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
             {
                 // Of an error its answerer has more to give than it did.
                 let error = reply.kind == wz_session_core::reply_sink::ReplyKind::Err;
-                let (own, lost) = (tag == OWN_ANSWER, reply.after_loss || error);
+                let (own, lost) = (tag == OWN_ANSWER, reply.after_loss);
                 // SAFETY: as above.
-                unsafe { decide(shared, |state| state.note_answer(own, lost)) };
+                unsafe { decide(shared, |state| state.note_answer(own, lost, error)) };
             }
             // `_anyke` opts out of the responder's reply-keyexpr guard, and this is the local half
             // upstream pairs it with.

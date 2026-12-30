@@ -3088,6 +3088,10 @@ impl State {
     /// As [`Self::LOSS`], of a source's own get.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const OWN_LOSS: Marks = Marks(1 << 5);
+    /// An answerer said an error of what it gave since a history was asked for again last
+    /// ([`Self::asks_barren`]).
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const REFUSED: Marks = Marks(1 << 6);
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     const BARREN_ANY: Marks = Marks(Self::BARREN.0 | Self::BARREN_LAST.0);
 }
@@ -5196,6 +5200,7 @@ impl State {
             return false;
         }
         let asks = brought || mended || told.is_some() && Self::asks_barren(&mut self.losses);
+        self.losses.set(Self::REFUSED, false);
         if brought || mended {
             self.losses.set(Self::BARREN_ANY, false);
         }
@@ -5912,12 +5917,16 @@ impl State {
     }
 
     /// An answer to a get is about to be walked: whether that is a source's `own`, not of every publisher's
-    /// history, and whether something the get is asked for was lost since its answer before (`lost`). The
-    /// loss stays until a sample comes, as an answer may bring none.
+    /// history, and whether something the get is asked for was lost since its answer before (`lost`), or was
+    /// not given with an error said of it (`refused`). The loss stays until a sample comes, as an answer may
+    /// bring none.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
-    pub(super) fn note_answer(&mut self, own: bool, lost: bool) {
+    pub(super) fn note_answer(&mut self, own: bool, lost: bool, refused: bool) {
         self.losses.set(Self::OWN, own);
-        if lost {
+        if refused {
+            self.losses.set(Self::REFUSED, true);
+        }
+        if lost || refused {
             self.losses
                 .set(if own { Self::OWN_LOSS } else { Self::LOSS }, true);
         }
@@ -6033,10 +6042,10 @@ impl State {
 
     /// Whether a history asked for again that brought nothing new is asked for once more, as it is a few
     /// times over where what is missing can be told ([`Self::history_told`]): one more loss at the same
-    /// place says little of what lies there.
+    /// place says little of what lies there. An answerer that says an error of it again says it all.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     fn asks_barren(losses: &mut Marks) -> bool {
-        let asks = !losses.has(Self::BARREN_LAST);
+        let asks = !losses.take(Self::REFUSED) && !losses.has(Self::BARREN_LAST);
         let next = if losses.has(Self::BARREN) {
             Self::BARREN_LAST
         } else {
@@ -6140,6 +6149,8 @@ impl State {
             self.global_pending_queries += 1;
         }
         attempt.again();
+        #[cfg(feature = "advanced-history")]
+        self.losses.set(Self::REFUSED, false);
         self.unheard.set(Self::BRINGS, false);
         Holed::Ask
     }
