@@ -1899,6 +1899,7 @@ mod shared_transport_tests {
     #[cfg(feature = "multicast-transport")]
     mod groups {
         use core::ffi::{c_char, c_void, CStr};
+        use core::sync::atomic::{AtomicUsize, Ordering};
 
         use crate::app_transport::{
             zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
@@ -1923,25 +1924,33 @@ mod shared_transport_tests {
             ZEXT_LINK_OK
         }
 
+        /// Counts the puts on `demo/a` it takes on the counter `sent` names.
         unsafe extern "C" fn send(
-            _: *mut c_void,
+            sent: *mut c_void,
             _: zext_link_t,
-            _: *const u8,
+            data: *const u8,
             len: usize,
             written: *mut usize,
         ) -> zext_link_result_t {
-            // SAFETY: the session's out-parameter for the call.
-            unsafe { *written = len };
+            // SAFETY: the counter the transport was made with, the datagram and the session's
+            // out-parameter, each good for the call.
+            let (sent, datagram) = unsafe {
+                *written = len;
+                let sent = &*sent.cast::<AtomicUsize>();
+                (sent, core::slice::from_raw_parts(data, len))
+            };
+            let puts = datagram.windows(6).filter(|key| key == b"demo/a").count();
+            sent.fetch_add(puts, Ordering::SeqCst);
             ZEXT_LINK_OK
         }
 
         unsafe extern "C" fn close(_: *mut c_void, _: zext_link_t) {}
 
-        /// A transport over the stack.
-        pub(super) fn transport() -> zext_owned_transport_t {
+        /// A transport over the stack, which counts the puts it takes on `sent`.
+        pub(super) fn transport(sent: &'static AtomicUsize) -> zext_owned_transport_t {
             let calls = zext_transport_t {
                 struct_size: core::mem::size_of::<zext_transport_t>(),
-                context: core::ptr::null_mut(),
+                context: core::ptr::from_ref(sent).cast_mut().cast(),
                 open: Some(join),
                 send: Some(send),
                 close: Some(close),
@@ -1995,24 +2004,42 @@ mod shared_transport_tests {
             assert_eq!(report.faces_up, 1, "the group is joined");
             report.sends_not_made
         }
+
+        /// How many messages `session`'s group lost.
+        #[cfg(feature = "link-facts")]
+        pub(super) fn lost(session: &z_owned_session_t) -> u64 {
+            use crate::link_facts::{zext_session_get_links, zext_session_links_t};
+
+            let mut links = zext_session_links_t::default();
+            // SAFETY: the test's session, and a struct of this frame.
+            let read = unsafe { zext_session_get_links(z_session_loan(session), &mut links) };
+            assert_eq!(read, Z_OK);
+            links.counts.messages_lost_this_life
+        }
     }
 
-    /// The datagrams a session's puts did not send, made off its drive thread to a group whose link
-    /// holds none, are in that session's report and in no other's, two sessions over one transport
-    /// stepped in either order. CONTROL: every report before the puts, and each after the one that
-    /// told them, tells none. Turned red by a count the sessions of a transport share.
+    /// More puts of a byte than a batch of a group holds.
+    #[cfg(feature = "multicast-transport")]
+    const PAST_A_BATCH: usize = 400;
+
+    /// The puts a session took off its drive thread for a group, more than its link holds, leave in
+    /// that session's next step, two sessions over one transport stepped in either order: no report
+    /// tells a datagram lost, and the puts it refused are lost in its own count alone. CONTROL: none
+    /// leaves before that step, and some are refused. Turned red by a group's link that keeps nothing
+    /// for the step (`AppGroupSocket::new`), or by a loss counted for the transport's every session.
     #[cfg(feature = "multicast-transport")]
     #[test]
     #[cfg_attr(
         miri,
         ignore = "the open reads the host's clock and entropy, which the interpreter does not have"
     )]
-    fn the_datagrams_a_session_did_not_send_are_in_its_own_report() {
+    fn the_puts_a_group_took_off_the_drive_thread_leave_in_its_sessions_step() {
         use crate::app_transport::{zext_transport_drop, zext_transport_loan, zext_transport_move};
         use crate::{z_session_drop, z_session_move};
 
         for puts_first in [true, false] {
-            let mut transport = groups::transport();
+            let sent: &'static AtomicUsize = Box::leak(Box::default());
+            let mut transport = groups::transport(sent);
             // SAFETY: the test's transport, which stands past its sessions.
             let over = unsafe { zext_transport_loan(&transport) };
             let mut puts = groups::joined(over, c"udp/239.1.2.3:7447#iface=wire0");
@@ -2020,26 +2047,39 @@ mod shared_transport_tests {
             let sessions = [&puts, &other];
             assert_eq!(sessions.map(groups::not_made), [0, 0], "CONTROL");
             let at = Place(&puts);
-            std::thread::scope(|scope| {
-                scope.spawn(move || {
-                    for _ in 0..PUTS {
-                        assert_eq!(put_at(at), crate::result::Z_ERR_TRANSPORT_TX_FAILED);
-                    }
+            let answers: Vec<_> = std::thread::scope(|scope| {
+                let puts = scope.spawn(move || {
+                    let answers = (0..PAST_A_BATCH).map(|_| put_at(at));
+                    answers.collect()
                 });
+                puts.join().expect("the other thread")
             });
+            let took = answers.iter().filter(|answer| **answer == Z_OK).count();
+            assert!((1..PAST_A_BATCH).contains(&took), "CONTROL: {took}");
+            let refused = crate::result::Z_ERR_TRANSPORT_TX_FAILED;
+            assert!(
+                answers[took..].iter().all(|answer| *answer == refused),
+                "{answers:?}"
+            );
+            assert_eq!(sent.load(Ordering::SeqCst), 0, "CONTROL: none left yet");
             let told = if puts_first {
                 sessions.map(groups::not_made)
             } else {
                 let other = groups::not_made(&other);
                 [groups::not_made(&puts), other]
             };
-            let made = u32::try_from(PUTS).expect("a few puts");
+            assert_eq!(told, [0, 0], "the one that puts steps first: {puts_first}");
             assert_eq!(
-                told,
-                [made, 0],
-                "the one that puts steps first: {puts_first}"
+                sent.load(Ordering::SeqCst),
+                took,
+                "{puts_first}: {answers:?}"
             );
             assert_eq!(sessions.map(groups::not_made), [0, 0], "CONTROL");
+            #[cfg(feature = "link-facts")]
+            {
+                let refused = u64::try_from(PAST_A_BATCH - took).expect("a count of the test's");
+                assert_eq!(sessions.map(groups::lost), [refused, 0]);
+            }
             // SAFETY: the test's sessions and its own reference, each dropped once.
             unsafe {
                 z_session_drop(z_session_move(&mut other));
