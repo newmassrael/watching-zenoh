@@ -931,6 +931,41 @@ mod tests {
         }
     }
 
+    /// A loss is told by the next reply let through and by none after, and by the end where none came past
+    /// it; the call that hands that reply reads it though the get's end is given meanwhile. Turned red by
+    /// an end that writes over what the call is to read (`FateCell::set`), by a loss a later reply tells
+    /// again, or by one told by a get that was cut for another reason first and hides that.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_loss_is_told_by_the_reply_after_it_or_by_the_end() {
+        if !MAY_TELL_CUT {
+            return;
+        }
+        for first in [None, Some(GetFate::Lost)] {
+            let get = row(None);
+            assert!(!get.passes_loss(), "CONTROL: nothing was lost");
+            let _ = first.map(|why| get.cut(why));
+            get.cut(GetFate::Holed);
+            let over = |past| first.unwrap_or(past);
+            assert_eq!(get.over(), over(GetFate::Holed));
+            assert_eq!(get.fate(), GetFate::Standing);
+            assert!(get.passes_loss());
+            get.hands_after_loss(true);
+            assert!(get.after_loss());
+            assert!(!get.passes_loss(), "told once");
+            assert_eq!(get.over(), over(GetFate::HoledEarlier));
+            get.cut(GetFate::Holed);
+            assert_eq!(get.over(), over(GetFate::Holed), "lost again");
+            let end = get.over();
+            assert!(get.give_fate(end));
+            assert_eq!(get.fate(), end);
+            assert!(get.after_loss(), "the call that runs reads it still");
+            get.hands_after_loss(false);
+            assert!(!get.after_loss());
+            assert_eq!(get.fate(), end);
+        }
+    }
+
     /// An answer takes back that the get's links were still to be opened, and no other word of its
     /// end, whether the other came before the answer or after it; a get nobody answered keeps it,
     /// the CONTROL. Turned red by an answer that takes back every cut, or none.
