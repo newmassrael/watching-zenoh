@@ -37,6 +37,8 @@ use wz_session_core::sample::{EntityGlobalId, Sample, TimestampZid};
 use wz_session_core::sink::SampleRef;
 
 #[cfg(feature = "advanced-recovery")]
+#[cfg(feature = "advanced-history")]
+use super::held::key_of_notes;
 use super::held::{Held, Kept, Order, Tree};
 #[cfg(feature = "engine-host")]
 use super::plans::AdvPublisherSource;
@@ -979,6 +981,14 @@ impl SourceState {
     /// ([`State::count_unheard`]).
     #[cfg(feature = "engine-host")]
     const UNHEARD: Marks = Marks(1 << 3);
+    /// This source's wait is given up ([`State::ends_wait`]): what comes live goes on, though a history of
+    /// it is out still. Of a numbered one, until what went for the room is asked for.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const RELEASED: Marks = Marks(1 << 4);
+    /// Two publishers of this timestamped source's node put on one key, which its notes cannot tell apart
+    /// where a second get brings what they note again.
+    #[cfg(feature = "advanced-history")]
+    const SHARES_KEY: Marks = Marks(1 << 5);
     /// This sequenced source's periodic job was asked to start, where the machine runs one per
     /// source (`State::SOURCE_JOBS`): asked once, as zenoh-pico spawns it once, a refused start not
     /// asked again.
@@ -1042,7 +1052,7 @@ impl SourceState {
         if self.let_go_from().is_some() {
             return (0, true);
         }
-        if let Some(latest) = held.let_go_times(self.noted()) {
+        if let Some(latest) = held.let_go_notes(self.noted()) {
             self.last = self
                 .last_delivered()
                 .map_or(latest, |last| last.max(latest));
@@ -1119,6 +1129,10 @@ impl SourceState {
         let out = history_pending || self.pending_queries != 0;
         #[cfg(feature = "advanced-history")]
         if matches!(source, SourceKey::Timestamped(_)) {
+            #[cfg(feature = "engine-host")]
+            if self.went.has(Self::RELEASED) {
+                return false;
+            }
             return out || self.let_go_from().is_some();
         }
         #[cfg(not(feature = "advanced-history"))]
@@ -2098,8 +2112,9 @@ enum How {
     Pass,
     /// As [`How::Pass`], once the sample of this time was handed on and its room let go of, which the
     /// note of the time takes.
+    /// By its key ([`key_of_notes`]).
     #[cfg(feature = "advanced-history")]
-    Passed(u64),
+    Passed(u64, u64),
 }
 
 #[cfg(feature = "advanced-recovery")]
@@ -2147,14 +2162,23 @@ fn next_of(
         #[cfg(feature = "advanced-history")]
         How::Pass => {
             let time = state.first_passes(held)?;
+            let key = held.first_note_key(&state.held)?;
             let kept = held.take_first(&mut state.held)?;
-            *how = How::Passed(time);
+            *how = How::Passed(key, time);
             Some(Out { miss: None, kept })
         }
         #[cfg(feature = "advanced-history")]
-        How::Passed(time) => {
+        How::Passed(key, time) => {
             let mut noted = state.noted();
-            while !held.note(&mut noted, *time) {
+            while !held.note(&mut noted, *key, *time) {
+                // The next of the key's makes the room, and its time tells this one's too.
+                let next = state.first_passes(held);
+                if let Some(next) = next.filter(|_| held.first_note_key(&state.held) == Some(*key))
+                {
+                    *time = next;
+                    let kept = held.take_first(&mut state.held)?;
+                    return Some(Out { miss: None, kept });
+                }
                 let went = held.let_go_newest_but_one(&mut state.held, order, None)?;
                 state.let_go(went);
             }
@@ -2211,6 +2235,9 @@ fn next_of(
 /// source ordered by time that waits hands on what an answer brought ([`SourceState::passes`]); of what
 /// came live it lets go, asks for it again, and keeps no more of its own than the last.
 ///
+/// Where nothing of that is on its way, `quiet`, none waits: each gives up as one that does not, and its
+/// wait is over ([`State::ends_wait`]).
+///
 /// `None` where none is to give room.
 #[cfg(feature = "advanced-recovery")]
 #[cold]
@@ -2218,7 +2245,7 @@ fn next_of(
 fn gives_up(
     sources: &mut Sources<SourceKey, SourceState>,
     held: &Held,
-    history_pending: bool,
+    (history_pending, quiet): (bool, bool),
     (own, bytes): (SourceTag, usize),
 ) -> Option<(SourceTag, Option<How>)> {
     let (own_holds, own_weight) = (sources.tagged_mut(own)).map_or((0, 0), |(_, state)| {
@@ -2227,7 +2254,7 @@ fn gives_up(
     let (mut slot, mut most, mut gives) = (0, (false, 0), None);
     while let Some((tag, source, state)) = sources.next_held(&mut slot) {
         let (count, weight) = (state.held.len(), held.weight(&state.held));
-        let waits = state.waits(source, history_pending);
+        let waits = !quiet && state.waits(source, history_pending);
         let keeps = if tag == own {
             count < 1 + usize::from(waits && matches!(source, SourceKey::Sequenced(_)))
         } else {
@@ -2507,6 +2534,10 @@ pub struct State {
     patience_ms: u32,
     #[cfg(feature = "engine-host")]
     heard_by: u64,
+    /// The low bits of the instant of the last answer, or of the last get asked where none came since
+    /// ([`Self::is_quiet`]).
+    #[cfg(feature = "engine-host")]
+    stirred: u32,
     /// What is so of [`Self::UNHEARD`] and the marks after it.
     #[cfg(feature = "engine-host")]
     unheard: Marks,
@@ -2593,6 +2624,12 @@ impl State {
     /// The one counted is to be taken off the count its host keeps ([`Self::takes_back`]).
     #[cfg(feature = "engine-host")]
     const TOLD_SINCE: Marks = Marks(1 << 2);
+    /// A get was asked for the history asked for last, or for a hole ([`Self::asks_history`]).
+    #[cfg(feature = "engine-host")]
+    const ASKED: Marks = Marks(1 << 3);
+    /// And a second beside it or after it, whose answer brings again what the first brought.
+    #[cfg(feature = "engine-host")]
+    const REPEATS: Marks = Marks(1 << 4);
 }
 
 impl State {
@@ -2665,6 +2702,8 @@ impl State {
             patience_ms: 0,
             #[cfg(feature = "engine-host")]
             heard_by: 0,
+            #[cfg(feature = "engine-host")]
+            stirred: 0,
             #[cfg(feature = "engine-host")]
             unheard: Marks::NONE,
             #[cfg(feature = "engine-host")]
@@ -2773,6 +2812,7 @@ impl State {
             core::ptr::addr_of_mut!((*at).every_by).write((0, 0));
             core::ptr::addr_of_mut!((*at).patience_ms).write(0);
             core::ptr::addr_of_mut!((*at).heard_by).write(0);
+            core::ptr::addr_of_mut!((*at).stirred).write(0);
             core::ptr::addr_of_mut!((*at).unheard).write(Marks::NONE);
             core::ptr::addr_of_mut!((*at).every_attempt).write(Attempt::NEW);
             core::ptr::addr_of_mut!((*at).max_history_depth).write(max_history_depth);
@@ -2807,6 +2847,7 @@ impl State {
                 every_by: _,
                 patience_ms: _,
                 heard_by: _,
+                stirred: _,
                 unheard: _,
                 every_attempt: _,
                 max_history_depth: _,
@@ -2891,7 +2932,7 @@ impl State {
                 let (source, state) = self.sources.tagged_mut(*tag)?;
                 let out = next_of(&mut held, source, state, &mut drain.how);
                 #[cfg(feature = "advanced-history")]
-                if out.is_none() && !matches!(drain.how, How::Pass | How::Passed(_)) {
+                if out.is_none() && !matches!(drain.how, How::Pass | How::Passed(..)) {
                     let (lost, rests) = state.drained(source, &mut held);
                     self.lost = self.lost.saturating_add(lost);
                     self.rests |= rests;
@@ -3322,7 +3363,18 @@ impl State {
         #[cfg(feature = "engine-host")]
         if !live {
             self.heard_by = waits_until;
+            self.stirred = now_ms as u32;
         }
+        // A live sample there is no room for ends a wait nothing is on its way for.
+        #[cfg(feature = "engine-host")]
+        let quiet = live && self.is_quiet(now_ms);
+        #[cfg(not(feature = "engine-host"))]
+        let quiet = false;
+        // Only a second get brings again what went on for the room.
+        #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+        let repeats = self.unheard.has(Self::REPEATS) || !self.unheard.has(Self::ASKED);
+        #[cfg(all(not(feature = "engine-host"), feature = "advanced-history"))]
+        let repeats = true;
         #[cfg(feature = "engine-host")]
         if !live && self.marks.has(Self::WATCHED) {
             if self.patience_ms != 0 {
@@ -3451,8 +3503,19 @@ impl State {
                     return run;
                 }
                 #[cfg(feature = "advanced-history")]
-                if (out.held.as_ref()).is_some_and(|held| held.is_noted(state.noted(), key)) {
-                    return run;
+                if let Some(noted) = state.noted() {
+                    let of = key_of_notes(sample.0.keyexpr);
+                    let noted =
+                        (out.held.as_ref()).is_some_and(|held| held.is_noted(Some(noted), of, key));
+                    if noted && !repeats {
+                        state.went.set(SourceState::SHARES_KEY, true);
+                    } else if noted {
+                        #[cfg(feature = "engine-host")]
+                        if state.went.has(SourceState::SHARES_KEY) {
+                            self.count_unheard();
+                        }
+                        return run;
+                    }
                 }
                 let waits = state.waits(&source, held_for_history);
                 #[cfg(feature = "advanced-history")]
@@ -3493,12 +3556,14 @@ impl State {
                 // older than it may still come.
                 Hold::Overflowed => {
                     let own = (state.held.len() != 0).then_some((tag, Some(How::First)));
-                    let timed = matches!(source, SourceKey::Timestamped(_))
+                    let timed = !quiet
+                        && matches!(source, SourceKey::Timestamped(_))
                         && state.waits(&source, held_for_history);
                     let passes = (out.held.as_ref())
                         .and_then(|held| passing(state, &source, held, held_for_history));
                     // A live one past a hole an answer is filling makes no hole told for its own room.
                     let past = live
+                        && !quiet
                         && matches!(source, SourceKey::Sequenced(_))
                         && state.delivers()
                         && state.waits(&source, held_for_history);
@@ -3511,7 +3576,7 @@ impl State {
                             let gives = if alone {
                                 own.map(|(tag, first)| (tag, if timed { passes } else { first }))
                             } else {
-                                gives_up(sources, held, held_for_history, (tag, bytes))
+                                gives_up(sources, held, (held_for_history, quiet), (tag, bytes))
                                     .filter(|&(of, how)| !past || of != tag || how.is_none())
                             };
                             if let Some((newest, None)) = gives {
@@ -3540,6 +3605,14 @@ impl State {
                     }
                     #[cfg(not(feature = "advanced-history"))]
                     let _ = timed;
+                    #[cfg(feature = "engine-host")]
+                    let gives = if quiet {
+                        let of = gives.map_or(tag, |(of, _)| of);
+                        let over = self.ends_wait(of);
+                        gives.map(|(of, how)| (of, over.or(how)))
+                    } else {
+                        gives
+                    };
                     run.lent = match gives {
                         Some((oldest, how)) => {
                             run.first = how.map(|how| Drain::one(oldest, how));
@@ -3582,7 +3655,13 @@ impl State {
         }
         // Sample-driven trigger, read once the sample and what follows it went on
         // ([`Self::recovery_after`]): none for what a history that ended is about to hand on.
-        if live && retransmission && !waits_its_turn {
+        // So is what a full hold-back let go of of a source whose wait was given up since.
+        #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+        let let_go =
+            live && state.went.has(SourceState::LET_GO) && state.went.take(SourceState::RELEASED);
+        #[cfg(not(all(feature = "engine-host", feature = "advanced-history")))]
+        let let_go = false;
+        if live && (retransmission || let_go) && !waits_its_turn {
             run.ask_after = Some(tag);
         }
         run
@@ -3937,7 +4016,7 @@ impl State {
                     back.let_go_all(&mut state.held);
                     #[cfg(feature = "advanced-history")]
                     if matches!(source, SourceKey::Timestamped(_)) {
-                        back.let_go_times(state.noted());
+                        back.let_go_notes(state.noted());
                     }
                 }
                 if state.marks.has(SourceState::JOB) {
@@ -4353,11 +4432,9 @@ impl State {
         let by = self.heard_by;
         let mut waits = false;
         let mut slot = 0;
-        while by > now_ms {
-            let Some((_, source, state)) = self.sources.next_held(&mut slot) else {
-                break;
-            };
-            if matches!(source, SourceKey::Timestamped(_))
+        while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
+            if by > now_ms
+                && matches!(source, SourceKey::Timestamped(_))
                 && matches!(state.owed, Owes::Nothing | Owes::Answer)
                 && (state.held.len() != 0 || state.let_go_from().is_some())
             {
@@ -4531,9 +4608,60 @@ impl State {
         slot = 0;
         while let Some((_, _, state)) = self.sources.next_held(&mut slot) {
             state.went.set(SourceState::UNHEARD, false);
+            #[cfg(feature = "advanced-history")]
+            state.went.set(SourceState::RELEASED, false);
         }
-        self.unheard
-            .set(Marks(Self::UNHEARD.0 | Self::NUMBERED.0), false);
+        self.unheard.0 &= Self::TOLD_SINCE.0;
+    }
+
+    /// A get is asked at `now_ms`, for a history or for a hole.
+    #[cfg(feature = "engine-host")]
+    fn note_get(&mut self, now_ms: u64) {
+        self.stirred = now_ms as u32;
+        let repeats = self.unheard.has(Self::ASKED);
+        self.unheard.set(Self::REPEATS, repeats);
+        self.unheard.set(Self::ASKED, true);
+    }
+
+    /// Whether nothing is on its way at `now_ms` of what the sources wait for: no answer came for longer
+    /// than one that comes is ever silent between two of its samples, nor was a get asked since.
+    #[cfg(feature = "engine-host")]
+    fn is_quiet(&self, now_ms: u64) -> bool {
+        const BETWEEN_MS: u32 = 1_000;
+        let silent = (now_ms as u32).wrapping_sub(self.stirred) >= BETWEEN_MS;
+        silent && self.unheard.has(Self::ASKED)
+    }
+
+    /// The hold-back is full while nothing is on its way ([`Self::is_quiet`]): the wait of the source
+    /// `tag` names is over, and all it holds goes on in its order, what is live after it as it comes. An
+    /// older sample that comes yet goes on no more: a numbered one is told as missed
+    /// ([`SourceState::lose_before`]), and of a source ordered by time, which cannot tell, the history
+    /// is counted as one that came short, and what went for the room before as it was. How the source
+    /// hands on what it holds; none of one that waits for nothing.
+    #[cfg(feature = "engine-host")]
+    fn ends_wait(&mut self, tag: SourceTag) -> Option<How> {
+        #[cfg(feature = "advanced-history")]
+        let history_pending = self.global_pending_queries != 0;
+        #[cfg(not(feature = "advanced-history"))]
+        let history_pending = false;
+        let (source, state) = (self.sources.tagged_mut(tag))
+            .filter(|(source, state)| state.waits(source, history_pending))?;
+        #[cfg(feature = "advanced-history")]
+        state.went.set(SourceState::RELEASED, true);
+        if matches!(source, SourceKey::Sequenced(_)) {
+            state.marks.set(SourceState::ANSWERS, false);
+            return Some(How::First);
+        }
+        #[cfg(feature = "advanced-history")]
+        {
+            state.marks.set(SourceState::ASKED_REST, false);
+            state.marks.set(SourceState::BROUGHT, false);
+            (state.first, state.asked_from) = (0, 0);
+            let lost = u64::from(core::mem::take(&mut state.untold));
+            self.lost = self.lost.saturating_add(lost);
+            self.count_unheard();
+        }
+        Some(How::All)
     }
 
     /// Count the asking of a get of the source `tag` names beside the get's own count, so a get
@@ -4578,6 +4706,7 @@ impl State {
         (now_ms, silence_ms): (u64, u32),
     ) -> u64 {
         self.silence_ms = silence_ms;
+        self.note_get(now_ms);
         let Some((_, state)) = self.sources.tagged_mut(tag) else {
             return by_ms;
         };
@@ -4605,6 +4734,7 @@ impl State {
         (now_ms, silence_ms): (u64, u32),
     ) -> u64 {
         self.silence_ms = silence_ms;
+        self.note_get(now_ms);
         if silence_ms == 0 {
             return by_ms;
         }

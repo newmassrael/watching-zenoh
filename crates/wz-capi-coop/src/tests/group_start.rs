@@ -100,7 +100,11 @@ fn watch_with(session: &WorldMember, history: bool) -> (EntityRow, Arc<Mutex<Vec
 }
 
 /// What a matching listener of `session` on a filter of the subscribers that meet `key` is told.
-#[cfg(all(feature = "filter-listeners", feature = "push"))]
+#[cfg(all(
+    feature = "connectivity",
+    feature = "filter-listeners",
+    feature = "push"
+))]
 fn watch_matching(session: &WorldMember, key: &str) -> Arc<Mutex<Vec<bool>>> {
     let filter = session
         .declare_write_filter(

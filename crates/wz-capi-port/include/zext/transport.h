@@ -104,7 +104,10 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
                     zenoh-pico: one that lost its link and dials again reads
                     the reason as a cause to stop, and dials no more when there
                     is room; where nothing says why it dials again until it is
-                    taken */
+                    taken. Said at the end of its handshake, as to a second
+                    link of a node held already or where another took the last
+                    place meanwhile, that client takes it for an open link,
+                    finds the link ended and dials again at once */
 #define ZEXT_LINK_CAUSE_PEER_REFUSED ((zext_cause_kind_t)14) /* the peer closed
                     the handshake for another reason, a version it does not
                     speak among them. native: the reason its Close named */
