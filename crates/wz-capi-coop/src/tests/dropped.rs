@@ -834,8 +834,8 @@ fn a_reply_a_datagram_link_lost_is_told_to_its_get() {
             assert_eq!(
                 engine
                     .session_counts()
-                    .map(|counts| counts.messages_dropped),
-                Some(0),
+                    .map(|counts| (counts.messages_dropped, counts.frames_missed)),
+                Some((0, 1)),
                 "what the network lost was not received"
             );
             warnings::take();
@@ -909,6 +909,12 @@ fn a_get_whose_whole_answer_came_over_datagrams_is_told_nothing() {
         });
         settle(&sim, &router, &engine, Command::Silence);
         answers(&router, Vec::new(), "the first get of the peer come back");
+        #[cfg(feature = "session-counts")]
+        assert_eq!(
+            engine.session_counts().map(|counts| counts.frames_missed),
+            Some(2),
+            "one of each channel, and none by where the peer's numbers begin"
+        );
         warnings::take();
     });
 }

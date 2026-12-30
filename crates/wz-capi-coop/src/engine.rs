@@ -9862,6 +9862,14 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// [`Self::received_dropped`].
     #[cfg(feature = "session-counts")]
     unread_key_dropped: u64,
+    /// The frames of the session's links and groups that never arrived or came behind a later one,
+    /// each number once, saturating (`SessionCounts::frames_missed`).
+    #[cfg(feature = "session-counts")]
+    frames_missed: u64,
+    /// The frames received of nodes a group's table turned away, saturating
+    /// (`SessionCounts::frames_refused`).
+    #[cfg(feature = "session-counts")]
+    frames_refused: u64,
     /// What the joins of the groups had counted when their ends were read or they were let go of
     /// at the close (`session-counts`), so the session's totals never fall when one ends.
     #[cfg(all(feature = "session-counts", feature = "group"))]
@@ -19303,7 +19311,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(any(feature = "session-counts", feature = "transport-stats"))]
             left_empty(addr_of_mut!((*at).engine.received_dropped));
             #[cfg(feature = "session-counts")]
-            left_empty(addr_of_mut!((*at).engine.unread_key_dropped));
+            {
+                left_empty(addr_of_mut!((*at).engine.unread_key_dropped));
+                left_empty(addr_of_mut!((*at).engine.frames_missed));
+                left_empty(addr_of_mut!((*at).engine.frames_refused));
+            }
             #[cfg(all(feature = "session-counts", feature = "group"))]
             addr_of_mut!((*at).engine.retired_group_totals)
                 .write(wz_runtime_coop::faces::LinkTotals::default());
@@ -19461,6 +19473,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             received_dropped: _,
                         #[cfg(feature = "session-counts")]
                             unread_key_dropped: _,
+                        #[cfg(feature = "session-counts")]
+                            frames_missed: _,
+                        #[cfg(feature = "session-counts")]
+                            frames_refused: _,
                         #[cfg(all(feature = "session-counts", feature = "group"))]
                             retired_group_totals: _,
                         #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
@@ -32483,6 +32499,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .received_dropped
                 .saturating_sub(engine.unread_key_dropped),
             unread_key_dropped: engine.unread_key_dropped,
+            frames_missed: engine.frames_missed,
+            frames_refused: engine.frames_refused,
             ..wz_capi_port::SessionCounts::NONE_KEPT
         };
         #[cfg(feature = "transport-stats")]

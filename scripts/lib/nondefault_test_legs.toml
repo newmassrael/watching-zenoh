@@ -5528,9 +5528,15 @@
 "wz-capi-coop:tests::session_counts:::1fc3de55 tls-rustls" = ""
 
 # What a session counted since its open, kept past the links of clients that came and went
-# (`session-counts`, `tests::session_counts::`, whose listening end needs `listen`).
+# (`session-counts`, `tests::session_counts::`, whose listening end needs `listen`), and of the frames
+# a group's members sent that it did not read (`group`, whose nodes the test writes).
 "wz-capi-coop:tests::session_counts:::21c3a5c7" = "wz-capi-coop|hook|tests::session_counts::|"
+"wz-capi-coop:tests::session_counts:::21c3a5c7 app-transport" = ""
+"wz-capi-coop:tests::session_counts:::21c3a5c7 group" = ""
 "wz-capi-coop:tests::session_counts:::21c3a5c7 listen" = ""
+"wz-capi-coop:tests::session_counts:::21c3a5c7 liveliness" = ""
+"wz-capi-coop:tests::session_counts:::21c3a5c7 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::session_counts:::21c3a5c7 push" = ""
 "wz-capi-coop:tests::session_counts:::21c3a5c7 session-counts" = ""
 
 # The session lifecycle queries over the engine's links (`tests::session_lifecycle::`,
@@ -13620,6 +13626,14 @@
 "wz-session-core:slot_observer::tests::the_record_fan:61e5cc76 rx-control" = ""
 "wz-session-core:slot_observer::tests::the_record_fan:61e5cc76 session-unicast" = ""
 "wz-session-core:slot_observer::tests::the_record_fan:61e5cc76 storage-profile" = ""
+
+# What a member's JOIN says of the numbers it sent and nobody heard, of each channel and each
+# conduit (`received-loss-count`, with `transport-qos` for the priorities), which a group's table reads
+# (`storage-profile`).
+"wz-session-core:sn::tests::a_join_passes_over_the_numbers_it_says_and_none_it_heard:aad29e48" = "wz-session-core|hook|sn::tests::a_join_passes_over_the_numbers_it_says_and_none_it_heard|"
+"wz-session-core:sn::tests::a_join_passes_over_the_numbers_it_says_and_none_it_heard:aad29e48 received-loss-count" = ""
+"wz-session-core:sn::tests::a_join_passes_over_the_numbers_it_says_and_none_it_heard:aad29e48 storage-profile" = ""
+"wz-session-core:sn::tests::a_join_passes_over_the_numbers_it_says_and_none_it_heard:aad29e48 transport-qos" = ""
 
 # The core in the heap build of a cooperative node that lends every send (`tx-lend-only`) and reads
 # its receive in place, with the endpoint's own times and settings (`link-times`,

@@ -444,7 +444,11 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     #[cfg(any(feature = "session-counts", feature = "transport-stats"))]
     half.push(("received_dropped", offset_of!(Half, received_dropped)));
     #[cfg(feature = "session-counts")]
-    half.push(("unread_key_dropped", offset_of!(Half, unread_key_dropped)));
+    {
+        half.push(("unread_key_dropped", offset_of!(Half, unread_key_dropped)));
+        half.push(("frames_missed", offset_of!(Half, frames_missed)));
+        half.push(("frames_refused", offset_of!(Half, frames_refused)));
+    }
     #[cfg(all(feature = "session-counts", feature = "group"))]
     half.push((
         "retired_group_totals",

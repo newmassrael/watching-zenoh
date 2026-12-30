@@ -2247,6 +2247,23 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         });
     }
 
+    /// Count what `event` says of frames this session did not read: those missed on the way, or one
+    /// of a node a group's table turned away.
+    #[cfg(feature = "session-counts")]
+    #[cold]
+    #[inline(never)]
+    fn count_unheard(&mut self, event: &IterationEvent<'_, '_>) {
+        let (missed, refused) = match event {
+            IterationEvent::FramesMissed(missing) => (u64::from(*missing), 0),
+            _ => (0, 1),
+        };
+        self.under_hold(|core| {
+            let engine = &mut core.engine;
+            engine.frames_missed = engine.frames_missed.saturating_add(missed);
+            engine.frames_refused = engine.frames_refused.saturating_add(refused);
+        });
+    }
+
     /// Tell each get the face still owes an answer that a reply may have been lost, as messages of its
     /// link, or of the member a group just named, whose records come under the tag `sender`, were: its
     /// caller is told so at its end.
@@ -4190,6 +4207,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         if let IterationEvent::AnswersMissed(sender) = event {
             self.answers_missed(sender);
+            return;
+        }
+        #[cfg(feature = "session-counts")]
+        if matches!(
+            event,
+            IterationEvent::FramesMissed(_) | IterationEvent::FrameTurnedAway
+        ) {
+            self.count_unheard(&event);
             return;
         }
         if super::dropped::HEARD {

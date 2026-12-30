@@ -1234,7 +1234,11 @@ fn admit_repeated<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         verdict if read_for.actions.link.brings_each_once() => verdict,
         Some(RxAdmit::Stale) => return HeadAdmission::Dropped,
         Some(RxAdmit::Accept) => Some(RxAdmit::Gap { missing: 1 }),
-        verdict => verdict,
+        // The number itself is of one lost too, beside those jumped over to it.
+        Some(RxAdmit::Gap { missing }) => Some(RxAdmit::Gap {
+            missing: missing.saturating_add(1),
+        }),
+        None => None,
     };
     refuse_frame(read_for, engine, head.head, head.unit, verdict, on_event)
 }
@@ -1317,9 +1321,13 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
             let answers = crate::session_tables::MAY_TELL_CUT
                 && head.reliable
                 && !actions.link.brings_each_once();
-            // A gap that does nothing to the link is told where the build writes lines, and judged
-            // no further where it writes none and no get is told of it.
-            if end == GapEnd::Passes && !(head.reliable && cfg!(feature = "log")) && !answers {
+            // A gap that does nothing to the link is told where the build writes lines or counts what
+            // was missed, and judged no further where it does neither and no get is told of it.
+            if end == GapEnd::Passes
+                && !(head.reliable && cfg!(feature = "log"))
+                && !answers
+                && !crate::sn::COUNTS_MISSED
+            {
                 return HeadAdmission::Admitted { missing };
             }
             // Whether the sender left the numbers out itself, and nothing was lost.
@@ -1333,9 +1341,13 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
                 #[cfg(feature = "reassembly")]
                 HeadOf::BareFragment => missing == 1,
             };
+            #[cfg(feature = "received-loss-count")]
+            if !left_out {
+                on_event.event(crate::driver_loop::IterationEvent::FramesMissed(missing));
+            }
             if left_out || end != GapEnd::EndsLink {
                 #[cfg(feature = "log")]
-                if !left_out {
+                if !left_out && head.reliable {
                     actions.tell_missing(missing);
                 }
                 if !left_out && end == GapEnd::MissesDeclarations {
@@ -1366,8 +1378,8 @@ fn admit_fragment<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
     received_ms: u64,
     on_event: &mut F,
 ) -> HeadAdmission {
-    // A build that ends no link for a gap asks nothing of what the fragment carries.
-    let unit = if crate::sn::GAPS_ARE_REACTED_TO && carried == 0 {
+    // A build that ends no link for a gap and counts none asks nothing of what the fragment carries.
+    let unit = if (crate::sn::GAPS_ARE_REACTED_TO || crate::sn::COUNTS_MISSED) && carried == 0 {
         HeadOf::BareFragment
     } else {
         HeadOf::Fragment
