@@ -5342,6 +5342,14 @@ impl At {
         Self(offset | (self.0 & IN_BODY))
     }
 
+    /// The table `bytes` ahead of here, a whole number of spans, in the same section: where rows laid
+    /// out past a room of the plan's own are moved into it. The section's first byte at the least.
+    pub const fn ahead(self, bytes: usize) -> Self {
+        debug_assert!(bytes.is_multiple_of(ARENA_ALIGN), "a sum of spans");
+        let offset = self.offset().saturating_sub(bytes) as u32;
+        Self(offset | (self.0 & IN_BODY))
+    }
+
     /// The table after `rows` rows of `stride` bytes from here, as [`Arena::stride_bytes`]
     /// counts them.
     pub const fn past_rows(self, rows: usize, stride: usize) -> Self {
@@ -5552,6 +5560,28 @@ impl Laid {
                 // `ARENA_ALIGN`, and holds `count` cells of their stride; its memory is the
                 // arena's, held as long as any copy of the table and any buffer of it.
                 unsafe { CountedByteCells::within(place, count, size) }
+            })
+            .unwrap_or(CountedByteCells::none())
+    }
+
+    /// [`Self::counted_cells_of`] with the first cell at `first` and the others one after another from
+    /// `rest`, what lies between the two laid out for another table ([`CountedByteCells::apart`]).
+    #[cfg(any(unix, windows))]
+    pub fn counted_cells_apart<F: CellFlag>(
+        &self,
+        first: At,
+        rest: At,
+        size: usize,
+        count: usize,
+    ) -> CountedByteCells<F> {
+        Arena::counted_cells_bytes(size, count.min(1))
+            .zip(Arena::counted_cells_bytes(size, count.saturating_sub(1)))
+            .and_then(|(one, others)| {
+                let (first, rest) = (self.at(first, one), self.at(rest, others));
+                // SAFETY: the plan laid one cell of the table's out at the first place and the others
+                // at the second, zero, aligned to `ARENA_ALIGN`, for the table alone; their memory is
+                // the arena's, held as long as any copy of the table and any buffer of it.
+                unsafe { CountedByteCells::apart(first, rest, count, size) }
             })
             .unwrap_or(CountedByteCells::none())
     }
@@ -6663,6 +6693,18 @@ mod tests {
         let end = At::START.past(usize::MAX);
         assert_eq!(end.offset() % ARENA_ALIGN, 0);
         assert_eq!(end.past(ARENA_ALIGN), end, "saturates, never wraps");
+        let moved = At::BODY.past(4 * ARENA_ALIGN).ahead(ARENA_ALIGN);
+        assert_eq!(
+            (moved.offset(), moved.is_body()),
+            (3 * ARENA_ALIGN, true),
+            "ahead in the body"
+        );
+        assert_eq!(moved.ahead(usize::MAX & !ARENA_ROUND_UP), At::BODY);
+        assert_eq!(
+            At::START.ahead(ARENA_ALIGN),
+            At::START,
+            "never a section back"
+        );
         let end = At::BODY.past(usize::MAX);
         assert!(end.is_body(), "a body's step saturates in the body");
         assert_eq!(end.past(ARENA_ALIGN), end);
