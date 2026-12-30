@@ -3912,7 +3912,8 @@ pub(crate) fn facts_of(
 }
 
 /// A batch under which the longest message a session rejoins (`PICO_FRAG_MAX_BYTES`) leaves in a
-/// chain of more frames than a link's ring holds records.
+/// chain of more frames than a link's ring holds records, and which a session's links and its groups
+/// both take as it opens, however long a message the build lets it rejoin.
 #[cfg(all(
     feature = "push",
     any(
@@ -3927,8 +3928,21 @@ pub(crate) fn facts_of(
         )
     )
 ))]
-const SHORT_BATCH: usize =
-    wz_session_core::caps::PICO_FRAG_MAX_BYTES / (wz_session_core::tx_ring::RING_RECORDS + 3);
+const SHORT_BATCH: usize = {
+    let opens = wz_session_core::limits::SessionLimits::defaults();
+    let (link, group) = (
+        opens.pico_unicast_batch_bytes(),
+        opens.pico_multicast_batch_bytes(),
+    );
+    let opens = if group < link { group } else { link };
+    let of_a_chain =
+        wz_session_core::caps::PICO_FRAG_MAX_BYTES / (wz_session_core::tx_ring::RING_RECORDS + 3);
+    if of_a_chain < opens {
+        of_a_chain
+    } else {
+        opens
+    }
+};
 
 /// A payload whose put leaves, under [`SHORT_BATCH`], in more frames than any link's ring holds,
 /// and which the session that hears it rejoins.

@@ -1551,7 +1551,7 @@ fn a_told_get_after_the_link_is_lost_is_told_what_the_call_answers() {
                 let heard = told(&|closure| {
                     let mut options: z_get_options_t = core::mem::zeroed();
                     z_get_options_default(&mut options);
-                    options.target = target.into();
+                    options.target = target;
                     let ext = zext_get_options_t {
                         ended: Some(hear_end),
                         destination,

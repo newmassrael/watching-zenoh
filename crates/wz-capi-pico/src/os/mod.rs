@@ -26,8 +26,8 @@
 //! `condvar_signal`, `condvar_wait`, `condvar_wait_until`, `task_spawn`, `task_join`
 //! and `task_detach` (the mutex, condvar and task ones, and their types, in the arm of many
 //! threads only). The two image layers share
-//! `wall_elapsed` and `wall_render_utc`, over their `wall_now`. The ones that can fail return the code pico's own backend for
-//! that host returns, because a C caller reads that code.
+//! `wall_elapsed` and `wall_render_utc`, over their `wall_now`. The mutex, condvar and task
+//! ones say what came of the call and no code: `answers` holds the code of each, one for every host.
 
 /// The unit of a duration or an interval, shared by the clock and wall-time
 /// operations so that one backend function serves the micro, milli and whole-second
@@ -67,6 +67,10 @@ fn micros_of(unit: Unit, count: usize) -> u64 {
     };
     (count as u64).saturating_mul(per_unit)
 }
+
+/// What the calls on a mutex, a condvar and a task are answered.
+#[cfg(feature = "multi-thread")]
+pub(crate) mod answers;
 
 // The pure arithmetic of the Windows backend. It is plain integer and floating-point
 // work on numbers the Win32 calls return, so it compiles on every host and is tested
