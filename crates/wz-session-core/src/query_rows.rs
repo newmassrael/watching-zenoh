@@ -155,8 +155,9 @@ impl FinalHold {
     }
 
     /// The Finals of `self` and `other` owed by one row, where they are the same but for their
-    /// numbers, which follow one another: `None` where they are not, or are more than a row counts,
-    /// and where a reply of either waits in a held frame, which only its own Final is told of.
+    /// numbers, which follow one another, and for the Err of the very first, which may have left:
+    /// `None` where they are not, or are more than a row counts, and where a reply of either waits in
+    /// a held frame, which only its own Final is told of.
     fn joined(&self, other: &Self) -> Option<Self> {
         let (first, next) = if self.next_rid() == other.rid {
             (self, other)
@@ -165,15 +166,23 @@ impl FinalHold {
         } else {
             return None;
         };
+        let (went, behind) = (first.marks.went(), next.marks.went());
+        // A link takes an Err and not the Final behind it, so the ends past it are owed theirs still.
+        let told = went == Went::Told
+            && first.more() == 0
+            && matches!(behind.ends_as(), Went::Cut | Went::Unasked);
         let alike = self.owes_beside(other)
             && self.owed() == other.owed()
-            && self.marks.went().ends_as() == other.marks.went().ends_as()
+            && (told || went.ends_as() == behind.ends_as())
             && !self.marks.waits_held()
             && !other.marks.waits_held()
             && !next.first_told();
         let keeps = first.more().checked_add(next.more())?.checked_add(1)?;
         let mut marks = first.marks;
-        marks.set(Marks::FIRST_TOLD, first.first_told());
+        if told {
+            marks.set_went(behind);
+        }
+        marks.set(Marks::FIRST_TOLD, told || first.first_told());
         alike.then_some(Self {
             keeps,
             marks,

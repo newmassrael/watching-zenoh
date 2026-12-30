@@ -716,6 +716,30 @@ fn the_errs_of_the_finals_a_row_owes_leave_one_by_one() {
     );
 }
 
+/// A Final whose Err left while it had no room itself is owed by one row with those behind it, their
+/// Errs still owed. Two whose Errs left are owed so with none: the row says it of the first alone.
+/// Turned red by a refused Request with no place behind such a Final, which leaves its link unread, or
+/// by an Err left out or sent twice.
+#[test]
+fn a_final_whose_err_left_is_joined_by_those_behind_it() {
+    let end = |rid| UnsentFinal::of(1, rid, 3, QosLevel::DEFAULT);
+    let mut holds = holds(1);
+    assert!(holds.keep_end(&end(100)), "its Err left");
+    assert!(holds.keep_end(&end(101).refusal()));
+    assert!(holds.keep_end(&end(102).refusal()));
+    assert!(!holds.keep_end(&end(103)), "one told behind one untold");
+    assert_eq!(
+        take_ends(&mut holds),
+        [(100, false, false), (101, true, false), (102, true, false)]
+    );
+    assert!(holds.keep_end(&end(1)) && holds.keep_end(&end(2)));
+    assert!(!holds.keep_end(&end(3).refusal()), "two told before it");
+    assert_eq!(
+        take_ends(&mut holds),
+        [(1, false, false), (2, false, false)]
+    );
+}
+
 /// The replies refused of the queries whose Finals one row owes are each still to be counted lost, once,
 /// as the first of them leaves. The CONTROL is the one read before they were joined. Turned red by a
 /// count that goes with the row joined, or that is counted again with the next Final.
