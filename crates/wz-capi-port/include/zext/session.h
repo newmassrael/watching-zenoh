@@ -959,11 +959,13 @@ typedef struct zext_session_state_t {
 #if defined(ZEXT_FEATURE_SESSION_STATE) && ZEXT_FEATURE_SESSION_STATE == 1
 /* Where session is in its life, written to out no further than its
  * struct_size, with no callback. Z_OK, a closed session read as
- * ZEXT_SESSION_CLOSED, and one whose close waits for a callback of the session
- * as ZEXT_SESSION_CLOSING until that wait is over, though z_session_is_closed
- * answers true from the call of the close; ZEXT_ERR_NULL for a NULL session or
- * out; Z_EINVAL for a struct_size short of the struct. out is written only with
- * Z_OK.
+ * ZEXT_SESSION_CLOSED, and one whose close still waits for what the session's
+ * threads run as ZEXT_SESSION_CLOSING, though z_session_is_closed answers true
+ * from the call of the close. ZEXT_SESSION_CLOSED does not say that no callback
+ * runs: the context of a closure is the program's to free once the closure's
+ * drop has been called, or once a close made outside every callback has
+ * returned. ZEXT_ERR_NULL for a NULL session or out; Z_EINVAL for a struct_size
+ * short of the struct. out is written only with Z_OK.
  * Since revision @abi-revision(session-state).
  * Requires: session-state. Experimental. */
 ZEXT_API z_result_t ZEXT_CALL
