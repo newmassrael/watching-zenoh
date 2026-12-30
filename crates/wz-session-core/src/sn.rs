@@ -1483,6 +1483,23 @@ mod tests {
         assert_eq!(every.channel(Priority::Background, true), 1 << 15);
     }
 
+    /// A peer has as many channels as a place that sends on every conduit the build carries, and a
+    /// place's ring is the one its sender stated last. Turned red by a count of channels that is not
+    /// two a conduit, or by a ring that stays the one the place was made with.
+    #[test]
+    fn a_peer_has_a_channel_for_each_a_groups_place_sends_on() {
+        use crate::qos::Priority;
+        let mut every = PlaceSn::<[[Sn; 2]; GROUP_SN_CONDUITS]>::new(0, 0x7F);
+        assert_eq!(every.ring(), 0x7F);
+        every.on_ring(0x3FFF);
+        assert_eq!(every.ring(), 0x3FFF);
+        let channels = (0..Priority::NUM as u8)
+            .map(Priority::from_wire)
+            .flat_map(|priority| [true, false].map(|reliable| every.channel(priority, reliable)))
+            .fold(0, |channels, channel| channels | channel);
+        assert_eq!(channels.count_ones() as usize, PEER_CHANNELS);
+    }
+
     /// A count steps past its word and what it takes is still its position on the ring: a 28-bit
     /// ring wraps to 0 where the count crosses 2^32, and the channel steps on from there. Turned
     /// red by a take that masks after stepping, or one that moves the other channel.
@@ -2314,6 +2331,15 @@ mod tests {
             "one shared ring: the second mint is +1"
         );
         assert_eq!(tx.advertise_default().next_reliable, 2);
+    }
+
+    /// A group's announcer says the ring it was made on, whichever that is. Turned red by a mask that
+    /// is no conduit's.
+    #[test]
+    fn mcast_tx_conduits_say_the_ring_they_were_made_on() {
+        for mask in [0x00, 0x02].map(mask_from_res) {
+            assert_eq!(MulticastTxConduits::new(mask).mask(), mask);
+        }
     }
 
     /// A next SN set on one channel of a conduit is what that channel advertises, held to the
