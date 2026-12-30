@@ -16,7 +16,7 @@ use crate::gateway_handover::Handover;
 use crate::heard_again::{HeardAgain, HeardCell, HEARD};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The publications a peer node heard across its region of late ([`HeardAgain`]).
+/// The publications a peer node heard across its region, or sent there, of late ([`HeardAgain`]).
 pub(super) struct HeardNorth<L: RouterLocks> {
     ring: L::Lock<HeardAgain<Vec<HeardCell>>>,
     /// Whether one can come by two links: the node is linked to a gateway and to another face north.
@@ -166,8 +166,8 @@ impl<
         self.fwd.heard.listens.store(listens, Ordering::Relaxed);
     }
 
-    /// Whether `push` of the key `keyexpr`, which the face `id` of the north sent, came by another face
-    /// first.
+    /// Whether `push` of the key `keyexpr`, which the face `id` sent, came by another face first. One
+    /// that did not is known from now on.
     pub(super) fn heard_again(&self, id: FaceId, keyexpr: &str, push: RoutedPush<'_, '_>) -> bool {
         if !self.fwd.heard.listens.load(Ordering::Relaxed) {
             return false;
@@ -177,6 +177,12 @@ impl<
                 ring.again(id.0, keyexpr, push.is_put(), name)
             })
         })
+    }
+
+    /// `push` of the key `keyexpr`, stamped, which the node's own session sends: known when a gateway
+    /// carries it back.
+    pub(super) fn keep_own_push(&self, keyexpr: &str, push: &PushOwned) {
+        let _ = self.heard_again(LOCAL_FACE, keyexpr, RoutedPush::Held(push));
     }
 
     /// Whether the lists the face `id` is told leave the node's links out.

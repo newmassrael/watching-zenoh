@@ -10,6 +10,9 @@
 //! once, and the peer drops what it knows. Upstream has no such body: its peer hears a publication
 //! twice, or not at all, in that time.
 //!
+//! The peer keeps what it sends among them ([`OWN`]): an older gateway that has not read yet that the
+//! peer holds a new one carries back to it what it sent by the new one.
+//!
 //! What is dropped came by another link than it came by first. One that comes again by the same link is
 //! its publisher's to send twice. A publication is known by its name
 //! ([`MessageName`](wz_session_core::message_name::MessageName)), its key and its kind; one
@@ -23,6 +26,10 @@ use wz_session_core::table_hasher::TableHasher;
 
 /// The most names of publications a peer knows again.
 pub const HEARD: usize = 256;
+
+/// The link what the peer itself sends is kept under: none of its links, the one its own face is
+/// named by.
+pub const OWN: u64 = crate::face::ReservedFace::Local.id().0;
 
 /// A name of a publication heard, and where the chain of the names of one hash begins.
 #[derive(Clone, Copy, Debug, Default)]
@@ -177,6 +184,16 @@ mod tests {
         assert!(ring.again(2, "a", true, at(7)));
         assert!(!ring.again(1, "a", true, at(7)));
         assert!(ring.again(2, "a", true, at(7)) && ring.again(3, "a", true, at(7)));
+    }
+
+    /// What the peer sent is known by any link, and is its own to send twice. Turned red by a peer's
+    /// own link that is one of its links.
+    #[test]
+    fn what_the_peer_sent_is_known_when_it_comes_back() {
+        let mut ring = ring(HEARD);
+        assert!(!ring.again(OWN, "a", true, at(7)));
+        assert!(!ring.again(OWN, "a", true, at(7)));
+        assert!(ring.again(1, "a", true, at(7)) && ring.again(2, "a", true, at(7)));
     }
 
     /// Another key, kind, time or clock is another publication, and a number a source gave is no time.
