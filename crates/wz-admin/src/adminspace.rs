@@ -542,6 +542,10 @@ impl AdminPluginState {
 /// program, so they report this path, as the same plugins of upstream's node do.
 pub const WZ_STATIC_PLUGIN_PATH: &str = "__static_lib__";
 
+/// The path of a plugin that is named and not loaded, as upstream's plugins manager reports one
+/// (`plugins/zenoh-plugin-trait/src/manager/dynamic_plugin.rs` @ `"__not_loaded__"`).
+pub const NOT_LOADED_PLUGIN_PATH: &str = "__not_loaded__";
+
 /// One leaf of a plugin's OWN admin sub-tree, below
 /// `@/<zid>/<whatami>/status/plugins/<id>` — the wz analogue of a single
 /// `Response` a zenoh plugin returns from `PluginControl::adminspace_getter`,
