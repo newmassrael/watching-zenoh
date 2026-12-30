@@ -6701,7 +6701,8 @@ mod alive {
                 let asks = if reads { 2 } else { 3 };
                 assert_eq!(asked().len(), asks, "heard whole, asked no more, {case}");
                 assert_eq!(token_asks_of(&network, 1), asked()[2..], "{case}");
-                assert_eq!(asks_of(&network, 1, false), [], "nor is any ended, {case}");
+                let ended = asks_of(&network, 1, false);
+                assert_eq!(ended, [] as [u64; 0], "nor is any ended, {case}");
                 SessionDrive::close(&*session);
             }
         });
@@ -6771,13 +6772,21 @@ mod alive {
                     (Put, SHARED.to_owned()),
                     "CONTROL: {case}"
                 );
-                assert_eq!(token_asks_of(&network, 1), [], "CONTROL: {case}");
+                assert_eq!(
+                    token_asks_of(&network, 1),
+                    [] as [u64; 0],
+                    "CONTROL: {case}"
+                );
 
                 // Two of the member's datagrams are lost, its token taken back and one declared.
                 next[0].set(next[0].get() + 2);
                 holds.borrow_mut()[0] = vec![(5, OF_TWO)];
                 beats();
-                assert_ne!(again_asks_of(&network, 1), [], "CONTROL: {case}");
+                assert_ne!(
+                    again_asks_of(&network, 1),
+                    [] as [u64; 0],
+                    "CONTROL: {case}"
+                );
                 let leaves = first != 0 && !says;
                 assert_eq!(token_asks_of(&network, 1).is_empty(), leaves, "{case}");
                 let told = [(Put, OF_TWO.to_owned()), (Delete, SHARED.to_owned())];
@@ -6797,7 +6806,8 @@ mod alive {
                     assert_eq!(taken(&heard), [(Put, key.to_owned())], "CONTROL: {case}");
                     next[0].set(next[0].get() + 1);
                     beats();
-                    assert_ne!(token_asks_of(&network, 1), [], "once it says one, {case}");
+                    let asks = token_asks_of(&network, 1);
+                    assert_ne!(asks, [] as [u64; 0], "once it says one, {case}");
                     assert_eq!(taken(&heard), told, "{case}");
                 }
                 SessionDrive::close(&*session);
