@@ -1239,7 +1239,11 @@ typedef struct zext_session_counts_t {
                                   or one with no room to wait for the get's
                                   callback;
                                 - a kind the library does not read, with what
-                                  followed it in its frame, one for all of it.
+                                  followed it in its frame, one for all of it;
+                                - one that does not decode, of a group's member
+                                  or sent in fragments, with what followed it,
+                                  one for all of it (in a link's frame it ends
+                                  the link, and is not counted).
                                 NOT counted: what the program's own settings
                                 leave out (a reply a get's consolidation or keys
                                 leave out, what an access rule or a filter
