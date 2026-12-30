@@ -3999,6 +3999,10 @@ impl State {
                 Life::Over if state.held.len() != 0 => {
                     run.first = Some(Drain::one(tag, How::All));
                     run.lent = Handed::Again;
+                    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+                    if !live {
+                        self.comes_again(tag);
+                    }
                     return run;
                 }
                 Life::Over => state.begin_again(key),
@@ -4270,6 +4274,10 @@ impl State {
                     run.lent = match gives {
                         Some((oldest, how)) => {
                             run.first = how.map(|how| Drain::one(oldest, how));
+                            #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+                            if !live {
+                                self.comes_again(tag);
+                            }
                             Handed::Again
                         }
                         None => {
@@ -5975,6 +5983,24 @@ impl State {
         // The first of a source may follow any loss there was.
         let before = met.is_none_or(|(_, state)| state.links.has(SourceState::LOST));
         (lost || before, before && self.every_out() > 1)
+    }
+
+    /// The answer this step was handed, of the source `tag` names, is admitted again ([`Handed::Again`]):
+    /// what was lost before it still was.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    #[cold]
+    fn comes_again(&mut self, tag: SourceTag) {
+        let own = self.losses.has(Self::OWN);
+        let after = self.sources.tagged_mut(tag).is_some_and(|(_, state)| {
+            let after = state.links.has(SourceState::AFTER_LOSS);
+            if after && !own {
+                state.links.set(SourceState::LOST, true);
+            }
+            after
+        });
+        if own && after {
+            self.losses.set(Self::OWN_LOSS, true);
+        }
     }
 
     /// Every publisher's history is about to be asked for: what was lost of the gets before says nothing of
