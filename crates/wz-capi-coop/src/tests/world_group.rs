@@ -17,7 +17,7 @@ use wz_runtime_coop::group_transport::{
     InterfaceLook, JoinedGroup, LookedAt, OverGroup, RxBytes, SplitGroup,
 };
 use wz_runtime_coop::ip_stack::IpLinks;
-use wz_runtime_coop::session_drive::WaitOn;
+use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
 use wz_runtime_coop::stream_link::NoDial;
 use wz_runtime_coop::udp_link::DatagramSocket;
 use wz_session_core::group_locator::GroupLocator;
@@ -25,7 +25,7 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::WhatAmI;
 
-use super::sim::{SeededEntropy, SetClock, Sim, SimTcpDial, SimUdpSocket};
+use super::sim::{SeededEntropy, SetClock, Sim, SimTcpDial, SimUdpSocket, SimWaits};
 use super::{client_config, config_zid};
 use crate::{CoopConfig, EngineHold, Session};
 
@@ -161,6 +161,8 @@ pub(super) struct Receiver {
     kept: bool,
     lan: Option<&'static Lan>,
     gone: bool,
+    /// Whether its receive itself waits, as a host's half's does ([`WorldGroups::waits`]).
+    waits: bool,
 }
 
 impl GroupReceive for Receiver {
@@ -222,6 +224,32 @@ impl GroupReceive for Receiver {
         own.map(|on| number.map_or(on, WaitOn::Socket))
     }
 
+    fn awaits_input(&self) -> bool {
+        self.waits
+    }
+
+    // The wait is the world's, on the half's own input, so it spends the clock as any wait of the
+    // session's does (`Sim::waits_block`).
+    fn await_input(
+        &mut self,
+        timeout_us: u64,
+        _since_us: u64,
+        _now_us: &mut dyn FnMut() -> u64,
+    ) -> bool {
+        if !self.kept {
+            let Some(on) = self.input_wait() else {
+                return false;
+            };
+            let mut on = [LinkWait::input(on)];
+            if SimWaits::default().wait_ready(&mut on, timeout_us) == 0 {
+                return false;
+            }
+        }
+        let got = self.recv_with(&mut |_, _| {});
+        self.keep();
+        got
+    }
+
     fn close(&mut self) {
         self.socket = None;
         self.kept = false;
@@ -233,6 +261,20 @@ impl GroupReceive for Receiver {
 pub(super) struct WorldGroups {
     host: IpAddr,
     lan: Option<&'static Lan>,
+    /// Whether a read whose one input is the group's waits in the group's receive, as it does on a
+    /// host, and not beside the session's links.
+    waits: bool,
+}
+
+impl WorldGroups {
+    /// Groups joined on `host`, by whatever name of an interface, waited on beside the links.
+    const fn on(host: IpAddr) -> Self {
+        Self {
+            host,
+            lan: None,
+            waits: false,
+        }
+    }
 }
 
 impl<L: RxBytes> GroupJoiner<L> for WorldGroups {
@@ -290,6 +332,7 @@ impl<L: RxBytes> GroupJoiner<L> for WorldGroups {
                 kept: false,
                 lan: self.lan,
                 gone: false,
+                waits: self.waits,
             },
         })
     }
@@ -334,7 +377,7 @@ pub(super) fn open_member_under(
     tune: impl FnOnce(&mut crate::tests::Stated),
     select: impl FnOnce(&mut SessionPolicy),
 ) -> EngineHold<MemberEngine> {
-    open_member_on(sim, WorldGroups { host, lan: None }, id, tune, select)
+    open_member_on(sim, WorldGroups::on(host), id, tune, select)
 }
 
 /// [`open_member_under`], the session holding `key_ids`.
@@ -347,14 +390,7 @@ pub(super) fn open_member_holding(
     select: impl FnOnce(&mut SessionPolicy),
     key_ids: crate::OpenKeyIds,
 ) -> EngineHold<MemberEngine> {
-    open_member_by(
-        sim,
-        WorldGroups { host, lan: None },
-        id,
-        tune,
-        select,
-        key_ids,
-    )
+    open_member_by(sim, WorldGroups::on(host), id, tune, select, key_ids)
 }
 
 /// [`open_member_under`], its group joined by `groups`.
@@ -494,8 +530,8 @@ fn a_member_asks_for_its_interfaces_name_at_each_beacon() {
         let open = |endpoint: &str, id| {
             let lan: &'static Lan = Box::leak(Box::default());
             let groups = WorldGroups {
-                host: SESSION_HOST,
                 lan: Some(lan),
+                ..WorldGroups::on(SESSION_HOST)
             };
             let named = |config: &mut crate::tests::Stated| {
                 config.groups[0].endpoint = endpoint.to_owned();
@@ -562,8 +598,8 @@ fn a_group_left_to_the_host_keeps_the_interface_it_was_first_joined_on() {
         let lan: &'static Lan = Box::leak(Box::default());
         lan.list(&["lan1", "lan2"]);
         let groups = WorldGroups {
-            host: SESSION_HOST,
             lan: Some(lan),
+            ..WorldGroups::on(SESSION_HOST)
         };
         let member = open_member_on(&sim, groups, 0xb4, left_to_the_host, |_| {});
         let turns = |wanted: usize| {
@@ -633,8 +669,8 @@ fn a_group_on_an_interface_called_auto_stays_on_it() {
         let lan: &'static Lan = Box::leak(Box::default());
         lan.list(&["lan1", "auto"]);
         let groups = WorldGroups {
-            host: SESSION_HOST,
             lan: Some(lan),
+            ..WorldGroups::on(SESSION_HOST)
         };
         let member = open_member_on(&sim, groups, 0xb5, left_to_the_host, |_| {});
         assert_eq!(SessionDrive::step_once(&*member, 0), Ok(()), "{seed:#x}");
@@ -683,8 +719,8 @@ fn a_group_left_to_the_host_waits_for_its_first_interface() {
         let lan: &'static Lan = Box::leak(Box::default());
         lan.list(&[]);
         let groups = WorldGroups {
-            host: SESSION_HOST,
             lan: Some(lan),
+            ..WorldGroups::on(SESSION_HOST)
         };
         let member = open_member_on(
             &sim,
@@ -756,8 +792,8 @@ fn a_refused_send_keeps_the_member_in_its_group_until_its_interface_is_back() {
         let sim = Sim::new(seed);
         let lan: &'static Lan = Box::leak(Box::default());
         let groups = WorldGroups {
-            host: SESSION_HOST,
             lan: Some(lan),
+            ..WorldGroups::on(SESSION_HOST)
         };
         let unnamed = |config: &mut crate::tests::Stated| {
             config.groups[0].endpoint = "udp/239.7.7.7:7447".to_owned();
@@ -809,8 +845,8 @@ fn a_refused_send_keeps_the_member_in_its_group_until_its_interface_is_back() {
 
         let lan: &'static Lan = Box::leak(Box::default());
         let groups = WorldGroups {
-            host: SESSION_HOST,
             lan: Some(lan),
+            ..WorldGroups::on(SESSION_HOST)
         };
         let member = open_member_on(&sim, groups, 0xb5, unnamed, |_| {});
         let turn = |ms| {
@@ -884,8 +920,8 @@ fn a_group_joined_again_on_a_socket_of_the_same_number_is_held_anew() {
             ..Lan::default()
         }));
         let groups = WorldGroups {
-            host: SESSION_HOST,
             lan: Some(lan),
+            ..WorldGroups::on(SESSION_HOST)
         };
         let member = open_member_on(
             &sim,
@@ -1063,8 +1099,8 @@ fn a_governed_groups_link_is_joined_again_and_not_laid_again() {
             let sim = Sim::new(seed);
             let lan: &'static Lan = Box::leak(Box::default());
             let groups = WorldGroups {
-                host: SESSION_HOST,
                 lan: Some(lan),
+                ..WorldGroups::on(SESSION_HOST)
             };
             let member = open_member_on(
                 &sim,
@@ -1119,8 +1155,8 @@ fn a_link_laid_again_keeps_the_members_session_and_its_peers() {
         let sim = Sim::new(seed);
         let lan: &'static Lan = Box::leak(Box::default());
         let groups = WorldGroups {
-            host: SESSION_HOST,
             lan: Some(lan),
+            ..WorldGroups::on(SESSION_HOST)
         };
         let member = open_member_on(&sim, groups, 0xb6, |_| {}, |_| {});
         let other = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
@@ -1411,5 +1447,294 @@ fn an_open_goes_on_past_a_group_whose_port_another_holds() {
         drop(holder);
         assert!(again(), "joined once the port is free (seed {seed:#x})");
         SessionDrive::close(&*member);
+    });
+}
+
+/// A step of a program's that waited in its group's receive ends with the callbacks it made there, as
+/// one that waited beside the session's links does and as zenoh-pico's read of a group does
+/// (`vendor/zenoh-pico/src/transport/multicast/read.c` @ `_zp_multicast_read`): at the instant its last
+/// callback ran, whichever plane the callback is of (a value, a query, a reply and the end of its
+/// get, a token told, a token of before the subscriber) and whichever call of the program's made it. A
+/// program that steps its session does its next thing then, so a step that waited on for the group's next
+/// datagram would hold it back for the whole bound of a wait. CONTROL: the same member whose waits are
+/// beside its links, and that the other waited in the group's receive. Turned red by a run of waits in
+/// the group's receive in a read no task makes (`Session::group_step`), which ends a wait's bound
+/// later. Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "liveliness",
+    feature = "multicast-beside-unicast",
+    feature = "push",
+    feature = "query",
+    feature = "queryable"
+))]
+#[test]
+fn a_step_of_a_group_ends_with_the_callbacks_it_made() {
+    use super::sim::{each_seed, SESSION_HOST};
+    use std::sync::atomic::Ordering::Relaxed;
+    use std::sync::{Arc, Mutex};
+    use wz_capi_port::{
+        GetOf, GetOrder, ListenerAsk, LivelinessSink, PeerLists, QueryableSink, ReplyCallback,
+        SessionDrive, SubscriberSink, WireKey,
+    };
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::reply_sink::ReplyRef;
+    use wz_session_core::sink::SampleRef;
+
+    const KEY: &str = "demo/step/door";
+    /// More steps than any callback here is behind.
+    const STEPS: usize = 64;
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Of {
+        Value,
+        Query,
+        Reply,
+        Token,
+        History,
+    }
+
+    /// When each callback ran, and when the get's was let go of.
+    #[derive(Clone)]
+    struct Ran(SetClock, Arc<Mutex<Vec<u64>>>);
+
+    impl Ran {
+        fn note(&self) {
+            let now_us = self.0.now_us();
+            self.1.lock().unwrap().push(now_us);
+        }
+
+        fn times(&self) -> Vec<u64> {
+            self.1.lock().unwrap().clone()
+        }
+    }
+
+    struct Over(Ran);
+
+    impl Drop for Over {
+        fn drop(&mut self) {
+            self.0.note();
+        }
+    }
+
+    type Step = fn(&MemberEngine) -> bool;
+    const BY: [(&str, Step); 4] = [
+        ("spun", |own| SessionDrive::spin_once(own)),
+        ("stepped", |own| SessionDrive::step_once(own, 100).is_ok()),
+        ("read", |own| SessionDrive::read(own, false).is_ok()),
+        ("read by one", |own| SessionDrive::read(own, true).is_ok()),
+    ];
+
+    let declare = |engine: &MemberEngine, ask: ListenerAsk<_>| {
+        engine
+            .declare_entity_on_wire(KEY, WireKey::literal(), None, ask)
+            .expect("the session declares it");
+    };
+    let ask = |engine: &MemberEngine, callback: ReplyCallback| {
+        let opts = super::get::remote_get();
+        engine
+            .issue_get(
+                &GetOrder::plain(KEY, &WireKey::literal(), GetOf::Query(opts.ask())),
+                None,
+                callback,
+            )
+            .expect("the group is asked");
+    };
+    let watch = |engine: &MemberEngine, history: bool, ran: &Ran| {
+        let ran = ran.clone();
+        let sink = LivelinessSink::shared(move |_: LivelinessSample<'_>| ran.note());
+        declare(engine, ListenerAsk::liveliness_subscriber(history, sink));
+    };
+    each_seed(|seed| {
+        for of in [Of::Value, Of::Query, Of::Reply, Of::Token, Of::History] {
+            for (by, step) in BY {
+                for waits in [false, true] {
+                    let case = format!(
+                        "seed {seed:#x}, {of:?}, {by}, waits in the group's receive: {waits}"
+                    );
+                    let sim = Sim::new(seed);
+                    let ran = Ran(sim.clock(), Arc::default());
+                    let other = open_member_on(
+                        &sim,
+                        WorldGroups::on(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))),
+                        0xc5,
+                        |config| config.max_faces = 0,
+                        |_| {},
+                    );
+                    let _other_turned = sim.beside(&other);
+                    let groups = WorldGroups {
+                        waits,
+                        ..WorldGroups::on(SESSION_HOST)
+                    };
+                    let own =
+                        open_member_on(&sim, groups, 0xa1, |config| config.max_faces = 0, |_| {});
+                    match of {
+                        Of::Value => {
+                            let ran = ran.clone();
+                            let sink = SubscriberSink::shared(move |_: &SampleRef<'_>| ran.note());
+                            declare(&own, ListenerAsk::subscriber(Locality::Any, sink));
+                        }
+                        Of::Query => {
+                            let ran = ran.clone();
+                            let sink = QueryableSink::shared(move |_, _, _| ran.note());
+                            let ask = ListenerAsk::queryable(Locality::Any, false, false, sink);
+                            declare(&own, ask);
+                        }
+                        Of::Reply => {
+                            let session = EngineHold::downgrade(&other);
+                            let sink = QueryableSink::shared(move |query, row, _| {
+                                let session = session.upgrade().expect("the session it answers on");
+                                super::queryable::reply_own(&session, query, row, b"open")
+                                    .expect("the group takes the reply");
+                            });
+                            let ask = ListenerAsk::queryable(Locality::Any, false, false, sink);
+                            declare(&other, ask);
+                        }
+                        Of::Token => watch(&own, false, &ran),
+                        Of::History => declare(&other, ListenerAsk::token(())),
+                    }
+                    let own_turned = sim.beside(&own);
+                    sim.turns_with_time(5, "each to know the other", || {
+                        own.group_member_zids().len() == 1 && other.group_member_zids().len() == 1
+                    });
+                    sim.turns_to_rest();
+                    // The test's thread alone steps the member from here on, each wait of its steps
+                    // one a host's thread makes.
+                    drop(own_turned);
+                    sim.waits_block();
+                    assert_eq!(ran.times(), [], "CONTROL: {case}: nothing asked yet");
+                    let run_waits = own.takes.group_run_waits.load(Relaxed);
+                    let awaited = match of {
+                        Of::Value => {
+                            let _ = other.publish_on_wire_all(
+                                KEY,
+                                &WireKey::literal(),
+                                b"open",
+                                &PublishOptions::put().with_locality(Locality::Remote),
+                            );
+                            1
+                        }
+                        Of::Query => {
+                            ask(&other, ReplyCallback::shared(|_: &ReplyRef<'_>| {}));
+                            1
+                        }
+                        Of::Reply => {
+                            let over = Over(ran.clone());
+                            let callback =
+                                ReplyCallback::shared(move |_: &ReplyRef<'_>| over.0.note());
+                            ask(&own, callback);
+                            2
+                        }
+                        Of::Token => {
+                            declare(&other, ListenerAsk::token(()));
+                            1
+                        }
+                        Of::History => {
+                            watch(&own, true, &ran);
+                            1
+                        }
+                    };
+                    for _ in 0..STEPS {
+                        let before = ran.times().len();
+                        assert!(step(&own), "{case}: the session is read");
+                        let times = ran.times();
+                        if times.len() > before {
+                            assert_eq!(
+                                Some(&sim.clock().now_us()),
+                                times.last(),
+                                "{case}: the step ends as its last callback returned"
+                            );
+                        }
+                        if times.len() >= awaited {
+                            break;
+                        }
+                    }
+                    assert_eq!(ran.times().len(), awaited, "CONTROL: {case}: called");
+                    assert_eq!(
+                        own.takes.group_run_waits.load(Relaxed) > run_waits,
+                        waits,
+                        "CONTROL: {case}"
+                    );
+                    SessionDrive::close(&*own);
+                    SessionDrive::close(&*other);
+                }
+            }
+        }
+    });
+}
+
+/// A step that waited in its group's receive reads what the group holds by then, up to a step's
+/// bound, as one that waited beside the session's links does: a burst that came at once is handed out
+/// by the one step, and not a datagram a step. Turned red by a step whose one wait is read for one
+/// datagram (`Session::group_step`). Run under each seed of `SEEDS`.
+#[cfg(all(feature = "multicast-beside-unicast", feature = "push"))]
+#[test]
+fn a_step_that_waited_in_a_groups_receive_reads_the_burst_it_found() {
+    use super::sim::{each_seed, SESSION_HOST};
+    use std::sync::{Arc, Mutex};
+    use wz_capi_port::{ListenerAsk, PeerLists, SessionDrive, SubscriberSink, WireKey};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::sink::SampleRef;
+
+    const KEY: &str = "demo/step/burst";
+    const VALUES: u8 = 4;
+
+    each_seed(|seed| {
+        for waits in [false, true] {
+            let sim = Sim::new(seed);
+            let other = open_member_on(
+                &sim,
+                WorldGroups::on(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))),
+                0xc5,
+                |config| config.max_faces = 0,
+                |_| {},
+            );
+            let _other_turned = sim.beside(&other);
+            let groups = WorldGroups {
+                waits,
+                ..WorldGroups::on(SESSION_HOST)
+            };
+            let own = open_member_on(&sim, groups, 0xa1, |config| config.max_faces = 0, |_| {});
+            let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
+            let into = heard.clone();
+            let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                into.lock()
+                    .unwrap()
+                    .extend_from_slice(&sample.payload.to_vec());
+            });
+            own.declare_entity_on_wire(
+                KEY,
+                WireKey::literal(),
+                None,
+                ListenerAsk::subscriber(Locality::Any, sink),
+            )
+            .expect("the session declares the subscriber");
+            let own_turned = sim.beside(&own);
+            sim.turns_with_time(5, "each to know the other", || {
+                own.group_member_zids().len() == 1 && other.group_member_zids().len() == 1
+            });
+            sim.turns_to_rest();
+            drop(own_turned);
+            sim.waits_block();
+            for value in 0..VALUES {
+                let _ = other.publish_on_wire_all(
+                    KEY,
+                    &WireKey::literal(),
+                    &[value],
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                );
+            }
+            assert!(SessionDrive::spin_once(&*own));
+            assert_eq!(
+                *heard.lock().unwrap(),
+                (0..VALUES).collect::<Vec<_>>(),
+                "seed {seed:#x}, waits in the group's receive: {waits}"
+            );
+            SessionDrive::close(&*own);
+            SessionDrive::close(&*other);
+        }
     });
 }
