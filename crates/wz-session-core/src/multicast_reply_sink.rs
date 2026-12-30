@@ -334,7 +334,10 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::ResponseSink for MulticastR
     // (`SessionLinkActions::send_reply_or_err`): by the Err in its place, or by nothing; an Err
     // that cannot be written either has nothing in its place.
     #[cfg(feature = "codec-response")]
-    fn send_reply_parts(&self, parts: &crate::reply_stage::ReplyParts<'_>) {
+    fn send_reply_parts(
+        &self,
+        parts: &crate::reply_stage::ReplyParts<'_>,
+    ) -> crate::response_sink::ReplySent {
         // The group's place writes from whole parts, so the form of an Err is set on a copy.
         let mut parts = *parts;
         // One call to the backing for both, so its writer is compiled in here once.
@@ -342,13 +345,13 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::ResponseSink for MulticastR
         loop {
             parts = parts.with_err_form(self.err_form);
             if self.queue.enqueue_reply(MulticastReply::Parts(&parts)) == Enqueued::Taken {
-                return;
+                return Ok(());
             }
             if core::mem::take(&mut own) {
                 self.queue.count_unwritable_reply();
             }
             let Some(err) = parts.err_in_place(self.err_form) else {
-                return;
+                return Ok(());
             };
             parts = err;
         }
@@ -358,9 +361,10 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::ResponseSink for MulticastR
         &self,
         request_id: crate::wire_id::RequestId,
         qos: crate::sample::QosLevel,
-    ) {
+    ) -> crate::response_sink::ReplySent {
         self.queue
             .enqueue_reply(MulticastReply::ResponseFinal { request_id, qos });
+        Ok(())
     }
 }
 
@@ -974,14 +978,14 @@ mod tests {
                     unwritable,
                 },
             );
-            sink.send_reply_parts(&reply("demo/taken"));
+            let _ = sink.send_reply_parts(&reply("demo/taken"));
             assert_eq!(
                 refusing.handed.borrow().len(),
                 1,
                 "CONTROL: one reply taken"
             );
             assert_eq!(refusing.unwritable.get(), 0, "CONTROL: and not counted");
-            sink.send_reply_parts(&reply("demo/refused"));
+            let _ = sink.send_reply_parts(&reply("demo/refused"));
             assert_eq!(handed(&refusing, "demo/refused", false), 1, "the reply");
             assert_eq!(
                 handed(&refusing, "demo/refused", true),
@@ -990,7 +994,7 @@ mod tests {
             );
             assert_eq!(refusing.unwritable.get(), 1, "counted once");
             refusing.refuses_errs.set(true);
-            sink.send_reply_parts(&reply("demo/refused"));
+            let _ = sink.send_reply_parts(&reply("demo/refused"));
             assert_eq!(
                 refusing.handed.borrow().len(),
                 3 + 2 * errs,
@@ -1001,7 +1005,7 @@ mod tests {
                 2,
                 "the reply counted once, its Err not"
             );
-            sink.send_reply_parts(&ReplyParts::new(
+            let _ = sink.send_reply_parts(&ReplyParts::new(
                 7,
                 "demo/refused",
                 None,
@@ -1039,7 +1043,7 @@ mod tests {
                 ..ErrForm::default()
             };
             let sink = MulticastReplySink::new(&keys, crate::policy::DeclareQosExt::Stamped, form);
-            sink.send_reply_parts(&ReplyParts::new(
+            let _ = sink.send_reply_parts(&ReplyParts::new(
                 7,
                 "demo/q",
                 None,
@@ -1141,7 +1145,7 @@ mod tests {
         #[cfg(feature = "codec-response-final")]
         {
             let qos = crate::sample::QosLevel::DEFAULT;
-            sink.send_response_final(7, qos);
+            let _ = sink.send_response_final(7, qos);
             assert_eq!(*parts.finals.borrow(), [(7, qos)]);
         }
     }
@@ -1172,7 +1176,7 @@ mod tests {
         #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
         let _ = sink.send_undeclare_subscriber_reply(9);
         #[cfg(feature = "codec-response-final")]
-        sink.send_response_final(7, crate::sample::QosLevel::DEFAULT);
+        let _ = sink.send_response_final(7, crate::sample::QosLevel::DEFAULT);
         let declare = |declare: crate::transport_profile::owned::DeclareOwned| {
             NetworkMessage::Declare(alloc::boxed::Box::new(declare))
         };

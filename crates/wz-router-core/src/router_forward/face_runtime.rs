@@ -17,6 +17,7 @@ use super::face_key_form::FaceKeyForm;
 use super::face_table::FaceRowRef;
 use super::handing_over::HandingOver;
 use super::held_route::AliasRoutes;
+use super::replay_turns::Replay;
 use super::Zid;
 use crate::face::FaceId;
 use crate::face_io::FaceIo;
@@ -56,6 +57,9 @@ pub(super) struct FaceRuntime<F: FaceIo, L: RouterEngine> {
     /// Where the face stands in a handing over to a new gateway
     /// ([`handing_over`](super::handing_over)).
     pub(super) handing_over: L::Lock<HandingOver>,
+    /// The declarations the face is told in turns, while some wait
+    /// ([`replay_turns`](super::replay_turns)).
+    pub(super) replay: L::Lock<Option<Box<Replay>>>,
     /// The key ids the face's link holds and how a key sent to the face is named, read once from
     /// the link and the peer's role as the face registers.
     #[cfg(feature = "shared-key-ids")]
@@ -91,6 +95,7 @@ impl<F: FaceIo, L: RouterEngine> FaceRuntime<F, L> {
             declaration_ids: L::mutex(DeclarationIds::default()),
             alias_routes: AliasRoutes::default(),
             handing_over: L::mutex(HandingOver::default()),
+            replay: L::mutex(None),
             #[cfg(feature = "shared-key-ids")]
             key_form,
             key_table,

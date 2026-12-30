@@ -93,6 +93,10 @@ impl<E: SessionEvents> EventSink for EventsOf<E> {
         self.0.on_record(record);
     }
 
+    fn leaves_request(&mut self, wire: usize) -> bool {
+        self.0.leaves_request(wire)
+    }
+
     fn takes_units(&mut self, _begun: bool) {}
 }
 

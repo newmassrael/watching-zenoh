@@ -315,8 +315,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.joins_groups {
             if let Some(_seat) = self.seat.sit(self) {
                 for (_, face) in self.direct.group_rows() {
+                    // What another holder of the place keeps from it goes ahead of the Close.
                     if let Some(pump) = face.hold_slot().0.rx().group() {
-                        self.answer_owed(&pump.notes());
+                        let _behind = self.answer_owed(face, &pump.notes());
                         if !(self.program_drives() && pump.by_the_program()) {
                             let waits = pump.waits_for_room(self.place_turn().key());
                             waiting = waiting.saturating_add(usize::from(waits));

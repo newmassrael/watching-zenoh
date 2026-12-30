@@ -34,11 +34,57 @@ use super::super::SendHeld;
 use super::*;
 
 /// That a take of a face's send place is made in the order of the form's locks: in the one-lock
-/// form, that the session's lock is held for `'h`.
+/// form, that the session's lock is held for `'h`. As it is given it tries the place alone; a take
+/// that waits for the place asks for a key that says who waits ([`Self::waiting`]).
 #[derive(Clone, Copy)]
-pub(in crate::engine) struct PlaceKey<'h>(PhantomData<&'h ()>);
+pub(in crate::engine) struct PlaceKey<'h, W = Tries>(PhantomData<(&'h (), W)>);
+
+/// Of a [`PlaceKey`] that waits for nothing.
+#[derive(Clone, Copy)]
+pub(in crate::engine) struct Tries;
+
+/// Of a [`PlaceKey`] whose take waits for whatever holds the place now.
+#[derive(Clone, Copy)]
+pub(in crate::engine) struct Waits;
+
+/// Every wait for the send place of a face's row or a group's: who makes it, and why it may. The one list
+/// of them. No group's read waits for what it owes that group where it keeps it (`wz_read_leaves`): a send
+/// holds a group's place for the whole of its message, and the socket loses what the members send
+/// meanwhile.
+#[derive(Clone, Copy)]
+#[allow(dead_code, reason = "each form makes the waits of its own")]
+pub(in crate::engine) enum Waiter {
+    /// A call of the program's. One made in a callback a read runs waits as from any thread, which no
+    /// type tells apart: it is the program that asks it there, and no holder of the place waits for the
+    /// callback's end.
+    Program,
+    /// The end of a group's session, whose Close goes behind whatever holds the place: nothing is
+    /// read of the group after it.
+    Stop,
+    /// The look that joins a group or lets go of it, made where the join changes: no socket is read
+    /// meanwhile.
+    Join,
+    /// The step of a session its program steps, which alone writes what other threads left it: no send
+    /// of that session waits with the place held.
+    OwnStep,
+    /// What the session writes on the link of a face, or reads of it: a send holds that place for one
+    /// write, and waits for room with no place held.
+    Link,
+    /// The session's router, which hands a group what it routes there and keeps none of it. The thread
+    /// may be a read's, of another group among them, whose socket loses what comes in while it waits.
+    Router,
+    /// A read in a form that keeps nothing of what it owes a group: its places are held by no other
+    /// thread, or its sends share a lock it takes first.
+    ReadKeepsNone,
+}
 
 impl<'h> PlaceKey<'h> {
+    /// The key of a take that waits, made by `_who`.
+    #[inline(always)]
+    pub(in crate::engine) fn waiting(self, _who: Waiter) -> PlaceKey<'h, Waits> {
+        PlaceKey(PhantomData)
+    }
+
     /// The session's lock is held for as long as `_core` is lent: the session's state is reached
     /// through a hold of the lock, or with the session owned whole.
     #[inline(always)]
@@ -166,7 +212,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     #[inline(always)]
     pub(super) fn lend_told_under<U>(
         &self,
-        _key: PlaceKey<'_>,
+        _key: PlaceKey<'_, Waits>,
         f: impl FnOnce(&mut DirectParts<L, C, Abi>) -> U,
     ) -> Option<U> {
         let site = &self.0;
@@ -185,7 +231,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     #[inline(always)]
     pub(super) fn hold_send_under<'h>(
         &'h self,
-        _key: PlaceKey<'h>,
+        _key: PlaceKey<'h, Waits>,
     ) -> Option<SiteSend<'h, DirectLock, DirectParts<L, C, Abi>>> {
         self.0.hold_send()
     }
@@ -199,6 +245,88 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     ) -> Lend<SiteSend<'h, DirectLock, DirectParts<L, C, Abi>>> {
         self.0.try_hold_send()
     }
+}
+
+/// The waits of a place no key is asked for, each by the [`Waiter`] that makes it: over the place's own
+/// doors of the same names, which are reached through this one (`Deref`).
+#[cfg(not(wz_one_lock))]
+#[allow(dead_code, reason = "each form makes the waits of its own")]
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> RowSite<L, C, Abi> {
+    /// [`FaceSite::hold_send`].
+    #[inline(always)]
+    pub(super) fn hold_send(
+        &self,
+        _who: Waiter,
+    ) -> Option<SiteSend<'_, DirectLock, DirectParts<L, C, Abi>>> {
+        self.0.hold_send()
+    }
+
+    /// [`FaceSite::hold_send_within`].
+    #[inline(always)]
+    pub(super) fn hold_send_within(
+        &self,
+        _who: Waiter,
+        wait_ns: u64,
+    ) -> Lend<SiteSend<'_, DirectLock, DirectParts<L, C, Abi>>> {
+        self.0.hold_send_within(wait_ns)
+    }
+
+    /// [`FaceSite::hold_for_placing`].
+    #[inline(always)]
+    pub(super) fn hold_for_placing(
+        &self,
+        _who: Waiter,
+    ) -> wz_runtime_coop::faces::SitePlacing<'_, DirectLock, DirectParts<L, C, Abi>> {
+        self.0.hold_for_placing()
+    }
+
+    /// [`FaceSite::lend`].
+    #[inline(always)]
+    pub(super) fn lend<U>(
+        &self,
+        _who: Waiter,
+        f: impl FnOnce(&mut DirectParts<L, C, Abi>) -> U,
+    ) -> Option<U> {
+        self.0.lend(f)
+    }
+}
+
+/// [`wz_runtime_coop::faces::hold_written`] of `row`'s link, waited for by the `waits` named, else
+/// tried.
+#[cfg(any(
+    wz_plans,
+    wz_transmit_hold,
+    wz_keeps_between,
+    wz_peer_progress,
+    wz_owes_answers
+))]
+#[inline(always)]
+pub(super) fn hold_written<L, C, Abi>(
+    row: &DirectFace<L, C, Abi>,
+    waits: Option<Waiter>,
+) -> Lend<wz_runtime_coop::faces::WrittenLink<'_, DirectLock, DirectParts<L, C, Abi>>>
+where
+    L: CoopLinks + 'static,
+    C: ClockSource + 'static,
+    Abi: EngineCallbacks,
+{
+    wz_runtime_coop::faces::hold_written(row, waits.is_some())
+}
+
+/// [`wz_runtime_coop::faces::lend_written`] of `row`'s link, waited for by `_who`.
+#[cfg(any(wz_face_places, wz_send_lock))]
+#[inline(always)]
+pub(super) fn lend_written<L, C, Abi, U>(
+    row: &DirectFace<L, C, Abi>,
+    _who: Waiter,
+    f: impl FnMut(&mut DirectParts<L, C, Abi>) -> U,
+) -> Option<U>
+where
+    L: CoopLinks + 'static,
+    C: ClockSource + 'static,
+    Abi: EngineCallbacks,
+{
+    wz_runtime_coop::faces::lend_written(row, f)
 }
 
 /// A view of the face's link reads its place and its end off the face's row: the session's record

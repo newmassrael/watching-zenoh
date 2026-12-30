@@ -68,7 +68,9 @@
 //! program's calls waits on: a `threads` build with the face's locks.
 //! Where a read task beside the program's calls steps the faces under the face's locks outside the
 //! send-lock form, an operation writes its sends to the faces after the session's lock, from a
-//! plan decided under it, as the cfg `wz_plans` reads it (`src/engine/plan.rs`). In every form but
+//! plan decided under it, as the cfg `wz_plans` reads it (`src/engine/plan.rs`), and a group's read
+//! leaves what it owes the group where another send holds the group's place, as the cfg
+//! `wz_read_leaves` reads it. In every form but
 //! the send-lock one whose sends end in their calls, a session that takes faces sends the KeepAlives
 //! due between two records a read hands, as the cfg `wz_keeps_between` reads it. Where a
 //! `wz_plans` build reads from several
@@ -245,6 +247,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_behind_waiters)");
     println!("cargo:rustc-check-cfg=cfg(wz_put_marks)");
     println!("cargo:rustc-check-cfg=cfg(wz_place_turns)");
+    println!("cargo:rustc-check-cfg=cfg(wz_lock_turns)");
     println!("cargo:rustc-check-cfg=cfg(wz_drops_whole)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_legs)");
     println!("cargo:rustc-check-cfg=cfg(wz_request_after_take)");
@@ -262,6 +265,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_room_asks)");
     println!("cargo:rustc-check-cfg=cfg(wz_session_tries)");
     println!("cargo:rustc-check-cfg=cfg(wz_held_waits)");
+    println!("cargo:rustc-check-cfg=cfg(wz_held_rooms)");
     println!("cargo:rustc-check-cfg=cfg(wz_program_writes)");
     println!("cargo:rustc-check-cfg=cfg(wz_filter_matches)");
     println!("cargo:rustc-check-cfg=cfg(wz_row_reaches)");
@@ -605,6 +609,13 @@ fn main() {
     if plans {
         println!("cargo:rustc-cfg=wz_plans");
     }
+    // Where a group's send place is a lock of its own that a put keeps for its whole chain, and what
+    // a member is owed can be kept, the group's read waits for no holder of it: it leaves what it
+    // owes, for the next holder to say ahead of its own (`Session::pay_group`).
+    println!("cargo:rustc-check-cfg=cfg(wz_read_leaves)");
+    if plans && set("CARGO_FEATURE_GROUP") && set("CARGO_FEATURE_INTEREST_ANSWER") {
+        println!("cargo:rustc-cfg=wz_read_leaves");
+    }
     // Every send ends in the call that makes it, the read's own among them: one that may not be
     // dropped waits there for its link's room, as zenoh-pico's send waits in its socket's write
     // (`docs/design/reader-stops-for-room.md`, section 7). Not where `reader-never-waits` is
@@ -694,6 +705,13 @@ fn main() {
     let place_turns = pushes && !one_lock && !one_send_place && (threads || takes_faces);
     if place_turns {
         println!("cargo:rustc-cfg=wz_place_turns");
+    }
+    // Where the faces share the session's send lock and no send waits for room with it held, a
+    // droppable publish that finds that lock held waits for its turn on it the same way
+    // (`Session::send_to_publish`).
+    let lock_turns = pushes && send_lock && !in_place;
+    if lock_turns {
+        println!("cargo:rustc-cfg=wz_lock_turns");
     }
     // Where sends wait in place, a holder may be waiting for its link's room: a publish marks the
     // face's row while its send holds the place, and a droppable publish that finds the place held
@@ -905,6 +923,11 @@ fn main() {
     // other holds anything from.
     if set("CARGO_FEATURE_TX_HELD_WAIT") && !one_link {
         println!("cargo:rustc-cfg=wz_held_waits");
+        // Where it asks them itself, by the waits the table of rooms names (`LinkRooms::within`):
+        // not where it waits for its turn on the send lock, whose holder waits for no room.
+        if !lock_turns {
+            println!("cargo:rustc-cfg=wz_held_rooms");
+        }
     }
     // A try of the session's lock that waits for nothing (`Session::try_lock`): a droppable put's
     // take where another send may hold the session and no send lock is tried before it, and in

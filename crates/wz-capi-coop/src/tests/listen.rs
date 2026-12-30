@@ -2925,6 +2925,69 @@ fn a_connection_is_let_go_at_the_bound_its_port_states_for_the_exchange_under_wa
     });
 }
 
+/// The bound a port's statement names for a handshake (`LinkSettings::handshake_ms`) is the bound of
+/// the links taken on that port, shorter than the session's and longer than it: a connection that
+/// never speaks is let go as its port's bound passes. The CONTROL is the session's third port, which
+/// states nothing: a silent connection to it is kept to the session's bound. Turned red by a stated
+/// bound no body reads for a taken link (`TransportState::place_wire`), or by one port's read for
+/// another's. Run under each seed of `SEEDS`, the clock moved 10 ms a turn.
+#[cfg(feature = "link-times")]
+#[test]
+fn a_silent_connection_is_let_go_at_the_handshake_bound_its_port_states() {
+    use wz_session_core::link_settings::{LinkSettings, LinkStatements};
+
+    const SHORTER_MS: u64 = 100;
+    const SESSION_MS: u64 = 300;
+    const LONGER_MS: u64 = 600;
+    /// The turn's step, and what the turns a close takes to be read may add.
+    const SLACK_MS: u64 = 100;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let ports = [7447, 7448, 7449].map(|port| format!("tcp/{SESSION_HOST}:{port}"));
+        let mut statements = LinkStatements::new();
+        for (port, bound_ms) in [(&ports[0], SHORTER_MS), (&ports[1], LONGER_MS)] {
+            statements
+                .state(
+                    port,
+                    LinkSettings::default().with_handshake_ms(Some(bound_ms)),
+                )
+                .expect("a bound of at least a millisecond");
+        }
+        let mut config = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                ..config
+            })
+            .listen(ports.to_vec());
+        config.timeouts.accepting_inactivity_ms = SESSION_MS;
+        let listener = sim.hand(sim.open_ip_stating(config, statements));
+
+        let since = sim.clock().now_us();
+        let silent = [(&ports[0], 3), (&ports[1], 4), (&ports[2], 5)]
+            .map(|(endpoint, last)| raw_dial(endpoint, last));
+        let mut ended_ms = [None; 3];
+        sim.turns_with_time(10, "every connection to be let go", || {
+            let now_ms = (sim.clock().now_us() - since) / 1_000;
+            for (ended_ms, stream) in ended_ms.iter_mut().zip(&silent) {
+                if ended_ms.is_none() && closed_by_peer(stream) {
+                    *ended_ms = Some(now_ms);
+                }
+            }
+            ended_ms.iter().all(Option::is_some)
+        });
+        for (ended_ms, bound_ms) in ended_ms.iter().zip([SHORTER_MS, LONGER_MS, SESSION_MS]) {
+            let ended_ms = ended_ms.expect("let go");
+            assert!(
+                (bound_ms..bound_ms + SLACK_MS).contains(&ended_ms),
+                "let go after {ended_ms} ms where the bound is {bound_ms}"
+            );
+        }
+        assert_eq!(listener.faces_up(), 0);
+    });
+}
+
 /// A session that listens on a `udp/` port takes each client that dials it as a face of its own,
 /// over the port's one socket: it hears what each publishes, and when one goes it keeps the other's
 /// face. The CONTROL is the listener before any client: bound to the port it states, holding no

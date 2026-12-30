@@ -596,6 +596,10 @@ where
             self.inner.wake_now();
         }
     }
+
+    fn leaves_request(&mut self, wire: usize) -> bool {
+        self.inner.leaves_request(wire)
+    }
 }
 
 /// The application the client node runs each round: it steps the admin node, and holds the

@@ -209,19 +209,6 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
             ),
         ),
     ),
-    ("wz-runtime-coop", "transport-compression"): Exemption(
-        "lane",
-        "the compression offer a session's transport state stages on each link's handshake, which "
-        "the cooperative engine forwards its `transport-compression` to; the engine's leg with it "
-        "runs the compression tests",
-        (
-            ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/transport-compression"'),
-            (
-                "scripts/lib/nondefault_test_legs.toml",
-                '"wz-capi-coop:tests::compression:::259c0c9b transport-compression" = ""',
-            ),
-        ),
-    ),
     ("wz-runtime-coop", "transport-shm"): Exemption(
         "lane",
         "the shared memory's challenge a session's transport state installs on each link's "

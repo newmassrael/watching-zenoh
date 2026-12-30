@@ -873,3 +873,18 @@ mod searches {
         });
     }
 }
+
+/// A side row, walked through another row's column, is not handed its sample alone, so no call of it is
+/// told it is the last to read the payload: the machine hands the sample on to whom it will.
+/// CONTROL: a plain row is. Turned red by a row that reads no route.
+#[cfg(feature = "transport-shm")]
+#[test]
+fn a_row_walked_through_a_column_is_not_handed_its_sample_alone() {
+    type Row = crate::engine::SubscriberRow<wz_capi_port::PortCallbacks>;
+    unsafe fn hears_nothing(_: *mut core::ffi::c_void, _: &SampleRef<'_>) {}
+    // SAFETY: the function reads nothing, and no context or drop is given.
+    let sink = unsafe { SubscriberSink::raw(hears_nothing, core::ptr::null_mut(), None) };
+    assert!(Row::new(sink, false).is_handed_alone(), "CONTROL");
+    let side = SubscriberSink::column(EntityRow::from_bits(1), Side::Heartbeat);
+    assert!(!Row::new(side, false).is_handed_alone());
+}

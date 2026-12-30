@@ -252,7 +252,8 @@ pub(super) struct SendWait {
 
 /// The one wait of a message that may be dropped for its links' room, whatever it waits behind and
 /// however often it is asked: when it began, on the session's clock, zero before it did. A turn on a
-/// held send place is of it too (`Session::place_in_turn`), so all a put is held for is one wait.
+/// held send place, or on the send lock the faces share, is of it too (`Session::place_in_turn`,
+/// `Session::send_to_publish`), so all a put is held for is one wait.
 #[cfg(all(
     any(wz_face_writes, all(feature = "push", wz_send_waits)),
     not(wz_one_link)
@@ -304,10 +305,14 @@ impl DropWait {
         whole_us.saturating_sub(now_us.saturating_sub(self.began_us.get()))
     }
 
-    /// What of `whole_us` a turn on a held send place may take at `now_us`: what is left of it, and
-    /// a look (`session_drive::LOOK_US`) where less is. The write that holds the place ends within
-    /// it, so a peer that takes what it is sent loses nothing to a wait spent on another.
-    #[cfg(all(wz_behind_waiters, wz_place_turns, not(wz_put_marks)))]
+    /// What of `whole_us` a turn on a held send place, or on the held send lock, may take at
+    /// `now_us`: what is left of it, and a look (`session_drive::LOOK_US`) where less is. The
+    /// write that holds it ends within the look, so a peer that takes what it is sent loses nothing
+    /// to a wait spent on another.
+    #[cfg(all(
+        wz_behind_waiters,
+        any(all(wz_place_turns, not(wz_put_marks)), wz_lock_turns)
+    ))]
     fn turn_us(&self, whole_us: u64, now_us: u64) -> u64 {
         let look_us = wz_runtime_coop::session_drive::LOOK_US.min(whole_us);
         self.left_us(whole_us, now_us).max(look_us)
@@ -2263,15 +2268,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How long a message that may be dropped, whose one wait is `wait`, waits for its turn on the
-    /// held send place of the face at place `at` (`DropWait::turn_us`): no more than its link states.
-    #[cfg(all(wz_behind_waiters, wz_place_turns, not(wz_put_marks)))]
-    pub(super) fn turn_left_us(&self, at: usize, wait: &DropWait) -> u64 {
+    /// held send place of the face at place `at`, or on the send lock every face shares (`None`)
+    /// (`DropWait::turn_us`): no more than the link states, the least of what any states for `None`.
+    #[cfg(all(
+        wz_behind_waiters,
+        any(all(wz_place_turns, not(wz_put_marks)), wz_lock_turns)
+    ))]
+    pub(super) fn turn_left_us(&self, at: Option<usize>, wait: &DropWait) -> u64 {
         #[cfg(any(feature = "listen", feature = "group"))]
         let now_us = Some(self.due.now_us());
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let now_us = self.live().map(|core| core.0.now_us());
         let left_us = now_us.map_or(0, |now_us| wait.turn_us(self.wait_before_drop_us, now_us));
-        self.at_most_stated(Some(at), left_us)
+        self.at_most_stated(at, left_us)
     }
 
     /// Whether a message that may be dropped is dropped on the face at place `at` for another's wait
@@ -3201,10 +3210,14 @@ mod tests {
         assert_eq!(spent.left_us(100, 9_000), 0);
     }
 
-    /// A turn on a held place is of the message's one wait, and is a look where less of it is left:
+    /// A turn on a held place, or on the held send lock, is of the message's one wait, and is a look where less of it is left:
     /// none in a message that waits for nothing. Turned red by a turn of a whole wait of its own, or
     /// by one that gives up beside a write that is ending.
-    #[cfg(all(feature = "push", wz_behind_waiters, wz_place_turns, not(wz_put_marks)))]
+    #[cfg(all(
+        feature = "push",
+        wz_behind_waiters,
+        any(all(wz_place_turns, not(wz_put_marks)), wz_lock_turns)
+    ))]
     #[test]
     fn a_turn_is_of_a_droppable_messages_one_wait() {
         const LOOK_US: u64 = wz_runtime_coop::session_drive::LOOK_US;

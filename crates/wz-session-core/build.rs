@@ -261,6 +261,22 @@ fn main() {
         println!("cargo:rustc-cfg=wz_asked_requests");
     }
 
+    // Whether a link holds a Request its session has no room to answer (`answer_place`): a session
+    // of the slot profile, which neither waits for room nor keeps a reply, and answers queries. Said
+    // to the engine that reads the link too, which holds the unit the Request lies in.
+    println!("cargo:rustc-check-cfg=cfg(wz_requests_stay)");
+    let requests_stay = asked_requests
+        && session_unicast
+        && on("CARGO_FEATURE_SESSION_SLOT")
+        && on("CARGO_FEATURE_RX_IN_PLACE")
+        && on("CARGO_FEATURE_QUERY_QUERYABLE")
+        && on("CARGO_FEATURE_CODEC_RESPONSE")
+        && on("CARGO_FEATURE_CODEC_RESPONSE_FINAL");
+    if requests_stay {
+        println!("cargo:rustc-cfg=wz_requests_stay");
+    }
+    println!("cargo:requests_stay={}", u8::from(requests_stay));
+
     // Whether such a walk leaves a peer's reply, and the end of its replies, beside a Query
     // (`reply::ReplyAsk`): the room is one for either, so a build that answers no query has none.
     println!("cargo:rustc-check-cfg=cfg(wz_asked_replies)");
@@ -312,6 +328,19 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_hears_lists)");
     if group_frames && on("CARGO_FEATURE_GROUP_KEY_FORM") && on("CARGO_FEATURE_ALLOC") {
         println!("cargo:rustc-cfg=wz_hears_lists");
+    }
+
+    // Whether a group keeps what a node declared before its JOIN was heard (`unmet`): a build that
+    // reads a group's datagrams where its members' own buffers rejoin them, and whose liveliness
+    // subscribers are told what a member declares and no more once it was missed. One with no
+    // allocator drops it, as zenoh-pico does, and keeps no place for it.
+    println!("cargo:rustc-check-cfg=cfg(wz_keeps_unmet)");
+    if group_frames
+        && on("CARGO_FEATURE_REASSEMBLY")
+        && on("CARGO_FEATURE_ALLOC")
+        && on("CARGO_FEATURE_LIVELINESS_SUBSCRIBER")
+    {
+        println!("cargo:rustc-cfg=wz_keeps_unmet");
     }
 
     // Whether the build walks a link's datagram and a group member's (`unit_walk`): the link's

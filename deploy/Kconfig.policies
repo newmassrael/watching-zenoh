@@ -303,8 +303,9 @@ config WZ_POLICY_DECLARATION_SYNC_PACING
 	help
 	  How a node tells the peer of a link that comes up the declarations it holds.
 	  The cooperative engine replays them over every link that comes up, its first
-	  included, a link it accepted as much as one it dialled; the tokio runtime and
-	  the fixed-memory slot client replay them over the link a reconnect brings up.
+	  included, a link it accepted as much as one it dialled, and so does its router,
+	  which also replays them to a node its tree gains; the tokio runtime and the
+	  fixed-memory slot client replay them over the link a reconnect brings up.
 	  Off, all of them are sent at once. On, they are sent in turns of
 	  DECLARATION_SYNC_BURST_MESSAGES with DECLARATION_SYNC_INTERVAL_MS between
 	  turns, and the session is served during the waits, so a node with many
@@ -355,7 +356,8 @@ config WZ_POLICY_DECLARATION_SYNC_FINAL_IN_BURST
 	  DECLARATION_SYNC_BURST_MESSAGES: a turn whose declarations fill its burst
 	  leaves it to the next turn, DECLARATION_SYNC_INTERVAL_MS later, which sends it
 	  alone. It is read only when declaration-sync-pacing is on, and only by the
-	  cooperative engine, the one host whose paced replay ends with that Final.
+	  cooperative engine and its router, the hosts whose paced replay ends with that
+	  Final.
 	  Upstream: Sends no turns: ends what it tells a new peer with the DeclareFinal
 	  of the initial interest right after the last declaration, in the same call.
 

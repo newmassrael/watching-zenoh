@@ -52,7 +52,7 @@ use wz_session_core::lifecycle_wire::VerbKey;
 use wz_session_core::lifecycle_wire::{write_verb_list, OpenKey, OPEN_VERB};
 use wz_session_core::locality::Locality;
 use wz_session_core::query::QueryableRegistry;
-use wz_session_core::query_sink::{FnQuerySink, QueryRef, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, QuerySink, ReplyOut};
 use wz_session_core::registry_error::RegisterError;
 use wz_session_core::slot_observer::{NoSink, ObserverSinks, RegistryTables};
 use wz_session_core::text_out::{FixedText, TextOut};
@@ -601,24 +601,21 @@ pub fn host_admin_queryable_fixed_with_open<const BODY: usize, const SESSIONS: u
     let pattern = pattern
         .finish()
         .map_err(|_| RegisterError::KeyexprTooLong)?;
-    let answer = FnQuerySink::new(
-        AdminQueryState {
-            identity,
-            status,
-            host,
-            config,
-            connect,
-            open,
-        },
-        answer_admin_query::<BODY, SESSIONS, O>,
-    );
+    let answer = AdminQuerySink(AdminQueryState {
+        identity,
+        status,
+        host,
+        config,
+        connect,
+        open,
+    });
     queryables
         .register_sink(pattern, Locality::Any, false, answer)
         .map(|_id| ())
 }
 
 /// What the node's admin queryable holds: its identity and the statics it answers from.
-pub struct AdminQueryState<const BODY: usize, const SESSIONS: usize, O: InBand = NoOpening> {
+struct AdminQueryState<const BODY: usize, const SESSIONS: usize, O: InBand = NoOpening> {
     identity: FixedNodeIdentity,
     status: &'static FixedNodeStatus<SESSIONS>,
     host: &'static AdminHost<BODY>,
@@ -630,8 +627,23 @@ pub struct AdminQueryState<const BODY: usize, const SESSIONS: usize, O: InBand =
 /// The sink of the node's admin queryable ([`host_admin_queryable_fixed`]): a closed
 /// type, so the registry is typed by it and the registration allocates nothing. The opener
 /// it is typed with defaults to [`NoOpening`], the node with no in-band verb.
-pub type AdminQuerySink<const BODY: usize, const SESSIONS: usize, O = NoOpening> =
-    FnQuerySink<AdminQueryState<BODY, SESSIONS, O>>;
+pub struct AdminQuerySink<const BODY: usize, const SESSIONS: usize, O: InBand = NoOpening>(
+    AdminQueryState<BODY, SESSIONS, O>,
+);
+
+impl<const BODY: usize, const SESSIONS: usize, O: InBand> QuerySink
+    for AdminQuerySink<BODY, SESSIONS, O>
+{
+    fn handle(&mut self, query: &QueryRef<'_>, out: &mut dyn ReplyOut) {
+        answer_admin_query(&mut self.0, query, out);
+    }
+
+    /// A pattern reads the node's documents and does nothing else, and they are answered in one
+    /// order. A literal key has one answer and may name a verb, which a second call would do again.
+    fn answers_again(&self, query: &QueryRef<'_>) -> bool {
+        query.keyexpr.contains('*')
+    }
+}
 
 /// The registrations of the admin node, as the sinks its observer is typed with
 /// ([`wz_session_core::slot_observer::SlotObserverOf`]): the config-write subscriber
