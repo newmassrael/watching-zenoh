@@ -31,9 +31,11 @@
 //!   waits for a parked receive task, with the same deadline;
 //! - the router as a whole holds at most [`EgressBudget::pool_bytes`]: past it, every face whose
 //!   message is held is gated, whatever its destination holds, until the pool is down to half;
-//! - a destination whose oldest held message is older than its `wait_before_close` is closed as
-//!   unresponsive, which is what a send that waited that long would have done, and its held
-//!   messages go with it. The gates it held are released.
+//! - a destination that holds messages and whose peer took nothing for its `wait_before_close` is
+//!   closed as unresponsive, which is what a send that waited that long would have done, and its held
+//!   messages go with it. The gates it held are released. A peer that takes a little at a time is
+//!   waited for, however old what is held for it grows. Where the session counts nothing of what its
+//!   peer took, the age of the oldest message held stands for it.
 //!
 //! A droppable message (best effort, or congestion control `Drop`) is not held: it keeps the send
 //! it had, which waits `wait_before_drop` (1 ms) once and is then dropped at once while the
@@ -53,8 +55,8 @@
 //! The control lane differs from the data lane in two things. It is its own queue, so a control
 //! message does not wait behind a data message that the link has no room for. And it gates no
 //! face: topology must keep flowing, and two routers that each stopped reading the other for the
-//! other's full control lane would wait on each other for ever. What bounds it is the age of its
-//! oldest message, past which the destination is closed as unresponsive, as for the data lane.
+//! other's full control lane would wait on each other for ever. What bounds it is how long the peer
+//! may take nothing before the destination is closed as unresponsive, as for the data lane.
 //!
 //! ## What is bounded, and by what
 //!
@@ -94,6 +96,10 @@
 //! such a wait, a condition variable waited on with the tables held. A chain is now sent off the
 //! router's threads ([`FaceRouter::send_chain_off_thread`]) and its destination's lane is
 //! marked while it goes, so that what follows it there is held behind it and keeps its order.
+//!
+//! A face that begins a chain where it is asked and keeps the rest of it on its link until the
+//! message comes back answers no room for it as for any other message
+//! ([`FaceIo::try_send_network_message_qos`]): its message is held, and each pass goes on with it.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -112,7 +118,7 @@ use super::held_route::SharedCarrier;
 use super::{peer_label, FaceRouter, OnTables, Tables};
 use crate::counter::{Counter, Gauge};
 use crate::face::FaceId;
-use crate::face_io::FaceIo;
+use crate::face_io::{FaceIo, Offer};
 use crate::face_marks::FaceMark;
 use crate::persistent_map::{AssignedKeyHasher, NewHasherFor};
 use crate::router_engine::RouterEngine;
@@ -237,8 +243,8 @@ pub(super) struct Held {
     reliable: bool,
     express: bool,
     priority: Priority,
-    /// When it was held, a reading of the router's clock: a destination is closed when its oldest
-    /// message has waited its `wait_before_close`.
+    /// When it was held, a reading of the router's clock: what stands for how long the destination's
+    /// peer took nothing where its session does not count it ([`FaceRouter::sweep_egress`]).
     since: u64,
     /// What it costs the budgets, fixed when it is held so that what is taken back is what was
     /// put in whatever happens to the message between.
@@ -433,6 +439,14 @@ impl Lane {
         match msg {
             NetworkMessage::Oam(_) => Self::Control,
             _ => Self::Data,
+        }
+    }
+
+    /// How a message the lane holds, or is to hold where the link has no room, is offered.
+    fn offer(self) -> Offer {
+        match self {
+            Self::Data => Offer::DataAgain,
+            Self::Control => Offer::ControlAgain,
         }
     }
 
@@ -921,10 +935,13 @@ impl<
             );
             return Credited::Held;
         }
-        match face
-            .actions
-            .try_send_network_message_qos(&msg, reliable, express, priority)
-        {
+        match face.actions.try_send_network_message_qos(
+            &msg,
+            reliable,
+            express,
+            priority,
+            Lane::of(&msg).offer(),
+        ) {
             Ok(()) => Credited::Sent,
             Err(Unsent::NoRoom) => {
                 self.hold_and_recheck(
@@ -997,10 +1014,13 @@ impl<
             };
             return self.credited_send(dest, face, msg, reliable, express, priority);
         };
-        let unsent = match face
-            .actions
-            .try_send_encoded_push_qos(spliced, reliable, express, priority)
-        {
+        let unsent = match face.actions.try_send_encoded_push_qos(
+            spliced,
+            reliable,
+            express,
+            priority,
+            Lane::Data.offer(),
+        ) {
             Ok(()) => return Credited::Sent,
             Err(unsent) => unsent,
         };
@@ -1018,14 +1038,7 @@ impl<
                 );
                 Credited::Held
             }
-            UnsentShared::Chain => {
-                let Some(msg) = message() else {
-                    return Credited::Refused;
-                };
-                self.send_chain_off_thread(face, msg, reliable, express, priority);
-                Credited::Sent
-            }
-            UnsentShared::Unshareable => {
+            UnsentShared::Chain | UnsentShared::Unshareable => {
                 let Some(msg) = message() else {
                     return Credited::Refused;
                 };
@@ -1051,10 +1064,13 @@ impl<
     ) -> Option<bool> {
         let encoded = carrier.encoded(|| self.client_carrier_encodes.bump());
         let spliced = carrier.spliced_to(encoded, face, || self.note_named_head())?;
-        match face
-            .actions
-            .try_send_encoded_push_qos(spliced, reliable, express, priority)
-        {
+        match face.actions.try_send_encoded_push_qos(
+            spliced,
+            reliable,
+            express,
+            priority,
+            Offer::Once,
+        ) {
             Ok(()) => Some(true),
             Err(UnsentShared::Failed(_)) => Some(false),
             Err(_) => None,
@@ -1247,9 +1263,9 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         };
         // A control message gates no face. What it holds back is topology, which every face
         // needs to keep flowing, and two routers that each stopped reading the other because
-        // the other's control lane was full would wait on each other for ever; the age of its
-        // oldest message closes a destination that does not take it (see
-        // [`Self::sweep_egress`]), which is what bounds it.
+        // the other's control lane was full would wait on each other for ever; a
+        // destination whose peer takes nothing is closed (see [`Self::sweep_egress`]), which is
+        // what bounds it.
         if lane == Lane::Control {
             return false;
         }
@@ -1399,7 +1415,7 @@ impl<
                 cost,
             } = held;
             let was_push = body.is_push();
-            match self.offer(face, body, reliable, express, priority) {
+            match self.offer(face, lane, body, reliable, express, priority) {
                 Offered::Sent => {
                     self.credit.held.sub(1);
                     self.credit.held_bytes.sub(cost);
@@ -1447,13 +1463,14 @@ impl<
         lessened
     }
 
-    /// Offer one held entry the room its destination has now, without waiting. A share of a
+    /// Offer one entry held in `lane` the room its destination has now, without waiting. A share of a
     /// fan-out's bytes is framed from them, as the path where the link has room frames them, and
     /// is made a message of the destination's own only where its session cannot be sent the bytes
     /// (a chain of fragments, a payload of shared memory), as that path makes one.
     fn offer(
         &self,
         face: &FaceRuntime<F, L>,
+        lane: Lane,
         body: HeldBody,
         reliable: bool,
         express: bool,
@@ -1466,6 +1483,7 @@ impl<
                 reliable,
                 express,
                 priority,
+                lane.offer(),
             ) {
                 Ok(()) => return Offered::Sent,
                 Err(UnsentShared::NoRoom) => return Offered::NoRoom(HeldBody::Shared(share)),
@@ -1476,9 +1494,10 @@ impl<
                 },
             },
         };
+        let offer = lane.offer();
         match face
             .actions
-            .try_send_network_message_qos(&msg, reliable, express, priority)
+            .try_send_network_message_qos(&msg, reliable, express, priority, offer)
         {
             Ok(()) => Offered::Sent,
             Err(Unsent::NoRoom) => Offered::NoRoom(HeldBody::Message(msg)),
@@ -1487,8 +1506,10 @@ impl<
         }
     }
 
-    /// Close every destination whose oldest held message has waited its `wait_before_close`, as
-    /// a send that waited that long would have, and drop what it held.
+    /// Close every destination that holds something and whose peer took nothing for its
+    /// `wait_before_close` ([`FaceIo::peer_rested`]), as a send that waited that long would have, and
+    /// drop what it held. A peer that takes a little at a time is waited for, however old what is held
+    /// for it grows.
     pub(super) fn sweep_egress(&self) {
         if self.credit.held.get() == 0 {
             return;
@@ -1509,7 +1530,11 @@ impl<
                 (Some(a), None) | (None, Some(a)) => a,
                 (None, None) => continue,
             };
-            if super::between(oldest, now) < state.runtime.actions.wait_before_close() {
+            let actions = &state.runtime.actions;
+            let rested = actions
+                .peer_rested(now)
+                .unwrap_or_else(|| super::between(oldest, now));
+            if rested < actions.wait_before_close() {
                 continue;
             }
             let ((data_dropped, data_bytes), (control_dropped, control_bytes)) =
@@ -1522,7 +1547,7 @@ impl<
                 self.own_zid,
                 id.0,
                 peer_label(state.runtime.peer_zid),
-                super::between(oldest, now),
+                rested,
                 state.runtime.actions.wait_before_close()
             );
             self.credit.held.sub(dropped);

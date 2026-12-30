@@ -17,6 +17,8 @@
 use alloc::vec::Vec;
 use core::borrow::Borrow;
 
+use crate::bounded::CapacityFull;
+
 /// An ordered map of distinct keys, held as one sorted `Vec` of its entries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SortedVecMap<K, V> {
@@ -63,6 +65,17 @@ impl<K, V> SortedVecMap<K, V> {
         for (key, _) in &mut self.entries {
             rename(key);
         }
+    }
+}
+
+impl<K, V> SortedVecMap<K, V> {
+    /// Room for one entry more, so the next key inserted takes no memory.
+    ///
+    /// # Errors
+    ///
+    /// The heap has none; the map is as it was.
+    pub fn make_room(&mut self) -> Result<(), CapacityFull<()>> {
+        self.entries.try_reserve(1).map_err(|_| CapacityFull(()))
     }
 }
 
@@ -274,6 +287,18 @@ mod tests {
 
     /// A key held already keeps its value and the new one comes back; an absent key is made once.
     /// Red if `try_insert` replaces, or `get_or_insert_with` makes a value it does not keep.
+    #[test]
+    fn an_insert_after_room_was_made_takes_no_memory() {
+        let mut map = SortedVecMap::new();
+        for key in 0..9u32 {
+            assert!(map.make_room().is_ok());
+            let room = map.entries.capacity();
+            assert_eq!(map.insert(key, key), None);
+            assert_eq!(map.entries.capacity(), room, "the room was made before");
+        }
+        assert_eq!(map.len(), 9, "the room made holds no entry");
+    }
+
     #[test]
     fn a_held_key_keeps_its_value_and_an_absent_one_is_made_once() {
         let mut map: SortedVecMap<String, u8> = SortedVecMap::new();

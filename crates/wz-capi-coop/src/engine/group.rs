@@ -1603,8 +1603,16 @@ impl RowCells {
     /// Count one message of the session the link told the group it dropped, in a build that reads
     /// the count.
     fn count_told_drop(&self) {
+        self.count_told_drops(1);
+    }
+
+    /// [`Self::count_told_drop`] of `many`.
+    #[inline(always)]
+    fn count_told_drops(&self, many: usize) {
         #[cfg(feature = "link-facts")]
-        self.drops.told.fetch_add(1, Ordering::Relaxed);
+        self.drops.told.fetch_add(many, Ordering::Relaxed);
+        #[cfg(not(feature = "link-facts"))]
+        let _ = many;
     }
 
     /// Count one reply dropped, in a build that reads the count.
@@ -4245,6 +4253,19 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
     }
 
+    /// The time now, where the group's members may have let go of this node by it
+    /// (`OwnDues::may_be_let_go`): read off the clock under the row's send place, and judged by the
+    /// dues as they stood before the sends under way, whose stamp would hide the silence they end.
+    #[cfg(wz_group_beside)]
+    #[inline(always)]
+    fn let_go_by(&self) -> Option<u64> {
+        let kept = self.steps.dues.get();
+        let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
+        (kept.next)
+            .may_be_let_go(self.row.params(), kept.interval_ms, now_ms)
+            .then_some(now_ms)
+    }
+
     /// Make the group's own sends that are due, a JOIN first, where its members may have let go of
     /// this node (`OwnDues::may_be_let_go`): what a thread kept from running past the lease sends
     /// next would reach no member, and its sender would be answered that it went. Read off the clock
@@ -4252,9 +4273,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     #[cfg(wz_group_beside)]
     #[inline(always)]
     fn join_if_let_go(&self) {
-        let kept = self.steps.dues.get();
-        let now_ms = wz_runtime_core::TimeSource::now_monotonic_ms(&self.actions.clock);
-        if (kept.next).may_be_let_go(self.row.params(), kept.interval_ms, now_ms) {
+        if let Some(now_ms) = self.let_go_by() {
             self.keep_beside(now_ms);
         }
     }
@@ -4270,10 +4289,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     }
 
     /// Whether the group's read left what it owes to this holder of the row's send place
-    /// ([`GroupNotes::leave`]).
+    /// ([`GroupNotes::leave`]), or the session's router what it routed to the group meanwhile.
     #[cfg(wz_read_leaves)]
     #[inline(always)]
     pub(super) fn read_left(&self) -> bool {
+        #[cfg(feature = "router")]
+        if self.steps.wake.routed().any() {
+            return true;
+        }
         self.cells().left.load(Ordering::Acquire)
     }
 
@@ -4363,10 +4386,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// otherwise, as a group whose session tells it its entities, or less, is. Written from its
     /// parts by the session core's publication writer, as a link's is, framed with the sequence
     /// number of its channel and written by this call.
-    /// A group whose first JOIN did not leave yet, or whose session ended, is sent nothing. A group whose link was lost, before the put
-    /// or by its send, answers so (`FanoutError::LinkLost`), as zenoh-pico's put answers a send its
+    /// A group whose first JOIN did not leave yet, or whose session ended, is sent nothing: one joined
+    /// again answers as its row does (`Session::lost_group`). A group whose link was lost, before the put
+    /// or by its send, answers so (`FanoutError::LinkLost`) in a session that tells of a write its
+    /// link failed (`SessionLinkActions::fails_unsent`), as zenoh-pico's put answers a send its
     /// link failed (`vendor/zenoh-pico/src/transport/common/tx.c` @
-    /// `static z_result_t _z_transport_tx_flush_buffer(`); one not joined yet lost nothing. The
+    /// `static z_result_t _z_transport_tx_flush_buffer(`), and is passed over in one that does not,
+    /// as a face whose link was lost is; one not joined yet lost nothing. The
     /// group took the put where its link was open, still is and the send did not fail. Its room is
     /// asked for as `ask` says: `None`, with nothing dropped, where there was none for a put that
     /// tries, which its caller offers again.
@@ -4374,6 +4400,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     // their own.
     #[inline(never)]
     pub(super) fn publish(&self, put: &GroupPut<'_>, ask: RoomAsk) -> Option<GroupsSent> {
+        // A drop before this put was another send's.
+        #[cfg(wz_write_reports)]
+        if put.report.is_some() {
+            let _ = self.actions.take_untold_drop();
+        }
         let sent = if self.is_live() {
             let sent = self.write_put(put, ask);
             // A put the link lost or dropped was noted as it was (`Self::dropped_put`).
@@ -4381,12 +4412,21 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             if let Some(Err(failed @ FanoutError::ExceedsCapacity)) = sent {
                 self.note_unsent(failed);
             }
-            sent.map(|sent| GroupsSent::row(sent, sent.is_ok()))
+            let row = |sent: Result<usize, FanoutError>| GroupsSent::row(sent, sent.is_ok());
+            #[cfg(wz_write_reports)]
+            let row = |sent| {
+                let dropped = put.report.is_some() && self.actions.take_untold_drop();
+                row(sent).dropped_where(dropped)
+            };
+            sent.map(row)
         } else {
             Some(GroupsSent::NONE)
         };
         // Read once behind the send, which answers for the loss before it and by it alike.
         if lost::<C, K>(&self.actions) {
+            if !self.actions.fails_unsent() {
+                return Some(GroupsSent::NONE);
+            }
             // A send that met the loss was noted by what its stack said.
             #[cfg(feature = "call-cause")]
             if !sent.is_some_and(|sent| sent.failed()) {
@@ -4589,6 +4629,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             self.cells().count_told_drop();
         }
         if !tells {
+            #[cfg(wz_write_reports)]
+            if dropped {
+                self.actions.note_untold_drop();
+            }
             return Some(Ok(0));
         }
         let failed = if droppable {
@@ -4648,7 +4692,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// `promises`. The put is the one [`Self::publish`] sends: its key as the group is told it, and
     /// the descriptor of its buffer on a group of shared memory. A group not joined yet, or whose
     /// session ended, takes no part, and one whose rules refuse the put none either; one whose link
-    /// was lost ends the put before anything of it is sent, as every put on it is answered.
+    /// was lost ends the put before anything of it is sent where the session tells of the loss, and
+    /// takes no part in it where it does not, as every put on it is answered ([`Self::publish`]).
+    /// One joined again is asked once its first JOIN left (`Session::group_part`).
     #[cfg(wz_atomic_tx)]
     #[inline(never)]
     pub(super) fn promise_put(
@@ -4658,7 +4704,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         verdicts: &mut atomic::Verdicts,
         promises: &mut atomic::Promises,
     ) -> Result<LegRoom, FanoutError> {
-        if lost::<C, K>(&self.actions) {
+        if lost::<C, K>(&self.actions) && self.actions.fails_unsent() {
             #[cfg(feature = "call-cause")]
             self.actions
                 .note_send_failed(wz_session_core::link::LinkCauseKind::Other);
@@ -4731,7 +4777,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// (`LinkLeg::send_under_promise_at`), in the pass `pass` of its sends: put in `rest` where the
     /// group's link has more of it to take. A chain cut once the wait for its room was spent is
     /// counted as a message the group had no room for, and a group whose link was lost, before the
-    /// send or by it, answers so.
+    /// send or by it, answers as its put does ([`Self::publish`]).
     #[cfg(wz_atomic_tx)]
     #[inline(never)]
     pub(super) fn send_promised_put(
@@ -4756,6 +4802,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
         self.arm_if_lost();
         if lost::<C, K>(&self.actions) {
+            if !self.actions.fails_unsent() {
+                return Ok(0);
+            }
             #[cfg(feature = "call-cause")]
             if sent.is_ok() {
                 self.actions
@@ -4798,6 +4847,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         carries::<C, K>(&self.actions)
     }
 
+    /// Whether the join's first JOIN is yet to leave, so nothing sent on the group leaves.
+    #[inline(always)]
+    pub(super) fn awaits_first_join(&self) -> bool {
+        !self.is_live() && !self.actions.is_established()
+    }
+
     /// Send `send`, what the session's router routes to the group (`CoopHost::group_push`),
     /// through the group's stage in the form the group writes its declarations in, as the
     /// session's own put is sent, by a holder of the row's send place: whether the group took it. A group whose link is not
@@ -4810,6 +4865,21 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
                     .push(&message, RoomAsk::Spent)),
                 Some(PushOutcome::Pushed)
             )
+    }
+
+    /// Send what the router handed the group while another send held the row's place
+    /// (`wz_router_core::group_held::GroupHeld`), each as [`Self::relay`] sends one, by a holder of that place.
+    #[cfg(all(wz_read_leaves, feature = "router"))]
+    pub(super) fn relay_kept(&self) {
+        let routed = self.steps.wake.routed();
+        if !routed.any() {
+            return;
+        }
+        let kept = routed.take();
+        self.cells().count_told_drops(kept.dropped);
+        for send in &kept.sends {
+            let _ = self.relay(send);
+        }
     }
 
     /// Send the group its JOIN now, through the row's send place its caller holds, as zenoh-pico's
@@ -4859,9 +4929,16 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// A step's own sends at its due: the group's JOIN where `join`, then the end of its link's
     /// keep-alive tick where `end_tick`, whose rule reads the JOIN as speech. What the link takes
     /// neither of is owed the session's next step.
+    ///
+    /// The JOIN goes too where the members may have let go of this node ([`Self::let_go_by`]), whatever
+    /// time the caller judged by: its thread may have been kept from running since, waiting for the
+    /// place or in it, and the group is told nothing by the KeepAlive that ends such a silence, whose
+    /// stamp has the group look as if it had heard this node all along.
     // Out of line: reached through a lent closure, whose vtable's two entries would each inline it.
     #[inline(never)]
     fn own_sends(&self, join: bool, end_tick: Option<TickEnd<'_>>) {
+        #[cfg(wz_group_beside)]
+        let join = join || self.let_go_by().is_some();
         if join {
             let _ = self.join_or_owe();
         }
@@ -4877,6 +4954,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             // what it says next, or at the session's next step, speech as a KeepAlive.
             if tick.refused {
                 self.cells().ask_join();
+            }
+            // Kept from running between the look above and the KeepAlive.
+            #[cfg(wz_group_beside)]
+            if !join && !tick.refused && self.let_go_by().is_some() {
+                let _ = self.join_or_owe();
             }
         }
     }
@@ -4940,11 +5022,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
         if now_ms >= kept.next.join_ms.min(kept.next.alive_ms) {
             self.drive_held();
-            let params = self.row.params();
-            let let_go = (kept.next).may_be_let_go(params, kept.interval_ms, now_ms);
-            let beacon_due = now_ms >= kept.next.join_ms;
-            if beacon_due {
-                kept.next.join_ms = next_due(kept.next.join_ms, now_ms, params.join_interval_ms);
+            let join = now_ms >= kept.next.join_ms;
+            if join {
+                let interval_ms = self.row.params().join_interval_ms;
+                kept.next.join_ms = next_due(kept.next.join_ms, now_ms, interval_ms);
             }
             let mut alive_ms = kept.next.alive_ms;
             let end_tick = (now_ms >= alive_ms).then(|| {
@@ -4955,7 +5036,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
                     next_ms: &mut alive_ms,
                 }
             });
-            self.own_sends(beacon_due || let_go, end_tick);
+            self.own_sends(join, end_tick);
             kept.next.alive_ms = alive_ms;
             self.steps.dues.set(kept);
         }

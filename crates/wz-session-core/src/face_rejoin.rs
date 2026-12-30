@@ -44,6 +44,8 @@ use crate::network_message::{answers_in_parts, Answered};
 use crate::qos::Priority;
 use crate::reassembly_dispatch::FirstAfterGap;
 use crate::sn::{Sn, PEER_CHANNELS};
+#[cfg(wz_keeps_unmet)]
+use crate::unmet::{Unmet, ROOM};
 use core::borrow::BorrowMut;
 #[cfg(feature = "transport-qos")]
 use core::{borrow::Borrow, marker::PhantomData, mem::MaybeUninit, ptr::NonNull};
@@ -106,7 +108,7 @@ pub struct Rejoined {
     /// The drop to report, where one was made.
     pub dropped: Option<ReassemblyDropReason>,
     /// What the message answers, where its first bytes say so, of one that waits for its next fragment
-    /// or was dropped past the bound: told whoever asked ([`Self::told`]).
+    /// or was dropped past the bound: told whoever asked (`Self::told`).
     pub answers: Option<Answered>,
 }
 
@@ -584,9 +586,12 @@ pub struct MemberRejoin<const SLOTS: usize, const CAP: usize, S: ChainStaging<SL
     staging: S,
     /// The longest message a member's chain may rejoin: the group's `max_message_size`.
     max_bytes: usize,
-    /// What nodes declared that are no members yet, their JOINs not heard.
+    /// The chain buffer borrowed for what nodes declared that are no members yet, their JOINs not
+    /// heard (`Unmet`): one of those the members may claim, held only while something is kept in
+    /// it. Not a free member's row's own: a table that grows has none before the JOIN, and a row is
+    /// given to whichever node joins first.
     #[cfg(wz_keeps_unmet)]
-    pub(crate) unmet: crate::unmet::Unmet,
+    unmet: Option<S::Chain>,
 }
 
 impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>>
@@ -599,7 +604,7 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>>
             staging,
             max_bytes: CAP,
             #[cfg(wz_keeps_unmet)]
-            unmet: crate::unmet::Unmet::new(),
+            unmet: None,
         }
     }
 
@@ -640,6 +645,14 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>>
         member: &mut PeerRejoin<S::Chain>,
         frag: FaceFragment<'_>,
     ) -> FragmentRead<S::Chain> {
+        // A member's message goes ahead of what waits for a JOIN.
+        #[cfg(wz_keeps_unmet)]
+        if self.unmet.is_some()
+            && !member.holds(frag.reliable, frag.priority)
+            && !self.staging.has_room()
+        {
+            self.give_back_unmet();
+        }
         member.fragment(&mut self.staging, frag, self.max_bytes)
     }
 
@@ -651,6 +664,85 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>>
     ) -> Rejoined {
         hand_completed(&mut self.staging, read, deliver)
     }
+
+    /// When the first of what is kept of nodes that are no members yet is let go of
+    /// (`Self::outlive_unmet`): `u64::MAX` where nothing is. A message under way has no time of its
+    /// own.
+    #[cfg(wz_group_frames)]
+    pub(crate) fn due_ms(&self) -> u64 {
+        #[cfg(wz_keeps_unmet)]
+        if let Some(chain) = &self.unmet {
+            return crate::unmet::due_ms(self.staging.bytes(chain)).unwrap_or(u64::MAX);
+        }
+        u64::MAX
+    }
+}
+
+#[cfg(wz_keeps_unmet)]
+impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>>
+    MemberRejoin<SLOTS, CAP, S>
+{
+    /// What is kept of nodes that are no members yet; `None` while no buffer is borrowed for it.
+    pub(crate) fn unmet(&mut self) -> Option<Unmet<'_>> {
+        let chain = self.unmet.as_mut()?;
+        Some(Unmet::over(self.staging.bytes_mut(chain)))
+    }
+
+    /// [`Self::unmet`], a buffer borrowed for it where none is: `None` where the members have but
+    /// one free, which is left to a message, or none long enough.
+    pub(crate) fn borrow_unmet(&mut self) -> Option<Unmet<'_>> {
+        if self.unmet.is_none() {
+            if self.staging.available() < 2 {
+                return None;
+            }
+            let mut chain = self.staging.acquire()?;
+            if !Self::begin_unmet(&mut self.staging, &mut chain) {
+                self.staging.release(chain);
+                return None;
+            }
+            self.unmet = Some(chain);
+        }
+        self.unmet()
+    }
+
+    /// Lay a room that keeps nothing in `chain`, of the longest length it takes: whether it is long
+    /// enough to keep anything.
+    fn begin_unmet(staging: &mut S, chain: &mut S::Chain) -> bool {
+        let mut len = ROOM;
+        while !staging.fits(chain, len) {
+            len /= 2;
+        }
+        staging.buf(chain, len).is_ok()
+            && staging.commit(chain, len).is_ok()
+            && Unmet::begin(staging.bytes_mut(chain))
+    }
+
+    /// Let go of what was kept until `now_ms` or sooner, and give the buffer back where nothing is
+    /// left in it.
+    pub(crate) fn outlive_unmet(&mut self, now_ms: u64) {
+        if let Some(mut unmet) = self.unmet() {
+            unmet.outlive(now_ms);
+        }
+        self.settle_unmet();
+    }
+
+    /// Give the borrowed buffer back where nothing is left in it.
+    pub(crate) fn settle_unmet(&mut self) {
+        let kept = self
+            .unmet
+            .as_ref()
+            .is_some_and(|chain| crate::unmet::due_ms(self.staging.bytes(chain)).is_some());
+        if !kept {
+            self.give_back_unmet();
+        }
+    }
+
+    /// Give the borrowed buffer back with whatever is kept in it.
+    fn give_back_unmet(&mut self) {
+        if let Some(chain) = self.unmet.take() {
+            self.staging.release(chain);
+        }
+    }
 }
 
 impl<const SLOTS: usize, const CAP: usize, S: ReclaimsChains<SLOTS, CAP>>
@@ -659,9 +751,9 @@ impl<const SLOTS: usize, const CAP: usize, S: ReclaimsChains<SLOTS, CAP>>
     /// Every member's buffers given back: a session of the group ended, or one begins over the
     /// rows a session before it left, whose release emptied each row with its member.
     pub fn let_go_every(&mut self) {
-        self.staging.reclaim();
         #[cfg(wz_keeps_unmet)]
-        self.unmet.outlive(0, 0);
+        self.give_back_unmet();
+        self.staging.reclaim();
     }
 }
 
@@ -1677,13 +1769,87 @@ mod tests {
         assert_eq!(cells.in_use(), 0);
     }
 
+    /// The buffer borrowed for what waits for a JOIN is one of those the members claim, of a lent
+    /// table and of the allocator's alike: written and read where it lies, given back with the last
+    /// declaration, and none is borrowed where one is left, where none is long enough for a
+    /// declaration, or while one is. Turned red by a staging that lends no bytes to write
+    /// (`ChainStaging::bytes_mut`), or by a buffer borrowed and not given back.
+    #[cfg(wz_keeps_unmet)]
+    #[test]
+    fn what_waits_for_a_join_lies_in_a_buffer_of_the_members() {
+        use crate::byte_cells::HeapByteCells;
+        use crate::chain_staging::OwnStaging;
+        use crate::unmet::UnmetFrame;
+        use core::net::SocketAddr;
+
+        const LONG: usize = 256;
+
+        /// Two buffers of [`LONG`] bytes, laid as [`Table`]'s are.
+        #[repr(C, align(16))]
+        struct Two {
+            head: [u8; 5 * LentByteCells::RECORD_BYTES],
+            bytes: [[u8; LONG]; 2],
+        }
+
+        fn walk<S: ReclaimsChains<2, LONG>>(staging: S, in_use: impl Fn() -> usize) {
+            let frame = UnmetFrame {
+                src: SocketAddr::from(([10, 0, 0, 1], 7447)),
+                until_ms: 9,
+                priority: Priority::DEFAULT,
+                sn: 1,
+                given: 0,
+            };
+            let mut rejoin = MemberRejoin::<2, LONG, S>::new(staging);
+            assert!(rejoin.unmet().is_none(), "CONTROL: nothing borrowed");
+            let mut unmet = rejoin.borrow_unmet().expect("two buffers free");
+            assert!(unmet.keep(&frame, b"one"));
+            let mut again = rejoin.borrow_unmet().expect("the one borrowed");
+            assert!(again.keep(&frame, b"two"));
+            assert_eq!(in_use(), 1, "one, however often it is asked for");
+            rejoin.settle_unmet();
+            assert_eq!(in_use(), 1, "CONTROL: something is kept");
+            let kept = rejoin.unmet().expect("borrowed yet");
+            let kept: Vec<_> = kept.of(frame.src).map(|run| run.1.to_vec()).collect();
+            assert_eq!(kept, [b"onetwo".to_vec()]);
+            rejoin.outlive_unmet(8);
+            assert_eq!(in_use(), 1, "CONTROL: its time is not past");
+            rejoin.outlive_unmet(9);
+            assert_eq!(in_use(), 0, "given back");
+
+            let mut row = PeerRejoin::EMPTY;
+            assert_eq!(
+                rejoin.fragment(&mut row, frag(true, true, b"ab"), |_| {}),
+                STAGED
+            );
+            assert!(rejoin.borrow_unmet().is_none(), "the last one free");
+            assert_eq!(in_use(), 1);
+        }
+
+        let mut table = Two {
+            head: [0; 5 * LentByteCells::RECORD_BYTES],
+            bytes: [[0; LONG]; 2],
+        };
+        // SAFETY: as `Table::cells`', of two cells of LONG bytes, whose head fits its field.
+        let cells: LentByteCells =
+            unsafe { LentByteCells::over(NonNull::from(&mut table).cast::<u8>(), LONG, 2) };
+        walk(LentStaging::over(&cells, 2), || cells.in_use());
+        let cells = HeapByteCells::try_new(LONG, 2).expect("a table's count");
+        walk(OwnStaging::over(&cells, 2), || cells.in_use());
+
+        let mut table = Table::<4>::new();
+        let cells = table.cells();
+        let mut short = Members::new(LentStaging::over(&cells, 4));
+        assert!(short.rejoin.borrow_unmet().is_none(), "no room for a run");
+        assert_eq!(cells.in_use(), 0);
+    }
+
     /// What a group's members claim their buffers of is as large whatever the table's rows are: the
     /// buffers lie in the rows, so no second table of them follows the member table. Turned red by
     /// a `MemberRejoin` that holds a row for each member again.
     #[test]
     fn what_the_members_claim_of_holds_no_row_of_them() {
         #[cfg(wz_keeps_unmet)]
-        let unmet = core::mem::size_of::<crate::unmet::Unmet>();
+        let unmet = core::mem::size_of::<crate::chain_staging::LentChain>();
         #[cfg(not(wz_keeps_unmet))]
         let unmet = 0;
         assert!(
@@ -1692,5 +1858,35 @@ mod tests {
                     + core::mem::size_of::<usize>()
                     + unmet
         );
+    }
+
+    /// The handle of the buffer borrowed for what waits for a JOIN costs a group less than its
+    /// members' chains give back by lengths of half a word: a group of three rows is smaller than one
+    /// that borrows none and whose chains hold their lengths in whole words, and one of two no
+    /// larger. Turned red by a chain whose lengths take a word each (`ChainLen`), or by a room of the
+    /// group's own (`MemberRejoin::unmet`).
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_group_is_smaller_than_one_of_whole_lengths_that_borrows_none() {
+        use crate::byte_cells::ByteBuf;
+        use crate::chain_staging::LentChain;
+        use core::mem::size_of;
+
+        type Staging = LentStaging<4, CAP>;
+        /// A chain's buffer, its length and what it reserved, in a word each.
+        type Whole = (ByteBuf, usize, usize);
+
+        const fn whole<const ROWS: usize>() -> usize {
+            size_of::<[PeerRejoin<Whole>; ROWS]>() + size_of::<Staging>() + size_of::<usize>()
+        }
+        const fn now<const ROWS: usize>() -> usize {
+            size_of::<[PeerRejoin<LentChain>; ROWS]>() + size_of::<MemberRejoin<4, CAP, Staging>>()
+        }
+        assert_eq!(
+            size_of::<LentChain>() + size_of::<usize>(),
+            size_of::<Whole>()
+        );
+        assert!(now::<3>() < whole::<3>());
+        assert!(now::<2>() <= whole::<2>());
     }
 }

@@ -110,7 +110,7 @@ impl<S: ReadableAmong, C: ClockSource> SurveyIo for HostIo<'_, S, C> {
 /// lookup steps too.
 ///
 /// A socket that cannot be bound is a smaller window. A window with none asked nobody, and answers
-/// why ([`not_asked`]). `ask.zid` is the asker the Scout names, `None` for none; a configured zid that is not
+/// why (`not_asked`). `ask.zid` is the asker the Scout names, `None` for none; a configured zid that is not
 /// one is the ABI's to refuse before it scouts.
 pub fn scout_window<S, C: ClockSource>(
     clock: &C,

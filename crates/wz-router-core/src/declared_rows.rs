@@ -4,7 +4,7 @@
 //! What faces declared, each under an id of its own on a key: held as rows, found by face, by id and
 //! by key.
 //!
-//! A declaration is a row ([`crate::rows`]) in two lists, its key's and its face's, and is found by
+//! A declaration is a row (`crate::rows`) in two lists, its key's and its face's, and is found by
 //! its face and id through a hash table over the rows. The keys are the tree of their chunks
 //! ([`KeyTree`]), so the keys an asked keyexpr may meet are found by walking the branches it can
 //! meet, wildcards on either side included, and what is declared on one exact key, by which faces and

@@ -1437,6 +1437,23 @@ impl<const N: usize> Rooms<N> {
     }
 }
 
+/// What a socket refused of a datagram each `send` of which offers it whole, by the count and the
+/// code of the send; `None` where the socket took it.
+///
+/// A socket that is `connected` reports a port unreachable its peer's host answered an earlier
+/// datagram with as the error of its next send, which takes nothing and clears the report: the
+/// datagram is offered again. Once, as the answer to another datagram may come between the two;
+/// it is then lost alone, as any refused datagram is.
+fn offered(
+    connected: bool,
+    mut send: impl FnMut() -> Option<(isize, c_int)>,
+) -> Option<(isize, c_int)> {
+    match send() {
+        Some((_, libc::ECONNREFUSED)) if connected => send(),
+        refused => refused,
+    }
+}
+
 impl DatagramSocket for PosixUdpSocket {
     type Error = PosixNetError;
     type Carried = wz_runtime_coop::erased_socket::Present;
@@ -1528,27 +1545,23 @@ impl DatagramSocket for PosixUdpSocket {
 
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), PosixNetError> {
         let dest = RawAddr::of(to);
-        // SAFETY: `bytes` and `dest` are live for the call, lengths match.
-        let sent = unsafe {
-            libc::sendto(
-                self.fd,
-                bytes.as_ptr().cast(),
-                bytes.len(),
-                0,
-                dest.as_ptr(),
-                dest.size(),
-            )
+        let send = || {
+            // SAFETY: `bytes` and `dest` are live for the call, lengths match.
+            let sent = unsafe {
+                libc::sendto(
+                    self.fd,
+                    bytes.as_ptr().cast(),
+                    bytes.len(),
+                    0,
+                    dest.as_ptr(),
+                    dest.size(),
+                )
+            };
+            (sent != bytes.len() as isize).then(|| (sent, errno()))
         };
-        if sent == bytes.len() as isize {
+        let Some((sent, code)) = offered(Self::CONNECTS, send) else {
             return Ok(());
-        }
-        let code = errno();
-        // A connected socket reports a port unreachable its peer's host answered an earlier
-        // datagram with as the error of its next send, which takes nothing and clears the report:
-        // that datagram is lost, as a datagram to a gone peer is, and the link goes on.
-        if Self::CONNECTS && code == libc::ECONNREFUSED {
-            return Ok(());
-        }
+        };
         #[cfg(feature = "host-multicast")]
         let code = if to.ip().is_multicast() {
             crate::datagram_loss::of_group_send(code)
@@ -1792,6 +1805,39 @@ mod tests {
                 assert_eq!(ready(rung.on()), 0, "and taken by it");
             }
         }
+    }
+
+    /// A datagram whose send met the answer to an earlier one is offered again, once, and refused for
+    /// what the second send met: another such answer among them, by which the datagram is lost and its
+    /// link stands (`crate::datagram_loss`). One refused for any other reason, or by a socket
+    /// connected to none, is offered once. Turned red by a refusal read as a datagram sent, or by a
+    /// datagram offered until it goes.
+    #[test]
+    fn a_datagram_refused_for_an_earlier_one_is_offered_once_more() {
+        let refused = |code| Some((-1, code));
+        let earlier = refused(libc::ECONNREFUSED);
+        let full = refused(libc::EAGAIN);
+        for (connected, answers, told, asked) in [
+            (true, [None, full], None, 1),
+            (true, [earlier, None], None, 2),
+            (true, [earlier, earlier], earlier, 2),
+            (true, [earlier, full], full, 2),
+            (true, [full, None], full, 1),
+            (false, [earlier, None], earlier, 1),
+        ] {
+            let mut answers = answers.into_iter();
+            let mut sends = 0;
+            let came = offered(connected, || {
+                sends += 1;
+                answers.next().expect("a third send")
+            });
+            assert_eq!((came, sends), (told, asked), "{connected}");
+        }
+        assert_eq!(
+            crate::datagram_loss::lost_datagram(libc::ECONNREFUSED),
+            Some(DatagramLoss::Refused),
+            "it is counted lost, and its link stands"
+        );
     }
 
     /// A POSIX datagram socket receives what is queued in the call that asks: its links post no

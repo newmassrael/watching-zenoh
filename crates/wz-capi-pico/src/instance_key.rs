@@ -24,18 +24,18 @@
 use core::ffi::{c_char, c_void};
 use core::ptr::NonNull;
 
-use wz_app_frame::instance_key::{Dropped, Keyer, LastValues, Limits, NewError, Refusal, Report};
+use wz_app_frame::instance_key::{
+    Dropped, Keyer, LastValues, Limits, NewError, Refusal, Report, StorageRefusal,
+};
 use wz_app_frame::proto_decode::SchemaSet;
-use wz_session_core::sentence;
 
 use crate::abi::z_owned_string_t;
-use crate::e2e::{
-    adopt, behind, bytes_arg, clear_refusal, free_held, locked, utf8_arg, write_refusal,
-};
+use crate::e2e::{adopt, behind, bytes_arg, clear_refusal, free_held, locked, utf8_arg};
 use crate::ffi::{guard_val, guarded};
 use crate::option_defaults::{defaults, write_defaults, Defaults};
 #[cfg(feature = "proto-text")]
 use crate::proto_file::{proto_files, zext_proto_file_t};
+use crate::refusal_slot::refuse_document;
 use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK,
     Z_RES_CHANNEL_NODATA,
@@ -378,8 +378,7 @@ unsafe fn adopt_keyer(
     let keyer = match made {
         Ok(keyer) => keyer,
         Err(why) => {
-            write_refusal(refusal, &sentence![why]);
-            return Z_ERR_CONFIG_INVALID_VALUE;
+            return refuse_document(refusal, "", &why, why.is_no_room());
         }
     };
     let last = if options.value_capacity == 0 {
@@ -395,8 +394,8 @@ unsafe fn adopt_keyer(
         match LastValues::new(storage, keyer.instances(), options.value_capacity) {
             Ok(last) => Some(last),
             Err(why) => {
-                write_refusal(refusal, &sentence!["storage: ", why]);
-                return Z_ERR_CONFIG_INVALID_VALUE;
+                let no_room = why == StorageRefusal::NoRoom;
+                return refuse_document(refusal, "storage: ", &why, no_room);
             }
         }
     };
@@ -419,7 +418,8 @@ unsafe fn adopt_keyer(
 ///
 /// Returns `Z_ERR_NULL` for a null `this_` or `description`, a null `bytes` with a length, or a
 /// null `storage` with a `value_capacity`; `Z_EINVAL` for a description that is not UTF-8;
-/// `_Z_ERR_CONFIG_INVALID_VALUE` for a schema, a description or storage that is refused; `Z_OK`
+/// `_Z_ERR_CONFIG_INVALID_VALUE` for a schema, a description or storage that is refused;
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the keyer or for the reason; `Z_OK`
 /// otherwise.
 ///
 /// # Safety
@@ -469,7 +469,8 @@ pub unsafe extern "C" fn zext_instance_keyer_from_descriptor_set(
 /// Returns `Z_ERR_NULL` for a null `this_` or `description`, a null `files` with a count, a file
 /// with a null name or text, or a null `storage` with a `value_capacity`; `Z_EINVAL` for text that
 /// is not UTF-8; `_Z_ERR_CONFIG_INVALID_VALUE` for schema files, a description or storage that is
-/// refused (too few bytes for every instance's room); `Z_OK` otherwise.
+/// refused (too few bytes for every instance's room); `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap
+/// has no room for the keyer or for the reason; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is writable; `files` is null or readable for `file_count` entries, each holding

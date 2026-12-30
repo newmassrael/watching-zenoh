@@ -78,11 +78,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
-use wz_session_core::sentence;
+use wz_session_core::bounded::CapacityFull;
 use wz_session_core::text_out::{show, PieceOut, Pieces};
+use wz_session_core::{sentence, try_sentence};
 
 use wz_app_schema::proto_descriptor;
 use wz_app_schema::proto_types::message_called;
+pub use wz_app_schema::proto_types::NoMessage;
 use wz_app_schema::proto_wire::{self, Raw, WIRE_I32, WIRE_I64, WIRE_LEN, WIRE_VARINT};
 pub use wz_app_schema::proto_wire::{WireError, MAX_DECODE_DEPTH};
 
@@ -357,9 +359,8 @@ impl SchemaSet {
     ///
     /// # Errors
     ///
-    /// A sentence saying the name is an enum's, or that no file of the set
-    /// defines it.
-    pub fn message(&self, full_name: &str) -> Result<SchemaMessage, String> {
+    /// The name is an enum's, or no file of the set defines it.
+    pub fn message<'n>(&self, full_name: &'n str) -> Result<SchemaMessage, NoMessage<'n>> {
         message_called(&self.msgs, &self.enums, full_name).map(SchemaMessage)
     }
 
@@ -597,10 +598,10 @@ struct Spec<'s> {
 
 impl Spec<'_> {
     /// The full name a problem inside the field is blamed on.
-    fn full_name(&self) -> String {
+    fn full_name(&self) -> Result<String, CapacityFull<()>> {
         match self.prefix {
-            (message, None) => sentence![message, ".", self.name],
-            (message, Some(map)) => sentence![message, ".", map, ".", self.name],
+            (message, None) => try_sentence![message, ".", self.name],
+            (message, Some(map)) => try_sentence![message, ".", map, ".", self.name],
         }
     }
 }

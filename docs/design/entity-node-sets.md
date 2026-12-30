@@ -229,11 +229,23 @@ zext_link_report_t  { size_t struct_size; [reserved_size]; zext_link_outcome_t *
   `publication-fallback`): the take that decides the write notes each face it
   goes to, by its place, as dropped; each face's leg settles its entry once its
   link made something of the send (sent, no route, refused); a group's leg
-  notes its group. A face whose leg never reached its link stays dropped. Filled
+  notes its group. A face whose leg never reached its link stays dropped. A
+  write dropped past its wait is `DROPPED` whether or not the session's queue
+  tells its caller (`HeldDrop::tells`) and whether or not its expiry ends the
+  link: the link leaves a drop its answer does not tell for the report to read
+  (`SessionLinkActions::take_untold_drop`), a get's as a write's, and the
+  answer itself stays as it is. Filled
   where each face's leg is sent apart or under the send lock (`wz_write_reports`);
   refused by name (`LinkReport`) in the forms whose one leg holds the session,
-  beside the all-or-none form, a retry or a set of nodes, and in the router role.
-  Test: `a_publish_to_a_node_reports_its_face_else_its_one_group`.
+  beside the all-or-none form, a retry or a set of nodes, and of a node whose
+  router holds its groups. A node's own put is noted for each face its router
+  picks (`Session::owed_legs`).
+  Tests: `a_publish_to_a_node_reports_its_face_else_its_one_group`,
+  `the_nodes_own_puts_report_names_each_face_its_router_picked`,
+  `a_waiting_writes_report_names_the_full_link_by_what_ended_the_wait`,
+  `a_put_a_full_group_drops_is_named_dropped_in_its_report`,
+  `a_dropped_gets_report_names_the_full_link_whether_or_not_its_drop_is_told`,
+  `a_blocking_put_spent_behind_those_kept_is_named_dropped_in_its_report`.
 
 ## 6. F6: a liveliness get's link set
 

@@ -339,43 +339,121 @@ fn an_all_or_none_put_a_group_takes_no_more_of_is_cut_and_the_group_goes_on() {
     });
 }
 
-/// An all-or-none put on a group whose link was lost answers the loss, as every put on it does,
-/// and leaves nowhere. CONTROL: the same put before the loss, which the group's stack is handed.
-/// Turned red by a lost group that takes no part in the put (`Session::no_group_part`), under which
-/// the caller is never told of the loss.
+/// The policy of a session that admits the all-or-none form and states `unsent`.
+#[cfg(feature = "app-transport")]
+fn atomic_stating(
+    unsent: wz_session_core::policy::SendWithoutLink,
+) -> wz_session_core::policy::SessionPolicy {
+    let mut policy = super::atomic_policy();
+    policy
+        .select_send_without_link(unsent)
+        .expect("the test build's domain holds every value");
+    policy
+}
+
+/// An all-or-none put on a group whose link was lost answers the loss where the session states
+/// `send-without-link = refuse`, as every put on it does, is answered as sent under `accept`, and
+/// leaves nowhere under either. CONTROL: the same put before the loss, which the group's stack is
+/// handed. Turned red by a lost group that takes no part in the put whatever the session states
+/// (`Session::no_group_part`), under which the caller is never told of the loss, or by one that ends
+/// it whatever the session states.
 #[cfg(feature = "app-transport")]
 #[test]
 fn an_all_or_none_put_on_a_lost_group_answers_the_loss() {
     use std::sync::Arc;
 
+    use wz_session_core::policy::SendWithoutLink;
+
     use super::super::group_stack::{member_config, Network, Turns, GROUP};
 
-    each_seed(|seed| {
-        let turns = Turns::new(seed);
-        let network = Arc::new(Network::default());
-        let config = member_config(1, GROUP);
-        let member = turns
-            .open_under(&network, 1, config, super::atomic_policy())
-            .expect("the member joins");
-        let sent = || network.datagrams.lock().unwrap().len();
-        turns.until("the group to be up", || network.beacons_of(1) > 0);
-        let before = sent();
-        assert_eq!(put_all_or_none(&member, "lab/lost", b"v"), Ok(0));
-        assert_eq!(sent(), before + 1, "CONTROL: the group took the put");
-        network.cut_off(1);
-        let at_the_cut = sent();
-        turns.until("the put to answer the lost link", || {
-            put_all_or_none(&member, "lab/lost", b"v") == Err(FanoutError::LinkLost)
+    for (unsent, told) in [
+        (SendWithoutLink::Refuse, Err(FanoutError::LinkLost)),
+        (SendWithoutLink::Accept, Ok(0)),
+    ] {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let config = member_config(1, GROUP);
+            let member = turns
+                .open_under(&network, 1, config, atomic_stating(unsent))
+                .expect("the member joins");
+            let sent = || network.datagrams.lock().unwrap().len();
+            turns.until("the group to be up", || network.beacons_of(1) > 0);
+            let before = sent();
+            assert_eq!(put_all_or_none(&member, "lab/lost", b"v"), Ok(0));
+            assert_eq!(sent(), before + 1, "CONTROL: the group took the put");
+            network.cut_off(1);
+            let at_the_cut = sent();
+            turns.until("the put to meet the lost link", || {
+                put_all_or_none(&member, "lab/lost", b"v") == told
+            });
+            for turn in 0..4 {
+                assert_eq!(
+                    put_all_or_none(&member, "lab/lost", b"v"),
+                    told,
+                    "{unsent:?}, after {turn} turns"
+                );
+                turns.turn();
+            }
+            assert_eq!(sent(), at_the_cut, "{unsent:?}: nothing left");
+            wz_capi_port::SessionDrive::close(&*member);
         });
-        assert_eq!(sent(), at_the_cut, "nothing left");
-        wz_capi_port::SessionDrive::close(&*member);
-    });
+    }
+}
+
+/// An all-or-none put made once a lost group is joined again and before the new join's first JOIN
+/// leaves is answered as one on the lost group is. CONTROL: nothing leaves on the full stack. Turned
+/// red by a group joined again that takes no part in the put (`Session::group_part`).
+#[cfg(feature = "app-transport")]
+#[test]
+fn an_all_or_none_put_before_the_first_join_of_a_group_joined_again_answers_the_loss() {
+    use std::sync::Arc;
+
+    use wz_session_core::policy::SendWithoutLink;
+
+    use super::super::group_stack::{member_config, Network, Turns, GROUP};
+
+    for (unsent, told) in [
+        (SendWithoutLink::Refuse, Err(FanoutError::LinkLost)),
+        (SendWithoutLink::Accept, Ok(0)),
+    ] {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let config = member_config(1, GROUP).under(crate::tests::rejoined_after(100));
+            let member = turns
+                .open_under(&network, 1, config, atomic_stating(unsent))
+                .expect("the member joins");
+            turns.until("the group to be up", || network.beacons_of(1) > 0);
+            assert_eq!(put_all_or_none(&member, "lab/again", b"v"), Ok(0));
+            network.full.lock().unwrap().push(1);
+            network.cut(1);
+            let sent = || network.datagrams.lock().unwrap().len();
+            let at_the_cut = sent();
+            turns.until("the group to be joined again", || network.joins_of(1) > 1);
+            for turn in 0..4 {
+                assert_eq!(
+                    put_all_or_none(&member, "lab/again", b"v"),
+                    told,
+                    "{unsent:?}, after {turn} turns"
+                );
+                turns.turn();
+            }
+            assert_eq!(network.joins_of(1), 2, "CONTROL: in the one join");
+            assert_eq!(sent(), at_the_cut, "CONTROL: nothing left");
+            network.full.lock().unwrap().clear();
+            wz_capi_port::SessionDrive::close(&*member);
+        });
+    }
 }
 
 /// An all-or-none put of a session in two groups, the link of one of which was lost, answers the
-/// loss and is not sent to the other either, while the lost link's row still stands and once a step
-/// let go of it. CONTROL: the same put before the loss is sent to both. Turned red by a lost group
-/// that takes no part in the asking (`GroupTx::promise_put`).
+/// loss and is not sent to the other either where the session states `send-without-link = refuse`,
+/// while the lost link's row still stands and once a step let go of it. Under `accept` the lost
+/// group is none the put goes to, as a lost face is, and the other is sent it. CONTROL: the same put
+/// before the loss is sent to both. Turned red by a lost group that takes no part in the asking
+/// under `refuse`, or that ends the put under `accept` (`GroupTx::promise_put`,
+/// `Session::no_group_part`).
 #[cfg(all(feature = "app-transport", feature = "multicast-beside-unicast"))]
 #[test]
 fn an_all_or_none_put_a_lost_group_ends_is_sent_to_no_other_group() {
@@ -386,6 +464,7 @@ fn an_all_or_none_put_a_lost_group_ends_is_sent_to_no_other_group() {
     use wz_session_core::app_link_table::ProgramEvent;
     use wz_session_core::link_restriction::LinkSlot;
     use wz_session_core::locality::Locality;
+    use wz_session_core::policy::SendWithoutLink;
     use wz_session_core::publish_options::PublishOptions;
 
     use super::super::group_stack::{member_config, Network, Turns, GROUP};
@@ -393,63 +472,72 @@ fn an_all_or_none_put_a_lost_group_ends_is_sent_to_no_other_group() {
     /// The second group, on a port of its own.
     const SECOND: &str = "udp/239.7.7.7:7448#iface=lan7";
 
-    each_seed(|seed| {
-        let turns = Turns::new(seed);
-        let network = Arc::new(Network::default());
-        let config = member_config(1, GROUP);
-        let first = config.groups[0].clone();
-        let second = GroupJoin {
-            endpoint: SECOND.to_owned(),
-            slot: LinkSlot::group(1),
-            ..first.clone()
-        };
-        let member = turns
-            .open_under(
-                &network,
-                1,
-                config.joining(vec![first, second]),
-                super::atomic_policy(),
-            )
-            .expect("the member joins both");
-        let sent = || network.datagrams.lock().unwrap().len();
-        turns.until("both groups to be up", || network.beacons_of(1) > 1);
-        let before = sent();
-        assert_eq!(put_all_or_none(&member, "lab/lost", b"v"), Ok(0));
-        assert_eq!(sent(), before + 2, "CONTROL: both groups took the put");
-        network.refusals.store(usize::MAX, Ordering::SeqCst);
-        let (link, transport) = {
-            let joined = network.joined.lock().unwrap();
-            let last = joined.last().expect("two groups were joined");
-            // SAFETY: the member's session stands, and its transport with it.
-            let transport = unsafe { last.transport.hold() };
-            (last.link, transport.expect("the member's transport"))
-        };
-        transport
-            .event(link, ProgramEvent::Closed)
-            .expect("the group's link is lost");
-        // A plain put meets the end on the lost link, before any step has read it.
-        let plain = || {
-            let plain = PublishOptions::put().with_locality(Locality::Remote);
+    for (unsent, told) in [
+        (SendWithoutLink::Refuse, Err(FanoutError::LinkLost)),
+        (SendWithoutLink::Accept, Ok(0)),
+    ] {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let config = member_config(1, GROUP);
+            let first = config.groups[0].clone();
+            let second = GroupJoin {
+                endpoint: SECOND.to_owned(),
+                slot: LinkSlot::group(1),
+                ..first.clone()
+            };
+            let member = turns
+                .open_under(
+                    &network,
+                    1,
+                    config.joining(vec![first, second]),
+                    atomic_stating(unsent),
+                )
+                .expect("the member joins both");
+            let sent = || network.datagrams.lock().unwrap().len();
+            turns.until("both groups to be up", || network.beacons_of(1) > 1);
             let before = sent();
-            let _ = member.publish_on_wire_all("lab/lost", &WireKey::literal(), b"v", &plain);
-            assert_eq!(sent(), before + 1, "CONTROL: the other group is up");
-        };
-        plain();
-        for stepped in [false, true] {
-            if stepped {
-                turns.turn();
+            assert_eq!(put_all_or_none(&member, "lab/lost", b"v"), Ok(0));
+            assert_eq!(sent(), before + 2, "CONTROL: both groups took the put");
+            network.refusals.store(usize::MAX, Ordering::SeqCst);
+            let (link, transport) = {
+                let joined = network.joined.lock().unwrap();
+                let last = joined.last().expect("two groups were joined");
+                // SAFETY: the member's session stands, and its transport with it.
+                let transport = unsafe { last.transport.hold() };
+                (last.link, transport.expect("the member's transport"))
+            };
+            transport
+                .event(link, ProgramEvent::Closed)
+                .expect("the group's link is lost");
+            // A plain put meets the end on the lost link, before any step has read it.
+            let plain = || {
+                let plain = PublishOptions::put().with_locality(Locality::Remote);
+                let before = sent();
+                let _ = member.publish_on_wire_all("lab/lost", &WireKey::literal(), b"v", &plain);
+                assert_eq!(sent(), before + 1, "CONTROL: the other group is up");
+            };
+            plain();
+            for stepped in [false, true] {
+                if stepped {
+                    turns.turn();
+                }
+                let before = sent();
+                assert_eq!(
+                    put_all_or_none(&member, "lab/lost", b"v"),
+                    told,
+                    "{unsent:?}, stepped {stepped}"
+                );
+                assert_eq!(
+                    sent(),
+                    before + usize::from(told.is_ok()),
+                    "{unsent:?}, stepped {stepped}: the other group"
+                );
             }
-            let before = sent();
-            assert_eq!(
-                put_all_or_none(&member, "lab/lost", b"v"),
-                Err(FanoutError::LinkLost),
-                "stepped {stepped}"
-            );
-            assert_eq!(sent(), before, "stepped {stepped}: the other is sent it");
-        }
-        plain();
-        wz_capi_port::SessionDrive::close(&*member);
-    });
+            plain();
+            wz_capi_port::SessionDrive::close(&*member);
+        });
+    }
 }
 
 /// The group beside a face the session's port took.

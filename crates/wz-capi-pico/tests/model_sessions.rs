@@ -1254,9 +1254,10 @@ mod models {
     const CALIBRATION: &CStr = c"calibration";
     const BURST_PAYLOAD: &CStr = c"burst-08";
 
-    /// How many small puts the burst puts before the close: a few frames' worth of messages that
-    /// share them.
-    const BURST: usize = 16;
+    /// How many small puts a burst puts before the close, by the search it is made under: two, the
+    /// fewest of which one stands behind another, in every schedule of one preemption; and a few
+    /// frames' worth of messages that share them, whose steps are too many for that bound.
+    const BURSTS: [(usize, Search); 2] = [(2, SEARCH), (16, LONG)];
 
     /// The samples of each payload the listening session's subscriber received.
     #[derive(Default)]
@@ -1280,71 +1281,78 @@ mod models {
 
     /// Small puts in a burst and the close on the next line: what the session still holds in the
     /// open frame of its priority, which leaves when the link falls idle, reaches the peer too, in
-    /// every schedule of the close against that idle flush. A close that let the session go before
-    /// the frame left would lose the last puts of the burst, each of which returned `Z_OK`.
+    /// every schedule of the close against that idle flush its search makes ([`BURSTS`]). A close
+    /// that let the session go before the frame left would lose the last puts of the burst, each of
+    /// which returned `Z_OK`.
     #[test]
     fn a_burst_of_small_puts_before_a_close_is_not_left_in_the_open_frame() {
-        model::check_with(SEARCH, || {
-            let streams = Streams::new();
-            // SAFETY: every object is the test's own, alive while it is used; the context is
-            // leaked.
-            unsafe {
-                let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
-                let arrivals: &'static Arrivals = Box::leak(Box::default());
-                let mut closure = std::mem::zeroed();
+        for (burst, search) in BURSTS {
+            model::check_with(search, move || puts_then_closes(burst));
+        }
+    }
+
+    /// Two sessions, `burst` small puts of the one that dialled and its close right after them: the
+    /// other's subscriber is handed each put once.
+    fn puts_then_closes(burst: usize) {
+        let streams = Streams::new();
+        // SAFETY: every object is the test's own, alive while it is used; the context is
+        // leaked.
+        unsafe {
+            let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
+            let arrivals: &'static Arrivals = Box::leak(Box::default());
+            let mut closure = std::mem::zeroed();
+            assert_eq!(
+                z_closure_sample(
+                    &mut closure,
+                    Some(on_arrival),
+                    None,
+                    core::ptr::from_ref(arrivals).cast_mut().cast()
+                ),
+                Z_OK
+            );
+            let view = key(c"teardown/**");
+            let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_subscriber(
+                    z_session_loan(&listener),
+                    &mut subscriber,
+                    z_view_keyexpr_loan(&view),
+                    z_closure_sample_move(&mut closure),
+                    std::ptr::null(),
+                ),
+                Z_OK
+            );
+            let dialler = open(&streams, Z_CONFIG_CONNECT_KEY);
+            assert!(
+                until(|| {
+                    put(&dialler, c"teardown/calibration", CALIBRATION);
+                    arrivals.calibration.load(Ordering::SeqCst) > 0
+                }),
+                "CONTROL: no put of the dialling session reached the subscriber, so the \
+                     burst measures nothing of the close"
+            );
+            let mut options: z_put_options_t = std::mem::zeroed();
+            z_put_options_default(&mut options);
+            options.congestion_control = CONGESTION_BLOCK;
+            for at in 0..burst {
                 assert_eq!(
-                    z_closure_sample(
-                        &mut closure,
-                        Some(on_arrival),
-                        None,
-                        core::ptr::from_ref(arrivals).cast_mut().cast()
-                    ),
-                    Z_OK
+                    put_with(&dialler, c"teardown/burst", BURST_PAYLOAD, Some(&options)),
+                    Z_OK,
+                    "the burst's put {at} was refused before the close"
                 );
-                let view = key(c"teardown/**");
-                let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
-                assert_eq!(
-                    z_declare_subscriber(
-                        z_session_loan(&listener),
-                        &mut subscriber,
-                        z_view_keyexpr_loan(&view),
-                        z_closure_sample_move(&mut closure),
-                        std::ptr::null(),
-                    ),
-                    Z_OK
-                );
-                let dialler = open(&streams, Z_CONFIG_CONNECT_KEY);
-                assert!(
-                    until(|| {
-                        put(&dialler, c"teardown/calibration", CALIBRATION);
-                        arrivals.calibration.load(Ordering::SeqCst) > 0
-                    }),
-                    "CONTROL: no put of the dialling session reached the subscriber, so the \
-                         burst measures nothing of the close"
-                );
-                let mut options: z_put_options_t = std::mem::zeroed();
-                z_put_options_default(&mut options);
-                options.congestion_control = CONGESTION_BLOCK;
-                for at in 0..BURST {
-                    assert_eq!(
-                        put_with(&dialler, c"teardown/burst", BURST_PAYLOAD, Some(&options)),
-                        Z_OK,
-                        "the burst's put {at} was refused before the close"
-                    );
-                }
-                close(dialler);
-                let arrived = || arrivals.burst.load(Ordering::SeqCst);
-                assert!(
-                    until(|| arrived() >= BURST),
-                    "the close left {} of {BURST} small puts that returned Z_OK in the \
-                         session's open frame",
-                    BURST.saturating_sub(arrived())
-                );
-                assert_eq!(arrived(), BURST, "a put of the burst arrived twice");
-                let _ = z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
-                close(listener);
             }
-        });
+            close(dialler);
+            let arrived = || arrivals.burst.load(Ordering::SeqCst);
+            assert!(
+                until(|| arrived() >= burst),
+                "the close left {} of {burst} small puts that returned Z_OK in the \
+                     session's open frame",
+                burst.saturating_sub(arrived())
+            );
+            assert_eq!(arrived(), burst, "a put of the burst arrived twice");
+            let _ = z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
+            close(listener);
+        }
     }
 
     /// The payload whose delivery stops the listening session's read task for [`STALL_MS`] of the
@@ -2657,7 +2665,8 @@ mod models {
                 }))
             }
 
-            /// Ask `of` on the get's session, its token handed to the get.
+            /// Ask `of` on the get's session, its token handed to the get: taken, but for one its
+            /// session's close cut short, which is told so.
             ///
             /// # Safety
             /// On a thread of a model's run, the session open.
@@ -2706,7 +2715,17 @@ mod models {
                             )
                         }
                     };
-                    assert_eq!(asked, Z_OK, "{of:?}");
+                    // A session's own tokens are handed on the thread that asks, so a close made
+                    // in the first one's call finds the get still being asked, and a close tells
+                    // no callback: the call alone says that it was cut short.
+                    let cut_short =
+                        matches!(of, Of::Tokens) && !self.closes.load(Ordering::SeqCst).is_null();
+                    let answer = if cut_short {
+                        Z_ERR_SESSION_CLOSED
+                    } else {
+                        Z_OK
+                    };
+                    assert_eq!(asked, answer, "{of:?}");
                 }
             }
 
@@ -3021,8 +3040,8 @@ mod models {
         }
 
         /// A get cancelled by its own first reply's callback once its session is closed, as `closes`
-        /// says: the cancel answers `Z_OK` inside the call, the close returns, and the closure's drop
-        /// runs once, after the call.
+        /// says: the cancel answers `Z_OK` inside the call, the close returns, the closure's drop runs
+        /// once, after the call, and the get the close cut short answers so ([`Get::ask`]).
         pub(super) fn past_the_close(of: Of, closes: Closes) {
             scene(|asking, _, _| {
                 // SAFETY: the session outlives the scenario.
@@ -3394,7 +3413,9 @@ mod models {
     /// A get of a session opened on a time base the program supplies: its timeout is of the
     /// program's time, so the get is not ended while that time stands still though the model's
     /// clock runs three times past it, and it ends once the program's time passes it and the
-    /// program says so, at once, not at the read task's next wake of its own.
+    /// program says so, at once, not at the read task's next wake of its own, the error that says
+    /// its deadline handed before its end. Turned red by a get ended on another clock, or by one
+    /// ended short with nothing said.
     #[test]
     #[cfg(feature = "link-tcp")]
     fn a_get_on_a_time_base_ends_only_when_the_programs_time_passes_its_timeout() {
@@ -3450,9 +3471,13 @@ mod models {
                 let asked = ask(&asking);
                 wz_host_sync::sleep_ms(3 * GET_TIMEOUT_MS);
                 assert_eq!(
-                    asked.completions.load(Ordering::SeqCst),
-                    0,
-                    "the model's clock ended a get whose timeout is of the program's time"
+                    (
+                        asked.replies.load(Ordering::SeqCst),
+                        asked.completions.load(Ordering::SeqCst)
+                    ),
+                    (0, 0),
+                    "the model's clock ended a get whose timeout is of the program's time \
+                     (replies, ends)"
                 );
                 time.store((GET_TIMEOUT_MS + 100) * 1_000_000, Ordering::SeqCst);
                 let told_ns = model::now_ns();
@@ -3470,9 +3495,13 @@ mod models {
                     "the program's word ended the wait {took_ms} ms late, not at once"
                 );
                 assert_eq!(
-                    asked.replies.load(Ordering::SeqCst),
-                    0,
-                    "a silent peer answered"
+                    (
+                        asked.replies.load(Ordering::SeqCst),
+                        asked.said.load(Ordering::SeqCst)
+                    ),
+                    (1, 0),
+                    "the error that says the deadline, and nothing of a silent peer \
+                     (replies, those of the peer)"
                 );
                 let_queries_go(keeper, queryable);
                 close(asking);

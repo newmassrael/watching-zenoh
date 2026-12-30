@@ -679,7 +679,7 @@ impl<'t> Gone<'t> {
 
 /// What the tables keep over every row of what each face's peer was told ([`FaceBits`]) and of the
 /// retractions owed: of no bytes where the build keeps none ([`Untold`]), and else which rows are
-/// told, which of them went, and what the faces may be owed ([`ToldRows`]). Each row's own set lies
+/// told, which of them went, and what the faces may be owed (`ToldRows`). Each row's own set lies
 /// in the row ([`RowTold`]).
 ///
 /// # Safety

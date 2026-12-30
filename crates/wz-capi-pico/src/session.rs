@@ -7432,7 +7432,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     beside: &'a mut OpenBeside<'t>,
     #[cfg(feature = "session-groups")] listed: &'a mut Vec<wz_capi_port::group::GroupJoin<&'t str>>,
     #[cfg(feature = "config-e2e")] e2e: &mut Option<
-        alloc::sync::Arc<crate::config_e2e::SessionE2e>,
+        wz_session_core::kept::Shared<crate::config_e2e::SessionE2e>,
     >,
     (mut config_at, ahead): (
         ValuePlace<'a, wz_capi_coop::CoopConfig>,
@@ -7477,12 +7477,15 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     // The table of the config's `zext/e2e`, made from the statement the document door judged,
     // before anything is dialled or bound.
     #[cfg(feature = "config-e2e")]
-    if let Some(statement) = cfg.policies.document_e2e() {
-        *e2e = Some(alloc::sync::Arc::new(crate::config_e2e::SessionE2e::make(
-            statement,
-            crate::config_e2e::E2eClock::of(cfg),
-        )?));
-    }
+    let sample_judge = match cfg.policies.document_e2e() {
+        Some(statement) => {
+            let clock = crate::config_e2e::E2eClock::of(cfg);
+            let table = e2e.insert(crate::config_e2e::SessionE2e::shared(statement, clock)?);
+            let judge = wz_capi_coop::SessionSampleJudge::of(table.clone());
+            Some(judge.map_err(|_| crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)?)
+        }
+        None => None,
+    };
     // A build without the multicast transport was refused a group by the reading.
     #[cfg(not(feature = "multicast-transport"))]
     debug_assert!(group.is_none());
@@ -7690,11 +7693,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             scout_answer: None,
             // The judge of the end-to-end protection the config's document states.
             #[cfg(feature = "config-e2e")]
-            sample_judge: e2e.clone().map(|e2e| {
-                wz_capi_coop::SessionSampleJudge(
-                    e2e as alloc::sync::Arc<dyn wz_session_core::sink::SampleJudge>,
-                )
-            }),
+            sample_judge,
             // zenoh-pico judges no sample it receives.
             #[cfg(not(feature = "config-e2e"))]
             sample_judge: None,
@@ -8155,9 +8154,11 @@ pub(crate) mod open_ahead_tests {
         read(&[PEER, LISTENS], 0, true);
     }
 
-    /// A session of limits of its own is read apart where they size its block, and into the block
-    /// taken ahead where they only bound what its tables admit or size nothing. Turned red by an open
-    /// that refuses the first or reads it twice, or by a limit that sizes no table and moves the block.
+    /// A session of limits of its own is read apart where they size its block, a count of a table's
+    /// rows as much as the bytes of its keys, and into the block taken ahead where they size nothing:
+    /// a bound asked as an entity is served (`QUERIER_MAX_PENDING_QUERIES`) or a wait. Turned red by
+    /// an open that refuses the first or reads it twice, or by a limit that sizes no table and moves
+    /// the block.
     #[cfg(all(feature = "link-tcp", feature = "config-limits"))]
     #[test]
     fn a_session_of_limits_of_its_own_is_read_apart_where_they_size_its_block() {
@@ -8165,7 +8166,11 @@ pub(crate) mod open_ahead_tests {
         const DIALS: (u8, &str) = (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447");
         let of_limits = |limits| placed(&[DIALS, (LIMITS, limits)]);
         assert_eq!(of_limits("PICO_SOCKET_TIMEOUT_MS=0"), (None, vec![true]));
-        assert_eq!(of_limits("MAX_SUBSCRIPTIONS=1"), (None, vec![true]));
+        assert_eq!(
+            of_limits("QUERIER_MAX_PENDING_QUERIES=1"),
+            (None, vec![true])
+        );
+        assert_eq!(of_limits("MAX_SUBSCRIPTIONS=1"), (None, vec![false]));
         let keys = alloc::format!("KEY_ARENA_BYTES={}", opening_limits().key_arena_bytes() / 2);
         assert_eq!(of_limits(&keys), (None, vec![false]), "{keys}");
     }
@@ -8395,7 +8400,7 @@ unsafe fn state_open<'a, 't: 'a, 'r: 't, 'cfg: 't>(
     options: *const z_open_options_t,
     read: ConfigRead<'a, 't, 'r, 'cfg>,
     #[cfg(feature = "config-e2e")] e2e: &mut Option<
-        alloc::sync::Arc<crate::config_e2e::SessionE2e>,
+        wz_session_core::kept::Shared<crate::config_e2e::SessionE2e>,
     >,
     places: (
         ValuePlace<'a, EngineMaking<'a, 't>>,
@@ -8765,7 +8770,7 @@ unsafe fn assemble_stated<'a>(
     stated: &mut OpenStated<'_, '_>,
     mut prepared: ValueWritten<'a, PreparedSession>,
     #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))] e2e: Option<
-        alloc::sync::Arc<crate::config_e2e::SessionE2e>,
+        wz_session_core::kept::Shared<crate::config_e2e::SessionE2e>,
     >,
 ) -> AssembledOpen<'a> {
     let OpenStated {
@@ -9666,8 +9671,9 @@ const fn handshake_code(how: wz_session_core::transport_refusal::HandshakeLoss) 
 /// What `z_open` answers for an endpoint the open came to no link on, by why: one table of the
 /// refusals pico's open answers apart, every other a failed transport, whichever endpoint it was
 /// (one to dial, to listen on, or a group to join), as pico's code names the error, not the
-/// locator. Handed the refusal where it lies, and read in [`coop_open_refusal`]'s frame alone.
-fn endpoint_code(why: &wz_capi_coop::Refusal) -> ZResult {
+/// locator. Handed the refusal where it lies, and read in [`coop_open_refusal`]'s frame and by the
+/// door that tells of an open it does not make (`crate::device_requires`).
+pub(crate) fn endpoint_code(why: &wz_capi_coop::Refusal) -> ZResult {
     use wz_capi_coop::Refusal;
     use wz_session_core::transport_refusal::LinkOpenError;
     match *why {

@@ -49,7 +49,10 @@ use std::cell::Cell;
 use std::ffi::{c_char, c_void, CStr};
 use wz_host_sync::{Mutex, MutexGuard};
 
-use wz_app_frame::segment_sender::{Rollover, SegmentSender, Split, SplitError};
+use wz_app_frame::segment_sender::{Refusal, Rollover, SegmentSender, Split, SplitError};
+use wz_session_core::bounded::{heap_box, CapacityFull};
+use wz_session_core::text_out::Pieces;
+use wz_session_core::try_sentence;
 
 use crate::abi::{
     z_loaned_publisher_t, z_moved_bytes_t, z_owned_bytes_t, z_owned_string_t, Handle,
@@ -57,8 +60,10 @@ use crate::abi::{
 use crate::ffi::guarded;
 use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::publisher::{put_answering, z_publisher_put_options_default, z_publisher_put_options_t};
-use crate::result::{publish_refusal, ZResult, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
-use crate::string::{clear_refusal, write_refusal};
+use crate::result::{
+    publish_refusal, ZResult, WZ_CAPI_C_E_FULL, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK,
+};
+use crate::string::{clear_refusal, give_refusal};
 use crate::timestamp::z_timestamp_t;
 
 /// What a sender does after the message that carried the largest transfer number.
@@ -122,11 +127,28 @@ impl wz_capi_c_owned_segment_sender_t {
         }
     }
 
-    fn adopt(sender: SegmentSender) -> Self {
-        Self {
-            handle: Box::into_raw(Box::new(Mutex::new(sender))) as Handle,
-        }
+    /// The owned handle of `sender`, or the refusal of a heap with no room to keep it.
+    fn adopt(sender: SegmentSender) -> Result<Self, CapacityFull<()>> {
+        let held = heap_box(|| Mutex::new(sender))?;
+        Ok(Self {
+            handle: Box::into_raw(held) as Handle,
+        })
     }
+}
+
+/// Tell why a call was refused, in the refusal's words, and answer its code: `code`, or
+/// `WZ_CAPI_C_E_FULL` where it was the heap's refusal, which says nothing of what the caller wrote.
+///
+/// # Safety
+/// `refusal` is null or writable, and holds nothing that is owed a drop.
+unsafe fn refuse(refusal: *mut z_owned_string_t, why: &Refusal, code: ZResult) -> ZResult {
+    if why.is_no_room() {
+        return WZ_CAPI_C_E_FULL;
+    }
+    let words: &dyn Pieces = why;
+    // SAFETY: the caller's contract.
+    unsafe { give_refusal(refusal, try_sentence![words]) };
+    code
 }
 
 /// The sender behind a loaned handle.
@@ -184,8 +206,9 @@ unsafe fn message_arg<'a>(message: *const u8, len: usize) -> &'a [u8] {
 ///
 /// Returns `Z_ENULL` for a null `this_`, `profile_json` or `values_json`,
 /// `Z_EINVAL` for text that is not UTF-8 or a `rollover` this library does not
-/// know, `Z_EPARSE` for a profile or values text that is refused, and `Z_OK`
-/// otherwise.
+/// know, `Z_EPARSE` for a profile or values text that is refused,
+/// `WZ_CAPI_C_E_FULL` when the heap has no room for the sender, and `Z_OK`
+/// otherwise. A reason the heap has no room for is not told.
 ///
 /// # Safety
 /// `this_` writable; `profile_json` and `values_json` NUL-terminated C strings;
@@ -221,18 +244,17 @@ pub unsafe extern "C" fn wz_capi_c_segment_sender_new(
             WZ_CAPI_C_SEGMENT_ROLLOVER_RESTART => Rollover::Restart,
             _ => return Z_EINVAL,
         };
-        match SegmentSender::new(profile, values, first_transfer, rollover) {
-            Ok(sender) => {
-                // SAFETY: checked non-null above.
-                unsafe { *this_ = wz_capi_c_owned_segment_sender_t::adopt(sender) };
-                Z_OK
-            }
-            Err(why) => {
-                // SAFETY: the caller's contract.
-                unsafe { write_refusal(refusal, &why.to_string()) };
-                Z_EPARSE
-            }
-        }
+        let sender = match SegmentSender::new(profile, values, first_transfer, rollover) {
+            Ok(sender) => sender,
+            // SAFETY: the caller's contract.
+            Err(why) => return unsafe { refuse(refusal, &why, Z_EPARSE) },
+        };
+        let Ok(owned) = wz_capi_c_owned_segment_sender_t::adopt(sender) else {
+            return WZ_CAPI_C_E_FULL;
+        };
+        // SAFETY: checked non-null above.
+        unsafe { *this_ = owned };
+        Z_OK
     })
 }
 
@@ -297,8 +319,7 @@ unsafe fn split_reporting(
         ),
         Err(SplitError::Refused(why)) => {
             // SAFETY: the caller's contract.
-            unsafe { write_refusal(refusal, &why.to_string()) };
-            return Z_EINVAL;
+            return unsafe { refuse(refusal, &why, Z_EINVAL) };
         }
         Err(SplitError::Emit {
             error,
@@ -306,17 +327,19 @@ unsafe fn split_reporting(
             sent,
             pieces,
         }) => {
+            let told = try_sentence![
+                "piece ",
+                sent.saturating_add(1),
+                " of ",
+                pieces,
+                " of transfer ",
+                transfer,
+                " was not sent (code ",
+                error,
+                "); the transfer number is used"
+            ];
             // SAFETY: the caller's contract.
-            unsafe {
-                write_refusal(
-                    refusal,
-                    &format!(
-                        "piece {} of {pieces} of transfer {transfer} was not sent (code \
-                         {error}); the transfer number is used",
-                        sent + 1
-                    ),
-                )
-            };
+            unsafe { give_refusal(refusal, told) };
             (
                 error,
                 wz_capi_c_segment_result_t {
@@ -343,7 +366,8 @@ unsafe fn split_reporting(
 ///
 /// Returns `Z_OK` when every piece was put; `Z_EINVAL` when the message was
 /// refused before any piece (`refusal` says why, and no transfer number was
-/// used); the code of the put that failed, after `result.sent` pieces, when one
+/// used), and `WZ_CAPI_C_E_FULL` when it was the heap that had no room for its
+/// pieces; the code of the put that failed, after `result.sent` pieces, when one
 /// did (the transfer number is used); the code of the first piece a peer missed
 /// that another took, every piece having been put; `Z_ENULL` for a null sender, publisher, or
 /// message with a length.
@@ -434,7 +458,8 @@ pub unsafe extern "C" fn wz_capi_c_segment_sender_put(
 ///
 /// Returns `Z_OK` when `emit` accepted every piece; `Z_EINVAL` when the message
 /// was refused before any piece (`refusal` says why, and no transfer number was
-/// used); what `emit` returned, after `result.sent` pieces, when it returned
+/// used), and `WZ_CAPI_C_E_FULL` when it was the heap that had no room for its
+/// pieces; what `emit` returned, after `result.sent` pieces, when it returned
 /// anything but `Z_OK` (the transfer number is used); `Z_ENULL` for a null sender
 /// or `emit`, or a null message with a length.
 ///
@@ -579,4 +604,125 @@ pub unsafe extern "C" fn wz_capi_c_internal_segment_sender_check(
 ) -> bool {
     // SAFETY: the caller's contract.
     !this_.is_null() && !unsafe { (*this_).handle }.is_null()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ptr::null_mut;
+
+    use wz_host_test_support::heap_count::refused_at;
+
+    use super::*;
+    use crate::string::{null_string, z_string_drop, z_string_loan};
+
+    /// A made-up profile, unlike any deployed header.
+    const PROFILE: &CStr = cr#"{"name":"made-up","segments":{"fields":[
+        {"name":"origin","bytes":2}, {"name":"number","bytes":1},
+        {"name":"size","bytes":3,"order":"little"}, {"name":"at","bytes":3,"order":"little"}],
+        "stream":["origin"],"transfer":"number","total":"size","offset":"at","total_max":1024}}"#;
+
+    /// The sender the door makes of `profile` and its code, handed `refusal`.
+    fn made(
+        profile: &CStr,
+        refusal: *mut z_owned_string_t,
+    ) -> (wz_capi_c_owned_segment_sender_t, ZResult) {
+        let mut this = wz_capi_c_owned_segment_sender_t::null_value();
+        // SAFETY: a local and texts that outlive the call.
+        let code = unsafe {
+            wz_capi_c_segment_sender_new(
+                &mut this,
+                profile.as_ptr(),
+                cr#"{"origin":513}"#.as_ptr(),
+                1,
+                WZ_CAPI_C_SEGMENT_ROLLOVER_REFUSE,
+                refusal,
+            )
+        };
+        (this, code)
+    }
+
+    fn let_go(mut this: wz_capi_c_owned_segment_sender_t) {
+        // SAFETY: a sender of the test's or the null one, let go of once.
+        unsafe { wz_capi_c_segment_sender_drop(core::ptr::from_mut(&mut this).cast()) };
+    }
+
+    /// `door`, handed a refusal's slot, answers `code` and tells why where it is not `Z_OK`; with
+    /// each allocation it asks for refused alone it tells no reason, and answers that code or that
+    /// there is no memory. How many it asks for.
+    fn each_refused(code: ZResult, door: impl Fn(*mut z_owned_string_t) -> ZResult) -> usize {
+        for given in 0.. {
+            let mut refusal = null_string();
+            let (answer, reached) = refused_at(given, || door(&mut refusal));
+            // SAFETY: a local slot, null or holding a string the door made, let go of once.
+            let told = unsafe {
+                let told = crate::string::loaned_string_bytes(z_string_loan(&refusal)).is_some();
+                z_string_drop(core::ptr::from_mut(&mut refusal).cast());
+                told
+            };
+            if !reached {
+                assert_eq!((answer, told), (code, code != Z_OK));
+                return given;
+            }
+            assert!(
+                answer == WZ_CAPI_C_E_FULL || (code != Z_OK && answer == code),
+                "allocation {given}: {answer}"
+            );
+            assert!(!told, "allocation {given}");
+        }
+        unreachable!("a call asks for a bounded number of blocks")
+    }
+
+    /// The maker answers a full heap with nothing made, whether it is the sender, what is read of
+    /// the texts or the reason of a refused one that finds no room. Turned red by a sender or a
+    /// reason whose place ends the program, and by a full heap answered as a text refused.
+    #[test]
+    fn a_full_heap_is_answered_by_the_maker() {
+        let taken = each_refused(Z_OK, |refusal| {
+            let (this, code) = made(PROFILE, refusal);
+            assert_eq!(this.handle.is_null(), code != Z_OK);
+            let_go(this);
+            code
+        });
+        assert!(taken > 1, "the sender and what it reads: {taken}");
+        let taken = each_refused(Z_EPARSE, |refusal| {
+            let (this, code) = made(c"{}", refusal);
+            assert!(this.handle.is_null());
+            code
+        });
+        assert!(taken > 0, "the reason is told");
+    }
+
+    unsafe extern "C" fn refuse_piece(_: *mut c_void, _: *const u8, _: usize) -> ZResult {
+        Z_ENULL
+    }
+
+    /// A message refused, and one whose piece is not taken, keep their code where the heap has no
+    /// room for the reason, which is then not told. Turned red by a reason whose text ends the
+    /// program.
+    #[test]
+    fn a_split_the_heap_has_no_room_to_explain_answers_its_code() {
+        let (this, code) = made(PROFILE, null_mut());
+        assert_eq!(code, Z_OK);
+        let sender = core::ptr::from_ref(&this).cast::<wz_capi_c_loaned_segment_sender_t>();
+        for (chunk_bytes, code) in [(0, Z_EINVAL), (2, Z_ENULL)] {
+            let taken = each_refused(code, |refusal| {
+                // SAFETY: the sender stands for the test, and the message for the call.
+                unsafe {
+                    assert_eq!(wz_capi_c_segment_sender_set(sender, 1), Z_OK);
+                    wz_capi_c_segment_sender_split(
+                        sender,
+                        b"abcd".as_ptr(),
+                        4,
+                        chunk_bytes,
+                        Some(refuse_piece),
+                        null_mut(),
+                        null_mut(),
+                        refusal,
+                    )
+                }
+            });
+            assert!(taken > 0, "the reason is told");
+        }
+        let_go(this);
+    }
 }

@@ -1325,6 +1325,8 @@ mod tests {
             ends: Mutex<[Option<(usize, zext_link_t)>; 2]>,
             /// The transports' own statement of what every group datagram is handed in with.
             facts: zext_datagram_facts_t,
+            /// How many datagrams the nodes' stacks took.
+            sent: AtomicUsize,
         }
 
         /// What a node's transport is called with.
@@ -1379,6 +1381,7 @@ mod tests {
                 };
                 assert_eq!(taken, Z_OK, "the far node's link takes the datagram");
             }
+            side.wire.sent.fetch_add(1, Ordering::SeqCst);
             // SAFETY: the session's out-parameter for the call.
             unsafe { *written = len };
             ZEXT_LINK_OK
@@ -1482,6 +1485,30 @@ mod tests {
             assert_eq!(engine_held(handle).step_once(0), Ok(()));
         }
 
+        /// What `session` answers a put on the key the tests speak on.
+        fn put(session: &z_owned_session_t) -> ZResult {
+            // SAFETY: every pointer is to a live value of this frame or the test's open session, and
+            // the put consumes the payload.
+            unsafe {
+                let mut key: z_view_keyexpr_t = core::mem::zeroed();
+                assert_eq!(z_view_keyexpr_from_str(&mut key, c"demo/a".as_ptr()), Z_OK);
+                let mut payload = z_moved_bytes_t {
+                    _this: z_owned_bytes_t::null_value(),
+                };
+                let bytes = &mut payload._this;
+                assert_eq!(
+                    crate::bytes::z_bytes_copy_from_buf(bytes, b"v".as_ptr(), 1),
+                    Z_OK
+                );
+                z_put(
+                    z_session_loan(session),
+                    z_view_keyexpr_loan(&key),
+                    &mut payload,
+                    core::ptr::null(),
+                )
+            }
+        }
+
         /// Whether two nodes that join the group `locator` names over transports stating `facts`
         /// open, and how many samples of one put on the second the first hears.
         fn spoken(facts: zext_datagram_facts_t, by: By, locator: &CStr) -> Result<usize, ZResult> {
@@ -1519,23 +1546,7 @@ mod tests {
                 for _ in 0..4 {
                     nodes.iter().for_each(step);
                 }
-                let mut payload = z_moved_bytes_t {
-                    _this: z_owned_bytes_t::null_value(),
-                };
-                let bytes = &mut payload._this;
-                assert_eq!(
-                    crate::bytes::z_bytes_copy_from_buf(bytes, b"v".as_ptr(), 1),
-                    Z_OK
-                );
-                assert_eq!(
-                    z_put(
-                        z_session_loan(&nodes[1]),
-                        z_view_keyexpr_loan(&key),
-                        &mut payload,
-                        core::ptr::null(),
-                    ),
-                    Z_OK
-                );
+                assert_eq!(put(&nodes[1]), Z_OK);
                 for _ in 0..4 {
                     nodes.iter().for_each(step);
                 }
@@ -1572,6 +1583,72 @@ mod tests {
                     let case = format!("{by:?}, facts {facts}");
                     assert_eq!(spoken(facts, by, NAMED), Ok(1), "CONTROL: {case}");
                     assert_eq!(spoken(facts, by, UNNAMED), Ok(1), "{case}");
+                }
+            }
+        }
+
+        /// A put on a session whose one group's link its program told closed is answered as its
+        /// `send-without-link` says: `Z_OK` under `accept`, and the failed send zenoh-pico's put
+        /// answers (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`)
+        /// under `refuse` and in a session that states none. CONTROL: the put before the loss is
+        /// handed to the program's stack, and none after it is. Turned red by a lost group that tells
+        /// its loss whatever the session states.
+        #[cfg(feature = "config-policy")]
+        #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the open reads the host's clock and entropy, which the interpreter does not have"
+        )]
+        fn a_put_on_a_lost_group_is_answered_as_the_session_states() {
+            use crate::result::Z_ERR_TRANSPORT_TX_FAILED;
+
+            for (stated, told) in [
+                (None, Z_ERR_TRANSPORT_TX_FAILED),
+                (Some(c"refuse"), Z_ERR_TRANSPORT_TX_FAILED),
+                (Some(c"accept"), Z_OK),
+            ] {
+                let wire = Arc::new(Wire::default());
+                let transport = transport_on(&wire, 0);
+                let mut member = joined_as(transport, By::Listen, NAMED, |config| {
+                    let Some(value) = stated else {
+                        return;
+                    };
+                    // SAFETY: the open's own config and two C strings.
+                    let kept = unsafe {
+                        crate::config_policy::zext_config_set_policy(
+                            config,
+                            c"send-without-link".as_ptr(),
+                            value.as_ptr(),
+                        )
+                    };
+                    assert_eq!(kept, Z_OK, "a test build's domain holds {value:?}");
+                })
+                .expect("the member joins");
+                for _ in 0..4 {
+                    step(&member);
+                }
+                let sent = || wire.sent.load(Ordering::SeqCst);
+                let before = sent();
+                assert_eq!(put(&member), Z_OK, "CONTROL: {stated:?}");
+                assert_eq!(sent(), before + 1, "CONTROL: the group took the put");
+                let (_, link) = wire.ends.lock().unwrap()[0].expect("the member joined");
+                // SAFETY: the test's live transport.
+                let lost = unsafe {
+                    zext_transport_event(
+                        zext_transport_loan(transport),
+                        link,
+                        ZEXT_LINK_EVENT_CLOSED,
+                    )
+                };
+                assert_eq!(lost, Z_OK, "the transport takes the loss");
+                for _ in 0..2 {
+                    assert_eq!(put(&member), told, "{stated:?}");
+                }
+                assert_eq!(sent(), before + 1, "CONTROL: nothing left");
+                // SAFETY: the session and the program's own reference, each dropped once.
+                unsafe {
+                    z_session_drop(z_session_move(&mut member));
+                    zext_transport_drop(zext_transport_move(transport));
                 }
             }
         }

@@ -718,7 +718,7 @@ impl ZephyrUdpSocket {
         let _ = unsafe { poll(&mut pfd, 1, timeout_ms) };
     }
 
-    /// Whether [`Self::recv_waiting`] can wait: a blocking read of this socket gives up after
+    /// Whether `Self::recv_waiting` can wait: a blocking read of this socket gives up after
     /// `SERVICE_WAIT_MS`.
     pub fn times_out(&self) -> bool {
         self.times_out

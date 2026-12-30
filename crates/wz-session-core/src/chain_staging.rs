@@ -201,6 +201,13 @@ pub trait ChainStaging<const SLOTS: usize, const CAP: usize> {
     /// The bytes staged into `chain` so far, in arrival order.
     fn bytes<'a>(&'a self, chain: &'a Self::Chain) -> &'a [u8];
 
+    /// [`Self::bytes`], to write them anew where they lie: what a holder that keeps something other
+    /// than a message in a chain's buffer reads and writes it by. The provided answer is none, for
+    /// an arena no such holder borrows of.
+    fn bytes_mut<'a>(&'a mut self, _chain: &'a mut Self::Chain) -> &'a mut [u8] {
+        &mut []
+    }
+
     /// Whether [`Self::append`] of `len` more bytes to `chain` would be
     /// accepted, asked without staging anything.
     ///
@@ -450,6 +457,10 @@ impl<const SLOTS: usize, const CAP: usize> ChainStaging<SLOTS, CAP> for HeapStag
         &chain.buf
     }
 
+    fn bytes_mut<'a>(&'a mut self, chain: &'a mut Self::Chain) -> &'a mut [u8] {
+        &mut chain.buf
+    }
+
     fn buf<'a>(
         &'a mut self,
         chain: &'a mut Self::Chain,
@@ -521,19 +532,42 @@ pub struct LentStaging<const SLOTS: usize, const CAP: usize, F: CellFlag = Cell<
     /// The most chains open at once: at most `SLOTS`, or what the peers that share the staging hold
     /// together ([`Self::shared`]).
     chains: usize,
-    /// The longest chain: a buffer's length, at most `CAP`.
+    /// The longest chain: a buffer's length, at most `CAP` and [`ChainLen::MOST`].
     capacity: usize,
     /// The chains refused a buffer ([`Self::refused`]).
     refused: u64,
 }
 
+/// A length within a chain of a [`LentStaging`], which takes none longer than [`Self::MOST`]: half
+/// a word where a word is of 64 bits, so the two a chain's handle holds are one. Made of a length
+/// it holds whole or not at all ([`Self::of`]).
+#[derive(Clone, Copy)]
+struct ChainLen(u32);
+
+const _: () = assert!(usize::BITS >= u32::BITS, "a chain's length is a length");
+
+impl ChainLen {
+    const NONE: Self = Self(0);
+    const MOST: usize = u32::MAX as usize;
+
+    fn of(len: usize) -> Result<Self, StagingError> {
+        u32::try_from(len)
+            .map(Self)
+            .map_err(|_| StagingError::ChainCapExceeded)
+    }
+
+    const fn get(self) -> usize {
+        self.0 as usize
+    }
+}
+
 /// One chain's staging in a [`LentStaging`]: its buffer, and how much of it is staged.
 pub struct LentChain<F: CellFlag = Cell<bool>> {
     buf: ByteBuf<F>,
-    len: usize,
+    len: ChainLen,
     /// Bytes handed out by the most recent [`ChainStaging::buf`] and not yet resolved by
     /// [`ChainStaging::commit`].
-    reserved: usize,
+    reserved: ChainLen,
 }
 
 impl<const SLOTS: usize, const CAP: usize, F: CellFlag> LentStaging<SLOTS, CAP, F> {
@@ -578,7 +612,7 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> LentStaging<SLOTS, CAP, 
             cells: Some(*cells),
             held: 0,
             chains,
-            capacity: cells.size().min(CAP),
+            capacity: cells.size().min(CAP).min(ChainLen::MOST),
             refused: 0,
         }
     }
@@ -619,8 +653,8 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> LentStaging<SLOTS, CAP, 
         self.held = self.held.wrapping_add(1);
         Some(LentChain {
             buf,
-            len: 0,
-            reserved: 0,
+            len: ChainLen::NONE,
+            reserved: ChainLen::NONE,
         })
     }
 }
@@ -667,6 +701,8 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> ChainStaging<SLOTS, CAP>
         chain: &mut Self::Chain,
         payload: &[u8],
     ) -> Result<(), StagingError> {
+        let start = chain.len.get();
+        let end = ChainLen::of(start.saturating_add(payload.len()))?;
         // `fits` held the end to the capacity, which is at most the buffer's length; the buffer's
         // own bound is still read, so no byte lands past it whatever was asked. The place is taken
         // as the payload's own length past the staged end, so the copy's length check is one the
@@ -675,16 +711,16 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> ChainStaging<SLOTS, CAP>
         let into = chain
             .buf
             .as_mut_slice()
-            .get_mut(chain.len..)
+            .get_mut(start..)
             .and_then(|rest| rest.get_mut(..payload.len()))
             .ok_or(StagingError::ChainCapExceeded)?;
         into.copy_from_slice(payload);
-        chain.len = chain.len.saturating_add(payload.len());
+        chain.len = end;
         Ok(())
     }
 
     fn staged_len(&self, chain: &Self::Chain) -> usize {
-        chain.len
+        chain.len.get()
     }
 
     /// The chain's buffer, taken out of the staging with what was staged in it: the chain's place
@@ -692,16 +728,23 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> ChainStaging<SLOTS, CAP>
     /// drops it, so a chain started meanwhile claims another buffer of the table.
     fn keep(&mut self, chain: Self::Chain) -> Result<KeptBytes<F>, Self::Chain> {
         self.held = self.held.saturating_sub(1);
-        Ok(KeptBytes::of(chain.buf, chain.len))
+        Ok(KeptBytes::of(chain.buf, chain.len.get()))
     }
 
     fn bytes<'a>(&'a self, chain: &'a Self::Chain) -> &'a [u8] {
-        chain.buf.as_slice().get(..chain.len).unwrap_or_default()
+        let staged = chain.buf.as_slice().get(..chain.len.get());
+        staged.unwrap_or_default()
+    }
+
+    fn bytes_mut<'a>(&'a mut self, chain: &'a mut Self::Chain) -> &'a mut [u8] {
+        let staged = chain.buf.as_mut_slice().get_mut(..chain.len.get());
+        staged.unwrap_or_default()
     }
 
     fn fits(&self, chain: &Self::Chain, len: usize) -> bool {
         chain
             .len
+            .get()
             .checked_add(len)
             .is_some_and(|total| total <= self.capacity)
     }
@@ -714,24 +757,26 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> ChainStaging<SLOTS, CAP>
         if !self.fits(chain, want) {
             return Err(StagingError::ChainCapExceeded);
         }
-        let end = chain.len.wrapping_add(want);
+        let reserved = ChainLen::of(want)?;
+        let start = chain.len.get();
+        let end = start.wrapping_add(want);
         let lent = chain
             .buf
             .as_mut_slice()
-            .get_mut(chain.len..end)
+            .get_mut(start..end)
             .ok_or(StagingError::ChainCapExceeded)?;
-        chain.reserved = want;
+        chain.reserved = reserved;
         Ok(lent)
     }
 
     fn commit(&mut self, chain: &mut Self::Chain, filled: usize) -> Result<(), StagingError> {
-        if filled > chain.reserved {
+        if filled > chain.reserved.get() {
             return Err(StagingError::ChainCapExceeded);
         }
         // The buffer never grew for the reservation, so what was filled is what the chain gains.
         // What was filled is at most what was reserved, which `fits` held to the capacity.
-        chain.len = chain.len.wrapping_add(filled);
-        chain.reserved = 0;
+        chain.len = ChainLen::of(chain.len.get().wrapping_add(filled))?;
+        chain.reserved = ChainLen::NONE;
         Ok(())
     }
 
@@ -919,6 +964,10 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> ChainStaging<SLOTS, CAP>
         chain.buf.as_slice()
     }
 
+    fn bytes_mut<'a>(&'a mut self, chain: &'a mut Self::Chain) -> &'a mut [u8] {
+        chain.buf.as_mut_slice()
+    }
+
     fn fits(&self, chain: &Self::Chain, len: usize) -> bool {
         chain
             .buf
@@ -1071,5 +1120,26 @@ impl<const SLOTS: usize, const CAP: usize> ChainStaging<SLOTS, CAP> for VecStagi
     fn lend(&mut self, chain: Self::Chain) -> Result<crate::link::RxBytes, Self::Chain> {
         self.outstanding = self.outstanding.saturating_sub(1);
         Ok(crate::link::RxBytes::lend(chain.buf))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A chain's length is read back as it was made, up to the longest, and one past that is
+    /// refused rather than cut. Turned red by a length made with a cast (`ChainLen::of`).
+    #[test]
+    fn a_length_a_chain_cannot_hold_is_refused() {
+        for len in [0, 1, 0x1_0000, ChainLen::MOST] {
+            assert_eq!(ChainLen::of(len).map(ChainLen::get), Ok(len));
+        }
+        #[cfg(target_pointer_width = "64")]
+        for past in [ChainLen::MOST + 1, usize::MAX] {
+            assert_eq!(
+                ChainLen::of(past).map(ChainLen::get),
+                Err(StagingError::ChainCapExceeded)
+            );
+        }
     }
 }

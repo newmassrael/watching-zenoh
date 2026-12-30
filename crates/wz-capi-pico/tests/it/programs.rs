@@ -50,6 +50,12 @@ fn programs() -> usize {
 /// share is memory taken whole, so it is not the build's count, which a host's pages alone hold.
 const HELD_BY_A_PROGRAM: usize = 18;
 
+/// The most queries one test of `files/` keeps at once past its program's own: the caches of
+/// `advanced_subscriber_many_publishers` keep one of each publisher before they answer any, as many as
+/// the gets a session has out. Beside the programs' share, not in it, so a host of few threads holds
+/// them as one of many does.
+pub(crate) const QUERIES_OF_ONE_TEST: usize = 300;
+
 /// The payload bytes one test's program holds at most, which an open that states none asks: 256 blocks
 /// of 64 bytes, 32 of 1,040 and 20 of the largest message with its key and its head.
 const PAYLOAD_BY_A_PROGRAM: usize = {
@@ -291,7 +297,8 @@ fn admit_programs(these: usize) -> Permit<'static> {
 /// to fail on a pool it does not find, so it ends the process before any runs, with the code.
 extern "C" fn reserve_the_programs_share() {
     let programs = programs().max(programs_of(MOST_SESSIONS));
-    let counts = share(programs + SPARED);
+    let mut counts = share(programs + SPARED);
+    counts.queries = counts.queries.saturating_add(QUERIES_OF_ONE_TEST);
     // SAFETY: `counts` is a live struct of this build's size, `struct_size` first.
     let code = unsafe { zext_object_pool_reserve(&counts) };
     if code != Z_OK {

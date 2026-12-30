@@ -80,6 +80,25 @@ const _: () = assert!(PROGRAM_SENDER > NAMED_SENDER | (1 << 62));
 #[cfg(wz_keeps_puts)]
 pub(super) const KEPT_PUTS: u64 = (u32::MAX as u64) << 32;
 
+/// The names of a router's offers to a face (`Offer::chain_sender`) stand past those of the answers'
+/// sends and are neither the kept puts' nor one that comes back, and each names every message of its
+/// lane.
+#[cfg(feature = "router")]
+const _: () = {
+    use wz_router_core::face_io::Offer;
+    use wz_session_core::tx_deadline::{answer_sender, same_sender, MANY_MESSAGES};
+    let (data, control) = (
+        Offer::DataAgain.chain_sender(),
+        Offer::ControlAgain.chain_sender(),
+    );
+    assert!(data > answer_sender(u32::MAX) && control > data);
+    assert!(data & control & MANY_MESSAGES != 0 && !same_sender(data, control));
+    #[cfg(wz_keeps_puts)]
+    assert!(data > KEPT_PUTS);
+    #[cfg(any(feature = "replay-cache", wz_keeps_puts))]
+    assert!(control < COMES_BACK_FIRST);
+};
+
 /// Past the names of the answers' sends and before those of the puts that come back, and of many
 /// messages, so a chain kept under it is told by its bytes.
 #[cfg(wz_keeps_puts)]
@@ -100,7 +119,7 @@ pub(super) const fn names_one_back(sender: u64) -> bool {
 /// Whether `sender` names a send whose thread waits for its link's room itself and comes back as soon
 /// as there is some (`Session::until_room`), which ends its chain whatever the session's reader does:
 /// one the count or a plan's leg named. The names past those are of senders that wait for no room:
-/// the program's of a session it drives, an answer's, and those that come back.
+/// the program's of a session it drives, an answer's, the router's, and those that come back.
 #[cfg(wz_place_waits)]
 pub(super) fn waits_itself(sender: u64) -> bool {
     sender != 0 && sender < PROGRAM_SENDER
@@ -196,6 +215,9 @@ pub(super) struct SendWait {
     /// Whether a face's link took the message on any pass.
     #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
     took: core::cell::Cell<bool>,
+    /// Whether it was dropped on every face as one, not each link asked ([`Self::dropped_as_one`]).
+    #[cfg(wz_drops_whole)]
+    as_one: core::cell::Cell<bool>,
     /// Whether every link is owed the message, as one that may not be dropped is
     /// ([`Self::owed`]).
     #[cfg(all(feature = "push", wz_send_legs, not(wz_dial_alone)))]
@@ -485,6 +507,8 @@ impl SendWait {
             left: core::cell::Cell::new(false),
             #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
             took: core::cell::Cell::new(false),
+            #[cfg(wz_drops_whole)]
+            as_one: core::cell::Cell::new(false),
             #[cfg(all(feature = "push", wz_send_legs, not(wz_dial_alone)))]
             owes: !droppable,
             #[cfg(all(feature = "push", wz_send_legs, not(wz_dial_alone)))]
@@ -689,6 +713,13 @@ impl SendWait {
         !drops
     }
 
+    /// The session's router sent the message as it routed it, and a link of a face took it where
+    /// `took`.
+    #[cfg(feature = "router")]
+    pub(super) fn routed(&self, took: bool) {
+        self.took.set(self.took.get() || took);
+    }
+
     /// Wait as a `first` message, one sent block-first: a link with no room keeps the one that asks
     /// first and lets its sender go on, so a send still waiting has another of its priority before
     /// it, and waits for that one's place as long as a message that may be dropped does
@@ -724,6 +755,27 @@ impl SendWait {
         #[cfg(not(wz_send_waits))]
         let drops = false;
         drops
+    }
+
+    /// The put is dropped on every face behind a send on one of them
+    /// (`held-publish-drop = every-face`), the links not asked for room each.
+    #[cfg(wz_drops_whole)]
+    pub(super) fn drop_as_one(&self) {
+        self.as_one.set(true);
+    }
+
+    /// Whether the put was dropped so ([`Self::drop_as_one`]): no link counted it, and its caller
+    /// alone is told.
+    #[cfg(all(feature = "push", any(wz_face_places, wz_send_lock)))]
+    pub(super) fn dropped_as_one(&self) -> bool {
+        #[cfg(wz_drops_whole)]
+        {
+            self.as_one.get()
+        }
+        #[cfg(not(wz_drops_whole))]
+        {
+            false
+        }
     }
 
     /// Wait as a message sent to every face of its set or to none: the first link whose own wait
@@ -1069,7 +1121,7 @@ impl SendWait {
 
     /// What the message's send answers its caller once its passes are done, `outcome` being what
     /// they came to: a drop on a face behind another sender that the queue profile tells
-    /// (`FanoutError::HeldConduit`), a group whose link was lost (`FanoutError::LinkLost`), a
+    /// (`FanoutError::HeldConduit`, which a peer's put goes on past, `Session::past_its_drop`), a group whose link was lost (`FanoutError::LinkLost`), a
     /// face whose wait for room was spent (`FanoutError::Expired`), whose link refused the send
     /// (`FanoutError::ExceedsCapacity`, `leg_failure`) or had no room for a sender that waits for
     /// none (`FanoutError::NoRoom`). A message every face is owed ([`Self::owed`]) that a standing
@@ -1165,12 +1217,16 @@ impl SendWait {
 /// What a put's legs on the groups' rows came to: the failure of the last group that failed, else
 /// `Ok(0)`, and whether a group took the put, its link open and the send answered without a
 /// failure. A group's own queue drops for want of room as it judges and answers as one that took
-/// the put, as a face's link does.
+/// the put, as a face's link does; the put's report alone reads the drop.
 #[cfg(feature = "group")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct GroupsSent {
     outcome: Result<usize, FanoutError>,
     pub(super) took: bool,
+    /// Whether one group's row's send was dropped for want of room with its caller told nothing
+    /// (`Self::dropped_where`).
+    #[cfg(wz_write_reports)]
+    dropped: bool,
 }
 
 #[cfg(feature = "group")]
@@ -1179,11 +1235,25 @@ impl GroupsSent {
     pub(super) const NONE: Self = Self {
         outcome: Ok(0),
         took: false,
+        #[cfg(wz_write_reports)]
+        dropped: false,
     };
 
     /// One group's row's send of the put: what it came to, and whether the group took it.
     pub(super) const fn row(outcome: Result<usize, FanoutError>, took: bool) -> Self {
-        Self { outcome, took }
+        Self {
+            outcome,
+            took,
+            #[cfg(wz_write_reports)]
+            dropped: false,
+        }
+    }
+
+    /// This row's send, which the group `dropped` for want of room or not, whatever it answers its
+    /// caller.
+    #[cfg(wz_write_reports)]
+    pub(super) const fn dropped_where(self, dropped: bool) -> Self {
+        Self { dropped, ..self }
     }
 
     /// Whether a group's send of the put failed.
@@ -1215,6 +1285,9 @@ impl GroupsSent {
     /// What one group's row's send of the put reads as in the put's report of its sends.
     #[cfg(wz_write_reports)]
     pub(super) fn link_outcome(&self) -> super::link_report::LinkOutcome {
+        if self.dropped {
+            return super::link_report::LinkOutcome::Dropped;
+        }
         super::link_report::of_leg(self.took, self.outcome.err())
     }
 
@@ -2794,7 +2867,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the sends of this side's program, and a get there for its Final, for as long as they keep
     /// the link full.
     #[cfg(all(wz_behind_waiters, feature = "queryable"))]
-    fn owed_first(&self, at: usize) -> bool {
+    pub(super) fn owed_first(&self, at: usize) -> bool {
         self.face_owes(at)
     }
 
@@ -2852,7 +2925,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         any(wz_passes_over, wz_behind_waiters),
         not(all(wz_behind_waiters, feature = "queryable"))
     ))]
-    fn owed_first(&self, _at: usize) -> bool {
+    pub(super) fn owed_first(&self, _at: usize) -> bool {
         false
     }
 
@@ -3000,9 +3073,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.program_drives() || self.reads_here() || self.comes_back()
     }
 
-    /// Whether the caller of a droppable put that no link took is told of its drop: where the queue
-    /// profile tells it (`HeldDrop::tells`), and in a session its program drives, which waits for
-    /// no room and makes again what it was refused.
+    /// Whether a droppable put that no link took answers its drop, which a peer's then goes on past
+    /// (`Self::past_its_drop`): where the queue profile tells it (`HeldDrop::tells`), and in a session
+    /// its program drives, which waits for no room and makes again what it was refused.
     #[cfg(feature = "push")]
     pub(super) fn tells_drop(&self) -> bool {
         self.held_drop.tells() || self.program_drives()

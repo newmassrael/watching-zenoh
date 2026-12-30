@@ -25,7 +25,7 @@ use crate::credential_identity::canonical_zid;
 /// equality and hashing read only the meaningful prefix: a 4-byte zid and an
 /// 8-byte zid that happen to share a prefix are different identities, and two
 /// spellings of one zid, with its trailing zeros and without, are one
-/// ([`canonical_zid`](crate::credential_identity::canonical_zid)).
+/// ([`canonical_zid`]).
 #[derive(Clone, Copy)]
 pub struct EntityGlobalId {
     zid: [u8; 16],

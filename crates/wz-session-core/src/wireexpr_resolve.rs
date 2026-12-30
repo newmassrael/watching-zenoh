@@ -906,8 +906,8 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
         })
     }
 
-    /// This pair read as `reading` says of the build's key table ([`Self::with_key_table`]) and of
-    /// the dictionary, wherever the pair is given it: beside it ([`Self::with_shared`]) or beside
+    /// This pair read as `reading` says of the build's key table (`Self::with_key_table`) and of
+    /// the dictionary, wherever the pair is given it: beside it (`Self::with_shared`) or beside
     /// our own space given apart. For a reader that holds the link's reading as its receive told
     /// it, once the pair holds its dictionary.
     #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]

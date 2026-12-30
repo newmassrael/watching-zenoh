@@ -5,9 +5,9 @@
 //! thread, which every export that answers a negative code writes and one that succeeds leaves as it
 //! was.
 //!
-//! An export's answer is seen at its boundary ([`answered`]), where the code alone is known. What a
+//! An export's answer is seen at its boundary (`answered`), where the code alone is known. What a
 //! code does not say, the table that turned the refusal into that code says beside it
-//! ([`because`]): it is kept on the thread until the boundary that answers the code takes it.
+//! (`because`): it is kept on the thread until the boundary that answers the code takes it.
 //!
 //! The program's callback starts with no record, and what its thread had is put back once it
 //! returns ([`write_failure::in_callback`]), so a program reads the same whether a thread of the

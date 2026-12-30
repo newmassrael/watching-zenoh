@@ -213,7 +213,7 @@ struct RowWords<F> {
     far: F,
 }
 
-/// The words, and the places written, of the filters past the first ones ([`NEAR_ROWS`]): of
+/// The words, and the places written, of the filters past the first ones (`NEAR_ROWS`): of
 /// a session's verdicts ([`FilterVerdicts`]), or of its plain ways (`FilterWays`).
 #[repr(C)]
 pub struct FarWords {
@@ -235,7 +235,7 @@ impl FarWords {
     }
 }
 
-/// Where the words of the filters past the first ones ([`NEAR_ROWS`]) lie, each asked by its place
+/// Where the words of the filters past the first ones (`NEAR_ROWS`) lie, each asked by its place
 /// past the near ones: [`FarWords`], or a session's rows of its filters (`FilterRows`).
 pub trait FarPlaces {
     /// The word of the filter `past` places past the first ones, `None` past the filters.
@@ -444,7 +444,7 @@ impl<F: FarPlaces> FilterVerdicts<F> {
     }
 
     /// Whether a walk ([`Self::publish`]) writes the word of `filter`: always where a verdict was
-    /// `asked` for, and else where the filter is one of the first ([`NEAR_ROWS`]) or has its word.
+    /// `asked` for, and else where the filter is one of the first (`NEAR_ROWS`) or has its word.
     /// The words of the others lie on pages of their own, which the walk of a hold's let-go takes for
     /// no filter whose verdict nobody read yet: the first that asks for it has it judged.
     #[inline]

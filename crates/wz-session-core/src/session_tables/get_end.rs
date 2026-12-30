@@ -136,7 +136,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// its caller took: `ender`'s mark run on it first, then retired, its row handed back by value
     /// where no call of it runs; of a get no stop ended, the reply that it was cut short and what it
     /// held back, lent whole. A claim's get a call of which runs is not taken but left to that call
-    /// ([`Self::left_to_its_call`]). `None` once no get is left to take. The cursor moves past the
+    /// (`Self::left_to_its_call`). `None` once no get is left to take. The cursor moves past the
     /// get, so takes from cursor `0` until `None` take each such get once.
     // Out of line: every end of gets takes them out through this one body.
     #[inline(never)]

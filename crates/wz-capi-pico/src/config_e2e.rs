@@ -24,13 +24,17 @@ use wz_app_frame::e2e_receiver::{Receiver, Verdict};
 use wz_app_frame::e2e_stream_sender::{Rollover, SenderOptions, StreamSender};
 use wz_app_frame::message_catalog::{limits_lent, Catalog, HandleError, LentRows, Message};
 use wz_host_sync::Mutex;
+use wz_session_core::bounded::{heap_rows, push_heap_row, push_heap_text, CapacityFull};
+use wz_session_core::byte_cells::zeroed_bytes;
 use wz_session_core::frame_verdict::ProtectRefused;
+use wz_session_core::json5_rows::Refused;
+use wz_session_core::kept::Shared;
 use wz_session_core::sample::SampleKind;
 use wz_session_core::sink::{SampleJudge, SampleRef};
 
 use crate::result::{
     ZResult, ZEXT_ERR_NOT_FOUND, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE,
-    Z_ERR_NULL, Z_OK,
+    Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 
 /// The most sender slots a judge keeps: what the process's runtime lends one under the build's
@@ -53,24 +57,27 @@ pub(crate) struct E2eStatement {
 }
 
 impl E2eStatement {
-    /// The statement of `node` and the catalog's text `catalog`, or `None` for a catalog the
+    /// The statement of `node` and the catalog's text `catalog`, or the refusal of a catalog the
     /// catalog's reader refuses or a node it does not name, the member's path and the reason
-    /// logged.
-    pub(crate) fn read(node: &str, catalog: &str) -> Option<Self> {
+    /// logged, and of a heap with no room for the catalog.
+    pub(crate) fn read(node: &str, catalog: &str) -> Result<Self, Refused> {
         let rows = wz_session_core::process_limits::snapshot::take();
         let catalog = match Catalog::parse(catalog, limits_lent(LentRows::of(&rows))) {
             Ok(catalog) => catalog,
             Err(why) => {
                 wz_session_core::diag_error!("zext/e2e/catalog: {}", why);
-                return None;
+                return Err(match why.is_no_room() {
+                    true => Refused::NoRoom,
+                    false => Refused::Value,
+                });
             }
         };
         let Some(node_index) = catalog.node_index(node) else {
             // The node's own text, so the log takes no `Debug` form of a string.
             wz_session_core::diag_error!("zext/e2e/node: the catalog names no node {node}");
-            return None;
+            return Err(Refused::Value);
         };
-        Some(Self {
+        Ok(Self {
             catalog,
             node: node_index,
         })
@@ -135,7 +142,26 @@ fn refused(code: ZResult, message: usize, member: &str, why: &dyn core::fmt::Dis
 #[cold]
 #[inline(never)]
 fn handle_refused(message: usize, why: HandleError) -> ZResult {
-    refused(Z_ERR_CONFIG_INVALID_VALUE, message, "", &why)
+    let code = match why.is_no_room() {
+        true => Z_ERR_SYSTEM_OUT_OF_MEMORY,
+        false => Z_ERR_CONFIG_INVALID_VALUE,
+    };
+    refused(code, message, "", &why)
+}
+
+/// The code of a table the heap has no room for.
+fn no_room<T>(_: CapacityFull<T>) -> ZResult {
+    Z_ERR_SYSTEM_OUT_OF_MEMORY
+}
+
+/// `key` in a block of its own.
+fn key_copy(key: &str) -> Result<Box<str>, ZResult> {
+    // The room of exactly the key, so what the box keeps is the block taken here.
+    let mut copy = alloc::string::String::new();
+    copy.try_reserve_exact(key.len())
+        .map_err(|_| Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
+    push_heap_text(&mut copy, key).map_err(no_room)?;
+    Ok(copy.into_boxed_str())
 }
 
 /// The frame writer of a message the node publishes, and the room its frames are written in.
@@ -299,16 +325,34 @@ pub(crate) struct SessionE2e {
 }
 
 impl SessionE2e {
+    /// [`Self::make`]'s table, held by the session and by its engine, which asks it as its judge.
+    pub(crate) fn shared(
+        statement: &E2eStatement,
+        clock: E2eClock,
+    ) -> Result<Shared<Self>, ZResult> {
+        Shared::try_boxed(Self::make(statement, clock)?).map_err(|_| Z_ERR_SYSTEM_OUT_OF_MEMORY)
+    }
+
     /// The table of `statement`'s node, on `clock`. `ZEXT_ERR_UNSUPPORTED` for a protected message
-    /// of the node this form does not take ([`not_taken`]); `Z_ERR_CONFIG_INVALID_VALUE` for a frame
-    /// writer, a judge or a supervisor that is refused. Each refusal logs the message's path and
-    /// the reason.
+    /// of the node this form does not take ([`not_taken`]); `Z_ERR_SYSTEM_OUT_OF_MEMORY` where the
+    /// heap has no room for a part of it; `Z_ERR_CONFIG_INVALID_VALUE` for a frame writer, a judge
+    /// or a supervisor refused for another reason. Each refusal of a message's part logs its path
+    /// and the reason.
     pub(crate) fn make(statement: &E2eStatement, clock: E2eClock) -> Result<Self, ZResult> {
         let (catalog, node) = (&statement.catalog, statement.node);
-        let mut sends = Vec::new();
-        let mut receives = Vec::new();
+        // How many protected messages name the node in the list `named` picks.
+        let rows = |named: fn(&Message) -> &[usize]| {
+            let messages = catalog.messages().iter();
+            messages
+                .filter(|message| message.protection.is_some() && named(message).contains(&node))
+                .count()
+        };
+        let publishes = rows(|message| &message.publishers);
+        let subscribes = rows(|message| &message.subscribers);
+        let mut sends = heap_rows(publishes).map_err(no_room)?;
+        let mut receives = heap_rows(subscribes).map_err(no_room)?;
         #[cfg(feature = "e2e-supervision")]
-        let mut supervised = Vec::new();
+        let mut supervised = heap_rows(subscribes).map_err(no_room)?;
         #[cfg(feature = "e2e-supervision")]
         let mut value_cell = 0usize;
         for (index, message) in catalog.messages().iter().enumerate() {
@@ -339,14 +383,17 @@ impl SessionE2e {
                 let sender = catalog
                     .sender_under(&profile, index, node, options)
                     .map_err(|why| handle_refused(index, why))?;
-                sends.push(SendRow {
-                    key: message.key_expr.as_str().into(),
+                let row = SendRow {
+                    key: key_copy(&message.key_expr)?,
                     sending: Mutex::new(Sending {
                         sender,
-                        room: alloc::vec![0u8; max_bytes].into_boxed_slice(),
+                        room: zeroed_bytes(max_bytes)
+                            .ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?
+                            .into_boxed_slice(),
                     }),
                     holder: AtomicUsize::new(0),
-                });
+                };
+                push_heap_row(&mut sends, row).map_err(no_room)?;
             }
             if subscribes {
                 let receiver = catalog
@@ -362,14 +409,15 @@ impl SessionE2e {
                     if !rows.is_empty() {
                         value_cell = value_cell.max(max_bytes);
                     }
-                    supervised.push(rows);
+                    push_heap_row(&mut supervised, rows).map_err(no_room)?;
                 }
-                receives.push(ReceiveRow {
-                    key: message.key_expr.as_str().into(),
+                let row = ReceiveRow {
+                    key: key_copy(&message.key_expr)?,
                     receiver: Mutex::new(receiver),
                     #[cfg(feature = "e2e-supervision")]
                     streams: Streams::default(),
-                });
+                };
+                push_heap_row(&mut receives, row).map_err(no_room)?;
             }
         }
         #[cfg(feature = "e2e-supervision")]
@@ -386,11 +434,14 @@ impl SessionE2e {
                     "zext/e2e/catalog: the supervisor of its streams is refused ({})",
                     code
                 );
-                return Err(Z_ERR_CONFIG_INVALID_VALUE);
+                return Err(match code {
+                    Z_ERR_SYSTEM_OUT_OF_MEMORY => code,
+                    _ => Z_ERR_CONFIG_INVALID_VALUE,
+                });
             }
         };
-        in_key_order(&mut sends, |row| &*row.key);
-        in_key_order(&mut receives, |row| &*row.key);
+        in_key_order(&mut sends, |row| &*row.key).map_err(no_room)?;
+        in_key_order(&mut receives, |row| &*row.key).map_err(no_room)?;
         Ok(Self {
             sends: sends.into_boxed_slice(),
             receives: receives.into_boxed_slice(),
@@ -495,7 +546,8 @@ impl Supervision {
     /// A supervisor over `rows`, each the rows of one message, on `clock`, started `start_delay_ms`
     /// after its first poll and keeping last values of `value_cell` bytes where the build keeps
     /// them, each message's streams written to the receive row of the same place in `receives`; `None` for
-    /// no row. `Err` with a code of the supervisor's doors.
+    /// no row. `Err` with a code of the supervisor's doors, `Z_ERR_SYSTEM_OUT_OF_MEMORY` among them
+    /// for a storage the heap has no room for.
     fn over(
         start_delay_ms: u32,
         rows: &[Vec<wz_app_frame::message_catalog::StreamRow>],
@@ -512,19 +564,24 @@ impl Supervision {
             return Ok(None);
         }
         let values = if crate::stream_supervision::keeps_values() {
-            alloc::vec![0u8; count.checked_mul(value_cell).ok_or(Z_EINVAL)?].into_boxed_slice()
+            zeroed_bytes(count.checked_mul(value_cell).ok_or(Z_EINVAL)?)
+                .ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?
+                .into_boxed_slice()
         } else {
             Box::default()
         };
+        let mut slots =
+            heap_rows::<core::mem::MaybeUninit<zext_stream_slot_t>>(count).map_err(no_room)?;
+        // SAFETY: room for `count` rows was taken just above, and a row that may hold anything is
+        // one whatever its bytes are.
+        unsafe { slots.set_len(count) };
         // Held before the supervisor is made, so a refusal of its door gives the storage back with
         // the gravestone, whose drop does nothing.
         let mut held = Self {
             supervisor: zext_owned_stream_supervisor_t {
                 handle: core::ptr::null_mut(),
             },
-            _slots: core::ptr::NonNull::from(Box::leak(
-                Box::<[zext_stream_slot_t]>::new_uninit_slice(count),
-            )),
+            _slots: core::ptr::NonNull::from(Box::leak(slots.into_boxed_slice())),
             _values: core::ptr::NonNull::from(Box::leak(values)),
         };
         // SAFETY: `slots` holds `count` rows and `values` `count` cells of `value_cell` bytes
@@ -705,27 +762,32 @@ pub(crate) const SYNTHETIC_CATALOG: &str = r#"{
 
 /// `rows` laid out in the order of their keys. The order is found by one sort of positions,
 /// compiled once for every row type, and the rows are moved into it in place: a sort of each row
-/// type's own would compile a sort for each, and the two kinds of rows here differ in size.
-fn in_key_order<R>(rows: &mut [R], key: impl Fn(&R) -> &str) {
-    let keys: Vec<&str> = rows.iter().map(key).collect();
-    let order = key_order(&keys);
+/// type's own would compile a sort for each, and the two kinds of rows here differ in size. The
+/// rows are as they were where the heap has no room for the keys or for the order.
+fn in_key_order<R>(rows: &mut [R], key: impl Fn(&R) -> &str) -> Result<(), CapacityFull<()>> {
+    let mut keys = heap_rows(rows.len())?;
+    for row in rows.iter() {
+        push_heap_row(&mut keys, key(row)).map_err(|_| CapacityFull(()))?;
+    }
+    let order = key_order(&keys)?;
     permute(rows, &order);
+    Ok(())
 }
 
 /// The positions of `keys` in the order of the keys, each placed by a binary search among those
 /// placed before it. Not the library's sort: over positions, a type it sorts with networks of
 /// compares unrolled, it compiles to more than a session's few rows are worth.
 #[inline(never)]
-fn key_order(keys: &[&str]) -> Vec<usize> {
-    let mut order: Vec<usize> = Vec::with_capacity(keys.len());
+fn key_order(keys: &[&str]) -> Result<Vec<usize>, CapacityFull<()>> {
+    let mut order: Vec<usize> = heap_rows(keys.len())?;
     for (at, key) in keys.iter().enumerate() {
         let place = order.partition_point(|placed| keys.get(*placed).is_some_and(|k| k <= key));
-        order.push(at);
+        push_heap_row(&mut order, at).map_err(|_| CapacityFull(()))?;
         if let Some(after) = order.get_mut(place..) {
             after.rotate_right(1.min(after.len()));
         }
     }
-    order
+    Ok(order)
 }
 
 /// `rows` rearranged so that the row at each place is the one that stood at `order`'s position
@@ -759,13 +821,13 @@ mod tests {
     fn rows_are_laid_out_in_the_order_of_their_keys() {
         let made = ["m/c", "m/a", "m/d", "m/b", "a"];
         let mut rows: Vec<(&str, usize)> = made.iter().copied().zip(0..).collect();
-        in_key_order(&mut rows, |row| row.0);
+        in_key_order(&mut rows, |row| row.0).expect("room for the order");
         assert_eq!(
             rows,
             vec![("a", 4), ("m/a", 1), ("m/b", 3), ("m/c", 0), ("m/d", 2)]
         );
         let mut none: Vec<(&str, usize)> = Vec::new();
-        in_key_order(&mut none, |row| row.0);
+        in_key_order(&mut none, |row| row.0).expect("nothing is asked for");
         assert!(none.is_empty());
         let mut cycle = ['a', 'b', 'c', 'd'];
         permute(&mut cycle, &[2, 0, 3, 1]);
@@ -983,8 +1045,10 @@ mod tests {
     /// A node the catalog does not name, and a catalog its reader refuses, are no statement.
     #[test]
     fn a_node_not_named_and_a_refused_catalog_are_not_read() {
-        assert!(E2eStatement::read("nowhere", SYNTHETIC_CATALOG).is_none());
-        assert!(E2eStatement::read("src", "{nodes: 1}").is_none());
+        for (node, catalog) in [("nowhere", SYNTHETIC_CATALOG), ("src", "{nodes: 1}")] {
+            let refused = E2eStatement::read(node, catalog).err();
+            assert!(matches!(refused, Some(Refused::Value)), "{node}");
+        }
         assert!(statement("dst").judged().is_ok());
     }
 
@@ -1035,5 +1099,23 @@ mod tests {
                 .expect("a row")
         };
         assert_eq!((run("demo/e2e/a"), run("demo/e2e/b")), ((0, 1), (1, 1)));
+    }
+
+    /// Each allocation of the table a session is opened with refused alone, at the node that
+    /// publishes and at the one that is supervised: no table is made and the open is answered that
+    /// memory ran out. Turned red by a row, a room, a supervisor's storage or an order of the rows
+    /// whose place ends the program, and by a full heap answered as a catalog refused.
+    #[test]
+    fn a_full_heap_is_answered_by_the_making_of_a_sessions_table() {
+        for node in ["src", "dst"] {
+            let statement = statement(node);
+            let taken = crate::test_heap::each_refused(|given| {
+                let (made, reached) = crate::test_heap::refused_at(given, || {
+                    SessionE2e::shared(&statement, E2eClock::Host)
+                });
+                (made.err().unwrap_or(Z_OK), reached)
+            });
+            assert!(taken > 4, "{node}: rows, keys and rooms: {taken}");
+        }
     }
 }

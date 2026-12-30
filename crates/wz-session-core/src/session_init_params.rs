@@ -693,7 +693,8 @@ impl HeldDrop {
         matches!(self, Self::WaitForRoom | Self::WaitThenTell)
     }
 
-    /// Whether the sender of a droppable message is told that it was dropped, wherever it was:
+    /// Whether the sender of a droppable message is told that it was dropped, wherever it was, but for a
+    /// peer's put that no link had room for, which the `peer-drop-told` policy answers:
     /// zenoh answers a congestion drop as a message sent
     /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `if !pushed && !msg.is_droppable() {`),
     /// and zenoh-pico's put fails

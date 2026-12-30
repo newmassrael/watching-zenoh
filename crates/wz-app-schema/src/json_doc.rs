@@ -229,6 +229,13 @@ impl<'a> Pointer<'a> {
         out
     }
 
+    /// [`Self::render`], or the refusal of the heap when it has no room for the text.
+    pub fn try_render(&self) -> Result<String, CapacityFull<()>> {
+        let mut out = HeapText::new();
+        self.write_into(&mut out);
+        out.finish()
+    }
+
     fn write_into(&self, out: &mut dyn PieceOut) {
         if let Some(parent) = self.parent {
             parent.write_into(out);

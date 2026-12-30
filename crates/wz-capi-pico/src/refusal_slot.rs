@@ -20,7 +20,9 @@ use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
 #[cfg(any(
     feature = "segment-sender",
     feature = "e2e-sender",
-    feature = "e2e-receiver"
+    feature = "e2e-receiver",
+    feature = "message-catalog",
+    feature = "instance-key"
 ))]
 use crate::result::{ZResult, Z_ERR_CONFIG_INVALID_VALUE};
 
@@ -94,7 +96,9 @@ pub(crate) unsafe fn write_refusal(out: *mut z_owned_string_t, text: &str) {
 #[cfg(any(
     feature = "segment-sender",
     feature = "e2e-sender",
-    feature = "e2e-receiver"
+    feature = "e2e-receiver",
+    feature = "message-catalog",
+    feature = "instance-key"
 ))]
 #[cold]
 #[inline(never)]
@@ -121,7 +125,9 @@ pub(crate) unsafe fn refuse_document(
 #[cfg(any(
     feature = "segment-sender",
     feature = "e2e-sender",
-    feature = "e2e-receiver"
+    feature = "e2e-receiver",
+    feature = "message-catalog",
+    feature = "instance-key"
 ))]
 pub(crate) unsafe fn refuse_told(
     out: *mut z_owned_string_t,

@@ -6,6 +6,12 @@
 
 use super::*;
 #[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
+use crate::advanced::{
+    ze_advanced_subscriber_loan, ze_advanced_subscriber_move, ze_declare_advanced_subscriber,
+    ze_owned_advanced_subscriber_t, ze_undeclare_advanced_subscriber,
+    zext_advanced_subscriber_get_losses, zext_advanced_subscriber_losses_t,
+};
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
 use crate::pubsub::{z_timestamp_new, z_timestamp_t};
 #[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
 use crate::query::{z_query_reply, z_query_reply_options_default, z_query_reply_options_t};
@@ -657,11 +663,27 @@ fn no_lost_value_is_waited_for_from_another_node_than_its_publishers() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// What a subscriber heard of a slow cache's values, and how often that cache was asked, where the link
-/// to its node has no room as the first get's time runs out. The node gave the first of three values and
-/// put a fourth before its program stood, and gives all three to the next query it is asked.
+/// How many samples `subscriber` counts lost that no miss listener was told of.
 #[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
-unsafe fn heard_past_a_full_link() -> (Vec<usize>, usize) {
+unsafe fn counted_lost(subscriber: &ze_owned_advanced_subscriber_t) -> u64 {
+    let mut losses = zext_advanced_subscriber_losses_t {
+        reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+        struct_size: core::mem::size_of::<zext_advanced_subscriber_losses_t>(),
+        unattributed: u64::MAX,
+    };
+    let read =
+        zext_advanced_subscriber_get_losses(ze_advanced_subscriber_loan(subscriber), &mut losses);
+    assert_eq!(read, Z_OK);
+    losses.unattributed
+}
+
+/// What a subscriber heard of a slow cache's values, how often that cache was asked, and how many it
+/// counts lost, where the link to its node has no room as the first get's time runs out. The node gave
+/// the first of three values and put a fourth before its program stood, and gives all three to the next
+/// query it is asked: once its link has room again, before the second get's time is out, or not in it
+/// where `stands`.
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
+unsafe fn heard_past_a_full_link(stands: bool) -> (Vec<usize>, usize, u64) {
     const LIMIT_MS: u64 = 3_000;
     /// More puts than a link that nobody reads has room for.
     const FILL_AT_MOST: usize = 10_000;
@@ -712,8 +734,10 @@ unsafe fn heard_past_a_full_link() -> (Vec<usize>, usize) {
         },
     };
     let every = view(c"mix/a/*");
-    let declared = ze_declare_background_advanced_subscriber(
+    let mut subscriber: ze_owned_advanced_subscriber_t = core::mem::zeroed();
+    let declared = ze_declare_advanced_subscriber(
         z_session_loan(own.place()),
+        &mut subscriber,
         z_view_keyexpr_loan(&every),
         &mut closure,
         &mut options,
@@ -756,13 +780,32 @@ unsafe fn heard_past_a_full_link() -> (Vec<usize>, usize) {
             .any(|_| put(&own, c"beside/one", 0, bytes, core::ptr::null_mut()) != Z_OK);
         assert!(filled, "CONTROL: the link has no room for {bytes} bytes");
     }
-    while world.now_ms() < from_ms + LIMIT_MS + LIMIT_MS / 2 {
+    // Past the time of the second get, or halfway through it.
+    let stopped_ms = if stands {
+        2 * LIMIT_MS + LIMIT_MS / 3
+    } else {
+        LIMIT_MS + LIMIT_MS / 2
+    };
+    while world.now_ms() < from_ms + stopped_ms {
         world.turn();
         world.advance_ms(10);
     }
+    let left_out = (heard(), asks(), counted_lost(&subscriber));
     assert_eq!(faces_up(&own), 1, "CONTROL: its link stands");
     assert_eq!(asks(), 1, "CONTROL: nothing more reached it");
     world.steps_again(&other);
+    let let_go = || {
+        for mut query in core::mem::take(&mut *queries.lock().expect("no test failed in it")) {
+            z_query_drop(z_query_move(&mut query));
+        }
+    };
+    if stands {
+        let_go();
+        ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber));
+        world.turns_to_rest();
+        world.end([other, own]);
+        return left_out;
+    }
     while asks() < 2 && world.now_ms() < from_ms + 3 * LIMIT_MS {
         world.turn();
         world.advance_ms(10);
@@ -775,33 +818,40 @@ unsafe fn heard_past_a_full_link() -> (Vec<usize>, usize) {
             &before,
         );
     }
-    let let_go = || {
-        for mut query in core::mem::take(&mut *queries.lock().expect("no test failed in it")) {
-            z_query_drop(z_query_move(&mut query));
-        }
-    };
     let_go();
     let answered_ms = world.now_ms();
     while world.now_ms() < answered_ms + 3 * LIMIT_MS {
         world.turns_to_rest();
         world.advance_ms(100);
     }
-    let (heard, asked) = (heard(), 2 + asks());
+    let came = (heard(), 2 + asks(), counted_lost(&subscriber));
     let_go();
+    ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber));
     world.turns_to_rest();
     world.end([other, own]);
-    (heard, asked)
+    came
 }
 
 /// A live value that waits for its history goes on after what a second get brings, though the link that
 /// get is asked over had no room for it at first; and the cache is asked no third time. Turned red by a
 /// node whose link has room again taken for one that came (`Comers::Roomed`), or by a second get left
-/// unasked taken for one that is over (`ask_unasked`), each of which hands the live value on first, so
-/// what is older is dropped.
+/// unasked taken for one that is over (`ask_node_unasked`), each of which hands the live value on
+/// first, so what is older is dropped; the count beside the values says whether that is told of.
 #[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
 #[test]
 fn no_older_value_is_lost_as_a_second_get_finds_a_full_link() {
     // SAFETY: the handles are of that frame, over sessions of its world's.
-    let heard = unsafe { heard_past_a_full_link() };
-    assert_eq!(heard, (vec![1, 2, 3, 4], 2));
+    let heard = unsafe { heard_past_a_full_link(false) };
+    assert_eq!(heard, (vec![1, 2, 3, 4], 2, 0));
+}
+
+/// Where that link has no room to the end of the second get's time the live value goes on without the
+/// older ones, and the history is counted one that came short. Turned red by a second get that ends
+/// unasked and out of its time with nothing counted (`ask_again`), so the program is told of no loss.
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
+#[test]
+fn no_older_value_a_full_link_keeps_back_goes_uncounted() {
+    // SAFETY: the handles are of that frame, over sessions of its world's.
+    let heard = unsafe { heard_past_a_full_link(true) };
+    assert_eq!(heard, (vec![1, 4], 1, 1));
 }

@@ -1077,6 +1077,11 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// sender that answers no error of its own (a reply's) leaves its owner this to learn it by.
     #[cfg(feature = "alloc")]
     room_refused: R::Flag,
+    /// Whether a message was dropped for want of room by a send whose answer does not say so, since
+    /// the owner last asked ([`SessionLinkActions::take_untold_drop`]), written and read as
+    /// `room_once` is.
+    #[cfg(feature = "link-report")]
+    drop_untold: R::Flag,
     /// Whether a message that may be dropped is dropped where its link has no room, as zenoh's
     /// queue drops it, or sent as one that may not be ([`SessionLinkActions::set_drops_for_room`]):
     /// written and read as `room_once` is.
@@ -1148,7 +1153,7 @@ pub enum PeerSaid {
         /// The hash of the message's bytes.
         hash: u64,
         /// The link answered it again, and its handshake's deadline was not read since
-        /// ([`SessionLinkActions::answer_init_again`]).
+        /// (`SessionLinkActions::answer_init_again`).
         again: bool,
     },
     /// Its Open, by the `initial_sn` it announced, which seeded the receive gates; read by the gap
@@ -3111,6 +3116,10 @@ macro_rules! answer_no_room {
             if $actions.params.tx_queue.held_drop.tells() {
                 return Err(SendWireError::HeldConduit);
             }
+            #[cfg(feature = "link-report")]
+            {
+                $actions.note_untold_drop();
+            }
         } else if $actions.settle_blocking_expiry() == TxExpiry::Kept {
             return Err($actions.kept_expiry());
         }
@@ -4270,7 +4279,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// could be written or no Err stands in its place, and [`ReplyError::NoRoom`] where the link did
     /// not take what was written and no one writes it again: whatever its refusal where every send
     /// ends in its call (`SessionRuntime::SENDS_END_IN_CALL`), and any but one for want of room
-    /// ([`Self::take_room_refused`]) elsewhere. An unwritable reply is counted
+    /// (`Self::take_room_refused`) elsewhere. An unwritable reply is counted
     /// ([`Self::unwritable_replies`]) once, whatever answers it. A caller that holds a reply its
     /// link had no room for holds what this names. The parts stay the caller's: they are lent to the
     /// writers, and none of them is copied here.
@@ -4762,7 +4771,7 @@ impl MadeIn {
     }
 }
 
-/// What a link's kernel is made with ([`HalvesMaking::write`]): its parameters, a value laid where
+/// What a link's kernel is made with (`HalvesMaking::write`): its parameters, a value laid where
 /// the kernel is made, or written there already by the making of the link
 /// ([`SessionCore::params_place`]), so they are never a value of its frames.
 pub trait KernelParams<R: SessionRuntime> {
@@ -5387,6 +5396,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 room_spent: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
                 #[cfg(feature = "alloc")]
                 room_refused: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
+                #[cfg(feature = "link-report")]
+                drop_untold: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
                 #[cfg(feature = "tx-kept-chain")]
                 chain_sender: <R::Word as crate::runtime_cell::WordCell>::new(0),
                 #[cfg(feature = "alloc")]
@@ -7693,6 +7704,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             crate::runtime_cell::FlagCell::store(&self.room_refused, false, Ordering::Relaxed);
         }
         refused
+    }
+
+    /// Note a message dropped for want of room whose answer does not say so: its queue profile tells
+    /// its sender nothing of it (`HeldDrop::tells`), and it is answered as one that left, or its
+    /// expiry ends the link, and it is answered as one that link's end failed. The owner that reports
+    /// what became of each send reads the drop here ([`Self::take_untold_drop`]).
+    #[cfg(feature = "link-report")]
+    pub fn note_untold_drop(&self) {
+        crate::runtime_cell::FlagCell::store(&self.drop_untold, true, Ordering::Relaxed);
+    }
+
+    /// Whether a message was dropped so since the last call, which forgets it
+    /// ([`Self::note_untold_drop`]): an owner asks once before a send, as a drop from before is
+    /// another send's, and once behind it, with the link's sends its own in between.
+    #[cfg(feature = "link-report")]
+    pub fn take_untold_drop(&self) -> bool {
+        let dropped = crate::runtime_cell::FlagCell::load(&self.drop_untold, Ordering::Relaxed);
+        if dropped {
+            crate::runtime_cell::FlagCell::store(&self.drop_untold, false, Ordering::Relaxed);
+        }
+        dropped
     }
 
     /// The answer to a blocking message whose wait was spent on a session its expiry kept, told
@@ -10626,11 +10658,34 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         priority: Priority,
         holds: &dyn crate::extshm::ShmRelayHolds,
     ) -> Result<bool, SendWireError> {
+        // A message that cannot be mapped is dropped.
+        let Some(reservations) = self.map_relayed(&mut msg, holds) else {
+            return Ok(false);
+        };
+        // A send that fails drops `reservations` with the `?`, which gives every reference back.
+        self.send_network_message_qos(msg, reliable, express, priority)?;
+        for reservation in reservations {
+            reservation.commit();
+        }
+        Ok(true)
+    }
+
+    /// The first half of [`Self::send_network_message_relayed`], for a forwarder that sends `msg`
+    /// later: its shared-memory slices mapped for what this peer can read, and the references taken
+    /// for the descriptors it is sent. They are the forwarder's to commit once a link took the
+    /// message, and go back where they are dropped before. `None` is a message not to be sent, a
+    /// descriptor in it naming a chunk `holds` holds nothing for.
+    #[cfg(all(feature = "transport-shm", feature = "codec-push"))]
+    pub fn map_relayed(
+        &self,
+        msg: &mut crate::network_message::NetworkMessage,
+        holds: &dyn crate::extshm::ShmRelayHolds,
+    ) -> Option<Vec<alloc::boxed::Box<dyn crate::extshm::ShmReservation>>> {
         use crate::network_message::NetworkMessage;
         let mut reservations = Vec::new();
         // Upstream maps the shared-memory buffers of every message kind that carries one with
         // the same function: a Put's payload, the value of a query and the payload of a reply.
-        let mapped = match &mut msg {
+        let mapped = match msg {
             NetworkMessage::Push(push) => match &mut push.body {
                 crate::wire::PushOwnedVariant::CodecZenohMsgPut(put) => {
                     crate::put_payload::relay_shm_slices(
@@ -10658,17 +10713,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             ),
             _ => Ok(()),
         };
-        // A message that cannot be mapped is dropped, and `reservations` goes with it, which
-        // gives every reference taken for the slices before the one that failed back.
-        if mapped.is_err() {
-            return Ok(false);
-        }
-        // A send that fails drops `reservations` with the `?`, which gives every reference back.
-        self.send_network_message_qos(msg, reliable, express, priority)?;
-        for reservation in reservations {
-            reservation.commit();
-        }
-        Ok(true)
+        // Where one slice fails `reservations` is dropped, which gives every reference taken for the
+        // slices before it back.
+        mapped.is_ok().then_some(reservations)
     }
 
     /// What [`Self::send_network_message_relayed`] makes of ONE shared-memory slice of a message,
@@ -12487,7 +12534,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// The peer took a key back of its number in the reliable frame `sn` of `priority`
-    /// ([`Self::brings_late_keys`]). Nothing on a link that brings each message once.
+    /// (`Self::brings_late_keys`). Nothing on a link that brings each message once.
     #[cfg(feature = "codec-frame")]
     #[cold]
     pub fn note_key_taken_back(&self, sn: u64, priority: Priority) {
@@ -13716,6 +13763,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 if self.params.tx_queue.held_drop.tells() {
                     return Err(SendWireError::HeldConduit);
                 }
+                #[cfg(feature = "link-report")]
+                self.note_untold_drop();
                 // The link counted the frame's messages lost.
                 Ok(Dispatched::Sent)
             }
@@ -19264,7 +19313,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Hand this link what it knows of the key ids every node of the deployment shares: the
     /// dictionary, when there is one, and the link's key-wire form. An id the dictionary holds is
     /// then one this node may name a key by with no declaration of its own, and the node
-    /// declares no other key under it ([`crate::session_tables::SessionTables::hold_shared_key_ids`]).
+    /// declares no other key under it (`crate::session_tables::SessionTables::hold_shared_key_ids`).
     /// Installed before the link carries anything; a second install replaces the first and
     /// forgets the queries the first kept.
     #[cfg(feature = "key-wire-forms")]
@@ -20642,7 +20691,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Ask the peer of this link for the key it declared under `number`, under `interest_id`
-    /// ([`crate::interest_build::build_interest_in_key`]). It asks nothing past its answer, so no
+    /// (`crate::interest_build::build_interest_in_key`). It asks nothing past its answer, so no
     /// end of it is sent. An ask the link's egress gate refuses is not sent.
     #[cold]
     #[inline(never)]
@@ -21712,7 +21761,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// there, per the `start_keepalive_worker` gate).
     ///
     /// It waits for its link's room as the session's other sends do, which the owed one does not
-    /// ([`Self::send_owed_keep_alive`]).
+    /// (`Self::send_owed_keep_alive`).
     pub fn send_keep_alive(
         &self,
         sink: &mut dyn crate::driver_loop::EventSink,

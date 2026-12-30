@@ -666,7 +666,7 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         let _ = after;
     }
 
-    /// Whether the reply the call that runs hands came after such a loss ([`Self::hands_after_loss`]).
+    /// Whether the reply the call that runs hands came after such a loss (`Self::hands_after_loss`).
     #[cfg(feature = "reply-loss-marks")]
     pub fn after_loss(&self) -> bool {
         self.replies.has(HANDS_AFTER)

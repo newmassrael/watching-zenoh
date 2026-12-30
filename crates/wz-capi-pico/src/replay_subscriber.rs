@@ -31,7 +31,7 @@
 //! queryable a link already held when the subscriber was made appears all the same: the declaration
 //! watch tells what each peer holds first, so the subscriber may be made before or after the links
 //! to its publishers come up. A watch that says it lost declarations is declared again for the same
-//! reason ([`Shared::watch_again`]): what each peer holds is told from the start, a publisher the
+//! reason (`Shared::watch_again`): what each peer holds is told from the start, a publisher the
 //! table holds under the declaration told is not asked again.
 //!
 //! # Order

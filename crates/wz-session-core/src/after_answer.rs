@@ -83,7 +83,7 @@ pub const LINK: u32 = 16;
 pub const ENDED: u32 = 32;
 
 /// The number of a node that waits for nothing: what names it makes one put of its publisher that
-/// passes over the links nodes stand for ([`WriteAsks::left_to_nodes`](crate::publish_options::WriteAsks::left_to_nodes)).
+/// passes over the links nodes stand for (`WriteAsks::left_to_nodes`).
 pub const LEFT: u32 = 64;
 
 /// The number of a struct that waits for nothing: the call that names it asks for one more run of the
@@ -310,8 +310,8 @@ pub struct AnswerWaits<P: SeqsGrow = Static> {
     /// The places whose query's Final left behind the whole of its answer ([`Self::went_whole`]).
     whole: u32,
     /// The places whose query was over with a node of it left where it was, for another's turn or to a
-    /// caller that runs it: that is over for good, whatever a later caller of [`Self::take_over`] knows
-    /// of the query.
+    /// caller that runs it ([`Self::end_told`]): that is over for good, whatever a later caller of
+    /// [`Self::take_over`] knows of the query.
     ended: u32,
     /// The query of each place given one yet ([`Self::place_for`]), waited for while `used` holds
     /// its place: the places are given from the first on, so one past them all is the next row.
@@ -394,30 +394,42 @@ impl<P: SeqsGrow> AnswerWaits<P> {
     /// the query's row goes: the runs of the nodes that wait for its end are told so ([`CUT`]). An
     /// answer a node gave up ([`Awaited::OverShort`]) is not whole whatever left.
     pub fn went_whole(&mut self, names: &dyn Fn(u64, RequestId) -> bool) {
-        let mut left = self.used & !self.rooms;
+        let mut left = self.ends_waited(names);
         while left != 0 {
             let mask = 1_u32.rotate_left(left.trailing_zeros());
             left &= !mask;
-            let named = self
-                .query(mask)
-                .is_some_and(|WaitedQuery { generation, rid }| names(generation, rid));
-            if named && !self.is_given_up(mask) {
+            if !self.is_given_up(mask) {
                 self.whole |= mask;
             }
         }
         self.links_went_whole(names);
     }
 
-    /// The answer to `query` is given up: no node that waits for its end is told it is whole.
-    fn give_up(&mut self, query: WaitedQuery) {
-        let mut left = self.used & !self.rooms;
+    /// The answer to each query `names` answers for is over, told by a caller that runs none of its
+    /// nodes and may be the only one to know: they are left to a later caller of [`Self::take_over`],
+    /// as one passed over for another's turn is ([`OverAsk::Ended`]).
+    pub fn end_told(&mut self, names: &dyn Fn(u64, RequestId) -> bool) {
+        self.ended |= self.ends_waited(names);
+    }
+
+    /// The places of the queries `names` answers for that are waited for to be over.
+    fn ends_waited(&self, names: &dyn Fn(u64, RequestId) -> bool) -> u32 {
+        let (mut left, mut named) = (self.used & !self.rooms, 0);
         while left != 0 {
             let mask = 1_u32.rotate_left(left.trailing_zeros());
             left &= !mask;
-            if self.query(mask) == Some(query) {
-                self.whole &= !mask;
+            let query = self.query(mask);
+            if query.is_some_and(|WaitedQuery { generation, rid }| names(generation, rid)) {
+                named |= mask;
             }
         }
+        named
+    }
+
+    /// The answer to `query` is given up: no node that waits for its end is told it is whole.
+    fn give_up(&mut self, query: WaitedQuery) {
+        self.whole &=
+            !self.ends_waited(&|generation, rid| WaitedQuery { generation, rid } == query);
         self.links_fell_short(query);
     }
 
@@ -1552,6 +1564,44 @@ mod tests {
         assert_eq!(given, [7, 9], "CONTROL: in that place");
         assert!(take(&mut waits, None).is_none(), "another query's end");
         assert_eq!(ran[1].get(), 1);
+    }
+
+    /// An end told by a caller that runs none of its nodes is known to the next that takes some, though
+    /// that one knows nothing of the query, and what the answer came to with it; another query's node and
+    /// one that waits for room stay. The CONTROL is the same asker before the end was told. Turned red by
+    /// an end forgotten with the call that told it, or by one told of more than its query.
+    #[test]
+    fn an_end_told_with_no_run_is_taken_by_the_next_caller() {
+        let ran: [Cell<u32>; 3] = Default::default();
+        let over = [node(&ran[0]).putting(), node(&ran[1])];
+        let room = AfterAnswer::awaiting(
+            count,
+            core::ptr::from_ref(&ran[2]).cast_mut().cast(),
+            Awaited::Room,
+        );
+        let mut waits = table();
+        assert_eq!(keep(&mut waits, &over[0], (0, 7)), Ok(()));
+        assert_eq!(keep(&mut waits, &over[1], (0, 8)), Ok(()));
+        assert_eq!(keep(&mut waits, &room, (0, 7)), Ok(()));
+        let take = |waits: &mut AnswerWaits| {
+            waits.take_over(&|asks, _, _| asks == OverAsk::Ended, &|| false, true)
+        };
+        assert!(take(&mut waits).is_none(), "CONTROL: answered yet");
+        let names = |_: u64, rid: RequestId| rid == 7;
+        waits.went_whole(&names);
+        waits.end_told(&names);
+        assert_eq!(
+            ran.each_ref().map(Cell::get),
+            [0; 3],
+            "none runs as it is told"
+        );
+        let run = take(&mut waits).expect("over");
+        let puts = run.puts().expect("the node of the query named");
+        run.run();
+        assert!(!over[0].was_cut(), "whole");
+        waits.end_run(puts, false);
+        assert!(take(&mut waits).is_none(), "another's, and one for room");
+        assert_eq!(ran.each_ref().map(Cell::get), [1, 0, 0]);
     }
 
     /// A put stands on the links that had no room for it from the run that made it to the one that ends

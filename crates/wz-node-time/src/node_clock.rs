@@ -819,7 +819,7 @@ impl PlacedNodeHlc {
         self
     }
 
-    /// A node that does not timestamp. Distinct from [`Self::for_node_by`] with a
+    /// A node that does not timestamp. Distinct from [`NodeHlc::for_node_by`] with a
     /// disabling map only in that it names the intent at the call site (a test
     /// fixture, or a construction path with no role to consult yet).
     pub fn disabled() -> Self {
@@ -828,7 +828,7 @@ impl PlacedNodeHlc {
 
     /// R2626 — set zenoh's `timestamping.drop_future_timestamp` (builder).
     ///
-    /// A BUILDER rather than another argument to [`Self::for_node_by`], because
+    /// A BUILDER rather than another argument to [`NodeHlc::for_node_by`], because
     /// this knob is orthogonal to the role gate and every one of that
     /// constructor's callers means the upstream default. Making it positional
     /// would have edited a dozen sites to write `false`.
@@ -1025,7 +1025,7 @@ impl NodeHlc {
         self
     }
 
-    /// A node that does not timestamp. Distinct from [`Self::for_node_by`] with a
+    /// A node that does not timestamp. Distinct from [`NodeHlc::for_node_by`] with a
     /// disabling map only in that it names the intent at the call site (a test
     /// fixture, or a construction path with no role to consult yet).
     pub fn disabled() -> Self {
@@ -1034,7 +1034,7 @@ impl NodeHlc {
 
     /// R2626 — set zenoh's `timestamping.drop_future_timestamp` (builder).
     ///
-    /// A BUILDER rather than another argument to [`Self::for_node_by`], because
+    /// A BUILDER rather than another argument to [`NodeHlc::for_node_by`], because
     /// this knob is orthogonal to the role gate and every one of that
     /// constructor's callers means the upstream default. Making it positional
     /// would have edited a dozen sites to write `false`.

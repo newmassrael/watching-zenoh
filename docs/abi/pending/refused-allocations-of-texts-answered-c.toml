@@ -1,0 +1,14 @@
+summary = '''
+The `z_string_*` and `z_string_array_*` functions, and the others that write an owned string, answer a
+heap with no room for the text: `Z_EINVAL` with the null string from the ones that return a code
+(`WZ_CAPI_C_E_FULL` from `wz_capi_c_config_device_requires` and `wz_capi_c_e2e_sender_wrap`), the
+null string or array from the ones that return nothing, and the unchanged length from the two that add
+to an array. `z_declare_subscriber` answers `Z_EUNAVAILABLE`, nothing declared and the closure's drop
+run once. `wz_capi_c_segment_sender_new`, `_put` and `_split` answer `WZ_CAPI_C_E_FULL` for a sender or
+a piece with no room, and leave a reason with no room untold. Before, a refused allocation there ended
+the program.
+'''
+change = "meaning"
+family = "capi-c"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a heap with no room is answered by its code and does not end the program is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-30"

@@ -1130,8 +1130,8 @@ next host, in a crate of its own above `wz-zenoh` and `wz-storage`.
 ### 3.8 T7, what `wz-zenoh`'s cooperative arm does not carry yet
 
 This is read off the cooperative `SessionApi` arm (`crates/wz-zenoh/src/api/session.rs`, `impl` for
-`Engine::Coop`) and off the features that still reach `wz-capi-core`. `ENGINE_DOORS` in
-`crates/wz-zenoh/build.rs` holds no door that only the tokio engine carries. The default moves to
+`Engine::Coop`) and off the features that still reach `wz-capi-core`. The doors refused without an
+engine in `crates/wz-zenoh/src/lib.rs` hold none that only the tokio engine carries. The default moves to
 `engine-coop` when every row but the router's is done. Rows are listed largest first. Each row
 lands alone. A row added now takes a name, lowercase words joined by `-`, not the next number,
 which another lane takes in parallel (`scripts/lib/doc_rows.py`). The open rows, at the end, are

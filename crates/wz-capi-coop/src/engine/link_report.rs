@@ -683,6 +683,32 @@ mod tests {
         );
     }
 
+    /// The mark of a drop its answer does not tell (`SessionLinkActions::note_untold_drop`) takes no
+    /// memory of its own of a link: the marks of a byte each, this one among them, lie in the one
+    /// word between the link's counters and its parameters that the others begin without it. The
+    /// builds left out hold marks more, which reach the next word. Turned red by a mark past the
+    /// first.
+    #[cfg(not(any(
+        feature = "access-acl",
+        feature = "access-qos-overwrite",
+        feature = "static-key-ids",
+        feature = "transport-closed-whole"
+    )))]
+    #[test]
+    fn the_mark_of_an_untold_drop_takes_no_memory_of_its_own() {
+        use super::super::{CoopTime, LinkRuntime, SinkOf};
+        use core::mem::{offset_of, size_of};
+        type Clock = wz_runtime_posix::host::Clock;
+        type Links = crate::tests::HostLinks;
+        type Kernel = wz_session_core::session_actions::SessionCore<
+            LinkRuntime<Clock, SinkOf<Links>>,
+            CoopTime<Clock>,
+        >;
+        let counters_and_marks =
+            offset_of!(Kernel, params) - offset_of!(Kernel, next_outbound_request_id);
+        assert_eq!(counters_and_marks, 2 * size_of::<u64>());
+    }
+
     /// A write's leg reads as what its link made of it: taken is sent whatever the write was
     /// answered, a link down is no route, a refusal of its size is the link's refusal of a message
     /// too large, and a drop for want of room or time is a drop. Turned red by a leg the link took

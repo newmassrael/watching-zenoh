@@ -27,7 +27,7 @@
 //! How it is driven: a sourced `DeclareSubscriber` / `DeclareQueryable` arriving
 //! from the mesh [`register`](LinkstatepeerInterest::register)s the advertising
 //! peer's interest (c3c-3 atom3); the route filter reads
-//! [`interested_remote`](LinkstatepeerInterest::interested_remote) and feeds the
+//! [`interested_remote`](PeerInterest::interested_remote) and feeds the
 //! peer set to [`wz_routing_graph::LinkstateNetwork::directions_toward`] so a
 //! Push (subs) / Query (qabls) is replicated only toward subtrees holding an
 //! interested peer.
@@ -47,7 +47,7 @@
 //! registered into the SAME map under its own zid (zenoh
 //! `register_linkstatepeer_*(.., tables.zid, ..)`); the "remote-only" view the
 //! route needs is DERIVED by filtering self at read time
-//! ([`interested_remote`](LinkstatepeerInterest::interested_remote)), not by a
+//! ([`interested_remote`](PeerInterest::interested_remote)), not by a
 //! second structure.
 //!
 //! Wildcard matching (c3c-3 B2): a lookup is the key-expression INTERSECTION of

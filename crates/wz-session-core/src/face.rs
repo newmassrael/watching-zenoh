@@ -24,6 +24,7 @@ use core::ptr::NonNull;
 
 use crate::bounded::PlacedText;
 use crate::credential_identity::CommonName;
+use crate::kept::Shared;
 use crate::link::{InterfaceNames, LinkEnd, LinkEnds, LinkKind, LinkSubject};
 use crate::text_out::TextOut;
 #[cfg(feature = "session-unicast")]
@@ -1521,9 +1522,28 @@ impl<T> FaceWatcher<T> {
         unsafe {
             Self::counted(
                 NonNull::new_unchecked(Arc::into_raw(sink).cast_mut().cast::<c_void>()),
-                tell_arc::<T, F>,
+                tell_held::<T, F>,
                 retain_arc::<F>,
                 release_arc::<F>,
+            )
+        }
+    }
+
+    /// The watcher `sink` holds, in the block it was given: each copy one more holder of it. The
+    /// block was asked for before this, so a watch whose maker found the heap full is refused there.
+    pub fn of_shared<F>(sink: Shared<F>) -> Self
+    where
+        F: Fn(FaceEventKind, &T) + Send + Sync + 'static,
+    {
+        // SAFETY: `into_raw` gives up the holder's count to the sink; `F` is `Send + Sync`, stands
+        // while a count of its block is held, and the three functions tell, take and let go of a
+        // count of that `Shared<F>`.
+        unsafe {
+            Self::counted(
+                Shared::into_raw(sink).cast::<c_void>(),
+                tell_held::<T, F>,
+                retain_shared::<F>,
+                release_shared::<F>,
             )
         }
     }
@@ -1557,19 +1577,46 @@ impl<T> FaceWatcher<T> {
     }
 }
 
-/// Tell the watcher in the `Arc` at `raw` what came or went.
+/// Tell the watcher at `raw` what came or went.
 ///
 /// # Safety
-/// `raw` is an `Arc<F>`'s pointer, of which the caller holds a count for the call.
-unsafe fn tell_arc<T, F: Fn(FaceEventKind, &T)>(raw: *const c_void, kind: FaceEventKind, what: &T) {
+/// `raw` is the pointer of an `Arc<F>` or a `Shared<F>`, of which the caller holds a count for the
+/// call.
+unsafe fn tell_held<T, F: Fn(FaceEventKind, &T)>(
+    raw: *const c_void,
+    kind: FaceEventKind,
+    what: &T,
+) {
     // SAFETY: the caller's count holds the value.
     (unsafe { &*raw.cast::<F>() })(kind, what);
+}
+
+/// Take one more holder of the `Shared` at `raw`.
+///
+/// # Safety
+/// `raw` is a `Shared<F>`'s pointer, of which the caller holds a count for the call.
+unsafe fn retain_shared<F>(raw: *const c_void) {
+    if let Some(held) = NonNull::new(raw.cast_mut().cast::<F>()) {
+        // SAFETY: the caller's. The count taken is the sink's, let go of by `release_shared`.
+        Shared::into_raw(unsafe { Shared::another_of(held) });
+    }
+}
+
+/// Let go of one holder of the `Shared` at `raw`.
+///
+/// # Safety
+/// `raw` is a count of a `Shared<F>` the caller gives up, once.
+unsafe fn release_shared<F>(raw: *mut c_void) {
+    if let Some(held) = NonNull::new(raw.cast::<F>()) {
+        // SAFETY: the caller's.
+        drop(unsafe { Shared::from_raw(held) });
+    }
 }
 
 /// Take one more count of the `Arc` at `raw`.
 ///
 /// # Safety
-/// As [`tell_arc`].
+/// As [`tell_held`].
 unsafe fn retain_arc<F>(raw: *const c_void) {
     // SAFETY: the caller's.
     unsafe { Arc::increment_strong_count(raw.cast::<F>()) };
@@ -1698,6 +1745,28 @@ impl FaceSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A watcher in a block of its own is told through each copy and let go of with the last.
+    #[test]
+    fn a_shared_watcher_is_told_by_each_copy_and_let_go_of_by_the_last() {
+        let told = Arc::new(core::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&told);
+        let sink = Shared::try_boxed(move |_: FaceEventKind, by: &usize| {
+            count.fetch_add(*by, core::sync::atomic::Ordering::Relaxed);
+        });
+        let Ok(sink) = sink else {
+            panic!("the heap has room for a watcher");
+        };
+        let first = FaceWatcher::of_shared(sink);
+        let second = first.clone();
+        first.tell(FaceEventKind::Up, &1);
+        drop(first);
+        second.tell(FaceEventKind::Down, &2);
+        assert_eq!(told.load(core::sync::atomic::Ordering::Relaxed), 3);
+        assert_eq!(Arc::strong_count(&told), 2);
+        drop(second);
+        assert_eq!(Arc::strong_count(&told), 1);
+    }
     use alloc::string::String;
     use alloc::vec::Vec;
 

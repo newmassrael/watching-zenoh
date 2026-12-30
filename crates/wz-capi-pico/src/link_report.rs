@@ -38,8 +38,8 @@ pub(crate) struct ReportOut {
     /// The sends noted or settled as those of a link that was gone, which is the last said of one.
     #[cfg(feature = "publication-fallback")]
     gone: core::cell::Cell<usize>,
-    /// Whether a link was there for a send, or none can be said to have been: a send settled as
-    /// anything else, or an engine that notes none of the write's sends.
+    /// Whether a link that was there took a send or refused it for more than want of room, or neither
+    /// can be said: an engine that notes none of the write's sends.
     #[cfg(feature = "publication-fallback")]
     there: core::cell::Cell<bool>,
     /// The sends settled as taken by their links, those past the array's room among them.
@@ -149,6 +149,13 @@ impl ReportOut {
     #[cfg(feature = "publication-fallback")]
     pub(crate) fn reached_none(&self) -> bool {
         !self.there.get() && self.gone.get() >= self.made.get()
+    }
+
+    /// Whether a link was there for the write and none of them had room for it: each noted, as every
+    /// one is noted dropped until its link made more of it, and settled no more, or gone.
+    #[cfg(feature = "publication-fallback")]
+    pub(crate) fn found_no_room(&self) -> bool {
+        !self.there.get() && self.gone.get() < self.made.get()
     }
 
     /// The program's report as it stands, its fields before `group_entries` read, which every
@@ -280,7 +287,7 @@ impl wz_session_core::link_report::LinkReport for ReportOut {
         #[cfg(feature = "publication-fallback")]
         if is_gone(outcome) {
             self.gone.set(self.gone.get().saturating_add(1));
-        } else {
+        } else if outcome != wz_session_core::link_report::LinkOutcome::Dropped {
             self.there.set(true);
         }
         #[cfg(feature = "publication-reached-targets")]
@@ -492,34 +499,42 @@ mod tests {
     /// said to have reached some. Only a report no program handed lets a write go on without it. The
     /// CONTROLS: one link that took it, had no room for it, or was never settled. Turned red by a
     /// link that was there read as gone, by a gone one past the room read as there, and by an engine
-    /// that notes nothing read as one that had no link.
+    /// that notes nothing read as one that had no link. It says apart that the links that were there had
+    /// no room, each settled so or left as noted, and never of one a link took, refused, or that
+    /// notes nothing.
     #[cfg(feature = "publication-fallback")]
     #[test]
     fn a_report_says_whether_no_link_was_there() {
-        use LinkOutcome::{Aborted, Dropped, NoRoute, Sent};
-        let reached_none = |out: &ReportOut, ends: &[Option<LinkOutcome>]| {
+        use LinkOutcome::{Aborted, Dropped, NoRoute, Refused, Sent};
+        let read = |out: &ReportOut, ends: &[Option<LinkOutcome>]| {
             for end in ends {
                 let entry = out.note(None, None, Dropped).expect("an index to settle");
                 if let Some(end) = end {
                     out.settle(entry, *end);
                 }
             }
-            out.reached_none()
+            (out.reached_none(), out.found_no_room())
         };
-        for (ends, none) in [
-            (&[][..], true),
-            (&[Some(NoRoute)], true),
-            (&[Some(NoRoute), Some(Aborted)], true),
-            (&[Some(NoRoute), Some(Sent)], false),
-            (&[Some(Dropped)], false),
-            (&[Some(NoRoute), None], false),
+        for (ends, says) in [
+            (&[][..], (true, false)),
+            (&[Some(NoRoute)], (true, false)),
+            (&[Some(NoRoute), Some(Aborted)], (true, false)),
+            (&[Some(NoRoute), Some(Sent)], (false, false)),
+            (&[Some(Dropped)], (false, true)),
+            (&[None, None], (false, true)),
+            (&[Some(NoRoute), None], (false, true)),
+            (&[None, Some(Sent)], (false, false)),
+            (
+                &[None, Some(Refused(LinkRefusal::TooLarge))],
+                (false, false),
+            ),
         ] {
-            assert_eq!(reached_none(&ReportOut::unread(), ends), none, "{ends:?}");
+            assert_eq!(read(&ReportOut::unread(), ends), says, "{ends:?}");
             let mut entries = [BLANK; 1];
             let mut report = report_of(entries.as_mut_ptr(), 1);
             // SAFETY: `report` and its entries stand for the test.
             let handed = unsafe { ReportOut::of(&mut report) }.expect("a report");
-            assert_eq!(reached_none(&handed, ends), none, "handed: {ends:?}");
+            assert_eq!(read(&handed, ends), says, "handed: {ends:?}");
             assert!(!handed.goes_without(true), "a program's report");
         }
         let group = ReportOut::unread();
@@ -529,6 +544,7 @@ mod tests {
         let out = ReportOut::unread();
         assert!(out.goes_without(true) && out.reached_none(), "noted");
         assert!(out.goes_without(false) && !out.reached_none(), "not noted");
+        assert!(!out.found_no_room(), "not noted");
     }
 
     /// A report no program handed keeps no entry and counts its sends: each noted, those past the

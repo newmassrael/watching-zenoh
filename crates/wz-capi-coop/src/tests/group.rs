@@ -1055,6 +1055,129 @@ fn a_put_on_a_group_whose_link_was_lost_answers_the_loss() {
     });
 }
 
+/// A put on a session whose one group was lost is answered as its `send-without-link` says: sent
+/// under `accept`, and handed to the session's own subscriber, and the loss under `refuse`, handed
+/// to nobody. The put that meets the loss, before any step has read it, is answered as those once the
+/// steps let go of the group are. CONTROL: under either the put before the loss is sent on the group,
+/// and none after it is. Turned red by a group that tells its loss whatever the session states, on
+/// the link that was lost (`GroupTx::publish`) or on the row that keeps none
+/// (`Session::lost_group`). Run under each seed of `SEEDS`.
+#[test]
+fn a_put_on_a_lost_group_is_answered_as_the_session_states() {
+    use wz_session_core::policy::SendWithoutLink;
+
+    /// The puts after the loss, a turn after each.
+    const AFTER: usize = 4;
+
+    for (unsent, told) in [
+        (SendWithoutLink::Accept, Ok(())),
+        (SendWithoutLink::Refuse, Err(FanoutError::LinkLost)),
+    ] {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let config = member_config(1, GROUP);
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_send_without_link(unsent)
+                .expect("the test build's domain holds every value");
+            #[cfg(feature = "local-subscriber")]
+            policy
+                .select_local_subscriber(wz_session_core::policy::LocalSubscriber::On)
+                .expect("a build carrying local-subscriber admits it on");
+            let member = turns
+                .open_under(&network, 1, config, policy)
+                .expect("the member joins");
+            #[cfg(feature = "local-subscriber")]
+            let heard = subscribe(&member, "demo/group/**");
+            turns.until("the group to be up", || network.beacons_of(1) > 0);
+            let sent = || network.datagrams.lock().unwrap().len();
+            let put = || {
+                let put = PublishOptions::put();
+                member
+                    .publish_on_wire_all("demo/group/lost", &WireKey::literal(), b"v", &put)
+                    .map(|_| ())
+            };
+            let before = sent();
+            assert_eq!(put(), Ok(()), "CONTROL: {unsent:?}");
+            assert_eq!(sent(), before + 1, "CONTROL: the group took the put");
+            network.cut_off(1);
+            let at_the_cut = sent();
+            for turn in 0..AFTER {
+                assert_eq!(put(), told, "{unsent:?}, after {turn} turns");
+                turns.turn();
+            }
+            assert_eq!(sent(), at_the_cut, "CONTROL: nothing left");
+            #[cfg(feature = "local-subscriber")]
+            assert_eq!(
+                heard.lock().unwrap().len(),
+                1 + if told.is_ok() { AFTER } else { 0 },
+                "{unsent:?}: the session's own subscriber"
+            );
+            SessionDrive::close(&*member);
+        });
+    }
+}
+
+/// A put made once a lost group is joined again and before the new join's first JOIN leaves, which a
+/// full stack holds back, is answered as one on the lost group is: as sent under `accept` and as the
+/// loss under `refuse`. The put behind the JOIN is sent. CONTROL: nothing leaves until the stack has
+/// room. Turned red by a group joined again that answers as one never joined
+/// (`GroupTx::publish`), whose put is told as sent and counted nowhere. Run under each seed of
+/// `SEEDS`.
+#[test]
+fn a_put_before_the_first_join_of_a_group_joined_again_is_answered_as_a_lost_groups() {
+    use wz_session_core::policy::SendWithoutLink;
+
+    /// The puts of the join whose JOIN is held back, a turn after each.
+    const AFTER: usize = 4;
+
+    for (unsent, told) in [
+        (SendWithoutLink::Accept, Ok(())),
+        (SendWithoutLink::Refuse, Err(FanoutError::LinkLost)),
+    ] {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let config = member_config(1, GROUP).under(crate::tests::rejoined_after(100));
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_send_without_link(unsent)
+                .expect("the test build's domain holds every value");
+            let member = turns
+                .open_under(&network, 1, config, policy)
+                .expect("the member joins");
+            turns.until("the group to be up", || network.beacons_of(1) > 0);
+            let sent = || network.datagrams.lock().unwrap().len();
+            let put = || {
+                let put = PublishOptions::put().with_locality(Locality::Remote);
+                member
+                    .publish_on_wire_all("demo/group/again", &WireKey::literal(), b"v", &put)
+                    .map(|_| ())
+            };
+            assert_eq!(put(), Ok(()), "CONTROL: {unsent:?}");
+            network.full.lock().unwrap().push(1);
+            network.cut(1);
+            let at_the_cut = sent();
+            turns.until("the group to be joined again", || network.joins_of(1) > 1);
+            for turn in 0..AFTER {
+                assert_eq!(put(), told, "{unsent:?}, after {turn} turns");
+                turns.turn();
+            }
+            assert_eq!(network.joins_of(1), 2, "CONTROL: in the one join");
+            assert_eq!(sent(), at_the_cut, "CONTROL: nothing left");
+            let beacons = network.beacons_of(1);
+            network.full.lock().unwrap().clear();
+            network.writable(1);
+            turns.until("the JOIN to leave", || network.beacons_of(1) > beacons);
+            let before = sent();
+            assert_eq!(put(), Ok(()), "{unsent:?}: behind the JOIN");
+            assert!(sent() > before, "{unsent:?}: the group took the put");
+            SessionDrive::close(&*member);
+        });
+    }
+}
+
 /// A read that sleeps beside a group whose send socket has ended.
 #[cfg(all(
     feature = "push",
@@ -11573,6 +11696,60 @@ mod in_place {
             KEYS.map(str::to_owned),
             "each record handed out once, in order"
         );
+        SessionDrive::close(&*session);
+    }
+
+    /// A callback of a group's record keeps the hold of every link's transmit: the step hands no
+    /// record after it and answers as one of the holding thread, and the steps after the let go hand
+    /// the rest of the datagram, once each and in order. Turned red by a group's step that reads on
+    /// past the call (`DirectSink::takes_another`), whose answers wait for its own thread's hold.
+    #[cfg(wz_transmit_hold)]
+    #[test]
+    fn a_groups_record_whose_callback_keeps_the_hold_is_the_last_of_its_step() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+        use wz_capi_port::{StepRefused, SubscriberSink};
+        use wz_session_core::sink::SampleRef;
+
+        const KEYS: [&str; 3] = ["demo/kept/a", "demo/kept/b", "demo/kept/c"];
+        let network = Arc::new(Network::default());
+        let session = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+        // The records handed, a digit each in the order they came: the place of its key, from 1.
+        let handed = Arc::new(AtomicUsize::new(0));
+        let (into, reach) = (Arc::clone(&handed), crate::EngineHold::downgrade(&session));
+        session
+            .declare_entity_on_wire(
+                "demo/kept/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        let place = KEYS.iter().position(|key| *key == sample.keyexpr);
+                        let digit = place.expect("a key of the datagram") + 1;
+                        into.store(into.load(SeqCst) * 10 + digit, SeqCst);
+                        if digit == 1 {
+                            let engine = reach.upgrade().expect("the session of its callback");
+                            assert_eq!(SessionDrive::hold_transmit(&*engine, true, 0), Ok(()));
+                        }
+                    }),
+                ),
+            )
+            .expect("a session with ids left declares");
+        let mut datagram = beacon(7);
+        datagram.extend_from_slice(&frame_of_puts(0, &KEYS));
+        hand_in(&network, 1, 7, &datagram);
+        let refused = (0..200).find_map(|_| SessionDrive::step_once(&*session, 0).err());
+        assert_eq!(refused, Some(StepRefused::ReadUnderWay));
+        assert_eq!(handed.load(SeqCst), 1, "no record after the call");
+        assert_eq!(SessionDrive::hold_transmit(&*session, false, 0), Ok(()));
+        for _ in 0..200 {
+            if handed.load(SeqCst) >= 100 {
+                break;
+            }
+            SessionDrive::step_once(&*session, 0).expect("the session steps");
+        }
+        assert_eq!(handed.load(SeqCst), 123, "each record once, in order");
         SessionDrive::close(&*session);
     }
 

@@ -1262,11 +1262,11 @@ fn pause_after(now_ms: u64, config: &MulticastConfig) -> u64 {
 }
 
 /// The least, in milliseconds, between two JOINs that answer nodes that open again
-/// ([`JoinDebt`]): a few times what a datagram takes to every member of a segment and back.
+/// (`JoinDebt`): a few times what a datagram takes to every member of a segment and back.
 pub const JOIN_AGAIN_MS: u64 = 5;
 
 /// The most, in milliseconds, between the JOINs that answer nodes that open again and again
-/// ([`JoinDebt`]): ten a second however many those nodes are, and a twenty-fifth of the 2,500 ms
+/// (`JoinDebt`): ten a second however many those nodes are, and a twenty-fifth of the 2,500 ms
 /// between two beacons, which is how long a node that is answered nothing waits
 /// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_JOIN_INTERVAL 2500`).
 pub const JOIN_APART_MS: u64 = 100;
@@ -3078,7 +3078,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// from here on by this alone: the member had shown that it holds the list, or was held to it on
     /// the deployment's word, and shows that it lacks it. The caller is to have it so before anything
     /// else is said, as no step of the group may come between. Of any other its JOIN had that said
-    /// already ([`Self::hear_list`]).
+    /// already (`Self::hear_list`).
     #[cfg(wz_hears_lists)]
     #[cold]
     pub fn hear_shown(
@@ -3434,8 +3434,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// How many numbers of the member's channels `heard` says were sent and this node did not hear:
     /// those its seed passes over, which no frame after it shows. None under zenoh's rule, whose
     /// JOIN seeds nothing, so the next frame shows them; none of a member that began again, whose
-    /// numbers say nothing of those before; none of another node at the address. Asked before the
-    /// JOIN is met.
+    /// numbers say nothing of those before; none of another node at the address. One whose reliable
+    /// channel rests states the number it stated before, which is back of none heard: it went on.
+    /// Asked before the JOIN is met.
     #[cfg(wz_group_counts_loss)]
     pub(crate) fn frames_missed_by(&self, heard: &HeardJoin) -> u32 {
         let (JoinTerms::Agreed {
@@ -3453,9 +3454,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             .and_then(|row| self.peers.get(row))
             .filter(|member| member.member_zid() == Some(&heard.zid));
         let next = next_reliable(baseline, qos_next_sns.as_ref());
-        let Some(member) = member
-            .filter(|member| !heard.judges_rejoin && !member.began_again(baseline.sn_res, next))
-        else {
+        let anew = |member: &PeerSlot<W>| {
+            member.rx.gates().numbers_anew(next) && member.began_again(baseline.sn_res, next)
+        };
+        let Some(member) = member.filter(|member| !heard.judges_rejoin && !anew(member)) else {
             return 0;
         };
         member.rx.gates().passed_over(
@@ -4395,7 +4397,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Whether the group is to be asked for what its members declared, which the host is told as it is
-    /// due ([`Self::takes_ask`]): what one of them declared is owed ([`NodeDebt`]), and was not heard
+    /// due ([`Self::takes_ask`]): what one of them declared is owed (`NodeDebt`), and was not heard
     /// to its end since the last ask.
     pub fn asks_returned(&self) -> bool {
         self.owes_join.next.is(NextAsk::WANTED | NextAsk::SET)
@@ -4474,7 +4476,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Whether the session owes the group a JOIN that leaves at once, which the caller sends: a
-    /// member was met, never before or long after the last answer ([`JoinDebt`]).
+    /// member was met, never before or long after the last answer (`JoinDebt`).
     pub fn take_owed_join(&self) -> bool {
         let owed = self.owes_join.is(JoinDebt::NOW);
         if owed {
@@ -4689,7 +4691,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
 
     /// Whether the group is to be asked at `now_ms`, or what was asked for let
     /// go of ([`Self::takes_overdue`]): told once. `own` is the session's id, by which each member
-    /// draws a time of its own ([`NextAsk`]).
+    /// draws a time of its own (`NextAsk`).
     pub fn takes_ask(&mut self, now_ms: u64, own: &SessionZid) -> bool {
         const EITHER: u8 = NextAsk::WANTED | NextAsk::SET;
         self.owes_join.next.rests(now_ms, self.config.lease_ms);
@@ -5817,12 +5819,16 @@ pub(crate) trait MemberChains<X> {
         face: crate::driver_loop::ChainFace<'_>,
         sink: &mut F,
     );
-    /// Where what a node declares before its JOIN is heard is kept, where these chains have a place
-    /// for it: the Router's have none.
+    /// What is kept of the nodes whose JOINs were not heard yet, `None` where nothing is; with
+    /// `borrow`, in a chain buffer borrowed for it where there is none, `None` where none can be. The
+    /// Router lends none.
     #[cfg(wz_keeps_unmet)]
-    fn unmet(&mut self) -> Option<&mut crate::unmet::Unmet> {
+    fn unmet(&mut self, _borrow: bool) -> Option<crate::unmet::Unmet<'_>> {
         None
     }
+    /// Give the place [`Self::unmet`] borrowed back where nothing is left in it.
+    #[cfg(wz_keeps_unmet)]
+    fn settle_unmet(&mut self) {}
 }
 
 #[cfg(all(
@@ -5973,16 +5979,23 @@ impl<X, R: MemberChains<X>, O: MemberChains<X>> MemberChains<X>
     }
 
     #[cfg(wz_keeps_unmet)]
-    fn unmet(&mut self) -> Option<&mut crate::unmet::Unmet> {
+    fn unmet(&mut self, borrow: bool) -> Option<crate::unmet::Unmet<'_>> {
         match self {
             Self::Router(_) => None,
-            Self::Own(own) => own.unmet(),
+            Self::Own(own) => own.unmet(borrow),
+        }
+    }
+
+    #[cfg(wz_keeps_unmet)]
+    fn settle_unmet(&mut self) {
+        if let Self::Own(own) = self {
+            own.settle_unmet();
         }
     }
 }
 
-// No deadline: a member's partial message waits for its next fragment, or for its gate to clear
-// it, as zenoh-pico's does.
+// No deadline of a chain: a member's partial message waits for its next fragment, or for its gate to
+// clear it, as zenoh-pico's does. What waits for a JOIN has one.
 #[cfg(all(
     feature = "reassembly",
     feature = "storage-profile",
@@ -6011,6 +6024,8 @@ where
         _now_ms: u64,
         _on_event: &mut F,
     ) {
+        #[cfg(wz_keeps_unmet)]
+        self.outlive_unmet(_now_ms);
     }
 
     fn stage<'f>(
@@ -6108,8 +6123,17 @@ where
     }
 
     #[cfg(wz_keeps_unmet)]
-    fn unmet(&mut self) -> Option<&mut crate::unmet::Unmet> {
-        Some(&mut self.unmet)
+    fn unmet(&mut self, borrow: bool) -> Option<crate::unmet::Unmet<'_>> {
+        if borrow {
+            self.borrow_unmet()
+        } else {
+            crate::face_rejoin::MemberRejoin::unmet(self)
+        }
+    }
+
+    #[cfg(wz_keeps_unmet)]
+    fn settle_unmet(&mut self) {
+        crate::face_rejoin::MemberRejoin::settle_unmet(self);
     }
 }
 

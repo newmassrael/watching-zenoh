@@ -72,8 +72,8 @@ use crate::abi::{z_loaned_config_t, z_owned_string_t};
 use crate::config_verdict::node_config;
 use crate::config_verdict_rows::{publish, wz_capi_c_owned_config_verdict_t};
 use crate::ffi::guarded;
-use crate::result::{ZResult, Z_ENULL, Z_EPARSE, Z_OK};
-use crate::string::{null_string, owned_string_from};
+use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
+use crate::string::{copy_into, null_string};
 
 /// Why the questions argument, or one question in it, cannot be read.
 ///
@@ -547,9 +547,9 @@ pub unsafe extern "C" fn wz_capi_c_config_acl_verdicts(
         };
         let document = answers_document(compiled.as_ref(), &default_permission, &questions);
         // SAFETY: checked non-null above.
-        unsafe { *out_answers = owned_string_from(document.as_bytes()) };
+        let code = unsafe { copy_into(out_answers, document.as_bytes(), Z_EINVAL) };
         // SAFETY: checked non-null above.
-        unsafe { publish(out_refusals, Vec::new(), Z_OK) }
+        unsafe { publish(out_refusals, Vec::new(), code) }
     })
 }
 

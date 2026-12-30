@@ -2226,8 +2226,20 @@ pub enum SessionPeerSlots {}
 /// What [`CoopConfig::sample_judge`] holds: the judge a session asks once for each sample it
 /// receives (`sample-verdict`).
 #[cfg(feature = "sample-verdict")]
-#[derive(Clone)]
-pub struct SessionSampleJudge(pub alloc::sync::Arc<dyn wz_session_core::sink::SampleJudge>);
+pub struct SessionSampleJudge(pub alloc::boxed::Box<dyn wz_session_core::sink::SampleJudge>);
+
+#[cfg(feature = "sample-verdict")]
+impl SessionSampleJudge {
+    /// The session's judge `judge`, or the refusal of a heap with no room to keep it. A program that
+    /// asks the judge itself too keeps a share of it (`wz_session_core::kept::Shared`) and hands
+    /// another here.
+    pub fn of(
+        judge: impl wz_session_core::sink::SampleJudge + 'static,
+    ) -> Result<Self, wz_session_core::bounded::CapacityFull<()>> {
+        let held = wz_session_core::bounded::heap_box(|| judge)?;
+        Ok(Self(held))
+    }
+}
 
 #[cfg(feature = "sample-verdict")]
 impl core::fmt::Debug for SessionSampleJudge {
@@ -3798,6 +3810,11 @@ pub struct Session<
     /// finds no link where its take found one is answered the link's failure (`Self::write_face`).
     #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
     waits_written: bool,
+    /// Whether a droppable put that every link it reached dropped is told so
+    /// (`Self::past_its_drop`): a client's, and a peer's under the `peer-drop-told` policy. Fixed at
+    /// the open, and read with no take of the session's lock.
+    #[cfg(wz_peer_puts_go_on)]
+    drops_told: bool,
     /// Whether a group of the session is joined (`groups_up`), as the last look at a group's life
     /// left it (`Session::look`): what the session's transport is read by with no take of its lock
     /// (`Self::has_transport`). False until the open's first turn of the groups.
@@ -9467,6 +9484,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Each step blocks in the read of the session's links, so the loop waits there and spins
         // nowhere; it ends once the engine starts another run or the session's read fails.
         while running() {
+            // A callback the task ran kept the hold of every link. The task reads nothing under it,
+            // as any read of the thread that keeps it, and asks again soon whether its run is over.
+            #[cfg(wz_transmit_hold)]
+            if self.engine.keeps_transmit() {
+                if self.engine.shut().is_some() {
+                    break;
+                }
+                os::sleep_ms(1);
+                continue;
+            }
             let read = match seat.as_deref_mut() {
                 Some(own) => self.engine.read_on_task(own, self.run),
                 #[cfg(wz_leaders)]
@@ -9477,10 +9504,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The pass is over and the task holds nothing of the session: what the library's log
             // kept meanwhile is handed on here, on the task's thread.
             wz_session_core::diag::flush();
-            if read.is_err() {
+            if read.is_err() && !self.engine.keeps_transmit() {
                 break;
             }
         }
+        // No callback runs on this thread again to let go of the hold it keeps.
+        #[cfg(wz_transmit_hold)]
+        let _ = self.engine.hold_transmit(false, 0);
         // A close from inside a call of the session's waits for no task: one that found this
         // thread in the seat left it the session's links.
         drop(seat);
@@ -11850,6 +11880,13 @@ fn refuses_unlinked<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engin
         && !transport_under(state)
 }
 
+/// Whether a session opened under `config` and `policy` tells its caller of a droppable put that
+/// every link it reached dropped: a client does, and another only under `peer-drop-told`.
+#[cfg(wz_peer_puts_go_on)]
+fn tells_every_drop(config: &CoopConfig, policy: &wz_session_core::policy::SessionPolicy) -> bool {
+    config.whatami == WhatAmI::Client || policy.peer_drop_told()
+}
+
 /// Whether a declaration of the session `state` is the take of has lost the links it would be told
 /// on: one came up, no transport is held now over a face a declaration reaches, and the
 /// `send-without-link` policy refuses a write for want of one. The one rule of a link that is gone
@@ -12322,7 +12359,7 @@ struct GetSend<'a> {
     /// session makes of such a face: where the link had its sends closed once the send returned,
     /// whether it took the request or not (`link_report::of_closed`), or held no link by a plan's
     /// write; and dropped where the request's own wait for room was spent, though the link ends for
-    /// it.
+    /// it or its queue profile tells no caller of the drop (`SessionLinkActions::take_untold_drop`).
     #[cfg(feature = "link-report")]
     cut_now: core::cell::Cell<Option<link_report::LinkOutcome>>,
     /// The caller's report of the get's sends, where it states one, which `Self::told` settles the
@@ -12340,7 +12377,13 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
     #[cfg_attr(wz_request_after_take, inline)]
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
         #[cfg(feature = "link-report")]
-        self.cut_now.set(None);
+        {
+            self.cut_now.set(None);
+            // A drop before this send was another send's.
+            if self.report.is_some() {
+                let _ = actions.take_untold_drop();
+            }
+        }
         #[cfg(all(wz_one_link, not(wz_in_place)))]
         let before = actions.set_room_ask(if self.waits {
             wz_session_core::session_actions::RoomAsk::Waits
@@ -12368,6 +12411,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
         self.ended_now.set(passed || took == FaceTook::Ended);
         if took != FaceTook::Sent && !passed && !actions.sends_open() {
             self.cut_by(GetFate::Lost);
+        }
+        // One dropped untold is answered as one its link took.
+        #[cfg(feature = "link-report")]
+        if self.report.is_some() && actions.take_untold_drop() {
+            self.cut_now.set(Some(link_report::LinkOutcome::Dropped));
         }
         #[cfg(feature = "link-report")]
         if self.cut_now.get().is_none() && !actions.sends_open() {
@@ -16866,6 +16914,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if (groups_of(&self.faces).joins()).any(GroupFace::read_left) {
                 return None;
             }
+            // Nor a node's: its router leaves so what other threads put on its groups.
+            #[cfg(all(wz_read_leaves, feature = "router"))]
+            if self.engine.config.node.is_some() || self.engine.config.node_at_south.is_some() {
+                return None;
+            }
             self.engine
                 .wake
                 .as_ref()
@@ -20296,6 +20349,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let joins_groups = core.engine.config.groups > 0;
         #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
         let waits_written = core.engine.config.whatami == WhatAmI::Client;
+        #[cfg(wz_peer_puts_go_on)]
+        let drops_told = tells_every_drop(&core.engine.config, &core.engine.policy);
         #[cfg(wz_send_lock)]
         let send_lock_wait = core.engine.limits.pico_socket_timeout_ms_held();
         let arena_bytes = core.holds.arena.bytes();
@@ -20337,6 +20392,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).joins_groups).write(joins_groups);
             #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
             addr_of_mut!((*at).waits_written).write(waits_written);
+            #[cfg(wz_peer_puts_go_on)]
+            addr_of_mut!((*at).drops_told).write(drops_told);
             #[cfg(feature = "group")]
             addr_of_mut!((*at).groups_joined).write(AtomicBool::new(false));
             #[cfg(feature = "group")]
@@ -20568,6 +20625,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     joins_groups: _,
                 #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
                     waits_written: _,
+                #[cfg(wz_peer_puts_go_on)]
+                    drops_told: _,
                 #[cfg(feature = "group")]
                     groups_joined: _,
                 #[cfg(feature = "group")]
@@ -23258,7 +23317,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         let done = core.0.engine.tickers.rearm(id, tick, goes_on, now_ms);
                         done.map(|done| (id, done))
                     });
-                    (done, core.0.engine.tickers.take_next_due(started_ms))
+                    // A job that kept the hold of every link leaves the jobs still due to the read
+                    // after its let go: one of the session's own writes on the links
+                    // (`direct::Session::goes_on`).
+                    let next = if self.keeps_transmit() {
+                        None
+                    } else {
+                        core.0.engine.tickers.take_next_due(started_ms)
+                    };
+                    (done, next)
                 }
                 // The session closed during the run: the job is its runner's to let go of.
                 None => (ran.map(|(id, tick, _)| (id, tick)), None),
@@ -23898,6 +23965,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_drops_whole)]
         if fan.droppable && self.drops_whole() && behind.judges_whole(&self.rooms) {
             from = usize::MAX;
+            if let Some(wait) = wait {
+                wait.drop_as_one();
+            }
         }
         while let Some(at) = to.next_from(from) {
             from = at.saturating_add(1);
@@ -28272,6 +28342,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn run_waiting(&self, query: Option<wz_capi_port::QueryRow>, quiet: bool) {
         use wz_session_core::after_answer::OverAsk;
+        // What a run sends would wait for the hold of every link this thread keeps, so what waits runs
+        // as it lets go (`Self::hold_transmit`), which names no query: an end named once is told here.
+        if self.keeps_transmit() {
+            if let Some(query) = query {
+                self.answered.end_told(query);
+            }
+            return;
+        }
         let names = |row: wz_capi_port::QueryRow| match query {
             Some(query) => row == query,
             None => !is_of_no_link(row),
@@ -28669,6 +28747,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn matching_moved(&self, core: &EngineState<L, C, Abi>) -> bool {
         core.publish_verdicts(self.published());
         core.matching.take_owed()
+    }
+
+    /// Whether a matching listener is owed its telling by what the peers and the session itself
+    /// declare now, left owed for the end of the hold `core` is read under
+    /// (`CoreGuard::let_go_telling`).
+    #[cfg(all(wz_transmit_hold, feature = "declare"))]
+    fn owes_matching(&self, core: &EngineState<L, C, Abi>) -> bool {
+        core.publish_verdicts(self.published());
+        core.matching.owed()
     }
 
     /// Hand the snapshot `get` names each token the session knows on its key `keyexpr` that no link
@@ -30337,7 +30424,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::write_filter_holds_back`]. A querier's get is not held back
-    /// where a get of the session is told that a node is ahead ([`Self::tells_links_ahead`]): the
+    /// where a get of the session is told that a node is ahead (`Self::tells_links_ahead`): the
     /// filter judges by the peers it has, and one that is to come may match, so the get goes on to
     /// the issue that tells it.
     pub fn write_filter_holds_back(&self, id: FilterId) -> bool {
@@ -30646,6 +30733,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let copies = copies.chain([(
             "waits_written",
             self.waits_written == (state.config.whatami == WhatAmI::Client),
+        )]);
+        #[cfg(wz_peer_puts_go_on)]
+        let copies = copies.chain([(
+            "drops_told",
+            self.drops_told == tells_every_drop(&state.config, &state.policy),
         )]);
         #[cfg(wz_owes_answers)]
         let copies = copies.chain([(
@@ -32432,10 +32524,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_transmit_hold)]
     pub fn hold_transmit(&self, hold: bool, most_ms: u32) -> Result<(), TransmitHoldRefused> {
         if hold {
-            self.keep_transmit(most_ms)
-        } else {
-            self.let_go_transmit()
+            return self.keep_transmit(most_ms);
         }
+        self.let_go_transmit()?;
+        #[cfg(feature = "replay-cache")]
+        self.run_answered(None);
+        Ok(())
     }
 
     /// The session's [`SessionApi::write_filter_links`].

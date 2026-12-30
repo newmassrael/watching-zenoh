@@ -18271,10 +18271,11 @@ mod room_ask {
 
     /// A put that may be dropped, whose frame its link's stream took no byte of for the link's whole
     /// wait, is a drop and no expiry: under either expiry policy no close is ordered, one drop is
-    /// counted, its sender is told where the queue tells one, and the next put leaves on the number
+    /// counted, its sender is told where the queue tells one and its owner reads it, once, where the
+    /// queue tells none, and the next put leaves on the number
     /// after it. CONTROL: the put was handed over. Turned red by such a put settled as a blocking
     /// one's expiry (`SessionLinkActions::settle_lost`), which closes the session or answers
-    /// `Expired`.
+    /// `Expired`, or by a drop told to neither (`SessionLinkActions::note_untold_drop`).
     #[test]
     fn a_droppable_put_its_stream_took_nothing_of_is_dropped_and_closes_nothing() {
         for keeps in [true, false] {
@@ -18288,10 +18289,14 @@ mod room_ask {
                 assert_eq!(link.let_go.load(Ordering::SeqCst), 1, "CONTROL");
                 assert!(!actions.congestion_close_ordered(), "keeps: {keeps}");
                 assert!(!actions.take_room_refused(), "nothing is handed back");
+                #[cfg(feature = "link-report")]
+                assert_eq!(actions.take_untold_drop(), dropped.is_ok(), "{held_drop:?}");
                 #[cfg(feature = "transport-stats")]
                 assert_eq!(actions.stats_report().tx.n_dropped, 1, "{held_drop:?}");
                 link.untaken.store(false, Ordering::SeqCst);
                 assert_eq!(put(), Some(Ok(())));
+                #[cfg(feature = "link-report")]
+                assert!(!actions.take_untold_drop(), "a put that left is no drop");
                 let sent = link.sent();
                 assert_eq!(sent.len(), 1, "the put behind it left");
                 // The second byte of a frame is its SN while it is below 128.
@@ -18632,7 +18637,9 @@ mod room_ask {
     /// A droppable put its link has no room for is told to its caller where the session's queue
     /// tells a drop (`HeldDrop::tells`) and answered `Ok` where it does not, after its whole wait
     /// and, its wait spent, at once: nothing left, nothing closed, and one drop counted either way.
-    /// Turned red by a drop for want of room answered `Ok` under every queue.
+    /// One answered `Ok` is read by the session's owner, once. Turned red by a drop for want of room
+    /// answered `Ok` under every queue, or by one answered `Ok` that its owner does not read
+    /// (`SessionLinkActions::note_untold_drop`).
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_put_dropped_for_want_of_room_is_told_where_its_queue_tells() {
@@ -18654,6 +18661,11 @@ mod room_ask {
                 actions.enter_established();
                 actions.set_room_ask(ask);
                 assert_eq!(put(&actions, 8), Some(answer), "{held_drop:?}");
+                #[cfg(feature = "link-report")]
+                {
+                    assert_eq!(actions.take_untold_drop(), answer.is_ok(), "{held_drop:?}");
+                    assert!(!actions.take_untold_drop(), "read once: {held_drop:?}");
+                }
                 assert!(link.sent().is_empty(), "nothing left");
                 assert!(!actions.congestion_close_ordered(), "nothing closed");
                 #[cfg(feature = "transport-stats")]

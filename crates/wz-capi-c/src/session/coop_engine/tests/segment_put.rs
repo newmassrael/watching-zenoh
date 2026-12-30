@@ -202,6 +202,22 @@ fn the_put_door_puts_the_pieces_of_the_split_door_with_one_timestamp() {
 #[cfg(feature = "time-base")]
 #[test]
 fn a_piece_one_peer_missed_does_not_stop_the_message() {
+    a_piece_one_reader_missed(&[("mode", "\"peer\""), ("listen/endpoints", "[]")]);
+}
+
+/// The same of two clients, to which the node's puts go by its router: turned red by a router that
+/// keeps to itself what a face's link answered (`FaceRouter::publishing`), the door answering that
+/// every piece reached both.
+#[cfg(all(feature = "router-node", feature = "time-base"))]
+#[test]
+fn a_piece_one_client_missed_does_not_stop_the_message() {
+    a_piece_one_reader_missed(&[("mode", "\"client\"")]);
+}
+
+/// Two sessions opened under `at_reader` that hear a node's message in pieces, one of which reads
+/// nothing.
+#[cfg(feature = "time-base")]
+fn a_piece_one_reader_missed(at_reader: &[(&str, &str)]) {
     const KEY: &str = "wz/segment-sender/part";
     // More than a link holds of what its stream did not take, in every two pieces.
     const CHUNK: usize = 60_000;
@@ -224,19 +240,18 @@ fn a_piece_one_peer_missed_does_not_stop_the_message() {
         ],
         "the node opens",
     );
-    let peers = [0, 1].map(|_| {
-        world.opened(
-            &[
-                ("mode", "\"peer\"".to_owned()),
-                ("listen/endpoints", "[]".to_owned()),
-                ("connect/endpoints", endpoint.clone()),
-            ],
-            "a peer opens",
-        )
+    let readers = [0, 1].map(|_| {
+        let mut entries = vec![("connect/endpoints", endpoint.clone())];
+        entries.extend(
+            at_reader
+                .iter()
+                .map(|&(key, value)| (key, value.to_owned())),
+        );
+        world.opened(&entries, "a reader opens")
     });
     world.turns_to_rest();
     let heard: [&'static Pieces; 2] = [Box::leak(Box::default()), Box::leak(Box::default())];
-    let subscribers = [0, 1].map(|at| hearing(&peers[at], KEY, heard[at]));
+    let subscribers = [0, 1].map(|at| hearing(&readers[at], KEY, heard[at]));
     // SAFETY: a local the default assigns whole.
     let mut options = unsafe {
         let mut options = std::mem::MaybeUninit::uninit();
@@ -247,9 +262,9 @@ fn a_piece_one_peer_missed_does_not_stop_the_message() {
     let publisher = super::pair::publisher_under(&node, KEY, &mut options);
     world.turns_to_rest();
 
-    // The pieces are put with no turn between them, so the stream of the peer that reads holds them.
+    // The pieces are put with no turn between them, so the stream of the one that reads holds them.
     world.carries_all();
-    world.stop_reading(&peers[0]);
+    world.stop_reading(&readers[0]);
     let putting = sender();
     let mut result = wz_capi_c_segment_result_t {
         transfer: 0,
@@ -274,13 +289,13 @@ fn a_piece_one_peer_missed_does_not_stop_the_message() {
     assert_eq!((result.pieces, result.sent), (PIECES, PIECES));
     world.turns(PIECES);
     let [unread, read] = heard.map(|heard| heard.lock().unwrap().len());
-    assert_eq!((unread, read), (0, PIECES), "one peer reads, one does not");
+    assert_eq!((unread, read), (0, PIECES), "one reads, one does not");
     let_go(putting);
     undeclare_publisher(publisher);
     for subscriber in subscribers {
         undeclare_subscriber(subscriber);
     }
-    let [one, other] = peers;
+    let [one, other] = readers;
     world.end([one, other, node]);
 }
 

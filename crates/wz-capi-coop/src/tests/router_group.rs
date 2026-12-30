@@ -437,57 +437,28 @@ fn routes_between_its_group_holding(
     of_member: wz_session_core::policy::SessionPolicy,
     key_ids: impl Fn() -> crate::OpenKeyIds,
 ) -> Arc<Program> {
-    let turns = Turns::new(SEED);
-    let program = Arc::new(Program::default());
-    let node = open_holding(&turns, &program, Side::Node, config, policy, key_ids())
-        .expect("a node that joins one group opens");
-    let member = open_holding(
-        &turns,
-        &program,
-        Side::Member,
-        member_config(Side::Member.id(), GROUP),
-        of_member,
-        key_ids(),
-    )
-    .expect("the member opens");
-    let client = open_on(
-        &turns,
-        &program,
-        Side::Client,
-        client_config()
-            .with(|config| CoopConfig {
-                zid: config_zid(Side::Client.id()),
-                lease_ms: 60_000,
-                ..config
-            })
-            .dial(vec![AT.to_owned()]),
-    )
-    .expect("the client opens");
-    assert_eq!(
-        program.groups_of(Side::Node),
-        1,
-        "the node joined its group"
-    );
-    turns.until("the link between the node and the client", || {
-        node.faces_up() >= 1 && client.faces_up() >= 1
-    });
-    // A member that names keys by a list does once its opening passed.
-    turns.passes(5_500);
-    turns.for_ms(200);
-    let up_at_client = hear(&client, "demo/grp/up");
-    let up_at_node = hear(&node, "demo/grp/up");
-    let down_at_member = hear(&member, "demo/grp/down");
+    let bridge = Bridge::open(config, policy, of_member, key_ids);
+    let Bridge {
+        turns,
+        program,
+        node,
+        member,
+        client,
+    } = &bridge;
+    let up_at_client = hear(client, "demo/grp/up");
+    let up_at_node = hear(node, "demo/grp/up");
+    let down_at_member = hear(member, "demo/grp/down");
     put_until_heard(
-        &turns,
-        &member,
+        turns,
+        member,
         "demo/grp/up",
         b"up",
         &up_at_client,
         "the member's put did not reach the client",
     );
     put_until_heard(
-        &turns,
-        &client,
+        turns,
+        client,
         "demo/grp/down",
         b"down",
         &down_at_member,
@@ -501,7 +472,167 @@ fn routes_between_its_group_holding(
         0,
         "every Push the node read was its router's to route"
     );
-    program
+    Arc::clone(program)
+}
+
+/// A node, a member of its group and a client of it, each up with the node.
+///
+/// The sessions go before what they are stepped by, as the fields are dropped in order.
+struct Bridge {
+    client: EngineHold<Engine>,
+    member: EngineHold<Engine>,
+    node: EngineHold<Engine>,
+    program: Arc<Program>,
+    turns: Turns,
+}
+
+impl Bridge {
+    /// A node of `config` under `policy` and a member under `of_member`, each holding `key_ids`, and
+    /// a client.
+    fn open(
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+        of_member: wz_session_core::policy::SessionPolicy,
+        key_ids: impl Fn() -> crate::OpenKeyIds,
+    ) -> Self {
+        let turns = Turns::new(SEED);
+        let program = Arc::new(Program::default());
+        let node = open_holding(&turns, &program, Side::Node, config, policy, key_ids())
+            .expect("a node that joins one group opens");
+        let member = open_holding(
+            &turns,
+            &program,
+            Side::Member,
+            member_config(Side::Member.id(), GROUP),
+            of_member,
+            key_ids(),
+        )
+        .expect("the member opens");
+        let client = open_on(
+            &turns,
+            &program,
+            Side::Client,
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(Side::Client.id()),
+                    lease_ms: 60_000,
+                    ..config
+                })
+                .dial(vec![AT.to_owned()]),
+        )
+        .expect("the client opens");
+        assert_eq!(
+            program.groups_of(Side::Node),
+            1,
+            "the node joined its group"
+        );
+        turns.until("the link between the node and the client", || {
+            node.faces_up() >= 1 && client.faces_up() >= 1
+        });
+        // A member that names keys by a list does once its opening passed.
+        turns.passes(5_500);
+        turns.for_ms(200);
+        Self {
+            turns,
+            program,
+            node,
+            member,
+            client,
+        }
+    }
+}
+
+/// What the router hands a group whose send place another send holds, for as long as its chain takes.
+#[cfg(wz_read_leaves)]
+mod behind_a_send {
+    use wz_runtime_coop::sync::NoFaceWait;
+
+    use super::*;
+
+    const DOWN: &str = "demo/grp/down";
+
+    fn put(engine: &Engine, value: &[u8]) {
+        let remote = PublishOptions::put().with_locality(Locality::Remote);
+        engine
+            .publish_on_wire_all(DOWN, &WireKey::literal(), value, &remote)
+            .expect("a put the transport carries");
+    }
+
+    /// The bridge, and what its member hears on [`DOWN`], nothing yet of what the tests put.
+    fn standing() -> (Bridge, Heard) {
+        let config = node_config(vec![join(GROUP, 0)]);
+        let policy = crate::engine::resolve_policy(&config);
+        let of_member = crate::engine::resolve_policy(&member_config(Side::Member.id(), GROUP));
+        let bridge = Bridge::open(config, policy, of_member, crate::OpenKeyIds::none);
+        let heard = hear(&bridge.member, DOWN);
+        put_until_heard(
+            &bridge.turns,
+            &bridge.client,
+            DOWN,
+            b"0",
+            &heard,
+            "the client's put did not reach the member",
+        );
+        bridge.turns.for_ms(200);
+        heard.lock().unwrap().clear();
+        (bridge, heard)
+    }
+
+    /// The node's own put, and the client's, which the node's read routes, are handed to the group
+    /// while another send holds its place, and the read goes on: it hands the node's subscriber each of
+    /// the client's. The member hears them once the place is let go of, in their order and ahead of the
+    /// next. The node's own put comes first, under the bar on a wait for a place, so a router that waits
+    /// for it fails there and stops no test. Turned red by a router that waits for the place
+    /// (`DirectFace::relay_to_group`), by a row nothing makes due once it is free, and by a later put
+    /// that passes over the kept ones.
+    #[test]
+    fn a_put_routed_behind_a_send_stops_no_read_and_keeps_its_order() {
+        let (bridge, at_member) = standing();
+        let at_node = hear(&bridge.node, DOWN);
+        bridge.turns.for_ms(200);
+        let held = bridge.node.holding_the_group_place(|| {
+            {
+                let _bar = NoFaceWait::enter();
+                put(&bridge.node, b"1");
+            }
+            let read = || {
+                for value in [b"2", b"3"] {
+                    put(&bridge.client, value);
+                    bridge.turns.for_ms(200);
+                }
+            };
+            // The reading thread is another than the one that sends.
+            #[cfg(debug_assertions)]
+            wz_runtime_coop::sync::RankHeld::on_another_thread(read);
+            #[cfg(not(debug_assertions))]
+            read();
+            (
+                at_node.lock().unwrap().clone(),
+                at_member.lock().unwrap().clone(),
+            )
+        });
+        let routed = [b"2", b"3"].map(|value| value.to_vec()).to_vec();
+        assert_eq!(held, Some((routed, Vec::new())));
+        put(&bridge.node, b"4");
+        bridge.turns.for_ms(200);
+        let all = [b"1", b"2", b"3", b"4"].map(|value| value.to_vec());
+        assert_eq!(*at_member.lock().unwrap(), all);
+    }
+
+    /// A node that closes with a routed put kept behind a send says it ahead of its Close. Turned red by
+    /// a close that leaves it unsaid.
+    #[test]
+    fn a_put_routed_behind_a_send_goes_ahead_of_the_close() {
+        let (bridge, at_member) = standing();
+        let held = bridge.node.holding_the_group_place(|| {
+            let _bar = NoFaceWait::enter();
+            put(&bridge.node, b"1");
+        });
+        assert!(held.is_some(), "the group has its place");
+        SessionDrive::close(&*bridge.node);
+        bridge.turns.for_ms(200);
+        assert_eq!(*at_member.lock().unwrap(), [b"1".to_vec()]);
+    }
 }
 
 /// Declare a queryable of `engine` on `key` that answers nothing: how many queries it was handed.
@@ -1046,6 +1177,38 @@ fn a_node_that_joins_a_second_group_is_refused_by_its_row() {
     let peer = open_on(&turns, &program, Side::Member, peer).expect("a peer joins both groups");
     assert_eq!(program.groups_of(Side::Member), 2, "the peer joined both");
     SessionDrive::close(&*peer);
+}
+
+/// A node whose router holds its group refuses a put that asks what became of its sends, by name and
+/// with nothing noted: the router sends the group its copy and no report names it. The CONTROL is
+/// the same put asking nothing. Turned red by such a put taken with its group left out of the report
+/// (`Session::routes_groups` not read in `Session::put_on_links`).
+#[cfg(all(feature = "link-report", feature = "query"))]
+#[test]
+fn a_node_that_routes_its_group_refuses_a_report_of_a_puts_sends() {
+    use wz_capi_port::{FanoutError, StatementNotHonoured};
+
+    let turns = Turns::new(SEED);
+    let program = Arc::new(Program::default());
+    let node = open_on(
+        &turns,
+        &program,
+        Side::Node,
+        node_config(vec![join(GROUP, 0)]),
+    )
+    .expect("the node opens");
+    let put = |options: &PublishOptions<'_>| {
+        node.publish_on_wire_all("demo/grp/own", &WireKey::literal(), b"own", options)
+    };
+    let remote = || PublishOptions::put().with_locality(Locality::Remote);
+    assert!(put(&remote()).is_ok(), "CONTROL: a put that asks nothing");
+    let report = super::Reported::with_room(2);
+    assert_eq!(
+        put(&remote().with_link_report(&report)),
+        Err(FanoutError::NotHonoured(StatementNotHonoured::LinkReport))
+    );
+    assert!(report.entries().is_empty(), "nothing noted");
+    SessionDrive::close(&*node);
 }
 
 #[cfg(feature = "shared-key-ids")]

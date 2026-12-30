@@ -193,9 +193,12 @@ impl<'a> SharedCarrier<'a> {
 
     /// Whether the faces of this fan-out whose Put no lane holds (one its QoS lets the router
     /// drop) are sent the shared bytes without a wait, decided by `decide` on the first ask and
-    /// kept for every later face, as [`Self::sends_shared_on`] keeps its decision.
+    /// kept for every later face, as [`Self::sends_shared_on`] keeps its decision. Never of a put
+    /// offered to each face apart ([`super::local_publish::sends_apart`]).
     pub(super) fn sends_unheld(&self, decide: impl FnOnce() -> bool) -> bool {
-        *self.unheld.get_or_init(decide)
+        *self
+            .unheld
+            .get_or_init(|| decide() && !super::local_publish::sends_apart())
     }
 
     /// The carrier's bytes, encoded on the first call; `on_encode` runs then and on no other call.

@@ -1191,7 +1191,10 @@ pub enum FanoutError {
     /// session) it would have been sent on, or held it for the whole of the publish's own wait, or
     /// the link had no room for it within that wait, and the session's queue profile tells its caller of a drop (`HeldDrop::tells`, the pico profile), as
     /// zenoh-pico's put fails. That face's peer is handed nothing of it. Under zenoh's profile a
-    /// congestion drop is the publish's success, and this is never answered of one. Answered too
+    /// congestion drop is the publish's success, and this is never answered of one. Nor is it of a
+    /// peer's that no link had room for, each of which counts it, in a session its library drives
+    /// whose `peer-drop-told` policy is off: that publish is answered as sent, as zenoh-pico's peer
+    /// answers one, and handed to the session's own subscribers. Answered too
     /// of a publish, whether or not it may be dropped, whose datagram the stack of a link that
     /// still stands refused, where the session answers a write its link failed
     /// (`send-without-link = refuse`).
@@ -1228,12 +1231,13 @@ pub enum FanoutError {
     /// answers, in a build where another crate asked the port for them. Nothing was sent, to a
     /// link or to a subscriber of the session.
     NoPush,
-    /// No link took the publish, and one it was for was lost. A group's: its socket refused a send
-    /// for good (the send of this publish or one before it), or its session ended on such a loss
-    /// and the group is not joined again. Nothing of the publish left on that group, and nothing
-    /// will until it is joined again, so a caller told it sent is told what is not so. A face's,
-    /// in a session whose `send-without-link` is `refuse`: a client's one link that was gone or
-    /// failed the write, or a link the publish waited on. Where another face or
+    /// No link took the publish, and one it was for was lost. Told in a session whose
+    /// `send-without-link` is `refuse`, where `accept` answers the publish sent, and under either to
+    /// a run behind an answer, whose publish was held back ([`Self::ComesBack`]). A group's: its
+    /// socket refused a send for good (the send of this publish or one before it), or its session
+    /// ended on such a loss and the group is not joined again. Nothing of the publish left on that
+    /// group, and nothing will until it is joined again. A face's: a client's one link that was gone
+    /// or failed the write, or a link the publish waited on. Where another face or
     /// group took the publish it is answered as sent, as a held conduit's drop is, but for one that
     /// waited for a link that was lost ([`Self::TookInPart`]).
     LinkLost,
