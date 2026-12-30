@@ -260,6 +260,15 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     #[cfg(any(feature = "gossip", feature = "open-plan"))]
     fn connectors_up(&self) -> impl Iterator<Item = (usize, FaceId, bool)> + '_;
 
+    /// Whether a face of one of the session's own endpoints stands by for `node`.
+    #[cfg(all(feature = "listen", any(feature = "gossip", feature = "open-plan")))]
+    fn stands_by_for(&self, node: &SessionZid) -> bool;
+
+    /// Whether the node the face at `at` stands by for is reached: the link of the face that holds
+    /// it is up, and not in its handshake still nor told its end, past which it holds no node.
+    #[cfg(feature = "listen")]
+    fn holder_up(&self, at: usize) -> bool;
+
     /// Whether every node a peer's open connected to told the session what the open waits for of
     /// it, and no node its gossip named is still to be reached: of a peer the end of its initial
     /// declarations, and of any node, but a peer whose `declares` the open waits for, the list its
@@ -425,30 +434,6 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     fn let_go_retracted(&mut self);
 }
 
-impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
-    EngineState<L, C, Abi>
-{
-    /// Whether the node the face at `at` stands by for is reached: the link of the face that holds
-    /// it is up, and not in its handshake still nor told its end, past which it holds no node.
-    pub(super) fn holder_up(&self, at: usize) -> bool {
-        let links = &self.engine.transport.links;
-        links.stands_by_for(&self.faces, at).is_some_and(|node| {
-            self.faces.placed().any(|(_, place)| {
-                FaceRec::sent_to(place).is_some_and(|facts| facts.peer == Some(node))
-            })
-        })
-    }
-
-    /// Whether a face of one of the session's own endpoints stands by for `node`.
-    #[cfg(any(feature = "gossip", feature = "open-plan"))]
-    fn stands_by_for(&self, node: &SessionZid) -> bool {
-        let links = &self.engine.transport.links;
-        self.faces
-            .placed()
-            .any(|(at, _)| links.stands_by_for(&self.faces, at).as_ref() == Some(node))
-    }
-}
-
 #[cfg(any(feature = "gossip", feature = "open-plan"))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
@@ -528,9 +513,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let named = facts.gossip_dials;
             #[cfg(not(feature = "gossip"))]
             let named = false;
-            let dialled = place.life.role() != LinkRole::Taken
-                || named
-                || facts.peer.is_some_and(|peer| self.stands_by_for(&peer));
+            #[cfg(feature = "listen")]
+            let stood_by = facts.peer.is_some_and(|peer| self.stands_by_for(&peer));
+            // A session that takes no link off a port has no other face to hold a node.
+            #[cfg(not(feature = "listen"))]
+            let stood_by = false;
+            let dialled = place.life.role() != LinkRole::Taken || named || stood_by;
             if !dialled {
                 return None;
             }
@@ -540,6 +528,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "declare"))]
             let (_, ends) = (facts, false);
             Some((at, place.id, ends))
+        })
+    }
+
+    #[cfg(all(feature = "listen", any(feature = "gossip", feature = "open-plan")))]
+    fn stands_by_for(&self, node: &SessionZid) -> bool {
+        let links = &self.engine.transport.links;
+        self.faces
+            .placed()
+            .any(|(at, _)| links.stands_by_for(&self.faces, at).as_ref() == Some(node))
+    }
+
+    #[cfg(feature = "listen")]
+    fn holder_up(&self, at: usize) -> bool {
+        let links = &self.engine.transport.links;
+        links.stands_by_for(&self.faces, at).is_some_and(|node| {
+            self.faces.placed().any(|(_, place)| {
+                FaceRec::sent_to(place).is_some_and(|facts| facts.peer == Some(node))
+            })
         })
     }
 

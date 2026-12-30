@@ -705,7 +705,7 @@ fn a_peer_that_stopped_costs_the_other_and_the_own_subscriber_no_put() {
 #[test]
 fn the_prepared_puts_of_a_session_whose_one_peer_stopped_answer_as_its_policy_says() {
     use super::DoorPut;
-    use wz_capi_port::{FilterPlane, FilteredPut, FilteredWrite};
+    use wz_capi_port::{FilterPlane, FilteredPut, FilteredWrite, SessionApi as _};
     use wz_session_core::publish_options::{QosLevels, WriteOwn};
 
     const KEY: &str = "demo/rests";
