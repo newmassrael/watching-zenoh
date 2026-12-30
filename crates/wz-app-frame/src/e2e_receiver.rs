@@ -28,10 +28,11 @@
 //!    [`Keying::Senders`] it is the slot of the sender identity the frame's
 //!    message cell carries: the slot that holds it, even for a frame that is
 //!    not intact; otherwise, in arrival order, a free slot, taken only by an
-//!    intact frame. A frame of a sender no slot holds is
+//!    intact frame. An intact frame of a sender no slot holds is
 //!    [`Status::Unslotted`] and is counted: a sender a bound list does not name,
 //!    or one more sender than the slots. A frame that is not intact and whose
-//!    sender holds no slot is [`Status::Integrity`] with no stream.
+//!    sender holds no slot is [`Status::Integrity`] with no stream: the number
+//!    it carries may be the part that is damaged, so it accuses no sender.
 //! 4. **The counter**, in that stream's judge: the first intact frame is
 //!    [`Status::First`], the baseline; then the step, reported as the profile's
 //!    `counter_errors` rule says. A stream given a baseline before its first
@@ -252,9 +253,9 @@ impl core::fmt::Display for ReceiveError {
 /// How many frames were judged in no slot, by reason. Each saturates.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Counts {
-    /// Frames of a sender the bound list does not name.
+    /// Intact frames of a sender the bound list does not name.
     pub not_listed: u64,
-    /// Frames of a sender for whom no slot was free.
+    /// Intact frames of a sender for whom no slot was free.
     pub full: u64,
 }
 
@@ -1073,11 +1074,11 @@ impl Receiver {
         if let Some(slot) = self.streams.iter().position(|s| s.sender == Some(sender)) {
             return Ok(Some(slot));
         }
-        if self.bound {
-            return Err(Unslotted::NotListed);
-        }
         if !intact {
             return Ok(None);
+        }
+        if self.bound {
+            return Err(Unslotted::NotListed);
         }
         match self.streams.iter().position(|s| s.sender.is_none()) {
             Some(slot) => {

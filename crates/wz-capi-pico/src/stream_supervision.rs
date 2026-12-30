@@ -396,6 +396,7 @@ unsafe fn handle_of<'a>(this_: *const zext_loaned_stream_supervisor_t) -> Option
 /// The code of a refusal to make a supervisor.
 fn create_code(refusal: CreateRefused) -> ZResult {
     match refusal {
+        CreateRefused::TooManySlots => Z_ERR_OVERFLOW,
         CreateRefused::DelayOutOfRange
         | CreateRefused::NoValueCell
         | CreateRefused::ValueCellTooLarge
@@ -414,7 +415,9 @@ fn create_code(refusal: CreateRefused) -> ZResult {
 /// `slots`, a null `values` under `last-value`, or the gravestone of a time base;
 /// `ZEXT_ERR_UNSUPPORTED` for a time base in a build without the time base's doors; `Z_EINVAL`
 /// for a `slot_count` of 0 or past 2^32 - 1, a value area whose length overflows, a start delay
-/// past 2147483647, or under `last-value` a `value_cell` of 0 or past 2^32 - 1; `Z_OK` otherwise.
+/// past 2147483647, or under `last-value` a `value_cell` of 0 or past 2^32 - 1; `Z_ERR_OVERFLOW`
+/// for a `slot_count` past the streams the process's `E2E_SUPERVISED_STREAMS` lends one
+/// supervisor; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is writable; `slots` is writable for `slot_count` rows and `values`, under
@@ -501,8 +504,8 @@ pub unsafe extern "C" fn zext_stream_supervisor_new(
 /// absent is absent with it.
 ///
 /// Returns `Z_ERR_NULL` for a null supervisor or the gravestone; `Z_EINVAL` for a period or a
-/// factor of 0, or a deadline past 2147483646 ms; `Z_ERR_OVERFLOW` when the table holds as many
-/// streams as its storage or as the process's `E2E_SUPERVISED_STREAMS` lends it; `Z_OK` otherwise.
+/// factor of 0, or a deadline past 2147483646 ms; `Z_ERR_OVERFLOW` when every row of
+/// the table has its stream; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is null or a mutably loaned supervisor; `out_stream` is null or writable.

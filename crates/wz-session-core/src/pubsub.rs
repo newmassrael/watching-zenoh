@@ -1865,9 +1865,8 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberTable<C, P, I> {
                 }
                 Err(err) => {
                     crate::diag_warn!(
-                        "SubscriberRegistry::register: keyexpr `{keyexpr_pattern}` is not \
-                         canonical ({err}); storing raw form. The matcher still operates but \
-                         the stored chunks may drift from the canonical form a peer emits."
+                        "a subscriber's key `{keyexpr_pattern}` is not canonical ({err}): it is \
+                         kept as it is written, which may differ from the form a peer sends"
                     );
                     let mut raw = BoundedString::default();
                     raw.push_str(keyexpr_pattern)

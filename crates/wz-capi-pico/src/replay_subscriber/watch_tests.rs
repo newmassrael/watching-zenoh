@@ -320,6 +320,63 @@ fn a_publisher_the_watch_lost_is_asked_once_the_loss_is_told() {
     watched.end([first, second, third]);
 }
 
+/// The door hands each count of the abandoned rounds as its own, their sum as `abandoned`, and all of
+/// them 0 while none was lost: here 2 of no progress, 3 of the round's time, 1 of a full hold (it
+/// holds for the first round alone) and 4 of an answer that was an error, of a round that holds back
+/// whatever the build's sessions do. Turned red by a count handed in another's place.
+#[test]
+fn an_abandoned_round_is_told_by_what_ended_it() {
+    let watched = Watched::listen(1);
+    let by = |counts: zext_replay_subscriber_counts_t| {
+        [
+            counts.abandoned,
+            counts.abandoned_no_progress,
+            counts.abandoned_round_time,
+            counts.abandoned_hold_full,
+            counts.abandoned_query_failed,
+        ]
+    };
+    // The subscriber's round never gives its storage back, which it may read until it is dropped.
+    let round = ReplaySubscriber::new(
+        Box::leak(Box::new([PublisherSlot::EMPTY])),
+        Box::leak(Box::new([0; 68])),
+        64,
+        Deadlines {
+            progress: 3_000,
+            round: 9_000,
+        },
+        Quota::at_most(1),
+        wz_session_core::policy::ReplayLiveBeforeAnswer::HoldBack,
+        None,
+    );
+    locked(&watched.shared().state).round = Some(round.expect("storage enough"));
+    assert_eq!(by(watched.counts()), [0; 5], "CONTROL: none was lost");
+    let drive = |rounds: u32, end: &dyn Fn(&mut ReplaySubscriber<'static>, u32)| {
+        for round in 0..rounds {
+            let from = 100_000 * (round + 1);
+            let mut state = locked(&watched.shared().state);
+            let sub = state.round.as_mut().expect("a live subscriber");
+            assert_eq!(sub.appeared(&[0xc1], 1, Some(from)), Ok(Some(0)));
+            end(sub, from);
+            sub.query_ended(0, Some(from + 50_000));
+        }
+    };
+    drive(1, &|sub, _| {
+        assert_eq!(sub.live(&[0; 65]), LiveFate::Deliver, "longer than a cell");
+    });
+    drive(2, &|sub, from| assert!(sub.poll(Some(from + 3_000))));
+    drive(3, &|sub, from| {
+        for at in [2_900, 5_800, 8_700] {
+            sub.reply(0, Some(from + at));
+        }
+        assert!(sub.poll(Some(from + 9_000)));
+    });
+    drive(4, &|sub, _| sub.reply_failed(0));
+    drive(1, &|_, _| ());
+    assert_eq!(by(watched.counts()), [10, 2, 3, 1, 4]);
+    watched.end([]);
+}
+
 /// Where the session admits no listener more, a loss told keeps the watch that told it, and the next
 /// poll declares it again in its own place. Turned red by a watch let go of with none in its place, or
 /// a loss forgotten once the watch was refused.

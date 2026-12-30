@@ -112,7 +112,7 @@ impl core::fmt::Display for UnsupportedCapability {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
-            "{} needs the `{}` cargo feature, which this build does not carry",
+            "{} needs the `{}` capability, which this build does not carry",
             self.capability, self.feature
         )
     }

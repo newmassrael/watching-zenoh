@@ -571,7 +571,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_snapshot_read(uint8_t *out, size_t capacity,
  * @arm(single-threaded)
  * zp_read and zp_spin_once are such steps.
  * @arm-end
- * A library whose sessions wait on threads of their own ends such a wait only
+ * Where the sessions wait on threads of their own, such a wait ends only
  * when the program says its time has moved on: zext_time_base_advanced. Call
  * it each time the time moves on, whichever build the program links.
  *

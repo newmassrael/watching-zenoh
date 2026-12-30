@@ -6734,14 +6734,14 @@ fn the_side_subscriptions_are_routed_through_the_subscriptions_column() {
 #[test]
 fn an_entity_role_names_the_plane_its_refusal_lacks() {
     for role in [EntityRole::Subscriber, EntityRole::Heartbeat] {
-        assert_eq!(role.plane(), "the engine has no subscribers");
+        assert_eq!(role.plane(), "this build has no subscribers");
     }
     for role in [EntityRole::LatePublishers, EntityRole::Token] {
-        assert_eq!(role.plane(), "the engine has no liveliness plane");
+        assert_eq!(role.plane(), "this build has no liveliness");
     }
     assert_eq!(
         HostError::of(EntityRole::Token.plane())(Refusal::NotBuilt),
-        HostError::Refused("the engine has no liveliness plane")
+        HostError::Refused("this build has no liveliness")
     );
 }
 
@@ -7060,12 +7060,14 @@ fn a_long_history_of_small_samples_costs_as_much_as_it_is_long() {
 
 /// The history of a publisher whose live samples come before the answer, as over a slow link they all do
 /// that were put by then, is handed on whole and before them though they fill the hold-back and take
-/// many seconds: one that went for the room comes with what is asked for after. Turned red by a wait
-/// taken for one of nothing on its way while the publisher's samples come (`State::is_quiet`).
+/// many seconds, however long each does: one that went for the room comes with what is asked for after.
+/// Turned red by a wait that ends before its get does (`SourceState::waits`).
 #[test]
 fn a_history_behind_live_samples_that_fill_the_hold_back_is_heard_first() {
     const ROOM: usize = 4;
-    for numbered in [true, false] {
+    // The live ones come within the get's own time.
+    let cells = [(11, 400), (23, 1_200)].map(|live| [true, false].map(|numbered| (numbered, live)));
+    for (numbered, (from, apart_ms)) in cells.into_iter().flatten() {
         let stamp = |v: u8| Some(TimestampHint::new(u64::from(v), &[0x02]).unwrap());
         let live_of = |v: u8| {
             let mut live = sample(u32::from(v), v);
@@ -7105,8 +7107,8 @@ fn a_history_behind_live_samples_that_fill_the_hold_back_is_heard_first() {
         let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
         script.time_comes(5_000);
         let (subscriber, delivered) = asking_history_in(&script, lent);
-        for v in 11..=30 {
-            script.time_comes(5_000 + 400 * (u64::from(v) - 10));
+        for v in from..=30 {
+            script.time_comes(5_000 + apart_ms * (u64::from(v - from) + 1));
             script.callback(0)(&live_of(v).record());
         }
         assert!(delivered.lock().unwrap().is_empty(), "held for the history");
@@ -7119,87 +7121,9 @@ fn a_history_behind_live_samples_that_fill_the_hold_back_is_heard_first() {
             get += 1;
         }
         let all: Vec<u8> = (1..=30).collect();
-        assert_eq!(*delivered.lock().unwrap(), all, "numbered {numbered}");
-        assert_eq!(losses.load(Ordering::SeqCst), 0, "numbered {numbered}");
-        drop(subscriber);
-        drop(script);
-    }
-}
-
-/// A full hold-back whose get says nothing for a second, its node gone, hands on all it holds in order
-/// and what is live after it as it comes, with none let go of. What is older and comes yet goes on no
-/// more: it is told as missed by its numbers, and by one history that came short where it has none.
-/// The CONTROL is the sample held before the room is short. Turned red by a sample let go of while
-/// nothing is on its way, by one held after the wait is over, or by an older one dropped with no word.
-#[test]
-fn a_full_hold_back_goes_on_once_nothing_is_on_its_way() {
-    const ROOM: usize = 4;
-    for numbered in [true, false] {
-        let live_of = |v: u8| {
-            let mut live = sample(u32::from(v), v);
-            live.timestamp = Some(TimestampHint::new(u64::from(v), &[0x02]).unwrap());
-            if !numbered {
-                live.source_info = None;
-            }
-            live
-        };
-        let (given, losses) = (AtomicU64::new(0), AtomicU64::new(0));
-        let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
-        let mut words = Vec::new();
-        let script = Script::new(1);
-        let lent = lent_core_over(
-            &mut core,
-            &mut words,
-            bytes_of_records(ROOM, &live_of(0).record()),
-            crate::advanced_cache::Overflow::EvictOldest,
-            &given,
-        );
-        // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after both.
-        let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
-        script.time_comes(5_000);
-        let (subscriber, delivered) = asking_history_in(&script, lent);
-        let lost = || losses.load(Ordering::SeqCst);
-        script.time_comes(6_000);
-        script.callback(0)(&live_of(10).record());
-        assert!(delivered.lock().unwrap().is_empty(), "CONTROL: held");
-        let full = 10 + ROOM as u8;
-        for v in 11..=30 {
-            // The first there is no room for comes a second after the one before it.
-            if v == full {
-                script.time_comes(7_000);
-            }
-            script.callback(0)(&live_of(v).record());
-        }
-        let (all, came) = (
-            (10..=30).collect::<Vec<u8>>(),
-            delivered.lock().unwrap().clone(),
-        );
-        assert_eq!(came, all, "numbered {numbered}");
-        assert_eq!(lost(), u64::from(!numbered), "numbered {numbered}");
-        for v in 7..=12 {
-            let mut old = reply(u32::from(v), v);
-            if let InboundReplyBody::Put {
-                source_info,
-                timestamp,
-                ..
-            } = &mut old.body
-            {
-                *timestamp = Some(TimestampHint::new(u64::from(v), &[0x02]).unwrap());
-                if !numbered {
-                    *source_info = None;
-                }
-            }
-            script.reply(0, 0, &old);
-        }
-        assert_eq!(*delivered.lock().unwrap(), all, "none goes back in time");
-        // 7, 8 and 9 by their numbers, or the history they are of.
-        assert_eq!(lost(), if numbered { 3 } else { 1 });
-        script.callback(0)(&live_of(31).record());
-        assert_eq!(delivered.lock().unwrap().last(), Some(&31), "it goes on");
-        script.answer_leg(0, 0);
-        assert_eq!(delivered.lock().unwrap().len(), all.len() + 1);
-        assert_eq!(lost(), if numbered { 3 } else { 1 });
-        assert_eq!(script.get_count(), 1, "nothing is asked again");
+        let of = format!("numbered {numbered}, {apart_ms} ms apart");
+        assert_eq!(*delivered.lock().unwrap(), all, "{of}");
+        assert_eq!(losses.load(Ordering::SeqCst), 0, "{of}");
         drop(subscriber);
         drop(script);
     }
