@@ -424,6 +424,7 @@ mod tests {
     /// not found, the channel not agreed and the socket not given.
     #[test]
     fn a_programs_stack_states_no_finding_of_this_sides() {
+        extern crate std;
         let taken: std::vec::Vec<u8> = (0..=255)
             .filter(|&code| LinkCauseKind::stated(code).is_some())
             .collect();
