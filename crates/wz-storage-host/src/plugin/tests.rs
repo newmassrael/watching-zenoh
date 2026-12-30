@@ -415,8 +415,9 @@ fn the_admin_space_lists_the_managers_volumes_beside_it() {
 /// A volume that did not come up is listed as declared, with why in its report, as upstream's node
 /// lists one whose library did not load; it has no part of the space. A volume let go of that does
 /// not come up again stays loaded, and reports why, until it does: then it runs and reports nothing.
-/// Turned red by a failure that leaves no record, by a report without the reason, or by a failure
-/// that makes a loaded volume declared again.
+/// One that runs has nothing to report of a write that would have put another in its place. Turned
+/// red by a failure that leaves no record, by a report without the reason, by a failure that makes a
+/// loaded volume declared again, or by one written into the record of a volume that runs.
 #[test]
 fn a_volume_that_does_not_come_up_is_listed_with_why() {
     let why = "no storage backend 'absent' is compiled into this build";
@@ -479,4 +480,10 @@ fn a_volume_that_does_not_come_up_is_listed_with_why() {
     let running = one("v");
     assert_eq!(running["state"], "Started");
     assert_eq!(running["report"], serde_json::json!({ "level": "Info" }));
+    assert!(write("volumes/memory", r#"{ backend: "absent" }"#).is_err());
+    assert_eq!(one("memory")["state"], "Started");
+    assert_eq!(
+        one("memory")["report"],
+        serde_json::json!({ "level": "Info" })
+    );
 }
