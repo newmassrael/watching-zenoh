@@ -211,3 +211,98 @@ fn a_close_waits_for_nothing_of_the_transport_and_counts_what_it_leaves() {
         assert_eq!(after, (before + left) as u64, "full {full}");
     }
 }
+
+/// A put that finds a link of the session's, or the group beside it, full is counted as one that finds
+/// one of two links full is, whichever of the two had no room: one that may be dropped by each that did
+/// not take it, and one that may not by the one that did not where the other did, and by none where
+/// neither did. CONTROL: the full ones kept some of the puts and refused others, and where both are full
+/// some no one took. Turned red by a group that counts a blocking put no link took, or that counts none
+/// a link beside it took (`Session::count_groups_refused`).
+#[cfg(all(
+    feature = "group",
+    feature = "multicast-beside-unicast",
+    wz_face_places
+))]
+#[test]
+fn a_put_beside_a_full_group_is_counted_there_as_on_a_full_link() {
+    use wz_capi_port::group::{GroupDeclarations, GroupJoin};
+
+    use crate::tests::group_stack::{profile, GROUP};
+
+    let join = || GroupJoin {
+        endpoint: GROUP.to_owned(),
+        profile: profile(),
+        is_shm: false,
+        declarations: GroupDeclarations::Entities,
+        slot: wz_session_core::link_restriction::LinkSlot::group(0),
+        loopback: None,
+    };
+    for congestion in [CongestionControl::Drop, CongestionControl::Block] {
+        for [group_full, link_full] in [[true, false], [false, true], [true, true]] {
+            let case = format!("{congestion:?}, group {group_full}, link {link_full}");
+            let sim = Sim::new(SEED);
+            let net = Arc::new(Net::default());
+            let config = client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa0),
+                    max_faces: 2,
+                    ..config
+                })
+                .joining(vec![join()])
+                .listen([AT]);
+            let subject = Driven::open(&net, &sim, config, SessionPolicy::defaults(), true);
+            let mut world = World {
+                at: AT,
+                net,
+                subject,
+                peers: Vec::new(),
+                clock: sim.clock(),
+                sim,
+            };
+            world.dials(None);
+            let heard = hears(&world.peers[0].engine);
+            world.settles("the link beside the group", |world| {
+                !world.subject.engine.peer_identities().is_empty()
+            });
+            let group = world.net.link_by_hand(SUBJECT);
+            let first = world.net.by_hand(SUBJECT, group).len();
+            let before = lost(&world);
+            if group_full {
+                world.net.full.lock().unwrap().push((SUBJECT, group));
+            }
+            if link_full {
+                fill(&world, &[0]);
+            }
+            let said = puts(&world, congestion);
+            let counted = lost(&world) - before;
+            empty(&world);
+            world.settles("what the full ones kept", |_| true);
+            let mut bytes = [0; 256];
+            for byte in &world.net.by_hand(SUBJECT, group)[first..] {
+                bytes[usize::from(*byte)] += 1;
+            }
+            let group_took = (0..PUTS).filter(|at| bytes[usize::from(*at)] >= PUT);
+            let took = [group_took.count(), heard.lock().unwrap().len()];
+            let missed = took.map(|took| usize::from(PUTS) - took);
+            assert_eq!(
+                missed.map(|missed| missed != 0),
+                [group_full, link_full],
+                "CONTROL: {case}: {missed:?}"
+            );
+            let missed: usize = missed.iter().sum();
+            let told = |told| said.iter().filter(|said| **said == Err(told)).count();
+            let neither = told(match congestion {
+                CongestionControl::Block => FanoutError::NoRoom,
+                _ => FanoutError::HeldConduit,
+            });
+            assert_eq!(neither != 0, group_full && link_full, "CONTROL: {case}");
+            if congestion == CongestionControl::Block {
+                assert_eq!(told(FanoutError::TookInPart), counted, "{case}");
+                assert_eq!(counted, missed - 2 * neither, "{case}");
+            } else {
+                assert_eq!(counted, missed, "{case}");
+            }
+        }
+    }
+}
