@@ -28,14 +28,14 @@ use crate::EngineHold;
 /// What a peer's message says after the id of the key it declared.
 const REST: &str = "/x";
 
-/// The lengths of a key about the session's own bound, and well past it: the last is longer than a
-/// near block of the arena.
+/// The lengths of a key about the session's own bound, and well past it: the last is near the longest
+/// message the build rejoins, whose declaration holds the key (`caps::PICO_FRAG_MAX_BYTES`).
 const LENGTHS: [usize; 5] = [
     MAX_KEYEXPR_BYTES,
     MAX_KEYEXPR_BYTES + 1,
     1_025,
     3_000,
-    13_000,
+    3_900,
 ];
 
 /// Whether the build keeps a peer's key longer than its own.
@@ -180,6 +180,13 @@ fn a_query_is_asked_on_a_key_of_any_length() {
             assert_eq!(*read.lock().unwrap(), [whole(key)], "{len}");
             assert_eq!(router.seen(|s| s.answers.clone()), ["final"], "{len}");
             assert_eq!(engine.key_counts().used, used, "{len}: its room went back");
+            read.lock().unwrap().clear();
+            settle(&sim, &router, &engine, Command::DeclareKeyexpr(8, key));
+            let used = engine.key_counts().used;
+            settle(&sim, &router, &engine, Command::QueryById(2, 8, None));
+            assert_eq!(*read.lock().unwrap(), [whole(key)], "{len}: by its id");
+            assert_eq!(router.seen(|s| s.answers.clone()), ["final"; 2], "{len}");
+            assert_eq!(engine.key_counts().used, used, "{len}: its room went back");
         }
     });
 }
@@ -195,32 +202,32 @@ fn a_reply_is_handed_on_a_key_of_any_length() {
             settle(&sim, &router, &engine, Command::Silence);
             let key = key_of(len, 'k');
             declared(&sim, &router, &engine, key);
-            let used = engine.key_counts().used;
-            let (issued, leg) = ask(&engine, "demo/long/**", &remote_get(), None);
-            assert_eq!(issued, Ok(1), "one leg: the link's peer");
-            sim.rest(&engine);
-            let rid = router
-                .seen(|seen| seen.request_ids.last().copied())
-                .expect("the peer was asked");
-            let named = wz_session_core::wire_key::WireKey::from_parts(7, Some(REST))
-                .expect("a key by its id");
-            let reply = wz_session_core::response_build::build_response_reply(rid, named, b"v")
-                .expect("a reply of a few bytes");
-            says(
-                &sim,
-                &router,
-                &engine,
-                NetworkMessage::Response(Box::new(reply)),
-            );
-            settle(&sim, &router, &engine, Command::EndReplies(rid));
-            let leg = leg.lock().unwrap();
-            assert!(leg.ended, "the end came");
-            assert_eq!(
-                leg.replies,
-                [(ReplyKind::Put, key.to_owned(), b"v".to_vec())],
-                "{len}"
-            );
-            assert_eq!(engine.key_counts().used, used, "{len}: its room went back");
+            // A reply held to its get's end leaves its row the room it took for the next one, so what a
+            // reply leaves behind is read of the second.
+            let used = [(); 2].map(|()| {
+                let (issued, leg) = ask(&engine, "demo/long/**", &remote_get(), None);
+                assert_eq!(issued, Ok(1), "one leg: the link's peer");
+                sim.rest(&engine);
+                let rid = router
+                    .seen(|seen| seen.request_ids.last().copied())
+                    .expect("the peer was asked");
+                let named = wz_session_core::wire_key::WireKey::from_parts(7, Some(REST))
+                    .expect("a key by its id");
+                let reply = wz_session_core::response_build::build_response_reply(rid, named, b"v")
+                    .expect("a reply of a few bytes");
+                let reply = NetworkMessage::Response(Box::new(reply));
+                says(&sim, &router, &engine, reply);
+                settle(&sim, &router, &engine, Command::EndReplies(rid));
+                let leg = leg.lock().unwrap();
+                assert!(leg.ended, "the end came");
+                assert_eq!(
+                    leg.replies,
+                    [(ReplyKind::Put, key.to_owned(), b"v".to_vec())],
+                    "{len}"
+                );
+                engine.key_counts().used
+            });
+            assert_eq!(used[0], used[1], "{len}: its room went back");
         }
     });
 }
@@ -265,14 +272,21 @@ fn told_of(came: bool, key: &str) -> (bool, String, String) {
 
 /// Token `id` of the peer's on `key` but for [`REST`], named by id 7, or whole.
 fn token(id: u64, key: &'static str, by_id: bool) -> NetworkMessage {
+    token_said(id, key, by_id, None)
+}
+
+/// [`token`], said in answer to Interest `asked`, or to none.
+fn token_said(id: u64, key: &'static str, by_id: bool, asked: Option<u64>) -> NetworkMessage {
     let token = if by_id {
         fx::decl_token(id, 7, Some(REST))
     } else {
         fx::decl_token(id, 0, Some(key))
     };
-    NetworkMessage::Declare(Box::new(fx::stamped(fx::declare_envelope_decl_token(
-        token,
-    ))))
+    let declare = match asked {
+        Some(asked) => fx::declare_envelope_decl_token_with_interest(token, asked),
+        None => fx::declare_envelope_decl_token(token),
+    };
+    NetworkMessage::Declare(Box::new(fx::stamped(declare)))
 }
 
 /// A token on such a key, named by an id and the rest or whole, is heard as it comes, by a subscriber that
@@ -317,12 +331,10 @@ fn a_token_is_heard_on_a_key_of_any_length() {
                 says(&sim, &router, &engine, token(6, key, by_id));
                 live.lock().unwrap().clear();
                 router.send(Command::Close);
-                sim.rest(&engine);
-                assert_eq!(
-                    *live.lock().unwrap(),
-                    [told_of(false, key)],
-                    "{case}: its link"
-                );
+                // The link stands closing until its timeout before its peer's tokens go.
+                sim.steps_with_time(&engine, 10, "the token to go with its link", || {
+                    *live.lock().unwrap() == [told_of(false, key)]
+                });
             }
         }
     });
@@ -336,30 +348,43 @@ fn a_liveliness_get_is_answered_on_a_key_of_any_length() {
         for len in LENGTHS.into_iter().filter(|_| keeps_long()) {
             let sim = Sim::new(seed);
             let (router, engine) = opened(&sim);
+            // The stand-in's own session answers with no key longer than its bound.
+            settle(&sim, &router, &engine, Command::MuteInterests);
             let key = key_of(len, 'k');
-            settle(&sim, &router, &engine, Command::HoldToken(6, key));
+            declared(&sim, &router, &engine, key);
             let used = engine.key_counts().used;
-            let read = Read::default();
-            let (into, within) = (read.clone(), engine.clone());
-            let issued = engine.issue_get(
-                &wz_capi_port::GetOrder::plain(
-                    "demo/long/**",
-                    &WireKey::literal(),
-                    wz_capi_port::GetOf::tokens(0),
-                ),
-                None,
-                wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
-                    let first = reply.keyexpr.to_owned();
-                    let held = fill(&within);
-                    let again = reply.keyexpr.to_owned();
-                    empty(&within, held);
-                    into.lock().unwrap().push((first, again));
-                }),
-            );
-            assert_eq!(issued, Ok(1), "one leg: the link's peer");
-            sim.rest(&engine);
-            assert_eq!(*read.lock().unwrap(), [whole(key)], "{len}");
-            assert_eq!(engine.key_counts().used, used, "{len}: its room went back");
+            for by_id in [true, false] {
+                let read = Read::default();
+                let (into, within) = (read.clone(), engine.clone());
+                let issued = engine.issue_get(
+                    &wz_capi_port::GetOrder::plain(
+                        "demo/long/**",
+                        &WireKey::literal(),
+                        wz_capi_port::GetOf::tokens(0),
+                    ),
+                    None,
+                    wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                        let first = reply.keyexpr.to_owned();
+                        let held = fill(&within);
+                        let again = reply.keyexpr.to_owned();
+                        empty(&within, held);
+                        into.lock().unwrap().push((first, again));
+                    }),
+                );
+                assert_eq!(issued, Ok(1), "one leg: the link's peer");
+                sim.rest(&engine);
+                let asked = router
+                    .seen(|seen| seen.interest_ids.last().copied())
+                    .expect("the peer was asked");
+                let answer = token_said(6, key, by_id, Some(asked));
+                says(&sim, &router, &engine, answer);
+                let end = fx::stamped(fx::declare_envelope_decl_final_with_interest(asked));
+                let end = NetworkMessage::Declare(Box::new(end));
+                says(&sim, &router, &engine, end);
+                assert_eq!(*read.lock().unwrap(), [whole(key)], "{len}, {by_id}");
+                let now = engine.key_counts().used;
+                assert_eq!(now, used, "{len}, {by_id}: its room went back");
+            }
         }
     });
 }
@@ -401,7 +426,10 @@ fn a_tokens_key_stands_while_its_retraction_is_read_beside_the_callback() {
 /// no word, or by a room kept for one that was not handed.
 #[test]
 fn a_key_the_arena_has_no_room_for_is_told_and_counted() {
-    if !keeps_long() {
+    use wz_session_core::driver_loop::OwedToProjection;
+    use wz_session_core::wireexpr_resolve::KEYEXPR_BUF_IS_FIXED;
+    // A build that projects a message, or whose buffer of a key grows, asks the arena for nothing.
+    if !keeps_long() || OwedToProjection::BUILT || !KEYEXPR_BUF_IS_FIXED {
         return;
     }
     const LEN: usize = 1_100;
@@ -434,7 +462,7 @@ fn a_key_the_arena_has_no_room_for_is_told_and_counted() {
         let told = super::warnings::take();
         assert_eq!(told.len(), 2, "{told:?}");
         for line in &told {
-            let says = format!("dropped a put or a query on a key of {LEN} bytes");
+            let says = format!("dropped a put, a query or a reply on a key of {LEN} bytes");
             assert!(line.contains(&says), "{told:?}");
         }
         assert_eq!(*read.lock().unwrap(), [], "no put is heard");
@@ -449,4 +477,116 @@ fn a_key_the_arena_has_no_room_for_is_told_and_counted() {
         settle(&sim, &router, &engine, Command::Push("demo/long/a", b"v"));
         assert_eq!(*read.lock().unwrap(), [whole("demo/long/a")], "CONTROL");
     });
+}
+
+/// A query on the id of a key the arena had no room to keep, alone or with the rest of its key after it,
+/// is answered an Err before its Final and counted, both of them alike: its asker is told that nobody was
+/// asked. The CONTROL is one on a key whole, ended by its Final. Turned red by a query on an id that names
+/// nothing ended by its Final alone (`Arriving::unread`), which reads as an answer of nothing.
+#[test]
+fn a_query_on_a_key_the_arena_could_not_keep_is_answered_an_err() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let limits = lowered(|l| l.select_key_arena_bytes(1_024));
+        let engine = sim.open(sim.config().under(limits));
+        let asked = Arc::new(Mutex::new(0));
+        let into = asked.clone();
+        declare(&engine, "demo/long/**", move |_, _query, _row| {
+            *into.lock().unwrap() += 1;
+        });
+        sim.rest(&engine);
+        settle(
+            &sim,
+            &router,
+            &engine,
+            Command::DeclareKeyexpr(7, key_of(3_000, 'k')),
+        );
+        #[cfg(feature = "session-counts")]
+        let unread = || {
+            let counts = engine.session_counts().expect("the session is open");
+            counts.unread_key_dropped
+        };
+        #[cfg(feature = "session-counts")]
+        let before = unread();
+        for (at, rest) in [None, Some(REST)].into_iter().enumerate() {
+            let rid = u32::try_from(at + 1).expect("a small number");
+            settle(&sim, &router, &engine, Command::QueryById(rid, 7, rest));
+            assert_eq!(
+                router.seen(|s| s.answers.clone()),
+                ["reply", "final"].repeat(at + 1),
+                "{rest:?}"
+            );
+            #[cfg(feature = "session-counts")]
+            assert_eq!(unread() - before, u64::from(rid), "{rest:?}: counted");
+        }
+        assert_eq!(*asked.lock().unwrap(), 0, "no query is asked");
+        settle(&sim, &router, &engine, Command::Query(3, "demo/long/a"));
+        assert_eq!(*asked.lock().unwrap(), 1, "CONTROL");
+        assert_eq!(
+            router.seen(|s| s.answers.last().copied()),
+            Some("final"),
+            "CONTROL"
+        );
+    });
+}
+
+/// What the checker searches of a long key beside its callback (`wz_host_sync::model`), every schedule of
+/// the thread that hands it and of the one that reads the session.
+#[cfg(all(feature = "threads", feature = "model"))]
+mod searches {
+    use super::super::sim::every_schedule;
+    use super::*;
+    use wz_host_sync::model::scope;
+    use wz_host_sync::Parker;
+
+    /// The key a history's callback reads stands while another thread reads that the peer took the token
+    /// back and declares a key as long, whatever their order. Turned red by a walk that names the row's own
+    /// text, whose room the second key then takes (`KnownWalk::hold_long`).
+    #[test]
+    fn a_tokens_key_stands_while_another_thread_reads_its_retraction() {
+        if !keeps_long() {
+            return;
+        }
+        every_schedule(|sim| {
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open(sim.config());
+            let live = told_tokens(&engine, false, |_| ());
+            let (key, other) = (key_of(3_000, 'k'), key_of(3_000, 'z'));
+            router.send(Command::Say(Box::new(token(5, key, false))));
+            sim.reads_until(&engine, "the token known", || {
+                live.lock().unwrap().len() == 1
+            });
+            let (reached, goes_on) = (Arc::<Parker>::default(), Arc::<Parker>::default());
+            let (reaches, waits) = (reached.clone(), goes_on.clone());
+            // The history's call alone stands: the retraction is told to the same subscriber.
+            let history = Mutex::new(true);
+            let read = scope(|threads| {
+                let declaring = threads.spawn(|| {
+                    told_tokens(&engine, true, move |_| {
+                        if core::mem::take(&mut *history.lock().unwrap()) {
+                            reaches.unpark();
+                            waits.park();
+                        }
+                    })
+                });
+                reached.park();
+                let undeclared = fx::declare_envelope_undecl_token(fx::undecl_token(5));
+                let undeclared = NetworkMessage::Declare(Box::new(fx::stamped(undeclared)));
+                router.send(Command::Say(Box::new(undeclared)));
+                router.send(Command::DeclareKeyexpr(9, other));
+                sim.reads_until(&engine, "the retraction read", || {
+                    live.lock().unwrap().len() == 2
+                });
+                goes_on.unpark();
+                declaring.join()
+            });
+            // The retraction's call returns first where it is made beside the one that stands.
+            let read = read.lock().unwrap();
+            assert!(
+                read.contains(&told_of(true, key)),
+                "the key it was called with"
+            );
+        });
+    }
 }

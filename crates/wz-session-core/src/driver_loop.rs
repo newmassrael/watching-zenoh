@@ -1640,6 +1640,73 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         }
     }
 
+    /// Lend this record to `hand` with its key said whole as `key`, the one it resolves to, for a reader
+    /// that composes no key so long and holds it elsewhere for the call: a Push, a Request, the
+    /// publication a Request carries, and a Response. Whether it was lent: a record of any other kind
+    /// is not.
+    // Cold and out of line: the copy the key is written in is in this frame, which no shorter key
+    // enters.
+    #[cold]
+    #[inline(never)]
+    pub fn under_key(&self, key: &'f str, hand: &mut dyn FnMut(&InPlaceRecord<'_, 'f>)) -> bool {
+        let mut named = |record: RecordView<'_, 'f>| {
+            hand(&InPlaceRecord {
+                record,
+                #[cfg(feature = "multicast-declarations")]
+                literal: None,
+                ..*self
+            });
+            true
+        };
+        #[cfg(any(
+            all(feature = "codec-push", feature = "rx-push"),
+            all(feature = "codec-request", feature = "rx-request"),
+            all(feature = "codec-response", feature = "rx-response")
+        ))]
+        use crate::network_message::name_key;
+        match self.record {
+            #[cfg(all(feature = "codec-push", feature = "rx-push"))]
+            RecordView::Push(push) => {
+                let mut push = push.clone();
+                name_key(&mut push.view.keyexpr.body, 0, Some(key))
+                    && named(RecordView::Push(&push))
+            }
+            #[cfg(all(feature = "codec-request", feature = "rx-request"))]
+            RecordView::Request(request) => {
+                let mut request = request.clone();
+                name_key(&mut request.view.keyexpr.body, 0, Some(key))
+                    && named(RecordView::Request(&request))
+            }
+            #[cfg(wz_request_publication)]
+            RecordView::Publication(request) => {
+                let mut request = request.clone();
+                name_key(&mut request.view.keyexpr.body, 0, Some(key))
+                    && named(RecordView::Publication(&request))
+            }
+            #[cfg(wz_asked_requests)]
+            RecordView::Asked(ask, _) => named(RecordView::Asked(&ask.under(key), None)),
+            #[cfg(wz_asked_replies)]
+            RecordView::Replied(Ok(ask)) => named(RecordView::Replied(Ok(&ask.under(key)))),
+            #[cfg(wz_asked_replies)]
+            RecordView::Replied(Err(response)) => {
+                let mut response = response.clone();
+                name_key(&mut response.view.keyexpr.body, 0, Some(key))
+                    && named(RecordView::Replied(Err(&response)))
+            }
+            #[cfg(all(feature = "codec-response", feature = "rx-response"))]
+            RecordView::Response(response) => {
+                let mut response = response.clone();
+                name_key(&mut response.view.keyexpr.body, 0, Some(key))
+                    && named(RecordView::Response(&response))
+            }
+            #[allow(unreachable_patterns)]
+            _ => {
+                let _ = (key, &mut named);
+                false
+            }
+        }
+    }
+
     /// The Response, read as its view where its frame lies: a few words and the bytes
     /// its keyexpr, extensions and body occupy. `None` when the record is of another kind, and for
     /// a reply handed as what it says ([`EventSink::takes_asks`]), whose view is let go of.

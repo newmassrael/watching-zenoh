@@ -1623,7 +1623,7 @@ impl RecordOut for Vec<NetworkMessage> {
     )),
     allow(dead_code)
 )]
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct PushRead<'f> {
     /// The record as the codec's view: its key, its body and its chains as the bytes they occupy.
     pub(crate) view: wz_codecs::push::PushView<'f>,
@@ -2012,7 +2012,7 @@ impl<'a, 'f> Publication<'a, 'f> {
 /// of its chains as the read decodes them (the Response's `responder`, `qos` and `ts_stack`, a
 /// Reply's Put's or Del's `attachment` and `source_info`), so the delivery walks no chain again.
 #[cfg(feature = "codec-response")]
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ResponseRead<'f> {
     /// The record as the codec's view: its key, its body and its chains as the bytes they occupy.
     pub(crate) view: wz_codecs::response::ResponseView<'f>,
@@ -2092,7 +2092,7 @@ impl<'f> ResponseExts<'f> {
 /// of the Request's own chain (`target`, `qos`, `ts_stack`) and of its Query's (`source_info`,
 /// `value`, `attachment`) from the read's one decode, so the dispatch walks no chain again.
 #[cfg(feature = "codec-request")]
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct RequestRead<'f> {
     /// The record as the codec's view: its key, its body and its chains as the bytes they occupy.
     pub(crate) view: wz_codecs::request::RequestView<'f>,
@@ -2117,31 +2117,48 @@ impl<'f> RequestRead<'f> {
     /// suffix the codec holds no text of is not.
     #[inline(always)]
     pub(crate) fn set_key(&mut self, id: crate::wire_id::ExprId, suffix: Option<&'f str>) -> bool {
-        use sce_forge_runtime::codec::{Maybe, Text};
-        use wz_codecs::wireexpr::WireexprViewVariant;
-        let (text, len) = match suffix {
-            Some(suffix) => {
-                let Ok(text) = Text::try_from(suffix) else {
-                    return false;
-                };
-                (Maybe::some(text), Maybe::some(suffix.len() as u64))
-            }
-            None => (Maybe::none(), Maybe::none()),
-        };
-        match &mut self.view.keyexpr.body {
-            WireexprViewVariant::WireexprLocal(arm) => {
-                arm.id = id;
-                arm.suffix = text;
-                arm.suffix_len = len;
-            }
-            WireexprViewVariant::WireexprNonlocal(arm) => {
-                arm.id = id;
-                arm.suffix = text;
-                arm.suffix_len = len;
-            }
-        }
-        true
+        name_key(&mut self.view.keyexpr.body, id, suffix)
     }
+}
+
+/// Name `key`, the key of a record, by `id` and `suffix`, of the space it was sent naming. Whether it
+/// was: a suffix the codec holds no text of is not.
+#[cfg(any(
+    all(feature = "codec-push", feature = "rx-push"),
+    all(feature = "codec-request", feature = "rx-request"),
+    all(feature = "codec-request", wz_asked_requests),
+    all(feature = "codec-response", feature = "rx-response")
+))]
+#[inline(always)]
+pub(crate) fn name_key<'f>(
+    key: &mut wz_codecs::wireexpr::WireexprViewVariant<'f>,
+    id: crate::wire_id::ExprId,
+    suffix: Option<&'f str>,
+) -> bool {
+    use sce_forge_runtime::codec::{Maybe, Text};
+    use wz_codecs::wireexpr::WireexprViewVariant;
+    let (text, len) = match suffix {
+        Some(suffix) => {
+            let Ok(text) = Text::try_from(suffix) else {
+                return false;
+            };
+            (Maybe::some(text), Maybe::some(suffix.len() as u64))
+        }
+        None => (Maybe::none(), Maybe::none()),
+    };
+    match key {
+        WireexprViewVariant::WireexprLocal(arm) => {
+            arm.id = id;
+            arm.suffix = text;
+            arm.suffix_len = len;
+        }
+        WireexprViewVariant::WireexprNonlocal(arm) => {
+            arm.id = id;
+            arm.suffix = text;
+            arm.suffix_len = len;
+        }
+    }
+    true
 }
 
 /// The last attachment entry (of the body's own identity) and the last source-info entry of the

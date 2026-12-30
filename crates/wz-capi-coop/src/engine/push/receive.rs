@@ -9,13 +9,11 @@ use super::*;
 use wz_session_core::driver_loop::{InPlaceRecord, OwedToProjection};
 use wz_session_core::sample::Sample;
 use wz_session_core::session_tables::PinnedFanOut;
-use wz_session_core::wireexpr_resolve::{
-    KeyexprOut, KeyexprRow, LongKeyexprRow, COMPOSES_LONG_KEYS,
-};
+use wz_session_core::wireexpr_resolve::{KeyexprRow, COMPOSES_LONG_KEYS};
 
 use super::super::direct::{RecordActions, RecordsLent};
 use super::super::pinned::Walk;
-use super::super::registry::{OnFace, PushCame, NOTHING_CAME};
+use super::super::registry::{NamedKey, OnFace, PushCame, NOTHING_CAME};
 
 /// What became of a Push a face's read handed: done with, or to be handed again under another hold, as
 /// the number it names its key by showed the list that names it. Nothing in a build whose sessions hold
@@ -74,8 +72,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the read's dispatch took for it or a group's step is made under, to each subscriber its key
     /// reaches, one call at a time with the session let go of: the sample over the frame, or, for a
     /// Push the lent form does not represent, its owned projection. The hold is let go of before
-    /// the first callback, as the subscribers' walk lets it go. The key is composed in `long` where
-    /// it is lent, for a Push whose key is past the row of this frame ([`Self::hand_long_push_held`]).
+    /// the first callback, as the subscribers' walk lets it go. A Push whose key is past the row of
+    /// this frame is handed under it as the session's key arena holds it
+    /// ([`Self::hand_long_push_held`]).
     ///
     /// Whether it is to be handed again, nobody having been handed it ([`PushHanded`]).
     // Out of line: the read's two hands of a Push send it through this one body.
@@ -88,32 +87,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // place for.
         records: &RecordsLent<'_, X, Abi>,
         record: &InPlaceRecord<'_, '_>,
-        long: Option<&mut LongKeyexprRow>,
     ) -> PushHanded {
         let face = records.face;
         // Before the sample, which may borrow the stamp it is given.
         #[cfg(feature = "stamp-received")]
         let mut stamp = None;
         let mut row = KeyexprRow::new_static();
-        let again = long.is_some();
-        let key: KeyexprOut<'_> = match long {
-            Some(long) => long.into(),
-            None => (&mut row).into(),
-        };
         let mut came = NOTHING_CAME;
         #[cfg(all(test, feature = "std"))]
         let lookups = held.0.delivery.counts.lookups();
-        let mut push = held.0.hand().lend_push(face, record, key, &mut came);
+        let mut push = held
+            .0
+            .hand()
+            .lend_push(face, record, (&mut row).into(), &mut came);
         // The sample is worked where the lend wrote it, and handed from there.
         let sample = match &mut push {
             Ok(sample) => sample,
             Err(OwedToProjection) => {
                 if COMPOSES_LONG_KEYS {
-                    return if again {
-                        self.push_unreadable(held, face)
-                    } else {
-                        self.hand_long_push_held(held, records, record)
-                    };
+                    return self.hand_long_push_held(held, records, record);
                 }
                 return self.hand_projected_push_held(
                     held,
@@ -163,9 +155,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// [`Self::hand_lent_push_held`] of a Push the lent form does not represent, in a build with no
     /// owned projection to hand it through: one whose key is past the row that body composes keys in
-    /// is handed by it again, the key composed in the longer row of this frame; one whose key is past
-    /// that too, or that it does not represent for another reason, goes to nobody, which is told.
-    // Cold and out of line: the longer row is in this frame, which no shorter key enters.
+    /// is handed by it again, its key said whole where the session's key arena holds it; one whose key
+    /// that has no room for, or that it does not represent for another reason, goes to nobody, which
+    /// is told.
     #[cold]
     #[inline(never)]
     fn hand_long_push_held<X: RecordActions>(
@@ -179,31 +171,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return PushHanded::DONE;
         };
         let sender = record.sender();
-        let Some(len) = held.0.hand().composed_key_len(face, sender, &parts) else {
-            #[cfg(feature = "shared-key-ids")]
-            if records.shows_list(&mut held.0, &parts, record.reliable()) {
-                return PushHanded::AGAIN;
+        match held.0.hand().long_key(face, sender, &parts) {
+            NamedKey::Long(key) => {
+                let mut handed = PushHanded::DONE;
+                let left = self.hand_under_key(held, key, record, &mut |held, named| {
+                    handed = self.hand_lent_push_held(held, records, named);
+                });
+                if let Some(held) = left {
+                    return self.push_unreadable(held, face);
+                }
+                handed
             }
-            if !self.key_unread(&mut held.0, face, sender, &parts) {
-                return self.push_unreadable(held, face);
+            NamedKey::NoRoom(len) => {
+                super::super::dropped::tell(
+                    &mut held.0,
+                    face,
+                    // The group's walk knows the member, not this hand: the group alone is named.
+                    #[cfg(wz_group_senders)]
+                    None,
+                    wz_session_core::dropped::Dropped::KeyLength(len),
+                );
+                PushHanded::DONE
             }
-            return PushHanded::DONE;
-        };
-        if len > LongKeyexprRow::CAPACITY {
-            super::super::dropped::tell(
-                &mut held.0,
-                face,
-                // The group's walk knows the member, not this hand: the group alone is named.
-                #[cfg(wz_group_senders)]
-                None,
-                wz_session_core::dropped::Dropped::KeyLength(len),
-            );
-            PushHanded::DONE
-        } else if len > KeyexprRow::CAPACITY {
-            let mut room = LongKeyexprRow::new_static();
-            self.hand_lent_push_held(held, records, record, Some(&mut room))
-        } else {
-            self.push_unreadable(held, face)
+            NamedKey::Short => self.push_unreadable(held, face),
+            NamedKey::Unnamed => {
+                #[cfg(feature = "shared-key-ids")]
+                if records.shows_list(&mut held.0, &parts, record.reliable()) {
+                    return PushHanded::AGAIN;
+                }
+                if !self.key_unread(&mut held.0, face, sender, &parts) {
+                    return self.push_unreadable(held, face);
+                }
+                PushHanded::DONE
+            }
         }
     }
 

@@ -36,8 +36,8 @@
 //! fixed [`crate::wireexpr_resolve::KeyexprBuf`], or the row the bounded policies compose
 //! in ([`crate::wireexpr_resolve::ComposeRoom`]). Each is still
 //! delivered, as the copying path delivers it, where the build has that path; a build that
-//! lends only (`rx-lent-only`) counts it, and drops it but for a key a longer row of its reader
-//! holds ([`crate::wireexpr_resolve::COMPOSES_LONG_KEYS`]).
+//! lends only (`rx-lent-only`) counts it, and drops it but for a key its reader holds at its own
+//! length ([`crate::wireexpr_resolve::COMPOSES_LONG_KEYS`]).
 
 use super::{InPlaceFallbacks, LocalSubscribers, PeerDelivery, PeerNaming, SubscriberPeer};
 use crate::bounded::Storage;
@@ -245,8 +245,8 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
     /// the frame: the sample borrows the frame and that alone, so whoever hands it out with the tables let go holds nothing of this side, which a
     /// holder of the tables may reach exclusively meanwhile. A key read out of a row of the key
     /// arena is copied too: the sample names no such key ([`SampleRef::held`]).
-    /// A key past `key` is a fallback too, which a caller that has a longer row
-    /// ([`LongKeyexprRow`](crate::wireexpr_resolve::LongKeyexprRow)) lends again with that one.
+    /// A key past `key` is a fallback too, which a caller that holds it elsewhere lends again under
+    /// ([`InPlaceRecord::under_key`]).
     ///
     /// A Push the lent form does not represent is counted, as the dispatch counts it, and is
     /// [`OwedToProjection`]: the caller hands out its owned projection
@@ -1462,14 +1462,15 @@ mod tests {
         assert_eq!(projected, None, "a build that lends only projects nothing");
     }
 
-    /// A key past the row is lent whole to a caller that hands the longer one, up to its bound, and
-    /// one byte past that is owed as a key past the first row is. Turned red by a lend that composes
-    /// in another row than the one it is handed.
-    #[cfg(not(any(target_os = "none", feature = "bounded-heapless")))]
+    /// A Push on a key past the row is owed by its own words, and lent under the whole key its reader
+    /// holds, with its payload, whatever the key's length. Turned red by a record named otherwise than
+    /// its reader says, or that loses what else it says.
     #[test]
-    fn a_key_past_the_row_is_lent_in_the_longer_one() {
-        use crate::caps::{MAX_KEYEXPR_BYTES, PEER_KEYEXPR_BYTES};
-        use crate::wireexpr_resolve::LongKeyexprRow;
+    fn a_push_on_a_key_past_the_row_is_lent_under_the_key_its_reader_holds() {
+        use crate::caps::MAX_KEYEXPR_BYTES;
+        // The Push says one byte after the id.
+        let wholes =
+            [MAX_KEYEXPR_BYTES + 1, 5_000].map(|len| alloc::format!("{}/x", "a".repeat(len - 2)));
         let wire = own_space_wire();
         let push = own_space_push(&wire);
         let record = InPlaceRecord::of_frame(
@@ -1481,24 +1482,30 @@ mod tests {
         let (mut registry, _) = recording("**");
         let (table, _) = registry.split_mut();
         let keys = session_keys();
-        for len in [
-            MAX_KEYEXPR_BYTES + 1,
-            PEER_KEYEXPR_BYTES,
-            PEER_KEYEXPR_BYTES + 1,
-        ] {
-            // The Push says one byte after the id.
-            let literal = alloc::format!("{}/", "a".repeat(len - 2));
-            let mut side = lent_side(&literal);
-            let mut row = LongKeyexprRow::new_static();
-            let room = (&mut row).into();
-            match side.lend_in_place_apart(&keys, &*table, &record, room, &mut None) {
-                Ok(Some(sample)) => {
-                    assert!(len <= PEER_KEYEXPR_BYTES, "{len}");
-                    assert_eq!(sample.keyexpr, alloc::format!("{literal}x"));
-                }
-                Ok(None) => panic!("{len}: a Push the side resolves lent nothing"),
-                Err(OwedToProjection) => assert!(len > PEER_KEYEXPR_BYTES, "{len}"),
-            }
+        for whole in &wholes {
+            let mut side = lent_side(whole.strip_suffix('x').expect("made so"));
+            let mut lend = |record: &InPlaceRecord<'_, '_>| {
+                let mut row = KeyexprRow::new_static();
+                let room = (&mut row).into();
+                let lent = side.lend_in_place_apart(&keys, &*table, record, room, &mut None);
+                lent.map(|sample| {
+                    sample.map(|sample| (String::from(sample.keyexpr), sample.payload.to_vec()))
+                })
+            };
+            let own = lend(&record).expect_err("the row holds no key so long");
+            assert_eq!(own, OwedToProjection);
+            let mut hands = 0;
+            let named = record.under_key(whole, &mut |named| {
+                hands += 1;
+                let lent = lend(named).expect("a key said whole is lent where it lies");
+                let (key, payload) = lent.expect("the Push names a key");
+                assert_eq!(
+                    (key.as_str(), payload.as_slice()),
+                    (whole.as_str(), &b"v"[..])
+                );
+            });
+            assert!(named);
+            assert_eq!(hands, 1);
         }
     }
 

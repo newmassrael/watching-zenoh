@@ -1060,8 +1060,8 @@ pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
     #[cfg(feature = "storage-profile")]
     unsafe fn give_apart(&self, _at: core::ptr::NonNull<u8>) {}
 
-    /// Whether a key of any length the policy keeps has room now, so that neither [`Self::key`] nor
-    /// [`Self::peer_key`] refuses one for want of it until another is made.
+    /// Whether a key of any length the policy is sure to keep has room now, so that neither
+    /// [`Self::key`] nor [`Self::peer_key`] refuses one for want of it until another is made.
     /// `false` may be said of a policy that has room still, as the room between its keys is not looked
     /// through. Takes nothing and counts no refusal.
     #[cfg(wz_owes_interest)]
@@ -1076,10 +1076,22 @@ pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
     fn key(&self, text: &str) -> Result<K, KeyUnkept>;
 
     /// [`Self::key`] of a text a peer declared under an id: where the policy keeps a key at its own
-    /// length, one of up to [`PEER_KEYEXPR_BYTES`](crate::caps::PEER_KEYEXPR_BYTES) is kept too.
+    /// length, one past the session's own bound is kept too, while a quarter of the room is left to
+    /// the keys within it.
     fn peer_key(&self, text: &str) -> Result<K, KeyUnkept> {
         self.key(text)
     }
+
+    /// The key a peer names by `base`, the key of an id, and `rest`, what its message says after the
+    /// id, at its own length where the policy keeps its keys, until it is given back
+    /// ([`Self::give_back`]). `None` where there is no room, and on every policy whose keys lie in
+    /// their rows.
+    fn joined(&self, _base: &str, _rest: &str) -> Option<crate::key_arena::LongKey> {
+        None
+    }
+
+    /// Give back a key [`Self::joined`] made of the same keys.
+    fn give_back(&self, _key: crate::key_arena::LongKey) {}
 
     /// What the policy finds of a text ([`Self::lookup`]): of its own type, so a find compares
     /// each row's key as the policy's keys are compared, and by nothing else.

@@ -193,6 +193,11 @@ pub const ALLOWED: &[Site] = &[
     ),
     Site::new(
         "crates/wz-capi-coop/src/engine/parked.rs",
+        "KEY_MOST",
+        "a constant that sizes the room a read takes in that store for the key of a Request it has not read yet, which no session's bound of its own keys says the length of: four of the build's longest where a peer's runs longer, a longer one taking more as it is kept (Room::keep)",
+    ),
+    Site::new(
+        "crates/wz-capi-coop/src/engine/parked.rs",
         "REQUEST_MOST",
         "a constant that sizes the room the store of kept Requests keeps past its batch (KEPT_BYTES) for the one Request a read hands before it is asked again: its head, the build's longest key (MAX_KEYEXPR_BYTES) and its longest message (MESSAGE_MOST)",
     ),

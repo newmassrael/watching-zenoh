@@ -62,10 +62,12 @@ const BATCH: usize = caps::PICO_UNICAST_BATCH_BYTES;
 /// (`caps::MAX_KEYEXPR_BYTES`), and the longest message it reads, a batch or one rejoined from its
 /// fragments (`caps::PICO_FRAG_MAX_BYTES`).
 const REQUEST_MOST: usize = HEAD + caps::MAX_KEYEXPR_BYTES + MESSAGE_MOST;
-/// The longest key a Request is kept under in bytes of its own: one composed of a key its peer declared
-/// and what the Request says after it, as long as the session reads one of a peer. One that lies in
-/// the Request's bytes takes none of its own (`WHERE`).
-const KEY_MOST: usize = caps::PEER_KEYEXPR_BYTES;
+/// The longest key a Request is sure to be kept under in bytes of its own: one composed of a key its
+/// peer declared and what the Request says after it. A longer one is kept where the store has the bytes
+/// it needs past these (`Room::keep`), and one that lies in the Request's bytes takes none of its own
+/// (`WHERE`).
+const KEY_MOST: usize =
+    caps::MAX_KEYEXPR_BYTES.saturating_mul(if caps::PEER_KEYS_RUN_LONGER { 4 } else { 1 });
 /// The bytes a Request's room has for its head and its key, which are not known before it is read.
 const HEAD_AND_KEY: usize = HEAD + KEY_MOST;
 /// The longest message the store is sized to keep.
@@ -358,7 +360,7 @@ impl Room<'_> {
 
     /// Keep the Request `wire` that came from `from`, its key resolved as `key`, in this room behind
     /// those kept before it: whether it is kept, which only one longer than the room was taken for
-    /// is not.
+    /// is not, where the store has no more to give it.
     pub(super) fn keep(self, from: Origin, key: &str, wire: &[u8]) -> bool {
         let Origin {
             at,
@@ -386,25 +388,27 @@ impl Room<'_> {
             .as_ref()
             .map_or(key.as_bytes(), <[u8; WHERE]>::as_slice);
         let len = head.len();
-        if len > self.bytes.get() as usize {
-            return false;
-        }
-        let room = ManuallyDrop::new(self);
-        let store = room.store;
+        let (store, taken) = (self.store, self.bytes.get() as usize);
         let mut kept = store.kept.lock();
         let start = kept.used;
+        // What the room is short of, taken past all that is kept and taken.
+        let short = len.saturating_sub(taken);
+        if short > 0 && start.saturating_add(kept.taken).saturating_add(short) > store.room() {
+            return false;
+        }
+        let _ = ManuallyDrop::new(self);
         store.set_head(start, &head);
-        // SAFETY: the bytes from `start` on hold no Request (`used` ends the last), and as many as
-        // the room's lie inside the store: what is written and what is taken never pass it
-        // (`KeptRequests::room_for`), and `len` is no more than the room's. They are written under
-        // the lock.
+        // SAFETY: the bytes from `start` on hold no Request (`used` ends the last), and `len` of them lie
+        // inside the store: what is written and what is taken never pass it (`KeptRequests::room_for`),
+        // and `len` passes the room's by no more than what neither reaches. They are written under the
+        // lock.
         unsafe {
             let body = store.base().add(start.saturating_add(HEAD));
             core::ptr::copy_nonoverlapping(key.as_ptr(), body, key.len());
             core::ptr::copy_nonoverlapping(wire.as_ptr(), body.add(key.len()), wire.len());
         }
         kept.used = start.saturating_add(len);
-        kept.taken = kept.taken.saturating_sub(room.bytes.get() as usize);
+        kept.taken = kept.taken.saturating_sub(taken);
         store.count.fetch_add(1, Ordering::AcqRel);
         true
     }
@@ -1182,7 +1186,7 @@ mod tests {
 
     /// A Request whose key lies in its own bytes is kept whatever the key's length, in as many bytes
     /// more than its own as a head and where the key starts take, and lent under that key; the CONTROL
-    /// is the same key lying elsewhere, which takes its own bytes and is refused past the room. Turned
+    /// is the same key lying elsewhere, which takes its own bytes. Turned
     /// red by a key copied beside the Request it lies in (`starts_in`), or read back from elsewhere
     /// in it.
     #[test]
@@ -1194,9 +1198,12 @@ mod tests {
             .expect("the key in the wire");
         let elsewhere = alloc::string::String::from(key);
         let from = from(1, 1, true, Priority::Data);
-        assert!(
-            !kept.keep(from, &elsewhere, wire.as_bytes(), live),
-            "CONTROL: a key of its own past the room"
+        let beside = store();
+        assert!(beside.keep(from, &elsewhere, wire.as_bytes(), live));
+        assert_eq!(
+            beside.kept.lock().used,
+            HEAD + key.len() + wire.len(),
+            "CONTROL: a key of its own"
         );
         assert!(kept.keep(from, key, wire.as_bytes(), live));
         assert_eq!(kept.kept.lock().used, HEAD + WHERE + wire.len());
@@ -1292,17 +1299,35 @@ mod tests {
         assert_eq!(taken(), 0, "given back");
     }
 
-    /// A Request longer than the room taken for it is not kept, and its room is given back. The
-    /// CONTROL is one as long as it was taken for, on the longest key. Turned red by a Request
-    /// written past its room.
+    /// A Request longer than the room taken for it is kept where the store has the bytes it is short of,
+    /// past every room taken, and is not where it has not, its room given back. The CONTROL is one as
+    /// long as it was taken for, on the longest key a room is taken for. Turned red by a Request written
+    /// past its room into another's, or by one refused beside bytes nothing has.
     #[test]
-    fn a_request_longer_than_its_room_is_not_kept() {
+    fn a_request_longer_than_its_room_takes_what_nothing_has_and_no_more() {
         let kept = store();
-        let key = "k".repeat(KEY_MOST);
         let from = from(1, 1, true, Priority::Data);
+        let free = || {
+            let state = kept.kept.lock();
+            kept.room() - state.used - state.taken
+        };
+        let mut others = alloc::vec::Vec::new();
+        while let Some(wire) = free().checked_sub(4 * HEAD_AND_KEY) {
+            others.push(kept.room_for(wire.min(MESSAGE_MOST), live).expect("room"));
+        }
         let room = |wire| kept.room_for(wire, live).expect("room");
-        assert!(!room(4).keep(from, &key, &[0; 5]));
+        let taken = kept.kept.lock().taken;
+        let first = room(5);
+        let key = "k".repeat(KEY_MOST + free() + 1);
+        assert!(!first.keep(from, &key, &[0; 5]), "one byte is not there");
         assert!(!kept.any());
+        assert_eq!(kept.kept.lock().taken, taken, "its room is given back");
+        assert!(room(5).keep(from, &key[1..], &[0x5a; 5]), "what is left");
+        let lent = kept.lend_first(1, 1).expect("kept");
+        assert_eq!((lent.key, lent.wire), (&key[1..], &[0x5a; 5][..]));
+        drop(lent);
+        drop(others);
+        let key = "k".repeat(KEY_MOST);
         assert!(room(5).keep(from, &key, &[0; 5]), "CONTROL");
     }
 

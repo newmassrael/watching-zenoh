@@ -1524,7 +1524,16 @@ impl<P: Storage> RemoteDeclPeer<P> {
         said: RowSaid,
     ) -> Option<crate::id_map::Bound<'a, PeerDeclaration<P>>> {
         let quota = *self.quota.of(kind);
-        let text = key_text_within::<P>(keys, resolved, *self.key_quota.of(kind));
+        let key_quota = *self.key_quota.of(kind);
+        let mut text = key_text_within::<P>(keys, resolved, key_quota);
+        // A token's key is its peer's, told to the session's own subscribers as it is: kept at its own
+        // length, as a key the peer declared under an id is.
+        if matches!(kind, DeclKind::Token)
+            && matches!(text, Err(crate::bounded::KeyUnkept::TooLong))
+        {
+            core::hint::cold_path();
+            text = crate::id_map::peer_key_text_within::<P>(keys, resolved, key_quota);
+        }
         let Ok(text) = text else {
             return self.bind_unkept(keys, kind, id);
         };

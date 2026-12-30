@@ -1317,6 +1317,23 @@ pub fn key_text_within<P: Storage>(
     key_text_as::<P>(keys, literal)
 }
 
+/// The key `literal` a peer said as a table of policy `P` keeps it, or why it is not kept: held to
+/// `quota`, the session's `MAX_KEYEXPR_BYTES`, as every key is, but on a policy whose rows are their
+/// own bound to what `quota` admits of a peer's key and the policy keeps of one
+/// ([`KeyMaker::peer_key`]).
+#[cfg(feature = "codec-declare")]
+#[inline]
+pub(crate) fn peer_key_text_within<P: Storage>(
+    keys: &P::Keys,
+    literal: &str,
+    quota: crate::limits::MaxKeyexprBytesHeld,
+) -> Result<KeyText<P>, KeyUnkept> {
+    if !quota.admits_peer_key_in::<P>(literal.len()) {
+        return Err(KeyUnkept::TooLong);
+    }
+    keys.peer_key(literal)
+}
+
 /// [`key_text_as`] in this build's storage profile, whose keys are their own text.
 pub fn key_text(literal: &str) -> Result<KeyText, KeyexprTooLong> {
     key_text_as::<Profile>(&Default::default(), literal).map_err(|_| KeyexprTooLong)

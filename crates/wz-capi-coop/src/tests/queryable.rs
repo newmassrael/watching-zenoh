@@ -2080,34 +2080,44 @@ fn queries_past_a_batch_kept_while_the_link_has_no_room_wait_in_the_stream_and_a
 #[cfg(wz_owes_answers)]
 #[test]
 fn queries_behind_one_kept_are_handed_in_their_order_whatever_their_keys_length() {
-    let key = long_order_key();
-    each_seed(|seed| behind_one_kept(seed, None, |rid| Command::Query(rid, key)));
+    for key in long_order_keys() {
+        each_seed(|seed| behind_one_kept(seed, None, |rid| Command::Query(rid, key)));
+    }
 }
 
 /// [`queries_behind_one_kept_are_handed_in_their_order_whatever_their_keys_length`] of queries that
 /// name such a key by the id of one the peer declared and the rest of it, which is composed to be
-/// kept. Turned red as that is, by a room taken for a key of the session's own length alone.
+/// kept. Turned red as that is, by a room taken for a key of the session's own length alone, and by one
+/// that is not made longer for a key past it (`parked::Room::keep`).
 #[cfg(all(feature = "queryable", feature = "push"))]
 #[cfg(wz_owes_answers)]
 #[test]
 fn queries_behind_one_kept_are_handed_in_their_order_though_their_key_is_composed() {
-    let key = long_order_key();
-    each_seed(|seed| {
-        behind_one_kept(seed, Some(Command::DeclareKeyexpr(7, key)), |rid| {
-            Command::QueryById(rid, 7, Some("/x"))
+    for key in long_order_keys() {
+        each_seed(|seed| {
+            behind_one_kept(seed, Some(Command::DeclareKeyexpr(7, key)), |rid| {
+                Command::QueryById(rid, 7, Some("/x"))
+            });
         });
-    });
+    }
 }
 
-/// A key under `demo/order/` longer than the session names of its own, and no longer than it reads of
-/// a peer where the build reads longer ones.
+/// Two keys under `demo/order/` longer than the session names of its own, the second past what a kept
+/// query's room is taken for; in a build that reads none so long, one of its bound with the rest.
 #[cfg(feature = "queryable")]
 #[cfg(wz_owes_answers)]
-fn long_order_key() -> &'static str {
-    use wz_session_core::caps::{MAX_KEYEXPR_BYTES, PEER_KEYEXPR_BYTES};
-    const REST: usize = "/x".len();
-    let rest = (MAX_KEYEXPR_BYTES + 150).min(PEER_KEYEXPR_BYTES - REST) - "demo/order/".len();
-    Box::leak(format!("demo/order/{}", "k".repeat(rest)).into_boxed_str())
+fn long_order_keys() -> Vec<&'static str> {
+    use wz_session_core::caps::{MAX_KEYEXPR_BYTES, PEER_KEYS_RUN_LONGER};
+    let lengths = if PEER_KEYS_RUN_LONGER {
+        vec![MAX_KEYEXPR_BYTES + 150, 3_000]
+    } else {
+        vec![MAX_KEYEXPR_BYTES - "/x".len()]
+    };
+    let key = |len: usize| {
+        let filled = "k".repeat(len - "demo/order/".len());
+        &*Box::leak(format!("demo/order/{filled}").into_boxed_str())
+    };
+    lengths.into_iter().map(key).collect()
 }
 
 /// The body of the tests of queries behind one kept: short queries until the link's debt has one

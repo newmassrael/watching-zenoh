@@ -306,6 +306,10 @@ pub struct TokenNews {
     /// Of the static policy whatever the build's profile: the news is written for each token a
     /// peer declares or retracts after the open, which takes no heap.
     key: KeyexprRow,
+    /// The key where it is past that row: one more holder of what the session's key arena keeps of it,
+    /// so it is read whoever lets go of the token. Given back by who hands the news
+    /// ([`Self::take_long`]).
+    long: crate::key_arena::LongPlace,
     /// The link of the face the token came over, which a row of a table several faces share hears
     /// it through only when its links admit it ([`RowLinks::admits`]).
     link: FaceLink,
@@ -352,6 +356,7 @@ impl Default for TokenNews {
             token_id: 0,
             historical: false,
             key: KeyexprRow::new_static(),
+            long: crate::key_arena::LongPlace::new(),
             link: FaceLink::UNNAMED,
             given: 0,
             heard: true,
@@ -368,9 +373,29 @@ impl TokenNews {
     pub fn sample(&self) -> LivelinessSample<'_> {
         LivelinessSample {
             kind: self.kind,
-            keyexpr: self.key.as_str(),
+            keyexpr: match self.long.text() {
+                Some(key) => key,
+                None => self.key.as_str(),
+            },
             token_id: self.token_id,
         }
+    }
+
+    /// The key held past the lock at its own length, if the news' is one, for its room to be given
+    /// back under it ([`KeysLocked::give_back`](crate::key_arena::KeysLocked::give_back)): asked once
+    /// the news was handed, and before it is written again.
+    #[inline]
+    pub fn take_long(&mut self) -> Option<crate::key_arena::LongKey> {
+        self.long.take()
+    }
+
+    /// Hold the news' key, longer than its row, by `held`, the key of the session's key arena it is the
+    /// text of: whether it is one.
+    #[cold]
+    #[inline(never)]
+    fn hold_long(&mut self, held: Option<&crate::key_arena::KeyRef>) -> bool {
+        crate::caps::PEER_KEYS_RUN_LONGER
+            && self.long.put(held.map(crate::key_arena::LongKey::holding))
     }
 
     /// The news of a token read after `given`, the last entity id the session has handed out: said
@@ -473,8 +498,8 @@ impl TokenNews {
     }
 
     /// Hold the news of the token `token_id` on `keyexpr`, which came over the face of `link`:
-    /// whether a row stands to hear it ([`Self::heard`]) and the key fits, which a key the peer's
-    /// table held or a resolver composed in a buffer of the same bound always does. `held` is the
+    /// whether a row stands to hear it ([`Self::heard`]) and the key is held, which one past the row it
+    /// is copied in is by `held` alone. `held` is the
     /// key of the session's key arena the token's row holds, or held until now, if it is of one.
     #[inline]
     fn write(
@@ -502,7 +527,7 @@ impl TokenNews {
         link: FaceLink,
     ) -> bool {
         self.key.clear();
-        if self.key.push_str(keyexpr).is_err() {
+        if self.key.push_str(keyexpr).is_err() && !self.hold_long(held) {
             return false;
         }
         self.kind = kind;
@@ -865,6 +890,40 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
     ) -> DeclareCame {
         let (table, lent) = self.lent_parts();
         table.take_token_view(lent, body, peer_keyexpr_table, historical, composed, news)
+    }
+
+    /// Hold in `news` the key of the alive token `token` that `body` declares, which answers a pending
+    /// get, where it is past the row a claim writes it in ([`TokenNews::key_room`]): whether it is
+    /// held, which one that names no key and one the peer's keys have no room for are not.
+    #[cfg(all(
+        feature = "codec-declare",
+        feature = "storage-profile",
+        feature = "liveliness-get"
+    ))]
+    #[cold]
+    #[inline(never)]
+    pub fn hold_answer<'a, PS: Storage, OS: Storage>(
+        &mut self,
+        body: &DeclareVariant<'_>,
+        peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        token: u64,
+        news: &mut TokenNews,
+    ) -> bool {
+        let DeclareVariant::CodecZenohDeclToken(decl) = body else {
+            return false;
+        };
+        let spaces = peer_keyexpr_table.into();
+        let named = crate::wireexpr_resolve::ViewedParts::of(&decl.keyexpr.body).named(&spaces);
+        let long = named.filter(|(base, rest)| {
+            crate::caps::PEER_KEYS_RUN_LONGER
+                && base.len().saturating_add(rest.len()) > KeyexprRow::CAPACITY
+        });
+        let (_, keys) = self.parts();
+        let Some(long) = long.and_then(|(base, rest)| keys.joined(base, rest)) else {
+            return false;
+        };
+        news.token_id = token;
+        news.long.put(Some(long))
     }
 
     /// [`LivelinessSubscriberTable::dispatch_declare`], told whether the declaration is a
@@ -2402,11 +2461,14 @@ impl<P: Storage> RemoteTokens<P> {
     ) -> DeclareCame {
         match body {
             DeclareVariant::CodecZenohDeclToken(decl) => {
-                let resolved = self.0.resolved(
-                    keys,
-                    TOKEN,
-                    resolve_wireexpr_viewed(&decl.keyexpr.body, peer_keyexpr_table, composed),
-                );
+                let resolved =
+                    resolve_wireexpr_viewed(&decl.keyexpr.body, peer_keyexpr_table, composed);
+                if crate::caps::PEER_KEYS_RUN_LONGER && resolved.is_err() {
+                    let named = crate::wireexpr_resolve::ViewedParts::of(&decl.keyexpr.body);
+                    let named = named.named(&peer_keyexpr_table);
+                    return self.declared_long(keys, decl.id, named, given, told);
+                }
+                let resolved = self.0.resolved(keys, TOKEN, resolved);
                 self.told_declared(keys, decl.id, resolved, given, told)
             }
             DeclareVariant::CodecZenohUndeclToken(undecl) => {
@@ -2468,6 +2530,36 @@ impl<P: Storage> RemoteTokens<P> {
             ),
             _ => false,
         }
+    }
+
+    /// [`Self::told_declared`] of a token on the key `named`, the two texts it is of, which the reading
+    /// has no room to compose: joined where the rows' keys are for the call, and refused, as one past
+    /// the bound of a composed key is, where that has no room.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[cold]
+    #[inline(never)]
+    fn declared_long(
+        &mut self,
+        keys: &P::Keys,
+        id: u64,
+        named: Option<(&str, &str)>,
+        given: crate::wire_id::EntityId,
+        told: &mut TokenTold<'_>,
+    ) -> DeclareCame {
+        let long = named.and_then(|(base, rest)| keys.joined(base, rest));
+        let resolved = long.as_ref().map(crate::key_arena::LongKey::as_str);
+        let resolved = self.0.resolved(
+            keys,
+            TOKEN,
+            resolved
+                .ok_or(crate::wireexpr_resolve::KeyexprPastBound)
+                .map(Some),
+        );
+        let came = self.told_declared(keys, id, resolved, given, told);
+        if let Some(long) = long {
+            keys.give_back(long);
+        }
+        came
     }
 
     /// Bind the token declared under `id` on `resolved`, the key its wire expression resolved
@@ -2552,10 +2644,15 @@ impl<P: Storage> RemoteTokens<P> {
         if crate::wire_id::entity_sender(id) != 0
             && held.and_then(crate::key_arena::KeyRef::tokens) != Some(1)
         {
+            // The news of a key past its row is held by the arena's.
+            let held = held
+                .filter(|_| resolved.len() > KeyexprRow::CAPACITY)
+                .cloned();
             if self.0.heard_as(keys, TOKEN, id, resolved) {
                 return DeclareCame::NOTHING;
             }
-            return DeclareCame::moving(told(LivelinessSampleKind::Put, resolved, None, id));
+            let held = held.as_ref();
+            return DeclareCame::moving(told(LivelinessSampleKind::Put, resolved, held, id));
         }
         DeclareCame::moving(told(LivelinessSampleKind::Put, resolved, held, id))
     }
@@ -2609,6 +2706,65 @@ impl<P: Storage> RemoteTokens<P> {
     /// names no key, or a token told gone before.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     fn told_undeclared<'k, PS: Storage, OS: Storage>(
+        &mut self,
+        keys: &P::Keys,
+        id: u64,
+        named: Option<ExtKeyexpr<'k>>,
+        peer_keyexpr_table: MappingSpaces<'k, PS, OS>,
+        composed: KeyexprOut<'_>,
+        told: &mut TokenTold<'_>,
+    ) -> bool {
+        // Read by its key where it is said by no id, or told under it where no row holds the id.
+        const READS_KEY: bool = crate::caps::PEER_KEYS_RUN_LONGER
+            && (TELLS_UNHELD_RETRACTION || cfg!(feature = "sourced-tokens"));
+        if READS_KEY {
+            let texts = named.and_then(|named| named.named(&peer_keyexpr_table));
+            if let Some((base, rest)) = texts
+                .filter(|(base, rest)| base.len().saturating_add(rest.len()) > KeyexprRow::CAPACITY)
+            {
+                let spaces = peer_keyexpr_table;
+                return self.undeclared_long(keys, id, (base, rest), spaces, composed, told);
+            }
+        }
+        self.told_undeclared_by(keys, id, named, peer_keyexpr_table, composed, told)
+    }
+
+    /// [`Self::told_undeclared`] of a retraction that carries the key `base` and `rest` are the two
+    /// texts of, longer than a reading composes: joined, and kept as a row's key is, for the call, so
+    /// the news of a token no row held is held by it.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[cold]
+    #[inline(never)]
+    fn undeclared_long<PS: Storage, OS: Storage>(
+        &mut self,
+        keys: &P::Keys,
+        id: u64,
+        (base, rest): (&str, &str),
+        spaces: MappingSpaces<'_, PS, OS>,
+        composed: KeyexprOut<'_>,
+        told: &mut TokenTold<'_>,
+    ) -> bool {
+        let Some(long) = keys.joined(base, rest) else {
+            return false;
+        };
+        let kept = keys.peer_key(long.as_str()).ok();
+        let kept = kept.as_ref().and_then(crate::bounded::KeyBacking::held);
+        let moved = self.told_undeclared_by(
+            keys,
+            id,
+            Some(ExtKeyexpr::whole(long.as_str())),
+            spaces,
+            composed,
+            &mut |kind, key, held, id| told(kind, key, held.or(kept), id),
+        );
+        keys.give_back(long);
+        moved
+    }
+
+    /// [`Self::told_undeclared`] of a retraction whose key, where it carries one, is composed in
+    /// `composed`.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    fn told_undeclared_by<'k, PS: Storage, OS: Storage>(
         &mut self,
         keys: &P::Keys,
         id: u64,

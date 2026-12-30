@@ -1125,8 +1125,8 @@ fn the_peer_of_a_new_link_is_declared_the_entry_again() {
 /// names, and its reply names the key by the same id and rest; one asked by the whole key is replied
 /// to so. The first of them shows that the peer holds the dictionary, over datagrams too, where none
 /// was lost before it. Once the peer declares another key under an id of the
-/// dictionary a query it asks by an id it did not declare is asked of nobody, and the reply to one by
-/// the whole key names it whole. Turned red by a request of a silent peer read with no dictionary
+/// dictionary a query it asks by an id it did not declare is asked of nobody and answered an Err, and
+/// the reply to one by the whole key names it whole. Turned red by a request of a silent peer read with no dictionary
 /// (`LinkKeys::reads_by_ids`), or by a reply that mirrors an id of such a peer's own
 /// (`LinkKeys::note_request`).
 #[test]
@@ -1171,7 +1171,8 @@ fn a_vouched_peers_query_is_read_and_answered_by_the_dictionary() {
                         mark,
                     ],
                 ),
-                (true, _) => (&KEYS[2..], vec![mark]),
+                // An Err names no key.
+                (true, _) => (&KEYS[2..], vec![(0, None, true), (0, None, true), mark]),
             };
             let what = format!("a {role:?} over {over:?}, apart: {apart} (seed {seed:#x})");
             assert_eq!(*asked.lock().unwrap(), heard, "{what}");

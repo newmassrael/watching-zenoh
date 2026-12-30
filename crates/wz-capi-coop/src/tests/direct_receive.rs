@@ -359,7 +359,7 @@ fn a_query_shows_its_whole_key_however_the_peer_named_it() {
 
 /// A query whose composed key is past the buffer a build of a fixed one composes keys in is handed
 /// by its owned projection, once, under its whole key, and ended; composed and handed as any other
-/// where the buffer grows, and in the longer row of a build that keeps no projection; and ended with
+/// where the buffer grows, and by its key held in the arena in a build that keeps no projection; and ended with
 /// no queryable asked in a build that has neither.
 /// Turned red by `DirectSink::request` leaving a Request `request_in` owes to its projection, by
 /// `request_projected` handing it with no hold of the session, or by a projection made of a Request

@@ -79,7 +79,7 @@ impl<'r> LentReply<'r> {
 /// view it was read by may go once this is read, so what a get's callback is handed under holds
 /// this and not the view. The key is held as the parts its wireexpr carries and read through the
 /// peer's and our own spaces where the reply is handed ([`Self::lent`]).
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct ReplyAsk<'f> {
     rid: crate::wire_id::RequestId,
     key: ViewedParts<'f>,
@@ -219,6 +219,15 @@ impl<'f> ReplyAsk<'f> {
     #[cfg(wz_asked_replies)]
     pub(crate) fn key(&self) -> ViewedParts<'f> {
         self.key
+    }
+
+    /// The reply, its key said whole as `key`.
+    #[cfg(wz_asked_replies)]
+    pub(crate) fn under(&self, key: &'f str) -> Self {
+        Self {
+            key: ViewedParts::whole(key),
+            ..*self
+        }
     }
 
     /// Whether it tells an error.

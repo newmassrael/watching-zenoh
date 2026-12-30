@@ -195,6 +195,30 @@ impl<'a> ExtKeyexpr<'a> {
         })
     }
 
+    /// The key `key` said whole.
+    pub(crate) fn whole(key: &'a str) -> Self {
+        Self {
+            id: 0,
+            senders: false,
+            suffix: Some(key.as_bytes()),
+        }
+    }
+
+    /// The key it names in `spaces` as its two texts on end
+    /// ([`ViewedParts::named`](crate::wireexpr_resolve::ViewedParts::named)).
+    pub(crate) fn named<'k, PS: crate::bounded::Storage, OS: crate::bounded::Storage>(
+        self,
+        spaces: &MappingSpaces<'k, PS, OS>,
+    ) -> Option<(&'k str, &'a str)> {
+        let (senders, id, suffix) = self.parts()?;
+        crate::wireexpr_resolve::ViewedParts {
+            id,
+            suffix: Some(suffix),
+            senders,
+        }
+        .named(spaces)
+    }
+
     /// Whether it is named by an id of its reader's space.
     pub fn names_ours(&self) -> bool {
         self.id != 0 && !self.senders

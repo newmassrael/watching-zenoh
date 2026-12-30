@@ -1202,9 +1202,6 @@ pub enum KeyexprOut<'k> {
     Buf(&'k mut KeyexprBuf),
     /// A row of the static policy.
     Row(&'k mut KeyexprRow),
-    /// The longer row of a key past that one ([`LongKeyexprRow`]).
-    #[cfg(not(any(target_os = "none", feature = "bounded-heapless")))]
-    Long(&'k mut LongKeyexprRow),
 }
 
 impl<'k> KeyexprOut<'k> {
@@ -1218,8 +1215,6 @@ impl<'k> KeyexprOut<'k> {
             ))]
             Self::Buf(buf) => buf.push_str(text),
             Self::Row(row) => row.push_str(text),
-            #[cfg(not(any(target_os = "none", feature = "bounded-heapless")))]
-            Self::Long(row) => row.push_str(text),
         }
     }
 
@@ -1233,8 +1228,6 @@ impl<'k> KeyexprOut<'k> {
             ))]
             Self::Buf(buf) => KeyexprOut::Buf(buf),
             Self::Row(row) => KeyexprOut::Row(row),
-            #[cfg(not(any(target_os = "none", feature = "bounded-heapless")))]
-            Self::Long(row) => KeyexprOut::Long(row),
         }
     }
 
@@ -1248,8 +1241,6 @@ impl<'k> KeyexprOut<'k> {
             ))]
             Self::Buf(buf) => buf.clear(),
             Self::Row(row) => row.clear(),
-            #[cfg(not(any(target_os = "none", feature = "bounded-heapless")))]
-            Self::Long(row) => row.clear(),
         }
     }
 
@@ -1263,8 +1254,6 @@ impl<'k> KeyexprOut<'k> {
             ))]
             Self::Buf(buf) => buf.as_str(),
             Self::Row(row) => row.as_str(),
-            #[cfg(not(any(target_os = "none", feature = "bounded-heapless")))]
-            Self::Long(row) => row.as_str(),
         }
     }
 
@@ -1278,8 +1267,6 @@ impl<'k> KeyexprOut<'k> {
             ))]
             Self::Buf(buf) => buf.as_str(),
             Self::Row(row) => row.as_str(),
-            #[cfg(not(any(target_os = "none", feature = "bounded-heapless")))]
-            Self::Long(row) => row.as_str(),
         }
     }
 }
@@ -1301,20 +1288,9 @@ impl<'k> From<&'k mut KeyexprRow> for KeyexprOut<'k> {
     }
 }
 
-#[cfg(not(any(target_os = "none", feature = "bounded-heapless")))]
-impl<'k> From<&'k mut LongKeyexprRow> for KeyexprOut<'k> {
-    fn from(row: &'k mut LongKeyexprRow) -> Self {
-        Self::Long(row)
-    }
-}
-
-/// The row a peer's key past [`KeyexprRow`] is composed in, of
-/// [`PEER_KEYEXPR_BYTES`](crate::caps::PEER_KEYEXPR_BYTES): made in the frame of the one call that
-/// needs it, which no shorter key enters ([`COMPOSES_LONG_KEYS`]).
-pub type LongKeyexprRow = BoundedString<{ caps::PEER_KEYEXPR_BYTES }, Static>;
-
-/// Whether a reader composes a peer's key past [`KeyexprRow`] in a [`LongKeyexprRow`]: in a build that
-/// keeps keys that long and has no owned projection to compose them in
+/// Whether a reader holds a peer's key past [`KeyexprRow`] in the session's key arena
+/// ([`LongKey`](crate::key_arena::LongKey)) and hands the message on under it: in a build that reads
+/// such keys and has no owned projection to compose them in
 /// ([`OwedToProjection::BUILT`](crate::driver_loop::OwedToProjection::BUILT)).
 pub const COMPOSES_LONG_KEYS: bool =
     caps::PEER_KEYS_RUN_LONGER && cfg!(any(not(feature = "alloc"), feature = "rx-lent-only"));
@@ -1619,16 +1595,18 @@ impl<'f> ViewedParts<'f> {
         )
     }
 
-    /// The bytes of the key these parts name in `spaces`, composed nowhere: what a reader that found
-    /// the key past the row it composes in asks. `None` where the parts name no key, and for an id
-    /// of our own space where the pair holds a handle and not our table.
-    pub fn composed_len<P: Storage, O: Storage>(
+    /// The key these parts name in `spaces`, composed nowhere, as its two texts on end: the key of the
+    /// id, empty for id 0, and what follows it. What a reader that found the key past the row it composes
+    /// in asks, to hold it at its own length ([`KeyMaker::joined`]). `None` where the parts name no
+    /// key, and for an id of our own space where the pair holds a handle and not our table.
+    ///
+    /// [`KeyMaker::joined`]: crate::bounded::KeyMaker::joined
+    pub fn named<'k, P: Storage, O: Storage>(
         &self,
-        spaces: &MappingSpaces<'_, P, O>,
-    ) -> Option<usize> {
-        let suffix = self.suffix.map_or(0, str::len);
+        spaces: &MappingSpaces<'k, P, O>,
+    ) -> Option<(&'k str, &'f str)> {
         if self.id == 0 {
-            return self.suffix.map(str::len);
+            return self.suffix.map(|suffix| ("", suffix));
         }
         let pair = &spaces.0;
         let named = if self.senders {
@@ -1642,7 +1620,17 @@ impl<'f> ViewedParts<'f> {
             Space::Own
         };
         let base = named.or_else(|| pair.half.shared_literal(arm, self.id))?;
-        Some(base.len().saturating_add(suffix))
+        Some((base, self.suffix.unwrap_or("")))
+    }
+
+    /// The parts of `key`, a key said whole.
+    #[cfg(any(wz_asked_requests, wz_asked_replies))]
+    pub(crate) fn whole(key: &'f str) -> Self {
+        Self {
+            id: 0,
+            suffix: Some(key),
+            senders: false,
+        }
     }
 
     /// Whether the key these parts name lies whole where its frame or the sender's table keeps it:
@@ -2493,16 +2481,16 @@ mod bounded_space_tests {
         );
     }
 
-    /// The length of a key is that of the text its parts are resolved to, read with none composed:
-    /// a whole key's, an id's with what follows it, and none where an id names nothing. Turned red by
-    /// a length that leaves out either part, or that reads one for an id nobody declared.
+    /// The two texts of a key are those its parts are resolved to, read with none composed: a whole
+    /// key's, an id's with what follows it, and none where an id names nothing. Turned red by a key
+    /// that leaves out either part, or one read for an id nobody declared.
     #[cfg(any(
         feature = "codec-request",
         feature = "codec-response",
         feature = "codec-push"
     ))]
     #[test]
-    fn the_length_of_a_key_is_read_without_composing_it() {
+    fn the_texts_of_a_key_are_read_without_composing_it() {
         let peer = table_of("peers/space/temp");
         let spaces = MappingSpaces::from(&peer);
         let of = |id, suffix, senders| {
@@ -2511,14 +2499,14 @@ mod bounded_space_tests {
                 suffix,
                 senders,
             }
-            .composed_len(&spaces)
+            .named(&spaces)
         };
         for suffix in [None, Some("/in")] {
-            let named = "peers/space/temp".len() + suffix.map_or(0, str::len);
+            let named = ("peers/space/temp", suffix.unwrap_or(""));
             assert_eq!(of(7, suffix, true), Some(named));
             assert_eq!(of(7, suffix, false), None, "no own space is held");
             assert_eq!(of(8, suffix, true), None, "an id nobody declared");
-            assert_eq!(of(0, suffix, true), suffix.map(str::len));
+            assert_eq!(of(0, suffix, true), suffix.map(|suffix| ("", suffix)));
         }
     }
 

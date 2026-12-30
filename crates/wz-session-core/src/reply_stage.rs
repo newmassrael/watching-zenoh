@@ -645,6 +645,13 @@ pub trait RequestFinals {
     /// The request `rid`, taken by [`Self::arrive`], owes its `Final`, carrying `qos`.
     fn owe_final(&mut self, rid: crate::wire_id::RequestId, qos: QosLevel);
 
+    /// The query `rid`, taken by [`Self::arrive`], names a key the session does not know and was asked
+    /// of nobody; it owes its `Final`, carrying `qos`, all the same ([`Self::owe_final`]). A keeper that
+    /// can tells its requester so ahead of that `Final`, which alone reads as an answer of nothing.
+    fn unread(&mut self, rid: crate::wire_id::RequestId, qos: QosLevel) {
+        self.owe_final(rid, qos);
+    }
+
     /// The request `rid`, taken by [`Self::arrive`], owes no `Final` after all: dropped whole
     /// (a value that cannot be read, a Request the codec refuses) or not answered by the
     /// session's rule for a key that resolves nowhere.
@@ -717,7 +724,7 @@ impl<'f, F: RequestFinals + ?Sized> Arrival<'f, F> {
         Self { finals, rid }
     }
 
-    // Each of the three below ends the arrival with its drop left out, so a dispatch that ends
+    // Each of the four below ends the arrival with its drop left out, so a dispatch that ends
     // every arrival it takes holds no body of one forgotten.
 
     /// The request owes its `Final`, carrying `qos`.
@@ -725,6 +732,15 @@ impl<'f, F: RequestFinals + ?Sized> Arrival<'f, F> {
         let mut ended = core::mem::ManuallyDrop::new(self);
         let rid = ended.rid;
         ended.finals.owe_final(rid, qos);
+    }
+
+    /// The query names a key the session does not know, and owes its `Final`, carrying `qos`
+    /// ([`RequestFinals::unread`]).
+    #[cold]
+    pub fn unread(self, qos: QosLevel) {
+        let mut ended = core::mem::ManuallyDrop::new(self);
+        let rid = ended.rid;
+        ended.finals.unread(rid, qos);
     }
 
     /// The request owes no `Final` after all.
@@ -1122,6 +1138,7 @@ mod tests {
         answers: bool,
         arrived: alloc::vec::Vec<crate::wire_id::RequestId>,
         refused: alloc::vec::Vec<(crate::wire_id::RequestId, QosLevel)>,
+        owed: alloc::vec::Vec<(crate::wire_id::RequestId, QosLevel)>,
         closed: alloc::vec::Vec<crate::wire_id::RequestId>,
     }
 
@@ -1134,7 +1151,9 @@ mod tests {
             true
         }
 
-        fn owe_final(&mut self, _rid: crate::wire_id::RequestId, _qos: QosLevel) {}
+        fn owe_final(&mut self, rid: crate::wire_id::RequestId, qos: QosLevel) {
+            self.owed.push((rid, qos));
+        }
 
         fn close(&mut self, rid: crate::wire_id::RequestId) {
             self.closed.push(rid);
@@ -1165,6 +1184,23 @@ mod tests {
         assert!(Arrival::of(&mut finals, 3).is_none());
         assert_eq!(finals.arrived, [1]);
         assert_eq!(finals.refused, [(2, block)], "told once, with its QoS");
+    }
+
+    /// A query on a key the session does not know owes its Final once, at its QoS, of a keeper with no
+    /// word for its requester. Turned red by an `unread` that ends the arrival owing nothing, or drops
+    /// the QoS.
+    #[test]
+    fn a_query_on_an_unread_key_owes_its_final_all_the_same() {
+        let block = crate::declare_ext_qos::QOS_DECLARE;
+        let mut finals = Told {
+            rows: 1,
+            ..Told::default()
+        };
+        Arrival::of(&mut finals, 5)
+            .expect("the one row takes it")
+            .unread(block);
+        assert_eq!(finals.owed, [(5, block)]);
+        assert!(finals.closed.is_empty(), "ended once");
     }
 
     /// A query taken by `Arrival::asked` is taken as `Arrival::of` takes it by a keeper that keeps

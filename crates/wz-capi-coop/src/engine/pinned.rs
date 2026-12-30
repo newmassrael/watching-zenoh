@@ -333,6 +333,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut last = None;
         loop {
             let mut held = LiveCore::of(self.lock());
+            let_go_news(&held, &mut news);
             let core = &mut held.0;
             let Some(at) =
                 core.departed
@@ -357,6 +358,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn hand_unheard_tokens(&self, at: usize) {
         let mut news = TokenNews::default();
         while let Some(mut held) = self.live() {
+            let_go_news(&held, &mut news);
             let core = &mut held.0;
             let Some(place) = core.faces.face_mut(at) else {
                 return;
@@ -378,6 +380,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn hand_let_go_tokens(&self, at: usize, member: u64) {
         let mut news = TokenNews::default();
         while let Some(mut held) = self.live() {
+            let_go_news(&held, &mut news);
             let core = &mut held.0;
             news.read_after(tables(&core.app).last_entity_id());
             let Some(place) = core.faces.get_mut(at) else {
@@ -553,6 +556,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         calls: &mut PinnedSubscribers<CoopRows<Abi>>,
     ) -> bool {
         let core = &held.0;
+        let keys = LentKeys::from(core.keys);
+        history.walk.let_go(&keys);
         let tables = tables(&core.app);
         let Some(row) = tables.liveliness_subscribers().get(history.handle) else {
             return true;
@@ -566,7 +571,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 own: core.engine.config.liveliness_to_self.is_some(),
                 ..KnownTokens::of_faces(row.key().asked(), row.links())
             };
-            walk.step(&core.app, &core.faces, reads)
+            walk.step(&core.app, &core.faces, &keys, reads)
         };
         #[cfg(not(feature = "liveliness-by-key"))]
         let read = step(&mut history.walk);
@@ -575,7 +580,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A key let go of since it was read was told gone already.
             Some(known) => known
                 .find(|(_, key)| core.key_holders(key, None, false).reach(RowLinks::ANY))
-                .is_some_and(|(token_id, key)| history.walk.take(token_id, &key)),
+                .is_some_and(|(token_id, key)| history.walk.take(&keys, token_id, &key)),
             None => step(&mut history.walk),
         };
         if !read {
@@ -584,6 +589,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(call) = tables.begin_entity(wz_session_core::session_tables::DeclaredRow::of(
             history.handle,
         )) else {
+            history.walk.let_go(&keys);
             return true;
         };
         // The room was emptied by the last hand-out, and holds a call at least.
@@ -1176,6 +1182,19 @@ pub(super) enum GetHand<'w, 'r, Abi: EngineCallbacks> {
     /// A get an end of gets took out of the tables, handed what it held, then its timeout, where the
     /// taker has its callback in hand.
     Ended(&'w mut TakenGet<Abi>),
+}
+
+/// Give back what `news` holds of the key arena of the session `held` is of, the news handed: before a
+/// next token is written in it, and once none is.
+#[cfg(feature = "liveliness")]
+#[inline]
+fn let_go_news<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    held: &LiveCore<'_, L, C, Abi>,
+    news: &mut TokenNews,
+) {
+    if let Some(long) = news.take_long() {
+        held.keys_locked().give_back(long);
+    }
 }
 
 /// What a history's walk ([`Walk::History`]) carries from one pin to the next: the subscriber it

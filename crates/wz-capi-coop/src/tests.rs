@@ -9640,7 +9640,6 @@ mod drop_waits;
 // What the log says of a peer's message the session drops with the link kept.
 #[cfg(feature = "query")]
 mod dropped;
-// A peer's keys longer than the session's own.
 #[cfg(all(
     feature = "listen",
     feature = "push",
@@ -9648,6 +9647,7 @@ mod dropped;
     wz_peer_progress
 ))]
 mod long_callback;
+// A peer's keys longer than the session's own.
 #[cfg(all(
     feature = "shared-key-ids",
     feature = "push",
