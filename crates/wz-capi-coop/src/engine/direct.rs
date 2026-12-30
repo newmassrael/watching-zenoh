@@ -14665,8 +14665,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             at.now_us = self.read_begins();
             until_us = self.read_until(at.now_us, most_us).unwrap_or(0);
         }
-        let mut timed = until_us != 0;
-        let mut may_hold = if timed { 0 } else { HELD_AT_LEAST };
+        let mut may_hold = 0;
+        // How long the next pass waits: 0 for each one more of a read that has no time.
         let mut wait_us = most_us;
         let mut took = Took::NONE;
         loop {
@@ -14689,20 +14689,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(any(feature = "listen", feature = "group")))]
             if until_us == 0 && most_us != 0 {
                 until_us = self.read_until(at.began_us, most_us).unwrap_or(0);
-                if until_us != 0 {
-                    (timed, may_hold) = (true, 0);
-                }
             }
             let now_us = self.read_begins();
             if until_us == 0 {
-                until_us = now_us.saturating_add(HELD_FOR_US);
+                (until_us, may_hold) = (now_us.saturating_add(HELD_FOR_US), HELD_AT_LEAST);
+                wait_us = 0;
             }
             let left_us = until_us.saturating_sub(now_us);
             may_hold = may_hold.saturating_sub(last.units);
             if left_us == 0 && may_hold == 0 {
                 break;
             }
-            wait_us = if timed { left_us } else { 0 };
+            if wait_us != 0 {
+                wait_us = left_us;
+            }
             *at = StepRead::default();
             #[cfg(any(feature = "listen", feature = "group"))]
             {
