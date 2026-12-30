@@ -6552,6 +6552,15 @@ impl<
         }
     }
 
+    /// Have the walk of the step [`Self::walk_begins`] began wait once in the group's receive
+    /// (`wz_session_core::group_step::GroupStep::waits_once`).
+    pub(super) fn waits_once(&mut self) {
+        // SAFETY: as `Self::place_mut`.
+        if let Some(step) = unsafe { self.row.place.as_mut() }.step.as_mut() {
+            step.waits_once();
+        }
+    }
+
     /// Have the walk of the step [`Self::walk_begins`] began read none of the group's datagrams
     /// (`wz_session_core::group_step::GroupStep::leaves_input`).
     #[cfg(not(feature = "threads"))]
