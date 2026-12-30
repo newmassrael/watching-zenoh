@@ -16952,22 +16952,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(feature = "group")]
     fn wake_left_to_groups(&self) -> Option<wz_runtime_coop::session_drive::LinkWait> {
+        #[cfg(feature = "time-base")]
+        if self.holds.time.is_some() {
+            return None;
+        }
+        // Nor a read that left something to the holder of a group's place, which wakes it.
+        #[cfg(wz_read_leaves)]
+        if (groups_of(&self.faces).joins()).any(GroupFace::read_left) {
+            return None;
+        }
+        // Nor a node's: its router leaves so what other threads put on its groups.
+        #[cfg(all(wz_read_leaves, feature = "router"))]
+        if self.engine.config.node.is_some() || self.engine.config.node_at_south.is_some() {
+            return None;
+        }
         #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
         {
-            #[cfg(feature = "time-base")]
-            if self.holds.time.is_some() {
-                return None;
-            }
-            // Nor a read that left something to the holder of a group's place, which wakes it.
-            #[cfg(wz_read_leaves)]
-            if (groups_of(&self.faces).joins()).any(GroupFace::read_left) {
-                return None;
-            }
-            // Nor a node's: its router leaves so what other threads put on its groups.
-            #[cfg(all(wz_read_leaves, feature = "router"))]
-            if self.engine.config.node.is_some() || self.engine.config.node_at_south.is_some() {
-                return None;
-            }
             self.engine
                 .wake
                 .as_ref()
