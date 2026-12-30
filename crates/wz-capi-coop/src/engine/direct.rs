@@ -10372,14 +10372,25 @@ impl PeerProgress {
 
     fn rests_from(&self, acked: u32, now_us: u64, whose: u32) {
         let acked = acked.max(1);
-        if self.acked.load(Ordering::Acquire) != acked
-            || self.since_ms.load(Ordering::Relaxed) & FOR_DROPS > whose
-        {
+        if self.acked.load(Ordering::Acquire) != acked || self.whose() > whose {
             let now_ms = now_us.div_ceil(1_000) as u32;
             self.since_ms
                 .store((now_ms & !FOR_DROPS) | whose, Ordering::Relaxed);
             self.acked.store(acked, Ordering::Release);
         }
+    }
+
+    /// The mark of the rest that stands: [`FOR_DROPS`] where only messages that may be dropped waited in
+    /// it, and zero otherwise.
+    #[cfg(wz_drop_marks)]
+    fn whose(&self) -> u32 {
+        self.since_ms.load(Ordering::Relaxed) & FOR_DROPS
+    }
+
+    /// [`Self::whose`] in a build that marks none.
+    #[cfg(not(wz_drop_marks))]
+    fn whose(&self) -> u32 {
+        0
     }
 
     /// How much of `limit_us` the rest of the peer leaves at `now_us`. One of more than half the
@@ -10407,8 +10418,7 @@ impl PeerProgress {
         any(feature = "listen", feature = "group")
     ))]
     fn rests_for_us(&self, acked: u32, now_us: u64) -> Option<u64> {
-        let stands = self.acked.load(Ordering::Acquire) == acked.max(1)
-            && self.since_ms.load(Ordering::Relaxed) & FOR_DROPS == 0;
+        let stands = self.acked.load(Ordering::Acquire) == acked.max(1) && self.whose() == 0;
         stands.then(|| self.rested_us(now_us))
     }
 }
@@ -29986,9 +29996,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// Whether a Final is left in its query's row to be sent again (`Self::send_answers_owed`):
-    /// what a test of a Final made while another holder has a group's place waits for before it
-    /// reads what went out.
+    /// Whether a Final is left to be sent again (`Self::send_answers_owed`), in its query's row or
+    /// among the ends its group owes (`owed_finals::OwedFinals`): what a test of a Final a group's
+    /// socket refused waits for before it reads what went out.
     #[cfg(all(
         test,
         feature = "std",
@@ -29998,7 +30008,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "queryable"
     ))]
     pub(crate) fn finals_left_unsent(&self) -> bool {
-        self.plane.with_holds(|holds| holds.has_unsent())
+        let left = self.plane.with_holds(|holds| holds.has_unsent());
+        #[cfg(wz_owes_answers)]
+        let left = left || self.next_owed_place(0).is_some();
+        left
     }
 
     /// `f` on what an operation holds as it decides what it sends: where each face keeps its own
