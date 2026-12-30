@@ -575,6 +575,7 @@ fn a_listed_key_goes_by_number_while_every_member_holds_the_list() {
 /// The node of member `member` as the deployment states one that holds the list.
 fn stated(member: u8) -> ListHolders {
     ListHolders::new(vec![u128::from_le_bytes(params(member).zid.to_padded())])
+        .expect("the heap has room")
 }
 
 /// A node that holds the list, says none and only listens leaves the group named by number where the
@@ -705,7 +706,7 @@ fn a_holder_that_names_no_node_or_one_twice_opens_nothing() {
     each_seed(|seed| {
         for (zids, refused) in [(vec![0], true), (vec![7, 7], true), (vec![7], false)] {
             let mut world = World::new(seed);
-            world.holders = ListHolders::new(zids.clone());
+            world.holders = ListHolders::new(zids.clone()).expect("the heap has room");
             let told = GroupDeclarations::Entities;
             let opened = world
                 .try_open(1, GroupKeyForm::Shared, Holds::Same.ids(), Vec::new(), told)

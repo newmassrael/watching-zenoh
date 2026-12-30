@@ -258,7 +258,7 @@ mod document {
             };
             return Ok(if states(value, depth)? { named } else { 0 });
         }
-        let depth = depth.checked_sub(1).ok_or(Refused)?;
+        let depth = depth.checked_sub(1).ok_or(Refused::Value)?;
         value.bump();
         let mut names = 0;
         while let Some(name) = value.next_member()? {
@@ -302,7 +302,7 @@ mod document {
     /// The links the list next in `value` names. A name no link has lists none, as zenoh's.
     fn links(mut value: Lexer<'_>, depth: usize) -> Result<u16, Refused> {
         if value.peek() != Some(b'[') {
-            return Err(Refused);
+            return Err(Refused::Value);
         }
         value.bump();
         let mut links = 0;
@@ -361,7 +361,7 @@ mod document {
     pub(crate) fn states(mut value: Lexer<'_>, depth: usize) -> Result<bool, Refused> {
         match value.peek() {
             Some(b'{') => {
-                let depth = depth.checked_sub(1).ok_or(Refused)?;
+                let depth = depth.checked_sub(1).ok_or(Refused::Value)?;
                 value.bump();
                 while value.next_member()?.is_some() {
                     let member = value.clone();
