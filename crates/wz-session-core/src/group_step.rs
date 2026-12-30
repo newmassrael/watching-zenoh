@@ -1502,7 +1502,10 @@ where
         walk.now_us = now_us;
         walk.now_ms = clock.call(ClockAsk::MsAt(now_us));
         now_us >= walk.deadline_us
-            || walk.now_ms >= answer_due_ms::<L, H>(self.parts.table.join_due_ms())
+            || walk.now_ms
+                >= answer_due_ms::<L, H>(self.parts.table.join_due_ms(), || {
+                    self.parts.table.owes_join()
+                })
             || sink.owes_turn(now_us)
     }
 
