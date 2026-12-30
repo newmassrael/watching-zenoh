@@ -387,7 +387,7 @@ fn a_router_tells_its_own_puts_and_gets_from_a_peers() {
 
 /// A reply of a router's own queryable names it by the id its declaration was given, to the router
 /// and to a peer that dialled it, and its undeclaration leaves neither answered. Turned red by a
-/// router whose answer names another responder (`Session::reply_routed`).
+/// router whose answer names another responder (`Session::answer_routed`).
 #[test]
 fn a_routers_queryable_answers_under_its_own_id_until_it_is_undeclared() {
     each_seed(|seed| {

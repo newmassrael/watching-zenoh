@@ -28,9 +28,7 @@
 //! which [`ShmReaderResolver::protocols`] reads and from which the offer is built.
 
 use std::any::Any;
-use std::mem::ManuallyDrop;
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use wz_session_core::extshm::{ShmDescriptor, ShmResolver, ShmSendHandle};
@@ -39,7 +37,7 @@ use zenoh_shm::metadata::descriptor::MetadataDescriptor;
 use zenoh_shm::reader::ShmReader;
 use zenoh_shm::ShmBufInfo;
 
-use crate::shm_buffer::{ReceiverView, ShmBufHolder, ShmBuffer};
+use crate::shm_buffer::{ReceiverView, ShmBufHolder, ShmBuffer, UntilLastCall};
 
 pub use zenoh_result::ZResult;
 pub use zenoh_shm::api::client::shm_client::ShmClient;
@@ -158,43 +156,24 @@ impl ShmResolver for ShmReaderResolver {
 pub struct ReceivedBuffer {
     /// Let go of by hand in `Drop`, before the providers the process keeps are looked at: one kept
     /// for this buffer can go only once this reference is given back.
-    buffer: ManuallyDrop<Arc<ShmBufInner>>,
-    /// Whether the reference was let go of before the drop ([`Self::let_go`]).
-    let_go: AtomicBool,
+    buffer: UntilLastCall<Arc<ShmBufInner>>,
 }
 
 impl ReceivedBuffer {
     pub(crate) fn new(buffer: Arc<ShmBufInner>) -> Self {
         Self {
-            buffer: ManuallyDrop::new(buffer),
-            let_go: AtomicBool::new(false),
+            buffer: UntilLastCall::new(buffer),
         }
-    }
-
-    /// Let go of the reference now, so that whoever cloned [`Self::buffer`] holds the buffer alone,
-    /// as an application upstream moves its message to does. A second call does nothing.
-    ///
-    /// # Safety
-    /// Nothing reads the buffer through this value again, nor the bytes a range of it lent: they
-    /// stand from now on by the clones alone.
-    pub unsafe fn let_go(&self) {
-        if !self.let_go.swap(true, Ordering::Relaxed) {
-            // SAFETY: the reference is read out once, by the swap; no drop runs on it after, and the
-            // caller says nothing reads it.
-            drop(unsafe { core::ptr::read(&*self.buffer) });
-        }
-    }
-
-    fn assert_held(&self) {
-        debug_assert!(
-            !self.let_go.load(Ordering::Relaxed),
-            "a received buffer is read after it was let go of"
-        );
     }
 
     /// The buffer itself, for a host whose application holds it as its own type.
     pub fn buffer(&self) -> &Arc<ShmBufInner> {
-        self.assert_held();
+        self.buffer.get()
+    }
+
+    /// The reference, which the last call that reads the bytes lets go of
+    /// ([`crate::shm_buffer::let_go`]).
+    pub(crate) fn held(&self) -> &UntilLastCall<Arc<ShmBufInner>> {
         &self.buffer
     }
 
@@ -208,19 +187,15 @@ impl ReceivedBuffer {
 
 impl Drop for ReceivedBuffer {
     fn drop(&mut self) {
-        if !*self.let_go.get_mut() {
-            // SAFETY: dropped here, once, and not used after: `self` is being dropped, and the
-            // reference was not let go of before.
-            unsafe { ManuallyDrop::drop(&mut self.buffer) };
-        }
+        // SAFETY: `self` is being dropped, so nothing reads the buffer after.
+        unsafe { self.buffer.let_go() };
         crate::shm_buffer::sweep_orphans();
     }
 }
 
 impl RxStorage for ReceivedBuffer {
     fn as_slice(&self) -> &[u8] {
-        self.assert_held();
-        AsRef::<[u8]>::as_ref(&**self.buffer)
+        AsRef::<[u8]>::as_ref(&**self.buffer())
     }
 
     fn shm_chunk(&self) -> Option<&dyn ShmChunkView> {
@@ -236,13 +211,11 @@ impl ShmChunkView for ReceivedBuffer {
     /// Upstream's condition for converting a received buffer to a mutable one: this receiver is
     /// its only holder and its provider has not invalidated it.
     fn is_unique(&self) -> bool {
-        self.assert_held();
-        self.buffer.is_writable()
+        self.buffer().is_writable()
     }
 
     fn writable_ptr(&self) -> Option<*mut u8> {
-        self.assert_held();
-        Some(self.buffer.data_ptr())
+        Some(self.buffer().data_ptr())
     }
 }
 
@@ -343,7 +316,7 @@ mod tests {
         assert!(Arc::get_mut(&mut clone).is_none(), "CONTROL: two hold it");
         for _ in 0..2 {
             // SAFETY: neither `received` nor bytes it lent are read below.
-            unsafe { received.let_go() };
+            unsafe { received.held().let_go() };
         }
         assert!(Arc::get_mut(&mut clone).is_some(), "the clone alone");
         assert_eq!(AsRef::<[u8]>::as_ref(&*clone), b"let go");

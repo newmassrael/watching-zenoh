@@ -37,19 +37,18 @@
 
 use std::ffi::{c_char, CStr};
 
-use core::convert::Infallible;
-
-use wz_session_core::serde_format::{
-    put_fixed, put_varint, read_varint, Measure, Quota, QuotaExceeded, Sink,
-};
+use wz_session_core::serde_format::{put_fixed, put_varint, read_varint, Measure, Quota, Sink};
 
 use crate::abi::{
     z_loaned_bytes_t, z_loaned_string_t, z_owned_bytes_t, z_owned_string_t, ze_loaned_serializer_t,
-    ze_moved_serializer_t, ze_owned_serializer_t, Handle,
+    ze_moved_serializer_t, ze_owned_serializer_t,
 };
-use crate::bytes::{bytes_slice, refusal_code, writer_state, HeldWriter, WriterState};
+use crate::bytes::{
+    bytes_slice, install_state, refusal_code, writer_handle, writer_state, HeldWriter,
+    WriteRefused, WriterState,
+};
 use crate::ffi::{guard_val, guarded};
-use crate::result::{ZResult, Z_EDESERIALIZE, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
+use crate::result::{ZResult, Z_EDESERIALIZE, Z_EINVAL, Z_EIO, Z_ENULL, Z_EPARSE, Z_OK};
 
 /// A cursor over a serialized payload (zenoh-c `ze_deserializer_t`, 24 bytes).
 ///
@@ -100,14 +99,17 @@ impl ze_deserializer_t {
     }
 }
 
-/// What a write into a serializer answers: nothing, or the quota it would pass.
-type Written = Result<(), QuotaExceeded<Infallible>>;
+/// What a write into a serializer answers: nothing, or why it was not made.
+type Written = Result<(), WriteRefused>;
 
-/// Write `run` with its LEB128 length before it, as one value: held to the quota whole.
+/// Write `run` with its LEB128 length before it, as one value: held to the quota whole, and to
+/// the heap's room, so a refusal leaves neither the length nor the run behind.
 fn put_prefixed(state: &mut HeldWriter, run: &[u8]) -> Written {
     let mut head = Measure::new();
     let Ok(()) = put_varint(&mut head, run.len() as u64);
-    state.take_with(head.bytes().saturating_add(run.len()), |state| {
+    let whole = head.bytes().saturating_add(run.len());
+    state.take_with(whole, |state| {
+        state.make_room(whole)?;
         put_varint(state, run.len() as u64)?;
         state.put(run)
     })
@@ -167,10 +169,8 @@ unsafe fn one_value(
         if let Err(past) = write(&mut state) {
             return refusal_code(past);
         }
-        let handle = Box::into_raw(Box::new(state.into_inner().finish())) as Handle;
         // SAFETY: the caller's contract.
-        unsafe { *this_ = z_owned_bytes_t::from_handle(handle) };
-        Z_OK
+        unsafe { install_state(this_, state.into_inner().finish()) }
     })
 }
 
@@ -184,7 +184,11 @@ pub unsafe extern "C" fn ze_serializer_empty(this_: *mut ze_owned_serializer_t) 
         if this_.is_null() {
             return Z_ENULL;
         }
-        let handle = Box::into_raw(Box::new(Quota::of_process(WriterState::new_empty()))) as Handle;
+        // SAFETY: the caller's contract.
+        unsafe { *this_ = ze_owned_serializer_t::null_value() };
+        let Some(handle) = writer_handle(Quota::of_process(WriterState::new_empty())) else {
+            return Z_EIO;
+        };
         // SAFETY: the caller's contract.
         unsafe { *this_ = ze_owned_serializer_t::from_handle(handle) };
         Z_OK
@@ -880,7 +884,8 @@ pub unsafe extern "C" fn ze_serializer_serialize_slice(
 }
 
 /// Deserialize a length-prefixed slice (zenoh-c
-/// `ze_deserializer_deserialize_slice`).
+/// `ze_deserializer_deserialize_slice`). A heap with no room for the slice is `Z_EINVAL`, with the
+/// null slice and the cursor where the slice begins.
 ///
 /// # Safety
 /// `this_` must be null or a valid deserializer; `slice` must be valid and
@@ -916,8 +921,11 @@ pub unsafe extern "C" fn ze_deserializer_deserialize_slice(
         let Some(body) = probe.take(n) else {
             return Z_EDESERIALIZE;
         };
+        let Some(copy) = crate::slice::owned_slice_from(body) else {
+            return Z_EINVAL;
+        };
         // SAFETY: the caller's contract.
-        unsafe { *slice = crate::slice::owned_slice_from(body) };
+        unsafe { *slice = copy };
         de.pos = probe.pos;
         Z_OK
     })
@@ -957,8 +965,8 @@ pub unsafe extern "C" fn ze_deserialize_slice(
         // Upstream rejects a payload with a TAIL: the value is the payload, not
         // a prefix of it.
         if de.pos != de.len {
-            // SAFETY: the caller's contract.
-            unsafe { *slice = crate::slice::null_slice() };
+            // SAFETY: the slice written just above, freed and gravestoned by its own drop.
+            unsafe { crate::slice::z_slice_drop(slice.cast()) };
             return Z_EPARSE;
         }
         Z_OK
@@ -997,8 +1005,8 @@ pub unsafe extern "C" fn ze_deserialize_string(
             return rc;
         }
         if de.pos != de.len {
-            // SAFETY: the caller's contract.
-            unsafe { *str_ = crate::string::null_string() };
+            // SAFETY: the string written just above, freed and gravestoned by its own drop.
+            unsafe { crate::string::z_string_drop(str_.cast()) };
             return Z_EPARSE;
         }
         Z_OK
@@ -1034,7 +1042,8 @@ mod tests {
     fn a_serializer_refuses_a_write_past_its_quota_whole() {
         // SAFETY: every pointer below is a live local this test owns.
         unsafe {
-            let handle = Box::into_raw(Box::new(Quota::new(WriterState::new_empty(), 6))) as Handle;
+            let handle = writer_handle(Quota::new(WriterState::new_empty(), 6))
+                .expect("room for a serializer");
             let mut ser = ze_owned_serializer_t::from_handle(handle);
             let s = ze_serializer_loan_mut(&mut ser);
             assert_eq!(ze_serializer_serialize_uint16(s, 0x0201), Z_OK);

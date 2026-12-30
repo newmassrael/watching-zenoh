@@ -108,11 +108,14 @@
 //! Branch on the name; show the message.
 
 use std::ffi::c_char;
+use std::fmt::Write;
 
 use wz_open_plan::zenoh_config::{
     validate_topology_with_external, ConfigIngestError, ZenohNodeConfig, ZENOH_LINK_PROTOCOLS,
 };
-use wz_open_plan::zenoh_config_finding::{variant_name, BlamedSite, Finding};
+use wz_open_plan::zenoh_config_finding::{prose_of, sites_in, write_variant_name, Finding};
+use wz_session_core::bounded::{heap_rows, heap_text_copy, CapacityFull};
+use wz_session_core::text_out::{HeapText, TextOut};
 
 use crate::abi::{z_loaned_config_t, z_owned_string_t};
 use crate::config::{config_state, NestConflict, NestRefused};
@@ -206,20 +209,15 @@ impl Refusal {
     /// The variant name is the refused thing's own: `OutOfRange`, not
     /// `Ingest`. What a caller wants to branch on is WHICH refusal, and the
     /// wrapper here is an implementation detail of how this module sorts them.
-    pub(crate) fn finding(&self, node: Option<&str>) -> Finding {
+    pub(crate) fn finding(&self, node: Option<&str>) -> Result<Finding, CapacityFull<()>> {
         match self {
-            Refusal::Door(door) => {
-                Finding::describing(door, None, vec![BlamedSite::at(node, None)])
-            }
+            Refusal::Door(door) => Finding::describing(door, None, sites_in(node, &[])?),
             // Both keys are blamed: the one that could not be placed, and the
             // one already standing where it needed to go.
             Refusal::Nest(conflict) => Finding::describing(
                 conflict,
                 None,
-                vec![
-                    BlamedSite::at(node, Some(&conflict.wanted)),
-                    BlamedSite::at(node, Some(&conflict.held)),
-                ],
+                sites_in(node, &[&conflict.wanted, &conflict.held])?,
             ),
             Refusal::Ingest(why) => why.finding(node),
         }
@@ -283,23 +281,34 @@ pub(crate) unsafe fn node_config(
 /// each and a second copy of THIS would be the same mistake one level down.
 ///
 /// The derivation itself lives with the domain types, in
-/// `wz_open_plan::zenoh_config_finding::variant_name`, because the row
+/// `wz_open_plan::zenoh_config_finding::write_variant_name`, because the row
 /// doors need the same name and two derivations of it would be free to
 /// disagree.
-fn defect_line<D: std::fmt::Debug + std::fmt::Display>(defect: &D) -> String {
-    format!("{}: {defect}", variant_name(defect))
+fn write_defect_line<D: std::fmt::Debug + std::fmt::Display>(defect: &D, out: &mut HeapText) {
+    write_variant_name(defect, out);
+    // The text keeps a refusal of the heap itself, and its `finish` answers it.
+    let _ = write!(out, ": {defect}");
 }
 
 /// Every defect as the lines a C caller reads, one per line.
-fn defect_lines<D: std::fmt::Debug + std::fmt::Display>(defects: &[D]) -> String {
-    defects
-        .iter()
-        .map(defect_line)
-        .collect::<Vec<_>>()
-        .join("\n")
+fn defect_lines<D: std::fmt::Debug + std::fmt::Display>(
+    defects: &[D],
+) -> Result<String, CapacityFull<()>> {
+    let mut lines = HeapText::new();
+    for (n, defect) in defects.iter().enumerate() {
+        if n > 0 {
+            lines.push('\n');
+        }
+        write_defect_line(defect, &mut lines);
+    }
+    lines.finish()
 }
 
-/// Write `text` through `out`, after parking a gravestone there.
+/// Write `text` through `out`, after parking a gravestone there: `Z_EINVAL`
+/// for a text the heap had no room for, here or where it was made.
+///
+/// A refusal's words go the same way with this answer let go: the refusal's
+/// own code is the answer, and a caller without its words still has it.
 ///
 /// The gravestone goes down FIRST and unconditionally, which is the invariant
 /// every string-returning door in this crate keeps: a caller that ignores the
@@ -308,9 +317,17 @@ fn defect_lines<D: std::fmt::Debug + std::fmt::Display>(defects: &[D]) -> String
 ///
 /// # Safety
 /// `out` must be valid and writable for a `z_owned_string_t`.
-unsafe fn write_string(out: *mut z_owned_string_t, text: &str) -> ZResult {
+pub(crate) unsafe fn write_string(
+    out: *mut z_owned_string_t,
+    text: Result<String, CapacityFull<()>>,
+) -> ZResult {
+    let (made, code) = match text.and_then(crate::string::owned_string_of) {
+        Ok(made) => (made, Z_OK),
+        Err(CapacityFull(())) => (crate::string::null_string(), Z_EINVAL),
+    };
     // SAFETY: the caller's contract.
-    unsafe { crate::string::copy_into(out, text.as_bytes(), Z_EINVAL) }
+    unsafe { *out = made };
+    code
 }
 
 /// R2300 (open-debt item 631) — render the config a STOCK ZENOH NODE would
@@ -350,12 +367,12 @@ pub unsafe extern "C" fn wz_capi_c_config_to_json5(
             Ok(node) => node,
             Err(refusal) => {
                 // SAFETY: checked non-null above.
-                unsafe { write_string(out_config_string, &refusal.to_string()) };
+                unsafe { write_string(out_config_string, prose_of(&refusal)) };
                 return refusal.code();
             }
         };
         // SAFETY: checked non-null above.
-        unsafe { write_string(out_config_string, &node.to_json5()) }
+        unsafe { write_string(out_config_string, Ok(node.to_json5())) }
     })
 }
 
@@ -440,14 +457,14 @@ unsafe fn validate_into(
             Ok(node) => node,
             Err(refusal) => {
                 // SAFETY: checked non-null above.
-                unsafe { write_string(out_defects, &refusal.to_string()) };
+                unsafe { write_string(out_defects, prose_of(&refusal)) };
                 return refusal.code();
             }
         };
         let schemes = for_this_build.then(crate::session::link_schemes);
         let text = defect_lines(&node.validate_for_build(schemes));
         // SAFETY: checked non-null above.
-        unsafe { write_string(out_defects, &text) }
+        unsafe { write_string(out_defects, text) }
     })
 }
 
@@ -539,7 +556,9 @@ pub unsafe extern "C" fn wz_capi_c_config_validate_topology_with_external(
         if (configs.is_null() && count != 0) || (external.is_null() && external_count != 0) {
             return Z_ENULL;
         }
-        let mut nodes = Vec::with_capacity(count);
+        let Ok(mut nodes) = heap_rows(count) else {
+            return Z_EINVAL;
+        };
         for i in 0..count {
             // SAFETY: the caller's contract bounds `configs` at `count`.
             let entry = unsafe { *configs.add(i) };
@@ -551,12 +570,19 @@ pub unsafe extern "C" fn wz_capi_c_config_validate_topology_with_external(
                     // "unreadable" is a bisection the caller should not have to
                     // run.
                     // SAFETY: checked non-null above.
-                    unsafe { write_string(out_defects, &format!("config {i}: {refusal}")) };
+                    unsafe {
+                        write_string(
+                            out_defects,
+                            prose_of(&format_args!("config {i}: {refusal}")),
+                        )
+                    };
                     return refusal.code();
                 }
             }
         }
-        let mut outside = Vec::with_capacity(external_count);
+        let Ok(mut outside) = heap_rows(external_count) else {
+            return Z_EINVAL;
+        };
         for i in 0..external_count {
             // SAFETY: the caller's contract bounds `external` at its count.
             let raw = unsafe { *external.add(i) };
@@ -565,7 +591,10 @@ pub unsafe extern "C" fn wz_capi_c_config_validate_topology_with_external(
             }
             // SAFETY: a NUL-terminated string, by the caller's contract.
             match unsafe { std::ffi::CStr::from_ptr(raw) }.to_str() {
-                Ok(text) => outside.push(String::from(text)),
+                Ok(text) => match heap_text_copy(text) {
+                    Some(text) => outside.push(text),
+                    None => return Z_EINVAL,
+                },
                 // NOT lossy-decoded: an endpoint is matched by STRING against
                 // the configs', and a replacement character would compare
                 // unequal to whatever the caller meant while looking plausible
@@ -573,14 +602,14 @@ pub unsafe extern "C" fn wz_capi_c_config_validate_topology_with_external(
                 Err(_) => {
                     let refusal = Refusal::Door(DoorRefusal::ExternalNotUtf8 { index: i });
                     // SAFETY: checked non-null above.
-                    unsafe { write_string(out_defects, &refusal.to_string()) };
+                    unsafe { write_string(out_defects, prose_of(&refusal)) };
                     return refusal.code();
                 }
             }
         }
         let text = defect_lines(&validate_topology_with_external(&nodes, &outside).defects);
         // SAFETY: checked non-null above.
-        unsafe { write_string(out_defects, &text) }
+        unsafe { write_string(out_defects, text) }
     })
 }
 
@@ -670,7 +699,47 @@ pub(crate) mod tests {
     use std::collections::BTreeSet;
     use std::ffi::CString;
 
+    use wz_host_test_support::heap_count::refused_at;
     use wz_open_plan::zenoh_config::{ConfigDefect, TopologyDefect};
+
+    use crate::heap_refusal_tests::each_refused;
+
+    /// A text a string door writes, with each allocation it asks for refused
+    /// alone: `Z_EINVAL` and the null string, and the whole text once nothing
+    /// is refused.
+    #[test]
+    fn a_full_heap_is_answered_by_the_text_of_a_verdict() {
+        let defects = [ConfigDefect::Unreachable, ConfigDefect::ZeroLease];
+        let [first, second] = &defects;
+        let lines = format!("{first:?}: {first}\n{second:?}: {second}");
+        let refusal = Refusal::Door(DoorRefusal::NameEmpty { index: 3 });
+        type Made<'a> = &'a dyn Fn() -> Result<String, CapacityFull<()>>;
+        let texts: [(&str, Made<'_>); 2] = [
+            (&lines, &|| defect_lines(&defects)),
+            ("config 1: name 3: empty", &|| {
+                prose_of(&format_args!("config 1: {refusal}"))
+            }),
+        ];
+        for (text, make) in texts {
+            let asked = each_refused(|given| {
+                let mut out = crate::string::null_string();
+                let (code, reached) =
+                    // SAFETY: a writable string of the test's own.
+                    refused_at(given, || unsafe { write_string(&mut out, make()) });
+                assert_eq!(out.ptr.is_null(), reached, "allocation {given}");
+                // SAFETY: the door wrote a gravestone or a live string.
+                let read = unsafe { take_text(&mut out) };
+                let answer = if reached {
+                    (Z_EINVAL, "")
+                } else {
+                    (Z_OK, text)
+                };
+                assert_eq!((code, read.as_str()), answer, "allocation {given}");
+                reached
+            });
+            assert!(asked > 1, "the text and its string are asked for: {asked}");
+        }
+    }
 
     /// Each link scheme door hands, at each index, the scheme its list holds there, and NULL
     /// past the end. Turned red by a table that drops or reorders a scheme, or answers past its

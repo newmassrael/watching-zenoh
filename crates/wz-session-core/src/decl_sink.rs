@@ -132,6 +132,11 @@ pub trait DeclSink {
     /// Observe one inbound peer declaration. The [`DeclView`] is borrowed
     /// for the duration of the call only.
     fn on_declared(&mut self, decl: &dyn DeclView);
+
+    /// The table refused a declaration of the peer's, which no [`Self::on_declared`] tells: past its
+    /// rows, or the room its keys are kept in. `keyexpr` is the key it was on, `None` for one too long
+    /// to be read. The provided answer is an observer that keeps no picture of what the peer holds.
+    fn on_refused(&mut self, _keyexpr: Option<&str>) {}
 }
 
 /// The observer a table's holder keeps of its own: told each declaration ahead of the installed
@@ -451,6 +456,18 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> DeclObserverPair<D, U, P> {
             fired = fired.saturating_add(1);
         }
         fired
+    }
+
+    /// Tell each declaration observer of a declaration the table refused
+    /// ([`DeclSink::on_refused`]).
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub(crate) fn fire_refused(&mut self, keyexpr: Option<&str>) {
+        if D::OBSERVES {
+            let rows = self.decl_rows();
+            for keyed in self.on_decl.lent(rows).as_mut_slice() {
+                keyed.sink.on_refused(keyexpr);
+            }
+        }
     }
 
     /// No-heap undeclaration fire: hand each undeclaration observer the

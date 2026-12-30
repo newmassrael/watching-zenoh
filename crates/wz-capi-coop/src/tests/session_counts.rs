@@ -641,42 +641,62 @@ mod of_a_group {
         });
     }
 
-    /// Of a node let go of as its lease ran out and met again in the same life, the frames of its
-    /// reliable channel that did not come meanwhile are counted, each once and none that came and was
-    /// turned away. The CONTROLs are one that sent nothing, and one of another life. Turned red by a
-    /// count of members that stand alone (`MulticastDispatcher::frames_missed_by`), or by one that
-    /// passes over what was turned away (`NodeDebt::turns_away`).
+    /// The frames of a node that its lease ran out for, lost while it was let go of, are counted once by
+    /// the JOIN it is back by, under either rule, and those that arrived meanwhile are none of them:
+    /// each number it sent is read, refused or missed. The CONTROLs are one back that lost nothing, and
+    /// one that began again. Turned red by numbers that go with the member let go of
+    /// (`PeerCommon::remember`), by frames refused that are counted missed too
+    /// (`PeerCommon::turn_away`), or by numbers of a former life
+    /// (`MulticastDispatcher::frames_missed_by`).
     #[test]
-    fn what_a_node_met_again_sent_and_the_group_lost_is_counted_once() {
+    fn each_frame_lost_of_a_node_let_go_of_by_its_lease_is_counted_by_its_join() {
         each_seed(|seed| {
-            let cases: [(&[u64], u64, u64); 5] = [
-                (&[], 1, 0),
-                (&[], 4, 3),
-                (&[2], 4, 2),
-                (&[1, 2, 3], 4, 0),
-                (&[], 0, 0),
-            ];
-            for (came, next, missed) in cases {
-                let case = format!("{came:?} came, next {next} (seed {seed:#x})");
+            for rule in rules() {
                 let sim = Sim::new(seed);
-                let member = member(&sim, GroupJoinRule::Pico, 2);
+                let member = member(&sim, rule, 2);
                 let mut node = Node::new(7);
-                let join = node.join(0, 0);
-                node.sends(&sim, &member, &join);
-                node.sends(&sim, &member, &frame(0, true));
-                sim.advance_ms(params(7).lease_ms + 1_000);
-                sim.rest(&member);
-                assert_eq!(member.group_member_zids().len(), 0, "CONTROL: {case}");
-                for number in came {
-                    node.sends(&sim, &member, &frame(*number, true));
+                let left_out = build_fragment_wire(4, &[], true, false, false, true, None);
+                let lives = [
+                    vec![
+                        ("its first JOIN", node.join(0, 0), (0, 0)),
+                        ("its frame", frame(0, true), (0, 0)),
+                    ],
+                    vec![
+                        ("one, behind one lost", frame(2, true), (0, 1)),
+                        ("one that says one was left out", left_out, (0, 2)),
+                        (
+                            "a best-effort one, behind one lost",
+                            frame(1, false),
+                            (0, 3),
+                        ),
+                        ("one it sent before, come again", frame(0, true), (0, 4)),
+                        ("back, two and one lost since", node.join(7, 3), (5, 4)),
+                        ("its frame", frame(7, true), (5, 4)),
+                        ("a JOIN that shows none", node.join(8, 3), (5, 4)),
+                    ],
+                    vec![
+                        ("CONTROL: back, none lost", node.join(8, 3), (5, 4)),
+                        ("its frame", frame(8, true), (5, 4)),
+                    ],
+                    vec![
+                        ("CONTROL: one that began again", node.join(0, 0), (5, 4)),
+                        ("its first frame again", frame(0, true), (5, 4)),
+                    ],
+                ];
+                for (life, steps) in lives.into_iter().enumerate() {
+                    for (what, datagram, counts) in steps {
+                        node.sends(&sim, &member, &datagram);
+                        let what = format!("{what}, {rule:?}, life {life} (seed {seed:#x})");
+                        assert_eq!(unread(&member), counts, "{what}");
+                    }
+                    sim.advance_ms(params(7).lease_ms + 1_000);
+                    sim.rest(&member);
+                    assert_eq!(
+                        member.group_member_zids().len(),
+                        0,
+                        "CONTROL, life {life}: it is let go of"
+                    );
                 }
-                let refused = came.len() as u64;
-                assert_eq!(unread(&member), (0, refused), "CONTROL: {case}");
-                let join = node.join(next, 0);
-                node.sends(&sim, &member, &join);
-                assert_eq!(unread(&member), (missed, refused), "{case}");
-                node.sends(&sim, &member, &frame(next, true));
-                assert_eq!(unread(&member), (missed, refused), "read behind it, {case}");
                 SessionDrive::close(&*member);
             }
         });

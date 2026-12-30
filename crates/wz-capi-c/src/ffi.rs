@@ -103,6 +103,19 @@ impl<C: Copy> CClosure<C> {
     pub(crate) fn callback(&self) -> C {
         self.call
     }
+
+    /// The closure's three words, its function, its context and its drop, for a holder that owes
+    /// the `drop(context)` from here: a sink of the port, which keeps them where it lies.
+    pub(crate) fn into_parts(
+        self,
+    ) -> (
+        C,
+        *mut std::ffi::c_void,
+        Option<unsafe extern "C" fn(*mut std::ffi::c_void)>,
+    ) {
+        let owed = std::mem::ManuallyDrop::new(self);
+        (owed.call, owed.context, owed.drop)
+    }
 }
 
 impl<C> Drop for CClosure<C> {

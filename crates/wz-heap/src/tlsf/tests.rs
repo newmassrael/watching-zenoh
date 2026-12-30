@@ -478,6 +478,33 @@ fn a_take_past_a_spent_tail_is_answered_by_the_lists() {
     assert_eq!(tlsf.take(128).map(|(place, _)| place), Some(first));
 }
 
+/// A take of a free block alone answers the block given back, or its front with the rest left free, and
+/// refuses what only the tail holds, which stays as long; a take after it is cut from the tail. Turned
+/// red by one that reaches the tail, that passes over a free block of its own class, or that leaves the
+/// area ending where blocks had reached.
+#[test]
+fn a_take_of_a_free_block_alone_leaves_the_tail() {
+    let (_memory, at) = span(2048);
+    // SAFETY: as above.
+    let mut tlsf = unsafe { laid::<2, 1>(at, 2048) }.expect("an allocator");
+    assert_eq!(tlsf.take_hole(32), None, "all of it is the tail");
+    let (first, _) = tlsf.take(80).expect("a block");
+    let (_guard, _) = tlsf.take(LEAST_BLOCK).expect("a block");
+    let reached = tlsf.reached_bytes();
+    assert_eq!(tlsf.take_hole(80), None, "no block was given back");
+    // SAFETY: a block this allocator handed out, given once.
+    assert!(unsafe { tlsf.give(first) }.is_some());
+    assert_eq!(tlsf.take_hole(96), None, "the free block holds less");
+    assert_eq!(tlsf.take_hole(80), Some((first, 80)));
+    // SAFETY: as above.
+    assert!(unsafe { tlsf.give(first) }.is_some());
+    assert_eq!(tlsf.take_hole(40), Some((first, 48)), "its front");
+    assert_eq!(free_blocks(&tlsf)[0], (offset(&tlsf, first) + 48, 32));
+    assert_eq!(tlsf.reached_bytes(), reached);
+    assert!(tlsf.take(96).is_some(), "the tail is there still");
+    assert!(tlsf.reached_bytes() > reached);
+}
+
 /// An area whose pages wait hands out blocks to its last byte, each committed before it is handed out:
 /// a take past what is committed asks for a chunk, or for all of a block wider than one, a take the
 /// committed part holds asks nothing, a refused page is a take refused with the area as it was, and

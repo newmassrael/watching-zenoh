@@ -3286,7 +3286,7 @@ mod tests {
     use super::*;
     use crate::erased_socket::PlacedSockets;
     use crate::link_storage::{RxRegion, TxRegion};
-    use crate::session_drive::AfterUnit;
+    use crate::session_drive::{AfterUnit, WalkedBy};
     use core::cell::Cell;
     use std::boxed::Box;
     use std::collections::VecDeque;
@@ -5420,6 +5420,8 @@ mod tests {
         sent: core::cell::RefCell<Vec<Sent>>,
         waits: Cell<u32>,
         waiting_reads: Cell<u32>,
+        /// The receives with no wait that found nothing.
+        empty_reads: Cell<u32>,
         timeouts: bool,
         /// Whether `set_receive_timeout` takes a value, and the values it was asked to take.
         can_arm: bool,
@@ -5661,7 +5663,11 @@ mod tests {
             _right: ReadRight<'_>,
             buf: &mut [u8],
         ) -> Result<Option<Received>, Refused> {
-            Ok(self.take(buf))
+            let got = self.take(buf);
+            if got.is_none() {
+                self.empty_reads.set(self.empty_reads.get() + 1);
+            }
+            Ok(got)
         }
 
         #[cfg(feature = "fragment-pacing")]
@@ -6425,6 +6431,86 @@ mod tests {
         assert!(link.holds_input(), "nothing told of one behind the second");
         assert_eq!(received(&link), None);
         assert!(!link.holds_input(), "CONTROL: none queued after the second");
+    }
+
+    /// The datagrams one walk of `link` by the reader `by` reads, from the receive its wait let go.
+    fn walked<P: PlacedSockets, C: CellFlag>(
+        link: &crate::stream_link::StreamFlow<P, C>,
+        by: WalkedBy,
+    ) -> Vec<Vec<u8>> {
+        let mut read = Vec::new();
+        let mut next = link.next_unit();
+        while let Some(unit) = next {
+            // SAFETY: the link stands, and the unit is over below.
+            read.push(unsafe { unit.bytes() }.to_vec());
+            next = link.unit_after(unit, by).ok();
+        }
+        assert!(!link.holds_input(), "the walk's end is not its bound's");
+        read
+    }
+
+    /// A reader that waits on its link's socket next looks behind a datagram that came alone less and
+    /// less, at one in eight in the end, and what it left there the next receive finds: a burst that
+    /// follows is read whole and in order with a wait for each of seven datagrams at most, and the
+    /// one after it with two. CONTROL: a reader that says nothing of what it does next looks behind each
+    /// datagram and reads a burst in one walk, whatever the looks before found. Turned red by a link
+    /// that looks behind each for a reader that waits (`StreamFlow::looks_behind`), by one whose looks
+    /// stay rare though one found more, and by one that leaves a datagram for a reader that does not wait.
+    #[test]
+    fn a_link_leaves_what_lies_behind_a_lone_datagram_to_the_wait_that_follows() {
+        const LONE: u8 = 64;
+        const BURST: u8 = 40;
+        let burst: Vec<Vec<u8>> = (0..BURST).map(|n| std::vec![n]).collect();
+        for (by, looks, walks) in [
+            (WalkedBy::WAITER, 10, [8, 2]),
+            (WalkedBy::READER, 64, [1, 1]),
+        ] {
+            let link: DatagramLink = driver(LoopState::default());
+            for n in 0..LONE {
+                queued(link.looped(), &[n]);
+                assert_eq!(walked(&link, by), [[n]]);
+            }
+            assert_eq!(link.looped().empty_reads.get(), looks, "{by:?}");
+            for most in walks {
+                burst.iter().for_each(|one| queued(link.looped(), one));
+                let mut read = Vec::new();
+                let mut made = 0;
+                while read.len() < burst.len() {
+                    let walk = walked(&link, by);
+                    assert!(!walk.is_empty(), "a wait finds what is there: {by:?}");
+                    read.extend(walk);
+                    made += 1;
+                }
+                assert_eq!(read, burst, "{by:?}");
+                assert!(made <= most, "{made} walks of {most}: {by:?}");
+            }
+        }
+    }
+
+    /// A link leaves nothing its reader's wait would not find: one that answered a dial reads on behind
+    /// each datagram, as the socket may be its port's, whose waits end for every link's input, and one
+    /// whose socket says it holds a datagram reads it in the walk, though the look before found none.
+    /// Turned red by a gate asked of an accepting link or ahead of what the socket says
+    /// (`StreamFlow::looks_behind`).
+    #[test]
+    fn a_link_leaves_a_wait_nothing_it_would_not_find() {
+        let accepts: DatagramLink = acceptor(LoopState::default());
+        for n in 1..=8 {
+            queued(accepts.looped(), SYN);
+            assert_eq!(walked(&accepts, WalkedBy::WAITER), [SYN]);
+            assert_eq!(accepts.looped().empty_reads.get(), n);
+        }
+
+        let link = lent_driver(Lending::default());
+        let put = |bytes: &[u8]| {
+            let mut queue = link.held::<Lending>().inbound.borrow_mut();
+            queue.push_back((bytes.to_vec(), PEER));
+        };
+        put(b"lone");
+        assert_eq!(walked(&link, WalkedBy::WAITER), [b"lone"]);
+        put(b"one");
+        put(b"two");
+        assert_eq!(walked(&link, WalkedBy::WAITER), [b"one", b"two"]);
     }
 
     /// A send the socket had no room for, or refused as longer than it sends, loses that datagram

@@ -2929,6 +2929,22 @@ mod tests {
             assert_eq!(own.tls.psk.get().map(|psk| psk.key.len()), Some(16));
         }
 
+        /// A `dtls/` endpoint that states the waits between its tries beside its key opens, its key
+        /// found by the text its row holds, the waits in it. Turned red by the waits refused as a
+        /// key no `dtls/` link has, or by a key kept under another text than the row's.
+        #[cfg(feature = "link-times")]
+        #[test]
+        fn a_dtls_endpoint_states_its_waits_beside_its_key() {
+            const WAIT: &str = "retry_period_init_ms=250";
+            let written = format!("dtls/127.0.0.1:7447#psk={KEY_16};{WAIT};psk_identity=n");
+            assert!(wz_capi_coop::locator_text::admits_keys(&written));
+            let tls = dial(&format!("psk={KEY_16};{WAIT};psk_identity=n"), &[])
+                .expect("a key and its identity");
+            let held = &tls.endpoints[0];
+            assert_eq!(held.endpoint, format!("dtls/127.0.0.1:7447#{WAIT}"));
+            assert!(held.tls.psk.get().is_some());
+        }
+
         /// A `dtls/` endpoint that states no key, a certificate in place of one, half of one, or
         /// one beside mutual TLS, a least version of TLS or any of the ten certificate and key keys refuses the open with
         /// pico's invalid-value code. Turned red by [`endpoint_material`] letting a `dtls/`

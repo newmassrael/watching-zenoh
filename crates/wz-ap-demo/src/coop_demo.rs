@@ -1132,7 +1132,8 @@ fn declare_observers(
 
 /// The line the run logs for `event` of a watch of `kind`: a declaration and a retraction in the
 /// tokio run's words (`runner::install_observer_callbacks`), with the id the peer declared under,
-/// and a loss of events, which only a watch is told, in the same form. A peer's end of its initial
+/// and a loss of events, which only a watch is told, in the same form, as what the engine held no row
+/// of when the watch was declared is. A peer's end of its initial
 /// declarations is no line, as the tokio run logs none.
 fn observed_line(kind: DeclarationKind, event: &DeclarationEvent) -> Option<String> {
     let noun = match kind {
@@ -1147,7 +1148,7 @@ fn observed_line(kind: DeclarationKind, event: &DeclarationEvent) -> Option<Stri
         DeclarationEvent::Undeclared { id, .. } => {
             Some(format!("wz-ap-demo: REMOTE {noun} UNDECLARED id={id}"))
         }
-        DeclarationEvent::Lost { count } => Some(format!(
+        DeclarationEvent::Lost { count, .. } => Some(format!(
             "wz-ap-demo: REMOTE {noun} EVENTS LOST count={count}"
         )),
         _ => None,
@@ -1858,7 +1859,14 @@ mod tests {
             Some("wz-ap-demo: REMOTE TOKEN UNDECLARED id=7")
         );
         assert_eq!(
-            observed_line(DeclarationKind::Token, &DeclarationEvent::Lost { count: 3 }).as_deref(),
+            observed_line(
+                DeclarationKind::Token,
+                &DeclarationEvent::Lost {
+                    count: 3,
+                    initial: false
+                }
+            )
+            .as_deref(),
             Some("wz-ap-demo: REMOTE TOKEN EVENTS LOST count=3")
         );
         assert_eq!(

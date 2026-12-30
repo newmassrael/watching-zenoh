@@ -74,6 +74,9 @@ pub(crate) fn owned_string_of(text: String) -> Result<z_owned_string_t, Capacity
 
 /// An OWNED string that takes `buf` as its buffer, as [`owned_string_of`] does.
 fn owned_string_in(mut buf: Vec<u8>) -> Result<z_owned_string_t, CapacityFull<()>> {
+    if buf.is_empty() {
+        return owned_string_from(&[]);
+    }
     let len = buf.len();
     push_heap_bytes(&mut buf, &[0])?;
     let boxed = heap_box(|| buf)?;
@@ -252,31 +255,37 @@ pub(crate) unsafe fn loaned_string_bytes<'a>(this_: *const z_loaned_string_t) ->
 
 /// CONSUME a moved string: take its bytes, gravestone the caller's slot, and
 /// free the buffer when it was owned. The bytes of a string this crate minted are the ones it lay
-/// in; those of one that only lends them are copied, and are none where the heap has no room for
-/// the copy, as a null string's are.
+/// in; those of one that only lends them are copied, and a heap with no room for the copy is the
+/// refusal, the string taken all the same.
 ///
 /// The string twin of [`crate::slice::take_moved_slice`]; see there for why a
 /// `z_moved_*` parameter must be taken rather than read.
 ///
 /// # Safety
 /// `moved` must be null, or a valid, writable moved string.
-pub(crate) unsafe fn take_moved_string(moved: *mut z_moved_string_t) -> Option<Vec<u8>> {
+pub(crate) unsafe fn take_moved_string(
+    moved: *mut z_moved_string_t,
+) -> Result<Option<Vec<u8>>, CapacityFull<()>> {
     // SAFETY: the caller's contract.
-    let z_owned_string_t {
+    let Some(z_owned_string_t {
         ptr, len, owned, ..
-    } = unsafe { crate::abi::take(moved) }?;
+    }) = (unsafe { crate::abi::take(moved) })
+    else {
+        return Ok(None);
+    };
     if ptr.is_null() {
-        return None;
+        return Ok(None);
     }
     if owned.is_null() {
         // SAFETY: `ptr`/`len` describe a live buffer per the caller's contract.
-        return heap_copy(unsafe { std::slice::from_raw_parts(ptr, len) });
+        let lent = unsafe { std::slice::from_raw_parts(ptr, len) };
+        return heap_copy(lent).map(Some).ok_or(CapacityFull(()));
     }
     // SAFETY: a live `Box<Vec<u8>>` this crate leaked in `owned_string_in`, which holds the text
     // and its NUL.
     let mut bytes = *unsafe { Box::from_raw(owned as *mut Vec<u8>) };
     bytes.truncate(len);
-    Some(bytes)
+    Ok(Some(bytes))
 }
 
 // --- R311y564: the rest of upstream's string surface ------------------------

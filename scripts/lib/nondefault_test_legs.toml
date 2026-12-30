@@ -2372,7 +2372,12 @@
 "wz-capi-coop:tests::arena::a_groups_face_counts_every_members_aliases_in_the_pool:b68839c6 query" = ""
 "wz-capi-coop:tests::arena::a_groups_face_counts_every_members_aliases_in_the_pool:b68839c6 queryable" = ""
 
-# What such a session is lent where its groups' rings are the pipelines' of their links: the plan
+# The rows a plan of that form lays out are as many as the arena counts: a gossip held in rows adds
+# its own to every other row of the build.
+"wz-capi-coop:tests::arena::a_plan_with_every_row_holds_exactly_arena_rows:b38b3a6d" = "wz-capi-coop|hook|tests::arena::a_plan_with_every_row_holds_exactly_arena_rows|"
+"wz-capi-coop:tests::arena::a_plan_with_every_row_holds_exactly_arena_rows:b38b3a6d gossip" = ""
+
+# What a session that joins groups is lent where its groups' rings are the pipelines' of their links: the plan
 # lays none and states their frames' length.
 "wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:23eb779a" = "wz-capi-coop|hook|tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each|"
 "wz-capi-coop:tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each:23eb779a group-host" = ""
@@ -4975,7 +4980,8 @@
 # What the seat of a read team leaves to the pool's owners, and what each end of an owned face
 # makes them do, the team turned by the simulated world (`tests::owned_faces`), in the team's
 # form whose owners a driver turns (`driven-reader`), with the periodic jobs one of them runs
-# (`ticker`) and the hold of every link's transmit an owner's callback keeps (`transmit-hold`).
+# (`ticker`), the hold of every link's transmit an owner's callback keeps (`transmit-hold`), and
+# a client of a `udp/` port (`udp-listen`).
 "wz-capi-coop:tests::owned_faces:::1e8d5006" = "wz-capi-coop|hook|tests::owned_faces::|"
 "wz-capi-coop:tests::owned_faces:::1e8d5006 driven-reader" = ""
 "wz-capi-coop:tests::owned_faces:::1e8d5006 listen" = ""
@@ -4984,6 +4990,7 @@
 "wz-capi-coop:tests::owned_faces:::1e8d5006 read-team" = ""
 "wz-capi-coop:tests::owned_faces:::1e8d5006 ticker" = ""
 "wz-capi-coop:tests::owned_faces:::1e8d5006 transmit-hold" = ""
+"wz-capi-coop:tests::owned_faces:::1e8d5006 udp-listen" = ""
 "wz-capi-coop:tests::owned_faces:::1e8d5006 wz-session-core/limits-zenoh" = ""
 
 # Whom an answer that waits for the room of a link another reader waits on wakes (`replay-cache`,
@@ -5862,6 +5869,16 @@
 "wz-capi-coop:tests::shared_memory:::f30da8fd threads" = ""
 "wz-capi-coop:tests::shared_memory:::f30da8fd transport-shm" = ""
 "wz-capi-coop:tests::shared_memory:::f30da8fd tx-held-wait" = ""
+
+# A buffer put while a send on one face holds the session, in the one-lock form
+# (`WZ_COOP_VALUE_LOCKS=off`), the only one that keeps a put for its other faces.
+"wz-capi-coop:tests::shared_memory::a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer:5f742ef7" = "wz-capi-coop|hook|tests::shared_memory::a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer|"
+"wz-capi-coop:tests::shared_memory::a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer:5f742ef7 @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::shared_memory::a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer:5f742ef7 connectivity" = ""
+"wz-capi-coop:tests::shared_memory::a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer:5f742ef7 listen" = ""
+"wz-capi-coop:tests::shared_memory::a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer:5f742ef7 query" = ""
+"wz-capi-coop:tests::shared_memory::a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer:5f742ef7 queryable" = ""
+"wz-capi-coop:tests::shared_memory::a_buffer_put_behind_a_send_on_one_face_reaches_the_other_face_as_the_buffer:5f742ef7 transport-shm" = ""
 
 # The same buffer put by passes of an admission retry, put to all of its faces or none
 # (`atomic-tx`), and a get whose value is one, to a peer, to the session's own queryable and on a
@@ -9036,6 +9053,20 @@
 "wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:6c658efe queryable" = ""
 "wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:6c658efe session-step" = ""
 "wz-capi-pico:models::a_reply_beside_a_close_is_sent_or_told_of_it:6c658efe time-base" = ""
+
+# Each callback that goes on until its session reads closed, by each door that closes the session,
+# over a link and in a group, searched (`model`), over the build of the row above.
+"wz-capi-pico:models::close_awaited:::6c658efe" = "wz-capi-pico|hook|models::close_awaited::|"
+"wz-capi-pico:models::close_awaited:::6c658efe advanced" = ""
+"wz-capi-pico:models::close_awaited:::6c658efe app-transport" = ""
+"wz-capi-pico:models::close_awaited:::6c658efe config-drive" = ""
+"wz-capi-pico:models::close_awaited:::6c658efe liveliness" = ""
+"wz-capi-pico:models::close_awaited:::6c658efe model" = ""
+"wz-capi-pico:models::close_awaited:::6c658efe peer" = ""
+"wz-capi-pico:models::close_awaited:::6c658efe query" = ""
+"wz-capi-pico:models::close_awaited:::6c658efe queryable" = ""
+"wz-capi-pico:models::close_awaited:::6c658efe session-step" = ""
+"wz-capi-pico:models::close_awaited:::6c658efe time-base" = ""
 
 # A replay cache dropped beside the read tasks of its sessions, searched (`model`): the drop waits
 # for the room a link is about to have (`models::dropped_cache::`).
@@ -12256,6 +12287,11 @@
 "wz-session-core:group_locator:::4bf4d7a9 tx-expiry-run" = ""
 "wz-session-core:group_locator:::4bf4d7a9 tx-fragment-credit" = ""
 "wz-session-core:group_locator:::4bf4d7a9 tx-held-wait" = ""
+
+# A kept publish whose payload is a buffer of shared memory (`transport-shm`): the handed table keeps
+# the buffer and none of its bytes.
+"wz-session-core:handed:::2bccd729" = "wz-session-core|hook|handed::|"
+"wz-session-core:handed:::2bccd729 transport-shm" = ""
 
 # A publish addressed to a set of nodes (`publish-targets`): the handed table keeps none of it.
 "wz-session-core:handed:::a443a241" = "wz-session-core|hook|handed::|"

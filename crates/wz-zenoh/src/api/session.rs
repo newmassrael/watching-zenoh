@@ -558,7 +558,7 @@ impl Engine {
         match *self {}
     }
 
-    fn publish(&self, _publication: &Publication<'_>) -> ZResult<()> {
+    fn publish(&self, _publication: Publication<'_>) -> ZResult<()> {
         match *self {}
     }
 
@@ -855,7 +855,7 @@ impl Engine {
         self.coop().unwatch_faces(id)
     }
 
-    fn publish(&self, publication: &Publication<'_>) -> ZResult<()> {
+    fn publish(&self, publication: Publication<'_>) -> ZResult<()> {
         self.coop().publish(publication)
     }
 
@@ -2148,7 +2148,7 @@ impl SessionInner {
         let anchor: SessionAnchor = self.clone();
         let wire = key_expr.to_wire(&anchor);
         let suffix = (!wire.suffix.is_empty()).then(|| wire.suffix.to_string());
-        self.engine.publish(&Publication {
+        self.engine.publish(Publication {
             key: key_expr.as_str(),
             scope: wire.scope,
             suffix,

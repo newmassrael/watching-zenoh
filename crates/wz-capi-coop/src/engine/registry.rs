@@ -422,22 +422,18 @@ impl Departed {
     /// with the session let go of: the place of the face it came over, none once no face owes
     /// one. They go in the order of the sets `faces` walks
     /// (`FaceSets::each_retracting`), each face's in ascending id. A face left owing none retracts
-    /// no more. `last` is the place the token `news` tells of was taken from, whose next is looked
-    /// for past its id.
+    /// no more.
     #[cfg(feature = "liveliness")]
     pub(super) fn take_lost_token(
         &mut self,
         matching: &MatchingRead,
         faces: &mut impl FaceSets,
         news: &mut wz_session_core::declare::liveliness_subscriber::TokenNews,
-        last: Option<usize>,
     ) -> Option<usize> {
         self.retractions_changed();
-        let after = news.sample().token_id;
         let mut taken = None;
         faces.each_retracting(OnRetracting::new(&mut |at, set| {
-            let after = (last == Some(at)).then_some(after);
-            if set.peer.tokens_mut().take_lost(&mut *news, after) {
+            if set.peer.tokens_mut().take_lost(&mut *news) {
                 taken = Some(at);
                 false
             } else {
@@ -5878,7 +5874,7 @@ mod tests {
         while held
             .state
             .departed
-            .take_lost_token(&held.state.matching, &mut held.state.faces, &mut news, None)
+            .take_lost_token(&held.state.matching, &mut held.state.faces, &mut news)
             .is_some()
         {
             told.push((news.sample().keyexpr.to_owned(), news.said_alone()));
@@ -6040,7 +6036,7 @@ mod tests {
                 while held
                     .state
                     .departed
-                    .take_lost_token(&held.state.matching, &mut held.state.faces, &mut news, None)
+                    .take_lost_token(&held.state.matching, &mut held.state.faces, &mut news)
                     .is_some()
                 {}
                 assert!(let_go_if_spent_in(&mut held.state, left.at()));
@@ -6170,14 +6166,12 @@ mod tests {
         // read, and the subscriber's sink is told nothing.
         {
             let mut news = wz_session_core::declare::liveliness_subscriber::TokenNews::default();
-            let mut last = None;
-            while let Some(at) = held.state.departed.take_lost_token(
-                &held.state.matching,
-                &mut held.state.faces,
-                &mut news,
-                last,
-            ) {
-                last = Some(at);
+            while held
+                .state
+                .departed
+                .take_lost_token(&held.state.matching, &mut held.state.faces, &mut news)
+                .is_some()
+            {
                 assert!(news.said_alone(), "no other token is on its key");
                 let sample = news.sample();
                 assert!(

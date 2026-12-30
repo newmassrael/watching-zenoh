@@ -30,7 +30,9 @@
 //! One more get is answered once more, by a reply stamped with an id of no set byte, which names no
 //! clock: zenoh-pico cannot write such a timestamp
 //! (`vendor/zenoh-pico/src/protocol/codec/message.c` @ `_Z_DEBUG("Attempted to encode invalid ID 0");`),
-//! so what the reply call answers and whether the get hears it are measured on both libraries.
+//! so the reply call answers a failed send on both libraries, and the program that answers hears it.
+//! The one that asks hears its get end as one answered whole on zenoh-pico, and on wz after one error
+//! reply that says the answer was cut short: the cell `z_query_reply 0 scene-answer-short-of-a-reply`.
 
 use std::path::Path;
 use std::process::Command;
@@ -235,7 +237,7 @@ static void deadline_leg(const char *tag,
 }
 
 /* A reply stamped by an id of no set byte, which names no clock: what the reply call answers, and
-   whether the get hears it. */
+   what the get hears. */
 static void unnamed_clock_leg(const z_loaned_session_t *cli,
                               const z_loaned_fifo_handler_query_t *qhandler,
                               const z_loaned_keyexpr_t *ke) {
@@ -271,6 +273,16 @@ static void unnamed_clock_leg(const z_loaned_session_t *cli,
     int delivered = 0;
     z_owned_reply_t reply;
     while (z_recv(z_loan(rhandler), &reply) == Z_OK) {
+        const z_loaned_reply_t *lr = z_loan(reply);
+        if (z_reply_is_ok(lr)) {
+            printf("unnamed.delivered[%d]=<reply>\n", delivered);
+        } else {
+            z_owned_string_t s;
+            z_bytes_to_string(z_reply_err_payload(z_reply_err(lr)), &s);
+            printf("unnamed.delivered[%d]=error: %.*s\n", delivered,
+                   (int)z_string_len(z_loan(s)), z_string_data(z_loan(s)));
+            z_drop(z_move(s));
+        }
         delivered++;
         z_drop(z_move(reply));
     }
@@ -419,6 +431,7 @@ fn anchors() -> Vec<&'static str> {
         "none-at-links-end.kept=1",
         "unnamed.get.rc=0",
         "unnamed.query.recv.rc=0",
+        "unnamed.reply.rc=-100",
         "done",
     ]
 }
@@ -447,13 +460,14 @@ fn deliveries<'o>(stdout: &'o str, tag: &str) -> Vec<&'o str> {
 }
 
 /// THE ADJUDICATOR: the replies a NONE and a LATEST get deliver, given an older, an equal and a
-/// newer timestamp on one key, those of two unstamped replies in every mode, and what a reply
-/// stamped by no clock is answered, are the same on wz's pico ABI and on the real
+/// newer timestamp on one key, those of two unstamped replies in every mode, and what the call that
+/// makes a reply stamped by no clock answers, are the same on wz's pico ABI and on the real
 /// `libzenohpico.so`. Of stamped replies zenoh-pico hands a MONOTONIC get every one and wz those
 /// later than the one before; an unstamped one is stale to neither, and leaves wz the time it had.
 /// A LATEST get its deadline ends is handed the reply it held first on wz, and never on zenoh-pico. A
 /// get that ends before its query's Final, by its deadline or by its peer's leaving, is told so by one
-/// error reply on wz and by nothing on zenoh-pico.
+/// error reply on wz and by nothing on zenoh-pico; a get whose answer lacks a reply that could not be
+/// written is told so the same way.
 /// Each is stated here as it is: turned red by either library handing another set, or by any other
 /// line that differs.
 // wz-proves: api-compat-pico wz->pico partial
@@ -491,6 +505,19 @@ fn reply_consolidation_delivers_identically_on_wz_and_libzenohpico() {
             },
         );
     }
+    each_its_own(
+        &[JudgedCell::named(
+            "z_query_reply 0 scene-answer-short-of-a-reply",
+        )],
+        Answer {
+            said: deliveries(&ref_stdout, "unnamed"),
+            own: vec![],
+        },
+        Answer {
+            said: deliveries(&wz_stdout, "unnamed"),
+            own: vec!["error: the answer was cut short"],
+        },
+    );
     assert_eq!(
         deliveries(&ref_stdout, "monotonic-unstamped"),
         ["one", "two"],
@@ -542,6 +569,7 @@ fn reply_consolidation_delivers_identically_on_wz_and_libzenohpico() {
     let judged = [
         "monotonic.delivered",
         "monotonic-mixed.delivered",
+        "unnamed.delivered",
         "none-at-deadline.heard",
         "latest-at-deadline.heard",
         "none-at-links-end.heard",

@@ -777,6 +777,11 @@ struct SourceState {
     /// What the source's gets that are out were asked for, and how often.
     #[cfg(feature = "engine-host")]
     attempt: Attempt,
+    /// The [`part_mark`] of the moment the first live sample the source holds back began to wait at, or
+    /// the last one at which the source went one number on or an answer brought one more it holds; zero
+    /// where none did since it last held nothing.
+    #[cfg(feature = "engine-host")]
+    waits_from: u8,
     /// What is so of [`Self::LOST`] and the marks after it.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     links: Marks,
@@ -807,6 +812,16 @@ impl Attempt {
 
     fn step(self) -> u8 {
         (self.0 & !Self::ANY) >> NEED_BITS
+    }
+
+    /// The need as it was before it was asked again last: what an answer that speaks is waited on by, as
+    /// a node that was heard since answers at the pace it was asked at (RFC 6298, section 5: a timer
+    /// backed off collapses once an answer is heard).
+    fn before(self) -> Self {
+        if self.step() == 0 {
+            return self;
+        }
+        Self(self.0 - Self::STEP)
     }
 
     /// Nothing of the need is out, or what is asked now is asked for more than the gets before it.
@@ -880,8 +895,9 @@ fn no_sooner(by_ms: u64, bound: u32) -> u32 {
 }
 
 /// The low bits of the millisecond an answer that `attempt` waits for is taken for silent at, one
-/// that said its last word at `now_ms` and is over at `bound`: `silence_ms` after, twice as long
-/// each time it is asked again, so a node that answers late is not asked faster than it answers.
+/// that was asked at `now_ms` and is over at `bound`: `silence_ms` after, twice as long each time it is
+/// asked again, so a node that answers late is not asked faster than it answers. One that said a word
+/// at `now_ms` is waited on as long as before it was asked last ([`Attempt::before`]).
 #[cfg(feature = "engine-host")]
 fn silent_after(now_ms: u64, silence_ms: u32, attempt: Attempt, bound: u32) -> u32 {
     let wait = u64::from(silence_ms) << attempt.step();
@@ -983,6 +999,40 @@ fn is_come(by: u32, now_ms: u64) -> bool {
 fn instant(by: u32, now_ms: u64) -> u64 {
     let left = by.wrapping_sub(now_ms as u32) as i32;
     now_ms.saturating_add(u64::from(left.max(0) as u32))
+}
+
+/// How many times a get's time a live sample waits at the most for older ones the gets of its source
+/// are still to bring. A get is over that long after its last answer (an idle timeout), which bounds an
+/// answer that stops and none that goes on for ever: this is the total one beside it. Ten is a
+/// judgment: ten of the longest pauses an answer may make let a slow history end, and are not for ever. A
+/// history of numbers is not cut by it, as each that comes begins the time anew (`State::admit`).
+#[cfg(feature = "engine-host")]
+const WAITS_GETS: u32 = 10;
+
+/// The part a get's time `patience_ms` is told in, as the bits of a millisecond it takes: eight to
+/// fifteen parts make one, so [`WAITS_GETS`] fit the ring of a byte.
+#[cfg(feature = "engine-host")]
+const fn part_bits(patience_ms: u32) -> u32 {
+    (31 - (patience_ms | 1).leading_zeros()).saturating_sub(3)
+}
+
+/// The part `now_ms` is in, by its low bits, and never the zero that names none.
+#[cfg(feature = "engine-host")]
+fn part_mark(now_ms: u64, patience_ms: u32) -> u8 {
+    ((now_ms >> part_bits(patience_ms)) as u8).max(1)
+}
+
+/// How many parts a live sample waits at the most: [`WAITS_GETS`], and what the first and the last
+/// part lack of whole ones.
+#[cfg(feature = "engine-host")]
+const fn waits_parts(patience_ms: u32) -> u8 {
+    ((WAITS_GETS as u64 * patience_ms as u64) >> part_bits(patience_ms)) as u8 + 2
+}
+
+/// The low bits of the millisecond `parts` parts of a get's time past `now_ms`.
+#[cfg(feature = "engine-host")]
+fn after_parts(now_ms: u64, parts: u8, patience_ms: u32) -> u32 {
+    (now_ms as u32).wrapping_add(u32::from(parts) << part_bits(patience_ms))
 }
 
 /// What is so and what is not of one holder, a bit for each, so a holder of many says all of them in
@@ -1529,6 +1579,8 @@ impl SourceState {
             silent_by: 0,
             #[cfg(feature = "engine-host")]
             attempt: Attempt::NEW,
+            #[cfg(feature = "engine-host")]
+            waits_from: 0,
             #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
             links: Marks::NONE,
         }
@@ -1756,6 +1808,41 @@ impl SourceState {
             self.marks.set(Self::ASKED_FIRST, false);
             self.went.set(Self::WAITED, false);
         }
+    }
+
+    /// How many parts of a get's time ([`part_mark`]) the first live sample held back waits yet, zero
+    /// once it waited as long as it may. `None` where none waits.
+    #[cfg(feature = "engine-host")]
+    fn waits_yet(&self, now_ms: u64, patience_ms: u32) -> Option<u8> {
+        if self.waits_from == 0 || self.held.len() == 0 {
+            return None;
+        }
+        let waited = part_mark(now_ms, patience_ms).wrapping_sub(self.waits_from);
+        Some(waits_parts(patience_ms).saturating_sub(waited))
+    }
+
+    /// What the source `source` names holds back waited as long as it may ([`Self::waits_yet`]) and goes
+    /// on at the end of the one get counted from here on ([`State::get_over`]): how many of its samples
+    /// are lost by it, and whether its history came short with nothing to tell so, as none of it came. No
+    /// word of a get that is out is waited for, of its own or, with `every` out, of every publisher's.
+    #[cfg(feature = "engine-host")]
+    fn waited_out(&mut self, source: &SourceKey, every: bool) -> (u64, bool) {
+        let short = !self.delivers() && !self.marks.has(Self::ANSWERS);
+        #[cfg(feature = "advanced-history")]
+        let lost = {
+            if every && matches!(source, SourceKey::Sequenced(_)) {
+                self.went.set(Self::HEARD_NUMBERED, true);
+            }
+            self.waits_no_more(source)
+        };
+        #[cfg(not(feature = "advanced-history"))]
+        let (lost, _) = (0, (source, every));
+        self.waits_from = 0;
+        self.owed = Owes::Nothing;
+        self.attempt.over();
+        self.pending_queries = 1;
+        self.marks.set(Self::GOES_ON, true);
+        (lost, short)
     }
 
     /// Whether a get of this source, which `source` names, asks for a hole its numbers tell and not for its
@@ -2953,8 +3040,8 @@ pub struct State {
     /// a stop of [`Self::STOPS_AT_FIRST`].
     #[cfg(feature = "engine-host")]
     links_at_first: u64,
-    /// Whether a source's get is owed ([`Self::owe_recovery`], [`Self::owe_to_node`]), and the low
-    /// bits of the millisecond the first of them is given up at.
+    /// Whether a source's get is owed ([`Self::owe_recovery`], [`Self::owe_to_node`]) or a live sample of
+    /// one waits ([`Self::note_wait`]), and the low bits of the millisecond the first of them is given up at.
     #[cfg(feature = "engine-host")]
     recoveries_owed: Option<u32>,
     /// How long an answer says nothing before it is taken for silent, as the engine answered at the
@@ -3901,7 +3988,8 @@ impl State {
             if self.patience_ms != 0 {
                 self.every_by.0 = no_sooner(speaks_until, self.every_by.0);
             }
-            self.every_by.1 = silent_after(now_ms, silence_ms, self.every_attempt, self.every_by.0);
+            let heard = self.every_attempt.before();
+            self.every_by.1 = silent_after(now_ms, silence_ms, heard, self.every_by.0);
         }
         let ordered = ordered_by(&sample);
         #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
@@ -3916,7 +4004,9 @@ impl State {
             _ => (false, false),
         };
         #[cfg(feature = "engine-host")]
-        let patient = self.patience_ms != 0;
+        let patience_ms = self.patience_ms;
+        #[cfg(feature = "engine-host")]
+        let patient = patience_ms != 0;
         let (sources, mut out) = self.parts();
         // The one word of what the step hands on, whichever way it ends.
         let mut run = Run::NONE;
@@ -3983,7 +4073,8 @@ impl State {
         }
         #[cfg(feature = "engine-host")]
         if !live && state.owed == Owes::Answer {
-            state.silent_by = silent_after(now_ms, silence_ms, state.attempt, state.owed_by);
+            let heard = state.attempt.before();
+            state.silent_by = silent_after(now_ms, silence_ms, heard, state.owed_by);
         }
         // What the source is to hand on next is in that history, whatever is live before it.
         #[cfg(feature = "link-history-gate")]
@@ -4164,6 +4255,9 @@ impl State {
         #[cfg(feature = "engine-host")]
         if state.delivers() && (in_run || state.held.len() == 0) {
             state.went.set(SourceState::WAITED, false);
+            if state.waits_from != 0 {
+                state.waits_from = part_mark(now_ms, patience_ms);
+            }
         }
         // An answer to a source ordered by time that waits, noted once it is held or let go of.
         #[cfg(feature = "advanced-history")]
@@ -4178,12 +4272,27 @@ impl State {
         // Whether an answer brought a sample that was neither held nor handed on.
         #[cfg(feature = "engine-host")]
         let mut brings = false;
+        // Whether the sample is the first live one to wait.
+        #[cfg(feature = "engine-host")]
+        let mut begins = false;
         let mut refused = false;
         if let Some(depth) = hold_depth {
             let hold = out.hold_back(&source, state, key, sample, (live, known));
             #[cfg(feature = "engine-host")]
             if !live {
                 brings = matches!(hold, Hold::Held | Hold::First);
+            }
+            #[cfg(feature = "engine-host")]
+            if matches!(hold, Hold::Held | Hold::Again) {
+                if !holds {
+                    state.waits_from = 0;
+                }
+                begins = live && patient && state.waits_from == 0;
+                // A number more of its history is one less to come, and its places come to an end.
+                let fewer = brings && matches!(source, SourceKey::Sequenced(_));
+                if begins || (fewer && state.waits_from != 0) {
+                    state.waits_from = part_mark(now_ms, patience_ms);
+                }
             }
             match hold {
                 // R2503 — upstream inserts FIRST and then checks, so the buffer transiently holds
@@ -4336,6 +4445,10 @@ impl State {
         // What follows is a sequenced source's: a timestamped one runs no job and asks no
         // recovery.
         if !matches!(source, SourceKey::Sequenced(_)) {
+            #[cfg(feature = "engine-host")]
+            if begins {
+                self.note_wait(now_ms);
+            }
             return run;
         }
         // A source first met by a live sample asks for its periodic job, as zenoh-pico's
@@ -4358,6 +4471,10 @@ impl State {
             if let Some((_, state)) = sources.tagged_mut(tag) {
                 state.went.set(SourceState::LET_GO, true);
             }
+        }
+        #[cfg(feature = "engine-host")]
+        if begins {
+            self.note_wait(now_ms);
         }
         run
     }
@@ -5490,7 +5607,8 @@ impl State {
                 }
             }
             if state.owed == Owes::Answer {
-                state.silent_by = silent_after(now_ms, silence_ms, state.attempt, state.owed_by);
+                let heard = state.attempt.before();
+                state.silent_by = silent_after(now_ms, silence_ms, heard, state.owed_by);
             }
         }
         if self.marks.has(Self::WATCHED) {
@@ -5501,7 +5619,8 @@ impl State {
                     by
                 };
             }
-            self.every_by.1 = silent_after(now_ms, silence_ms, self.every_attempt, self.every_by.0);
+            let heard = self.every_attempt.before();
+            self.every_by.1 = silent_after(now_ms, silence_ms, heard, self.every_by.0);
         }
     }
 
@@ -5688,7 +5807,8 @@ impl State {
         if rest {
             return;
         }
-        self.unheard.0 = self.unheard.0 & (Self::ASKED.0 | Self::REPEATS.0 | Self::PASSED_ROOM.0)
+        self.unheard.0 = self.unheard.0
+            & (Self::ASKED.0 | Self::REPEATS.0 | Self::PASSED_ROOM.0 | Self::TOLD_SINCE.0)
             | Self::UNHEARD.0;
         self.unheard.set(Self::NUMBERED, numbered && !timed);
         self.lost = self.lost.saturating_add(1);
@@ -5716,7 +5836,8 @@ impl State {
         }
     }
 
-    /// Whether one is to be taken off the count [`Self::take_unattributed_losses`] gave its host, once.
+    /// Whether one is to be taken off the count [`Self::take_unattributed_losses`] gave its host, once:
+    /// kept through the asks and the losses noted before it is read, as a walk reads it at its end.
     #[cfg(feature = "engine-host")]
     pub(super) fn takes_back(&mut self) -> bool {
         self.unheard.take(Self::TOLD_SINCE)
@@ -5839,7 +5960,8 @@ impl State {
         if silence_ms != 0 && state.owed == Owes::Nothing {
             state.owed = Owes::Answer;
             state.silent_by = silent_after(now_ms, silence_ms, state.attempt, state.owed_by);
-            let by = state.silent_by;
+            // One that speaks may be silent sooner, and tells nobody of it.
+            let by = silent_after(now_ms, silence_ms, state.attempt.before(), state.owed_by);
             self.note_owed(by);
         }
         by_ms
@@ -5868,7 +5990,9 @@ impl State {
         let silent = silent_after(now_ms, silence_ms, self.every_attempt, over);
         self.every_by = (over, silent);
         self.marks.set(Self::WATCHED, true);
-        self.note_owed(silent);
+        // As a source's is ([`Self::note_asking`]).
+        let heard = self.every_attempt.before();
+        self.note_owed(silent_after(now_ms, silence_ms, heard, over));
         by_ms
     }
 
@@ -6429,6 +6553,43 @@ impl State {
             self.note_owed(by);
         }
         owes
+    }
+
+    /// A live sample begins to wait at `now_ms`: as long as it may ([`Self::next_waited_out`]).
+    #[cfg(feature = "engine-host")]
+    fn note_wait(&mut self, now_ms: u64) {
+        let patience_ms = self.patience_ms;
+        self.note_owed(after_parts(now_ms, waits_parts(patience_ms), patience_ms));
+    }
+
+    /// The next source, from the slot `from` on, whose live samples waited as long as they may
+    /// ([`WAITS_GETS`]) at `now_ms`, for the get counted of it to be over ([`Self::get_over`]). When the
+    /// others are to be looked at again is noted. No timer tells it: the get such a sample waits for is over
+    /// soon after its answer stops, and each answer is a walk. `None` past the last.
+    ///
+    /// Asked once [`Self::wait_ends`] read the instant noted, which is the one a wait for a node ends at.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn next_waited_out(&mut self, from: &mut usize, now_ms: u64) -> Option<SourceTag> {
+        let patience_ms = self.patience_ms;
+        #[cfg(feature = "advanced-history")]
+        let every = self.global_pending_queries != 0;
+        #[cfg(not(feature = "advanced-history"))]
+        let every = false;
+        loop {
+            let (tag, key, state) = self.sources.next_held(from)?;
+            match state.waits_yet(now_ms, patience_ms) {
+                None => {}
+                Some(0) => {
+                    let (lost, short) = state.waited_out(key, every);
+                    self.lost = self.lost.saturating_add(lost);
+                    if short {
+                        self.count_unheard();
+                    }
+                    return Some(tag);
+                }
+                Some(parts) => self.note_owed(after_parts(now_ms, parts, patience_ms)),
+            }
+        }
     }
 
     /// A recovery given up at `by` is owed: the first of them all is kept.

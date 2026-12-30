@@ -5174,7 +5174,10 @@ impl<P: Storage> SubscriberPeer<P> {
         keys: &P::Keys,
         ids: core::ops::RangeInclusive<u64>,
     ) -> Option<u64> {
-        crate::id_map::least_bound(self.naming.aliases_ref(keys), ids)
+        self.naming
+            .aliases_ref(keys)
+            .least(ids, &mut |_| true)
+            .map(|(id, _)| id)
     }
 
     /// Every alias the peer declared, by its key in the alias table
@@ -5489,7 +5492,7 @@ impl<P: Storage> InterestSide<P> {
         // where the row keeps its key.
         let text = pattern.unwrap_or("**");
         let keyexpr = if self.key_quota.admits_in::<P>(text.len()) {
-            keys.key(text).ok()
+            keys.peer_key(text).ok()
         } else {
             None
         };

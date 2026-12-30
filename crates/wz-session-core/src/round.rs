@@ -25,8 +25,10 @@ pub enum DeclEventKind {
     Undeclared,
     /// A peer has sent every declaration it held when its link came up.
     Synced,
-    /// The watch was owed events there was no room for.
+    /// The watch was owed events there was no room for, or that no row was kept of.
     Lost,
+    /// The peers held declarations the engine keeps no row of as the watch was caught up.
+    Missed,
 }
 
 // SAFETY: the kind is one byte (`repr(u8)`) whose zero is its first variant, and holds nothing to
@@ -40,7 +42,7 @@ pub struct DeclEvent<'a> {
     /// What it tells.
     pub kind: DeclEventKind,
     /// The id of the declaration, for a declaration and a retraction; how many events were lost,
-    /// for a loss.
+    /// for a loss, and at least how many declarations are missed.
     pub id: u64,
     /// The key of a declaration, and of the declaration a retraction retracts where the peer's
     /// table kept it; empty for the others.
