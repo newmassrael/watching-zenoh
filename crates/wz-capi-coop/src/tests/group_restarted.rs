@@ -101,6 +101,8 @@ struct Run {
     comes: Comes,
     /// When the first of the new life is read.
     past_ms: u64,
+    /// The next number the last JOIN of the old life stated; the first of the new one states 0.
+    stated: u64,
     /// The id the new life says [`NEW`] by, where it says a token.
     id: Option<u64>,
     asked: Asked,
@@ -115,6 +117,7 @@ fn runs(run: Run) -> Told {
         new_at,
         comes,
         past_ms,
+        stated,
         id,
         steps,
         ..
@@ -153,6 +156,10 @@ fn runs(run: Run) -> Told {
         [(0, Put, OLD.to_owned())],
         "CONTROL: the old life's token"
     );
+    if stated != 0 {
+        hand_in_from(&network, 1, OLD_AT, &join(stated));
+        turns.turn_of(3, 0);
+    }
     // Up to three before it the session is stepped as time passes, and not from there, but of one
     // that comes long after the lease ended.
     let unread_ms = if past_ms > lease_ms + STEPLESS_MS {
@@ -292,6 +299,7 @@ fn a_node_that_starts_again_as_its_lease_ends_is_told_gone_and_there() {
                     new_at,
                     comes,
                     past_ms,
+                    stated: 0,
                     id,
                     asked: Asked::Answers,
                     steps,
@@ -319,6 +327,7 @@ fn the_end_of_a_life_no_answer_names_comes_from_its_lease() {
                 new_at,
                 comes: Comes::TwoDatagrams,
                 past_ms,
+                stated: 1,
                 id: None,
                 asked: Asked::Answers,
                 steps: 1,
@@ -341,4 +350,67 @@ fn the_end_of_a_life_no_answer_names_comes_from_its_lease() {
         }
     }
     assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+/// A node that answers no Interest and goes on where it stands, one JOIN of which came behind the
+/// frame sent after it, and so states what the JOIN before it did: what it declared stands, however
+/// many leases pass. The CONTROLs are the same node begun again, whose JOIN states less than the one
+/// before, told gone as the lease of the life before ends, and one that leaves. Turned red by what no
+/// answer named let go of where the JOIN says no more than the one before
+/// (`MulticastDispatcher::next_waited`).
+#[test]
+fn what_a_silent_node_declared_stands_where_a_join_of_it_came_late() {
+    for lease_ms in [LEASE_MS, PICO_LEASE_MS] {
+        for ends in ["begins again", "leaves"] {
+            let turns = Turns::new(1);
+            let network = Arc::new(Network::default());
+            let mut config = member_config(1, GROUP);
+            config.groups[0].profile.lease_ms = lease_ms;
+            config.groups[0].profile.join_interval_ms = JOIN_MS;
+            let session = turns.open(&network, 1, config).expect("the member joins");
+            let told: Arc<Mutex<Vec<LivelinessSampleKind>>> = Arc::default();
+            let into = Arc::clone(&told);
+            let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                into.lock().unwrap().push(sample.kind);
+            });
+            session
+                .declare_entity_on_wire(
+                    "demo/alive/**",
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::liveliness_subscriber(true, sink),
+                )
+                .expect("the engine has liveliness");
+            turns.for_ms(1_500);
+            let says = |datagram: &[u8]| {
+                hand_in_from(&network, 1, OLD_AT, datagram);
+                turns.turn_of(3, 1);
+            };
+            let lasts = |ms: u64| {
+                for _ in 0..ms / 250 {
+                    turns.for_ms(250);
+                    says(&[wz_session_core::wire_const::T_MID_KEEP_ALIVE]);
+                }
+            };
+            says(&join(lease_ms, 0));
+            says(&token(0, (1, OLD), None));
+            says(&join(lease_ms, 0));
+            lasts(3 * lease_ms);
+            says(&join(lease_ms, 1));
+            lasts(3 * lease_ms);
+            assert_eq!(*told.lock().unwrap(), [Put], "{lease_ms}: it stands");
+            if ends == "begins again" {
+                says(&join(lease_ms, 0));
+                lasts(lease_ms + GONE_MS);
+            } else {
+                turns.for_ms(lease_ms + GONE_MS);
+            }
+            assert_eq!(
+                *told.lock().unwrap(),
+                [Put, Delete],
+                "{lease_ms}: it {ends}"
+            );
+            SessionDrive::close(&*session);
+        }
+    }
 }
