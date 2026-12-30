@@ -14775,7 +14775,7 @@ fn a_row_told_lies_where_its_place_alone_says() {
     let mut tables = latched_tables();
     let ground = tables.entity_ground();
     tables.publish_rows_to(Board::told(&board));
-    let mut declare = |tables: &mut LatchedTables, n: u32| {
+    let declare = |tables: &mut LatchedTables, n: u32| {
         tables
             .declare_subscriber("k", Locality::Any, KeyForm::default(), latched(n))
             .unwrap()
