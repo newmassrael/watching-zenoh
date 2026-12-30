@@ -103,13 +103,16 @@ pub enum LinkCauseKind {
     TooLong = 71,
     /// A call's, and an endpoint's: no random bytes were given to open a session or a link with.
     NoEntropy = 72,
+    /// A call's: what the program stated, in its config, the config's document or the options of a call,
+    /// is none this build or the open takes.
+    Config = 73,
     /// Another failure; its number says which.
     Other = 255,
 }
 
 impl LinkCauseKind {
     /// Every kind, in the order of their numbers.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 32] = [
         Self::Unstated,
         Self::Refused,
         Self::Reset,
@@ -140,6 +143,7 @@ impl LinkCauseKind {
         Self::NoThread,
         Self::TooLong,
         Self::NoEntropy,
+        Self::Config,
         Self::Other,
     ];
 
@@ -181,6 +185,7 @@ impl LinkCauseKind {
             70 => Self::NoThread,
             71 => Self::TooLong,
             72 => Self::NoEntropy,
+            73 => Self::Config,
             255 => Self::Other,
             _ => return None,
         })
@@ -240,6 +245,7 @@ impl LinkCauseKind {
             Self::NoThread => "no thread",
             Self::TooLong => "too long",
             Self::NoEntropy => "no random bytes",
+            Self::Config => "stated what is not taken",
             Self::Other => "other",
         }
     }
@@ -395,13 +401,13 @@ mod tests {
     /// Turned red by a kind renumbered.
     #[test]
     fn each_kind_keeps_the_abis_number() {
-        let codes = (0..=20).chain(64..=72).chain([255u8]);
+        let codes = (0..=20).chain(64..=73).chain([255u8]);
         assert_eq!(codes.clone().count(), LinkCauseKind::ALL.len());
         for (kind, code) in LinkCauseKind::ALL.into_iter().zip(codes) {
             assert_eq!(kind.code(), code);
             assert_eq!(LinkCauseKind::from_code(code), Some(kind));
         }
-        for none in [21, 63, 73, 127, 128, 254] {
+        for none in [21, 63, 74, 127, 128, 254] {
             assert_eq!(LinkCauseKind::from_code(none), None, "{none}");
         }
         assert!(!LinkCause::UNSTATED.is_stated());

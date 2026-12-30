@@ -21,8 +21,8 @@ use wz_session_core::write_failure::{self, WriteFailure};
 use crate::link_cause::zext_cause_kind_t;
 use crate::result::{
     ZResult, ZEXT_ERR_CLOSE_PENDING, ZEXT_ERR_SESSION_CLOSING, ZEXT_ERR_SESSION_NOT_STARTED,
-    Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY,
-    Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
+    Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED,
+    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 use crate::sized::{Out, SizedOut};
 
@@ -55,7 +55,12 @@ pub(crate) struct Why {
 
 impl Why {
     /// `kind` with the system's number `native`.
-    #[cfg(any(windows, feature = "scout", feature = "scout-mcu"))]
+    #[cfg(any(
+        windows,
+        feature = "scout",
+        feature = "scout-mcu",
+        feature = "config-document"
+    ))]
     pub(crate) const fn with_native(kind: LinkCauseKind, native: i32) -> Self {
         let mut why = Self::of(kind);
         why.native = native;
@@ -368,6 +373,7 @@ fn kind_of(code: ZResult) -> LinkCauseKind {
         | ZEXT_ERR_SESSION_CLOSING
         | ZEXT_ERR_CLOSE_PENDING => LinkCauseKind::WrongState,
         Z_ERR_TRANSPORT_TX_FAILED => LinkCauseKind::Other,
+        Z_ERR_CONFIG_INVALID_VALUE => LinkCauseKind::Config,
         _ => LinkCauseKind::Unstated,
     }
 }
