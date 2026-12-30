@@ -1330,19 +1330,25 @@ impl<R: SessionRuntime> LinkTx<R> {
     }
 
     /// What was counted as never left since this was last asked ([`Self::count_never_left`]), what
-    /// the link dropped unwritten among it.
+    /// the link dropped unwritten among it, and whether its close gave up on a peer that lived.
     #[cfg(feature = "link-loss-count")]
     pub fn take_never_left(&self) -> crate::link::NeverLeft {
         use crate::runtime_cell::WordCell;
         use core::sync::atomic::Ordering::Relaxed;
 
         self.count_unwritten();
+        let unread =
+            (self.hold()).is_some_and(|driver| crate::link::BoxedLinkDriver::take_unread(&*driver));
         let [messages, bytes] = self.never_left.each_ref().map(|word| {
             let counted = WordCell::load(word, Relaxed);
             WordCell::fetch_sub(word, counted, Relaxed);
             counted
         });
-        crate::link::NeverLeft { messages, bytes }
+        crate::link::NeverLeft {
+            messages,
+            bytes,
+            unread,
+        }
     }
 
     /// Run `sends`, what its session holds still for this half's link, which ended or which the
