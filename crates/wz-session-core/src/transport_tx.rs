@@ -3010,15 +3010,34 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         LentOn::Own(self.own)
     }
 
-    /// Whether a message sent now on `link` stays in its conduit's batch for the program's next step
-    /// ([`LinkTx::left_to_step`]): not on a link whose every message is a frame of its own.
+    /// Whether a message of `priority` sent now on `link`, which a program steps, stays in `batch`,
+    /// its conduit's, for the program's next step ([`LinkTx::left_to_step`]): not on a link whose
+    /// every message is a frame of its own. The batch of another conduit stands in front of this
+    /// one's in the ring, whoever sends, so it leaves first where this one's is to open.
+    // Out of line: a send on a link any thread writes tests one bit of the link's facts, and keeps
+    // nothing on its frame for this.
     #[cfg(all(feature = "app-link", feature = "transport-batching", wz_data_send))]
-    fn leaves_to_step(&self, link: &LinkTx<R>) -> bool {
+    #[cold]
+    #[inline(never)]
+    fn leaves_to_step(
+        &self,
+        link: &LinkTx<R>,
+        priority: crate::qos::Priority,
+        batch: &BatchTx,
+    ) -> bool {
         #[cfg(feature = "link-settings")]
-        if self.tx.conduits.unbatched() {
-            return false;
+        let batched = !self.tx.conduits.unbatched();
+        #[cfg(not(feature = "link-settings"))]
+        let batched = true;
+        let left = batched && link.left_to_step();
+        #[cfg(wz_bands_share_ring)]
+        if !batch.place.holds_batch() {
+            let own = TxConduits::<R>::conduit_index(priority);
+            let _ = self.drain_conduits(&|idx| idx != own, false);
         }
-        link.left_to_step()
+        #[cfg(not(wz_bands_share_ring))]
+        let _ = (priority, batch);
+        left
     }
 
     /// The answer of a send whose link is gone ([`Self::room_within`]): nothing is written and
@@ -3140,7 +3159,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             // closes: it fills the batch the link holds for that step, however urgent it is, as
             // nothing leaves sooner.
             #[cfg(all(feature = "app-link", feature = "transport-batching"))]
-            let left_to_step = self.leaves_to_step(link);
+            let left_to_step =
+                link.facts().is_stepped() && self.leaves_to_step(link, priority, batch);
             #[cfg(all(feature = "app-link", feature = "transport-batching"))]
             let in_window = in_window || left_to_step;
             #[cfg(not(any(
@@ -3148,12 +3168,6 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 all(feature = "app-link", feature = "transport-batching")
             )))]
             let left_to_step = false;
-            // The batch of another conduit stands in front of this one's in the ring, whoever sends.
-            #[cfg(all(feature = "app-link", wz_bands_share_ring))]
-            if link.facts().is_stepped() && !batch.place.holds_batch() {
-                let own = TxConduits::<R>::conduit_index(priority);
-                let _ = self.drain_conduits(&|idx| idx != own, false);
-            }
             let (budget, ring) = link.limits.frame(class);
             let place = &mut batch.place;
             place.frame_by(budget, ring);
