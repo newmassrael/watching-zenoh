@@ -1719,10 +1719,8 @@ fn history_over_a_lossy_group(
             .expect("the publisher declares its cache and its token");
     }
     turns.for_ms(500);
-    let sent = network.clone();
-    *network.fate.lock().unwrap() = Some(Box::new(move || {
-        let sent = sent.datagrams.lock().unwrap();
-        if loses(&sent.last().expect("the one it is asked of").1) {
+    *network.fate.lock().unwrap() = Some(Box::new(move |_, datagram| {
+        if loses(datagram) {
             Fate::Lost
         } else {
             Fate::Carried
