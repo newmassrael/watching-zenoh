@@ -325,6 +325,56 @@ fn a_reply_waited_for_in_its_own_links_callback_ends_at_the_gets_timeout() {
     assert_eq!(got, Ok("Timeout".to_owned()));
 }
 
+/// A reply longer than its link's socket holds, made in its query's callback, waits there for the
+/// room its asker makes and reaches the get whole, as upstream's waits for a batch of its link's
+/// queue. The socket holds less than one batch of the reply, so the link is out of room within it
+/// however fast the asker reads. Turned red by such a reply refused for want of room
+/// (`Session::reply_lacks_room`), of which the get hears an error alone.
+#[test]
+fn a_reply_longer_than_its_links_socket_made_in_a_callback_arrives_whole() {
+    /// Several batches, each of which the socket holds a part of.
+    const LONG: usize = 1_000_000;
+    let key = "lab/team/long";
+    let _alone = the_receive_runtime_alone();
+    let mut config = peer(&["tcp/127.0.0.1:0"], &[]);
+    config
+        .insert_json5("transport/link/tcp/so_sndbuf", "16384")
+        .expect("a key zenoh reads");
+    let answers = opened(config);
+    let asks = peer_of_its_own(&reached_at(&answers));
+    let (told, answered) = mpsc::channel();
+    let told = Mutex::new(told);
+    let _queryable = answers
+        .declare_queryable(key)
+        .callback(move |query| {
+            let reply = query.reply(key, vec![0x5A_u8; LONG]).wait();
+            let told = told.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = told.send(reply.map_err(|refused| refused.to_string()));
+        })
+        .wait()
+        .expect("declares");
+    let querier = asks
+        .declare_querier(key)
+        // A bound no run comes to: the answer ends the get.
+        .timeout(Duration::from_secs(3_600))
+        .wait()
+        .expect("declares");
+    until("the queryable reaching the asker", || {
+        let status = querier.matching_status().wait();
+        status.expect("a matching status").matching()
+    });
+    let replies = querier.get().wait().expect("asks");
+    let heard: Vec<_> = replies
+        .iter()
+        .map(|reply| match reply.into_result() {
+            Ok(sample) => Ok(sample.payload().to_bytes() == vec![0x5A_u8; LONG]),
+            Err(error) => Err(String::from_utf8_lossy(&error.payload().to_bytes()).into_owned()),
+        })
+        .collect();
+    assert_eq!(answered.recv(), Ok(Ok(())), "what the callback was told");
+    assert_eq!(heard, [Ok(true)], "the reply alone, whole");
+}
+
 /// A receive the program makes on a runtime of its own is made on its thread as it is, though that
 /// thread may not leave its runtime's worker place (`tokio::task::block_in_place` panics on it): in a
 /// runtime of one thread, and in the callback of a session's own put made inside a `LocalSet`, which

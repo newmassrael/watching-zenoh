@@ -313,10 +313,10 @@ impl WriteFilter {
     }
 
     /// The facts the filter's row keeps of the entity beside the loan of its key, read where they
-    /// lie with no lock of the session taken; `None` once its session on `engine` is closed, which
+    /// lie with no lock of the session taken; `None` once its session on `engine` ended, which
     /// undeclares the row.
     pub(crate) fn facts<'a>(&'a self, engine: &EngineHold) -> Option<&'a FilterFacts> {
-        if engine.is_closed() {
+        if engine.has_ended() {
             return None;
         }
         // SAFETY: the loan is the row's, which stands while the entity does on an open session: its

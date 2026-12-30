@@ -223,6 +223,14 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * states is the session's limit, WAIT_BEFORE_DROP_US and WAIT_BEFORE_CLOSE_US:
  * zext/limits', else the profile's, else the build's (100 ms unless the build
  * states another, and 5 seconds).
+ * Over udp/ a peer's Close says nothing of which session it ends, as zenoh's and
+ * zenoh-pico's do not, so one the network brings late ends a later session of
+ * the same two addresses. A dial takes another port each time, so only an
+ * endpoint that pins its port (#bind=) is open to it. The datagram-close-tag
+ * policy, off unless stated and only in a build with that capability, has both
+ * ends tell their own by a number the dialling one draws; a peer that does not
+ * know it, or whose policy is off, passes the number over and is heard as
+ * before. A late data message or KeepAlive is not told apart by it.
  * A name zenoh's config does not have, a value of a form it
  * does not take (null for an object such as connect or scouting among them),
  * a member stated twice, mode "router", more than one locator of

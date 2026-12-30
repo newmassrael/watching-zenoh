@@ -4000,7 +4000,7 @@ impl<'a> FaceLoop<'a> {
         let addr = retained.target.key.clone();
         let backoff_ms = self
             .redial
-            .next_ms(&retained.redial_key(), retained.target.retry());
+            .next_ms(&retained.redial_key(), retained.target.locator.retry());
         let (target, band) = (retained.target.clone(), retained.band);
         // Re-key the retained link to the fresh id BEFORE the backoff, so the
         // re-add is tracked (a failed re-dial's Err arm finds it and retries).
@@ -4613,7 +4613,7 @@ impl<'a> FaceLoop<'a> {
             match target {
                 Some(target) => {
                     let again = FaceId::mint(&mut self.next_id);
-                    let backoff_ms = self.node_redial.next_ms(&dial.zid, target.retry());
+                    let backoff_ms = self.node_redial.next_ms(&dial.zid, target.locator.retry());
                     log::info!(
                         "autoconnect: dialling node {:02x?} again in {backoff_ms}ms \
                          at {:?} (attempt {attempt}, face={})",

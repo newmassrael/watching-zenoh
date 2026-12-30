@@ -1977,6 +1977,59 @@ mod world {
     }
 }
 
+/// A liveliness subscriber whose set is read by a rule is refused by name on a session that honours
+/// sets, and the router is asked nothing for it; the CONTROL is its set with no rule, whose Interest
+/// alone the router sees. Turned red by a rule let through to its row
+/// (`RowAsk::refuses_rule_of`), or an Interest sent before the refusal.
+#[cfg(all(feature = "entity-link-rules", feature = "liveliness"))]
+#[test]
+fn a_liveliness_subscriber_by_a_rule_is_refused_by_name_and_asks_nothing() {
+    use wz_capi_port::LivelinessSink;
+    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+    use wz_session_core::link_restriction::{EntityLinks, LinkRule};
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_on_sets(&sim);
+        let before = router.seen(|s| s.interests);
+        let declared = |links: EntityLinks| {
+            engine
+                .declare_entity_on_links(
+                    "demo/alive/**",
+                    WireKey::literal(),
+                    links,
+                    None,
+                    wz_capi_port::ListenerAsk::liveliness_subscriber(
+                        false,
+                        LivelinessSink::shared(|_: LivelinessSample<'_>| {}),
+                    ),
+                )
+                .map(|declared| declared.id)
+        };
+        let both = LinkRule::PATH_AND_PEERS;
+        for bits in [both, both | LinkRule::REGISTERED_ONLY, LinkRule::HEAR_ALL] {
+            let rule = LinkRule::of_bits(bits, true).expect("a rule");
+            assert_eq!(
+                declared(EntityLinks::ruled(slots([DIALLED]), rule)).err(),
+                Some(Refusal::NotHonoured(StatementNotHonoured::Links)),
+                "{rule:?}"
+            );
+        }
+        let plain = declared(EntityLinks::of(slots([DIALLED])));
+        assert!(plain.is_ok(), "CONTROL: its set with no rule: {plain:?}");
+        // Told after every Interest above over the one link: once seen, so were they.
+        let (_, fence) = subscriber_on(&*engine, "demo/fence", LinkRestriction::Any);
+        sim.reads_until(&engine, "the router to see the fence", || {
+            router.seen(|s| s.subscribers.contains(&fence))
+        });
+        assert_eq!(
+            router.seen(|s| s.interests),
+            before + 1,
+            "the refused ones asked nothing"
+        );
+    });
+}
+
 /// A subscriber on a port's slot that hears every link is not declared to the dial role's face, slot 0,
 /// which its set does not name, and hears what the router pushes through it; the same set with no
 /// rule is not declared there either and hears it not (the CONTROL), and the subscriber on every

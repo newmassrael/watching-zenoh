@@ -26,11 +26,11 @@ use core::net::SocketAddr;
 use core::ptr::{addr_of_mut, NonNull};
 
 use crate::bounded::{PlacedRows, ZeroOption};
-#[cfg(feature = "call-cause")]
-use crate::link::LinkCause;
 use crate::session_zid::SessionZid;
 use crate::transport_refusal::{EndpointAt, EndpointRefusal, Refusal, TransportRefusal};
 use crate::WhatAmI;
+#[cfg(feature = "call-cause")]
+use wz_link_cause::LinkCause;
 
 /// What a place of the face table holds: the dial role's face, a face whose link was taken from a
 /// listener, a face attached to a link the program handed the session, or a group the session

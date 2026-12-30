@@ -220,15 +220,20 @@ pub(super) fn publish_options<'a>(
     options
 }
 
-/// The buffer of shared memory a put of `publication` is sent from (`query_glue::shm_buffer_of`,
-/// promoted as a put), the one reading a put asks.
+/// The buffer of shared memory a put of `payload`, the one `publication` was made with, is sent from
+/// (`query_glue::shm_buffer_of`, promoted as a put), the one reading a put asks.
 #[cfg(feature = "shared-memory")]
 pub(super) fn put_buffer(
+    payload: ZBytes,
     publication: &Publication<'_>,
     peer_shares_memory: impl FnOnce() -> bool,
-) -> Option<wz_session_core::extshm::ShmSendHandle> {
+) -> Result<wz_session_core::extshm::ShmSendHandle, ZBytes> {
+    // A delete is sent from none, whatever payload it was made with.
+    if publication.kind != SampleKind::Put {
+        return Err(payload);
+    }
     super::query_glue::shm_buffer_of(
-        &publication.payload,
+        payload,
         #[cfg(feature = "unstable")]
         publication
             .shm_promoter
@@ -474,7 +479,7 @@ fn declaration_event_of(event: DeclWatchEvent<'_>) -> DeclarationEvent {
             peer,
         },
         DeclWatchEvent::Synced { .. } => DeclarationEvent::Synced { peer },
-        DeclWatchEvent::Lost { count } => DeclarationEvent::Lost { count },
+        DeclWatchEvent::Lost { count, initial } => DeclarationEvent::Lost { count, initial },
     }
 }
 

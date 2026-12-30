@@ -520,7 +520,7 @@
         "wz-capi-pico::session::TablesAtOpen",
         "wz-capi-pico::session::ReadEndpoints",
         "wz-capi-pico::session::PresetOpen",
-        "wz-capi-pico::session::ConfigRead",
+        "wz-capi-pico::session::OpenStatement",
         "wz-capi-pico::session::EngineMaking",
         "wz-capi-pico::session::PRESET_REGIONS",
         "wz-capi-pico::session::PRESET_APP_REGIONS",

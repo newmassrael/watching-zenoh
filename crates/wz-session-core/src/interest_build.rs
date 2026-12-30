@@ -895,17 +895,73 @@ pub fn key_asked(
     (parts.id != 0).then_some(parts.id)
 }
 
-/// The kinds whose declarations that stand `interest` asks its receiver for, the bits of
-/// [`InterestKinds`], and whether on every key: `None` for one of declarations to come alone, and for
-/// a Final.
+/// The bit of the ids a session asks its group under (`multicast_dispatch::group_ask_id`), which no
+/// entity id a session counts from one reaches.
+#[cfg(feature = "session-multicast")]
+pub const GROUP_ASK: crate::wire_id::InterestId = 1 << GROUP_ASK_BIT;
+#[cfg(feature = "session-multicast")]
+const GROUP_ASK_BIT: u32 = 31;
+
+/// Whether `id` is of an ask a session made its group: of an ask's width, and its top bit set.
+#[cfg(feature = "session-multicast")]
+const fn of_group_ask(id: u64) -> bool {
+    id >> GROUP_ASK_BIT == 1
+}
+
+/// How a group is asked for the tokens its members hold where one of them may have said something of
+/// its tokens this session did not hear: for those to come alone, under an id that says it is such an
+/// ask ([`GROUP_ASK`]). A member that reads it so says each of its tokens again, and then the end of
+/// its answer. One of zenoh-pico's rules answers a member's Interest for what stands alone
+/// (`vendor/zenoh-pico/src/session/interest.c` @
+/// `if (_Z_HAS_FLAG(flags, _Z_INTEREST_FLAG_CURRENT)) {`), and so takes nothing of this one: an answer of
+/// two such members to one that asked for what stands has the tokens of both under the ids each counts
+/// from one, at which a third opens its transport anew.
+///
+/// This, [`asks_tokens_again`] and [`says_tokens_unnamed`] are all that says how the ask and its
+/// answer are written and read.
+#[cfg(feature = "session-multicast")]
+pub const TOKENS_AGAIN: InterestAsk = InterestAsk::tokens(false, true);
+
+/// Whether `interest` asks its group as [`TOKENS_AGAIN`] says.
+#[cfg(feature = "session-multicast")]
+pub fn asks_tokens_again(interest: &wz_codecs::interest::InterestView<'_>) -> bool {
+    let ask = TOKENS_AGAIN;
+    interest.c() == ask.current
+        && interest.f() == ask.future
+        && of_group_ask(interest.interest_id)
+        && interest_body(&interest.header_c_or_f)
+            .is_some_and(|body| body.header & EVERY_KIND == ask.kinds.bits())
+}
+
+/// Whether the tokens said in answer to the ask `id` for `kinds`, the bits of [`InterestKinds`], name
+/// no ask, as those said unasked do: each is one its hearers may hold already, under the id and on the
+/// key it was said by before. The end of the answer names the ask.
+#[cfg(feature = "session-multicast")]
+pub const fn says_tokens_unnamed(id: u64, kinds: u8) -> bool {
+    of_group_ask(id) && kinds == TOKENS_AGAIN.kinds.bits()
+}
+
+/// Whether `interest` asks its receiver to say what it declared and holds: where it asks for what
+/// stands, and where it is a group's for its tokens ([`TOKENS_AGAIN`]).
+pub fn asks_what_stands(interest: &wz_codecs::interest::InterestView<'_>) -> bool {
+    #[cfg(feature = "session-multicast")]
+    if asks_tokens_again(interest) {
+        return true;
+    }
+    interest.c()
+}
+
+/// The kinds whose declarations that stand `interest` asks its receiver for
+/// ([`asks_what_stands`]), the bits of [`InterestKinds`], and whether on every key: `None` for one
+/// of declarations to come alone, and for a Final.
 #[cfg(feature = "interest-answer")]
 pub fn asked_that_stand(interest: &wz_codecs::interest::InterestView<'_>) -> Option<(u8, bool)> {
-    let body = interest_body(&interest.header_c_or_f).filter(|_| interest.c())?;
+    let body = interest_body(&interest.header_c_or_f).filter(|_| asks_what_stands(interest))?;
     Some((body.header & EVERY_KIND, body.keyexpr.as_option().is_none()))
 }
 
 /// The bits of every kind an Interest's body names.
-#[cfg(feature = "interest-answer")]
+#[cfg(any(feature = "interest-answer", feature = "session-multicast"))]
 const EVERY_KIND: u8 = InterestKinds::KEYEXPRS.0
     | InterestKinds::SUBSCRIBERS.0
     | InterestKinds::QUERYABLES.0
@@ -1663,6 +1719,54 @@ mod tests {
                 "CONTROL: {control:?}"
             );
         }
+    }
+
+    /// The ask for the tokens a group's members hold is told from every other by its form and its id: it
+    /// asks for no declaration that stands by its flags, and yet for what its reader holds, whose tokens
+    /// name no ask in answer to it. The CONTROLs are the same form under an id of a session's own count,
+    /// or on the ask for what stands, of another kind or of tokens among others, and the end of one:
+    /// those that ask for what stands are read so by their flag alone. Turned red by an id not looked at
+    /// (`of_group_ask`), or by the kinds read in part (`asks_tokens_again`).
+    #[cfg(all(feature = "session-multicast", feature = "codec-declare"))]
+    #[test]
+    fn the_ask_for_a_groups_tokens_is_told_from_every_other() {
+        let read = |id, ask: InterestAsk| {
+            let asked = if ask.ends() {
+                build_interest_final(id)
+            } else {
+                build_interest_exact(id, ask.kinds, ask.current, ask.future, None)
+                    .expect("an Interest")
+            };
+            let wire = asked.wire();
+            let mut cursor = sce_forge_runtime::codec::SceCursor::new(&wire);
+            let view = wz_codecs::interest::InterestView::decode(&mut cursor).expect("one read");
+            let unnamed = says_tokens_unnamed(id, ask.kinds.bits());
+            (asks_tokens_again(&view), asks_what_stands(&view), unnamed)
+        };
+        let id = u64::from(GROUP_ASK) | 6;
+        assert_eq!(read(id, TOKENS_AGAIN), (true, true, true));
+        for id in [6, u64::from(GROUP_ASK) << 1, u64::from(GROUP_ASK) << 1 | id] {
+            assert_eq!(read(id, TOKENS_AGAIN), (false, false, false), "{id:#x}");
+        }
+        let (again, asks, _) = read(id, InterestAsk::FINAL);
+        assert!(!again && !asks, "the end of one");
+        for current in [false, true] {
+            for kinds in [
+                InterestKinds::SUBSCRIBERS,
+                InterestKinds::TOKENS | InterestKinds::QUERYABLES,
+            ] {
+                let ask = InterestAsk {
+                    kinds,
+                    current,
+                    ..TOKENS_AGAIN
+                };
+                assert_eq!(read(id, ask), (false, current, false), "{ask:?}");
+            }
+        }
+        let stands = InterestAsk::tokens(true, false);
+        assert_eq!(read(6, stands), (false, true, false));
+        let (again, asks, _) = read(id, stands);
+        assert!(!again && asks);
     }
 
     /// The MODE axis is independent of the kind axis, and all three non-Final

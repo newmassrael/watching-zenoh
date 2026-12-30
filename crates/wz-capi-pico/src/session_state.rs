@@ -6,9 +6,10 @@
 //! query's Final. Upstream reads only whether a session is closed (`z_session_is_closed`,
 //! `vendor/zenoh-pico/src/api/api.c` @ `bool z_session_is_closed(const z_loaned_session_t *zs)`);
 //! the phases before the open are those of a session `zext_open` left prepared, and the closing
-//! one is that of a close `zext_close` stopped under `ZEXT_CLOSE_STAY_CLOSING`. The capability
-//! `session-state`, off by default; the phase is the engine's (`wz_capi_coop::Session::phase`),
-//! written into a struct the program sized (`crate::sized`).
+//! one is that of a close that waits for a callback, or that `zext_close` stopped under
+//! `ZEXT_CLOSE_STAY_CLOSING`. The capability `session-state`, off by default; the phase is the
+//! engine's (`wz_capi_coop::Session::phase`), written into a struct the program sized
+//! (`crate::sized`).
 
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
 use crate::session::{session_handle, z_loaned_session_t};

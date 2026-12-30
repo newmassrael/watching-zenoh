@@ -5082,6 +5082,22 @@ impl GetBegun {
     }
 }
 
+/// What completes the timestamp stack of each reply of a get as it is admitted, handed as its row is
+/// filled ([`GetSlot::fill`]): of no size in a build whose messages carry no stack, so an engine
+/// built without them fills the row alike beside a crate whose build turned them on here.
+#[derive(Default)]
+pub struct GetArrival {
+    #[cfg(feature = "pubsub-ts-stack")]
+    by: Option<crate::reply_sink::ReplyArrival>,
+}
+
+#[cfg(feature = "pubsub-ts-stack")]
+impl From<Option<crate::reply_sink::ReplyArrival>> for GetArrival {
+    fn from(by: Option<crate::reply_sink::ReplyArrival>) -> Self {
+        Self { by }
+    }
+}
+
 /// A get's row reserved by [`SessionTables::reserve_get`]: its slot, taken and judged, which
 /// [`Self::fill`] writes the get's callback into, once, where the row stays. Dropped unfilled, the
 /// slot is free again and nothing of the get is kept.
@@ -5119,11 +5135,15 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
         expose: bool,
         owner: Option<GetsOwner>,
         links: &[u64],
-        #[cfg(feature = "pubsub-ts-stack")] arrival: Option<crate::reply_sink::ReplyArrival>,
+        arrival: GetArrival,
     ) -> (GetBegun, &'a PendingGet<F, P>) {
         use crate::get_legs::LegColumn;
         let mut owed: F::GetLegs = Default::default();
         owed.owe_links(links);
+        let GetArrival {
+            #[cfg(feature = "pubsub-ts-stack")]
+            by,
+        } = arrival;
         let (_, row) = self.vacant.insert(GetRow {
             gate: self.gate,
             mode: self.ask.mode,
@@ -5143,7 +5163,7 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
             #[cfg(feature = "addressed-gets")]
             answerer: None,
             #[cfg(feature = "pubsub-ts-stack")]
-            arrival,
+            arrival: by,
             owner,
             callback: Latched::new(callback),
         });
@@ -8963,14 +8983,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         match self.reserve_get(&ask) {
             // The tables' own get hands nothing itself, so no timestamp is shown to it.
             Ok(slot) => Ok(slot
-                .fill(
-                    callback,
-                    false,
-                    None,
-                    &[],
-                    #[cfg(feature = "pubsub-ts-stack")]
-                    None,
-                )
+                .fill(callback, false, None, &[], GetArrival::default())
                 .0),
             Err(why) => Err(Refused::new(why, callback)),
         }

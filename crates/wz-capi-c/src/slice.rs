@@ -16,16 +16,34 @@
 
 use crate::abi::{z_loaned_slice_t, z_moved_slice_t, z_owned_slice_t, z_view_slice_t, Handle};
 use crate::ffi::{guard_val, guarded};
-use crate::result::Z_OK;
+use crate::result::{Z_EINVAL, Z_OK};
+use wz_session_core::bounded::{heap_box, heap_copy, CapacityFull};
 
-/// Build an OWNED slice from bytes, taking a copy the caller then owns.
-pub(crate) fn owned_slice_from(bytes: &[u8]) -> z_owned_slice_t {
-    let boxed = Box::new(bytes.to_vec());
-    let ptr = boxed.as_ptr();
-    z_owned_slice_t {
+/// Build an OWNED slice from bytes, taking a copy the caller then owns, or `None` where the heap
+/// has no room for it. A slice of no bytes holds nothing of the heap: it points at the empty run
+/// of the program itself, so it reads as present, and its drop frees nothing.
+pub(crate) fn owned_slice_from(bytes: &[u8]) -> Option<z_owned_slice_t> {
+    if bytes.is_empty() {
+        return Some(empty_slice());
+    }
+    let copy = heap_copy(bytes)?;
+    let (ptr, len) = (copy.as_ptr(), copy.len());
+    let held = heap_box(|| copy).ok()?;
+    Some(z_owned_slice_t {
         ptr,
-        len: boxed.len(),
-        owned: Box::into_raw(boxed) as Handle,
+        len,
+        owned: Box::into_raw(held) as Handle,
+        _pad: 0,
+    })
+}
+
+/// The owned slice of no bytes ([`owned_slice_from`]).
+fn empty_slice() -> z_owned_slice_t {
+    let none: &'static [u8] = &[];
+    z_owned_slice_t {
+        ptr: none.as_ptr(),
+        len: 0,
+        owned: std::ptr::null_mut(),
         _pad: 0,
     }
 }
@@ -179,7 +197,7 @@ pub(crate) fn null_slice() -> z_owned_slice_t {
 pub unsafe extern "C" fn z_slice_empty(this_: *mut z_owned_slice_t) {
     if !this_.is_null() {
         // SAFETY: the caller's contract.
-        unsafe { *this_ = owned_slice_from(&[]) };
+        unsafe { *this_ = empty_slice() };
     }
 }
 
@@ -213,29 +231,37 @@ pub(crate) unsafe fn loaned_slice_bytes<'a>(this_: *const z_loaned_slice_t) -> O
 /// argument applies: a `z_moved_*` parameter is consumed on every path, so a READ
 /// would leave the caller's owned value non-null and leak its buffer.
 ///
-/// A VIEW slice reaching here has a null `owned` slot, so its bytes are copied
-/// and nothing is freed — the borrow was never this crate's to release.
+/// The bytes of a slice this crate minted are the ones it lay in. A slice that only
+/// lends them has a null `owned` slot, so its bytes are copied and nothing is freed — the
+/// borrow was never this crate's to release — and a heap with no room for the copy is the
+/// refusal, the slice taken all the same.
 ///
 /// # Safety
 /// `moved` must be null, or a valid, writable moved slice.
-pub(crate) unsafe fn take_moved_slice(moved: *mut z_moved_slice_t) -> Option<Vec<u8>> {
+pub(crate) unsafe fn take_moved_slice(
+    moved: *mut z_moved_slice_t,
+) -> Result<Option<Vec<u8>>, CapacityFull<()>> {
     // SAFETY: the caller's contract.
-    let z_owned_slice_t {
+    let Some(z_owned_slice_t {
         ptr, len, owned, ..
-    } = unsafe { crate::abi::take(moved) }?;
+    }) = (unsafe { crate::abi::take(moved) })
+    else {
+        return Ok(None);
+    };
     if ptr.is_null() {
-        return None;
+        return Ok(None);
     }
-    // SAFETY: `ptr`/`len` describe a live buffer per the caller's contract.
-    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
-    if !owned.is_null() {
-        // SAFETY: a live `Box<Vec<u8>>` this crate leaked in `owned_slice_from`.
-        drop(unsafe { Box::from_raw(owned as *mut Vec<u8>) });
+    if owned.is_null() {
+        // SAFETY: `ptr`/`len` describe a live buffer per the caller's contract.
+        let lent = unsafe { std::slice::from_raw_parts(ptr, len) };
+        return heap_copy(lent).map(Some).ok_or(CapacityFull(()));
     }
-    Some(bytes)
+    // SAFETY: a live `Box<Vec<u8>>` this crate leaked in `owned_slice_from`.
+    Ok(Some(*unsafe { Box::from_raw(owned as *mut Vec<u8>) }))
 }
 
-/// Deep-copy a slice (zenoh-c `z_slice_clone`).
+/// Deep-copy a slice (zenoh-c `z_slice_clone`). A heap with no room for the copy leaves the
+/// gravestone.
 ///
 /// # Safety
 /// `dst` must be valid and writable; `this_` must be null or a valid loaned
@@ -252,11 +278,15 @@ pub unsafe extern "C" fn z_slice_clone(dst: *mut z_owned_slice_t, this_: *const 
         let Some(bytes) = (unsafe { slice_bytes(this_) }) else {
             return;
         };
-        unsafe { *dst = owned_slice_from(bytes) };
+        if let Some(copy) = owned_slice_from(bytes) {
+            // SAFETY: the caller's contract — `dst` is writable.
+            unsafe { *dst = copy };
+        }
     });
 }
 
-/// Copy `len` bytes into an owned slice (zenoh-c `z_slice_copy_from_buf`).
+/// Copy `len` bytes into an owned slice (zenoh-c `z_slice_copy_from_buf`). A heap with no room for
+/// the copy is `Z_EINVAL`, the slice left the gravestone.
 ///
 /// # Safety
 /// `this_` must be valid and writable; `start` must be null or point at `len`
@@ -278,7 +308,11 @@ pub unsafe extern "C" fn z_slice_copy_from_buf(
         }
         // SAFETY: as above — `len` readable bytes.
         let bytes = unsafe { std::slice::from_raw_parts(start, len) };
-        unsafe { *this_ = owned_slice_from(bytes) };
+        let Some(copy) = owned_slice_from(bytes) else {
+            return Z_EINVAL;
+        };
+        // SAFETY: the caller's contract — `this_` is writable.
+        unsafe { *this_ = copy };
         Z_OK
     })
 }
@@ -294,7 +328,8 @@ pub unsafe extern "C" fn z_slice_copy_from_buf(
 ///
 /// The deleter runs on EVERY path including the failure ones. Upstream's
 /// ownership transfer is unconditional, so skipping it would leak the caller's
-/// buffer rather than merely diverging.
+/// buffer rather than merely diverging. A heap with no room for the copy is
+/// `Z_EINVAL`, the slice left the gravestone.
 ///
 /// # Safety
 /// `this_` must be valid and writable; `data` must be null or point at `len`
@@ -312,7 +347,9 @@ pub unsafe extern "C" fn z_slice_from_buf(
         None
     } else {
         // SAFETY: the caller's contract — `len` readable bytes at `data`.
-        Some(unsafe { std::slice::from_raw_parts(data, len) }.to_vec())
+        Some(owned_slice_from(unsafe {
+            std::slice::from_raw_parts(data, len)
+        }))
     };
     // The transfer is unconditional upstream, so the deleter runs before any
     // early return below.
@@ -329,7 +366,11 @@ pub unsafe extern "C" fn z_slice_from_buf(
         let Some(copied) = copied else {
             return crate::result::Z_ENULL;
         };
-        unsafe { *this_ = owned_slice_from(&copied) };
+        let Some(copy) = copied else {
+            return Z_EINVAL;
+        };
+        // SAFETY: the caller's contract — `this_` is writable.
+        unsafe { *this_ = copy };
         Z_OK
     })
 }
@@ -402,7 +443,7 @@ mod tests {
     #[test]
     fn owned_and_view_slices_read_the_same_through_one_loaned_shape() {
         let src = [1u8, 2, 3, 4];
-        let owned = owned_slice_from(&src);
+        let owned = owned_slice_from(&src).expect("room for four bytes");
         let view = view_slice_over(&src);
         // SAFETY: both values are live locals this test just built.
         unsafe {

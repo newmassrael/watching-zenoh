@@ -88,26 +88,30 @@ fn payload_of_reply(reply: &ReplyRef<'_>) -> ZBytes {
 /// itself when it is one, and otherwise, when the configuration asks for the implicit
 /// optimisation of the message (`promotion`: the promoter and the kind of the message), a copy
 /// in the provider of a large payload that some peer could read (`peer_shares_memory`, asked
-/// only then). `None` is a message sent as its bytes.
+/// only then). A payload that is a buffer goes into the handle, so that the message holds no
+/// reference to it beside; the payload given back is a message sent as its bytes.
 #[cfg(all(feature = "shared-memory", wz_engine))]
 pub(super) fn shm_buffer_of(
-    payload: &ZBytes,
+    payload: ZBytes,
     #[cfg(feature = "unstable")] promotion: Option<(
         &crate::api::shm::transport::Promoter,
         zenoh_config::DataMessage,
     )>,
     peer_shares_memory: impl FnOnce() -> bool,
-) -> Option<wz_session_core::extshm::ShmSendHandle> {
-    if let Some(handle) = crate::api::shm::transport::send_handle_of(payload) {
-        return Some(handle);
-    }
+) -> Result<wz_session_core::extshm::ShmSendHandle, ZBytes> {
+    let payload = match crate::api::shm::transport::send_handle_of(payload) {
+        Ok(handle) => return Ok(handle),
+        Err(payload) => payload,
+    };
     #[cfg(feature = "unstable")]
     if let Some((promoter, message)) = promotion {
-        return promoter.promote(message, payload, peer_shares_memory);
+        if let Some(copy) = promoter.promote(message, &payload, peer_shares_memory) {
+            return Ok(copy);
+        }
     }
     #[cfg(not(feature = "unstable"))]
     let _ = peer_shares_memory;
-    None
+    Err(payload)
 }
 
 /// The implicit optimisation of the replies of a queryable: the promoter the configuration
@@ -149,7 +153,9 @@ impl ReplyPromotion {
     }
 }
 
-/// [`shm_buffer_of`] for a reply whose payload is `payload`, promoted as `promotion` says.
+/// [`shm_buffer_of`] for a reply whose payload is `payload`, promoted as `promotion` says: the
+/// engine lends an answer to every leg it goes to, so the reply keeps its reference beside the
+/// handle's.
 #[cfg(all(feature = "shared-memory", wz_engine))]
 fn reply_buffer(
     payload: &ZBytes,
@@ -158,17 +164,19 @@ fn reply_buffer(
     #[cfg(feature = "unstable")]
     if let Some(promotion) = promotion {
         return shm_buffer_of(
-            payload,
+            payload.clone(),
             Some((&*promotion.promoter, zenoh_config::DataMessage::Reply)),
             &*promotion.peer_shares_memory,
-        );
+        )
+        .ok();
     }
     shm_buffer_of(
-        payload,
+        payload.clone(),
         #[cfg(feature = "unstable")]
         None,
         || false,
     )
+    .ok()
 }
 
 /// The value of a query the engine hands up, as [`payload_of_sample`](super::port_glue::payload_of_sample) reads a sample's: the
@@ -706,13 +714,14 @@ pub(super) fn asked_of(
     // configuration asks to be optimised goes from a copy in the provider, whose bytes a
     // queryable of the session itself is handed.
     #[cfg(all(feature = "shared-memory", wz_engine))]
-    let shm_value = value.as_ref().and_then(|(payload, _)| {
+    let shm_value = value.and_then(|(payload, _)| {
         shm_buffer_of(
             payload,
             #[cfg(feature = "unstable")]
             shm_promoter.map(|promoter| (promoter, zenoh_config::DataMessage::Query)),
             peer_shares_memory,
         )
+        .ok()
     });
     Ok(Asked {
         key,

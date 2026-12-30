@@ -115,6 +115,12 @@ mod models {
 
     use super::streams::{Answers, Handed, Streams};
 
+    mod close_awaited;
+    #[cfg(all(feature = "config-limits", feature = "reader-never-waits"))]
+    mod overlapping_sends;
+    #[cfg(feature = "config-limits")]
+    mod shared_session;
+
     /// The search every scenario here runs under: every schedule that switches away from a thread
     /// that could go on at most once, then runs drawn by PCT's priorities for the faults that need
     /// more orderings than one, from one seed, so each run is the same on every host.
@@ -199,16 +205,27 @@ mod models {
         key: u8,
         state: impl FnOnce(&mut z_owned_config_t),
     ) -> z_owned_session_t {
+        // SAFETY: the caller's.
+        unsafe { open_at(streams, key, Streams::LOCATOR, state) }
+    }
+
+    /// [`open_with`], `locator` under `key` in place of the streams' own.
+    ///
+    /// # Safety
+    /// As [`open`].
+    #[cfg(feature = "link-tcp")]
+    unsafe fn open_at(
+        streams: &Arc<Streams>,
+        key: u8,
+        locator: &CStr,
+        state: impl FnOnce(&mut z_owned_config_t),
+    ) -> z_owned_session_t {
         // SAFETY: each object is the test's own, made here before it is used.
         unsafe {
             let mut config: z_owned_config_t = std::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
             assert_eq!(
-                zp_config_insert(
-                    z_config_loan_mut(&mut config),
-                    key,
-                    Streams::LOCATOR.as_ptr()
-                ),
+                zp_config_insert(z_config_loan_mut(&mut config), key, locator.as_ptr()),
                 Z_OK
             );
             state(&mut config);
@@ -526,10 +543,8 @@ mod models {
     /// What a probe's callback reads and writes. It is leaked, so a delivery after the closure's
     /// drop would read it still and be counted instead of reading freed memory.
     struct Probe {
-        plane: Plane,
         handle: *mut c_void,
-        /// Whether the callback undeclares; a calibration's does not.
-        undeclares: bool,
+        inside: Inside,
         /// Set once the declare has written the handle: a delivery before it, which the declare
         /// may make, finds no handle to undeclare and is not the probe's.
         published: AtomicBool,
@@ -541,10 +556,40 @@ mod models {
         drops: AtomicUsize,
         /// The thread the callback ran on, by the number `wz_host_sync::current_thread` gives it.
         dispatcher: AtomicUsize,
+        /// Whether a callback that waits for its session's close read the session closed.
+        read_closed: AtomicBool,
     }
 
-    /// A delivery to a probe's callback: the first after the handle is written undeclares the
-    /// entity from inside the call, each after it is counted.
+    /// What a probe's first call does inside.
+    #[derive(Clone, Copy)]
+    enum Inside {
+        /// Nothing: a calibration's.
+        Nothing,
+        /// Undeclares the plane's own entity.
+        Undeclares(Plane),
+        /// Goes on until the session reads closed.
+        AwaitsClose(*const z_owned_session_t),
+    }
+
+    impl Probe {
+        /// A probe of the entity whose handle is `handle`, leaked.
+        fn leaked(handle: *mut c_void, inside: Inside) -> &'static Self {
+            Box::leak(Box::new(Self {
+                handle,
+                inside,
+                published: AtomicBool::new(false),
+                entered: AtomicBool::new(false),
+                returned: AtomicBool::new(false),
+                after: AtomicUsize::new(0),
+                drops: AtomicUsize::new(0),
+                dispatcher: AtomicUsize::new(0),
+                read_closed: AtomicBool::new(false),
+            }))
+        }
+    }
+
+    /// A delivery to a probe's callback: the first after the handle is written does what the probe
+    /// says inside the call ([`Inside`]), each after it is counted.
     ///
     /// # Safety
     /// `context` is a probe's.
@@ -561,9 +606,15 @@ mod models {
         probe
             .dispatcher
             .store(wz_host_sync::current_thread(), Ordering::SeqCst);
-        if probe.undeclares {
+        match probe.inside {
+            Inside::Nothing => {}
             // SAFETY: the handle is the plane's, written by its declare.
-            unsafe { probe.plane.undeclare(probe.handle) };
+            Inside::Undeclares(plane) => unsafe { plane.undeclare(probe.handle) },
+            Inside::AwaitsClose(session) => {
+                // SAFETY: the session's place outlives every call of the probe's.
+                let closed = until(|| unsafe { z_session_is_closed(z_session_loan(session)) });
+                probe.read_closed.store(closed, Ordering::SeqCst);
+            }
         }
         probe.returned.store(true, Ordering::SeqCst);
     }
@@ -601,17 +652,12 @@ mod models {
         unsafe {
             let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
             let dialler = open(&streams, Z_CONFIG_CONNECT_KEY);
-            let probe: &'static Probe = Box::leak(Box::new(Probe {
-                plane,
-                handle: plane.handle(),
-                undeclares,
-                published: AtomicBool::new(false),
-                entered: AtomicBool::new(false),
-                returned: AtomicBool::new(false),
-                after: AtomicUsize::new(0),
-                drops: AtomicUsize::new(0),
-                dispatcher: AtomicUsize::new(0),
-            }));
+            let inside = if undeclares {
+                Inside::Undeclares(plane)
+            } else {
+                Inside::Nothing
+            };
+            let probe = Probe::leaked(plane.handle(), inside);
             plane.declare(&dialler, probe);
             probe.published.store(true, Ordering::SeqCst);
             assert!(
@@ -2095,10 +2141,10 @@ mod models {
 
     /// A session's put and a publisher's put made once the session's close has begun are refused
     /// as on the closed session, though the close still waits for the read task, whose callback
-    /// makes them, before it marks the session closed, in every schedule of the close against the
+    /// makes them, before it ends the session, in every schedule of the close against the
     /// callback. The CONTROL is the session's put before the close, sent. Turned red by a door that
-    /// reads the session closed only once its close has ended (`life_refusal` reading
-    /// `Session::is_closed`), which sends a callback's put on the link the close has not ended.
+    /// reads the session closed only once it ended (`life_refusal` reading
+    /// `Session::has_ended`), which sends a callback's put on the link the close has not ended.
     #[test]
     fn a_write_made_once_the_close_has_begun_is_refused_as_on_a_closed_session() {
         model::check_with(SEARCH, || {

@@ -3081,6 +3081,8 @@ mod tests {
     extern crate std;
 
     use super::*;
+    #[cfg(feature = "app-link-lend")]
+    use crate::session_drive::WalkedBy;
     use crate::session_drive::{HeldDial, LinkBody, OpenedLink, WakePlace};
     use alloc::boxed::Box;
     use alloc::sync::Arc;
@@ -5767,10 +5769,16 @@ mod tests {
         stack.receive(&framed(&[1; 9]));
         let first = link.pump().next_unit().expect("a batch came in");
         stack.receive(&framed(&[2; 9]));
-        let second = link.pump().unit_after(first).expect("the second is held");
+        let second = link
+            .pump()
+            .unit_after(first, WalkedBy::READER)
+            .expect("the second is held");
         // SAFETY: the link stands, and the unit is over below.
         assert_eq!(unsafe { second.bytes() }, [2; 9]);
-        assert_eq!(link.pump().unit_after(second).err(), Some(false));
+        assert_eq!(
+            link.pump().unit_after(second, WalkedBy::READER).err(),
+            Some(false)
+        );
         assert!(!link.pump().holds_input());
         stack.receive(&framed(&[3; 9]));
         assert!(link.pump().holds_input(), "marked behind the let go");
@@ -5815,7 +5823,7 @@ mod tests {
                     copied += 1;
                 }
                 read += 1;
-                next = match link.pump().unit_after(unit) {
+                next = match link.pump().unit_after(unit, WalkedBy::READER) {
                     Ok(unit) => Some(unit),
                     Err(more) => {
                         assert_eq!(more, link.pump().holds_input(), "after {read}");

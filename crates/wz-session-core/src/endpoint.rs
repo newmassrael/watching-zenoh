@@ -238,24 +238,10 @@ impl<'a> EndpointView<'a> {
     /// judges an endpoint and for the engine's reader of the socket address it names, so the two
     /// take the same texts. An IPv4 address or a name in brackets is read as it is without them, as
     /// zenoh-pico takes them off. The host is cut from its port by the image's one cut
-    /// ([`crate::address_text::cut_host_port`]); out of line, where inlined each reader carried
-    /// the port's rule.
-    #[inline(never)]
+    /// ([`crate::address_text::cut_host_port`]).
+    #[inline]
     pub fn address_parts(&self) -> Option<(&'a str, bool, u16)> {
-        let address = self.address;
-        let (host, bracketed, written) = cut_host_port(address.as_bytes())?;
-        // The host opens the address, or the byte after its bracket.
-        let from = usize::from(bracketed);
-        let host = address.get(from..from.wrapping_add(host.len()))?;
-        let digits = if PairRule::OF_THE_BUILD.is_pico() {
-            past_strtouls_lead(written)
-        } else {
-            written
-        };
-        let port = read_port(digits)?;
-        let bracketed = bracketed && host.as_bytes().contains(&b':');
-        (!host.is_empty() && (port != 0 || digits.len() == written.len()))
-            .then_some((host, bracketed, port))
+        address_parts(self.address)
     }
 
     /// The text the endpoint read is written back as: its locator, its metadata after a `?` and
@@ -269,6 +255,25 @@ impl<'a> EndpointView<'a> {
             config: ConfigText::Span(self.config),
         }
     }
+}
+
+/// [`EndpointView::address_parts`] of `address`, for a reader that cut it out of its endpoint itself.
+// Out of line, where inlined each reader carried the port's rule.
+#[inline(never)]
+pub fn address_parts(address: &str) -> Option<(&str, bool, u16)> {
+    let (host, bracketed, written) = cut_host_port(address.as_bytes())?;
+    // The host opens the address, or the byte after its bracket.
+    let from = usize::from(bracketed);
+    let host = address.get(from..from.wrapping_add(host.len()))?;
+    let digits = if PairRule::OF_THE_BUILD.is_pico() {
+        past_strtouls_lead(written)
+    } else {
+        written
+    };
+    let port = read_port(digits)?;
+    let bracketed = bracketed && host.as_bytes().contains(&b':');
+    (!host.is_empty() && (port != 0 || digits.len() == written.len()))
+        .then_some((host, bracketed, port))
 }
 
 /// `written` past what `strtoul` reads before a number's digits: C's white space, then a `+`. A `-`
@@ -969,6 +974,7 @@ mod tests {
             "tcp/127.0.0.256:7447",
             "tcp/[127.0.0.256]:7447",
             "tcp/[fe80::1%]:7447",
+            "tcp/a/b:7447",
             "no-scheme",
             "",
         ] {

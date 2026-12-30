@@ -1,0 +1,90 @@
+{
+  "v": 1,
+  "models": [
+    {
+      "module": "PortWaits",
+      "decision": "how the threads of a session wait on Windows: the reader alone takes what arrives off the session's completion port, and room is told by one event the puts and the reader share: a design, of which no build holds any code; docs/formal/port-waits/README.md",
+      "parts": {
+        "ReaderAlone": "TRUE",
+        "OneLeads": "TRUE",
+        "ClearFirst": "TRUE",
+        "FollowerLooks": "TRUE",
+        "HandOn": "TRUE",
+        "TieFirst": "TRUE",
+        "ReaderClears": "TRUE",
+        "RingFirst": "TRUE"
+      },
+      "progress": [
+        "RoomGoesOn",
+        "InputTaken",
+        "ReaderSends"
+      ],
+      "runs": [
+        {
+          "config": "PortWaits.cfg",
+          "expect": "holds",
+          "states": 67498
+        },
+        {
+          "config": "PortWaits_three.cfg",
+          "expect": "holds",
+          "states": 924669
+        },
+        {
+          "config": "PortWaits_without_fairness.cfg",
+          "expect": "violates",
+          "property": "InputTaken",
+          "against": "the fairness of LiveSpec"
+        },
+        {
+          "config": "PortWaits_without_reader_alone.cfg",
+          "expect": "violates",
+          "invariant": "NobodyBetween",
+          "without": "ReaderAlone"
+        },
+        {
+          "config": "PortWaits_without_one_leads.cfg",
+          "expect": "violates",
+          "invariant": "RoomSeen",
+          "without": "OneLeads"
+        },
+        {
+          "config": "PortWaits_without_clear_first.cfg",
+          "expect": "violates",
+          "invariant": "RoomSeen",
+          "without": "ClearFirst"
+        },
+        {
+          "config": "PortWaits_without_follower_looks.cfg",
+          "expect": "violates",
+          "invariant": "RoomSeen",
+          "without": "FollowerLooks"
+        },
+        {
+          "config": "PortWaits_without_hand_on.cfg",
+          "expect": "violates",
+          "invariant": "RoomSeen",
+          "without": "HandOn"
+        },
+        {
+          "config": "PortWaits_without_tie_first.cfg",
+          "expect": "violates",
+          "invariant": "ReaderRoomSeen",
+          "without": "TieFirst"
+        },
+        {
+          "config": "PortWaits_without_reader_clears.cfg",
+          "expect": "violates",
+          "invariant": "Quiet",
+          "without": "ReaderClears"
+        },
+        {
+          "config": "PortWaits_without_ring_first.cfg",
+          "expect": "violates",
+          "invariant": "RoomSeen",
+          "without": "RingFirst"
+        }
+      ]
+    }
+  ]
+}

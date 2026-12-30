@@ -510,7 +510,11 @@ fn what_a_client_was_told_goes_with_the_entity_whatever_it_undeclared() {
                     .any(|(asked, _)| *asked == Some(LAST)));
             }
             assert_eq!(ids(), before, "{case}: by the ids it holds");
-            assert_eq!(kind.gone(&client), [], "{case}: while it stands");
+            assert_eq!(
+                kind.gone(&client),
+                [] as [u64; 0],
+                "{case}: while it stands"
+            );
             listener.undeclare_entity(row);
             sim.turns_to_rest();
             let mut gone = kind.gone(&client);
@@ -631,23 +635,26 @@ fn a_subscriber_told_for_a_plain_interest_goes_from_the_client_past_its_end() {
                 listener.undeclare_entity(row);
                 sim.turns_to_rest();
             }
-            assert_eq!(held(), [], "{case}: gone with them");
+            assert_eq!(held(), [] as [u64; 0], "{case}: gone with them");
             for id in [BESIDE, NEXT] {
                 end(id);
             }
             let later = subscribe(&listener, "live/a");
             sim.turns_to_rest();
-            assert_eq!(held(), [], "{case}: asked for by none");
+            assert_eq!(held(), [] as [u64; 0], "{case}: asked for by none");
             listener.undeclare_entity(later);
             sim.turns_to_rest();
-            assert_eq!(held(), [], "{case}");
+            assert_eq!(held(), [] as [u64; 0], "{case}");
 
             ask(QUERIER, InterestKinds::QUERYABLES, "live/a");
             let row = hold_queryable(&listener, "live/**");
             let id = wire_id(&listener, row);
             sim.turns_to_rest();
             end(QUERIER);
-            assert_eq!(client.seen(|s| s.undeclared_queryables.clone()), []);
+            assert_eq!(
+                client.seen(|s| s.undeclared_queryables.clone()),
+                [] as [u64; 0]
+            );
             listener.undeclare_entity(row);
             sim.turns_to_rest();
             assert_eq!(client.seen(|s| s.undeclared_queryables.clone()), [id]);
@@ -714,7 +721,7 @@ fn what_an_asker_that_says_no_end_was_told_goes_once_with_the_entities() {
                 .collect();
             assert_eq!(answered.len(), usize::from(asks), "CONTROL: {case}");
             assert_eq!(answered.contains(&own[0]), asks && !of_a_client, "{case}");
-            assert_eq!(kind.gone(&asker), [], "CONTROL: {case}");
+            assert_eq!(kind.gone(&asker), [] as [u64; 0], "CONTROL: {case}");
             for row in rows {
                 listener.undeclare_entity(row);
             }
@@ -2166,8 +2173,8 @@ fn a_listener_that_keeps_fewer_interests_than_asked_says_so_once() {
 
 /// A client that asks more Interests than the session has rows for leaves every other client the
 /// rows kept for it: each publisher of the second is told as one subscriber on all their keys comes,
-/// though the first took every row the peers share, some of whose publishers are left without one,
-/// their filters open before it. Turned red by a pool whose rows past those kept for each peer are any peer's to the last.
+/// though the first took all it may of the rows the peers share, some of whose publishers are left
+/// without one, their filters open before it. Turned red by a pool whose rows past those kept for each peer are any peer's to the last.
 #[cfg(feature = "interest-answer")]
 #[test]
 fn a_client_that_asks_many_leaves_the_others_the_rows_they_are_kept() {
@@ -2915,7 +2922,11 @@ fn a_link_lost_amid_a_paced_answer_leaves_the_next_none_of_it() {
                 told.ids(AskedKind::Queryable),
                 "seed {seed:#x}, {over:?}"
             );
-            assert_eq!(told.answered(AskedKind::Token, 7), [], "seed {seed:#x}");
+            assert_eq!(
+                told.answered(AskedKind::Token, 7),
+                [] as [u64; 0],
+                "seed {seed:#x}"
+            );
         }
     });
 }

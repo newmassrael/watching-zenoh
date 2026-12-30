@@ -465,8 +465,9 @@ fn a_put_behind_a_wait_on_a_peer_that_stopped_is_lost_there_alone_and_counted() 
 /// A put behind another send's wait for the room of a peer that rests for a moment and reads on is
 /// sent where it waits behind it, within its one wait, and what is put after it too. CONTROL: where it
 /// is dropped there at once its caller is not held, and it is lost on that link, counted there, and
-/// reaches the other peer. Turned red by a put dropped behind a wait whatever its queue states, or by
-/// a drop there that no link counts.
+/// reaches the other peer. The two are the values of the `tx-held-wait` policy (cell `z_put 0
+/// scene-behind-a-send-that-waits`). Turned red by a put dropped behind a wait whatever its queue
+/// states, or by a drop there that no link counts.
 #[cfg(wz_behind_waiters)]
 #[test]
 fn a_put_behind_a_wait_on_a_peer_that_reads_on_is_lost_only_where_it_does_not_wait() {
@@ -704,7 +705,7 @@ fn a_peer_that_stopped_costs_the_other_and_the_own_subscriber_no_put() {
 #[test]
 fn the_prepared_puts_of_a_session_whose_one_peer_stopped_answer_as_its_policy_says() {
     use super::DoorPut;
-    use wz_capi_port::{FilterPlane, FilteredPut, FilteredWrite};
+    use wz_capi_port::{FilterPlane, FilteredPut, FilteredWrite, SessionApi as _};
     use wz_session_core::publish_options::{QosLevels, WriteOwn};
 
     const KEY: &str = "demo/rests";

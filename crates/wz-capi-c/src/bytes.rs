@@ -14,10 +14,11 @@ use std::ffi::{c_char, c_int, c_void, CStr};
 
 use crate::abi::{z_loaned_bytes_t, z_moved_bytes_t, z_owned_bytes_t, z_owned_string_t, Handle};
 use crate::ffi::guarded;
-#[cfg(feature = "serialize-quota")]
-use crate::result::Z_EIO;
-use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
-use wz_session_core::bounded::heap_copy;
+use crate::result::{ZResult, Z_EINVAL, Z_EIO, Z_ENULL, Z_EPARSE, Z_OK};
+use wz_session_core::bounded::{
+    heap_box, heap_copy, heap_rows, push_heap_bytes, push_heap_row, CapacityFull,
+};
+use wz_session_core::kept::Shared;
 use wz_session_core::serde_format::{Quota, QuotaExceeded, Sink};
 
 /// The owned payload behind a bytes handle.
@@ -33,8 +34,10 @@ use wz_session_core::serde_format::{Quota, QuotaExceeded, Sink};
 ///
 /// wz keeps the payload CONTIGUOUS (every wire path wants one run of bytes) and
 /// records the slice boundaries as END offsets alongside it. `bounds` is empty
-/// exactly when the payload is, matching upstream's zero-slice empty value;
-/// otherwise its last element is `payload.len()`.
+/// where the payload is, matching upstream's zero-slice empty value, and where the
+/// payload arrived as several slices kept apart, which name their own boundaries;
+/// otherwise its last element is `payload.len()`. A reader asks [`Self::slice`] and
+/// [`Self::slice_count`], which answer for all three.
 pub(crate) struct BytesState {
     pub(crate) payload: Payload,
     pub(crate) bounds: Bounds,
@@ -42,7 +45,7 @@ pub(crate) struct BytesState {
     /// ([`Self::share`]) and kept, so the second clone and every later one is a reference
     /// count. A payload is immutable once built, which is what makes the cache a copy that can
     /// never go stale; `Self::reset`, the one thing that replaces a payload, drops it.
-    share: wz_host_sync::OnceLock<std::sync::Arc<Vec<u8>>>,
+    share: wz_host_sync::OnceLock<Shared<Vec<u8>>>,
     /// The `z_loaned_shm_t` this payload answers `z_bytes_as_loaned_shm` with, made the
     /// first time it is asked and kept for as long as the payload lives, because
     /// the loan is a pointer the caller holds (R3052). `None` inside is a payload
@@ -73,14 +76,14 @@ pub(crate) enum Payload {
     /// cloning a payload (which `z_bytes_clone` is for, and a put consumes) is a reference
     /// and not a copy, as upstream's `ZBytes` clone is. Immutable, like every payload once
     /// built; the last holder frees it.
-    Counted(std::sync::Arc<Vec<u8>>),
+    Counted(Shared<Vec<u8>>),
     /// What a session received: a reference to the storage its link read it into.
     Shared(wz_session_core::link::RxBytes),
     /// A buffer the CALLER owns, left where they put it: the payload `z_bytes_from_buf` and
     /// `z_bytes_from_str` build. The caller's deleter runs when the last holder lets go of
     /// it, not when the payload is made, which is what zenoh-c does and what a program that
     /// counts its deleter's calls (`z_api_payload_test`) reads.
-    External(std::sync::Arc<ExternalBuf>),
+    External(Shared<ExternalBuf>),
     /// A chunk of a provider of THIS process, kept as the chunk (R3059): the payload a
     /// program builds from a buffer with `z_bytes_from_shm`. It reads as its bytes like
     /// any other, and a put of it sends the chunk's descriptor to a peer that negotiated
@@ -142,6 +145,22 @@ impl ExternalBuf {
     }
 }
 
+/// `run` for the length of one callback: lent where it lies in one slice, and copied together, its
+/// room asked of the heap, where it lies in several, `None` when the heap has none.
+///
+/// # Safety
+/// The holder lets the payload go before `run`'s borrow ends.
+#[cfg(feature = "query")]
+pub(crate) unsafe fn lent_run(run: &wz_session_core::byte_run::ReplyRun<'_>) -> Option<Payload> {
+    if let Some(bytes) = run.flat() {
+        // SAFETY: the caller's contract.
+        return Some(Payload::Lent(unsafe { LentBytes::of(bytes) }));
+    }
+    let mut joined = wz_session_core::byte_cells::zeroed_bytes(run.len())?;
+    run.copy_into(&mut joined);
+    Some(Payload::Owned(joined))
+}
+
 /// Bytes lent for the length of one callback: their address and their length, which the lender
 /// keeps readable until the call returns and the marshal that holds this lets it go
 /// (`crate::sample::MarshalCache`). Not `Clone`: a copy of the pointer would outlive the call.
@@ -173,24 +192,6 @@ impl LentBytes {
     pub(crate) fn as_slice(&self) -> &[u8] {
         // SAFETY: `of`'s contract: the bytes are readable while this value is.
         unsafe { std::slice::from_raw_parts(self.at, self.len) }
-    }
-}
-
-/// A lent payload is copied, never its pointer: the copy may outlive the call.
-impl Clone for Payload {
-    fn clone(&self) -> Self {
-        match self {
-            Payload::Owned(bytes) => Payload::Owned(bytes.clone()),
-            Payload::Lent(bytes) => Payload::Owned(bytes.as_slice().to_vec()),
-            Payload::Counted(bytes) => Payload::Counted(bytes.clone()),
-            Payload::Shared(bytes) => Payload::Shared(bytes.clone()),
-            Payload::External(buf) => Payload::External(buf.clone()),
-            #[cfg(all(
-                feature = "zenoh-c-shared-memory",
-                not(feature = "zenoh-c-no-unstable-api")
-            ))]
-            Payload::Issued(chunk) => Payload::Issued(chunk.clone()),
-        }
     }
 }
 
@@ -234,33 +235,42 @@ impl From<Vec<u8>> for Payload {
 impl Payload {
     /// This payload for a holder that keeps it past the call it was handed to: bytes of its
     /// own, or lent, copied with their room asked of the heap, and `None` when the heap has
-    /// none; a payload shared by reference, referenced again.
+    /// none; a payload shared by reference, referenced again. A payload is not `Clone`, so no
+    /// copy of one is made that the heap may not refuse.
     pub(crate) fn kept(&self) -> Option<Payload> {
         match self {
             Payload::Owned(bytes) => heap_copy(bytes).map(Payload::Owned),
             Payload::Lent(bytes) => heap_copy(bytes.as_slice()).map(Payload::Owned),
-            other => Some(other.clone()),
-        }
-    }
-
-    /// The bytes as an owned `Vec`: moved out when owned, copied when shared.
-    pub(crate) fn into_vec(self) -> Vec<u8> {
-        match self {
-            Payload::Owned(bytes) => bytes,
-            // Moved out when this is the last holder, copied when others hold it too.
-            Payload::Counted(bytes) => {
-                std::sync::Arc::try_unwrap(bytes).unwrap_or_else(|shared| (*shared).clone())
-            }
-            Payload::Shared(bytes) => bytes.into_vec(),
-            Payload::Lent(bytes) => bytes.as_slice().to_vec(),
-            // Copied out; the buffer's deleter runs when this value (the last holder) drops.
-            Payload::External(buf) => buf.as_slice().to_vec(),
+            Payload::Counted(bytes) => Some(Payload::Counted(bytes.clone())),
+            Payload::Shared(bytes) => Some(Payload::Shared(bytes.clone())),
+            Payload::External(buf) => Some(Payload::External(buf.clone())),
             #[cfg(all(
                 feature = "zenoh-c-shared-memory",
                 not(feature = "zenoh-c-no-unstable-api")
             ))]
-            Payload::Issued(chunk) => chunk.bytes().to_vec(),
+            Payload::Issued(chunk) => Some(Payload::Issued(chunk.clone())),
         }
+    }
+
+    /// How many bytes the payload is, with slices kept apart left apart.
+    fn byte_len(&self) -> usize {
+        match self {
+            Payload::Shared(bytes) => bytes.len(),
+            other => other.len(),
+        }
+    }
+
+    /// The bytes as one run of their own on the heap, or `None` where it has no room for them.
+    /// Slices kept apart are copied one after another and not joined where they are held.
+    fn joined(&self) -> Option<Vec<u8>> {
+        let Payload::Shared(bytes) = self else {
+            return heap_copy(self);
+        };
+        let mut run = heap_rows(bytes.len()).ok()?;
+        for slice in bytes.slices() {
+            push_heap_bytes(&mut run, slice).ok()?;
+        }
+        Some(run)
     }
 }
 
@@ -289,35 +299,12 @@ impl Bounds {
         }
     }
 
-    /// Forget every boundary. A list that grew past one slice keeps its storage.
-    fn clear(&mut self) {
-        match self {
-            Bounds::Many(ends) => ends.clear(),
-            other => *other = Bounds::Empty,
-        }
-    }
-
-    /// Make the boundaries the one slice that ends at `end`, as [`Self::clear`] then
-    /// `Self::push` leave them, in one step: the payload of nearly every message, whose
-    /// bounds were already one slice's, is a store of one number.
+    /// The boundaries of one run of `len` bytes: one slice, or none for no bytes.
     #[inline]
-    fn set_single(&mut self, end: usize) {
-        match self {
-            Bounds::One(slot) => slot[0] = end,
-            Bounds::Many(ends) => {
-                ends.clear();
-                ends.push(end);
-            }
-            Bounds::Empty => *self = Bounds::One([end]),
-        }
-    }
-
-    /// Append the end of the next slice.
-    fn push(&mut self, end: usize) {
-        match self {
-            Bounds::Empty => *self = Bounds::One([end]),
-            Bounds::One([first]) => *self = Bounds::Many(vec![*first, end]),
-            Bounds::Many(ends) => ends.push(end),
+    fn of_run(len: usize) -> Self {
+        match len {
+            0 => Bounds::Empty,
+            end => Bounds::One([end]),
         }
     }
 }
@@ -333,35 +320,25 @@ impl From<Vec<usize>> for Bounds {
 }
 
 impl BytesState {
-    /// A payload that is ONE slice — every constructor except the writer's.
-    pub(crate) fn whole(payload: Vec<u8>) -> Self {
-        Self::of(Payload::Owned(payload))
-    }
-
     /// A payload as it arrived: ONE slice, whatever holds it, unless what holds it is a list of
     /// slices kept apart (R3124), whose boundaries are those slices'.
     pub(crate) fn of(payload: Payload) -> Self {
-        let mut bounds = Bounds::Empty;
-        Self::fill_bounds(&payload, &mut bounds);
+        let bounds = Self::bounds_of(&payload);
         Self::with_bounds(payload, bounds)
     }
 
     /// Replace the payload of a state that is kept from one sample to the next, in place:
-    /// the state [`Self::of`] would build, reusing the boundary list's storage, so a
-    /// subscriber's callback that takes a sample per message allocates none per message.
+    /// the state [`Self::of`] would build, with nothing asked of the heap, so a subscriber's
+    /// callback that takes a sample per message allocates none per message.
     pub(crate) fn reset(&mut self, payload: Payload) {
-        Self::fill_bounds(&payload, &mut self.bounds);
+        self.bounds = Self::bounds_of(&payload);
         self.install(payload);
     }
 
     /// [`Self::reset`] for a payload the caller knows is ONE run of `len` bytes: its boundary
     /// is that number, with no walk of the payload to find it.
     pub(crate) fn reset_single(&mut self, payload: Payload, len: usize) {
-        if len == 0 {
-            self.bounds.clear();
-        } else {
-            self.bounds.set_single(len);
-        }
+        self.bounds = Bounds::of_run(len);
         self.install(payload);
     }
 
@@ -390,7 +367,7 @@ impl BytesState {
     /// is let go too, as `reset` lets it go.
     pub(crate) fn release(&mut self) {
         self.payload = Payload::Owned(Vec::new());
-        self.bounds.clear();
+        self.bounds = Bounds::Empty;
         if self.share.get().is_some() {
             self.share = wz_host_sync::OnceLock::new();
         }
@@ -409,46 +386,33 @@ impl BytesState {
     /// copying an owned payload (the clone of a payload that is then consumed by a put, in a
     /// loop) was an allocation, the bytes, and their release. The first call makes the
     /// shareable copy and keeps it; a payload that is already counted is just referenced.
-    /// `None` for a payload held some other way (received, or a chunk of shared memory),
-    /// which the caller copies as it always did.
+    /// A payload held some other way (received, or a chunk of shared memory) is copied, as one
+    /// slice. `None` where the heap has no room for what the clone needs.
     pub(crate) fn share(&self) -> Option<Payload> {
         match &self.payload {
-            Payload::Owned(bytes) => Some(Payload::Counted(
-                self.share
-                    .get_or_init(|| std::sync::Arc::new(bytes.clone()))
-                    .clone(),
-            )),
-            Payload::Counted(bytes) => Some(Payload::Counted(bytes.clone())),
-            _ => None,
-        }
-    }
-
-    /// The slice boundaries of `payload`, written into `bounds` (emptied first): one per
-    /// slice kept apart, none for an empty payload, one whole otherwise.
-    fn fill_bounds(payload: &Payload, bounds: &mut Bounds) {
-        match payload {
-            Payload::Shared(bytes) => match bytes.single_run_len() {
-                // One run, as nearly every payload is: its one boundary, with no iterator
-                // built and walked for it (an empty run has none).
-                Some(0) => bounds.clear(),
-                Some(len) => bounds.set_single(len),
-                None => {
-                    bounds.clear();
-                    let mut end = 0usize;
-                    for slice in bytes.slices() {
-                        end += slice.len();
-                        bounds.push(end);
-                    }
+            Payload::Owned(bytes) => {
+                if let Some(shared) = self.share.get() {
+                    return Some(Payload::Counted(shared.clone()));
                 }
-            },
-            _ if payload.is_empty() => bounds.clear(),
-            _ => bounds.set_single(payload.len()),
+                let shared = Shared::try_boxed(heap_copy(bytes)?).ok()?;
+                // A clone made at the same time on another thread may have kept its copy first;
+                // this one is then the clone's alone, and holds the same bytes.
+                let _ = self.share.set(shared.clone());
+                Some(Payload::Counted(shared))
+            }
+            Payload::Counted(bytes) => Some(Payload::Counted(bytes.clone())),
+            other => other.joined().map(Payload::Owned),
         }
     }
 
-    /// A payload with its slice boundaries named.
-    pub(crate) fn from_parts(payload: Payload, bounds: Vec<usize>) -> Self {
-        Self::with_bounds(payload, Bounds::from(bounds))
+    /// The slice boundaries of `payload`: none for an empty one, one whole for one run, and
+    /// none for slices kept apart, which are read off the payload itself.
+    fn bounds_of(payload: &Payload) -> Bounds {
+        match payload {
+            // Read off the storage, which joins no slices for it.
+            Payload::Shared(bytes) => bytes.single_run_len().map_or(Bounds::Empty, Bounds::of_run),
+            other => Bounds::of_run(other.len()),
+        }
     }
 
     fn with_bounds(payload: Payload, bounds: Bounds) -> Self {
@@ -464,17 +428,28 @@ impl BytesState {
         }
     }
 
+    /// The slices of a payload that arrived as several kept apart, `None` for every other.
+    fn kept_apart(&self) -> Option<&wz_session_core::link::RxBytes> {
+        match &self.payload {
+            Payload::Shared(bytes) if bytes.slice_count() > 1 => Some(bytes),
+            _ => None,
+        }
+    }
+
+    /// How many slices the payload is: what [`Self::slice`] answers for.
+    pub(crate) fn slice_count(&self) -> usize {
+        self.kept_apart()
+            .map_or(self.bounds.as_slice().len(), |bytes| bytes.slice_count())
+    }
+
     /// The `index`-th slice, or `None` past the end.
     ///
     /// R3124 -- of a payload that arrived as several slices kept apart it is the slice itself,
     /// the page it lies in, as upstream's `z_bytes_slice_iterator` walks the slices of a
     /// `ZBytes`; reading the payload as one run is what joins them.
     pub(crate) fn slice(&self, index: usize) -> Option<&[u8]> {
-        // Only a received payload arrives as slices kept apart.
-        if let Payload::Shared(bytes) = &self.payload {
-            if bytes.slice_count() > 1 {
-                return bytes.slices().nth(index);
-            }
+        if let Some(bytes) = self.kept_apart() {
+            return bytes.slices().nth(index);
         }
         let ends = self.bounds.as_slice();
         let end = *ends.get(index)?;
@@ -537,14 +512,21 @@ thread_local! {
         const { core::cell::Cell::new(None) };
 }
 
+/// Free the box this thread keeps, so the next payload asks the heap for its own.
+#[cfg(test)]
+pub(crate) fn forget_spare_state() {
+    drop(SPARE_STATE.with(core::cell::Cell::take));
+}
+
 impl BytesState {
     /// This state behind a handle: in the box this thread emptied last if there is one, in a
-    /// new one if there is not.
+    /// new one if there is not, and `None` where the heap has no room for one, the payload then
+    /// let go of.
     ///
     /// A box from the slot already holds an empty share and no loan, and a state built by
     /// [`Self::of`] or [`Self::whole`] holds the same, so only the two fields that describe
     /// the payload are written.
-    pub(crate) fn into_handle(self) -> Handle {
+    pub(crate) fn into_handle(self) -> Option<Handle> {
         debug_assert!(
             self.share.get().is_none(),
             "a state is boxed before anything clones it"
@@ -556,9 +538,9 @@ impl BytesState {
                 boxed.bounds = self.bounds;
                 Box::into_raw(boxed)
             }
-            None => Box::into_raw(Box::new(self)),
+            None => Box::into_raw(heap_box(|| self).ok()?),
         };
-        raw as Handle
+        Some(raw as Handle)
     }
 
     /// The payload of a state its consumer reclaimed, the box kept for this thread's next
@@ -581,18 +563,19 @@ impl BytesState {
     }
 }
 
-/// Take the payload out of a MOVED bytes, leaving a gravestone.
+/// Take the payload out of a MOVED bytes, leaving a gravestone, held as it was: a consumer that
+/// reads the bytes copies none.
 ///
 /// `z_put` consumes its payload, so this both reads and invalidates — a
 /// defensive later `z_bytes_drop` on the same value is then a safe no-op.
 ///
 /// # Safety
 /// `moved` must be null or a valid moved bytes whose handle is live.
-pub(crate) unsafe fn take_payload(moved: *mut z_moved_bytes_t) -> Option<Vec<u8>> {
+pub(crate) unsafe fn take_payload(moved: *mut z_moved_bytes_t) -> Option<Payload> {
     // SAFETY: the caller's contract; a live handle is a leaked `Box<BytesState>`.
     unsafe {
         crate::abi::retire(moved, |v| {
-            BytesState::recycle(Box::from_raw(v.handle as *mut BytesState)).into_vec()
+            BytesState::recycle(Box::from_raw(v.handle as *mut BytesState))
         })
     }
 }
@@ -674,8 +657,8 @@ pub(crate) type ValueChunk = Option<wz_session_core::extshm::ShmSendHandle>;
 pub(crate) type ValueChunk = Option<std::convert::Infallible>;
 
 /// Take the VALUE of a query out of a MOVED bytes, leaving a gravestone: the bytes to
-/// carry, or the chunk they are. At most one of the two is `Some`; both are `None` for an
-/// absent value.
+/// carry, held as they were, or the chunk they are. At most one of the two is `Some`; both are
+/// `None` for an absent value.
 ///
 /// The sibling of [`take_outbound`] for the query side, which splits its answer in two
 /// because a query's bytes live in its options and its chunk goes beside them.
@@ -685,11 +668,11 @@ pub(crate) type ValueChunk = Option<std::convert::Infallible>;
 #[cfg(feature = "query")]
 pub(crate) unsafe fn take_query_value(
     moved: *mut z_moved_bytes_t,
-) -> (Option<Vec<u8>>, ValueChunk) {
+) -> (Option<Payload>, ValueChunk) {
     // SAFETY: the caller's contract.
     match unsafe { take_outbound(moved) } {
         None => (None, None),
-        Some(Outbound::Bytes(bytes)) => (Some(bytes.into_vec()), None),
+        Some(Outbound::Bytes(bytes)) => (Some(bytes), None),
         #[cfg(all(
             feature = "zenoh-c-shared-memory",
             not(feature = "zenoh-c-no-unstable-api")
@@ -780,9 +763,7 @@ pub unsafe extern "C" fn z_bytes_from_static_str(
         let Ok(text) = (unsafe { CStr::from_ptr(str_) }).to_str() else {
             return Z_EPARSE;
         };
-        let handle = BytesState::whole(text.as_bytes().to_vec()).into_handle();
-        unsafe { *this_ = z_owned_bytes_t::from_handle(handle) };
-        Z_OK
+        unsafe { install_copy(this_, text.as_bytes()) }
     })
 }
 
@@ -841,15 +822,13 @@ pub unsafe extern "C" fn z_bytes_from_buf(
             if len != 0 {
                 return Z_ENULL;
             }
-            unsafe { install_payload(this_, Vec::new()) };
-            return Z_OK;
+            return unsafe { install_copy(this_, &[]) };
         }
         // SAFETY: the caller's contract — `len` readable bytes at `data`, kept until the
         // deleter has run, which the payload now does.
         let buf = unsafe { ExternalBuf::new(data as *const u8, len, deleter, context) };
         deleter_owned_by_payload = true;
-        unsafe { install_external(this_, buf) };
-        Z_OK
+        unsafe { install_external(this_, buf) }
     });
     if !deleter_owned_by_payload {
         // SAFETY: the caller's contract — the deleter owns `data`.
@@ -878,18 +857,8 @@ pub unsafe extern "C" fn z_bytes_clone(dst: *mut z_owned_bytes_t, this_: *const 
         };
         // An owned payload is cloned by reference (upstream's `ZBytes` clone is one): the
         // bytes are copied once, into the share the source keeps, and every clone after
-        // that is a count. A payload held another way is copied as one slice, as before.
-        // A heap with no room for the copy leaves the gravestone.
-        let state = match source.share() {
-            Some(shared) => BytesState::of(shared),
-            None => match heap_copy(&source.payload) {
-                Some(copy) => BytesState::whole(copy),
-                None => return Z_EINVAL,
-            },
-        };
-        let handle = state.into_handle();
-        unsafe { *dst = z_owned_bytes_t::from_handle(handle) };
-        Z_OK
+        // that is a count. A heap with no room for what the clone needs leaves the gravestone.
+        unsafe { install(dst, source.share()) }
     });
 }
 
@@ -948,7 +917,8 @@ pub unsafe extern "C" fn z_internal_bytes_null(this_: *mut z_owned_bytes_t) {
     }
 }
 
-/// Construct the empty payload (zenoh-c `z_bytes_empty`).
+/// Construct the empty payload (zenoh-c `z_bytes_empty`), or the gravestone where the heap has no
+/// room for its state, as every payload constructor leaves one.
 ///
 /// # Safety
 /// `this_` must be null or valid and writable.
@@ -957,9 +927,8 @@ pub unsafe extern "C" fn z_bytes_empty(this_: *mut z_owned_bytes_t) {
     if this_.is_null() {
         return;
     }
-    let handle = BytesState::whole(Vec::new()).into_handle();
     // SAFETY: the caller's contract.
-    unsafe { *this_ = z_owned_bytes_t::from_handle(handle) };
+    let _ = unsafe { install_copy(this_, &[]) };
 }
 
 /// Copy the payload into an owned string (zenoh-c `z_bytes_to_string`).
@@ -1047,18 +1016,16 @@ pub unsafe extern "C" fn z_bytes_copy_from_buf(
             return Z_ENULL;
         }
         unsafe { *this_ = z_owned_bytes_t::null_value() };
-        let payload = if data.is_null() {
+        let bytes = if data.is_null() {
             if len != 0 {
                 return Z_ENULL;
             }
-            Vec::new()
+            &[]
         } else {
             // SAFETY: the caller's contract — `len` readable bytes at `data`.
-            unsafe { std::slice::from_raw_parts(data, len) }.to_vec()
+            unsafe { std::slice::from_raw_parts(data, len) }
         };
-        let handle = BytesState::whole(payload).into_handle();
-        unsafe { *this_ = z_owned_bytes_t::from_handle(handle) };
-        Z_OK
+        unsafe { install_copy(this_, bytes) }
     })
 }
 
@@ -1070,30 +1037,52 @@ pub unsafe extern "C" fn z_bytes_copy_from_buf(
 // TAKE of a moved owned thing, and the static-buffer variant whose contract wz
 // cannot honour and therefore copies (see the module note).
 
-/// Install `payload` into `this_`, gravestoning it first.
-///
-/// The tail every constructor in this section shares. It exists because the
-/// three-line `Box::into_raw` / `from_handle` sequence was already written out
-/// five times in this file, and six more copies is where one of them ends up
-/// missing the gravestone — which a caller who ignores the return code reads as
-/// a live payload sitting on a stale stack value.
+/// Write `state` as the payload `this_`, the tail of every constructor: `Z_OK`, or, where the heap
+/// had no room for the state or has none for its handle, the gravestone and `Z_EINVAL`, this ABI's
+/// code for a payload it makes nothing of.
 ///
 /// # Safety
-/// `this_` must be non-null, valid and writable.
-unsafe fn install_payload(this_: *mut z_owned_bytes_t, payload: Vec<u8>) {
-    let handle = BytesState::whole(payload).into_handle();
+/// `this_` must be non-null, valid and writable, and what it holds is not owed a drop.
+pub(crate) unsafe fn install_state(
+    this_: *mut z_owned_bytes_t,
+    state: Option<BytesState>,
+) -> ZResult {
+    let (made, code) = match state.and_then(BytesState::into_handle) {
+        Some(handle) => (z_owned_bytes_t::from_handle(handle), Z_OK),
+        None => (z_owned_bytes_t::null_value(), Z_EINVAL),
+    };
     // SAFETY: the caller's contract.
-    unsafe { *this_ = z_owned_bytes_t::from_handle(handle) };
+    unsafe { *this_ = made };
+    code
 }
 
-/// [`install_payload`] for a payload that is the caller's own buffer, kept where it is.
+/// [`install_state`] of a payload held as it is.
 ///
 /// # Safety
-/// `this_` must be non-null, valid and writable.
-unsafe fn install_external(this_: *mut z_owned_bytes_t, buf: ExternalBuf) {
-    let handle = BytesState::of(Payload::External(std::sync::Arc::new(buf))).into_handle();
+/// As [`install_state`].
+pub(crate) unsafe fn install(this_: *mut z_owned_bytes_t, payload: Option<Payload>) -> ZResult {
     // SAFETY: the caller's contract.
-    unsafe { *this_ = z_owned_bytes_t::from_handle(handle) };
+    unsafe { install_state(this_, payload.map(BytesState::of)) }
+}
+
+/// [`install`] of a copy of `bytes`.
+///
+/// # Safety
+/// As [`install_state`].
+unsafe fn install_copy(this_: *mut z_owned_bytes_t, bytes: &[u8]) -> ZResult {
+    // SAFETY: the caller's contract.
+    unsafe { install(this_, heap_copy(bytes).map(Payload::Owned)) }
+}
+
+/// [`install`] of the caller's own buffer, kept where it is: a refusal lets the buffer go, which
+/// runs its deleter.
+///
+/// # Safety
+/// As [`install_state`].
+unsafe fn install_external(this_: *mut z_owned_bytes_t, buf: ExternalBuf) -> ZResult {
+    let kept = Shared::try_boxed(buf).ok().map(Payload::External);
+    // SAFETY: the caller's contract.
+    unsafe { install(this_, kept) }
 }
 
 /// Hand a buffer back to the deleter its owner gave, on a path that built no payload over it.
@@ -1137,8 +1126,7 @@ pub unsafe extern "C" fn z_bytes_copy_from_slice(
         // SAFETY: the caller's contract.
         let bytes = unsafe { crate::slice::loaned_slice_bytes(slice) }.unwrap_or(&[]);
         // SAFETY: `this_` is non-null and writable.
-        unsafe { install_payload(this_, bytes.to_vec()) };
-        Z_OK
+        unsafe { install_copy(this_, bytes) }
     });
 }
 
@@ -1165,8 +1153,7 @@ pub unsafe extern "C" fn z_bytes_copy_from_string(
         // SAFETY: the caller's contract.
         let bytes = unsafe { crate::string::loaned_string_bytes(str_) }.unwrap_or(&[]);
         // SAFETY: `this_` is non-null and writable.
-        unsafe { install_payload(this_, bytes.to_vec()) };
-        Z_OK
+        unsafe { install_copy(this_, bytes) }
     });
 }
 
@@ -1191,9 +1178,11 @@ pub unsafe extern "C" fn z_bytes_from_slice(
         }
         // SAFETY: the caller's contract.
         unsafe { *this_ = z_owned_bytes_t::null_value() };
+        let payload = taken
+            .ok()
+            .map(|bytes| Payload::Owned(bytes.unwrap_or_default()));
         // SAFETY: `this_` is non-null and writable.
-        unsafe { install_payload(this_, taken.unwrap_or_default()) };
-        Z_OK
+        unsafe { install(this_, payload) }
     });
 }
 
@@ -1217,9 +1206,11 @@ pub unsafe extern "C" fn z_bytes_from_string(
         }
         // SAFETY: the caller's contract.
         unsafe { *this_ = z_owned_bytes_t::null_value() };
+        let payload = taken
+            .ok()
+            .map(|bytes| Payload::Owned(bytes.unwrap_or_default()));
         // SAFETY: `this_` is non-null and writable.
-        unsafe { install_payload(this_, taken.unwrap_or_default()) };
-        Z_OK
+        unsafe { install(this_, payload) }
     });
 }
 
@@ -1282,8 +1273,7 @@ pub unsafe extern "C" fn z_bytes_from_str(
         let buf = unsafe { ExternalBuf::new(str_ as *const u8, len, deleter, context) };
         deleter_owned_by_payload = true;
         // SAFETY: `this_` is non-null and writable.
-        unsafe { install_external(this_, buf) };
-        Z_OK
+        unsafe { install_external(this_, buf) }
     });
     if !deleter_owned_by_payload {
         // SAFETY: the caller's contract — the deleter owns `str_`.
@@ -1342,8 +1332,8 @@ pub unsafe extern "C" fn z_bytes_get_contiguous_view(
         let Some(state) = (unsafe { bytes_state(this_) }) else {
             return Z_ENULL;
         };
-        if state.bounds.as_slice().len() > 1 {
-            return crate::result::Z_EINVAL;
+        if state.slice_count() > 1 {
+            return Z_EINVAL;
         }
         let bytes: &[u8] = &state.payload;
         // A BORROW of the payload this crate owns — the caller's own
@@ -1377,7 +1367,11 @@ pub unsafe extern "C" fn z_bytes_to_slice(
         let Some(bytes) = (unsafe { bytes_slice(this_) }) else {
             return Z_ENULL;
         };
-        unsafe { *dst = crate::slice::owned_slice_from(bytes) };
+        let Some(copy) = crate::slice::owned_slice_from(bytes) else {
+            return Z_EINVAL;
+        };
+        // SAFETY: the caller's contract — `dst` is writable.
+        unsafe { *dst = copy };
         Z_OK
     })
 }
@@ -1628,33 +1622,67 @@ impl WriterState {
         }
     }
 
-    /// Seal the currently open run, if any — what `append` does before adding
+    /// Room for `n` more bytes, or the refusal of a heap without it.
+    pub(crate) fn make_room(&mut self, n: usize) -> Result<(), CapacityFull<()>> {
+        self.buf.try_reserve(n).map_err(|_| CapacityFull(()))
+    }
+
+    /// Seal the currently open run, if any — what [`Self::append`] does before adding
     /// the appended payload's own slices.
-    fn seal(&mut self) {
-        let open_from = self.sealed.last().copied().unwrap_or(0);
-        if self.buf.len() > open_from {
-            self.sealed.push(self.buf.len());
+    fn seal(&mut self) -> Result<(), CapacityFull<()>> {
+        let end = self.buf.len();
+        if end > self.sealed.last().copied().unwrap_or(0) {
+            push_heap_row(&mut self.sealed, end).map_err(|_| CapacityFull(()))?;
         }
-    }
-
-    /// The finished payload: any still-open run becomes a final slice.
-    pub(crate) fn finish(mut self) -> BytesState {
-        self.seal();
-        BytesState::from_parts(Payload::Owned(self.buf), self.sealed)
-    }
-}
-
-/// The buffer as storage of the format's rules: it grows, so it takes every write.
-impl Sink for WriterState {
-    type Refusal = core::convert::Infallible;
-
-    fn put(&mut self, bytes: &[u8]) -> Result<(), Self::Refusal> {
-        self.buf.extend_from_slice(bytes);
         Ok(())
     }
 
+    /// Append `incoming` as slices of its own, its arrangement kept: a payload of three slices
+    /// adds three. The room for all of it is taken before any of it is written, so a refusal
+    /// leaves the writer as it was.
+    fn append(&mut self, incoming: &BytesState) -> Result<(), CapacityFull<()>> {
+        let slices = incoming.slice_count();
+        // One more than the slices: the open run they close.
+        self.sealed
+            .try_reserve(slices.saturating_add(1))
+            .map_err(|_| CapacityFull(()))?;
+        self.make_room(incoming.payload.byte_len())?;
+        self.seal()?;
+        for index in 0..slices {
+            if let Some(slice) = incoming.slice(index) {
+                push_heap_bytes(&mut self.buf, slice)?;
+                self.seal()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The finished payload: any still-open run becomes a final slice. `None` where the heap has
+    /// no room to note that slice's end, the bytes then let go of.
+    pub(crate) fn finish(mut self) -> Option<BytesState> {
+        let bounds = if self.sealed.is_empty() {
+            Bounds::of_run(self.buf.len())
+        } else {
+            self.seal().ok()?;
+            Bounds::from(self.sealed)
+        };
+        Some(BytesState::with_bounds(Payload::Owned(self.buf), bounds))
+    }
+}
+
+/// The buffer as storage of the format's rules: it grows by what the heap has room for, and a
+/// write there is no room for leaves it as it was.
+impl Sink for WriterState {
+    type Refusal = CapacityFull<()>;
+
+    fn put(&mut self, bytes: &[u8]) -> Result<(), Self::Refusal> {
+        push_heap_bytes(&mut self.buf, bytes)
+    }
+
+    /// A hint: where the heap has no room for all of it, the writes that follow are refused
+    /// where it ends.
     fn reserve(&mut self, n: usize) {
-        self.buf.reserve(n);
+        let _ = self.make_room(n);
     }
 }
 
@@ -1663,16 +1691,22 @@ impl Sink for WriterState {
 /// write through it is held to, the writer's doors among them, and a plain writer under none.
 pub(crate) type HeldWriter = Quota<WriterState>;
 
+/// A write the writer did not make: past its quota, or one the heap had no room for.
+pub(crate) type WriteRefused = QuotaExceeded<CapacityFull<()>>;
+
 /// The code a write the writer refused answers: zenoh-c's writer answers a write it could not make
 /// with `Z_EIO` (zenoh-c 1.10.2 `src/zbytes.rs`, `z_bytes_writer_write_all`:
-/// `Err(_) => Z_EIO,`), and a write past the quota is one it cannot make. The buffer refuses
-/// nothing, so a build whose serializers keep no quota has no refusal to answer.
-pub(crate) fn refusal_code(refused: QuotaExceeded<core::convert::Infallible>) -> ZResult {
-    match refused {
-        #[cfg(feature = "serialize-quota")]
-        QuotaExceeded::Past { .. } => Z_EIO,
-        QuotaExceeded::Inner(never) => match never {},
-    }
+/// `Err(_) => Z_EIO,`), and a write past the quota or the heap's room is one it cannot make.
+pub(crate) fn refusal_code(_: WriteRefused) -> ZResult {
+    Z_EIO
+}
+
+/// `writer` behind a handle of its own, for a writer and a serializer alike, or `None` where the
+/// heap has no room for it.
+pub(crate) fn writer_handle(writer: HeldWriter) -> Option<Handle> {
+    heap_box(|| writer)
+        .ok()
+        .map(|held| Box::into_raw(held) as Handle)
 }
 
 /// Read the [`HeldWriter`] behind a loaned writer / serializer.
@@ -1701,7 +1735,11 @@ pub unsafe extern "C" fn z_bytes_writer_empty(
         if this_.is_null() {
             return Z_ENULL;
         }
-        let handle = Box::into_raw(Box::new(Quota::unbounded(WriterState::new_empty()))) as Handle;
+        // SAFETY: the caller's contract.
+        unsafe { *this_ = crate::abi::z_owned_bytes_writer_t::null_value() };
+        let Some(handle) = writer_handle(Quota::unbounded(WriterState::new_empty())) else {
+            return Z_EIO;
+        };
         // SAFETY: the caller's contract.
         unsafe { *this_ = crate::abi::z_owned_bytes_writer_t::from_handle(handle) };
         Z_OK
@@ -1801,18 +1839,7 @@ pub unsafe extern "C" fn z_bytes_writer_append(
         let Some(incoming) = taken else {
             return Z_ENULL;
         };
-        let appended = state.take_with(incoming.payload.len(), |state| {
-            state.seal();
-            let base = state.buf.len();
-            state.buf.extend_from_slice(&incoming.payload);
-            // The appended payload's OWN slice arrangement is preserved, so
-            // appending a three-slice payload adds three slices rather than one.
-            for end in incoming.bounds.as_slice() {
-                state.sealed.push(base + end);
-            }
-            Ok(())
-        });
-        match appended {
+        match state.take_with(incoming.payload.byte_len(), |state| state.append(&incoming)) {
             Ok(()) => Z_OK,
             Err(past) => refusal_code(past),
         }
@@ -1855,10 +1882,8 @@ pub unsafe extern "C" fn z_bytes_writer_finish(
         if bytes.is_null() {
             return Z_ENULL;
         }
-        let handle = Box::into_raw(Box::new(state.into_inner().finish())) as Handle;
         // SAFETY: the caller's contract.
-        unsafe { *bytes = z_owned_bytes_t::from_handle(handle) };
-        Z_OK
+        unsafe { install_state(bytes, state.into_inner().finish()) }
     });
 }
 

@@ -44,11 +44,11 @@ fn the_last_holder_of_a_secret_wipes_it() {
     let left = left_by(&[SECRET], || {
         let secret = SecretBytes::from(SECRET.to_vec());
         let tls = CapiTlsConfig {
-            connect_key_pem: Some(secret.clone()),
+            connect_key_pem: secret.try_clone(),
             listen_key_pem: Some(secret),
             ..CapiTlsConfig::default()
         };
-        let second = tls.clone();
+        let second = tls.try_clone().expect("the heap has room");
         drop(tls);
         assert_eq!(second.listen_key_pem.as_deref(), Some(SECRET));
     });

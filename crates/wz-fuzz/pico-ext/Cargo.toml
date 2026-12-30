@@ -84,6 +84,7 @@ default = [
     "handshake-regions",
     "lease-expiry-close",
     "close-tells-peers",
+    "datagram-close-tag",
     "initial-final-every-peer-link",
     "ext-body-rules",
     "scouting-ext-read-past",
@@ -251,6 +252,7 @@ link-takeover = ["wz-capi-pico/link-takeover"]
 handshake-regions = ["wz-capi-pico/handshake-regions"]
 lease-expiry-close = ["wz-capi-pico/lease-expiry-close"]
 close-tells-peers = ["wz-capi-pico/close-tells-peers"]
+datagram-close-tag = ["wz-capi-pico/datagram-close-tag"]
 initial-final-every-peer-link = ["wz-capi-pico/initial-final-every-peer-link"]
 ext-body-rules = ["wz-capi-pico/ext-body-rules"]
 scouting-ext-read-past = ["wz-capi-pico/scouting-ext-read-past"]
@@ -368,6 +370,7 @@ session-counts = ["wz-capi-pico/session-counts"]
 [package.metadata.wz.basis]
 keep-alive-after-send = "upstream: zenoh's link writer sends a KeepAlive an interval after the last batch it wrote (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`)"
 lease-beside-read = "upstream: zenoh sends a link's keep-alives from a task apart from the one that receives, which a slow callback does not hold (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message: TransportMessage = KeepAlive.into();`)"
+datagram-close-tag = "use: A node that dials from a port it chose keeps its new session where the network brings the Close of its last one late."
 group-link-once = "use: A program that hears a node on a link and in a group gets each value that node sends both ways once."
 group-interface-auto = "use: A node installed on hosts whose interfaces have other names is given one endpoint for all of them."
 group-key-form = "use: Nodes that hold one list of keys name each key of a message to their group by its number, so a datagram of the group carries more messages."
