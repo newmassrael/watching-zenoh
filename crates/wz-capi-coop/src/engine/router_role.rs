@@ -7,8 +7,9 @@
 //! A face is handed to the router as a handle on its row ([`CoopFace`]), and every call the router
 //! makes of it lends the link's actions through the face's own send place, as a publish's leg is
 //! written: a send waits for the place, a try that finds it held reads as no room, and a face whose
-//! place holds no link reads as one whose transport is gone. What the router is handed of a face's
-//! records is the read's to give it: a look of a face hands the router the face's link once it
+//! place holds no link reads as one whose transport is gone. What it hands a group whose place is
+//! held waits in the group's row for the next holder ([`wz_router_core::group_held`]). What the
+//! router is handed of a face's records is the read's to give it: a look of a face hands the router the face's link once it
 //! is up and takes it back once it is not, and the walk of a face whose link the router holds
 //! reads it through the router's read of the face, which routes each record it reads.
 //!
@@ -54,6 +55,7 @@ use wz_session_core::extregion::RegionName;
 use wz_session_core::face::{EndNames, FaceLinkRow, FaceSnapshot};
 use wz_session_core::link::LinkSubject;
 use wz_session_core::network_message::NetworkMessage;
+use wz_session_core::owned_send::OwnedSend;
 use wz_session_core::qos::Priority;
 use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_actions::{Unsent, UnsentShared};
@@ -107,11 +109,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Hos
     // A group the session joined is a face of its router (`Session::route_groups`), reached
     // through the group's row as the session's own put on the group reaches it.
     #[cfg(feature = "group")]
-    type GroupTx = CoopFace<L, C, Abi>;
+    type GroupTx = CoopGroup<L, C, Abi>;
 
     #[cfg(feature = "group")]
-    fn group_push(tx: &CoopFace<L, C, Abi>, send: wz_session_core::owned_send::OwnedSend) -> bool {
-        tx.face().relay_to_group(&send)
+    fn group_push(tx: &CoopGroup<L, C, Abi>, send: OwnedSend) -> bool {
+        tx.face.face().relay_to_group(
+            send,
+            #[cfg(wz_read_leaves)]
+            tx.quiet,
+        )
     }
 
     // A build that joins no group hands its router none: the handle has no value.
@@ -119,7 +125,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Hos
     type GroupTx = Infallible;
 
     #[cfg(not(feature = "group"))]
-    fn group_push(tx: &Infallible, _: wz_session_core::owned_send::OwnedSend) -> bool {
+    fn group_push(tx: &Infallible, _: OwnedSend) -> bool {
         match *tx {}
     }
 
@@ -529,6 +535,18 @@ unsafe impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
 {
 }
 
+/// A group of the session as the router holds it: a handle on the group's row, through whose send
+/// place the router hands it what it routes there (`DirectFace::relay_to_group`).
+#[cfg(feature = "group")]
+pub(super) struct CoopGroup<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
+{
+    face: CoopFace<L, C, Abi>,
+    /// The look the session's last read left for the steps after it, which what the row keeps for the
+    /// group's next step takes away.
+    #[cfg(wz_read_leaves)]
+    quiet: &'static direct::SessionQuiet,
+}
+
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> FaceIo
     for CoopFace<L, C, Abi>
 {
@@ -875,8 +893,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         for (at, row) in self.direct.group_rows() {
+            let group = CoopGroup {
+                face: CoopFace::of(row),
+                // SAFETY: the session outlives its router, which alone holds the handle, where it lay
+                // when the handle was made, as the row does (`CoopFace::of`).
+                #[cfg(wz_read_leaves)]
+                quiet: unsafe { NonNull::from(&self.quiet).as_ref() },
+            };
             role.router
-                .attach_mcast_group(CoopFace::of(row), self.group_reads_shm(at));
+                .attach_mcast_group(group, self.group_reads_shm(at));
         }
         #[cfg(feature = "access-acl-multicast")]
         self.tell_group_links();

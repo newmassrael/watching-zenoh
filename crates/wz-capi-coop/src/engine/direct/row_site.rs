@@ -48,7 +48,8 @@ pub(in crate::engine) struct Tries;
 pub(in crate::engine) struct Waits;
 
 /// Every wait for the send place of a face's row or a group's: who makes it, and why it may. The one list
-/// of them. No group's read waits for what it owes that group where it keeps it (`wz_read_leaves`): a send
+/// of them. No group's read waits for what it owes that group where it keeps it (`wz_read_leaves`), nor
+/// does the session's router for what it routes to one, which the read's thread may be routing: a send
 /// holds a group's place for the whole of its message, and the socket loses what the members send
 /// meanwhile.
 #[derive(Clone, Copy)]
@@ -70,8 +71,8 @@ pub(in crate::engine) enum Waiter {
     /// What the session writes on the link of a face, or reads of it: a send holds that place for one
     /// write, and waits for room with no place held.
     Link,
-    /// The session's router, which hands a group what it routes there and keeps none of it. The thread
-    /// may be a read's, of another group among them, whose socket loses what comes in while it waits.
+    /// The session's router, handing a group what it routes there, in a form whose groups' reads keep
+    /// nothing either (`Self::ReadKeepsNone`).
     Router,
     /// A read in a form that keeps nothing of what it owes a group: its places are held by no other
     /// thread, or its sends share a lock it takes first.

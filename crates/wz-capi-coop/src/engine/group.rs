@@ -1603,8 +1603,16 @@ impl RowCells {
     /// Count one message of the session the link told the group it dropped, in a build that reads
     /// the count.
     fn count_told_drop(&self) {
+        self.count_told_drops(1);
+    }
+
+    /// [`Self::count_told_drop`] of `many`.
+    #[inline(always)]
+    fn count_told_drops(&self, many: usize) {
         #[cfg(feature = "link-facts")]
-        self.drops.told.fetch_add(1, Ordering::Relaxed);
+        self.drops.told.fetch_add(many, Ordering::Relaxed);
+        #[cfg(not(feature = "link-facts"))]
+        let _ = many;
     }
 
     /// Count one reply dropped, in a build that reads the count.
@@ -4189,10 +4197,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     }
 
     /// Whether the group's read left what it owes to this holder of the row's send place
-    /// ([`GroupNotes::leave`]).
+    /// ([`GroupNotes::leave`]), or the session's router what it routed to the group meanwhile.
     #[cfg(wz_read_leaves)]
     #[inline(always)]
     pub(super) fn read_left(&self) -> bool {
+        #[cfg(feature = "router")]
+        if self.steps.wake.routed().any() {
+            return true;
+        }
         self.cells().left.load(Ordering::Acquire)
     }
 
@@ -4729,6 +4741,21 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
                     .push(&message, RoomAsk::Spent)),
                 Some(PushOutcome::Pushed)
             )
+    }
+
+    /// Send what the router handed the group while another send held the row's place
+    /// (`wz_router_core::group_held::GroupHeld`), each as [`Self::relay`] sends one, by a holder of that place.
+    #[cfg(all(wz_read_leaves, feature = "router"))]
+    pub(super) fn relay_kept(&self) {
+        let routed = self.steps.wake.routed();
+        if !routed.any() {
+            return;
+        }
+        let kept = routed.take();
+        self.cells().count_told_drops(kept.dropped);
+        for send in &kept.sends {
+            let _ = self.relay(send);
+        }
     }
 
     /// Send the group its JOIN now, through the row's send place its caller holds, as zenoh-pico's
