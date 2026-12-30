@@ -674,7 +674,10 @@ fn lost_messages_of_a_group_member_are_its_group_links() {
         let (row, _, facts) = SessionApi::face_link_facts_at(&*first, 0).expect("the member's row");
         assert!(row.is_multicast, "CONTROL: the row is the member's");
         assert_eq!(facts.role, LinkRole::Group);
-        assert_eq!(facts.lost_frames, None, "no member's frames are counted");
+        assert_eq!(
+            facts.frames_lost_this_life, None,
+            "no member's frames are counted"
+        );
         assert_eq!(
             facts.messages_lost_this_life,
             Some(0),
@@ -686,18 +689,8 @@ fn lost_messages_of_a_group_member_are_its_group_links() {
         );
         assert_eq!(
             SessionApi::session_link_counts(&*first),
-            wz_capi_port::SessionLinkCounts {
-                links_lost: 0,
-                dispatch_lost: if cfg!(feature = "link-dispatch") {
-                    0
-                } else {
-                    wz_capi_port::SessionLinkCounts::UNREAD
-                },
-                unread_key_lost: 0,
-                messages_lost_since_open: 0,
-                ..wz_capi_port::SessionLinkCounts::default()
-            },
-            "the group's link counted by the session"
+            wz_capi_port::SessionLinkCounts::default(),
+            "the group's link is no unicast link, and lost none"
         );
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);
@@ -3182,6 +3175,7 @@ fn what_a_group_counted_stays_in_the_session_counts_across_a_join_again() {
             heard.lock().unwrap().len() >= 3
         });
         let before = counts(&second);
+        #[cfg(feature = "transport-stats")]
         assert!(
             before.rx_n_msgs >= 3 && before.rx_bytes > 0,
             "the first's puts were received on the group and counted: {before:?}"
@@ -3194,12 +3188,24 @@ fn what_a_group_counted_stays_in_the_session_counts_across_a_join_again() {
         );
         members_know_each_other(&turns, &first, &second);
         let again = counts(&second);
+        #[cfg(feature = "transport-stats")]
         assert!(
             again.rx_bytes > before.rx_bytes && again.rx_n_msgs >= before.rx_n_msgs,
             "the join replaced kept its counts, and the new join counted on: {again:?} after \
              {before:?}"
         );
-        assert_eq!(again.links_lost, 0, "a group's join is no unicast link");
+        for counts in [&before, &again] {
+            assert_eq!(
+                (
+                    counts.links_lost,
+                    counts.messages_lost,
+                    counts.messages_dropped,
+                    counts.unread_key_dropped
+                ),
+                (0, 0, 0, 0),
+                "a group's join is no unicast link, and none was lost: {counts:?}"
+            );
+        }
 
         SessionDrive::close(&*second);
         assert_eq!(

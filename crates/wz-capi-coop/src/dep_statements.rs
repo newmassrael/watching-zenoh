@@ -77,13 +77,14 @@ pub(crate) const STATEMENTS: [Statement; 52] = [
         cfg: Some("wz_runtime_resource_snapshot"),
         asked_by: Asker::Feature(&["CARGO_FEATURE_RESOURCE_SNAPSHOT"]),
     },
-    // A link's count reads the link's transport counters where the runtime keeps each link's
-    // totals past its life, which another crate of the graph can ask of it while this crate's
-    // `session-counts` is off (`src/engine/direct.rs`, `KernelCount`).
+    // A link's count reads the link's transport counters where the runtime sums them past each
+    // link's life (`src/engine/direct.rs`, `KernelCount`): the runtime's `lifetime-counts` beside the
+    // session core's `transport-stats`, which two features of this crate, or two crates of the graph,
+    // turn on, so no one feature asks for it.
     Statement {
-        var: "DEP_WZ_RUNTIME_COOP_LIFETIME_COUNTS",
-        cfg: Some("wz_runtime_lifetime_counts"),
-        asked_by: Asker::Feature(&["CARGO_FEATURE_SESSION_COUNTS"]),
+        var: "DEP_WZ_RUNTIME_COOP_LINK_STATS",
+        cfg: Some("wz_runtime_link_stats"),
+        asked_by: Asker::Nobody,
     },
     // The transport's state holds the session's multilink key and its shared-memory segment where
     // the runtime builds them; the open writes each, `None` where this crate makes none.

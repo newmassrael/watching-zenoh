@@ -1,0 +1,9 @@
+summary = '''
+`zext_session_get_endpoint` answers for a session that closed by itself, as a client does whose
+endpoints came to no link, until the program closes it. Before, it answered
+`ZEXT_ERR_SESSION_CLOSED` from the moment the session ended, so a program whose open had returned
+before its dial was answered could not read why no link came.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that why a session ended is read of the session itself, by the door that tells it while it stands, is the judgment of the owner's delegate, not of the owner.'''
+approved_by = "the owner's delegate, 2026-12-30"

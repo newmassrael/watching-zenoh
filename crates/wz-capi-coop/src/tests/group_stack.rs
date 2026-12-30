@@ -72,6 +72,32 @@ pub(super) struct Network {
     pub(super) keeps: AtomicBool,
     /// What the members' stacks keep, in the order it was sent.
     pub(super) kept: Mutex<Vec<Kept>>,
+    /// What the network does with each datagram, asked as it is sent; it carries each where a test
+    /// says nothing.
+    pub(super) fate: Mutex<Option<Fates>>,
+    /// The datagrams that go behind the next one sent, with the member that sent each.
+    late: Mutex<Vec<(u8, Vec<u8>)>>,
+}
+
+/// Answers what becomes of a datagram ([`Network::fate`]).
+pub(super) type Fates = Box<dyn FnMut() -> Fate + Send>;
+
+/// What a network does with a datagram, the same for each member that would hear it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(all(feature = "advanced", feature = "queryable", feature = "liveliness")),
+    expect(
+        dead_code,
+        reason = "the group of an advanced subscriber's test alone loses any"
+    )
+)]
+pub(super) enum Fate {
+    /// It is heard in its turn.
+    Carried,
+    /// None hears it.
+    Lost,
+    /// It is heard after the one sent next.
+    Late,
 }
 
 /// A datagram a member's stack keeps until its session reads `link` down ([`Network::keeps`]).
@@ -157,6 +183,48 @@ impl Network {
     pub(super) fn moves(&self, member: u8) {
         self.moved.lock().unwrap().push(member);
         self.cut(member);
+    }
+
+    /// Hand `bytes`, which `sender` sent on the group, to every other member that hears it.
+    fn carry(&self, sender: u8, bytes: &[u8]) {
+        let unheard = self.unheard.lock().unwrap().clone();
+        let others: Vec<(u8, LinkHandle, TransportHold)> = self
+            .joined
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|joined| joined.member != sender && !unheard.contains(&(sender, joined.member)))
+            // SAFETY: a row names a transport whose storage stands (`Joined::transport`), and it
+            // is held before the lock that keeps the row is let go.
+            .filter_map(|joined| {
+                let transport = unsafe { joined.transport.hold() }?;
+                Some((joined.member, joined.link, transport))
+            })
+            .collect();
+        let from = self.source_of(sender);
+        let keeps = self.keeps.load(Ordering::SeqCst);
+        for (member, link, transport) in others {
+            // Behind what the member's stack keeps already, or it would overtake it.
+            let waits = self
+                .kept
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|kept| kept.member == member && kept.link == link);
+            // Of a stack that keeps nothing, a member that cannot take it now drops it, as a group
+            // socket does.
+            let full = waits
+                || transport.received(link, bytes, Some(from.as_str()))
+                    == Err(InboundRefusal::Full);
+            if full && keeps {
+                self.kept.lock().unwrap().push(Kept {
+                    member,
+                    link,
+                    from: from.clone(),
+                    bytes: bytes.to_vec(),
+                });
+            }
+        }
     }
 
     /// The address `member`'s datagrams come from now: [`source`]'s until it moves.
@@ -278,47 +346,19 @@ impl AppPort for MemberStack {
                 self.network.probed.lock().unwrap().push(answer);
             }
         }
-        let unheard = self.network.unheard.lock().unwrap().clone();
-        let others: Vec<(u8, LinkHandle, TransportHold)> = self
-            .network
-            .joined
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|joined| {
-                joined.member != self.member && !unheard.contains(&(self.member, joined.member))
-            })
-            // SAFETY: a row names a transport whose storage stands (`Joined::transport`), and it
-            // is held before the lock that keeps the row is let go.
-            .filter_map(|joined| {
-                let transport = unsafe { joined.transport.hold() }?;
-                Some((joined.member, joined.link, transport))
-            })
-            .collect();
-        let from = self.network.source_of(self.member);
-        let keeps = self.network.keeps.load(Ordering::SeqCst);
-        for (member, link, transport) in others {
-            // Behind what the member's stack keeps already, or it would overtake it.
-            let waits = self
-                .network
-                .kept
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|kept| kept.member == member && kept.link == link);
-            // Of a stack that keeps nothing, a member that cannot take it now drops it, as a group
-            // socket does.
-            let full = waits
-                || transport.received(link, bytes, Some(from.as_str()))
-                    == Err(InboundRefusal::Full);
-            if full && keeps {
-                self.network.kept.lock().unwrap().push(Kept {
-                    member,
-                    link,
-                    from: from.clone(),
-                    bytes: bytes.to_vec(),
-                });
+        let fate = (self.network.fate.lock().unwrap().as_mut()).map_or(Fate::Carried, |of| of());
+        match fate {
+            Fate::Lost => return ProgramSend::Wrote(bytes.len()),
+            Fate::Late => {
+                let late = (self.member, bytes.to_vec());
+                self.network.late.lock().unwrap().push(late);
+                return ProgramSend::Wrote(bytes.len());
             }
+            Fate::Carried => self.network.carry(self.member, bytes),
+        }
+        let late = core::mem::take(&mut *self.network.late.lock().unwrap());
+        for (member, bytes) in late {
+            self.network.carry(member, &bytes);
         }
         ProgramSend::Wrote(bytes.len())
     }

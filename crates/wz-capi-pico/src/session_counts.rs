@@ -2,14 +2,15 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What a session counted since it opened, read with no callback (`zext_session_get_counts`):
-//! the bytes and network messages its links sent and received and the messages they dropped, under
-//! upstream's names, and what its links lost, over every link it held and every join of a group,
-//! those up and those let go of. No link's life resets a count. Upstream keeps the same transport
-//! counters for a transport's life and a program reads them through the admin space
+//! what its links lost and what it received and let go of, each cause apart, over every link it held
+//! and every join of a group, those up and those let go of; and, in a build that keeps them
+//! (`transport-stats`), the bytes and network messages its links sent and received, under upstream's
+//! names. No link's life resets a count, and one the build does not keep reads
+//! `ZEXT_COUNT_UNREAD`, never 0. Upstream keeps the same transport counters for a
+//! transport's life and a program reads them through the admin space
 //! (`commons/zenoh-stats/src/stats.rs` @ `fn init_stats`); zenoh-pico keeps none. The capability
-//! `session-counts`, off by default; the counts are the engine's
-//! (`wz_capi_port::SessionApi::session_counts`), written into a struct the program sized
-//! (`crate::sized`).
+//! `session-counts`; the counts are the engine's (`wz_capi_port::SessionApi::session_counts`),
+//! written into a struct the program sized (`crate::sized`).
 
 use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
 use crate::session::{engine_ref, session_handle, z_loaned_session_t};
@@ -18,7 +19,7 @@ pub use wz_capi_port::SessionCounts;
 
 /// What a session counted since it opened (`zext_session_get_counts`), each count saturating.
 /// Sized by the program: a later build appends its fields at the end, and the door writes no
-/// further than `struct_size`. 80 bytes on every target.
+/// further than `struct_size`. 128 bytes on every target.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct zext_session_counts_t {
@@ -50,16 +51,21 @@ const _: () = {
     assert!(offset_of!(zext_session_counts_t, counts.rx_bytes) == 16);
     assert!(offset_of!(zext_session_counts_t, counts.tx_n_msgs) == 24);
     assert!(offset_of!(zext_session_counts_t, counts.rx_n_msgs) == 32);
-    assert!(offset_of!(zext_session_counts_t, counts.tx_n_dropped) == 40);
-    assert!(offset_of!(zext_session_counts_t, counts.rx_n_dropped) == 48);
+    assert!(offset_of!(zext_session_counts_t, counts.links_lost) == 40);
+    assert!(offset_of!(zext_session_counts_t, counts.declared_links_lost) == 48);
     assert!(offset_of!(zext_session_counts_t, counts.messages_lost) == 56);
     assert!(offset_of!(zext_session_counts_t, counts.frames_lost) == 64);
-    assert!(offset_of!(zext_session_counts_t, counts.links_lost) == 72);
-    assert!(size_of::<zext_session_counts_t>() == 80);
+    assert!(offset_of!(zext_session_counts_t, counts.messages_dropped) == 72);
+    assert!(offset_of!(zext_session_counts_t, counts.dispatch_dropped) == 80);
+    assert!(offset_of!(zext_session_counts_t, counts.unread_key_dropped) == 88);
+    assert!(offset_of!(zext_session_counts_t, counts.frames_missed) == 96);
+    assert!(offset_of!(zext_session_counts_t, counts.frames_refused) == 104);
+    assert!(offset_of!(zext_session_counts_t, counts.history_dropped) == 112);
+    assert!(offset_of!(zext_session_counts_t, counts.history_not_kept) == 120);
+    assert!(size_of::<zext_session_counts_t>() == 128);
 };
 
-// SAFETY: `#[repr(C)]`, `struct_size` first. The base is the whole struct: no program was sized
-// before any of its fields.
+// SAFETY: `#[repr(C)]`, `struct_size` first.
 unsafe impl SizedOut for zext_session_counts_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
@@ -112,11 +118,17 @@ mod tests {
             rx_bytes: 2,
             tx_n_msgs: 3,
             rx_n_msgs: 4,
-            tx_n_dropped: 5,
-            rx_n_dropped: 6,
+            links_lost: 5,
+            declared_links_lost: 6,
             messages_lost: 7,
             frames_lost: 8,
-            links_lost: 9,
+            messages_dropped: 9,
+            dispatch_dropped: 10,
+            unread_key_dropped: 11,
+            frames_missed: 12,
+            frames_refused: 13,
+            history_dropped: 14,
+            history_not_kept: 15,
         }
     }
 
@@ -182,7 +194,7 @@ mod world_tests {
     use crate::z_session_loan;
 
     fn counts_of(node: &Node) -> (ZResult, SessionCounts) {
-        let mut out = zext_session_counts_t::of(SessionCounts::default());
+        let mut out = zext_session_counts_t::of(SessionCounts::NONE_KEPT);
         // SAFETY: a session of the world's and a local struct.
         let code = unsafe { zext_session_get_counts(z_session_loan(node.place()), &mut out) };
         (code, out.counts)
@@ -196,10 +208,21 @@ mod world_tests {
         links.counts.accepted
     }
 
-    /// Once the dialler's link came up, both sessions read what it carried counted; once the
-    /// dialler closed, the listener still reads what the link counted while it stood, beside the
-    /// link it lost, and the closed session's door answers it closed. Turned red by counts of the
-    /// links up alone, which fall to no byte sent or received once the link went.
+    /// What a build with no transport counters does not keep of `counts`, each read as such.
+    fn transport_counts(counts: &SessionCounts) -> [u64; 4] {
+        [
+            counts.tx_bytes,
+            counts.rx_bytes,
+            counts.tx_n_msgs,
+            counts.rx_n_msgs,
+        ]
+    }
+
+    /// Once the dialler's link came up, both sessions read what it carried counted, or that the
+    /// build keeps no such count, and nothing lost either way; once the dialler closed, the listener
+    /// still reads what the link counted while it stood, beside the link it lost, and the closed
+    /// session's door answers it closed. Turned red by counts of the links up alone, which fall to no
+    /// byte sent or received once the link went, or by a count not kept read as none.
     #[test]
     fn the_counts_keep_what_a_link_carried_after_it_went() {
         let world = World::new();
@@ -217,6 +240,21 @@ mod world_tests {
             (0, 0, 0),
             "CONTROL: the link stands and the world's links write every frame"
         );
+        assert_eq!(
+            (
+                up.messages_dropped,
+                up.dispatch_dropped,
+                up.unread_key_dropped
+            ),
+            (0, 0, 0),
+            "nor was anything received let go of"
+        );
+        // The four are kept together or not at all, whichever crate of the build asks for them.
+        assert_eq!(
+            transport_counts(&up).map(|count| count == SessionCounts::UNREAD),
+            [up.tx_bytes == SessionCounts::UNREAD; 4],
+            "{up:?}"
+        );
 
         assert_eq!(world.close(&mut dialler), Z_OK);
         assert_eq!(
@@ -228,6 +266,24 @@ mod world_tests {
         let (code, gone) = counts_of(&listener);
         assert_eq!(code, Z_OK);
         assert_eq!(gone.links_lost, 1, "{gone:?}");
+        assert_eq!(
+            gone.declared_links_lost,
+            if cfg!(feature = "link-loss-detail") {
+                1
+            } else {
+                SessionCounts::UNREAD
+            },
+            "{gone:?}"
+        );
+        assert_eq!(
+            (
+                gone.messages_dropped,
+                gone.dispatch_dropped,
+                gone.unread_key_dropped
+            ),
+            (0, 0, 0),
+            "{gone:?}"
+        );
         assert!(
             gone.tx_n_msgs >= up.tx_n_msgs
                 && gone.rx_n_msgs >= up.rx_n_msgs

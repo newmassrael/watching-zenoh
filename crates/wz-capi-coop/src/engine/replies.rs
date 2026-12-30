@@ -81,8 +81,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
             }
-            if let Some(parts) = record.response_key() {
-                self.key_unread(&mut held.0, face, record.sender(), &parts);
+            let counted = record
+                .response_key()
+                .is_some_and(|parts| self.key_unread(&mut held.0, face, record.sender(), &parts));
+            if super::dropped::HEARD && !counted {
+                super::dropped::tell(
+                    &mut held.0,
+                    face,
+                    #[cfg(wz_group_senders)]
+                    sender,
+                    wz_session_core::dropped::Dropped::Unread,
+                );
             }
             return reply_unread(
                 held,
@@ -111,13 +120,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             reply.ts_stack = arrived.as_ref().or(reply.ts_stack);
         }
-        let call = found.admit(
+        let admitted = found.admit(
             #[cfg(wz_group_senders)]
             sender,
             reply,
             #[cfg(wz_leaves_answers)]
             taken,
         );
+        let call = admitted_call(&mut held, admitted);
         drop(held);
         // A read a callback makes reads nothing, so no record is handed out inside the call.
         if let Some(call) = call {
@@ -172,13 +182,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             link_peer: link_peer_of(&held.0.faces, face),
             ..reply
         };
-        let call = held.0.hand().admit_token(
+        let admitted = held.0.hand().admit_token(
             get,
             (face.at(), said.token_id),
             &reply,
             #[cfg(wz_leaves_answers)]
             taken,
         );
+        let call = admitted_call(&mut held, admitted);
         drop(held);
         if let Some(call) = call {
             self.call_from_link(&reply, call);
@@ -238,13 +249,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             tables_mut(&mut core.app).answer_by_own_tokens(get, walk.own_past());
             let reply = token_reply(u64::from(interest_id), walk.key());
-            let call = core.hand().admit_known_token(
-                get,
-                walk.at(),
-                &reply,
-                #[cfg(wz_leaves_answers)]
-                &mut place,
-            );
+            let call = core
+                .hand()
+                .admit_known_token(
+                    get,
+                    walk.at(),
+                    &reply,
+                    #[cfg(wz_leaves_answers)]
+                    &mut place,
+                )
+                .call();
             drop(held);
             #[cfg(not(wz_leaves_answers))]
             if let Some(call) = call {
@@ -265,6 +279,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
     }
+}
+
+/// The call the get's row began for an answer of a peer's it `admitted` under `held`: none for one it
+/// lost for want of room to wait in, which is counted among those let go of. The log is told of it,
+/// with the limit, where it found none (`HeldReplies::queue`).
+#[inline(always)]
+fn admitted_call<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    held: &mut LiveCore<'_, L, C, Abi>,
+    admitted: wz_session_core::session_tables::ReplyAdmitted<GetCall<Abi>>,
+) -> Option<GetCall<Abi>> {
+    if matches!(
+        admitted,
+        wz_session_core::session_tables::ReplyAdmitted::Lost
+    ) {
+        cold_path();
+        super::dropped::count(&mut held.0);
+    }
+    admitted.call()
 }
 
 /// Tell the get the Response `record` of face `face` answers, under `held`, that a reply to it was
