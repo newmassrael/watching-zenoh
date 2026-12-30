@@ -101,7 +101,7 @@ is told then, once, by a ResponseFinal.
   `vendor/zenoh-pico/tests/z_api_null_drop_test.c` @ `TEST(z_owned_query_t)`
 - source: `vendor/zenoh-pico/src/net/query.c` @
   `if (!_Z_RC_IS_NULL(&q->_zn) && _z_query_send_reply_final(q) != _Z_RES_OK) {`
-- cells: `z_query_drop 1 *`
+- cells: `z_query_drop 1 *`, `z_query_drop 0 scene-held-past-its-callback`
 
 ## answer.ends-with-its-last-call
 

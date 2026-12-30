@@ -136,11 +136,11 @@ rx-hold = ["wz-link-lwip/rx-hold"]
 # (`wz-runtime-coop`'s `reassembly-slots`).
 reassembly-slots = ["wz-runtime-coop/reassembly-slots"]
 # Transport reassembly (Tier B) on the MCU session loop. Forwards to the
-# wz-runtime-coop reassembly seam (the CoopReassembly dispatcher +
-# mcu_reassembly() over the SCE buffer-pool SSOT) AND the wz-session-core
-# reassembly capability (the shared dispatch_datagram_reassembling ingest).
-# Off by default; with it on, the drive loop reassembles inbound
-# T_MID_FRAGMENT chains before dispatch, exactly as the AP loop does.
+# wz-runtime-coop reassembly seam (the link's own buffers,
+# `session_drive::DefaultStage`, over the SCE buffer-pool SSOT) AND the
+# wz-session-core reassembly capability. Off by default; with it on, the drive
+# loop rejoins inbound T_MID_FRAGMENT chains before dispatch, as an engine's
+# link does.
 reassembly = [
     "wz-runtime-coop/reassembly",
     "wz-session-core/reassembly",

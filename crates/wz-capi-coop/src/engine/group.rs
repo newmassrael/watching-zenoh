@@ -8258,9 +8258,8 @@ impl<
 /// written, no Final follows, and what the answer left out is told as declarations that answer no
 /// Interest (`GroupTx::owe_declarations`). A full socket cuts no answer of zenoh-pico's, whose
 /// send waits for it (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_posix.c` @
-/// `return (size_t)sendto(sock._fd, ptr, len, 0, rep._iptcp->ai_addr, rep._iptcp->ai_addrlen);`), as
-/// none is cut here where the group's socket waits: one is where the link keeps what its socket
-/// refuses (`multicast-send-hold`) or the program's transport refuses it.
+/// `return (size_t)sendto(sock._fd, ptr, len, 0, rep._iptcp->ai_addr, rep._iptcp->ai_addrlen);`) and
+/// holds the read it is sent from with it, for good on an interface that takes nothing.
 const RESUMES_ANSWERS: bool = cfg!(feature = "group-answer-resume");
 
 /// Whether a group's row keeps a member's answer past the call that began it: to go on with it
@@ -9152,7 +9151,7 @@ mod place_tests {
     use super::*;
     use alloc::rc::Rc;
     use core::cell::RefCell;
-    use wz_runtime_coop::reassembly_rx::{mcu_reassembly, CoopReassembly, Fragment, IngestOutcome};
+    use wz_runtime_coop::reassembly_rx::{CoopReassembly, Fragment, IngestOutcome};
     use wz_session_core::driver_loop::EventSink;
     use wz_session_core::extfragment::FragmentMarkers;
     use wz_session_core::limits::SessionLimits;
@@ -9161,6 +9160,7 @@ mod place_tests {
     use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
     use wz_session_core::multicast_params::MulticastOutcome;
     use wz_session_core::policy::SessionPolicy;
+    use wz_session_core::reassembly_dispatch::ReassemblyConfig;
     use wz_session_core::session_init_params::{LinkRxConf, TxQueueConf};
     use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
     use wz_session_core::wire_const::{T_MID_CLOSE, T_MID_JOIN};
@@ -9838,7 +9838,12 @@ mod place_tests {
             let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
             Self {
                 clock: CoopTime::new(&runtime),
-                router: RefCell::new(mcu_reassembly(&SessionPolicy::defaults())),
+                // A window in every form: where chains grow the runtime's own config states none.
+                router: RefCell::new(CoopReassembly::new(ReassemblyConfig::of_participant(
+                    2,
+                    500,
+                    &SessionPolicy::defaults(),
+                ))),
                 now_us: Cell::new(0),
                 stops: Cell::new(false),
             }
@@ -9897,13 +9902,14 @@ mod place_tests {
         }
 
         /// A chain of the member at row `member` of the dispatcher begun in the face's Router, as
-        /// its first fragment begins it.
-        fn open_chain(&self, member: usize) {
+        /// its first fragment begins it: a `reliable` one no time ends, a best-effort one has a
+        /// deadline.
+        fn open_chain(&self, member: usize, reliable: bool) {
             let key = multicast_chain_key(member);
             let begun = self.router.borrow_mut().ingest(
                 Fragment {
                     peer_key: &key,
-                    reliable: true,
+                    reliable,
                     sn: 1,
                     more: 1,
                     payload: b"part",
@@ -10248,7 +10254,7 @@ mod place_tests {
         let mut place = Placed::empty();
         build(&mut place, seed(&wire, &shared));
         assert!(shell.step(&mut place).is_none());
-        shell.open_chain(0);
+        shell.open_chain(0, true);
         assert!(shell.step(&mut place).is_none());
         assert_eq!(
             shell.router.borrow().active_chains(),
@@ -10270,7 +10276,7 @@ mod place_tests {
             "the new session's first step ended the former session's chain"
         );
 
-        shell.open_chain(0);
+        shell.open_chain(0, true);
         shell.stops.set(true);
         assert!(shell.step(&mut place).is_some(), "the stopped session ends");
         assert_eq!(
@@ -10436,7 +10442,7 @@ mod place_tests {
         build(&mut place, seed(&wire, &shared));
         assert!(shell.step(&mut place).is_none());
         assert_eq!(held_due(&place), Some(1_000), "CONTROL: the next beacon");
-        shell.open_chain(0);
+        shell.open_chain(0, false);
         let chain_ms = shell.router.borrow().due_ms();
         assert_ne!(chain_ms, u64::MAX, "CONTROL: a chain begun has a deadline");
         assert!(shell.step(&mut place).is_none());

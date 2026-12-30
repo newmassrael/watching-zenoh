@@ -24,11 +24,11 @@ to the run that saw it go, read from the hosted runs, the rows of `deploy/red-la
   (`leg_words.failed_legs`), a fail of their parts and a pass of the rest (`by_parts`). A part
   that turns red under a lane already red so opens a row of its own. A red step whose failed legs
   the log does not name whole stays the lane's.
-- **Legs.** Two steps have a conclusion that does not say what the lane judged: one a run cut while it
-  ran, and one the workflow lets fail (`continue-on-error`), which the API calls a success. Of a
+- **Legs.** A step a run cut while it ran has a conclusion that does not say what the lane judged. Of a
   lane with a leg ledger the verdict is then read from the words its legs left in the job's log
-  (`leg_words.legs_said`, `by_words`): a leg that failed is a red, whatever the step ended as, and a cut
-  step names the legs nothing is known of. A pass a plan reused of a step that may fail says nothing.
+  (`leg_words.legs_said`, `by_words`): a leg that failed is a red, and the legs nothing is known of are
+  named. A step the workflow lets fail (`continue-on-error`) says nothing, since the API calls its red
+  a success; no lane step is one (`lane_verdicts.check_guards`), and runs of older commits had one.
 - **Main's order.** The first-parent commits of `HEAD`, oldest first. A run that judged a commit
   off that line says nothing here.
 - **Claims.** Each commit of main whose trailer says `Repays: <unit>` (`red_lanes.repays_of`), placed
@@ -163,8 +163,6 @@ class Seen(NamedTuple):
     unjudged: bool = False
     #: of a cut step, the legs its log has no verdict of (`leg_words.legs_unknown`)
     unknown: tuple[str, ...] = ()
-    #: whether the workflow lets the step fail, so that its pass is the API's word alone
-    soft: bool = False
 
 
 class Life(NamedTuple):
@@ -541,12 +539,11 @@ def observations(read, unit_ids: dict[tuple[str, str], str] | None = None) -> li
             cut = bool(lane) and s.outcome == "cancelled"
             verdict = FAIL if s.outcome in commit_verdict.RED or cut else \
                 PASS if s.outcome in commit_verdict.JUDGED + (commit_verdict.REUSED,) else None
-            may_fail = (job_id, lane) in soft
-            if verdict is None or may_fail and s.outcome == commit_verdict.REUSED:
+            if verdict is None or (job_id, lane) in soft:
                 continue
             out.append(Seen(unit_name(lane, job_id), commit, verdict, s.digest, s.run, s.attempt, row[1], hosted,
                             s.when, job_ids.get(row[1]) if s.outcome != commit_verdict.REUSED else None,
-                            unjudged=cut, soft=may_fail))
+                            unjudged=cut))
     return out
 
 
@@ -573,10 +570,9 @@ def by_parts(s: Seen, parts: dict[str, list[str]] | None, failed: list[str] | No
 
 def by_words(s: Seen, said: dict[str, str], legs: list[str], parts: dict[str, list[str]] | None) -> list[Seen]:
     """What a step whose conclusion is no verdict of its lane says of it by its legs' own words (`said`,
-    `leg_words.legs_said`), `legs` those the lane declares: a red of the legs that failed. A step the
-    workflow lets fail is as it was where none did. A cut one has no verdict of the legs with no word and
-    says which; one of a parted lane (`parts`) is a verdict of each part, a pass where every leg of it ended
-    and none failed. A log with no word of the lane says nothing more than the step did."""
+    `leg_words.legs_said`), `legs` those the lane declares: a red of the legs that failed. It has no
+    verdict of the legs with no word and says which; one of a parted lane (`parts`) is a verdict of
+    each part, a pass where every leg of it ended and none failed. A log with no word of the lane says nothing more than the step did."""
     if not said:
         return [s]
 
@@ -584,8 +580,6 @@ def by_words(s: Seen, said: dict[str, str], legs: list[str], parts: dict[str, li
         failed = tuple(leg for leg in among if said.get(leg) == leg_words.FAILED)
         if failed:
             return s._replace(unit=unit, verdict=FAIL, legs=failed, unjudged=False)
-        if s.soft and not s.unjudged:
-            return s._replace(unit=unit)
         unknown = tuple(leg for leg in among if said.get(leg, leg_words.BEGAN) == leg_words.BEGAN)
         # Whether the lane does more after its last leg is not said, so a cut lane is never a pass whole.
         if unknown or whole:
@@ -615,15 +609,15 @@ def part_reader(log_of: Callable[[int], str | None],
         return logs[s.job_id]
 
     def split(s: Seen) -> list[Seen]:
-        parted, mute = s.unit in runci_plan.LEG_PARTED, s.unjudged or s.soft
-        if not (parted or mute):
+        parted = s.unit in runci_plan.LEG_PARTED
+        if not (parted or s.unjudged):
             return [s]
         if s.commit not in bodies_at:
             text = show(s.commit, str(runci_plan.RUNCI))
             bodies_at[s.commit] = runci_plan.lane_bodies(text) if text else {}
         body = bodies_at[s.commit].get(s.unit, "")
         parts = runci_plan.leg_parts(body) if parted else None
-        if mute:
+        if s.unjudged:
             # A name the shell makes at run time is known by the leg's own word alone.
             legs = [name for _, _, name, _ in runci_plan.leg_statements(body) if re.fullmatch(red_lanes.LEG_NAME, name)]
             said = log(s) if legs else None
@@ -1414,17 +1408,17 @@ def selftest() -> int:
                           lambda o: {"line": "The operation was canceled."})
     expect("and the row the sheriff opens says which", unknown_row.opened
            and unknown_row.opened[0]["evidence"]["line"] == "no verdict of 1 leg(s): c", unknown_row)
-    # A step the workflow lets fail, which the API calls a success. Red when its red leg is not counted.
+    # A step the workflow lets fail, which the API calls a success. Red when that word is taken for a pass.
     soft_doc = {"jobs": {"san": {"name": "san", "steps": [
         {"name": "Layer Z8", "run": "bash scripts/run-ci.sh --layer Z8", "continue-on-error": True}]}}}
     soft_jobs = [{"id": 1004, "name": "san", "status": "completed", "conclusion": "success",
                   "completed_at": "2026-12-10T02:00:00Z", "steps": [{"name": "Layer Z8", "conclusion": "success"}]}]
     soft_seen = observations(commit_verdict.RunRead(run, "nightly.yml", commit_verdict.PUSH, soft_jobs, None, soft_doc))
-    soft_red = part_reader(lambda _id: words.replace("C0", "Z8"), lambda rev, path: dispatch)
-    expect("a step that may fail is red where its log says a leg failed, and a pass where none did",
-           [(x.verdict, x.soft) for x in soft_seen] == [(PASS, True)]
-           and [(x.verdict, x.legs) for x in soft_red(soft_seen[0])] == [(FAIL, ("a.check",))]
-           and [(x.verdict, x.unjudged) for x in z8_reader(soft_seen[0])] == [(PASS, False)], soft_seen)
+    held_doc = json.loads(json.dumps(soft_doc))
+    del held_doc["jobs"]["san"]["steps"][0]["continue-on-error"]
+    held_seen = observations(commit_verdict.RunRead(run, "nightly.yml", commit_verdict.PUSH, soft_jobs, None, held_doc))
+    expect("a step that may fail says nothing, and the same step held to its end says it passed",
+           (soft_seen, [x.verdict for x in held_seen]) == ([], [PASS]), (soft_seen, held_seen))
 
     print(f"red-life selftest: {'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0

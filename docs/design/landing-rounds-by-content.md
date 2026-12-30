@@ -18,7 +18,7 @@ step's inputs, so a kept result could not have answered.
 |---|---|---|---|---|---|
 | chain of seven derives, one unit | 101.3 | no | below | | no: `file-round` is in it |
 | - `test-sets` | in it | not cached | records, pending files | 7 | yes, unless another item pends the layer |
-| - `census-shards` | in it | after an uncached action | legs table, times | 7 | as `test-sets` |
+| - `lane-shards` | in it | after an uncached action | legs table, times | 7 | as `test-sets` |
 | - `wz-config-write` | in it | none kept (section 2) | declaration, manifests, target files | 15 | yes, unless another item moves one |
 | - `file-round` | in it | not cached | the ledger store | 25 | never: it gives the round its number |
 | - `opcount-file` | in it | not cached | receipts | 2 | yes, unless another item pends one |
@@ -101,7 +101,7 @@ names no other item:
   `file-round` is also no function of its declared inputs (it checks the citations of the round's
   prose against the whole tree and the home directory of the account), and its store moves in every
   round, so it is not cached and a key would serve nothing.
-- `test-sets`, `census-shards`, `size-file`, `opcount-file`, `counts-file` and `size-view` may take a key but no
+- `test-sets`, `lane-shards`, `size-file`, `opcount-file`, `counts-file` and `size-view` may take a key but no
   preparation: the rows of the whole batch decide them.
 
 ## 6. Derived files: committed, written by the landing alone

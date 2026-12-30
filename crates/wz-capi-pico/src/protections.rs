@@ -294,7 +294,7 @@ mod document {
     }
 
     /// The bit of `scheme` in [`Protections::links`]: none for a text no link is named by.
-    fn link_bit(scheme: Scheme) -> Option<u16> {
+    pub(super) fn link_bit(scheme: Scheme) -> Option<u16> {
         let place = Scheme::NAMED.iter().position(|named| *named == scheme)?;
         1u16.checked_shl(u32::try_from(place).ok()?)
     }
@@ -376,6 +376,92 @@ mod document {
             Some(b'[') => lists(value),
             _ if at_keyword(&value) => is_true(value),
             _ => Ok(true),
+        }
+    }
+}
+
+/// What a config's documents state of the guards as an open table holds it (`crate::open_table`), a
+/// row for each: a guard stated, by its member's name, a name that asks, and a link the list of
+/// `transport/link/protocols` names.
+#[cfg(feature = "open-table")]
+mod table {
+    use wz_session_core::endpoint::Scheme;
+
+    use super::document::link_bit;
+    use super::{name_at, within, Guard, Protections};
+    use crate::open_table::frame::{absent, Row};
+    use crate::result::ZResult;
+
+    const STATED: u32 = 1;
+    const ASKS: u32 = 2;
+    const LINK: u32 = 3;
+
+    /// The bit of `name` among those of a guard, by its whole path.
+    fn bit_of(name: &str) -> Option<u32> {
+        let named = |bit: &u32| {
+            let place = bit.trailing_zeros() as usize;
+            name.strip_prefix(within(place)) == Some(name_at(place))
+        };
+        let of_guards = Guard::ALL
+            .iter()
+            .fold(0, |names, guard| names | guard.names());
+        (0..u32::BITS)
+            .map(|place| 1u32 << place)
+            .filter(|bit| of_guards & bit != 0)
+            .find(named)
+    }
+
+    impl Protections {
+        /// What `row` states. A protection this library knows no name of is refused: passed over, the
+        /// session would be opened less protected than its config says.
+        pub(crate) fn state_row(&mut self, row: &Row<'_>) -> Result<(), ZResult> {
+            let name = row.text(1);
+            let refused = || absent(format_args!("the protection {name}"));
+            match row.word(0) {
+                STATED => {
+                    let bit = bit_of(name);
+                    let guard = Guard::ALL
+                        .into_iter()
+                        .find(|guard| bit == Some(guard.itself()));
+                    self.stated |= guard.ok_or_else(refused)?.bit();
+                }
+                ASKS => self.names |= bit_of(name).ok_or_else(refused)?,
+                // A link this library has no name for is one it opens none of, so its listing allows
+                // nothing here.
+                LINK => self.links |= link_bit(Scheme::named(name)).unwrap_or(0),
+                _ => return Err(refused()),
+            }
+            Ok(())
+        }
+
+        /// A row for each thing stated: what it is, and its name in two pieces.
+        #[cfg(feature = "open-table-tool")]
+        pub(crate) fn each_row(&self, mut write: impl FnMut(u32, &'static str, &'static str)) {
+            // Destructured whole, so a member added is refused here until a table holds it.
+            let Self {
+                stated,
+                links,
+                names,
+            } = *self;
+            let mut named = |what: u32, bit: u32| {
+                let place = bit.trailing_zeros() as usize;
+                write(what, within(place), name_at(place));
+            };
+            for guard in Guard::ALL {
+                if stated & guard.bit() != 0 {
+                    named(STATED, guard.itself());
+                }
+            }
+            for bit in (0..u32::BITS).map(|place| 1u32 << place) {
+                if names & bit != 0 {
+                    named(ASKS, bit);
+                }
+            }
+            for scheme in Scheme::NAMED {
+                if link_bit(scheme).is_some_and(|bit| links & bit != 0) {
+                    write(LINK, "", scheme.as_str());
+                }
+            }
         }
     }
 }

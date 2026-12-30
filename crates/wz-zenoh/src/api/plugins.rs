@@ -38,7 +38,8 @@
 //!
 //! The admin space lists the started plugins and answers `status/plugins/<name>/**` with what the
 //! plugin of that name answers ([`RunningPluginTrait::adminspace_getter`]), as upstream's handler
-//! asks it at each query.
+//! asks it at each query. A plugin that runs plugins of its own, as the storage manager runs its
+//! volumes, states them ([`PluginControl::plugins_status`]), and the space lists each beside it.
 
 #[cfg(wz_engine)]
 use std::panic::AssertUnwindSafe;
@@ -54,7 +55,7 @@ use zenoh_keyexpr::keyexpr;
 use zenoh_result::{bail, ZResult};
 use zenoh_util::ffi::{JsonKeyValueMap, JsonValue};
 
-use crate::api::key_expr::KeyExpr;
+use crate::api::{key_expr::KeyExpr, plugin_control::PluginControl};
 
 type Document = serde_json::Map<String, serde_json::Value>;
 
@@ -82,11 +83,12 @@ impl Response {
 }
 
 /// What a started plugin answers. Of upstream's trait, the check of a change of the plugin's
-/// configuration and its part of the admin space; its report arrives with the plugins manager.
+/// configuration, its part of the admin space, and what it states of itself and of the plugins it
+/// runs ([`PluginControl`], which upstream's trait asks for too and whose methods have defaults).
 /// Its versions are the two methods upstream's trait does not have: upstream's plugins manager
 /// reads them off the plugin's type (`Plugin::PLUGIN_VERSION`, `Plugin::PLUGIN_LONG_VERSION`), and
 /// a plugin an application starts here states them itself.
-pub trait RunningPluginTrait: Send + Sync {
+pub trait RunningPluginTrait: Send + Sync + PluginControl {
     /// The plugin's version, which the admin space reports in the plugin's record, as upstream's
     /// reports a statically linked plugin's
     /// (`plugins/zenoh-plugin-trait/src/manager/static_plugin.rs` @ `Some(P::PLUGIN_VERSION)`).
@@ -237,17 +239,20 @@ impl StartedPlugins {
         PluginsStatus {
             plugins: self.clone(),
             root: format!("@/{zid}/{whatami}/status/plugins"),
+            listed: format!("@/{zid}/{whatami}/plugins"),
         }
     }
 }
 
-/// The started plugins as a node's admin space lists them, and the key their own parts hang off.
+/// The started plugins as a node's admin space lists them, the key their own parts hang off and the
+/// key their records do.
 /// The admin space is a node's, so a build with no engine has none.
 #[cfg(wz_engine)]
 #[derive(Clone)]
 pub(crate) struct PluginsStatus {
     plugins: StartedPlugins,
     root: String,
+    listed: String,
 }
 
 #[cfg(wz_engine)]
@@ -256,7 +261,10 @@ impl PluginsStatus {
     /// part of the space the plugin answers (upstream's `plugins_status`,
     /// `zenoh/src/net/runtime/adminspace.rs` @
     /// `plugin.instance().adminspace_getter(key_expr, plugin_key)`). A plugin's path is the one of
-    /// a plugin built into the program, as the admin space reports every such plugin.
+    /// a plugin built into the program, as the admin space reports every such plugin. A query that
+    /// reaches below the records' key has each plugin's report and its sub-plugins' records too
+    /// (upstream's `plugins_data`, the same file @
+    /// `if let [names, ..] = query.key_expr().strip_prefix(prefix)[..] {`).
     pub(crate) fn records(&self, query: &str) -> Vec<AdminPlugin> {
         // Asked once the table is let go of, as a check is: a plugin may start or stop another.
         let started: Vec<(String, Shared)> = self
@@ -267,6 +275,7 @@ impl PluginsStatus {
             .map(|(name, plugin)| (name.clone(), plugin.clone()))
             .collect();
         let query = KeyExpr::try_from(query).ok();
+        let names = query.as_ref().and_then(|query| self.names_in(query));
         let records: Vec<AdminPlugin> = started
             .into_iter()
             .map(|(name, plugin)| {
@@ -274,17 +283,31 @@ impl PluginsStatus {
                     .as_ref()
                     .map(|query| self.leaves(&name, plugin.as_ref(), query))
                     .unwrap_or_default();
-                AdminPlugin::wz_static(
+                let record = AdminPlugin::wz_static(
                     &name,
                     &name,
                     Some(plugin.plugin_version()),
                     AdminPluginState::Started,
                 )
                 .with_long_version(plugin.plugin_long_version())
-                .with_status_leaves(leaves)
+                .with_status_leaves(leaves);
+                let Some(names) = names else {
+                    return record;
+                };
+                let record = match reported(&name, plugin.as_ref(), names) {
+                    Some(report) => record.with_report(report),
+                    None => record,
+                };
+                record.with_subplugins(subplugins(&name, plugin.as_ref(), names))
             })
             .collect();
         self.with_libraries(records)
+    }
+
+    /// What `query` asks of the records' names: nothing for one that reaches no record.
+    fn names_in<'q>(&self, query: &'q keyexpr) -> Option<&'q keyexpr> {
+        let listed = keyexpr::new(self.listed.as_str()).ok()?;
+        query.strip_prefix(listed).first().copied()
     }
 
     /// `records` with the record of each plugin the node loaded from a library beside them, in
@@ -323,35 +346,13 @@ impl PluginsStatus {
         if !reached {
             return Vec::new();
         }
-        let answered = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            plugin.adminspace_getter(query, &plugin_key)
-        }));
-        let responses = match answered {
-            Ok(Ok(responses)) => responses,
-            Ok(Err(e)) => {
+        let responses = match asked(name, query, || plugin.adminspace_getter(query, &plugin_key)) {
+            Some(Ok(responses)) => responses,
+            Some(Err(e)) => {
                 tracing::error!("Plugin {} bailed from responding to {}: {}", name, query, e);
                 return Vec::new();
             }
-            Err(panic) => {
-                match panic
-                    .downcast_ref::<String>()
-                    .map(String::as_str)
-                    .or_else(|| panic.downcast_ref::<&str>().copied())
-                {
-                    Some(e) => tracing::error!(
-                        "Plugin {} panicked while responding to {}: {}",
-                        name,
-                        query,
-                        e
-                    ),
-                    None => tracing::error!(
-                        "Plugin {} panicked while responding to {}. The panic message couldn't be recovered.",
-                        name,
-                        query
-                    ),
-                }
-                return Vec::new();
-            }
+            None => return Vec::new(),
         };
         responses
             .into_iter()
@@ -370,6 +371,75 @@ impl PluginsStatus {
             })
             .collect()
     }
+}
+
+/// What the plugin `name` answers when it is asked for `of`: nothing for one that panics, which must
+/// not end the thread that asks, the session's own.
+#[cfg(wz_engine)]
+fn asked<T>(name: &str, of: &keyexpr, ask: impl FnOnce() -> T) -> Option<T> {
+    let panic = match std::panic::catch_unwind(AssertUnwindSafe(ask)) {
+        Ok(answer) => return Some(answer),
+        Err(panic) => panic,
+    };
+    match panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+    {
+        Some(e) => tracing::error!("Plugin {} panicked while responding to {}: {}", name, of, e),
+        None => tracing::error!(
+            "Plugin {} panicked while responding to {}. The panic message couldn't be recovered.",
+            name,
+            of
+        ),
+    }
+    None
+}
+
+/// The report of the plugin `name`, as the JSON its record carries.
+#[cfg(wz_engine)]
+fn reported(
+    name: &str,
+    plugin: &(dyn RunningPluginTrait + Send + Sync),
+    names: &keyexpr,
+) -> Option<String> {
+    let report = asked(name, names, || plugin.report())?;
+    serde_json::to_string(&report).ok()
+}
+
+/// The record of each plugin the plugin `name` runs that `names` reaches below it, each at its id
+/// and named below `name` (`plugins/zenoh-plugin-trait/src/manager.rs` @
+/// `// for running plugins append their subplugins prepended with the running plugin name`). One
+/// whose id is no key has no place in the space and is left out.
+#[cfg(wz_engine)]
+fn subplugins(
+    name: &str,
+    plugin: &(dyn RunningPluginTrait + Send + Sync),
+    names: &keyexpr,
+) -> Vec<AdminPluginStatusLeaf> {
+    let below = keyexpr::new(name)
+        .ok()
+        .and_then(|id| names.strip_prefix(id).first().copied());
+    let Some(below) = below else {
+        return Vec::new();
+    };
+    asked(name, names, || plugin.plugins_status(below))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|status| {
+            if keyexpr::new(&*status.id).is_err() {
+                tracing::error!(
+                    "Error: plugin {} runs one with an invalid id {}",
+                    name,
+                    status.id
+                );
+                return None;
+            }
+            let id = status.id.to_string();
+            let body = serde_json::to_string(&status.prepend_name(name)).ok()?;
+            Some(AdminPluginStatusLeaf::new(id, body))
+        })
+        .collect()
 }
 
 /// Where the storage a node hosts is placed when its add named no volume (wz's
@@ -520,14 +590,18 @@ mod tests {
     use zenoh_result::{bail, ZResult};
     use zenoh_util::ffi::JsonKeyValueMap;
 
-    use super::{RunningPluginTrait, StartedPlugins};
+    use super::{PluginControl, RunningPluginTrait, StartedPlugins};
     use crate::api::config::Notifier;
+    #[cfg(wz_engine)]
+    use crate::api::plugin_control::{PluginReport, PluginState, PluginStatusRec};
 
     /// What a plugin is asked, and how it answers.
     struct Checker {
         asked: Arc<Mutex<Vec<(String, serde_json::Value, serde_json::Value)>>>,
         answer: fn(&JsonKeyValueMap) -> ZResult<Option<JsonKeyValueMap>>,
     }
+
+    impl PluginControl for Checker {}
 
     impl RunningPluginTrait for Checker {
         fn plugin_version(&self) -> &'static str {
@@ -554,6 +628,9 @@ mod tests {
     }
 
     struct Silent;
+
+    impl PluginControl for Silent {}
+
     impl RunningPluginTrait for Silent {
         fn plugin_version(&self) -> &'static str {
             "0.0.1"
@@ -838,6 +915,8 @@ mod tests {
     /// A plugin that says when it is dropped.
     struct Dropped(Arc<std::sync::atomic::AtomicBool>);
 
+    impl PluginControl for Dropped {}
+
     impl RunningPluginTrait for Dropped {
         fn plugin_version(&self) -> &'static str {
             "0.0.1"
@@ -924,6 +1003,9 @@ mod tests {
     struct Reporter(Arc<std::sync::atomic::AtomicUsize>);
 
     #[cfg(wz_engine)]
+    impl PluginControl for Reporter {}
+
+    #[cfg(wz_engine)]
     impl RunningPluginTrait for Reporter {
         fn plugin_version(&self) -> &'static str {
             "1.2.3"
@@ -968,6 +1050,9 @@ mod tests {
     /// A plugin whose part of the admin space fails.
     #[cfg(wz_engine)]
     struct Bailing;
+
+    #[cfg(wz_engine)]
+    impl PluginControl for Bailing {}
 
     #[cfg(wz_engine)]
     impl RunningPluginTrait for Bailing {
@@ -1099,5 +1184,123 @@ mod tests {
             )]
         );
         session.close().wait().expect("closes");
+    }
+
+    /// A plugin that runs three of its own, one of an id that is no key, and reports a warning; it
+    /// keeps the names it was asked for.
+    #[cfg(wz_engine)]
+    struct Nesting(Arc<Mutex<Vec<String>>>);
+
+    #[cfg(wz_engine)]
+    impl PluginControl for Nesting {
+        fn report(&self) -> PluginReport {
+            let mut report = PluginReport::new();
+            report.add_warning("slow");
+            report.add_info("two run");
+            report
+        }
+
+        fn plugins_status(&self, names: &zenoh_keyexpr::keyexpr) -> Vec<PluginStatusRec<'_>> {
+            self.0.lock().unwrap().push(names.to_string());
+            ["one", "two", "/no/key"]
+                .into_iter()
+                .map(|id| PluginStatusRec {
+                    name: "inner".into(),
+                    id: id.into(),
+                    version: None,
+                    long_version: None,
+                    path: "__static_lib__".into(),
+                    state: PluginState::Started,
+                    report: PluginReport::default(),
+                })
+                .collect()
+        }
+    }
+
+    #[cfg(wz_engine)]
+    impl RunningPluginTrait for Nesting {
+        fn plugin_version(&self) -> &'static str {
+            "0.0.1"
+        }
+
+        fn plugin_long_version(&self) -> &'static str {
+            "v0.0.1"
+        }
+    }
+
+    /// A plugin that panics when it is asked what it states of itself.
+    #[cfg(wz_engine)]
+    struct Panicking;
+
+    #[cfg(wz_engine)]
+    impl PluginControl for Panicking {
+        fn report(&self) -> PluginReport {
+            panic!("no report")
+        }
+
+        fn plugins_status(&self, _names: &zenoh_keyexpr::keyexpr) -> Vec<PluginStatusRec<'_>> {
+            panic!("no sub-plugins")
+        }
+    }
+
+    #[cfg(wz_engine)]
+    impl RunningPluginTrait for Panicking {
+        fn plugin_version(&self) -> &'static str {
+            "0.0.1"
+        }
+
+        fn plugin_long_version(&self) -> &'static str {
+            "v0.0.1"
+        }
+    }
+
+    /// A started plugin's report stands in its record and each plugin it runs is listed at its own
+    /// id, named below it. The plugin is asked for the names the query has below its own id, as
+    /// upstream's plugins manager asks it, and by no query that reaches none; one whose id is no
+    /// key is left out, and a plugin that panics is listed with neither. Turned red by a query
+    /// put to the plugin whole, by a name without the plugin's before it, by a plugin asked for a
+    /// query of another part, or by a panic that is not caught.
+    #[cfg(wz_engine)]
+    #[test]
+    fn a_started_plugin_states_its_report_and_the_plugins_it_runs() {
+        let plugins = StartedPlugins::default();
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        plugins.start("nesting", Box::new(Nesting(asked.clone())));
+        plugins.start("panicking", Box::new(Panicking));
+        let status = plugins.admin_status("0102", "peer");
+        let sub = |id: &str| {
+            wz_admin::adminspace::AdminPluginStatusLeaf::new(
+                id,
+                format!(
+                    r#"{{"name":"nesting/inner","id":"{id}","long_version":null,"path":"__static_lib__","state":"Started","report":{{"level":"Info"}}}}"#
+                ),
+            )
+        };
+
+        let records = status.records("@/0102/peer/plugins/**");
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].id, "nesting");
+        assert_eq!(
+            records[0].report.as_deref(),
+            Some(r#"{"level":"Warning","messages":["slow","two run"]}"#)
+        );
+        assert_eq!(records[0].subplugins, [sub("one"), sub("two")]);
+        assert_eq!(records[1].id, "panicking");
+        assert_eq!(records[1].report, None);
+        assert!(records[1].subplugins.is_empty());
+        assert_eq!(*asked.lock().unwrap(), ["**"]);
+
+        status.records("@/0102/peer/plugins/nesting/t$*");
+        assert_eq!(*asked.lock().unwrap(), ["**", "t$*"]);
+        for other in [
+            "@/0102/peer/plugins/*",
+            "@/0102/peer/plugins/other/**",
+            "@/0102/peer/status/plugins/**",
+            "@/0102/peer",
+        ] {
+            let records = status.records(other);
+            assert!(records[0].subplugins.is_empty(), "{other}");
+        }
+        assert_eq!(asked.lock().unwrap().len(), 2);
     }
 }

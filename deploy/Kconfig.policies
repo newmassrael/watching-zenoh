@@ -3462,8 +3462,9 @@ config WZ_POLICY_MULTICAST_SEND_HOLD
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
 	depends on WZ_CAP_MULTICAST_SEND_HOLD
 	help
-	  What a group's send does when its socket has no room for a datagram. Off, as
-	  zenoh-pico's group send, it waits on the socket until it takes the datagram.
+	  What a group's send does when its socket has no room for a datagram. Off, it
+	  waits for the socket to take the datagram, as zenoh-pico's group send does, but
+	  within its own wait, and is a congestion drop when the wait ends.
 	  On, the datagram is held in its slot and the send returns; the next send offers
 	  it first, waits for the socket within its own wait and is a congestion drop when
 	  the wait ends. A build without the multicast-send-hold capability has only off.

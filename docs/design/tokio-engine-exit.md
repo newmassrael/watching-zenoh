@@ -1096,8 +1096,9 @@ makes of them (`write_storage_intent`), the one reader of the space's `config/**
 answers its part of the admin space, `status/plugins/storage_manager` (its version, each
 registered volume's path and body, each hosted storage's config), as the tokio manager's
 `admin_status_leaves` reports it, from what the manager's thread leaves after every step
-(`RunningPluginTrait::adminspace_getter`). The plugins manager and the report of a plugin are
-(b)'s.
+(`RunningPluginTrait::adminspace_getter`), and the space lists each volume beside the manager
+(`PluginControl::plugins_status`), as upstream's lists the plugins a plugin runs. The plugins
+manager is (b)'s.
 
 Where (b)'s plugins manager stands: under `plugin-dynamic-loading` a `wz-zenoh` node loads the
 plugins its `plugins` section names from libraries, on either engine, as upstream's runtime loads

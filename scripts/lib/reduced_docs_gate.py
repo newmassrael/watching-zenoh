@@ -43,8 +43,10 @@ configuration in turn to each shard (`k % shards`, as this lane first did), ever
 every crate and checked every crate's dependencies again, ten times over; dealt by crate, a crate's
 dependencies are checked in the one shard (or the few, for a crate heavier than a shard's share)
 that documents it. A crate weighs its configurations at its measured seconds per configuration
-(`c1bzr_crate_weights.tsv`, refreshed from a run's own `C1bzr: <crate>, <n> configuration(s),
-<s>s` lines with `weights`); the crates are laid end to end heaviest first and the line is cut into
+(the file `--seconds` names, `<crate> <s>` a line: the lane's record of times, `test_sets.py --timed
+C1bzr`). A run given `--timed-tier` says that rate of the crate after each configuration, so a shard
+cut short has said what it read, and what the whole deal weighs before the first (`lane_times.py`), which
+counts the lane's jobs. The crates are laid end to end heaviest first and the line is cut into
 equal lengths, one per shard, so a crate is split only where a cut falls through it and no shard
 carries more than its share and one configuration. Dealt whole, heaviest first to the least
 loaded shard, the last crates of the deal left shards a crate's weight apart, and the heaviest
@@ -58,7 +60,7 @@ that found nothing.
 
 Usage:
     reduced_docs_gate.py measure --out FILE [--shard I --shards N] [--only "CRATE ..."]
-                                             [--without FEATURE]
+                                             [--without FEATURE] [--seconds FILE] [--timed-tier TIER]
     reduced_docs_gate.py parts              the parts of the lane, `<crate>.<feature>` a line: each
                                              feature some reduced configuration of the crate gives
                                              up; `--only CRATE --without FEATURE` measures the part.
@@ -68,8 +70,6 @@ Usage:
     reduced_docs_gate.py parts --members    the parts of Layer C1bz, a member a line, read alike: a
                                              part documents the member in every set it declares
     reduced_docs_gate.py settle FILE...
-    reduced_docs_gate.py weights LOG...     write `c1bzr_crate_weights.tsv` from the per-crate lines
-                                             of a run's shard logs
     reduced_docs_gate.py ledger [--write] FILE...
                                              print the ledger the files measured, or write it
                                              under the ledger's header (the settle job's
@@ -90,12 +90,14 @@ import sys
 import tempfile
 import time
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Mapping
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import census_shard_plan  # noqa: E402
 import doc_feature_sets  # noqa: E402
 import lane_graph  # noqa: E402
+import lane_times  # noqa: E402
 from no_allocator_link_gate import ZEPHYR_BUILD_VALUES  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
@@ -103,9 +105,8 @@ REPO = Path(__file__).resolve().parents[2]
 # a diagnostic by its path from there.
 WORKSPACE = REPO
 LEDGER = Path(__file__).resolve().parent / "reduced_docs_ledger.txt"
-WEIGHTS = Path(__file__).resolve().parent / "c1bzr_crate_weights.tsv"
-# `  C1bzr: wz-session-core, 40 configuration(s), 308s`, after a hosted log's timestamp or not.
-CRATE_LINE = re.compile(r"C1bzr: (?P<crate>\S+), (?P<count>\d+) configuration\(s\), (?P<seconds>\d+)s\s*$")
+#: The lane whose record of times the crates' rates are filed in.
+LANE = "C1bzr"
 
 # `crates/wz-workload/src/mutation.rs:6:76: error: unresolved link to ...`
 PLACED = re.compile(r"^(?P<path>[^\s:][^:]*):(?P<line>\d+):(?P<col>\d+): (?P<message>error.*)$")
@@ -347,25 +348,15 @@ def member_parts(packages: list[dict]) -> list[str]:
     return sorted({package["name"] for package in packages})
 
 
-def read_weights(text: str) -> dict[str, float]:
-    """`<crate> <seconds per configuration>` lines; `#` starts a comment."""
-    weights: dict[str, float] = {}
-    for number, raw in enumerate(text.splitlines(), 1):
-        line = raw.split("#", 1)[0].strip()
-        if not line:
-            continue
-        fields = line.split()
-        try:
-            crate, rate = fields[0], float(fields[1])
-        except (IndexError, ValueError):
-            raise ValueError(f"line {number}: {raw!r} is not '<crate> <seconds per configuration>'")
-        if len(fields) != 2 or rate < 0 or crate in weights:
-            raise ValueError(f"line {number}: {raw!r} is malformed or repeats a crate")
-        weights[crate] = rate
-    return weights
+def milliseconds(crates: list[str], rates: Mapping[str, float]) -> dict[str, int]:
+    """What a configuration of each of the crates weighs: its rate, or the median of the rates there are. A
+    floor of a second: no `cargo doc` is free, and a weightless crate would sit on no length."""
+    known = sorted(rates.values())
+    median = known[len(known) // 2] if known else 1.0
+    return {crate: int(max(rates.get(crate, median), 1.0) * 1000 + 0.5) for crate in crates}
 
 
-def deal(crates: list[str], shards: int, rates: dict[str, float]) -> list[int]:
+def deal(crates: list[str], shards: int, rates: Mapping[str, float]) -> list[int]:
     """The shard of each configuration, given the crate of each in the workspace's fixed order.
 
     The crates are laid end to end, heaviest first (ties by name), each its configurations in
@@ -378,13 +369,10 @@ def deal(crates: list[str], shards: int, rates: dict[str, float]) -> list[int]:
     rates alone."""
     if shards < 1:
         raise ValueError("a deal needs at least one shard")
-    known = sorted(rates.values())
-    median = known[len(known) // 2] if known else 1.0
     members: dict[str, list[int]] = {}
     for index, crate in enumerate(crates):
         members.setdefault(crate, []).append(index)
-    # A floor of a second: no `cargo doc` is free, and a weightless crate would sit on no length.
-    rate = {crate: int(max(rates.get(crate, median), 1.0) * 1000 + 0.5) for crate in members}
+    rate = milliseconds(crates, rates)
     whole = sum(len(indices) * rate[crate] for crate, indices in members.items())
     owner = [0] * len(crates)
     laid = 0
@@ -396,16 +384,18 @@ def deal(crates: list[str], shards: int, rates: dict[str, float]) -> list[int]:
     return owner
 
 
-def crate_rates(lines: Iterable[str]) -> dict[str, float]:
-    """Seconds per configuration of each crate, summed over every per-crate line of the logs."""
-    counted: dict[str, list[float]] = {}
-    for line in lines:
-        found = CRATE_LINE.search(line)
-        if found:
-            tally = counted.setdefault(found["crate"], [0, 0.0])
-            tally[0] += int(found["count"])
-            tally[1] += int(found["seconds"])
-    return {crate: round(seconds / count, 1) for crate, (count, seconds) in counted.items() if count}
+def whole_deal(crates: list[str], rates: Mapping[str, float], tier: str, at: float) -> str:
+    """The lines of the jobs the whole deal takes, on `tier` (`lane_times.plan_lines`)."""
+    each = milliseconds(crates, rates)
+    weights = [each[crate] / 1000 for crate in crates]
+
+    def heaviest(shards: int) -> float:
+        carried = [0.0] * shards
+        for shard, weight in zip(deal(crates, shards, rates), weights):
+            carried[shard] += weight
+        return max(carried)
+
+    return lane_times.plan_lines(LANE, tier, weights, heaviest, rates, at)
 
 
 class Measured:
@@ -533,11 +523,14 @@ def measure(args: argparse.Namespace) -> int:
             print(f"reduced-docs FAIL: no reduced configuration of {crate} gives up {args.without}", file=sys.stderr)
             return 1
     try:
-        rates = read_weights(WEIGHTS.read_text(encoding="utf-8"))
+        rates = {} if args.seconds is None else census_shard_plan.read_weights(args.seconds.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
-        print(f"reduced-docs FAIL: {WEIGHTS.name}: {error}", file=sys.stderr)
+        print(f"reduced-docs FAIL: {args.seconds}: {error}", file=sys.stderr)
         return 1
-    owner = deal([crate for crate, _, _ in listed], args.shards, rates)
+    crates = [crate for crate, _, _ in listed]
+    owner = deal(crates, args.shards, rates)
+    if args.timed_tier and only is None:
+        print(whole_deal(crates, rates, args.timed_tier, time.time()), end="", flush=True)
     # Settle refuses shards whose deals differ: their counts could add up and still overlap.
     dealt = hashlib.sha256(",".join(map(str, owner)).encode()).hexdigest()[:16]
 
@@ -545,25 +538,19 @@ def measure(args: argparse.Namespace) -> int:
     mine = 0
     # Per crate: configurations measured and seconds spent, printed so a shard's clock is legible.
     spent: dict[str, list[float]] = {}
-    # The same clock a configuration at a time, beside the findings: a shard cancelled at its
-    # limit prints no per-crate line, and without these its crates would keep their old rates in
-    # `weights` run after run, the very crates that made it slow. The job prints this file when
-    # the findings are absent, in the line `weights` reads.
-    with Path(args.out).with_suffix(".clock").open("w", encoding="utf-8") as clock:
-        for index, (crate, label, arguments) in enumerate(listed):
-            if owner[index] != args.shard or (only is not None and crate not in only):
-                continue
-            if without is not None and label not in without:
-                continue
-            mine += 1
-            start = time.monotonic()
-            measured.add(crate, label, document(crate, arguments))
-            took = time.monotonic() - start
-            tally = spent.setdefault(crate, [0, 0.0])
-            tally[0] += 1
-            tally[1] += took
-            clock.write(f"  C1bzr: {crate}, 1 configuration(s), {took:.0f}s\n")
-            clock.flush()
+    for index, (crate, label, arguments) in enumerate(listed):
+        if owner[index] != args.shard or (only is not None and crate not in only):
+            continue
+        if without is not None and label not in without:
+            continue
+        mine += 1
+        start = time.monotonic()
+        measured.add(crate, label, document(crate, arguments))
+        tally = spent.setdefault(crate, [0, 0.0])
+        tally[0] += 1
+        tally[1] += time.monotonic() - start
+        if args.timed_tier:
+            print(lane_times.line(LANE, args.timed_tier, crate, tally[1] / tally[0], time.time()), end="", flush=True)
     for crate, (count, seconds) in spent.items():
         print(f"  C1bzr: {crate}, {count} configuration(s), {seconds:.0f}s")
     print(f"  C1bzr: shard {args.shard} of {args.shards}: {mine} of {len(listed)} configuration(s)")
@@ -727,21 +714,13 @@ def selftest() -> int:
         pass
     else:
         raise AssertionError("dealt to no shard")
-    assert read_weights("# rates\nwz 7.5\n\nzenoh 2  # cheap\n") == {"wz": 7.5, "zenoh": 2.0}
-    for bad in ("wz\n", "wz x\n", "wz 1 2\n", "wz -1\n", "wz 1\nwz 2\n"):
-        try:
-            read_weights(bad)
-        except ValueError:
-            pass
-        else:
-            raise AssertionError(f"accepted weights {bad!r}")
-    logged = [
-        "2026-12-02T00:11:48.5874461Z   C1bzr: wz, 2 configuration(s), 91s",
-        "  C1bzr: wz, 3 configuration(s), 9s",
-        "  C1bzr: zenoh, 0 configuration(s), 0s",
-        "  C1bzr: shard 0 of 10: 132 of 1313 configuration(s)",
-    ]
-    assert crate_rates(logged) == {"wz": 20.0}, crate_rates(logged)
+    # Red if a crate no run timed is counted at nothing, a crate's rate is counted once for all its configurations, or
+    # a deal by no time at all says seconds.
+    # 700, 300, 300 and the median of the three rates, 300: a job holds 1,162 s of them, and 988 in the tighter count.
+    said = whole_deal(["wz", "zenoh", "zenoh", "new"], {"wz": 700, "zenoh": 300, "gone": 9}, "t", 0.0)
+    assert said == ("test-sets timed: C1bzr t plan/jobs 1970-01-01T00:00:00Z 2\n"
+                    "test-sets timed: C1bzr t plan/jobs-roomy 1970-01-01T00:00:00Z 2\n"), said
+    assert whole_deal(["wz"], {}, "t", 0.0) == ""
 
     # Shards that dealt differently are not one partition, even when their counts add up.
     with tempfile.TemporaryDirectory() as scratch:
@@ -819,12 +798,14 @@ def main(argv: list[str]) -> int:
     m.add_argument("--shards", type=int, default=1)
     m.add_argument("--only")
     m.add_argument("--without")
+    m.add_argument("--seconds", type=Path, metavar="FILE",
+                   help="each crate's seconds per configuration, which the shards are cut by (test_sets.py --timed)")
+    m.add_argument("--timed-tier", metavar="TIER",
+                   help="say each crate's seconds per configuration as measured on this tier of host")
     p = commands.add_parser("parts")
     p.add_argument("--members", action="store_true")
     s = commands.add_parser("settle")
     s.add_argument("files", nargs="+")
-    w = commands.add_parser("weights")
-    w.add_argument("logs", nargs="+")
     led = commands.add_parser("ledger")
     led.add_argument("--write", action="store_true")
     led.add_argument("files", nargs="+")
@@ -844,21 +825,6 @@ def main(argv: list[str]) -> int:
         return 0
     if args.command == "settle":
         return settle(args.files)
-    if args.command == "weights":
-        fresh = crate_rates(
-            line for log in args.logs for line in Path(log).read_text(encoding="utf-8", errors="replace").splitlines()
-        )
-        if not fresh:
-            print("reduced-docs: the logs print no per-crate line", file=sys.stderr)
-            return 1
-        text = WEIGHTS.read_text(encoding="utf-8")
-        # A crate the logs do not print (its shard was cancelled) keeps the rate it had.
-        rates = {**read_weights(text), **fresh}
-        header = [line for line in text.splitlines(keepends=True) if line.startswith("#")]
-        body = "".join(f"{crate} {rate}\n" for crate, rate in sorted(rates.items()))
-        WEIGHTS.write_text("".join(header) + body, encoding="utf-8")
-        print(f"reduced-docs: {WEIGHTS.name}: {len(fresh)} of {len(rates)} crate(s) measured")
-        return 0
     try:
         measured, _, _ = load_partition(args.files)
     except (OSError, ValueError, KeyError) as error:

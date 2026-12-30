@@ -1618,7 +1618,11 @@ impl DatagramSocket for PosixUdpSocket {
         crate::hold_for(timeout_us)
     }
 
-    #[cfg(any(feature = "multicast-send-hold", feature = "room-promises"))]
+    #[cfg(any(
+        feature = "host-multicast",
+        feature = "multicast-send-hold",
+        feature = "room-promises"
+    ))]
     fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
         crate::measured(|| poll_writable(self.fd, timeout_us))
     }

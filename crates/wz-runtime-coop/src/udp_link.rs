@@ -438,15 +438,16 @@ pub trait DatagramSocket: Sized {
 
     /// Whether a link over the socket asks [`Self::wait_to_send`] for the room of each message it
     /// sends, with the wait its sender may spend: a socket over a transport that refuses a
-    /// datagram at once then knows, as it sends, whether its sender waits. A constant, so the link
-    /// of a socket that holds its sender in the send, the provided answer, asks nothing.
+    /// datagram at once then knows, as it sends, whether its sender waits. A constant, so the link of
+    /// a socket it asks after a send found no room, the provided answer, asks nothing before one.
     const ROOM_IS_ASKED: bool = false;
 
     /// Wait up to `timeout_us` microseconds for the socket to take another datagram, and answer
     /// whether it will, or would fail the send that follows, and how many microseconds the wait
     /// took, measured on the socket's platform, as a stream's wait for its room does
-    /// (`StreamSocket::wait_writable`). Asked by a link that keeps a datagram the socket refused,
-    /// before its sender's next (`multicast-send-hold`), where [`Self::ROOM_IS_ASKED`], and, with
+    /// (`StreamSocket::wait_writable`). Asked by a group's link after a send that found none, by a
+    /// link that keeps a datagram the socket refused, before its sender's next
+    /// (`multicast-send-hold`), where [`Self::ROOM_IS_ASKED`], and, with
     /// no wait, before a link promises a sender room (`room-promises`). The provided answer is room
     /// at once.
     fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
@@ -3344,6 +3345,8 @@ mod tests {
     use wz_session_core::link::{
         LinkCause, LinkDropCause, LinkEndpoints, LinkEnds, LinkSendOutcome,
     };
+    #[cfg(wz_group_links)]
+    use wz_session_core::link::{LinkRoom, RoomAnswer, RoomWait};
     #[cfg(feature = "stream-socket-buffers")]
     use wz_session_core::locator_grammar::StreamBuffers;
     use wz_session_core::qos::Priority;
@@ -5549,10 +5552,13 @@ mod tests {
         holds: core::cell::RefCell<Vec<u64>>,
         /// How many microseconds into a wait for its room (`wait_to_send`) the socket has some
         /// again, `None` for never, and each wait it was asked for.
-        #[cfg(feature = "multicast-send-hold")]
+        #[cfg(any(wz_group_links, feature = "multicast-send-hold"))]
         drains_after_us: Cell<Option<u64>>,
-        #[cfg(feature = "multicast-send-hold")]
+        #[cfg(any(wz_group_links, feature = "multicast-send-hold"))]
         room_waits: core::cell::RefCell<Vec<u64>>,
+        /// Whether the room a wait answers is none the send after it finds.
+        #[cfg(wz_group_links)]
+        room_is_gone: Cell<bool>,
     }
 
     impl<const CONNECTS: bool> From<LoopState> for LoopOf<CONNECTS> {
@@ -5766,9 +5772,13 @@ mod tests {
         }
 
         // As a hold's: a wait takes what the test said it would.
-        #[cfg(feature = "multicast-send-hold")]
+        #[cfg(any(wz_group_links, feature = "multicast-send-hold"))]
         fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
             self.room_waits.borrow_mut().push(timeout_us);
+            #[cfg(wz_group_links)]
+            if self.room_is_gone.get() {
+                return (true, 0);
+            }
             match self.drains_after_us.get() {
                 Some(after_us) if after_us <= timeout_us => {
                     self.refusing.set(None);
@@ -6689,6 +6699,86 @@ mod tests {
     }
     over_each_place!(a_datagram_the_socket_has_no_room_for_is_lost_and_the_link_goes_on);
 
+    /// A group's link waits for its socket's room where a send found none, as long as the
+    /// datagram's sender said it may and for that datagram alone: the sender's question is answered
+    /// at once with no wait, the refused datagram leaves once the socket has room, and one whose
+    /// wait is spent is lost alone. One no sender asked room for, a JOIN's, waits nothing, nor does
+    /// one behind a datagram that did. The CONTROL is a link of one peer, which waits for none.
+    /// Turned red by a group's send that is lost where its socket has no room at once
+    /// (`StreamFlow::send_with_room` not reached), by one that waits with no sender's leave, by a
+    /// wait left for the next datagram (`send_datagram_frame`'s end of it), or by one that waits
+    /// past what it was let.
+    #[cfg(wz_group_links)]
+    fn a_groups_send_waits_for_its_sockets_room_as_long_as_its_sender_may<P: LoopPlace>() {
+        const WAIT_US: u64 = 50_000;
+        let no_room = LinkSendOutcome::Dropped(LinkDropCause::NoRoom);
+        let put = |link: &LinkIn<P>| link.send_blocking(b"put", Reliability::Reliable);
+        let ask = |link: &LinkIn<P>| {
+            let answer = link.wait_for_room(Priority::Data, RoomWait::Drop { wait_us: WAIT_US });
+            assert_eq!(answer, RoomAnswer::at_once(LinkRoom::Free));
+        };
+        let full = |link: &LinkIn<P>, drains_after_us| {
+            link.looped().refusing.set(Some(Refused::Full));
+            link.looped().drains_after_us.set(drains_after_us);
+        };
+        let waits = |link: &LinkIn<P>| link.looped().room_waits.borrow().clone();
+
+        let group = driver::<P>(LoopState::default()).sending_to_a_group();
+        ask(&group);
+        assert_eq!(put(&group), LinkSendOutcome::Sent);
+        assert!(waits(&group).is_empty(), "CONTROL: room at once");
+
+        full(&group, Some(20_000));
+        ask(&group);
+        assert!(waits(&group).is_empty(), "the question waits for nothing");
+        assert_eq!(put(&group), LinkSendOutcome::Sent, "room within the wait");
+        assert_eq!(waits(&group), [WAIT_US]);
+        assert_eq!(group.looped().sent.borrow().len(), 2);
+
+        full(&group, Some(20_000));
+        assert_eq!(put(&group), no_room, "the wait was the last one's");
+        assert_eq!(waits(&group), [WAIT_US]);
+
+        full(&group, None);
+        ask(&group);
+        assert_eq!(put(&group), no_room, "no room within the wait");
+        assert_eq!(waits(&group), [WAIT_US; 2]);
+        assert_eq!(group.looped().sent.borrow().len(), 2);
+        assert_eq!(group.lost(), None, "lost alone");
+
+        let one_peer = driver::<P>(LoopState::default());
+        full(&one_peer, Some(20_000));
+        ask(&one_peer);
+        assert_eq!(put(&one_peer), no_room);
+        assert!(waits(&one_peer).is_empty(), "CONTROL: a link of one peer");
+    }
+    #[cfg(wz_group_links)]
+    over_each_place!(a_groups_send_waits_for_its_sockets_room_as_long_as_its_sender_may);
+
+    /// A socket that answers room its send does not bear out ends the wait of a group's send all
+    /// the same: each answer spends a tick of it. Turned red by a wait that counts what the socket
+    /// says it took alone, which here is nothing, so the send never returns.
+    #[cfg(wz_group_links)]
+    fn room_a_groups_send_does_not_find_spends_its_wait<P: LoopPlace>() {
+        let tick_us = u64::from(SERVICE_WAIT_MS.unsigned_abs()) * 1_000;
+        let group = driver::<P>(LoopState::default()).sending_to_a_group();
+        group.looped().refusing.set(Some(Refused::Full));
+        group.looped().room_is_gone.set(true);
+        let wait_us = 3 * tick_us;
+        let answer = group.wait_for_room(Priority::Data, RoomWait::Block { wait_us });
+        assert_eq!(answer, RoomAnswer::at_once(LinkRoom::Free));
+        assert_eq!(
+            group.send_blocking(b"put", Reliability::Reliable),
+            LinkSendOutcome::Dropped(LinkDropCause::NoRoom)
+        );
+        assert_eq!(
+            *group.looped().room_waits.borrow(),
+            [3 * tick_us, 2 * tick_us, tick_us]
+        );
+    }
+    #[cfg(wz_group_links)]
+    over_each_place!(room_a_groups_send_does_not_find_spends_its_wait);
+
     #[test]
     fn the_test_syn_is_an_init_syn() {
         assert!(wz_session_core::datagram_peer::is_init_syn(SYN));
@@ -7186,6 +7276,44 @@ mod tests {
             );
         }
         over_each_place!(a_sender_waits_only_while_the_paced_ring_is_full);
+
+        /// What a group's link that paces its fragments waits for its socket's room in the write of
+        /// one it kept is of the wait the sender behind it asked: told in that sender's answer, and
+        /// the rest alone left for its own send. Turned red by an answer that leaves the write's
+        /// wait out (`wait_paced`), whose sender would wait past its own.
+        #[cfg(wz_group_links)]
+        fn a_kept_fragments_wait_for_room_is_of_the_senders_behind_it<P: LoopPlace>() {
+            let tick_us = u64::from(SERVICE_WAIT_MS.unsigned_abs()) * 1_000;
+            let (gap_us, wait_us) = (1_000, 1_000 + 4 * tick_us);
+            let link = paced::<P>(
+                LoopState {
+                    can_hold: true,
+                    ..LoopState::default()
+                },
+                2,
+                1,
+                gap_us,
+            )
+            .sending_to_a_group();
+            for tag in 1..=3 {
+                assert_eq!(hand(&link, FRAGMENT, tag), LinkSendOutcome::Sent);
+            }
+            assert_eq!(tags(&link), [1], "CONTROL: both slots hold a fragment");
+            link.looped().refusing.set(Some(Refused::Full));
+            link.looped().drains_after_us.set(Some(tick_us));
+            let answer = link.wait_for_room(Priority::Data, RoomWait::Block { wait_us });
+            assert_eq!(
+                answer,
+                RoomAnswer {
+                    room: LinkRoom::Free,
+                    waited_us: gap_us + tick_us,
+                }
+            );
+            assert_eq!(tags(&link), [1, 2]);
+            assert_eq!(*link.looped().room_waits.borrow(), [4 * tick_us]);
+        }
+        #[cfg(wz_group_links)]
+        over_each_place!(a_kept_fragments_wait_for_room_is_of_the_senders_behind_it);
 
         /// A ring full of frames its session holds lent has room for a message that may join one,
         /// and none for a frame that asks for bytes of its own, until one is back. Turned red by

@@ -300,8 +300,7 @@ def counted_outputs() -> dict[str, Counted]:
     """The plan job's outputs a matrix may be counted by, each with how it is counted."""
     import test_sets
 
-    return {test_sets.CENSUS_OUTPUT: Counted(test_sets.CENSUS_LIST_CALL, test_sets.SHARDS_FILE,
-                                             test_sets.census_rows)}
+    return {lane.output: Counted(lane.list_call, lane.path, test_sets.shard_rows) for lane in test_sets.COUNTED}
 
 
 def counted_output(job: dict) -> str | None:
@@ -1419,7 +1418,9 @@ def product_lane_findings(docs: dict[str, dict], product_lanes: dict[str, str]) 
 def check_guards(docs: dict[str, dict], after: dict[str, dict[str, str]] | None = None
                  ) -> tuple[list[str], list[str]]:
     """(findings, notes): every job of a planned workflow carries the plan's job guard and needs the
-    plan, every lane step of a static job carries its own step guard, every job of a lane step hands the
+    plan, no lane step may fail unseen (`continue-on-error`, whose failure the jobs API lists as a
+    success, so a plan would reuse a red as a pass and a night would name none), every lane step of a
+    static job carries its own step guard, every job of a lane step hands the
     plan's draw of what is traced and its matrix value on (`traced_env`), no two units share an id, and
     each wait of `after` (`AFTER_ONLY`) is on a job the waiting one needs that makes nothing
     (`BOOKKEEPING`); the notes say why each unit that cannot have a key has none."""
@@ -1448,6 +1449,9 @@ def check_guards(docs: dict[str, dict], after: dict[str, dict[str, str]] | None 
         ids = [u.id for u in found]
         bad += [f"{wf}: two units are {i}" for i in sorted({i for i in ids if ids.count(i) > 1})]
         for job_id, job in jobs.items():
+            bad += [f"{wf} [{job_id}] {s.get('name')!r}: it has continue-on-error, so a red of lane "
+                    f"{lane_of(s.get('run'))} is listed and kept as a pass"
+                    for s in job.get("steps") or [] if s.get("continue-on-error") and lane_of(s.get("run"))]
             if job_id == PLAN_JOB or f"{wf}:{job_id}" in UNPLANNED:
                 continue
             if PLAN_JOB not in _needs(job):
@@ -2860,9 +2864,10 @@ def selftest() -> int:
     # leaves the unit a key.
     import test_sets
 
+    census = test_sets.counted_lane(test_sets.CENSUS_LANE)
     counted_job = {"runs-on": PLAN_RUNNER, "needs": "plan",
-                   "strategy": {"matrix": {"shard": test_sets.CENSUS_MATRIX}},
-                   "env": {"WZ_N_SHARDS": test_sets.CENSUS_COUNT, "WZ_N_SHARD": "${{ matrix.shard }}"},
+                   "strategy": {"matrix": {"shard": census.matrix}},
+                   "env": {"WZ_N_SHARDS": test_sets.JOB_TOTAL, "WZ_N_SHARD": "${{ matrix.shard }}"},
                    "steps": [{"name": "Layer N", "run": "bash scripts/run-ci.sh --layer N"}]}
 
     def counted_rows(n: int) -> Callable[[dict, str], list[str] | None]:
@@ -2880,15 +2885,15 @@ def selftest() -> int:
           instance_names({"jobs": {"n": named}}, "n", counted_rows(3)))
     check("a counted matrix whose count the commit does not give leaves its unit no key",
           [bool(u.unkeyed) for u in units("x.yml", {"jobs": {"n": counted_job}}, lambda job, key: None)] == [True])
-    counter = ('shards="$(python3 -I ' + test_sets.CENSUS_LIST_CALL + ' --rev "$WZ_JUDGED_SHA")"\n'
+    counter = ('shards="$(python3 -I ' + census.list_call + ' --rev "$WZ_JUDGED_SHA")"\n'
                'echo "shards=$shards" >> "$GITHUB_OUTPUT"\n')
     planner = {"id": "plan", "run": "python3 scripts/lib/lane_verdicts.py --plan --workflow x.yml"}
 
     def counted_plan(steps: list[dict], output: str = "${{ steps.census.outputs.shards }}") -> dict[str, dict]:
-        return {"plan": {"outputs": {test_sets.CENSUS_OUTPUT: output}, "steps": steps}, "n": counted_job}
+        return {"plan": {"outputs": {census.output: output}, "steps": steps}, "n": counted_job}
     good = check_counted("x.yml", counted_plan([{"id": "census", "run": counter}, planner]))
     bad_counts = [check_counted("x.yml", jobs) for jobs in (
-        counted_plan([{"id": "census", "run": counter}, planner], "${{ steps.plan.outputs.census_shards }}"),
+        counted_plan([{"id": "census", "run": counter}, planner], "${{ steps.plan.outputs.shards }}"),
         counted_plan([planner, {"id": "census", "run": counter}]),
         counted_plan([{"id": "census", "run": counter.replace(' --rev "$WZ_JUDGED_SHA"', "")}, planner]),
         {"plan": {"outputs": {}, "steps": [planner]},
@@ -3294,6 +3299,12 @@ def selftest() -> int:
     check("a lane step without its guard, a job not needing the plan and one without its guard are named",
           len(bad) == 3 and any("'L'" in b for b in bad) and any("[b]" in b and "need" in b for b in bad)
           and any("[c]" in b for b in bad), bad)
+    may_fail = json.loads(json.dumps(gdoc))
+    may_fail["jobs"]["b"]["steps"][0]["continue-on-error"] = True
+    bad, _ = check_guards({"x.yml": may_fail})
+    # Red if a lane step whose failure the jobs API lists as a success passes the check: `record` below
+    # keeps what that list says, and the plan of the next night reuses it.
+    check("a lane step that may fail unseen is named", len(bad) == 1 and "[b]" in bad[0] and "lane M" in bad[0], bad)
     bad, _ = check_guards({"x.yml": gdoc}, {"x.yml:a": {"b": "why"}, "x.yml:z": {"a": "why"},
                                             "y.yml:a": {"b": "why"}})
     # Red if a wait for a runner alone may name a job it does not need, a job that makes something,
@@ -3442,7 +3453,7 @@ def selftest() -> int:
             {"env": {runci_plan.PARTED_LANES["E19"][0]: "${{ matrix.part }}"}}, "part")
     check("the parts of a lane are listed from the checkout by its lister", named_here == ["E19-E19", "z"], named_here)
     shards_text = test_sets.render_shards(2)
-    shown = parts_reader(checkout(show=lambda path: shards_text if path == test_sets.SHARDS_FILE else None))
+    shown = parts_reader(checkout(show=lambda path: shards_text if path == census.path else None))
     absent_shards = parts_reader(checkout(show=lambda path: None))
     # Red if the rows are not the commit's file's, or a commit with no file reads as some count.
     check("a counted matrix's rows are read from the commit's file, and none when it has none",

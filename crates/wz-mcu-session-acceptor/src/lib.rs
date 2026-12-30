@@ -254,21 +254,17 @@ pub enum DataMode {
     /// QEMU bin enable the feature.
     #[cfg(feature = "reassembly")]
     FragmentChain,
-    /// A single FIRST fragment (`more=1`) of a chain whose continuation never
-    /// arrives. The acceptor arms a reassembly slot; the harness then advances
-    /// its `OffsetClock` past the chain's `reassembly_timeout_ms` deadline so
-    /// the swept drive loop evicts the chain (raising `ReassemblyTimeout`) —
-    /// the timeout-eviction path the [`FragmentChain`] mode (which completes
-    /// before any deadline) cannot exercise. Host-only: it needs the advancing
-    /// clock, so the QEMU bin never requests it. Gated on `reassembly` like
-    /// its sibling.
+    /// The chain of [`FragmentChain`] with its sender stalled between the two fragments: the last
+    /// one leaves a whole iteration of the acceptor's loop after the first was read, so what that
+    /// loop ends by time is ended at the clock the caller's fragment hook moved on. Host-only: it
+    /// needs a clock its caller moves, so the QEMU bin never requests it.
     ///
     /// [`FragmentChain`]: DataMode::FragmentChain
     #[cfg(feature = "reassembly")]
     FragmentChainStalled,
     /// A two-fragment chain whose second fragment carries a NON-CONSECUTIVE SN
     /// (FRAG_SN_0=10 then FRAG_SN_OOO=12, skipping 11). The strict-in-order
-    /// policy (§2.5) aborts the chain on ingest (`fragment.ooo`), which
+    /// policy (§2.5) ends the message on ingest, which
     /// surfaces as `IterationEvent::ReassemblyDropped(OutOfOrder)` — the
     /// abort-path proof. No advancing clock needed (the abort is immediate on
     /// the second fragment), so a frozen clock suffices. Gated on `reassembly`.
@@ -289,13 +285,6 @@ pub enum AcceptorE2eOutcome {
     /// `Established` was reached but the application Frame never surfaced as
     /// a `FramePayload` dispatch (data-plane fault).
     FrameNotDispatched,
-    /// `Established` was reached and a reassembly chain was started, but its
-    /// continuation never arrived; the deadline sweep evicted the chain
-    /// (`ReassemblyTimeout`) instead of a dispatch completing. The expected
-    /// verdict for [`DataMode::FragmentChainStalled`] — distinct from
-    /// `FrameNotDispatched` (a fault) because the timeout is the correct
-    /// outcome for an abandoned chain.
-    ReassemblyTimedOut,
     /// `Established` was reached and a reassembly chain was started, but a
     /// fragment ingest aborted/refused it (`IterationEvent::ReassemblyDropped`)
     /// instead of completing — e.g. the out-of-order abort. The expected
@@ -328,10 +317,8 @@ pub struct AcceptorE2eReport {
     pub last_lent_sn: Option<u64>,
     /// Wire/codec parse errors surfaced during dispatch.
     pub parse_error: u32,
-    /// Reassembly chains evicted by the deadline sweep
-    /// (`IterationEvent::ReassemblyTimeout`). Non-zero only when a chain was
-    /// started and abandoned — the `FragmentChainStalled` mode's success
-    /// signal; 0 for `WholeFrame` / `FragmentChain` (which complete in time).
+    /// Reassembly chains ended by a deadline (`IterationEvent::ReassemblyTimeout`):
+    /// 0 in every mode, `FragmentChainStalled` included.
     pub reassembly_timed_out: u32,
     /// Reassembly chains dropped at ingest (`IterationEvent::ReassemblyDropped`
     /// — out-of-order / capacity abort, or quota / pool refusal). Non-zero in
@@ -405,7 +392,16 @@ enum PeerPhase {
     /// Echoed the cookie in `OpenSyn`; waiting for `OpenAck` (the acceptor is
     /// now `Established`) before sending the application Frame.
     AwaitOpenAck,
-    /// Application Frame sent; nothing further for the peer to do.
+    /// The first fragment of a stalled chain sent; waiting for the acceptor to read it.
+    #[cfg(feature = "reassembly")]
+    AwaitFragmentRead,
+    /// The acceptor read it in the iteration that is ending.
+    #[cfg(feature = "reassembly")]
+    FragmentRead,
+    /// An iteration of the acceptor's loop passed since: the last fragment leaves.
+    #[cfg(feature = "reassembly")]
+    SendsLast,
+    /// Application data sent; nothing further for the peer to do.
     Done,
 }
 
@@ -419,7 +415,7 @@ pub(crate) struct Run {
     /// The SN the data dispatch surfaces at: the whole-frame SN, or — for a
     /// reassembled chain — the final fragment's SN (the SN the walk of the
     /// rejoined message reports it at).
-    /// The stalled and ooo chains never complete, so their value is inert.
+    /// The ooo chain never completes, so its value is inert.
     expected_data_sn: u64,
     peer_phase: PeerPhase,
     frame_dispatched: bool,
@@ -514,12 +510,15 @@ impl Run {
                 }
             }
             // A fragment was read where the link held it, and staged. Notify the caller's hook:
-            // the stalled host test uses it to advance its clock past the chain deadline so the
-            // next sweep evicts; every other caller passes a no-op.
+            // the stalled host test moves its clock on by it; every other caller passes a no-op.
             #[cfg(feature = "reassembly")]
-            IterationEvent::InPlaceFragment(_) => on_fragment(),
-            // The deadline sweep evicted an abandoned chain — count it (the
-            // FragmentChainStalled verdict).
+            IterationEvent::InPlaceFragment(_) => {
+                if self.peer_phase == PeerPhase::AwaitFragmentRead {
+                    self.peer_phase = PeerPhase::FragmentRead;
+                }
+                on_fragment();
+            }
+            // Chains a time ended, of which a session has none.
             IterationEvent::ReassemblyTimeout(n) => self.reassembly_timed_out += n as u32,
             // A fragment ingest aborted/refused a chain — count it + record
             // the reason (the FragmentChainOoo verdict asserts OutOfOrder).
@@ -562,6 +561,7 @@ impl Run {
             // acceptor reassembles).
             (PeerPhase::AwaitOpenAck, Ok(InboundFrame::Open { is_ack: true, .. })) => {
                 self.peer_openack_seen = true;
+                self.peer_phase = PeerPhase::Done;
                 match self.data_mode {
                     DataMode::WholeFrame => {
                         send(wires::frame(DATA_FRAME_SN, true).as_slice());
@@ -578,12 +578,9 @@ impl Run {
                     }
                     #[cfg(feature = "reassembly")]
                     DataMode::FragmentChainStalled => {
-                        // Only the FIRST fragment (more=1). The
-                        // continuation is never sent, so the acceptor's
-                        // armed chain is left dangling and the deadline
-                        // sweep evicts it once the caller's clock crosses
-                        // the reassembly window.
-                        send(wires::fragment(true, true, FRAG_SN_0, &[0x01]).as_slice());
+                        // The last fragment leaves in a later turn of the peer's (`peer_turn`).
+                        send(wires::fragment(true, true, FRAG_SN_0, &CHAIN_RECORD[..1]).as_slice());
+                        self.peer_phase = PeerPhase::AwaitFragmentRead;
                     }
                     #[cfg(feature = "reassembly")]
                     DataMode::FragmentChainOoo => {
@@ -596,8 +593,24 @@ impl Run {
                     }
                 }
                 self.peer_frame_sent = true;
-                self.peer_phase = PeerPhase::Done;
                 on_stage(AcceptorStage::AwaitDispatch);
+            }
+            _ => {}
+        }
+    }
+
+    /// The peer's turn at the end of an iteration of the acceptor's loop, whatever the acceptor
+    /// sent it: a stalled sender goes on with its chain once a whole iteration passed since the
+    /// first fragment was read.
+    pub(crate) fn peer_turn(&mut self, send: &mut dyn FnMut(&[u8])) {
+        #[cfg(not(feature = "reassembly"))]
+        let _ = send;
+        #[cfg(feature = "reassembly")]
+        match self.peer_phase {
+            PeerPhase::FragmentRead => self.peer_phase = PeerPhase::SendsLast,
+            PeerPhase::SendsLast => {
+                send(wires::fragment(true, false, FRAG_SN_1, &CHAIN_RECORD[1..]).as_slice());
+                self.peer_phase = PeerPhase::Done;
             }
             _ => {}
         }
@@ -615,10 +628,6 @@ impl Run {
             AcceptorE2eOutcome::NotEstablished
         } else if self.frame_dispatched {
             AcceptorE2eOutcome::EstablishedAndDispatched
-        } else if self.reassembly_timed_out > 0 {
-            // Established, no dispatch, but a chain was evicted on its deadline —
-            // the abandoned-chain timeout path, not a fault.
-            AcceptorE2eOutcome::ReassemblyTimedOut
         } else if self.reassembly_dropped > 0 {
             // Established, no dispatch, but a chain was aborted/refused at ingest
             // (e.g. out-of-order) — the malformed-stream drop path, not a fault.
@@ -662,15 +671,15 @@ impl Run {
 /// whole [`DataMode::WholeFrame`] or a reassembled chain. Both verdicts
 /// assert the data dispatch surfaced as a `FramePayload` (at
 /// [`DATA_FRAME_SN`] / [`FRAG_SN_1`] respectively); a chain additionally
-/// exercises the `ReassemblyDispatcher` ingest + sweep and requires the
-/// `reassembly` feature on the build.
+/// exercises the link's own rejoin buffers and requires the `reassembly`
+/// feature on the build.
 ///
 /// `on_fragment` fires once per fragment the session reads
 /// (`IterationEvent::InPlaceFragment`), BEFORE the reassembly ingest arms or continues the chain
 /// (the arm reads the pre-call `now_ms`). It is a neutral seam: the QEMU images and the
 /// completion/ooo host tests pass a no-op; the `FragmentChainStalled` host
-/// test passes a closure that advances its own controllable clock past the
-/// chain deadline. Only fires under the `reassembly` feature.
+/// test passes a closure that moves its own controllable clock on while the
+/// chain is open. Only fires under the `reassembly` feature.
 ///
 /// `entropy` (R2913) is the profile's entropy source, installed through the
 /// MCU construction seam: the per-handshake cookie nonce and the cookie
@@ -798,6 +807,7 @@ where
                 &mut on_stage,
             );
         }
+        run.peer_turn(&mut |bytes| topology.peer_send(bytes));
 
         if finished.is_some() {
             break;

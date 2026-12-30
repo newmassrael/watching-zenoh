@@ -50,6 +50,8 @@
 
 #[cfg(feature = "config-document")]
 mod kept;
+#[cfg(feature = "open-table")]
+mod table;
 
 #[cfg(feature = "config-policy")]
 use core::ffi::{c_char, CStr};
@@ -2258,7 +2260,7 @@ pub unsafe extern "C" fn zext_runtime_limits_apply_document(json5: *const c_char
 }
 
 #[cfg(all(test, feature = "config-policy"))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::abi::z_owned_config_t;
     use crate::config::{z_config_default, z_config_drop, z_config_loan_mut, z_config_move};
@@ -2278,17 +2280,17 @@ mod tests {
     use wz_session_core::policy_document::{Statement, EXT_MEMBER};
 
     /// A config made by `z_config_default`, which the test drops.
-    struct Config(z_owned_config_t);
+    pub(crate) struct Config(pub(crate) z_owned_config_t);
 
     impl Config {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             let mut owned = z_owned_config_t::null_value();
             // SAFETY: `owned` is a live local.
             assert_eq!(unsafe { z_config_default(&mut owned) }, Z_OK);
             Self(owned)
         }
 
-        fn loaned(&mut self) -> *mut z_loaned_config_t {
+        pub(crate) fn loaned(&mut self) -> *mut z_loaned_config_t {
             // SAFETY: the owned config is live.
             unsafe { z_config_loan_mut(&mut self.0) }
         }
@@ -2306,18 +2308,18 @@ mod tests {
         }
 
         #[cfg(feature = "config-document")]
-        fn document(&mut self, text: &str) -> ZResult {
+        pub(crate) fn document(&mut self, text: &str) -> ZResult {
             let text = CString::new(text).unwrap();
             // SAFETY: a live config and a live string.
             unsafe { zext_config_apply_document(self.loaned(), text.as_ptr()) }
         }
 
-        fn state(&self) -> &ConfigState {
+        pub(crate) fn state(&self) -> &ConfigState {
             // SAFETY: the owned config is live and holds a `ConfigState`.
             unsafe { &*(self.0.handle as *const ConfigState) }
         }
 
-        fn state_mut(&mut self) -> &mut ConfigState {
+        pub(crate) fn state_mut(&mut self) -> &mut ConfigState {
             // SAFETY: the owned config is live and holds a `ConfigState`, borrowed through
             // `self` alone.
             unsafe { &mut *(self.0.handle as *mut ConfigState) }

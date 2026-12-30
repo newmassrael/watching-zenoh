@@ -8,14 +8,13 @@
 //! Same handshake topology as `host_acceptor_e2e`, but post-`Established` the
 //! reactive peer sends a two-fragment `T_MID_FRAGMENT` chain instead of one
 //! whole `T_MID_FRAME`. The acceptor reads each fragment where the link
-//! holds it, stages it in the `ReassemblyDispatcher` (the const-generic MCU
-//! `CoopReassembly<4, 4096>`) wired into the swept
+//! holds it, stages it in the link's own buffer for its channel
+//! (`session_drive::DefaultStage`) in the
 //! cooperative drive loop (`OwnedPump`), and on chain completion walks the
 //! rejoined message's records in its slot and reports them at the final
 //! fragment's SN — the steady-state data path of the session's receive. This is the live MCU consumer the
-//! R311ir reassembly carry awaited, now exercised end-to-end (the auto-sweep
-//! is wired in the same loop; this proves the ingest half on a real lwIP
-//! loopback).
+//! R311ir reassembly carry awaited, exercised end-to-end on a real lwIP
+//! loopback.
 //!
 //! A SEPARATE test binary from `host_acceptor_e2e` (not a second `#[test]`):
 //! lwIP under NO_SYS=1 is a process-global single-init resource and each

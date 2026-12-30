@@ -13938,6 +13938,74 @@ fn a_member_of_a_compressing_group_hears_another_leave_before_its_lease() {
     });
 }
 
+/// A put stated on a band crosses a group whose members each offer a conduit a priority, in a frame of
+/// that band; in a group whose members offer none the same put leaves in a frame of the default band
+/// (CONTROL), the one conduit such a group numbers. Turned red by a group whose profile's offer does
+/// not reach its send place, which then frames every band as the default one, or its receive, which
+/// then drops a frame of another. Run under each seed of `SEEDS`, every member stepped by the test's
+/// turns.
+#[cfg(feature = "transport-qos")]
+#[test]
+fn a_put_crosses_a_group_of_conduits_in_a_frame_of_its_band() {
+    use wz_session_core::inbound::{parse_inbound, InboundFrame};
+    use wz_session_core::qos::Priority;
+
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        for (is_qos, band) in [
+            (false, Priority::DEFAULT),
+            (true, Priority::InteractiveHigh),
+        ] {
+            let network = Arc::new(Network::default());
+            let (first, second) = two_world_members(&turns, &network, |member| {
+                let mut config = member_config(member, GROUP);
+                for group in &mut config.groups {
+                    group.profile.is_qos = is_qos;
+                }
+                config
+            });
+            members_know_each_other(&turns, &first, &second);
+            let heard = subscribe(&second, "demo/group/**");
+
+            let payload = b"on-its-band";
+            let since = network.datagrams.lock().unwrap().len();
+            first
+                .publish_on_wire_all(
+                    "demo/group/a",
+                    &WireKey::literal(),
+                    payload,
+                    &PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_priority(Priority::InteractiveHigh),
+                )
+                .expect("a put the group carries");
+            turns.until("the second member to hear the put", || {
+                heard.lock().unwrap().iter().any(|value| value == payload)
+            });
+            let bands: Vec<Priority> = network.datagrams.lock().unwrap()[since..]
+                .iter()
+                .filter(|(member, _)| *member == 1)
+                .filter_map(|(_, datagram)| match parse_inbound(datagram) {
+                    Ok(InboundFrame::Frame {
+                        priority,
+                        payload: records,
+                        ..
+                    }) if records
+                        .windows(payload.len())
+                        .any(|window| window == payload) =>
+                    {
+                        Some(priority)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(bands, [band], "conduits offered: {is_qos}");
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
+        }
+    });
+}
+
 /// Two members of a compressing group exchange a put, each of its batches behind the
 /// `BatchHeader`, and a put whose payload lz4 shortens crosses lz4-compressed (CONTROL: a put of a
 /// plain group crosses as it is written). Turned red by a group's data batch the send place offers

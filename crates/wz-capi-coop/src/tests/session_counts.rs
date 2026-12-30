@@ -542,6 +542,57 @@ mod of_a_group {
         });
     }
 
+    /// What a member's frame, or a message it sends in fragments, holds from a message that does not
+    /// decode on is counted, one for all of it, and the messages before it are handed: the frame
+    /// passed the gate of the member's numbers, so nothing else tells of it. The CONTROLs are the
+    /// same two whole. Turned red by a walk that ends at such a message in silence
+    /// (`network_message::pull::hand_records`).
+    #[test]
+    fn what_a_member_sends_that_does_not_decode_is_counted_once() {
+        // The records of a frame of one put, behind its header and its number of one byte.
+        let put = frame(0, true)[2..].to_vec();
+        let whole = [put.as_slice(), &put].concat();
+        let cut = &whole[..whole.len() - 1];
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let member = open_member_under(&sim, SESSION_HOST, 0xa1, |_| {}, |_| {});
+            let mut node = Node::new(7);
+            let join = node.join(0, 0);
+            node.sends(&sim, &member, &join);
+            let framed = |sn, records: &[u8]| {
+                let mut datagram = frame(sn, true);
+                datagram.truncate(2);
+                datagram.extend_from_slice(records);
+                vec![datagram]
+            };
+            let parted = |sn, records: &[u8]| {
+                let (head, tail) = records.split_at(records.len() / 2);
+                vec![
+                    build_fragment_wire(sn, head, true, true, true, false, None),
+                    build_fragment_wire(sn + 1, tail, true, false, false, false, None),
+                ]
+            };
+            for (what, datagrams, messages) in [
+                ("CONTROL: a frame that decodes", framed(0, &whole), 0),
+                ("a frame that does not", framed(1, cut), 1),
+                ("CONTROL: fragments that decode", parted(2, &whole), 1),
+                ("fragments that do not", parted(4, cut), 2),
+                ("CONTROL: a frame after them", framed(6, &whole), 2),
+            ] {
+                for datagram in &datagrams {
+                    node.sends(&sim, &member, datagram);
+                }
+                let counts = SessionApi::session_counts(&*member).expect("an open session");
+                assert_eq!(
+                    (counts.messages_dropped, counts.frames_missed),
+                    (messages, 0),
+                    "{what} (seed {seed:#x})"
+                );
+            }
+            SessionDrive::close(&*member);
+        });
+    }
+
     /// A put and a query a member names by a number and the rest of a key longer than the session's own are
     /// handed under the whole of it, as a link's are (`tests::long_keys`), and what they took of the key
     /// arena goes back. Turned red by a group's record handed by another body than a link's.
