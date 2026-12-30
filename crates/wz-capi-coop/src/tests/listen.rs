@@ -3639,7 +3639,8 @@ fn passes_of_three_faces(seed: u64, pool: usize) -> Vec<Vec<u8>> {
         config.limits = super::entity_tables::lowered(|limits| limits.select_rx_pool_buffers(pool));
     });
     // Each put with the pass that handed it, which a read of what is there makes several of.
-    let heard: Arc<Mutex<Vec<(usize, Vec<u8>)>>> = Arc::default();
+    type Handed = Vec<(usize, Vec<u8>)>;
+    let heard: Arc<Mutex<Handed>> = Arc::default();
     let (into, hears) = (heard.clone(), EngineHold::downgrade(&listener));
     listener
         .declare_entity_on_wire(
