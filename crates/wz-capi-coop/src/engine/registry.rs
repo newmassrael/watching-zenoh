@@ -4093,8 +4093,23 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         )
     }
 
+    /// Let go of the Interests [`Self::answer_owed_members`] answered.
+    #[cfg(all(feature = "group", feature = "interest-answer"))]
+    pub(super) fn let_go_owed_members(&mut self, face: HeldFace) {
+        let looked = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut self.state.delivery.counts,
+            &mut self.state.faces,
+            face,
+        );
+        if let Some(set) = looked {
+            set.peer.subscribers_mut().let_go_owed_members();
+        }
+    }
+
     /// Answer through `answer`, as [`Self::member_ask`] does, every Interest kept owed to a member of
-    /// the group whose face is `face` ([`Self::owe_member_ask`]).
+    /// the group whose face is `face` ([`Self::owe_member_ask`]), which stays kept
+    /// ([`Self::let_go_owed_members`]).
     #[cfg(all(feature = "group", feature = "interest-answer"))]
     pub(super) fn answer_owed_members(
         &mut self,
