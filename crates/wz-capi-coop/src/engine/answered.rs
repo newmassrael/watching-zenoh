@@ -136,22 +136,25 @@ fn reads(link: &LinkAsk<'_>, leaves: &Cell<PutFaces>, generation: u64) -> bool {
     true
 }
 
-/// One of the calls [`Answered`] counts in its `rooms`, until it goes.
+/// One of the calls [`Answered`] counts in its `rooms`, until it goes with nothing of the session held.
+/// A Request read meanwhile waits behind it (`Answered::past_goes_on`), whether it found room or not, so
+/// it tells `went_on` as it goes while a node waits past the table still.
 #[cfg(wz_owes_answers)]
-pub(super) struct TakesRoom<'a>(&'a AtomicUsize);
-
-#[cfg(wz_owes_answers)]
-impl<'a> TakesRoom<'a> {
-    fn among(rooms: &'a AtomicUsize) -> Self {
-        rooms.fetch_add(1, Ordering::SeqCst);
-        Self(rooms)
-    }
+pub(super) struct TakesRoom<'a, Abi: EngineCallbacks> {
+    of: &'a Answered<Abi>,
+    went_on: &'a dyn Fn(),
 }
 
 #[cfg(wz_owes_answers)]
-impl Drop for TakesRoom<'_> {
+impl<Abi: EngineCallbacks> Drop for TakesRoom<'_, Abi> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.of.rooms.fetch_sub(1, Ordering::SeqCst);
+        // Against the read that kept a Request before it asked (`Answered::past_goes_on`).
+        crate::atomic::fence(Ordering::SeqCst);
+        let waits = self.of.nodes.lock().count_past() != 0;
+        if waits {
+            (self.went_on)();
+        }
     }
 }
 
@@ -262,10 +265,12 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     }
 
     /// The caller is about to take a link's ask for its room, and tells that it was looked at
-    /// ([`Self::room_looked`]) before it lets go of what it is handed.
+    /// ([`Self::room_looked`]) before it lets go of what it is handed. `went_on` is what a run's end
+    /// tells ([`FacesAsked::went_on`]).
     #[cfg(wz_owes_answers)]
-    pub(super) fn takes_room(&self) -> TakesRoom<'_> {
-        TakesRoom::among(&self.rooms)
+    pub(super) fn takes_room<'a>(&'a self, went_on: &'a dyn Fn()) -> TakesRoom<'a, Abi> {
+        self.rooms.fetch_add(1, Ordering::SeqCst);
+        TakesRoom { of: self, went_on }
     }
 
     /// A link whose room was asked for was looked at, or went: a node kept past the table may wait for it.
@@ -280,6 +285,8 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     #[cold]
     fn past_goes_on(&self) -> bool {
         let taken = || self.rooms.load(Ordering::SeqCst) != 0;
+        // The Request that asks was kept before this (`TakesRoom`).
+        crate::atomic::fence(Ordering::SeqCst);
         // Each is written before the one before it is taken back, and read in that order: a room that
         // is taken, told of, and run for.
         (taken() || self.looked.load(Ordering::SeqCst) || taken())
@@ -439,11 +446,11 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
             #[cfg(wz_owes_answers)]
             let taken = taken.or_else(|| {
                 // Before their runs ask anew, which a look that comes then is for.
-                if !core::mem::replace(&mut counted, true) {
-                    let pass = self.takes_room();
+                if !core::mem::replace(&mut counted, true) && self.looked.load(Ordering::SeqCst) {
+                    // Kept until this call ends, as it goes under the nodes' lock nowhere.
+                    passes = Some(self.takes_room(went_on));
                     if self.looked.swap(false, Ordering::SeqCst) {
                         past = nodes.count_past();
-                        passes = Some(pass);
                     }
                 }
                 past = past.checked_sub(1)?;
@@ -527,9 +534,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
             }
         }
         #[cfg(wz_owes_answers)]
-        if passes.take().is_some() {
-            went_on();
-        }
+        drop(passes);
     }
 
     /// Run the node that stands for a link and is due, if one is, whether one was: the run has a node of
@@ -1430,8 +1435,16 @@ mod tests {
         assert_eq!(run(Some(of(1, 1)), false), (1, 0), "a put's call");
         assert_eq!(run(Some(of(GONE, 0)), false), (2, 0), "of a link that went");
         assert_eq!(run(Some(of(1, 2)), true), (3, 0), "a read's");
-        let takes = table.takes_room();
+        let told = Cell::new(0);
+        let tells = || {
+            assert!(!table.goes_on(9), "told once it went");
+            told.set(told.get() + 1);
+        };
+        let takes = table.takes_room(&tells);
         assert!(table.goes_on(9), "its room is taken");
+        drop(takes);
+        assert_eq!(told.get(), 1, "it found none, and says that it went");
+        let takes = table.takes_room(&|| {});
         table.room_looked();
         drop(takes);
         assert!(table.goes_on(9), "and looked at");
