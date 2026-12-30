@@ -265,11 +265,9 @@ pub trait StreamSocket: Sized {
 
     /// What a link ended by `error` lost its link for: the host's own number for it, where the
     /// stream has one ([`LostCause::OsError`]), or what the stack under it said
-    /// ([`LostCause::Stated`]). The provided form gives no number.
-    fn lost_cause_of(error: &Self::Error) -> LostCause {
-        let _ = error;
-        LostCause::OsError(0)
-    }
+    /// ([`LostCause::Stated`]). No answer is provided: a stream whose failures carry no cause says
+    /// so itself, and one that forgot them does not compile.
+    fn lost_cause_of(error: &Self::Error) -> LostCause;
 
     /// The two ends of the connection, in the form the kind of link it is names them
     /// ([`StreamEnds`]): a connection over IP by its protocol and its two addresses and ports, a
@@ -1510,6 +1508,10 @@ impl StreamSocket for NoStream {
     type Error = core::convert::Infallible;
 
     type Carried = Absent;
+
+    fn lost_cause_of(error: &core::convert::Infallible) -> wz_session_core::link::LostCause {
+        match *error {}
+    }
 
     fn ends(&self) -> StreamEnds<'_> {
         match *self {}
@@ -7994,6 +7996,10 @@ mod tests {
             type Error = Broken;
             type Carried = crate::erased_socket::Present;
 
+            fn lost_cause_of(_: &Broken) -> wz_session_core::link::LostCause {
+                wz_session_core::link::LostCause::OsError(0)
+            }
+
             fn ends(&self) -> StreamEnds<'_> {
                 self.0.ends()
             }
@@ -8083,6 +8089,10 @@ mod tests {
         impl StreamSocket for OnNic {
             type Error = Broken;
             type Carried = crate::erased_socket::Present;
+
+            fn lost_cause_of(_: &Broken) -> wz_session_core::link::LostCause {
+                wz_session_core::link::LostCause::OsError(0)
+            }
 
             fn ends(&self) -> StreamEnds<'_> {
                 self.0 .0.ends()
@@ -8290,6 +8300,10 @@ mod tests {
             type Error = Broken;
             type Carried = crate::erased_socket::Present;
 
+            fn lost_cause_of(_: &Broken) -> wz_session_core::link::LostCause {
+                wz_session_core::link::LostCause::OsError(0)
+            }
+
             fn ends(&self) -> StreamEnds<'_> {
                 self.0 .0.ends()
             }
@@ -8376,6 +8390,10 @@ mod tests {
             type Error = Broken;
             type Carried = crate::erased_socket::Present;
 
+            fn lost_cause_of(_: &Broken) -> wz_session_core::link::LostCause {
+                wz_session_core::link::LostCause::OsError(0)
+            }
+
             fn ends(&self) -> StreamEnds<'_> {
                 self.0.ends()
             }
@@ -8447,6 +8465,10 @@ mod tests {
         impl StreamSocket for Named {
             type Error = Broken;
             type Carried = crate::erased_socket::Present;
+
+            fn lost_cause_of(_: &Broken) -> wz_session_core::link::LostCause {
+                wz_session_core::link::LostCause::OsError(0)
+            }
 
             fn ends(&self) -> StreamEnds<'_> {
                 self.0.ends()
@@ -8880,6 +8902,10 @@ mod tests {
         impl StreamSocket for Unnamed {
             type Error = Broken;
             type Carried = crate::erased_socket::Present;
+
+            fn lost_cause_of(_: &Broken) -> wz_session_core::link::LostCause {
+                wz_session_core::link::LostCause::OsError(0)
+            }
 
             fn ends(&self) -> StreamEnds<'_> {
                 self.0.ends()
@@ -10136,6 +10162,10 @@ mod tests {
         type Error = Broken;
         type Carried = crate::erased_socket::Present;
 
+        fn lost_cause_of(_: &Broken) -> wz_session_core::link::LostCause {
+            wz_session_core::link::LostCause::OsError(0)
+        }
+
         fn holds_its_input(&self) -> bool {
             true
         }
@@ -10431,6 +10461,10 @@ mod tests {
 
         const COMPLETES_INTO_BUFFER: bool = true;
 
+        fn lost_cause_of(_: &Broken) -> wz_session_core::link::LostCause {
+            wz_session_core::link::LostCause::OsError(0)
+        }
+
         fn ends(&self) -> StreamEnds<'_> {
             StreamEnds::Ip {
                 proto: LinkProto::Tcp,
@@ -10711,6 +10745,10 @@ mod tests {
         const CLOSE_WITH_UNREAD_RESETS: bool = false;
 
         const COMPLETES_FROM_BUFFER: bool = true;
+
+        fn lost_cause_of(_: &Broken) -> wz_session_core::link::LostCause {
+            wz_session_core::link::LostCause::OsError(0)
+        }
 
         fn ends(&self) -> StreamEnds<'_> {
             StreamEnds::Ip {

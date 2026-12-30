@@ -4289,7 +4289,7 @@ pub enum LinkEvent {
     Lost { cause: LostCause },
 }
 
-pub use wz_link_cause::{LinkCause, LinkCauseKind};
+pub use wz_link_cause::{kind_of_socket_error, LinkCause, LinkCauseKind};
 
 /// What a link's close waits for ([`BoxedLinkDriver::close`]) once it has written what its stream
 /// takes at once. A link whose peer is gone waits for neither ([`BoxedLinkDriver::peer_gone`]).
