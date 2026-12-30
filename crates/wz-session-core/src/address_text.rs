@@ -925,6 +925,7 @@ mod tests {
             "::zz",
             "1::2::3",
             "fe80::1%",
+            "a/b",
         ] {
             assert!(!may_be_a_host(host.as_bytes()), "{host}");
         }

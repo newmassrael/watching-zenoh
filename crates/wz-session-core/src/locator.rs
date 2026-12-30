@@ -3038,6 +3038,11 @@ mod tests {
             "tcp/:7447",             // empty host
             "tcp/a/b:7447",          // path-bearing host
             "tcp/[::1",              // malformed bracketed literal
+            // Neither an address nor a name.
+            "tcp/[::zz]:7447",
+            "tcp/a:b:7447",
+            "tcp/127.0.0.256:7447",
+            "udp/127.0.0.1:70000",
         ] {
             assert!(
                 matches!(
@@ -3045,6 +3050,42 @@ mod tests {
                     Err(AnyLocatorError::Ip(LocatorParseError::BadAddress(_)))
                 ),
                 "{s} should be BadAddress, not Named"
+            );
+        }
+    }
+
+    /// An address is read as the engines' doors read it: in brackets or out of them, and one whose
+    /// scope names an interface is found at each dial. Turned red by an address read by a rule of
+    /// this module's own.
+    #[test]
+    fn an_address_is_read_as_every_door_reads_it() {
+        let numbered = |text| match parse_any_locator(text) {
+            Ok(AnyLocator::Ip(ip)) => Some(ip.addr),
+            _ => None,
+        };
+        assert_eq!(
+            numbered("tcp/[127.0.0.1]:7447"),
+            Some("127.0.0.1:7447".parse().unwrap())
+        );
+        assert_eq!(
+            numbered("tcp/[fe80::1%3]:7447"),
+            Some("[fe80::1%3]:7447".parse().unwrap())
+        );
+        for (text, name) in [
+            ("tcp/[router]:7447", "router"),
+            ("tcp/127.1:7447", "127.1"),
+            ("tcp/[fe80::1%lo]:7447", "fe80::1%lo"),
+        ] {
+            assert!(
+                matches!(
+                    parse_any_locator(text),
+                    Ok(AnyLocator::Named { ref host, port: 7447, .. }) if host == name
+                ),
+                "{text}"
+            );
+            assert!(
+                matches!(parse_locator(text), Err(LocatorParseError::BadAddress(_))),
+                "{text}: no address"
             );
         }
     }

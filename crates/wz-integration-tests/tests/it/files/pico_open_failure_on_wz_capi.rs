@@ -201,6 +201,7 @@ fn a_failed_open_names_its_cause_as_the_real_library_does() {
         ("client", "connect", one("tcp/[::zz]:7447")),
         ("client", "connect", one("tcp/[::1:7447")),
         ("client", "connect", one("tcp/127.0.0.256:7447")),
+        ("client", "connect", one("tcp/a/b:7447")),
         ("client", "connect", one("udp/[::zz]:7447")),
         ("peer", "listen", one("tcp/[::zz]:7447")),
         ("peer", "listen", one("udp/[::zz]:7447")),
