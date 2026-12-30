@@ -902,14 +902,31 @@ type ProgramLinks = crate::tests::AppLinks<super::sim::SeededEntropy>;
     feature = "app-transport",
     any(feature = "transport-stats", feature = "liveliness")
 ))]
-fn open_on_program_socket(
-    sim: &Sim,
-    holds: bool,
-) -> (
+fn open_on_program_socket(sim: &Sim, holds: bool) -> OnProgramSocket {
+    open_on_program_socket_under(sim, holds, |_, _| {})
+}
+
+/// A member, the socket its group's stack sends by and that stack's transport.
+#[cfg(all(
+    feature = "app-transport",
+    any(feature = "transport-stats", feature = "liveliness")
+))]
+type OnProgramSocket = (
     std::sync::Arc<ProgramSocket>,
     wz_session_core::app_transport::TransportHold,
     EngineHold<crate::Session<ProgramLinks, super::sim::SetClock>>,
-) {
+);
+
+/// [`open_on_program_socket`], its limits and its policies changed by `select`.
+#[cfg(all(
+    feature = "app-transport",
+    any(feature = "transport-stats", feature = "liveliness")
+))]
+fn open_on_program_socket_under(
+    sim: &Sim,
+    holds: bool,
+    select: impl FnOnce(&mut wz_session_core::limits::SessionLimits, &mut SessionPolicy),
+) -> OnProgramSocket {
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
 
@@ -959,17 +976,14 @@ fn open_on_program_socket(
         AppTransport::over_port(AppLinkTable::new(), Filling(Arc::clone(&socket)), None);
     let mut config = member_config(1, GROUP);
     config.groups[0].profile.join_interval_ms = 60_000;
-    let policy = crate::engine::resolve_policy(&config);
+    let mut policy = crate::engine::resolve_policy(&config);
     #[cfg(feature = "multicast-send-hold")]
-    let policy = {
-        let mut policy = policy;
-        policy
-            .select_multicast_send_hold(MulticastSendHold::from(holds))
-            .expect("a build carrying multicast-send-hold admits it on");
-        policy
-    };
+    policy
+        .select_multicast_send_hold(MulticastSendHold::from(holds))
+        .expect("a build carrying multicast-send-hold admits it on");
     #[cfg(not(feature = "multicast-send-hold"))]
     assert!(!holds, "a build with no hold holds nothing");
+    select(&mut config.limits, &mut policy);
     let links: ProgramLinks = app_links(SessionTransport::new(transport.clone(), &config.limits));
     let member = crate::Session::<_, super::sim::SetClock>::open_stated_under(
         links,

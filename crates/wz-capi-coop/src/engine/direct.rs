@@ -18948,9 +18948,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             } else {
                 super::group::KeptDue::Nothing
             };
+            let waits = self.rooms.waits();
             let due_us = pump.due_us(
                 #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
                 kept,
+                |on| wz_runtime_coop::session_drive::LinkWaits::any_ready(waits, &[on]),
             );
             self.arm_pump(face, due_us);
         }
@@ -29807,9 +29809,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "std",
         feature = "group",
         feature = "app-transport",
-        feature = "multicast-send-hold",
         feature = "push",
-        any(feature = "listen", feature = "threads")
+        any(feature = "listen", feature = "threads"),
+        any(
+            feature = "multicast-send-hold",
+            all(
+                feature = "liveliness",
+                feature = "interest-answer",
+                feature = "query",
+                any(feature = "threads", feature = "multicast-beside-unicast")
+            )
+        )
     ))]
     pub(crate) fn group_waits(&self) -> Vec<LinkWait> {
         self.live()
