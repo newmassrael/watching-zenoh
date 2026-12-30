@@ -1311,7 +1311,7 @@ fn replies_the_full_socket_has_no_room_for_are_the_transports_drops() {
 /// A droppable put that finds the session held asks the group's socket for room as it asks a
 /// link's: the session's waits for room hold the group's, which answers congestion while the
 /// socket is full and room once it takes datagrams again.
-#[cfg(all(wz_held_rooms, feature = "multicast-send-hold"))]
+#[cfg(all(wz_held_waits, feature = "multicast-send-hold"))]
 #[test]
 fn a_held_session_asks_the_group_socket_for_room() {
     use crate::engine::Room;
