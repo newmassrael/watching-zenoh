@@ -40,13 +40,13 @@
 //! asynchronously does.
 //!
 //! A session dialled by [`World::try_dialling_over`] may share another's transport and be stepped
-//! by a thread of its own ([`Hand`]), which makes each call it is handed while its asker waits for
-//! the answer: one thread runs at a time, in the order the test states, whichever thread it is.
+//! by a thread of its own ([`Hand`]), which the test's one poses as for each call of it: every call
+//! is made in the order the test states, whichever thread it is of.
 
+use core::cell::Cell;
 use core::ffi::{c_char, c_void, CStr};
 use std::ffi::CString;
-use std::sync::{mpsc, Arc, Mutex as StdMutex, MutexGuard};
-use std::thread::{self, JoinHandle, ThreadId};
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 
 use crate::abi::z_moved_config_t;
 use crate::app_transport::{
@@ -160,67 +160,56 @@ unsafe impl Send for SessionRef {}
 struct Stepped {
     session: SessionRef,
     /// The thread that steps it; none for the thread that turns the world.
-    by: Option<Arc<Hand>>,
-    /// The drive thread of a session driven by the application, on which alone it steps.
-    drives: Option<ThreadId>,
+    by: Option<Hand>,
+    /// The drive thread of a session driven by the application, on which alone it steps, by its word
+    /// ([`calling_word`]).
+    drives: Option<usize>,
 }
 
-/// A thread that makes the calls it is handed, one at a time, each asker waiting for its answer:
-/// the read task of a session, or a thread of the program's that drives one.
-pub(crate) struct Hand {
-    calls: Option<mpsc::Sender<Box<dyn FnOnce() + Send>>>,
-    thread: Option<JoinHandle<()>>,
+std::thread_local! {
+    /// The word of the thread of the program the host's one poses as, 0 while it is itself.
+    static POSES: Cell<usize> = const { Cell::new(0) };
 }
+
+/// The calling thread's word as a drive thread is named by it and the program's transport reads it:
+/// the host's own (`wz_platform::os::current_word`), or that of the thread it poses as ([`Hand`]).
+pub(crate) fn calling_word() -> usize {
+    match POSES.get() {
+        0 => wz_platform::os::current_word(),
+        word => word,
+    }
+}
+
+/// Whether the calling thread poses as another, whose word the engine reads nowhere of the host.
+pub(crate) fn poses() -> bool {
+    POSES.get() != 0
+}
+
+/// A thread of the program beside the test's own: the read task of a session, or one that drives a
+/// session or puts on it. The host's one thread makes its calls, posing as it, so the test says
+/// which goes first.
+#[derive(Clone, Copy)]
+pub(crate) struct Hand(usize);
 
 impl Hand {
-    pub(crate) fn new() -> Arc<Self> {
-        let (calls, handed) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
-        let thread = thread::spawn(move || handed.into_iter().for_each(|call| call()));
-        Arc::new(Self {
-            calls: Some(calls),
-            thread: Some(thread),
-        })
+    /// The `nth` of them. Its word is odd, as no thread's of the host is.
+    pub(crate) const fn nth(nth: usize) -> Self {
+        Self(2 * nth + 1)
     }
 
-    fn is_here(&self) -> bool {
-        self.thread
-            .as_ref()
-            .is_some_and(|thread| thread.thread().id() == thread::current().id())
-    }
-
-    /// What `call` answers, made on the hand's thread while this one waits.
-    pub(crate) fn run<T: Send + 'static>(&self, call: impl FnOnce() -> T + Send + 'static) -> T {
-        if self.is_here() {
-            return call();
-        }
-        let (answer, answered) = mpsc::channel();
-        let call = Box::new(move || drop(answer.send(call())));
-        self.calls
-            .as_ref()
-            .and_then(|calls| calls.send(call).ok())
-            .and_then(|()| answered.recv().ok())
-            .expect("the hand makes the call it is handed")
-    }
-}
-
-impl Drop for Hand {
-    fn drop(&mut self) {
-        // Its calls are over once their sender is gone.
-        self.calls = None;
-        if !self.is_here() {
-            if let Some(thread) = self.thread.take() {
-                let _ = thread.join();
+    /// What `call` answers, made as this thread.
+    pub(crate) fn run<T>(self, call: impl FnOnce() -> T) -> T {
+        /// Puts back who the thread was before, an unwound call's too.
+        struct Back(usize);
+        impl Drop for Back {
+            fn drop(&mut self) {
+                POSES.set(self.0);
             }
         }
+        let _back = Back(POSES.replace(self.0));
+        call()
     }
 }
-
-/// A session's node, given to another thread and back: one thread holds it at a time.
-struct Handed(Result<Node, ZResult>);
-
-// SAFETY: the node is a pointer to a place that stands wherever it is held, and the hand and its
-// asker hold it in turns.
-unsafe impl Send for Handed {}
 
 #[derive(Default)]
 struct State {
@@ -1239,22 +1228,18 @@ impl World {
         self: &Arc<Self>,
         over: Option<&Node>,
         driven: bool,
-        opener: Option<&Arc<Hand>>,
-        stepper: Option<&Arc<Hand>>,
+        opener: Option<Hand>,
+        stepper: Option<Hand>,
     ) -> Result<Node, ZResult> {
         self.state().over_next = over.map(Node::transport);
         let node = match opener {
             None => self.try_open(Z_CONFIG_CONNECT_KEY, driven),
-            Some(hand) => {
-                let world = Arc::clone(self);
-                let open = move || Handed(world.try_open(Z_CONFIG_CONNECT_KEY, driven));
-                hand.run(open).0
-            }
+            Some(hand) => hand.run(|| self.try_open(Z_CONFIG_CONNECT_KEY, driven)),
         }?;
         let key = node.key();
         for stepped in &mut self.state().stepped {
             if stepped.session == key {
-                stepped.by = stepper.cloned();
+                stepped.by = stepper;
             }
         }
         Ok(node)
@@ -1364,7 +1349,7 @@ impl World {
         self.state().stepped.push(Stepped {
             session: node.key(),
             by: None,
-            drives: driven.then(|| thread::current().id()),
+            drives: driven.then(calling_word),
         });
         Ok(node)
     }
@@ -1677,10 +1662,10 @@ impl World {
         } in stepped
         {
             let (step, next_due_ms) = match by {
-                Some(hand) => hand.run(move || step_once(session)),
+                Some(hand) => hand.run(|| step_once(session)),
                 // The open under way on this thread turns the world; the session steps once its own
                 // thread does.
-                None if drives.is_some_and(|thread| thread != thread::current().id()) => continue,
+                None if drives.is_some_and(|word| word != calling_word()) => continue,
                 None => step_once(session),
             };
             if step == Z_OK {
@@ -1831,7 +1816,7 @@ impl World {
     }
 
     /// Take `node`'s session out of what the turns step: the thread that stepped it.
-    fn steps_no_more(&self, node: &Node) -> Option<Arc<Hand>> {
+    fn steps_no_more(&self, node: &Node) -> Option<Hand> {
         let key = node.key();
         let stepped = &mut self.state().stepped;
         let at = stepped.iter().position(|stepped| stepped.session == key)?;
@@ -1840,18 +1825,13 @@ impl World {
 
     /// Let go of `node`'s session, which the turns step no more, on the thread that stepped it,
     /// while the world goes on.
-    pub(crate) fn let_go(&self, node: Node) {
-        let drops = |Handed(node): Handed| {
-            if let Ok(mut node) = node {
-                // SAFETY: the session the open wrote, let go of once, here.
-                unsafe { z_session_drop(z_session_move(node.session_mut())) };
-            }
-        };
+    pub(crate) fn let_go(&self, mut node: Node) {
         let by = self.steps_no_more(&node);
-        let node = Handed(Ok(node));
+        // SAFETY: the session the open wrote, let go of once, here.
+        let mut drops = || unsafe { z_session_drop(z_session_move(node.session_mut())) };
         match by {
-            Some(hand) => hand.run(move || drops(node)),
-            None => drops(node),
+            Some(hand) => hand.run(drops),
+            None => drops(),
         }
     }
 
