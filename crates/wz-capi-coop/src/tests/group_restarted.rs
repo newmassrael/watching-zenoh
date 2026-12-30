@@ -18,10 +18,18 @@ use wz_session_core::network_message::NetworkMessage;
 use wz_session_core_test_support as fx;
 
 use super::group_stack::{member_config, Network, Turns, GROUP};
+#[cfg(all(
+    feature = "connectivity",
+    feature = "filter-listeners",
+    feature = "push"
+))]
+use super::group_wire::{beacon, hand_in};
 use super::group_wire::{hand_in_from, params, walk_datagram};
 
 const OLD: &str = "demo/alive/old";
 const NEW: &str = "demo/alive/new";
+/// The key of the session's liveliness subscriber.
+const WATCHED: &str = "demo/alive/**";
 const OLD_AT: &str = "udp/198.51.100.7:40001";
 const NEW_AT: &str = "udp/198.51.100.7:40002";
 /// The lease of the scene whose steps are walked, and zenoh-pico's own.
@@ -73,13 +81,36 @@ fn join(lease_ms: u64, next: u64) -> Vec<u8> {
     join
 }
 
-fn token(sn: u64, (id, key): (u64, &str), asked: Option<u64>) -> Vec<u8> {
-    let token = fx::decl_token(id, 0, Some(key));
+fn token(sn: u64, held: (u64, &str), asked: Option<u64>) -> Vec<u8> {
+    says(sn, Kind::Token, held, asked)
+}
+
+/// What a node declares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Token,
+    Subscriber,
+}
+
+/// The frame `sn` that declares a `kind` on `key` by `id`, in answer to the Interest `asked`.
+fn says(sn: u64, kind: Kind, (id, key): (u64, &str), asked: Option<u64>) -> Vec<u8> {
+    let said = match kind {
+        Kind::Token => fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some(key))),
+        Kind::Subscriber => {
+            fx::declare_envelope_decl_subscriber(fx::decl_subscriber(id, 0, Some(key)))
+        }
+    };
     let said = match asked {
-        Some(id) => fx::declare_envelope_decl_token_with_interest(token, id),
-        None => fx::declare_envelope_decl_token(token),
+        Some(asked) => fx::answering(said, asked),
+        None => said,
     };
     encode_frame_with_declare(sn, fx::stamped(said), true)
+}
+
+/// The frame `sn` that ends the answer to the Interest `asked`.
+fn ends(sn: u64, asked: u64) -> Vec<u8> {
+    let ends = fx::declare_envelope_decl_final_with_interest(asked);
+    encode_frame_with_declare(sn, fx::stamped(ends), true)
 }
 
 /// What of the asks reaches the node's new life, and of its answers the session.
@@ -436,6 +467,28 @@ struct Node {
 
 impl Hears {
     fn opens(lease_ms: u64) -> Self {
+        let world = Self::opens_deaf(lease_ms);
+        let (into, at) = (Arc::clone(&world.told), Arc::clone(&world.now));
+        let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+            let at = *at.lock().unwrap();
+            into.lock()
+                .unwrap()
+                .push((at, sample.kind, sample.keyexpr.to_owned()));
+        });
+        world
+            .session
+            .declare_entity_on_wire(
+                WATCHED,
+                WireKey::literal(),
+                None,
+                ListenerAsk::liveliness_subscriber(true, sink),
+            )
+            .expect("the engine has liveliness");
+        world
+    }
+
+    /// Of a session that hears no tokens.
+    fn opens_deaf(lease_ms: u64) -> Self {
         let turns = Turns::new(1);
         let network = Arc::new(Network::default());
         let mut config = member_config(1, GROUP);
@@ -443,30 +496,44 @@ impl Hears {
         config.groups[0].profile.join_interval_ms = JOIN_MS;
         let session = turns.open(&network, 1, config).expect("the member joins");
         let told: Arc<Mutex<Told>> = Arc::default();
-        let now = Arc::new(Mutex::new(0));
-        let (into, at) = (Arc::clone(&told), Arc::clone(&now));
-        let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
-            let at = *at.lock().unwrap();
-            into.lock()
-                .unwrap()
-                .push((at, sample.kind, sample.keyexpr.to_owned()));
-        });
-        session
-            .declare_entity_on_wire(
-                "demo/alive/**",
-                WireKey::literal(),
-                None,
-                ListenerAsk::liveliness_subscriber(true, sink),
-            )
-            .expect("the engine has liveliness");
         Self {
             turns,
             network,
             session,
             told,
-            now,
+            now: Arc::default(),
             read: 0,
         }
+    }
+
+    /// Tell of a subscriber the others hold on `key` that came, and that went, as of a token.
+    #[cfg(all(
+        feature = "connectivity",
+        feature = "filter-listeners",
+        feature = "push"
+    ))]
+    fn watches_subscribers(&self, key: &'static str) {
+        let filter = self
+            .session
+            .declare_write_filter(
+                wz_capi_port::FilterPlane::Subscribers,
+                key,
+                &WireKey::literal(),
+                None,
+                wz_session_core::locality::Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        let (into, at) = (Arc::clone(&self.told), Arc::clone(&self.now));
+        let sink = wz_capi_port::MatchingSink::shared(move |matching: bool| {
+            let at = *at.lock().unwrap();
+            let kind = if matching { Put } else { Delete };
+            into.lock().unwrap().push((at, kind, key.to_owned()));
+        });
+        self.session
+            .declare_filter_matching_listener(filter, sink)
+            .expect("a row is free");
     }
 
     fn hears(&self, node: &Node, datagram: &[u8]) {
@@ -474,12 +541,17 @@ impl Hears {
         self.turns.turn_of(3, 0);
     }
 
+    /// As long passes, in which the session is heard by none.
     fn passes(&mut self, ms: u64) {
+        self.passes_heard(ms);
+        self.read = self.network.datagrams.lock().unwrap().len();
+    }
+
+    fn passes_heard(&self, ms: u64) {
         for _ in 0..ms {
             self.turns.turn_of(1, 1);
             *self.now.lock().unwrap() += 1;
         }
-        self.read = self.network.datagrams.lock().unwrap().len();
     }
 
     /// The node goes on for `ms` from here, and hears of the session what `deaf` leaves.
@@ -494,21 +566,7 @@ impl Hears {
             }
             self.turns.turn_of(1, 1);
             *self.now.lock().unwrap() += 1;
-            let mut asked = Vec::new();
-            {
-                let said = self.network.datagrams.lock().unwrap();
-                for (_, datagram) in &said[self.read..] {
-                    walk_datagram(datagram, |message| {
-                        if let Some(NetworkMessage::Interest(interest)) = message {
-                            let body = interest_body(&interest.header_c_or_f);
-                            if let Some(body) = body.filter(|_| interest.c()) {
-                                asked.push((interest.interest_id, body.to()));
-                            }
-                        }
-                    });
-                }
-                self.read = said.len();
-            }
+            let asked = self.takes_asked();
             let lost = match deaf {
                 Deaf::For(deaf_ms) => ms < deaf_ms,
                 Deaf::FirstAsk => !asked.is_empty() && core::mem::take(&mut loses),
@@ -521,14 +579,28 @@ impl Hears {
                     self.hears(node, &token(node.next, held, Some(ask)));
                     node.next += 1;
                 }
-                let ends = fx::declare_envelope_decl_final_with_interest(ask);
-                self.hears(
-                    node,
-                    &encode_frame_with_declare(node.next, fx::stamped(ends), true),
-                );
+                self.hears(node, &ends(node.next, ask));
                 node.next += 1;
             }
         }
+    }
+
+    /// The Interests the session asked by since the last time, each with whether it is for tokens.
+    fn takes_asked(&mut self) -> Vec<(u64, bool)> {
+        let mut asked = Vec::new();
+        let said = self.network.datagrams.lock().unwrap();
+        for (_, datagram) in &said[self.read..] {
+            walk_datagram(datagram, |message| {
+                if let Some(NetworkMessage::Interest(interest)) = message {
+                    let body = interest_body(&interest.header_c_or_f);
+                    if let Some(body) = body.filter(|_| interest.c()) {
+                        asked.push((interest.interest_id, body.to()));
+                    }
+                }
+            });
+        }
+        self.read = said.len();
+        asked
     }
 
     /// What was told since the last time, counted from here on anew.
@@ -562,6 +634,166 @@ impl Deaf {
             Self::For(ms) => ms + lease_ms.max(JOIN_MS) + SOON_MS,
         }
     }
+}
+
+/// When the session reads the ask of another member, beside the two datagrams a third answers it by.
+#[cfg(all(
+    feature = "connectivity",
+    feature = "filter-listeners",
+    feature = "push"
+))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Read {
+    Ahead,
+    Between,
+}
+
+/// What a member holds is held on where the session, which lost something of it, reads another
+/// member's ask behind the first datagram of the answer to it: none of its tokens or subscribers is
+/// told gone, whichever of the datagrams named it. One it ended by what was lost is told gone once, by
+/// the answer to the session's own ask, a beat of the lease after its last at the latest. The CONTROLs
+/// are the ask read in its turn, whose answer spares the session its own where it names all the member
+/// said, and what the member declared told. Turned red by an answer to another's ask that lets go of
+/// what it did not say (`MulticastDispatcher::note_answered`), or by one that is taken for none where it
+/// said all.
+#[cfg(all(
+    feature = "connectivity",
+    feature = "filter-listeners",
+    feature = "push"
+))]
+#[test]
+fn an_answer_to_anothers_ask_lets_go_of_nothing() {
+    use wz_session_core::frame_encode::encode_frame_with_interest;
+    use wz_session_core::interest_build::{build_interest_exact, InterestKinds};
+    use wz_session_core::multicast_dispatch::group_ask_id;
+    const LEASE_MS: u64 = PICO_LEASE_MS;
+    const BEAT_MS: u64 = LEASE_MS / 8;
+    const ASKER: u8 = 12;
+    const HELD: [(u64, &str); 2] = [(1, OLD), (2, NEW)];
+    let ask = u64::from(group_ask_id(&params(ASKER).zid, 6));
+    let mut wrong = Vec::new();
+    for kind in [Kind::Token, Kind::Subscriber] {
+        for read in [Read::Ahead, Read::Between] {
+            for ended in [false, true] {
+                let case = format!("{kind:?}, read {read:?}, one ended {ended}");
+                let mut world = if kind == Kind::Token {
+                    Hears::opens(LEASE_MS)
+                } else {
+                    let world = Hears::opens_deaf(LEASE_MS);
+                    for (_, key) in HELD {
+                        world.watches_subscribers(key);
+                    }
+                    world
+                };
+                let mut node = Node {
+                    at: OLD_AT,
+                    next: 0,
+                    holds: None,
+                };
+                let mut asker_next = 0;
+                let asker = |world: &Hears, next: &mut u64, frame: &dyn Fn(u64) -> Vec<u8>| {
+                    hand_in(&world.network, 1, ASKER, &frame(*next));
+                    *next += 1;
+                };
+                // The node, which says `held` of what an ask is for, and the asker, which holds
+                // nothing, answer what the session asked by.
+                let answers = |world: &mut Hears, node: &mut Node, next: &mut u64, held: &[_]| {
+                    let asked = world.takes_asked();
+                    for &(id, tokens) in &asked {
+                        for &held in held.iter().filter(|_| tokens == (kind == Kind::Token)) {
+                            world.hears(node, &says(node.next, kind, held, Some(id)));
+                            node.next += 1;
+                        }
+                        world.hears(node, &ends(node.next, id));
+                        node.next += 1;
+                        asker(world, next, &|sn| ends(sn, id));
+                    }
+                    asked.len()
+                };
+                world.passes(1_500);
+                world.hears(&node, &join(LEASE_MS, 0));
+                hand_in(&world.network, 1, ASKER, &beacon(ASKER));
+                for held in HELD {
+                    world.hears(&node, &says(node.next, kind, held, None));
+                    node.next += 1;
+                }
+                for _ in 0..2 * BEAT_MS {
+                    world.passes_heard(1);
+                    answers(&mut world, &mut node, &mut asker_next, &HELD);
+                }
+                let told = world.takes_told();
+                assert!(
+                    matches!(told[..], [(_, Put, _), (_, Put, _)]),
+                    "CONTROL: {case}: {told:?}"
+                );
+                // What the session does not hear, a retraction where one ended.
+                node.next += 1;
+                let left = &HELD[..if ended { 1 } else { 2 }];
+                world.hears(&node, &join(LEASE_MS, node.next));
+                // None hears what it asks by.
+                let mut waits = 0..2 * BEAT_MS;
+                while world.takes_asked().is_empty() {
+                    assert!(waits.next().is_some(), "CONTROL: asked, {case}");
+                    world.passes_heard(1);
+                }
+                world.passes(BEAT_MS * 3 / 4);
+
+                let mut asks = Vec::new();
+                if kind == Kind::Token {
+                    asks.push((ask - 1, InterestKinds::TOKENS, Some((0, Some(WATCHED)))));
+                }
+                let all = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;
+                asks.push((ask, all, None));
+                let hears_asks = |world: &Hears, next: &mut u64| {
+                    for &(id, kinds, key) in &asks {
+                        asker(world, next, &|sn| {
+                            let asked = build_interest_exact(id, kinds, true, key.is_none(), key);
+                            encode_frame_with_interest(sn, asked.expect("an Interest"), true)
+                        });
+                    }
+                    world.turns.turn_of(3, 0);
+                };
+                if read == Read::Ahead {
+                    hears_asks(&world, &mut asker_next);
+                }
+                for (at, held) in left.iter().enumerate() {
+                    world.hears(&node, &says(node.next, kind, *held, Some(asks[0].0)));
+                    node.next += 1;
+                    if at == 0 && read == Read::Between {
+                        hears_asks(&world, &mut asker_next);
+                    }
+                }
+                for &(id, ..) in &asks {
+                    world.hears(&node, &ends(node.next, id));
+                    node.next += 1;
+                    asker(&world, &mut asker_next, &|sn| ends(sn, id));
+                }
+                world.turns.turn_of(3, 0);
+                world.takes_asked();
+                let told = world.takes_told();
+                if !told.is_empty() {
+                    wrong.push(format!("{case}: by another's ask {told:?}"));
+                }
+                let mut again = 0;
+                for _ in 0..3 * BEAT_MS {
+                    world.passes_heard(1);
+                    again += answers(&mut world, &mut node, &mut asker_next, left);
+                }
+                let told = world.takes_told();
+                let right = if ended {
+                    matches!(&told[..], [(at, Delete, key)] if *at <= BEAT_MS + SOON_MS && key == NEW)
+                } else {
+                    told.is_empty()
+                };
+                let spared = read == Read::Ahead && !ended;
+                if !right || (again == 0) != spared {
+                    wrong.push(format!("{case}: asked {again} times: {told:?}"));
+                }
+                SessionDrive::close(&*world.session);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
 }
 
 /// A member that stood still past its lease, and is heard again in the life it said its token in, is
