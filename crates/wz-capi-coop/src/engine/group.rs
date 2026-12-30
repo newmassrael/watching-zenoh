@@ -2678,7 +2678,7 @@ impl<
             false,
             key,
         )
-        .map_or(GroupAsked::Unwritten, |sent| GroupAsked::of(sent, room))
+        .map_or(GroupAsked::Unwritten, GroupAsked::of)
     }
 
     /// Ask the group the query `rid` on `keyexpr`, named to the peers as `wire`, asking what
@@ -2745,7 +2745,7 @@ impl<
         }
         let writer = RequestWriter::new(parts, self.query_form());
         let sent = multicast_tx_request(&writer, query.qos, |message| push.push(message, room));
-        GroupAsked::of(sent, room)
+        GroupAsked::of(sent)
     }
 
     /// The form the group's session writes the Request of a query in: its parameters'
@@ -2784,10 +2784,10 @@ impl<
         match sent {
             Some(sent @ (PushOutcome::Pushed | PushOutcome::Lost)) => {
                 reservation.commit();
-                GroupAsked::of(sent, room)
+                GroupAsked::of(sent)
             }
             Some(PushOutcome::Refused(_)) | None => GroupAsked::Unwritten,
-            Some(sent) => GroupAsked::of(sent, room),
+            Some(sent) => GroupAsked::of(sent),
         }
     }
 
@@ -6470,22 +6470,18 @@ pub(super) enum GroupAsked {
     Denied,
     /// Nothing was queued: its key names none, or it cannot be written.
     Unwritten,
-    /// The group had no room for it, which its asker waits for with nothing held.
-    #[cfg(all(wz_send_waits, not(wz_one_link)))]
+    /// The group had no room for it: its asker waits for that with nothing held where its ask only
+    /// tried (`RoomAsk::Tries`), and else the group is not asked it.
     NoRoom,
 }
 
 #[cfg(feature = "query")]
 impl GroupAsked {
-    /// What came of a get whose send came to `sent`, the group's room asked for as `room` says.
-    fn of(sent: PushOutcome, room: RoomAsk) -> Self {
-        #[cfg(all(wz_send_waits, not(wz_one_link)))]
-        if room == RoomAsk::Tries && !found_room(sent) {
-            return Self::NoRoom;
-        }
-        #[cfg(not(all(wz_send_waits, not(wz_one_link))))]
-        let _ = room;
-        if unwritable(sent) {
+    /// What came of a get whose send came to `sent`.
+    fn of(sent: PushOutcome) -> Self {
+        if !found_room(sent) {
+            Self::NoRoom
+        } else if unwritable(sent) {
             Self::Unwritten
         } else {
             Self::Written
