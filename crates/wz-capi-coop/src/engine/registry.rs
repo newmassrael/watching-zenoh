@@ -4444,25 +4444,6 @@ fn next_beside(
     }
 }
 
-/// Whether the node of the member tagged `sender` of the group whose face is at place `at` is held to
-/// say a token it did not say at that member's address.
-#[cfg(all(feature = "group", feature = "liveliness", wz_counts_others))]
-#[cold]
-#[inline(never)]
-pub(super) fn leaves_unsaid<Rec: RowParts>(faces: &FaceTable<Rec>, at: usize, sender: u64) -> bool {
-    use wz_session_core::declare::remote::NAMELESS;
-    use wz_session_core::wire_id::{entity_sender, sender_entity_id, sender_tag};
-    let sender = sender_tag(sender);
-    let Some((place, node)) = faces.get(at).zip(Rec::node_at(faces, at, sender)) else {
-        return false;
-    };
-    let named = sender_entity_id(sender, 0)..sender_entity_id(sender, NAMELESS);
-    let mut tokens = place.row.peer.tokens().iter();
-    tokens.any(|(id, _)| {
-        !named.contains(&id) && Rec::node_at(faces, at, entity_sender(id)).as_ref() == Some(&node)
-    })
-}
-
 /// Hold the token the Declare `record` names under the name it gives it, where a member of the group
 /// whose face is at place `at` sent it, by an id nothing is held under, and its node is held to say a
 /// token on the key it names, by another id or at another address it stands at: a token is its node's
