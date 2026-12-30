@@ -1705,3 +1705,117 @@ fn a_step_that_waited_in_a_groups_receive_reads_the_burst_it_found() {
         }
     });
 }
+
+/// A step that waited in its group's receive hands out all the group holds by then, however far past
+/// the datagrams a step of no wait reads, by whichever call of the program's, and returns: a program
+/// that puts its values in bursts and steps its session between them would lose to a full socket what
+/// a step left there. Where the callbacks of what the group holds run for longer than the step was to
+/// wait, it returns within that time and the one callback it ends in, and the steps after it hand out
+/// the rest. CONTROL: a read asked for one unit takes one where the program alone reads the session.
+/// Turned red by a step that reads up to a count of datagrams (`Session::step_group`, a run that drains
+/// nothing), or by one that reads until the group holds nothing, whatever its time. Run under each seed
+/// of `SEEDS`.
+#[cfg(all(feature = "multicast-beside-unicast", feature = "push"))]
+#[test]
+fn a_step_hands_out_all_its_group_holds_within_its_time() {
+    use super::sim::{each_seed, SESSION_HOST};
+    use std::sync::{Arc, Mutex};
+    use wz_capi_port::{ListenerAsk, PeerLists, SessionDrive, SubscriberSink, WireKey};
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::sink::SampleRef;
+
+    const KEY: &str = "demo/step/full";
+    const VALUES: u8 = 100;
+    const {
+        assert!(VALUES as usize > 2 * wz_session_core::caps::GROUP_RECEIVE_BURST);
+    }
+    /// How long a step waits for input at most, and a callback that takes its time runs.
+    const WAIT_US: u64 = 100_000;
+    const SLOW_US: u64 = 5_000;
+
+    type Step = fn(&MemberEngine) -> bool;
+    let by: [(&str, Step, bool); 4] = [
+        ("spun", |own| SessionDrive::spin_once(own), false),
+        (
+            "stepped",
+            |own| SessionDrive::step_once(own, 100).is_ok(),
+            false,
+        ),
+        ("read", |own| SessionDrive::read(own, false).is_ok(), false),
+        (
+            "read by one",
+            |own| SessionDrive::read(own, true).is_ok(),
+            cfg!(not(feature = "threads")),
+        ),
+    ];
+    each_seed(|seed| {
+        for (by, step, one) in by {
+            for slow in [false, true] {
+                let case = format!("seed {seed:#x}, {by}, callbacks that take time: {slow}");
+                let sim = Sim::new(seed);
+                let other = open_member_on(
+                    &sim,
+                    WorldGroups::on(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)), |_| {}),
+                    0xc5,
+                    |config| config.max_faces = 0,
+                    |_| {},
+                );
+                let _other_turned = sim.beside(&other);
+                let groups = WorldGroups::on(SESSION_HOST, |groups| groups.waits = true);
+                let own = open_member_on(&sim, groups, 0xa1, |config| config.max_faces = 0, |_| {});
+                let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
+                let (into, clock) = (heard.clone(), sim.clock());
+                let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().extend_from_slice(sample.payload);
+                    if slow {
+                        clock.advance_us(SLOW_US);
+                    }
+                });
+                own.declare_entity_on_wire(
+                    KEY,
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::subscriber(Locality::Any, sink),
+                )
+                .expect("the session declares the subscriber");
+                let own_turned = sim.beside(&own);
+                sim.turns_with_time(5, "each to know the other", || {
+                    own.group_member_zids().len() == 1 && other.group_member_zids().len() == 1
+                });
+                sim.turns_to_rest();
+                drop(own_turned);
+                sim.waits_block();
+                for value in 0..VALUES {
+                    let _ = other.publish_on_wire_all(
+                        KEY,
+                        &WireKey::literal(),
+                        &[value],
+                        &PublishOptions::put().with_locality(Locality::Remote),
+                    );
+                }
+                let began_us = sim.clock().now_us();
+                assert!(step(&own), "{case}");
+                let took_us = sim.clock().now_us() - began_us;
+                let first = heard.lock().unwrap().len();
+                assert!(took_us <= WAIT_US + SLOW_US, "{case}: {took_us} us");
+                match (one, slow) {
+                    (true, _) => assert_eq!(first, 1, "CONTROL: {case}"),
+                    (false, false) => assert_eq!(first, usize::from(VALUES), "{case}"),
+                    (false, true) => assert!(0 < first && first < usize::from(VALUES), "{case}"),
+                }
+                for _ in 0..VALUES {
+                    assert!(step(&own), "{case}");
+                }
+                assert_eq!(
+                    *heard.lock().unwrap(),
+                    (0..VALUES).collect::<Vec<_>>(),
+                    "{case}: each value once"
+                );
+                SessionDrive::close(&*own);
+                SessionDrive::close(&*other);
+            }
+        }
+    });
+}

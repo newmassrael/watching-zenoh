@@ -280,6 +280,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/decl_watch.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/deliveries.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/direct/last_writes.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct/left.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct/peer_turns.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct/row_site.rs` | S7 | |
@@ -1600,6 +1601,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/joined_names.rs` | S3 | |
 | `crates/wz-session-core/src/listen_shares.rs` | S1 | |
 | `crates/wz-session-core/src/message_name.rs` | S2 | |
+| `crates/wz-session-core/src/peer_list.rs` | S1 | |
 | `crates/wz-session-core/src/peer_row.rs` | S10 | |
 | `crates/wz-session-core/src/promise_word.rs` | S1 | |
 | `crates/wz-session-core/src/promises.rs` | S1 | |

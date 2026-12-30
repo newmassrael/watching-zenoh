@@ -297,7 +297,11 @@ instrumentation calls into. zenoh-pico, the control and every peer, is built as 
 process built against the library whose output holds a sanitizer's report fails its scenario, and
 its processes run with the sanitizer's options the caller states, else with leaks not read (the
 library keeps its pools for the process's life unless the program gives them back) and the first
-report fatal.
+report fatal. Ten of zenoh-pico's test programs race with themselves, reading with no lock what
+their own callback or thread writes (`PROGRAM_OWN_RACES`, each by its file, its functions and its
+variables). Under ThreadSanitizer they run on past a report, and every report is read: one whose two
+accesses both have such a named function innermost, on a line that names the variable, is counted and
+passed over, and any other, one access of the library's enough, fails the scenario as before.
 
 On Windows the sanitizer is AddressSanitizer alone, MSVC's compiler having no other, and the DLL is
 the package's link (`pico_windows_package.release_link_commands`: the profile, its limits and
@@ -1951,6 +1955,55 @@ PROGRAM_RACES = {
 }
 
 
+@dataclass(frozen=True)
+class OwnRace:
+    """A race that is wholly the text of one of zenoh-pico's test files: `waiter`, a function of `path`, reads or
+    writes each of `variables` with no lock and no atomic, and so does the one of `others` that runs on another
+    thread. An access is one of its own where its innermost function is one of these and its line names the variable."""
+
+    path: str
+    waiter: str
+    others: tuple[str, ...]
+    variables: tuple[str, ...]
+
+
+# The flag that ends the proxy's thread, which its stop writes from another; the fields its lock guards are not named.
+_PROXY_RACE = OwnRace("tests/utils/tcp_proxy.c", "proxy_thread", ("tcp_proxy_stop",), ("run",))
+
+# The data races of zenoh-pico's own test programs, by the program. Each waits by sleeping and then reading what its
+# callback wrote, or raises a plain flag for a thread that polls it: no call into a library stands between the two
+# accesses, so none can order them. A report ThreadSanitizer makes of such a pair says nothing of the library, and
+# every other report does (`race_refusal`): a test program whose accesses the library is to order (a callback's last
+# call before its undeclare returns) has no row for them.
+PROGRAM_OWN_RACES = {
+    "tests/z_client_test.c": (
+        OwnRace("tests/z_client_test.c", "main", ("data_handler", "query_handler", "reply_handler"),
+                ("datas", "queries", "replies", "total")),),
+    "tests/z_api_alignment_test.c": (
+        OwnRace("tests/z_api_alignment_test.c", "main", ("data_handler", "query_handler", "reply_handler"),
+                ("datas", "queries", "replies")),),
+    "tests/z_api_liveliness_test.c": (
+        OwnRace("tests/z_api_liveliness_test.c", "test_liveliness_sub", ("on_receive",),
+                ("token1_put", "token2_put", "token1_drop", "token2_drop")),),
+    "tests/z_api_advanced_pubsub_test.c": (_PROXY_RACE,),
+    "tests/z_api_callback_drop_on_undeclare_test.c": (_PROXY_RACE,),
+    "tests/z_wildcard_subscription_test.c": (
+        OwnRace("tests/z_wildcard_subscription_test.c", "main", ("sub_handler_1", "sub_handler_2"),
+                ("sub1_count", "sub2_count")),),
+    "tests/z_test_peer_unicast.c": (
+        OwnRace("tests/z_test_peer_unicast.c", "node_task", ("pub_handler", "query_handler"),
+                ("sub_msg_nb", "qybl_msg_nb")),),
+    "tests/z_test_peer_multicast.c": (
+        OwnRace("tests/z_test_peer_multicast.c", "node_task", ("pub_handler", "query_handler"),
+                ("sub_msg_nb", "qybl_msg_nb")),),
+    "tests/z_open_test.c": (
+        OwnRace("tests/z_open_test.c", "open_test_wait_for_async_open", ("open_test_async_open_task",), ("done",)),
+        OwnRace("tests/z_open_test.c", "open_test_async_spin_task", ("open_test_stop_async_spin",), ("done",))),
+    "tests/z_tls_config_test.c": (
+        OwnRace("tests/z_tls_config_test.c", "main", ("tls_sample_handler",), ("g_received",)),),
+}
+
+
 def machine_gives(room: int | None, cpus: int, load: float | None) -> str:
     """What a machine gives a scenario of `MACHINE_CANNOT_CARRY` as it starts, said beside its verdict so
     the runs that carried it and those that did not can be compared: the receive buffer a socket has when its
@@ -2693,7 +2746,7 @@ def diagnostics(sc: Scenario | ScriptCase, tag: str, records: list[Record], rout
 def keep_output(work: pathlib.Path, kept: pathlib.Path) -> int:
     """Copy every output of the play whose directory is `work` whole into `kept`, made where there is
     one to copy: how many there were."""
-    files = sorted(p for p in work.rglob("*") if p.suffix in OUTPUT_SUFFIXES and p.is_file())
+    files = sorted({p for p in work.rglob("*") if p.suffix in OUTPUT_SUFFIXES and p.is_file()} | set(race_logs(work)))
     for path in files:
         to = kept / path.relative_to(work)
         to.parent.mkdir(parents=True, exist_ok=True)
@@ -3328,6 +3381,121 @@ def sanitizer_findings(records: list[Record], roles: set[str]) -> list[str]:
         if found is not None:
             out.append(f"the {rec.role} printed a sanitizer's report: {found.group(0).strip()}")
     return out
+
+
+# What a program with races of its own is told after ThreadSanitizer's options, the last of an option being the one
+# read: it runs on past a report, so one of the library's behind the program's own is made too, ends with its own exit
+# status, keeps enough of each thread's past to name both accesses, and writes its reports into files of the play's
+# directory, one a process, where no line it prints can fall inside one.
+RACE_LOG = "tsan"
+RACE_OPTIONS = f":halt_on_error=0:exitcode=0:history_size=7:log_path={RACE_LOG}"
+
+RACE_BAR = re.compile(r"^={18}$", re.M)
+RACE_COUNT = re.compile(r"ThreadSanitizer: reported \d+ warnings")
+RACE_KIND = re.compile(r"WARNING: ThreadSanitizer: data race \(pid=\d+\)")
+RACE_ACCESS = re.compile(r"  (?:Previous )?(?:atomic )?(?:read|write) of size \d+ at 0x[0-9a-f]+ by .*:", re.I)
+RACE_FRAME = re.compile(r"    #\d+ (?P<function>.+?) (?P<file>\S+?)(?::(?P<line>\d+))?(?::\d+)? "
+                        r"\((?P<module>\S+)\+0x[0-9a-f]+\)(?: \(BuildId: [0-9a-f]+\))?")
+# The runtime's own frames, an interceptor's above the call it stands for.
+RACE_RUNTIME = re.compile(r"/compiler-rt/lib/(?:tsan|sanitizer_common)/")
+
+
+@dataclass(frozen=True)
+class Frame:
+    """One frame of a report: the function, its source file and line (0: none stated) and the image it lies in."""
+
+    function: str
+    file: str
+    line: int
+    module: str
+
+    def __str__(self) -> str:
+        return f"{self.function} ({pathlib.PurePosixPath(self.file).name}:{self.line}, {self.module})"
+
+
+def races_of(sc: Scenario | ScriptCase) -> tuple[OwnRace, ...]:
+    """The races the programs of a scenario or script case have of their own (`PROGRAM_OWN_RACES`)."""
+    return tuple(race for path in sorted(programs_of([sc])) for race in PROGRAM_OWN_RACES.get(path, ()))
+
+
+def race_reports(text: str) -> list[str]:
+    """The reports in what a process's ThreadSanitizer wrote, whole; its closing count is none."""
+    parts = [part.strip("\n") for part in RACE_BAR.split(text)]
+    return [part for part in parts if part.strip() and not RACE_COUNT.fullmatch(part.strip())]
+
+
+def race_tops(report: str) -> tuple[Frame, Frame] | str:
+    """The innermost frame of each of the two accesses of a data race's report, the runtime's own passed over; or why
+    they cannot be read."""
+    lines = report.splitlines()
+    if not RACE_KIND.fullmatch(lines[0]):
+        return f"it is no data race: {lines[0].strip()}"
+    if not any(line.startswith("SUMMARY: ThreadSanitizer: data race ") for line in lines):
+        return "the report is cut short"
+    tops = []
+    for at, line in enumerate(lines):
+        if not RACE_ACCESS.fullmatch(line):
+            continue
+        for below in lines[at + 1:]:
+            found = RACE_FRAME.fullmatch(below)
+            if found is None:
+                return f"the stack of an access is not stated ({line.strip()})"
+            if not RACE_RUNTIME.search(found["file"]):
+                tops.append(Frame(found["function"], found["file"], int(found["line"] or 0), found["module"]))
+                break
+    return (tops[0], tops[1]) if len(tops) == 2 else f"it states {len(tops)} accesses, not two"
+
+
+def raced_text(path: str) -> list[str]:
+    """The lines of one of zenoh-pico's test files as a program here is compiled of them (`prepared`)."""
+    text = (PICO / path).read_text(encoding="utf-8")
+    program = PROGRAMS.get(path)
+    return (text if program is None else corrected(text, corrections_of(program), program.name)).splitlines()
+
+
+def named_there(race: OwnRace, frame: Frame, lines: list[str]) -> set[str]:
+    """The variables of `race` that the line a frame of its file stands on names; none for a frame of another file."""
+    if pathlib.PurePosixPath(frame.file).name != pathlib.PurePosixPath(race.path).name or not 0 < frame.line <= len(lines):
+        return set()
+    return set(race.variables) & set(re.findall(r"\w+", lines[frame.line - 1]))
+
+
+def race_refusal(report: str, races: tuple[OwnRace, ...]) -> str:
+    """Why a report is not one of the program's own `races` (empty: it is). Both accesses must be the program's, by
+    function and by the variable on the line, so one whose innermost frame lies in a library is never passed over, and
+    neither is a report that does not state both."""
+    tops = race_tops(report)
+    if isinstance(tops, str):
+        return tops
+    said = f"{tops[0]} against {tops[1]}"
+    if any(".so" in top.module for top in tops):
+        return f"an access of a library's: {said}"
+    for race in races:
+        lines = raced_text(race.path)
+        for waiter, other in (tops, tops[::-1]):
+            if (waiter.function == race.waiter and other.function in race.others
+                    and named_there(race, waiter, lines) & named_there(race, other, lines)):
+                return ""
+    return f"no race named of the program's own: {said}"
+
+
+def race_findings(work: pathlib.Path, races: tuple[OwnRace, ...]) -> tuple[list[str], str, int]:
+    """What the reports the programs of a play left in `work` say against it: a finding for each that is not one of
+    `races`, those reports whole, and how many were passed over."""
+    findings, whole, passed = [], [], 0
+    for path in race_logs(work):
+        for report in race_reports(normalized(path.read_bytes())):
+            why = race_refusal(report, races)
+            if why:
+                findings.append(f"ThreadSanitizer reported, in {path.name}: {why}")
+                whole.append(report)
+            else:
+                passed += 1
+    return findings, "\n\n".join(whole), passed
+
+
+def race_logs(work: pathlib.Path) -> list[pathlib.Path]:
+    return sorted(path for path in work.rglob(f"{RACE_LOG}.*") if path.is_file())
 
 
 def sanitizer_runtime(sanitizer: str, target: str, env: dict[str, str]) -> pathlib.Path:
@@ -5578,7 +5746,7 @@ class Runner:
         if played.unmeasured:
             return played.unmeasured, False, self.shown(sc, tag, played), played.records
         why = judge(sc, played.records, sc.bound_s, played.port) + self.reported(
-            sc, played.records, {role for role, _ in order_of(sc) if letters[role] == LIBRARY})
+            sc, played.records, {role for role, _ in order_of(sc) if letters[role] == LIBRARY}, self.work(sc, tag))
         return self.read(sc, tag, played, why, {role for role, _ in order_of(sc) if letters[role] == LIBRARY})
 
     def script_attempt(self, case: ScriptCase, letter: str, tag: str) -> tuple[str, bool, str, list[Record]]:
@@ -5594,7 +5762,8 @@ class Runner:
         if played.unmeasured:
             return played.unmeasured, False, self.shown(case, tag, played), played.records
         why = played.findings + self.reported(case, played.records,
-                                              {proc.role for proc in case.procs} if letter == LIBRARY else set())
+                                              {proc.role for proc in case.procs} if letter == LIBRARY else set(),
+                                              self.work(case, tag))
         return self.read(case, tag, played, why, {proc.role for proc in case.procs} if letter == LIBRARY else set())
 
     def read(self, sc: Scenario | ScriptCase, tag: str, played: PlayResult, why: list[str],
@@ -5635,14 +5804,20 @@ class Runner:
     def told(self, sc: Scenario | ScriptCase, letters: set[str]) -> dict[str, str]:
         """What the programs of a play built against the libraries `letters` name are told besides its
         addresses: what the library's instrumentation reads (`Instrumentation.told`), and nothing where
-        none is built against it. A program built against zenoh-pico reads none of it. The directory the
+        none is built against it. A program built against zenoh-pico reads none of it. One with races of its
+        own is told under ThreadSanitizer how they are read apart (`RACE_OPTIONS`). The directory the
         scenario's profiles are told to go to is made here."""
         if LIBRARY not in letters:
             return {}
         into = None if self.profiles is None else self.profiles / sc.id
         if into is not None:
             into.mkdir(parents=True, exist_ok=True)
-        return self.libs[LIBRARY].instrumentation.told(os.environ, into)
+        told = self.libs[LIBRARY].instrumentation.told(os.environ, into)
+        return {name: said + RACE_OPTIONS for name, said in told.items()} if self.own_races(sc) else told
+
+    def own_races(self, sc: Scenario | ScriptCase) -> tuple[OwnRace, ...]:
+        """The races of the scenario's own programs, where the library is built under what reports one."""
+        return races_of(sc) if self.libs[LIBRARY].instrumentation.sanitizer == "thread" else ()
 
     def played(self, sc: Scenario | ScriptCase, exes: dict[str, pathlib.Path], tag: str,
                told: dict[str, str] | None = None) -> PlayResult:
@@ -5651,6 +5826,8 @@ class Runner:
         of the host now and never of the one that built the program."""
         work = self.work(sc, tag)
         work.mkdir(parents=True, exist_ok=True)
+        for stale in race_logs(work):
+            stale.unlink()
         if self.network.sandbox:
             return play_sandboxed(sc, exes, self.zenohd, work, self.group_batch, told)
         adapter = None
@@ -5662,13 +5839,24 @@ class Runner:
                                   f"up and sends {PICO_GROUP[0]} to name in its place", [], None, None)
         return play_at(sc, exes, self.zenohd, work, True, adapter, self.group_batch, self.network.addresses, told)
 
-    def reported(self, sc: Scenario | ScriptCase, records: list[Record], roles: set[str]) -> list[str]:
+    def reported(self, sc: Scenario | ScriptCase, records: list[Record], roles: set[str],
+                 work: pathlib.Path) -> list[str]:
         """What the library's instrumentation says against a play of the scenario whose processes of
         `roles` are built against it: a sanitizer's reports among what they printed, and, under coverage, no
-        profile the play left, since what it ran would then be missing from the measurement unsaid."""
+        profile the play left, since what it ran would then be missing from the measurement unsaid. The
+        reports of a program with races of its own lie in the play's directory `work`: those of its races are
+        passed over with a line that counts them, and the others join what its process printed."""
         instrument = self.libs[LIBRARY].instrumentation
         if instrument.sanitizer:
-            return sanitizer_findings(records, roles)
+            races = self.own_races(sc) if roles else ()
+            findings, whole, passed = race_findings(work, races) if races else ([], "", 0)
+            if passed:
+                say(f"pico-upstream on {self.host.name} {self.host.width}: {sc.id}: {passed} report(s) of "
+                    f"{instrument.title} passed over, each a race of the program's own (PROGRAM_OWN_RACES)")
+            found = sanitizer_findings(records, roles) + findings
+            for rec in [rec for rec in records if rec.role in roles][:1] if whole else []:
+                rec.err = f"{rec.err}\n{whole}".strip("\n")
+            return found
         if self.profiles is None or not roles:
             return []
         into = self.profiles / sc.id
@@ -7987,8 +8175,99 @@ def selftest() -> int:
                       pathlib.Path("zenohd"), pathlib.Path("."), True)
 
     expect("a run reads the reports only of a library built under a sanitizer",
-           instrumented_runner(NONE).reported(a_play, reports, {"subject"}) == []
-           and len(instrumented_runner(under_asan).reported(a_play, reports, {"subject"})) == 1)
+           instrumented_runner(NONE).reported(a_play, reports, {"subject"}, pathlib.Path(".")) == []
+           and len(instrumented_runner(under_asan).reported(a_play, reports, {"subject"}, pathlib.Path("."))) == 1)
+    raced_play = SCENARIO_BY_ID["tests/z_client_test"]
+    own = races_of(raced_play)
+
+    def line_of(path: str, function: str, variable: str) -> int:
+        """The first line of `function` in the compiled text of `path` that names `variable`; 0 where none does."""
+        inside = False
+        for at, line in enumerate(raced_text(path), 1):
+            inside = (inside or re.match(rf"(?!\s)[^;#]*\b{function}\([^;]*$", line) is not None) and line != "}"
+            if inside and variable in re.findall(r"\w+", line):
+                return at
+        return 0
+
+    def stack(function: str, file: str, line: int, module: str = "z_client_test") -> str:
+        return (f"    #0 {function} {file}:{line}:9 ({module}+0x1f) (BuildId: 0a)\n"
+                f"    #1 <wz_capi_pico::ffi::InCallback>::run_thin wz.0-cgu.0 (libwz_capi_pico.so+0xed0a6) (BuildId: 5b)\n")
+
+    def race_report(first: str, second: str, kind: str = "data race") -> str:
+        return (f"{'=' * 18}\nWARNING: ThreadSanitizer: {kind} (pid=7)\n  Read of size 4 at 0x5a by main thread:\n{first}\n"
+                f"  Previous atomic write of size 4 at 0x5a by thread T4 (mutexes: write M0):\n{second}\n"
+                f"  Location is heap block of size 256 at 0x72 allocated by main thread:\n"
+                f"    #0 calloc /rustc/llvm/src/llvm-project/compiler-rt/lib/tsan/rtl/tsan_interceptors_posix.cpp:692:5 (z+0x3f)\n"
+                f"    #1 __wrap_tcp_proxy_create /w/play_proxy_port.c:30:12 (z+0x39)\n\n"
+                f"SUMMARY: ThreadSanitizer: {kind} /w/z_client_test.c:9 in main\n{'=' * 18}\n")
+
+    client_c = "tests/z_client_test.c"
+    main_at, handler_at = line_of(client_c, "main", "datas"), line_of(client_c, "data_handler", "datas")
+    waits, writes = stack("main", "/w/z_client_test.c", main_at), stack("data_handler", "/w/z_client_test.c", handler_at)
+    intercepted = ("    #0 free /rustc/llvm/src/llvm-project/compiler-rt/lib/tsan/rtl/tsan_interceptors_posix.cpp:9:3 "
+                   "(z_client_test+0x3)\n")
+    in_library = stack("<wz_capi_pico::pool::Pool>::take", "wz.0-cgu.0", 1, "libwz_capi_pico.so")
+
+    def refusal(text: str) -> str:
+        found = race_reports(text)
+        return race_refusal(found[0], own) if len(found) == 1 else f"{len(found)} reports"
+
+    # Red if a pair the program's text does not order by itself stops being passed over, or either side alone is enough.
+    expect("a race both of whose accesses are the program's own named ones is passed over, whichever came first, whoever "
+           "called them and whoever made the memory",
+           main_at > 0 and handler_at > 0 and refusal(race_report(waits, writes)) == ""
+           and refusal(race_report(writes, waits)) == "" and refusal(race_report(intercepted + waits, writes)) == "",
+           (main_at, handler_at, refusal(race_report(waits, writes))))
+    kept_red = {
+        "the library's as the first access": race_report(in_library, writes),
+        "the library's as the second access": race_report(waits, in_library),
+        "the library's under an interceptor": race_report(waits, intercepted + in_library),
+        "the library's by a function of the program's name": race_report(
+            waits, stack("data_handler", "/w/z_client_test.c", handler_at, "libwz_capi_pico.so")),
+        "a harness wrapper's": race_report(stack("_z_task_init", "/w/pico_task_calls.c", 37), writes),
+        "a line that names no such variable": race_report(waits, stack("data_handler", "/w/z_client_test.c", 1)),
+        "two variables": race_report(stack("main", "/w/z_client_test.c", line_of(client_c, "main", "replies")), writes),
+        "a callback's with itself": race_report(writes, writes),
+        "another file's": race_report(waits, stack("data_handler", "/w/z_api_alignment_test.c", handler_at)),
+        "another kind": race_report(waits, writes, "lock-order-inversion (potential deadlock)"),
+        "a stack the runtime lost": race_report(waits, "    [failed to restore the stack]\n"),
+        "a report cut short": race_report(waits, writes).split("SUMMARY", 1)[0],
+    }
+    passed_over = sorted(name for name, text in kept_red.items() if not refusal(text))
+    expect("a race with one access of the library's is a finding always, and so is every report that is not wholly of "
+           "the named races", passed_over == [], passed_over)
+    # Red if a row names a function or a variable the vendored text no longer has there.
+    unread = [(program, race.path, race.waiter) for program, races in PROGRAM_OWN_RACES.items() for race in races
+              if any(line_of(race.path, race.waiter, name) == 0 or not any(line_of(race.path, by, name) for by in race.others)
+                     for name in race.variables)
+              or any(not any(line_of(race.path, by, name) for name in race.variables) for by in race.others)]
+    expect("each race named of a test program stands in its text, each variable in the function that waits and in one that "
+           "runs beside it", unread == [] and PROGRAM_OWN_RACES.keys() <= PROGRAMS.keys(), unread)
+    racing = instrumented_runner(under_tsan)
+    with tempfile.TemporaryDirectory(prefix="pico-upstream-selftest-") as tmp:
+        play_dir = pathlib.Path(tmp)
+        (play_dir / f"{RACE_LOG}.7").write_text(race_report(waits, writes) + "ThreadSanitizer: reported 1 warnings\n",
+                                                encoding="utf-8")
+        quiet = racing.reported(raced_play, [Record("subject", raced_play.subject, 0, "")], {"subject"}, play_dir)
+        (play_dir / f"{RACE_LOG}.8").write_text(race_report(waits, writes) + race_report(waits, in_library), encoding="utf-8")
+        loud_record = Record("subject", raced_play.subject, 0, "")
+        loud = racing.reported(raced_play, [loud_record], {"subject"}, play_dir)
+        other = racing.reported(raced_play, [Record("subject", raced_play.subject, 0, "")], set(), play_dir)
+        printed = racing.reported(raced_play, [Record("subject", raced_play.subject, 0, race_report(waits, writes))],
+                                  {"subject"}, play_dir / "none")
+        kept_reports = keep_output(play_dir, play_dir / "kept")
+        expect("the reports a play left are each read, one of the library's behind the program's own too, and it alone "
+               "joins what the process printed; one printed past the file is a finding, and the files are kept",
+               quiet == [] and len(loud) == 1 and "a library's" in loud[0] and "Pool" in loud_record.err
+               and loud_record.err.count("WARNING:") == 1 and other == [] and len(printed) == 1 and kept_reports == 2,
+               (quiet, loud, other, printed, kept_reports))
+    expect("a program with races of its own, and no other, runs on past a report under ThreadSanitizer, whatever the "
+           "caller states, and under another sanitizer is told what every program is",
+           racing.told(raced_play, {LIBRARY}) == {
+               name: said + RACE_OPTIONS for name, said in under_tsan.told(os.environ).items()}
+           and racing.told(a_play, {LIBRARY}) == under_tsan.told(os.environ)
+           and racing.told(raced_play, {REFERENCE}) == {}
+           and instrumented_runner(under_asan).told(raced_play, {LIBRARY}) == under_asan.told(os.environ))
     expect("a play of the library is told its sanitizer's options, those the caller states before the runner's, "
            "and a play of zenoh-pico alone is told nothing",
            set(instrumented_runner(under_asan).told(a_play, {LIBRARY, REFERENCE})) == {"ASAN_OPTIONS"}
@@ -8105,14 +8384,14 @@ def selftest() -> int:
                and covered_by.told({"LLVM_PROFILE_FILE": "/elsewhere"}, into)["LLVM_PROFILE_FILE"].startswith(f"{into}/")
                and (into / "c11" / "z_put").is_dir() and covering.told(sc_b, {REFERENCE}) == {}
                and not (into / "tests").exists(), told)
-        empty = covering.reported(sc_a, reports, {"subject"})
+        empty = covering.reported(sc_a, reports, {"subject"}, into)
         (into / "c11" / "z_put" / "7-1_0.profraw").write_bytes(b"p")
-        wrote = covering.reported(sc_a, [reports[1]], {"subject"})
-        again = covering.reported(sc_a, [reports[1]], {"subject"})
+        wrote = covering.reported(sc_a, [reports[1]], {"subject"}, into)
+        again = covering.reported(sc_a, [reports[1]], {"subject"}, into)
         expect("a play of the library that leaves no profile of its own is no pass, since what it ran would be missing "
                "from the measurement unsaid; one of zenoh-pico alone leaves none",
                len(empty) == 1 and "profile" in empty[0] and wrote == [] and len(again) == 1
-               and covering.reported(sc_b, reports, set()) == [], (empty, wrote, again))
+               and covering.reported(sc_b, reports, set(), into) == [], (empty, wrote, again))
         expect("a scenario whose directory holds profiles of another run is refused before anything plays, as two runs' "
                "would be read as one",
                before_any is None and "c11/z_put" in (profiles_refusal(into, [sc_a, sc_b]) or "")

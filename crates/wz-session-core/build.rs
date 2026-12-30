@@ -301,6 +301,14 @@ fn main() {
         println!("cargo:rustc-cfg=wz_group_counts_loss");
     }
 
+    // Whether the build reads what a group's members say for what it shows of the list of keys the
+    // session names the group's keys by (`peer_list`): it reads a group's Frame, and the facts of a
+    // record are read with an allocator alone.
+    println!("cargo:rustc-check-cfg=cfg(wz_hears_lists)");
+    if group_frames && on("CARGO_FEATURE_GROUP_KEY_FORM") && on("CARGO_FEATURE_ALLOC") {
+        println!("cargo:rustc-cfg=wz_hears_lists");
+    }
+
     // Whether the build walks a link's datagram and a group member's (`unit_walk`): the link's
     // receive and the group's kept walk, which then reach one walk body and one head read.
     println!("cargo:rustc-check-cfg=cfg(wz_group_walk)");

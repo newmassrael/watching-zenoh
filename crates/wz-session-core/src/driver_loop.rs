@@ -487,6 +487,11 @@ pub enum IterationEvent<'a, 'f> {
     /// ended (`crate::multicast_dispatch::MulticastDispatcher::ends_ask`), no member owing it an
     /// answer. Ungated, as the others. `Copy`.
     MulticastPeerReturned,
+    /// The group is to be named every key in full from here on: a member heard by a JOIN has not
+    /// shown that it holds the list of keys the session names the group's by
+    /// (`crate::peer_list`). Told ahead of all else its JOIN brings, so that nothing the host
+    /// answers the member with names a key by number. Ungated, as the others. `Copy`.
+    MulticastKeysInFull,
     /// A node's JOIN was turned away for want of a row in the group's member table
     /// (`crate::multicast_dispatch::JoinRefuse::PeerTableFull`): nothing the node sends is heard
     /// until a member leaves and it announces itself again. Told only in a build whose log is
@@ -3111,11 +3116,6 @@ impl<'r, 'a, 'f> LentDeclare<'r, 'a, 'f> {
 
     /// The parts the subscriber, the queryable or the token it declares names its key by, `None` for
     /// any other declaration.
-    #[cfg(any(
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-push"
-    ))]
     pub fn declared_parts(self) -> Option<crate::wireexpr_resolve::ViewedParts<'f>> {
         use wz_codecs::declare::DeclareViewVariant as V;
         let keyexpr = match &self.declare.body {

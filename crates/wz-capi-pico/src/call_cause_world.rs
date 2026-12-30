@@ -462,7 +462,7 @@ fn a_write_a_full_link_refuses_tells_the_room_its_slot_and_its_count() {
                             why: Why {
                                 kind: LinkCauseKind::SendRoom,
                                 native,
-                                links_lost: if beside == Beside::Full { 2 } else { 1 },
+                                links_failed: if beside == Beside::Full { 2 } else { 1 },
                                 slot,
                             },
                         }
@@ -534,6 +534,7 @@ fn a_put_on_a_closed_session_tells_its_state() {
 #[test]
 #[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
 fn a_get_past_those_that_wait_tells_their_limit() {
+    use wz_session_core::caps::MAX_PENDING_QUERIES;
     let world = World::new();
     let sending = world.listening();
     let answering = world.dialling();
@@ -554,7 +555,7 @@ fn a_get_past_those_that_wait_tells_their_limit() {
                 break code;
             }
             waiting += 1;
-            assert!(waiting < PAST_ANY_LIMIT, "gets have a limit");
+            assert!(waiting <= MAX_PENDING_QUERIES, "gets have a limit");
             world.turn();
         };
         assert!(waiting > 0, "CONTROL: a get within the limit");
@@ -674,7 +675,7 @@ fn a_put_after_its_link_was_reset_tells_the_reset() {
             why: Why {
                 kind: LinkCauseKind::Reset,
                 native: 104,
-                links_lost: 1,
+                links_failed: 1,
                 slot: LinkSlot::dial(0).map(LinkSlot::get),
             },
         };
@@ -726,7 +727,7 @@ fn a_call_while_a_new_dial_goes_unanswered_tells_the_last_links_end() {
     let why = Why {
         kind: LinkCauseKind::Reset,
         native: 104,
-        links_lost: 1,
+        links_failed: 1,
         slot: LinkSlot::dial(0).map(LinkSlot::get),
     };
     let mut untold = Vec::new();
@@ -846,7 +847,7 @@ fn a_put_past_what_a_message_carries_tells_its_length() {
             assert_eq!(code, Z_ERR_TRANSPORT_TX_FAILED);
             let told = Failure {
                 why: Why {
-                    links_lost: 1,
+                    links_failed: 1,
                     slot: LinkSlot::dial(0).map(LinkSlot::get),
                     ..Why::of(LinkCauseKind::TooLong)
                 },
@@ -981,7 +982,7 @@ fn a_call_that_meets_its_links_reset_tells_the_reset() {
             why: Why {
                 kind: LinkCauseKind::Reset,
                 native: 104,
-                links_lost: 1,
+                links_failed: 1,
                 slot: LinkSlot::dial(0).map(LinkSlot::get),
             },
         };
@@ -1140,7 +1141,7 @@ fn a_reply_its_link_refuses_tells_why() {
     let link = |kind, native| Why {
         kind,
         native,
-        links_lost: 1,
+        links_failed: 1,
         slot,
     };
     let state = Why::of(LinkCauseKind::WrongState);

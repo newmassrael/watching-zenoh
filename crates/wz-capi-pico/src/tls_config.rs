@@ -65,10 +65,14 @@ use wz_session_core::endpoint::EndpointView;
 use wz_session_core::endpoint::Scheme;
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 use wz_session_core::locator_directory::LocatorText;
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+use wz_session_core::locator_grammar::TLS_MATERIAL;
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
-use wz_session_core::locator_grammar::{
-    read_link_config_in, LinkConfigRead, PairRule, TLS_MATERIAL,
-};
+use wz_session_core::locator_grammar::{read_link_config_in, LinkConfigRead, PairRule};
 #[cfg(feature = "link-tls-psk")]
 use wz_session_core::locator_grammar::{LinkKey, TLS_PSK};
 
@@ -76,7 +80,11 @@ use wz_session_core::locator_grammar::{LinkKey, TLS_PSK};
 /// ([`wz_session_core::locator_grammar::TLS_MATERIAL`]), in their order: the key of the session's config
 /// the locator's key stands over where the link is made
 /// (`vendor/zenoh-pico/src/link/unicast/tls.c` @ `static _z_config_t _z_tls_merge_config(`).
-#[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
 const KEY_IDS: [u8; TLS_MATERIAL.len()] = [
     Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY,
     Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY,
@@ -533,15 +541,17 @@ enum Source<'a> {
     feature = "transport-link-quic",
     feature = "tls-mbedtls"
 ))]
-fn source<'a>(keys: &Keys<'a>, path_key: u8, base64_key: u8) -> Option<Source<'a>> {
-    keys.get(base64_key)
-        .map(Source::Base64)
-        .or_else(|| keys.get(path_key).map(Source::File))
+fn source<'a>(keys: &Keys<'a>, path_key: u8, base64_key: u8) -> (u8, Option<Source<'a>>) {
+    match keys.get(base64_key) {
+        Some(wrapped) => (base64_key, Some(Source::Base64(wrapped))),
+        None => (path_key, keys.get(path_key).map(Source::File)),
+    }
 }
 
 /// The PEM bytes of `source`: the file its path names to the C library's `fopen`, which is how
 /// Mbed TLS opens it for zenoh-pico (`mbedtls_pk_load_file`, `mbedtls_x509_crt_parse_file`),
-/// through `wz-tls-pem`, or the value base64-decoded ([`base64_pem`]). A value that is given but cannot be read or decoded is an error,
+/// through `wz-tls-pem`, or the value base64-decoded ([`base64_pem`]). `key` is the one it was given
+/// by, which a refusal tells the log ([`material_unread`]). A value that is given but cannot be read or decoded is an error,
 /// never `None`: `None` means the config gave no such material, and a corrupt one taken for that
 /// would open a session with less protection than was asked for.
 #[cfg(any(
@@ -549,24 +559,80 @@ fn source<'a>(keys: &Keys<'a>, path_key: u8, base64_key: u8) -> Option<Source<'a
     feature = "transport-link-quic",
     feature = "tls-mbedtls"
 ))]
-fn pem_of(source: Option<Source<'_>>) -> Result<Option<Vec<u8>>, crate::result::ZResult> {
+fn pem_of(
+    (key, source): (u8, Option<Source<'_>>),
+) -> Result<Option<Vec<u8>>, crate::result::ZResult> {
+    use crate::result::{Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
+    use wz_platform::file::{read_as_fopen, ReadRefused};
+    use wz_session_core::link::LinkCauseKind;
     match source {
         None => Ok(None),
         Some(Source::File(path)) => {
-            let bytes =
-                wz_platform::file::read_as_fopen(path, usize::MAX).map_err(
-                    |refused| match refused {
-                        wz_platform::file::ReadRefused::NoMemory => {
-                            crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY
-                        }
-                        _ => crate::result::Z_EINVAL,
-                    },
-                )?;
-            wz_tls_pem::pem_of_file(bytes)
-                .map(Some)
-                .map_err(|_| crate::result::Z_EINVAL)
+            let bytes = read_as_fopen(path, usize::MAX).map_err(|refused| {
+                let (native, why) = match refused {
+                    ReadRefused::NoMemory => {
+                        let why = "names a file the heap has no room for";
+                        let cause = (LinkCauseKind::NoMemory, 0);
+                        return material_refused(Z_ERR_SYSTEM_OUT_OF_MEMORY, cause, key, why, path);
+                    }
+                    ReadRefused::Unreadable(native) => (native, "names a file that cannot be read"),
+                    ReadRefused::PastBound => (0, "names a file that is too long"),
+                };
+                material_refused(Z_EINVAL, (LinkCauseKind::File, native), key, why, path)
+            })?;
+            wz_tls_pem::pem_of_file(bytes).map(Some).map_err(|_| {
+                let why = "names a file that is empty";
+                material_refused(Z_EINVAL, (LinkCauseKind::File, 0), key, why, path)
+            })
         }
-        Some(Source::Base64(b64)) => base64_pem(b64).map(Some).ok_or(crate::result::Z_EINVAL),
+        Some(Source::Base64(b64)) => base64_pem(b64).map(Some).ok_or_else(|| {
+            let cause = (LinkCauseKind::Config, 0);
+            material_refused(Z_EINVAL, cause, key, "holds no base64 text", "")
+        }),
+    }
+}
+
+/// `code`, the answer of an open whose material `key` was given is not read, as it `why`: the log is
+/// told so, and the call's cause is `cause`, as the code is one for every fault of the twelve keys.
+/// `path` is shown but of a private key, where a program may have written the key itself.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+#[cold]
+#[inline(never)]
+fn material_refused(
+    code: crate::result::ZResult,
+    cause: (wz_session_core::link::LinkCauseKind, i32),
+    key: u8,
+    why: &str,
+    path: &str,
+) -> crate::result::ZResult {
+    if wz_session_core::diag::Doublings::TELLS {
+        let name = KEY_IDS
+            .iter()
+            .zip(TLS_MATERIAL)
+            .find(|(id, _)| **id == key)
+            .map_or("", |(_, own)| own.name());
+        let private = [LISTENER, CLIENT]
+            .iter()
+            .any(|[_, (named, wrapped)]| [*named, *wrapped].contains(&key));
+        if private || path.is_empty() {
+            wz_session_core::diag_warn!("the key {name} {why}");
+        } else {
+            wz_session_core::diag_warn!("the key {name} {why}: {path}");
+        }
+    }
+    #[cfg(feature = "call-cause")]
+    {
+        use crate::call_cause::{because, Why};
+        because(code, Why::with_native(cause.0, cause.1))
+    }
+    #[cfg(not(feature = "call-cause"))]
+    {
+        let _ = cause;
+        code
     }
 }
 
@@ -601,14 +667,10 @@ fn base64_pem(b64: &str) -> Option<Vec<u8>> {
     feature = "tls-mbedtls"
 ))]
 fn roots_pem(keys: &Keys<'_>) -> Result<Option<Vec<u8>>, crate::result::ZResult> {
-    let file = pem_of(
-        keys.get(Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY)
-            .map(Source::File),
-    )?;
-    let inline = pem_of(
-        keys.get(Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY)
-            .map(Source::Base64),
-    )?;
+    const FILE: u8 = Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY;
+    const WRAPPED: u8 = Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY;
+    let file = pem_of((FILE, keys.get(FILE).map(Source::File)))?;
+    let inline = pem_of((WRAPPED, keys.get(WRAPPED).map(Source::Base64)))?;
     Ok(match (file, inline) {
         (Some(mut bundle), Some(inline)) => {
             bundle.push(b'\n');
@@ -1264,7 +1326,7 @@ fn files_of(keys: &Keys<'_>, ends: Ends, files: &mut Vec<String>) {
         (keys.mutual() && ends.dial, &CLIENT),
     ] {
         for &(path, base64) in pair.iter().filter(|_| used) {
-            name(source(keys, path, base64));
+            name(source(keys, path, base64).1);
         }
     }
 }

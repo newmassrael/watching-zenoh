@@ -228,6 +228,10 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("transmit_holder", offset_of!(Engine, transmit_holder)));
     engine.push(("rooms", offset_of!(Engine, rooms)));
     engine.push(("held_back_puts", offset_of!(Engine, held_back_puts)));
+    #[cfg(feature = "publish-target")]
+    engine.push(("unreached_puts", offset_of!(Engine, unreached_puts)));
+    #[cfg(feature = "query")]
+    engine.push(("unasked_gets", offset_of!(Engine, unasked_gets)));
     #[cfg(feature = "link-history-gate")]
     engine.push(("gated_once", offset_of!(Engine, gated_once)));
     engine.push(("releases", offset_of!(Engine, releases)));

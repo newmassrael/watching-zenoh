@@ -206,6 +206,48 @@ fn a_put_to_a_set_of_nodes_reaches_each_of_them_once_or_none() {
     });
 }
 
+/// A put to a set or a list whose node no face reaches goes to nobody and is told to the log at the
+/// first and at each doubling, by no key and no node. The CONTROLS: an empty list, which names nobody,
+/// and a put addressed to no node. Turned red by a line for each put or for none, by an empty list
+/// told of, and by a line that names the node.
+#[cfg(all(feature = "publish-reached-targets", feature = "query"))]
+#[test]
+fn a_put_to_a_node_no_face_reaches_is_told_seldom() {
+    let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+    let (engine, _endpoint) =
+        world_listener_under(&sim, SESSION_HOST, |_config| {}, listener_policy);
+    let listener = sim.hand(engine);
+    super::warnings::keep();
+    let _ = super::warnings::take();
+    let nobody = [[0xee; MAX_PEER_ID_BYTES]];
+    assert_eq!(
+        put_to_reached(&listener, "demo/set/none", &[], Locality::Any),
+        unreached()
+    );
+    let unaddressed = listener.publish_on_wire_all(
+        "demo/set/plain",
+        &WireKey::literal(),
+        b"v",
+        &PublishOptions::put(),
+    );
+    assert_eq!(unaddressed, Ok(0));
+    assert_eq!(super::warnings::take(), Vec::<String>::new(), "CONTROL");
+    for made in 0..5 {
+        let sent = if made % 2 == 0 {
+            put_to(&listener, "demo/set/a", &nobody, Locality::Any)
+        } else {
+            put_to_reached(&listener, "demo/set/b", &nobody, Locality::Any)
+        };
+        assert_eq!(sent, unreached(), "put {made}");
+    }
+    let told = super::warnings::take();
+    assert_eq!(told.len(), 3, "{told:?}");
+    for (line, so_far) in told.iter().zip([1, 2, 4]) {
+        assert!(line.ends_with(&format!("{so_far} so far")), "{line}");
+        assert!(!line.contains("demo") && !line.contains("eeee"), "{line}");
+    }
+}
+
 /// A listener puts to lists of the two clients that dialled it: a list that names one client twice
 /// and a node no face reaches is heard by that client once and by the other not at all, where the
 /// same two nodes as a set are heard by neither; an empty list, a list of which no node is reached

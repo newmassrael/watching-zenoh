@@ -212,6 +212,18 @@ where
     /// other's.
     #[cfg(wz_replies_wait)]
     pub(super) spent: Cell<bool>,
+    /// The session's bound on a reply's payload, read as its place was: a group is sent the replies
+    /// after it that are within it (`GroupTx::replies`).
+    #[cfg(wz_replies_together)]
+    pub(super) most: Cell<Option<wz_session_core::limit_binding::Quota>>,
+    /// What the turn of a paced session's group has left for it and the replies after it
+    /// (`Replays::replies_left`), read as its place was: none for one that waits for the next. `None` for
+    /// one no turn holds.
+    #[cfg(wz_replies_paced)]
+    pub(super) turn: Cell<Option<usize>>,
+    /// How many replies a group was sent by it.
+    #[cfg(wz_replies_paced)]
+    pub(super) sent: Cell<usize>,
 }
 
 #[cfg(feature = "queryable")]
@@ -347,6 +359,24 @@ where
     /// row's send place. A group holds no reply back for its Final.
     #[cfg(feature = "group")]
     fn on_group(&self, push: &super::group::GroupTx<SinkOf<L>, C>) {
+        // Those after a reply its query was refused go one by one, as each may be the one refused
+        // (`Session::judge_reply`).
+        #[cfg(wz_replies_together)]
+        if let (Some(most), false) = (self.most.get(), self.answer.refused) {
+            let admits = |next: &ReplyParts<'_>| super::reply_within(most, next).is_ok();
+            #[cfg(wz_replies_paced)]
+            let turn = self.turn.get().unwrap_or(usize::MAX);
+            #[cfg(not(wz_replies_paced))]
+            let turn = usize::MAX;
+            if let Some(went) = push.replies(self.parts, turn, &admits) {
+                #[cfg(wz_replies_paced)]
+                self.sent.set(went.unwrap_or(0));
+                self.went.set(Some(went.map(|_| ())));
+                return;
+            }
+        }
+        #[cfg(wz_replies_paced)]
+        self.sent.set(1);
         self.went.set(Some(push.reply(self.parts)));
     }
 }

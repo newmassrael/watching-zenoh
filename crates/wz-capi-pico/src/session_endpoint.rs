@@ -78,7 +78,8 @@ unsafe impl SizedOut for zext_endpoint_facts_t {
 ///
 /// `Z_ERR_NULL` for a NULL `session` or `out`; `Z_EINVAL` for a `struct_size` short of the struct;
 /// `ZEXT_ERR_NOT_FOUND` for a `slot` the session has no endpoint in; `Z_ERR_SESSION_CLOSED` for a
-/// closed session. `out` is written only with `Z_OK`.
+/// session its program closed. One that closed by itself, its links over, answers what came of each
+/// endpoint until its program closes it. `out` is written only with `Z_OK`.
 ///
 /// # Safety
 /// `session` is a loaned session of this library, or null; `out` is null or a struct of
@@ -97,20 +98,17 @@ pub unsafe extern "C" fn zext_session_get_endpoint(
         let Some(handle) = session_handle(session) else {
             return Z_ERR_NULL;
         };
-        if handle.drive.is_closed() {
-            return crate::session::shut_or(engine_ref(handle), Z_ERR_SESSION_CLOSED);
-        }
-        let Some(slot) = LinkSlot::new(slot) else {
-            return ZEXT_ERR_NOT_FOUND;
-        };
-        match engine_ref(handle).endpoint_facts(slot) {
-            Ok(Some(facts)) => {
+        let facts = LinkSlot::new(slot).map(|slot| engine_ref(handle).endpoint_facts(slot));
+        match facts {
+            Some(Ok(Some(facts))) => {
                 out.put_in_line(|| zext_endpoint_facts_t::of(facts));
                 Z_OK
             }
-            Ok(None) => ZEXT_ERR_NOT_FOUND,
-            // Closed between the look above and the engine's own.
-            Err(refused) => refusal_code(refused, Door::Entity),
+            _ if handle.drive.is_closed() => {
+                crate::session::shut_or(engine_ref(handle), Z_ERR_SESSION_CLOSED)
+            }
+            Some(Err(refused)) => refusal_code(refused, Door::Entity),
+            Some(Ok(None)) | None => ZEXT_ERR_NOT_FOUND,
         }
     })
 }

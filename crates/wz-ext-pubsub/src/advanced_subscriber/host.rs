@@ -97,8 +97,8 @@ use super::plans::{
 use super::state::PendingSpan;
 use super::state::{
     place_of, rows_of, AskedMore, Came, Delivery, Drain, EverySilent, HoldBack, HoldFrom, HoldIn,
-    HostOut, Miss, OnSample, Owed, RecoveryRequest, RoomWord, Run, SampleMissListener, SourceKey,
-    SourceTag, State, BLOCKS, NEED_BITS, OWN_ROWS,
+    Holed, HostOut, Miss, OnSample, Owed, RecoveryRequest, RoomWord, Run, SampleMissListener,
+    SourceKey, SourceTag, State, BLOCKS, NEED_BITS, OWN_ROWS,
 };
 use crate::advanced_cache::records::late_table;
 #[cfg(any(test, feature = "cache-heap"))]
@@ -2069,7 +2069,13 @@ unsafe fn ask_history<E: SubscriberHost>(
     finish: Finish,
     counted: bool,
 ) -> Asked {
-    let parameters = GetParameters::history(shared.contract, shared.late.0, shared.late.1);
+    // SAFETY: the caller's.
+    let since = unsafe { decide(shared, |state| state.asks_since(finish.of())) };
+    let (most, age) = shared.late;
+    let parameters = match since {
+        Some(since) => GetParameters::rest(shared.contract, most, since),
+        None => GetParameters::history(shared.contract, most, age),
+    };
     let mut timeout_ms = shared.timeout_ms;
     let watched = match (finish, E::upgrade(&shared.engine)) {
         (_, Some(engine)) => {
@@ -2845,8 +2851,8 @@ unsafe fn pay_recoveries<E: SubscriberHost>(shared: &Shared<E>, now: u64, mut ro
 }
 
 /// Ask once more for what the source `tag` names waits for, whose answer fell silent `left`
-/// milliseconds before its time: what followed its last sample by its number, or its whole history
-/// where nothing of it was handed on. The gets before it stay out, so an answer that is late and
+/// milliseconds before its time: what followed its last sample by its number, or its history where
+/// nothing of it was handed on ([`State::asked_more`]). The gets before it stay out, so an answer that is late and
 /// not lost is handed on in its place, and ends the wait.
 ///
 /// # Safety
@@ -2856,19 +2862,27 @@ unsafe fn pay_recoveries<E: SubscriberHost>(shared: &Shared<E>, now: u64, mut ro
 unsafe fn ask_silent<E: SubscriberHost>(shared: &Shared<E>, tag: SourceTag, now: u64, left: u32) {
     // SAFETY: the caller's.
     unsafe {
-        match decide(shared, |state| state.asks_silent(tag)) {
+        match decide(shared, |state| state.asks_silent(tag, is_bounded(shared))) {
             Some(AskedMore::Hole(request)) => {
                 ask_recovery(shared, request, now, left);
+                return;
             }
             Some(AskedMore::History(source)) => {
                 ask_begun(shared, &source, Finish::Source(tag));
-                // The count of its asking is given back.
-                let run = decide(shared, |state| state.recovery_ended(tag));
-                hand_run(shared, run, None, now);
             }
-            None => {}
+            Some(AskedMore::Nothing) => {}
+            None => return,
         }
+        // The count of its asking is given back.
+        let run = decide(shared, |state| state.recovery_ended(tag));
+        hand_run(shared, run, None, now);
     }
+}
+
+/// Whether the subscriber's history is bounded by a count or an age, so an answer of it leaves older
+/// samples out.
+fn is_bounded<E: SubscriberHost>(shared: &Shared<E>) -> bool {
+    shared.late != (None, None)
 }
 
 /// The get of `finish` ended with a node its link took no request for, one that has room now
@@ -2895,7 +2909,7 @@ unsafe fn ask_unasked<E: SubscriberHost>(shared: &Shared<E>, finish: Finish, now
                 unsafe { ask_begun(shared, &source, finish) };
                 false
             }
-            None => false,
+            Some(AskedMore::Nothing) | None => false,
         };
     }
     let engine = E::upgrade(&shared.engine);
@@ -2932,37 +2946,52 @@ unsafe fn ask_unasked<E: SubscriberHost>(shared: &Shared<E>, finish: Finish, now
 /// The get of `finish` ended with its answer whole but for a message of it that may be lost
 /// ([`GetOutcome::Holed`]): the history it asked for is asked for once more, before what is held back
 /// goes on ([`State::asks_holed`]), of every node where it was. One that asked a node again is its
-/// second already, and is counted as one that came short.
+/// second already, and is counted as one that came short. Whether the need stands with no get out,
+/// asked for once more as it falls silent ([`Holed::Stands`]).
 ///
 /// # Safety
 /// As [`decide`]'s.
 #[cold]
 #[inline(never)]
-unsafe fn ask_holed<E: SubscriberHost>(shared: &Shared<E>, finish: Finish) {
+unsafe fn ask_holed<E: SubscriberHost>(shared: &Shared<E>, finish: Finish, now: u64) -> bool {
     if matches!(finish, Finish::Again(_)) {
         // SAFETY: the caller's.
-        return unsafe { decide(shared, State::count_unheard) };
+        unsafe { decide(shared, State::count_unheard) };
+        return false;
     }
     #[cfg(feature = "link-history-gate")]
     if let Finish::Link(ticket) = finish {
         // SAFETY: the caller's.
-        return unsafe { links::ask_holed(shared, ticket) };
+        unsafe { links::ask_holed(shared, ticket) };
+        return false;
     }
     // SAFETY: the caller's.
-    if !unsafe { decide(shared, |state| state.asks_holed(finish.of())) } {
-        return;
+    match unsafe { decide(shared, |state| state.asks_holed(finish.of(), now)) } {
+        Holed::Over => return false,
+        Holed::Stands => return true,
+        Holed::Ask => {}
     }
     let Some(tag) = finish.of() else {
         // SAFETY: the caller's.
         unsafe { ask_history(shared, GetOn::History, Finish::History, false) };
-        return;
+        return false;
     };
     // SAFETY: the caller's.
-    let asked = unsafe { decide(shared, |state| state.asked_more(tag)) };
-    if let Some(AskedMore::History(source)) = asked {
-        // SAFETY: the caller's.
-        unsafe { ask_begun(shared, &source, finish) };
+    match unsafe { decide(shared, |state| state.asked_more(tag, is_bounded(shared))) } {
+        Some(AskedMore::History(source)) => {
+            // SAFETY: the caller's.
+            unsafe { ask_begun(shared, &source, finish) };
+        }
+        Some(AskedMore::Hole(request)) => {
+            // SAFETY: the caller's.
+            unsafe {
+                decide(shared, |state| state.count_asking(tag));
+                ask_recovery(shared, request, now, shared.timeout_ms);
+            }
+        }
+        Some(AskedMore::Nothing) | None => {}
     }
+    false
 }
 
 /// A get of `finish` ended as `end` says: its step, what it hands on, and what is asked next.
@@ -3006,9 +3035,9 @@ unsafe fn get_ended<E: SubscriberHost>(
         // SAFETY: the caller's.
         unsafe { ask_again(shared, finish) };
     }
-    if matches!(end, GetOutcome::Holed) {
-        // SAFETY: the caller's.
-        unsafe { ask_holed(shared, finish) };
+    // SAFETY: the caller's.
+    if matches!(end, GetOutcome::Holed) && unsafe { ask_holed(shared, finish, now) } {
+        return false;
     }
     // One whose node went before it answered is asked of the next, below where one came.
     let owed = match (finish, end) {

@@ -1404,7 +1404,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// ([`crate::EndpointFacts`]): how often it was tried, why the last try that came to no link did
     /// not, and whether it is up, read in one hold of the session with no callback, before any link
     /// of the session is up as after. `None` for a slot no endpoint of the session's is numbered by,
-    /// and [`Refusal::Closed`] for a closed session. The provided answer is [`Refusal::NotBuilt`],
+    /// and [`Refusal::Closed`] for a session its program closed: one that ended by itself answers
+    /// until then. The provided answer is [`Refusal::NotBuilt`],
     /// for an engine that keeps no such record.
     #[cfg(feature = "call-cause")]
     fn endpoint_facts(

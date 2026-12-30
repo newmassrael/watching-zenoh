@@ -1095,6 +1095,146 @@ fn a_members_lost_answer_is_asked_for_again_once_it_falls_silent() {
     });
 }
 
+/// The subscriber of a group whose network loses a datagram in a hundred, and hands another on behind
+/// the next, hears every value once and in order, and each soon after it was put: what the answer to
+/// its history lost, or a live value did, is asked for again a second after the last word of it, not
+/// once the get's time is over. Turned red by a history with a hole that is left to a get out beside
+/// it, whose answer is lost (`State::takes_end`), or by a hole asked for after the get's own time
+/// (`Session::silence_ms`).
+#[cfg(all(
+    feature = "advanced",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "group",
+    feature = "app-transport",
+    feature = "multicast-beside-unicast"
+))]
+#[test]
+fn a_lossy_groups_subscriber_hears_each_value_soon_after_it_was_put() {
+    use super::group_stack::{member_config, Fate, Network, Turns, GROUP};
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    use wz_capi_port::{ListenerAsk, PeerLists, SessionDrive, WireKey};
+    use wz_ext_pubsub::advanced_cache::{CacheConfig, CacheStore, SampleBody};
+    use wz_ext_pubsub::advanced_contract::AdvancedContract;
+    use wz_ext_pubsub::advanced_ke::publisher_adv_ke;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::sample::{SampleKind, SourceInfo, TimestampHint};
+    const VALUES: u32 = 300;
+    const EVERY_MS: u64 = 10;
+    /// The longest a value comes after it was put: under a third of a get's time.
+    const SOON_MS: u64 = 3_000;
+    for seed in 60u64..76 {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        network.keeps.store(true, SeqCst);
+        let members = [1u8, 2, 3, 4].map(|id| {
+            turns
+                .open(&network, id, member_config(id, GROUP))
+                .expect("the member joins")
+        });
+        turns.until("each member to list the others", || {
+            members.iter().all(|m| m.group_member_zids().len() == 3)
+        });
+        let mut state = seed ^ 0x5eed;
+        *network.fate.lock().unwrap() = Some(Box::new(move || {
+            match wz_host_test_support::seeds::splitmix(&mut state) % 100 {
+                0 => Fate::Lost,
+                1 => Fate::Late,
+                _ => Fate::Carried,
+            }
+        }));
+        let mut node = String::new();
+        AdvancedContract::default().write_zid(&[1; 4], &mut node);
+        let cache = publisher_adv_ke("demo/data", &node, "7", None);
+        let store = CacheStore::new(CacheConfig {
+            max_samples: VALUES as usize,
+            ..CacheConfig::default()
+        });
+        let answers = store.query_handler(|| 0);
+        let answers = crate::tests::answering(&members[0], move |query, out| answers(query, out));
+        for ask in [
+            ListenerAsk::queryable(Locality::Remote, false, false, answers),
+            ListenerAsk::token(()),
+        ] {
+            members[0]
+                .declare_entity_on_wire(&cache, WireKey::literal(), None, ask)
+                .expect("the publisher declares its cache and its token");
+        }
+        turns.for_ms(500);
+        let clock = Arc::new(AtomicU64::new(0));
+        let heard: Arc<Mutex<Vec<(u64, u32)>>> = Arc::default();
+        let missed = Arc::new(AtomicU64::new(0));
+        let (at, into, lost) = (clock.clone(), heard.clone(), missed.clone());
+        let options = AdvancedSubscriberOptions::default()
+            .with_recovery(RecoveryConfig::new().with_heartbeat())
+            .with_history(HistoryConfig::new().detect_late_publishers());
+        let _subscriber = EngineSubscriber::declare_with_miss_listener(
+            &members[1],
+            "demo/data",
+            options,
+            move |sample| {
+                let number = sample
+                    .with_view(|view| u32::from_le_bytes(view.payload[..4].try_into().unwrap()));
+                into.lock().unwrap().push((at.load(SeqCst), number));
+            },
+            move |miss| {
+                lost.fetch_add(u64::from(miss.nb()), SeqCst);
+            },
+        )
+        .expect("the subscriber declares on the cooperative engine");
+        turns.for_ms(200);
+        let options = PublishOptions::put().with_locality(Locality::Remote);
+        let beats = |number: u32| {
+            let beat = number.to_le_bytes();
+            let _ = members[0].publish_on_wire_all(&cache, &WireKey::literal(), &beat, &options);
+        };
+        let starts = turns.now_us() / 1_000;
+        let passes = |ms: u64| {
+            for _ in 0..ms / 5 {
+                clock.store(turns.now_us() / 1_000 - starts, SeqCst);
+                turns.turn();
+            }
+        };
+        let mut put_at = Vec::new();
+        for number in 0..VALUES {
+            let source = SourceInfo::new(&[1; 4], 7, number);
+            let mut payload = [0u8; 100];
+            payload[..4].copy_from_slice(&number.to_le_bytes());
+            store.retain(
+                SampleBody::of("demo/data", &payload, SampleKind::Put),
+                Some(source.view()),
+                &TimestampHint::new(100 + u64::from(number), &[1; 4]).unwrap(),
+            );
+            put_at.push(turns.now_us() / 1_000 - starts);
+            let options = options.clone().with_source_info(source);
+            members[0]
+                .publish_on_wire_all("demo/data", &WireKey::literal(), &payload, &options)
+                .expect("a put the group carries");
+            if number % 20 == 0 {
+                beats(number);
+            }
+            passes(EVERY_MS);
+        }
+        for _ in 0..2 * SOON_MS / 200 {
+            beats(VALUES - 1);
+            passes(200);
+        }
+        let heard = heard.lock().unwrap();
+        let numbers: Vec<u32> = heard.iter().map(|&(_, number)| number).collect();
+        assert_eq!(numbers, (0..VALUES).collect::<Vec<_>>(), "seed {seed}");
+        assert_eq!(missed.load(SeqCst), 0, "seed {seed}");
+        let latest = heard
+            .iter()
+            .map(|&(at, number)| at.saturating_sub(put_at[number as usize]))
+            .max();
+        assert!(latest < Some(SOON_MS), "seed {seed}: {latest:?} ms late");
+        for member in &members {
+            SessionDrive::close(&**member);
+        }
+    }
+}
+
 /// A build without the advanced plane keeps no column for a subscriber's machine, so the host's
 /// declaration is refused by the name of what the engine lacks, and not taken as a subscriber that
 /// would recover nothing. Turned red by an engine that accepts the column it cannot walk, or a host

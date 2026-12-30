@@ -294,6 +294,14 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_runtime_link_owes)");
     println!("cargo:rustc-check-cfg=cfg(wz_links_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
+    println!("cargo:rustc-check-cfg=cfg(wz_replies_together)");
+    // A group's datagram takes as many replies as it holds of an answer whose maker says which come
+    // after each, as a replay cache's does (`GroupTx::replies`).
+    let replies_together = set("CARGO_FEATURE_GROUP") && set("CARGO_FEATURE_REPLAY_CACHE");
+    if replies_together {
+        println!("cargo:rustc-cfg=wz_replies_together");
+    }
+    println!("cargo:rustc-check-cfg=cfg(wz_replies_paced)");
     println!("cargo:rustc-check-cfg=cfg(wz_asks_again)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_by_link)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_wait)");
@@ -791,6 +799,11 @@ fn main() {
     if owes_answers && queries && set("CARGO_FEATURE_ADVANCED") {
         println!("cargo:rustc-cfg=wz_asks_again");
     }
+    // Such an answer goes on in the turns of a session whose replays are paced, where its maker is told
+    // to come back for the rest (`Session::waits_its_turn`).
+    if owes_answers && replies_together {
+        println!("cargo:rustc-cfg=wz_replies_paced");
+    }
     if owes_answers {
         println!("cargo:rustc-cfg=wz_owes_answers");
         // Each link keeps those replies in a store of its own where the open may reserve the stores'
@@ -1005,12 +1018,13 @@ fn main() {
         println!("cargo:rustc-cfg=wz_face_sets");
     }
     // The set of a face looked up for a dispatch to lend (`registry::face_set`): what a Push, a
-    // reply, a query, an Interest, a member's row or an interceptor reads of the face it came over.
-    // A token's dispatch reads no set through it.
+    // reply, a query, an Interest, a member's row or an interceptor reads of the face it came over,
+    // and the key a declaration named by its number (`Hand::composed_key_len`).
     let face_set_lends = pushes
         || queries
         || queryables
         || [
+            "CARGO_FEATURE_DECLARE",
             "CARGO_FEATURE_INTEREST_ANSWER",
             "CARGO_FEATURE_KEEPS_CLIENT_INTERESTS",
             "CARGO_FEATURE_KEYEXPR_DECLARE_ON_INTEREST",
