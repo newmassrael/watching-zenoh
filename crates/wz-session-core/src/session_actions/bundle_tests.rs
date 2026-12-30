@@ -2998,7 +2998,14 @@ fn bundle_beside(
 #[test]
 fn a_question_goes_ahead_of_the_close_the_link_is_told() {
     use crate::close_reason::CloseReason;
-    let beside = || bundle_beside(params(), crate::link::LinkKind::Tcp, WhatAmI::Peer, true);
+    let beside = || {
+        bundle_beside(
+            params_asking(),
+            crate::link::LinkKind::Tcp,
+            WhatAmI::Peer,
+            true,
+        )
+    };
     let (actions, link) = beside();
     let before = actions.end_question().expect("such a peer is asked");
     actions.tell_link_end(CloseReason::Generic);
@@ -3024,7 +3031,7 @@ fn a_question_goes_ahead_of_the_close_the_link_is_told() {
 
 /// Nobody else is asked: a peer the session dialled, a router or a client, one over datagrams, one
 /// whose ids are narrower than the question's, one of a session that says nothing at its links' ends
-/// or waits alone (`close-confirm`), and one of a transport of another form. The CONTROL is the peer
+/// or states nothing of `close-confirm`, and one of a transport of another form. The CONTROL is the peer
 /// that is. Turned red by `SessionLinkActions::end_question` leaving any of them out.
 #[cfg(wz_close_asks)]
 #[test]
@@ -3034,40 +3041,48 @@ fn a_question_is_asked_of_no_other_peer() {
         let (actions, _link) = bundle_beside(params, kind, role, accepted);
         actions.end_question().is_some()
     };
-    assert!(asks(params(), Tcp, WhatAmI::Peer, true), "CONTROL");
-    assert!(!asks(params(), Tcp, WhatAmI::Peer, false), "a dialled peer");
-    assert!(!asks(params(), Tcp, WhatAmI::Router, true), "a router");
-    assert!(!asks(params(), Tcp, WhatAmI::Client, true), "a client");
-    assert!(!asks(params(), Udp, WhatAmI::Peer, true), "over datagrams");
+    assert!(asks(params_asking(), Tcp, WhatAmI::Peer, true), "CONTROL");
+    assert!(!asks(params(), Tcp, WhatAmI::Peer, true), "a wait alone");
+    let dialled = asks(params_asking(), Tcp, WhatAmI::Peer, false);
+    assert!(!dialled, "a dialled peer");
+    let router = asks(params_asking(), Tcp, WhatAmI::Router, true);
+    assert!(!router, "a router");
+    let client = asks(params_asking(), Tcp, WhatAmI::Client, true);
+    assert!(!client, "a client");
+    let datagrams = asks(params_asking(), Udp, WhatAmI::Peer, true);
+    assert!(!datagrams, "over datagrams");
     let narrow = SessionInitParams {
         req_id_res: 1,
-        ..params()
+        ..params_asking()
     };
     assert!(!asks(narrow, Tcp, WhatAmI::Peer, true), "narrow ids");
-    let mut silent = params();
+    let mut silent = params_asking();
     silent.tx_queue.tells_its_end = false;
     assert!(!asks(silent, Tcp, WhatAmI::Peer, true), "an untold end");
-    let mut waits = params();
-    if waits
-        .policy
-        .select_close_confirm(crate::policy::CloseConfirm::Wait)
-        .is_ok()
-    {
-        assert!(!asks(waits, Tcp, WhatAmI::Peer, true), "a wait alone");
-    }
     #[cfg(feature = "transport-lowlatency")]
     {
-        let (lean, _link) = bundle_beside(params(), Tcp, WhatAmI::Peer, true);
+        let (lean, _link) = bundle_beside(params_asking(), Tcp, WhatAmI::Peer, true);
         assert!(lean.set_lowlatency_offer(true));
         assert_eq!(lean.end_question(), None, "a lean transport");
     }
     #[cfg(feature = "session-extcompression")]
     {
-        let (squeezed, _link) = bundle_beside(params(), Tcp, WhatAmI::Peer, true);
+        let (squeezed, _link) = bundle_beside(params_asking(), Tcp, WhatAmI::Peer, true);
         squeezed.set_compression_offer(true);
         squeezed.negotiate_compression_against_peer(true);
         assert_eq!(squeezed.end_question(), None, "compressed batches");
     }
+}
+
+/// The parameters of a session that asks at its links' ends (`close-confirm`).
+#[cfg(wz_close_asks)]
+fn params_asking() -> SessionInitParams {
+    let mut params = params();
+    params
+        .policy
+        .select_close_confirm(crate::policy::CloseConfirm::Query)
+        .expect("a test build's domain holds both values");
+    params
 }
 
 /// A link ended by its holder is closed waiting for its peer's end, and one ended beside the other

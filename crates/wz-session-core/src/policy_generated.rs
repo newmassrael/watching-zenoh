@@ -2786,42 +2786,43 @@ impl Default for EntityKeyDeclaration {
 /// `close-confirm`: How a session that closes learns that a peer which dialled it has read
 /// all it was sent, on a stream whose bytes the peer has not read are lost once the stream
 /// is let go of. Such a peer may keep its socket past its session, as zenoh-pico's does,
-/// and then never ends the stream. `query` asks it: one query on a key no program is handed
-/// goes ahead of the link's Close, and its end, which the peer sends in the order it reads,
-/// says that all before it was read. The close returns with it, or once the peer ends the
-/// stream. `wait` asks nothing and waits for the end of the stream alone. Under either
-/// value a peer that answers nothing is waited for as long as it was silent for less than
-/// its lease, and no longer than the linger of the close; and a link this node dialled, a
-/// peer that is a router or a client, a datagram link and a group are closed the same.
+/// and then never ends the stream. `wait` asks nothing and waits for the end of the stream
+/// alone, so beside such a peer for the whole linger. `query` asks it: one query on a key
+/// no program is handed goes ahead of the link's Close, and its end, which the peer sends
+/// in the order it reads, says that all before it was read. The close returns with it, or
+/// once the peer ends the stream. Under either value a peer that answers nothing is waited
+/// for as long as it was silent for less than its lease, and no longer than the linger of
+/// the close; and a link this node dialled, a peer that is a router or a client, a datagram
+/// link and a group are closed the same.
 /// Upstream: Neither library's close asks its peer anything: zenoh's writes a Close behind
 /// what its pipeline holds and lets the link go
 /// (`io/zenoh-transport/src/unicast/universal/link.rs` @
 /// `// Drain the transmission pipeline and write remaining bytes on the wire`), and
 /// zenoh-pico's writes nothing (`vendor/zenoh-pico/src/session/utils.c` @
-/// `z_result_t _z_session_close(_z_session_t *zn) {`).
+/// `z_result_t _z_session_close(_z_session_t *zn) {`): `wait`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloseConfirm {
-    /// `query`.
-    Query,
     /// `wait`.
     Wait,
+    /// `query`.
+    Query,
 }
 
 impl CloseConfirm {
     /// The value as the declaration, the Kconfig and the environment spell it.
     pub const fn id(self) -> &'static str {
         match self {
-            Self::Query => "query",
             Self::Wait => "wait",
+            Self::Query => "query",
         }
     }
 
-    const CHOICES: [&str; 2] = ["query", "wait"];
-    const ALL: [Self; 2] = [Self::Query, Self::Wait];
+    const CHOICES: [&str; 2] = ["wait", "query"];
+    const ALL: [Self; 2] = [Self::Wait, Self::Query];
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_CLOSE_CONFIRM");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Query)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Wait)
     }
 }
 
@@ -4103,7 +4104,7 @@ pub struct SessionPolicy {
     /// (`io/zenoh-transport/src/unicast/universal/link.rs` @
     /// `// Drain the transmission pipeline and write remaining bytes on the wire`), and
     /// zenoh-pico's writes nothing (`vendor/zenoh-pico/src/session/utils.c` @
-    /// `z_result_t _z_session_close(_z_session_t *zn) {`).
+    /// `z_result_t _z_session_close(_z_session_t *zn) {`): `wait`.
     close_confirm: CloseConfirmBound,
     /// `get-tells-cut-short`. Upstream: Calls a get's callback with an error reply,
     /// Timeout, before the get's end where its deadline ended it, after the replies it held
@@ -17849,20 +17850,20 @@ type CloseConfirmBound = Bound<CloseConfirm, { CloseConfirm::HELD }>;
 
 impl PolicyValue for CloseConfirm {
     const POLICY: &'static str = "close-confirm";
-    const ALL: &'static [Self] = &[Self::Query, Self::Wait];
-    const IDS: &'static [&'static str] = &["query", "wait"];
-    const NAMES: &'static str = "close-confirm\x05query\x04wait";
+    const ALL: &'static [Self] = &[Self::Wait, Self::Query];
+    const IDS: &'static [&'static str] = &["wait", "query"];
+    const NAMES: &'static str = "close-confirm\x04wait\x05query";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
-            option_env!("WZ_POLICY_CLOSE_CONFIRM_ALLOWS_QUERY"),
             option_env!("WZ_POLICY_CLOSE_CONFIRM_ALLOWS_WAIT"),
+            option_env!("WZ_POLICY_CLOSE_CONFIRM_ALLOWS_QUERY"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::Query,
+        None => Self::Wait,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -20459,7 +20460,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 118] = [
 /// that names it behaves as the core's default build whatever the build states as its
 /// defaults. A default is zenoh-pico's own value, what the policy says of itself if it
 /// states another, or, of a behaviour zenoh-pico lacks, the one wz had before the policy
-/// existed, close-confirm excepted.
+/// existed.
 const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
     id: "standard",
     statements: PolicySet::declared(&[
@@ -20617,7 +20618,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("retraction-naming", "declared"),
         Statement::new("entity-key-declaration", "zenoh-pico"),
         Statement::new("close-tells-peers", "on"),
-        Statement::new("close-confirm", "query"),
+        Statement::new("close-confirm", "wait"),
         Statement::new("get-tells-cut-short", "on"),
         #[cfg(feature = "carries-initial-final-every-peer-link")]
         Statement::new("initial-final-every-peer-link", "off"),
@@ -20800,7 +20801,7 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("retraction-naming", "declared"),
         Statement::new("entity-key-declaration", "zenoh-pico"),
         Statement::new("close-tells-peers", "on"),
-        Statement::new("close-confirm", "query"),
+        Statement::new("close-confirm", "wait"),
         Statement::new("get-tells-cut-short", "on"),
         #[cfg(feature = "carries-initial-final-every-peer-link")]
         Statement::new("initial-final-every-peer-link", "on"),
@@ -21362,7 +21363,7 @@ const OWN_ZENOH_PICO: [OwnValue; 122] = [
     ),
     OwnValue::new(
         "close-confirm",
-        "query",
+        "wait",
         <CloseConfirm as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -21547,7 +21548,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("retraction-naming", "declared"),
         Statement::new("entity-key-declaration", "zenoh-pico"),
         Statement::new("close-tells-peers", "on"),
-        Statement::new("close-confirm", "query"),
+        Statement::new("close-confirm", "wait"),
         Statement::new("get-tells-cut-short", "on"),
         Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("initial-push-interest-id", "zero"),
@@ -22099,7 +22100,7 @@ const OWN_ZENOH_C: [OwnValue; 122] = [
     ),
     OwnValue::new(
         "close-confirm",
-        "query",
+        "wait",
         <CloseConfirm as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -22284,7 +22285,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
         Statement::new("retraction-naming", "none"),
         Statement::new("entity-key-declaration", "zenoh"),
         Statement::new("close-tells-peers", "on"),
-        Statement::new("close-confirm", "query"),
+        Statement::new("close-confirm", "wait"),
         Statement::new("get-tells-cut-short", "on"),
         Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("initial-push-interest-id", "none"),
@@ -22836,7 +22837,7 @@ const OWN_ZENOH: [OwnValue; 122] = [
     ),
     OwnValue::new(
         "close-confirm",
-        "query",
+        "wait",
         <CloseConfirm as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -23021,7 +23022,7 @@ const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
         Statement::new("retraction-naming", "none"),
         Statement::new("entity-key-declaration", "zenoh"),
         Statement::new("close-tells-peers", "on"),
-        Statement::new("close-confirm", "query"),
+        Statement::new("close-confirm", "wait"),
         Statement::new("get-tells-cut-short", "on"),
         Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("initial-push-interest-id", "none"),

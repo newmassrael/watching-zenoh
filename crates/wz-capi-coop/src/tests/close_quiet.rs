@@ -547,6 +547,14 @@ const PICO: Peer = Peer::Dialled {
     lease_ms: ROUTER_LEASE_MS,
 };
 
+/// Have the session ask its peer, as it closes, what it read (`close-confirm`).
+#[cfg(feature = "query")]
+fn asking(policy: &mut SessionPolicy) {
+    policy
+        .select_close_confirm(wz_session_core::policy::CloseConfirm::Query)
+        .expect("a host build allows every value");
+}
+
 /// A peer that read every put and holds its socket past its session, as zenoh-pico's does whose
 /// session dialled, is let go of a round trip after the close began: it answered what the close asked
 /// it behind the last put. The CONTROL is the puts, read before the close.
@@ -557,7 +565,7 @@ const PICO: Peer = Peer::Dialled {
 fn a_close_beside_a_peer_that_read_all_and_keeps_its_socket_takes_a_round_trip() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (stand_in, engine, at) = behind(&sim, PICO);
+        let (stand_in, engine, at) = behind_under(&sim, PICO, asking);
         stand_in.thaw();
         sim.turns_to_rest();
         assert_eq!(heard(&stand_in), PUTS, "CONTROL seed {seed:#x}");
@@ -579,7 +587,7 @@ fn a_close_waits_until_a_peer_that_keeps_its_socket_has_read_all() {
     const READS_AT_MS: u64 = 3_000;
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (stand_in, engine, at) = behind(&sim, PICO);
+        let (stand_in, engine, at) = behind_under(&sim, PICO, asking);
         let peer = Rc::clone(&stand_in);
         let took_ms =
             closed_beside_a_kept_socket(&sim, &engine, at, READS_AT_MS, move || peer.thaw());
@@ -599,7 +607,7 @@ fn a_close_waits_until_a_peer_that_keeps_its_socket_has_read_all() {
 #[test]
 fn a_close_beside_a_peer_that_answers_no_query_takes_its_linger() {
     let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
-    let (stand_in, engine, at) = behind(&sim, PICO);
+    let (stand_in, engine, at) = behind_under(&sim, PICO, asking);
     stand_in.thaw();
     stand_in.send(super::Command::Silence);
     sim.turns_to_rest();
@@ -619,7 +627,7 @@ fn a_close_over_a_stream_that_takes_nothing_asks_once_it_does() {
     const TAKES_AFTER_US: u64 = 50_000;
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (stand_in, engine, at) = behind(&sim, PICO);
+        let (stand_in, engine, at) = behind_under(&sim, PICO, asking);
         sim.withhold_room(at);
         let opts = PublishOptions::put().with_locality(Locality::Remote);
         for _ in 0..PUTS {
@@ -641,19 +649,15 @@ fn a_close_over_a_stream_that_takes_nothing_asks_once_it_does() {
     });
 }
 
-/// A session that waits alone (`close-confirm`) asks the peer nothing, so one that read all and holds
+/// A session that states nothing of `close-confirm` asks the peer nothing, as zenoh-pico's, so one that read all and holds
 /// its socket is waited for for the linger, as one that says nothing.
-/// Turned red by a question asked under either value (`SessionLinkActions::end_question`).
+/// Turned red by a question asked under either value (`SessionLinkActions::end_question`), or by a
+/// build whose sessions ask with nothing stated.
 #[cfg(feature = "query")]
 #[test]
 fn a_close_that_waits_alone_beside_such_a_peer_takes_its_linger() {
-    use wz_session_core::policy::CloseConfirm;
     let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
-    let (stand_in, engine, at) = behind_under(&sim, PICO, |policy| {
-        policy
-            .select_close_confirm(CloseConfirm::Wait)
-            .expect("a host build allows every value");
-    });
+    let (stand_in, engine, at) = behind(&sim, PICO);
     stand_in.thaw();
     sim.turns_to_rest();
     let took_ms = closed_beside_a_kept_socket(&sim, &engine, at, 0, || {});
@@ -683,7 +687,11 @@ fn a_question_of_the_close_reaches_no_queryable_and_waits_for_none() {
                 ..config
             })
             .listen(vec![format!("tcp/{LISTENS_AT}")]);
-        let engine = sim.open_ip(listens);
+        let mut policy = crate::engine::resolve_policy(&listens);
+        asking(&mut policy);
+        let engine = sim
+            .open_ip_keyed(SESSION_HOST, listens, policy, crate::OpenKeyIds::none())
+            .expect("the session opens");
         let turned = sim.beside(&engine);
         let dials = client_config()
             .with(|config| CoopConfig {

@@ -1312,10 +1312,10 @@
             "close-confirm": {
               "description": "How a session that closes learns that a peer which dialled it has read all it was sent, on a stream whose bytes the peer has not read are lost once the stream is let go of.",
               "enum": [
-                "query",
-                "wait"
+                "wait",
+                "query"
               ],
-              "default": "query",
+              "default": "wait",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
