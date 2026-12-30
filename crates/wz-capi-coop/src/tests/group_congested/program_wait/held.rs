@@ -382,6 +382,60 @@ fn declarations_of_another_thread_past_a_batch_all_leave_the_group_once() {
     }
 }
 
+/// The declarations of another thread past a batch are lost by nobody where they leave in the next step,
+/// or in a close with no step before it, though each found no room as it was made; where the stack takes
+/// nothing of the close, each is counted once. CONTROL: more than one batch leaves. Turned red by a
+/// declaration counted as its group had no room for it (`GroupFace::tell_held`), and by a close that
+/// counts none of what it left untold (`Session::write_rows_left`).
+#[test]
+fn a_declaration_held_past_a_batch_is_counted_lost_only_where_it_never_leaves() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Then {
+        Steps,
+        Closes,
+        ClosesFull,
+    }
+    for paced in [false, true] {
+        for then in [Then::Steps, Then::Closes, Then::ClosesFull] {
+            each_seed(|seed| {
+                let case = format!("{then:?}, paced: {paced}");
+                let member = declaring(seed, paced);
+                let took = || member.stack.took.lock().unwrap().len();
+                let (before, lost) = (took(), member.lost());
+                elsewhere(|| (0..MANY).for_each(|nth| declares(&member, nth)));
+                assert_eq!(took(), before, "CONTROL: {case}");
+                assert_eq!(member.lost(), lost, "{case}: as they were made");
+                let step = || {
+                    let _ = member.engine.step_reported(0).expect("the member steps");
+                };
+                if then == Then::Steps {
+                    (0..4).for_each(|_| step());
+                    assert!(took() > before + 1, "CONTROL: {case}");
+                    assert_eq!(member.lost(), lost, "{case}: as they left");
+                }
+                if then == Then::ClosesFull {
+                    *member.stack.room.lock().unwrap() = 0;
+                }
+                let counted = Arc::new(std::sync::OnceLock::new());
+                let into = Arc::clone(&counted);
+                member
+                    .engine
+                    .takes
+                    .close_window
+                    .set(Box::new(move |session| {
+                        let session = session.downcast_ref::<Engine>().expect("the session");
+                        let _ = into.set(session.link_counts_as_closed().messages_lost_this_life);
+                    }));
+                SessionDrive::close(&*member.engine);
+                let never = if then == Then::ClosesFull { MANY } else { 0 };
+                let after = *counted.get().expect("the close ended the links");
+                assert_eq!(after - lost, never as u64, "{case}: as the session closed");
+                member.transport.end_drive(this_thread());
+            });
+        }
+    }
+}
+
 /// The replies another thread makes to a member's query past a batch, as the puts above.
 #[test]
 fn replies_of_another_thread_past_a_batch_leave_the_group_what_it_took() {

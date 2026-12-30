@@ -32667,12 +32667,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         counts
     }
 
-    /// What the faces' links count, read of a session that closed as well
+    /// What the faces' links and the groups' count, read of a session that closed as well
     /// (`Takes::close_window`).
     #[cfg(all(test, feature = "link-facts", feature = "app-transport"))]
     pub(crate) fn link_counts_as_closed(&self) -> wz_capi_port::SessionLinkCounts {
         let mut counts = wz_capi_port::SessionLinkCounts::default();
-        self.lock_called().0.count_faces(&self.direct, &mut counts);
+        let held = self.lock_called();
+        held.0.count_faces(&self.direct, &mut counts);
+        #[cfg(feature = "group")]
+        held.0.count_groups(&mut counts);
         counts
     }
 
