@@ -18,7 +18,9 @@ use wz_capi_port::{
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::locality::Locality;
 use wz_session_core::multicast_join::{encode_join_of_list, JOIN_MAX_BYTES};
-use wz_session_core::policy::{GroupKeyForm, KeyWireForm, SessionPolicy};
+use wz_session_core::policy::{
+    DeclarationSyncFinalInBurst, DeclarationSyncPacing, GroupKeyForm, KeyWireForm, SessionPolicy,
+};
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::push_build::{build_push_aliased, build_push_literal};
 use wz_session_core::query_options::QueryOptions;
@@ -28,8 +30,9 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
 use wz_session_core::wire_id::ExprId;
 
+use super::declaration_pace::snapshots;
 use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP};
-use super::group_wire::{hand_in, params, walk_datagram};
+use super::group_wire::{hand_in, hand_in_from, params, walk_datagram};
 use super::sim::each_seed;
 use crate::{BuiltCallback, EngineHold, KeyWireFormRefused, OpenError, OpenKeyIds};
 
@@ -75,6 +78,8 @@ impl Holds {
 struct World {
     turns: Turns,
     network: Arc<Network>,
+    /// Whether each member tells what it declared, and answers an Interest, one declaration a turn.
+    paced: bool,
 }
 
 type Member = EngineHold<WorldMember>;
@@ -90,6 +95,7 @@ impl World {
         Self {
             turns: Turns::new(seed),
             network: Arc::default(),
+            paced: false,
         }
     }
 
@@ -115,6 +121,13 @@ impl World {
         config.groups[0].declarations = declarations;
         let mut policy = crate::engine::resolve_policy(&config);
         select(&mut policy, form);
+        if self.paced {
+            policy
+                .select_declaration_sync_pacing(DeclarationSyncPacing::On)
+                .expect("a test build keeps each value of the pacing");
+            let off = DeclarationSyncFinalInBurst::Off;
+            config = config.under(snapshots(DeclarationSyncPacing::On, off).1);
+        }
         self.turns.open_holding_under(
             &self.network,
             member,
@@ -321,7 +334,7 @@ fn a_group_says_its_keys(seed: u64, holds: Holds, declarations: GroupDeclaration
 /// carries the text. Turned red by any one of them named whole (`GroupTx::names`,
 /// `MulticastReply::encoded_by`, `LentDeclaration::answer_by`), by a group told the declaration of a
 /// listed key (`GroupTx::names_by`), or by a member whose numbers are read by no list
-/// (`MemberKeys::list`).
+/// (`SaidList::is_read`).
 #[test]
 fn a_group_of_one_list_is_told_its_keys_by_their_numbers() {
     each_seed(|seed| {
@@ -625,6 +638,98 @@ fn a_links_number_and_a_groups_are_each_read_their_own_way() {
         hold.release(&*linked);
         for engine in [&linked, &member, &hears] {
             SessionDrive::close(&**engine);
+        }
+    });
+}
+
+/// A member that joins late asks for the tokens and is answered one declaration a turn, each by the
+/// number of the listed key it lies below and what follows it: it hears every token under its key, the
+/// retraction of one told in a turn of its own among them, and the group carries the listed key's text
+/// in none of it. The CONTROL is the same group whose members hold no list, which carries it. Turned
+/// red by an answer held for a later turn named whole (`LentDeclaration::answer_by`).
+#[test]
+fn an_answer_told_in_turns_names_its_keys_by_their_numbers() {
+    const TOKENS: usize = 6;
+    each_seed(|seed| {
+        for holds in [Holds::Same, Holds::Nothing] {
+            let mut world = World::new(seed);
+            world.paced = true;
+            let says = world.open(1, holds);
+            let keys: Vec<String> = (0..TOKENS).map(|n| format!("{KEY}/{n}")).collect();
+            let declared: Vec<EntityRow> = keys
+                .iter()
+                .map(|key| declare(&says, key, ListenerAsk::token(())))
+                .collect();
+            world.turns.for_ms(200);
+            let late = world.open(2, holds);
+            let seen = hear_tokens(&late, "lab/**");
+            world.meet(&[&says, &late]);
+            world
+                .turns
+                .until("every token", || seen.lock().unwrap().len() >= TOKENS);
+            says.undeclare_entity(declared[TOKENS - 1]);
+            world
+                .turns
+                .until("the end of one", || seen.lock().unwrap().len() > TOKENS);
+            let mut heard = core::mem::take(&mut *seen.lock().unwrap());
+            let gone = heard.pop();
+            let last = keys[TOKENS - 1].clone();
+            assert_eq!(gone, Some((LivelinessSampleKind::Delete, last)));
+            heard.sort_by(|a, b| a.1.cmp(&b.1));
+            let stands = |key: &String| (LivelinessSampleKind::Put, key.clone());
+            assert_eq!(
+                heard,
+                keys.iter().map(stands).collect::<Vec<_>>(),
+                "{holds:?}"
+            );
+            assert_eq!(world.said(KEY), holds == Holds::Nothing, "{holds:?}");
+            close(&[&says, &late]);
+        }
+    });
+}
+
+/// A node that stands at two addresses of the group says a token at each, by an id of that address, and
+/// at the second another on the key, and takes back the one and the other: the token said at both is
+/// told of once, and each is gone by itself, whichever list the node says it holds. The CONTROL is the node of the group's list.
+/// Turned red by a member of another list whose node is not known (`RowParts::node_at`), whose token
+/// is told of again at its second address, or read as another address than the one it said its tokens
+/// at (`registry::name_token`), where the last is taken for the one before it said by another id.
+#[test]
+fn a_member_of_another_list_keeps_each_of_its_tokens() {
+    use wz_session_core::frame_encode::encode_frame_with_declare;
+    use wz_session_core_test_support as fx;
+    const NODE: u8 = 9;
+    const FROM: [&str; 2] = ["udp/192.0.2.9:7447", "udp/198.51.100.9:7447"];
+    each_seed(|seed| {
+        for holds in [Holds::Same, Holds::Other] {
+            let world = World::new(seed);
+            let session = world.open(1, Holds::Same);
+            let told = hear_tokens(&session, "lab/**");
+            let list = holds.ids().expect("a list").digest();
+            for from in FROM {
+                hand_in_from(&world.network, 1, from, &beacon_of(NODE, list));
+            }
+            world.turns.for_ms(20);
+            let mut sn = [0; 2];
+            // Whether each thing told so far is a token's end, and all of it of the one key.
+            let mut says = |at: usize, declare| {
+                let frame = encode_frame_with_declare(sn[at], fx::stamped(declare), true);
+                hand_in_from(&world.network, 1, FROM[at], &frame);
+                sn[at] += 1;
+                world.turns.for_ms(20);
+                let told = told.lock().unwrap();
+                assert!(told.iter().all(|(_, key)| key == OUTSIDE), "{told:?}");
+                let gone = |(kind, _): &_| *kind == LivelinessSampleKind::Delete;
+                told.iter().map(gone).collect::<Vec<bool>>()
+            };
+            let token = |id| fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some(OUTSIDE)));
+            let gone = |id| fx::declare_envelope_undecl_token(fx::undecl_token(id));
+            assert_eq!(says(0, token(4)), [false], "{holds:?}");
+            assert_eq!(says(1, token(6)), [false], "{holds:?}: said again");
+            assert_eq!(says(1, token(5)), [false, false], "{holds:?}: another");
+            assert_eq!(says(1, gone(5)), [false, false, true], "{holds:?}");
+            assert_eq!(says(1, gone(6)), [false, false, true, true], "{holds:?}");
+            close(&[&session]);
         }
     });
 }
