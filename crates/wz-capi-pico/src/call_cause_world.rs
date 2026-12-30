@@ -534,6 +534,7 @@ fn a_put_on_a_closed_session_tells_its_state() {
 #[test]
 #[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
 fn a_get_past_those_that_wait_tells_their_limit() {
+    use wz_session_core::caps::MAX_PENDING_QUERIES;
     let world = World::new();
     let sending = world.listening();
     let answering = world.dialling();
@@ -554,7 +555,7 @@ fn a_get_past_those_that_wait_tells_their_limit() {
                 break code;
             }
             waiting += 1;
-            assert!(waiting < PAST_ANY_LIMIT, "gets have a limit");
+            assert!(waiting <= MAX_PENDING_QUERIES, "gets have a limit");
             world.turn();
         };
         assert!(waiting > 0, "CONTROL: a get within the limit");
