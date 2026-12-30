@@ -334,6 +334,26 @@ pub(super) fn open_member_under(
     open_member_on(sim, WorldGroups { host, lan: None }, id, tune, select)
 }
 
+/// [`open_member_under`], the session holding `key_ids`.
+#[cfg(all(feature = "group-key-form", wz_two_ways, feature = "listen"))]
+pub(super) fn open_member_holding(
+    sim: &Sim,
+    host: IpAddr,
+    id: u8,
+    tune: impl FnOnce(&mut crate::tests::Stated),
+    select: impl FnOnce(&mut SessionPolicy),
+    key_ids: crate::OpenKeyIds,
+) -> EngineHold<MemberEngine> {
+    open_member_by(
+        sim,
+        WorldGroups { host, lan: None },
+        id,
+        tune,
+        select,
+        key_ids,
+    )
+}
+
 /// [`open_member_under`], its group joined by `groups`.
 fn open_member_on(
     sim: &Sim,
@@ -341,6 +361,18 @@ fn open_member_on(
     id: u8,
     tune: impl FnOnce(&mut crate::tests::Stated),
     select: impl FnOnce(&mut SessionPolicy),
+) -> EngineHold<MemberEngine> {
+    open_member_by(sim, groups, id, tune, select, crate::OpenKeyIds::none())
+}
+
+/// [`open_member_on`], the session holding `key_ids`.
+fn open_member_by(
+    sim: &Sim,
+    groups: WorldGroups,
+    id: u8,
+    tune: impl FnOnce(&mut crate::tests::Stated),
+    select: impl FnOnce(&mut SessionPolicy),
+    key_ids: crate::OpenKeyIds,
 ) -> EngineHold<MemberEngine> {
     let host = groups.host;
     let mut config = client_config()
@@ -375,7 +407,7 @@ fn open_member_on(
         .with_groups(groups)
         .closed()
         .drawing();
-    sim.open_over(links, host, config, policy, crate::OpenKeyIds::none())
+    sim.open_over(links, host, config, policy, key_ids)
         .expect("the member joins the world's group")
 }
 

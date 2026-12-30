@@ -152,6 +152,8 @@ mod tests {
             state,
             #[cfg(feature = "listen-in-background")]
             pace: None,
+            #[cfg(feature = "link-capacity")]
+            full: Doublings::new(),
             #[cfg(feature = "listen-set")]
             held_apart: false,
         })

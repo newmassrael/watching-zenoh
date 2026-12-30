@@ -291,6 +291,45 @@ fn a_gets_end_after_its_row_went_reaches_a_standing_place() {
     );
 }
 
+/// A column's get says how many nodes the session had come to reach as it chose its links, whatever
+/// the machine noted before it: none before the first link, that link after. Turned red by a get that
+/// notes none (`ColumnHold::note_nodes_asked` not reached in `Session::issue_order`).
+#[cfg(feature = "query")]
+#[test]
+fn a_columns_get_says_which_nodes_it_was_asked_of() {
+    unsafe fn no_end(_owner: *mut core::ffi::c_void, _tag: u64, _end: GetOutcome) {}
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    router.send(Command::Silence);
+    let row = declared(&engine, "demo/t/sub");
+    let column = leaked_column();
+    let (life, _) = counted_life();
+    // SAFETY: the machine and the life are leaked.
+    unsafe { engine.attach_column(row, column, life) }
+        .expect("a subscriber of the session holds a column");
+    // SAFETY: the life is leaked, and reached shared alone.
+    let life = unsafe { life.as_ref() };
+    life.note_nodes_asked(7);
+    // SAFETY: neither function reads the owner, the column's place, which the get holds.
+    let callback = unsafe {
+        wz_capi_port::ReplyCallback::of_owner(no_reply, column.at().cast_mut(), 5, no_end)
+    };
+    let asked = engine.issue_get(
+        &wz_capi_port::GetOrder::plain(
+            "demo/t/a",
+            &WireKey::literal(),
+            wz_capi_port::GetOf::Query(wz_session_core::query_parts::QueryAsk::PLAIN),
+        ),
+        None,
+        callback,
+    );
+    assert_eq!(asked, Ok(1));
+    assert_eq!(engine.nodes_came(), 1, "CONTROL: its one link");
+    assert_eq!(life.nodes_asked(), 1);
+    engine.undeclare_entity(row);
+}
+
 /// What the owned job of [`a_jobs_run_after_a_teardown_it_does_not_wait_for_reaches_a_standing_place`]
 /// saw of the place's let-go as it read the place after the teardown, and its id.
 #[cfg(feature = "ticker")]
