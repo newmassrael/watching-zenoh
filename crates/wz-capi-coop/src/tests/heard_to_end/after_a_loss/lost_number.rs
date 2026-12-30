@@ -563,6 +563,62 @@ fn a_silent_peer_is_asked_a_few_times_and_keeps_its_link() {
     });
 }
 
+/// A number first named while the peer is asked for what it declares is asked for beside that ask, with
+/// no clock moved, and others named with it are not: one ask, made again once the wait for the first is
+/// over. The key heard from the peer meanwhile has the next value handed. Turned red by an ask for a
+/// number that waits for the end of the other (`Reask::unread`), and by one for each message.
+#[test]
+fn a_number_first_named_beside_another_ask_is_asked_for_at_once() {
+    each_seed(|seed| {
+        for (gap, says_key) in [
+            (ReliableGapReconnect::Off, true),
+            (ReliableGapReconnect::Off, false),
+            (ReliableGapReconnect::UntilDeclarationsSynced, true),
+            (ReliableGapReconnect::UntilDeclarationsSynced, false),
+        ] {
+            let what = format!("{gap:?}, says {says_key} (seed {seed:#x})");
+            let sim = Sim::new(seed);
+            let (engine, peer) = dialled_a_silent(&sim, gap, WhatAmI::Peer);
+            let heard = hears(&engine);
+            sim.rest(&engine);
+            let asks = || peer.seen(|seen| seen.interest_ids.len());
+            let before = asks();
+            if gap == ReliableGapReconnect::Off {
+                // A declaration by a number nobody said the key of has all of them asked for.
+                says(&sim, &engine, &peer, by_number("token"));
+            } else {
+                peer.send(Command::SkipReliable);
+                peer.push("beside/key", b"\x09");
+                sim.rest(&engine);
+                for _ in 0..ROUTER_LEASE_MS / 250 {
+                    if asks() == before {
+                        passes(&sim, &engine, 250);
+                    }
+                }
+            }
+            assert_eq!(asks(), before + 1, "CONTROL: asked for all, {what}");
+            for number in [NUMBER, NUMBER + 1, NUMBER, NUMBER + 2] {
+                peer.send(Command::PushById(number, None, b"\x01"));
+                sim.rest(&engine);
+            }
+            assert_eq!(asked(&peer, NUMBER), 1, "{what}");
+            assert_eq!(asks(), before + 2, "no other, {what}");
+            assert_eq!(taken(&heard), [], "CONTROL: {what}");
+            if says_key {
+                peer.send(Command::DeclareKeyexpr(NUMBER, KEY));
+                says(&sim, &engine, &peer, by_number("push"));
+                assert_eq!(taken(&heard), [(KEY.to_owned(), 1)], "{what}");
+            } else {
+                passes(&sim, &engine, ANSWER_MS + 250);
+                says(&sim, &engine, &peer, by_number("push"));
+                assert_eq!(asked(&peer, NUMBER), 2, "{what}");
+            }
+            assert_eq!(engine.faces_up(), 1, "{what}");
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
 /// A session that holds no dictionary and a silent peer that dialled it over datagrams, and what the
 /// session's subscriber is handed.
 fn beside_a_dialler(seed: u64) -> (Sim, EngineHold<IpEngine>, StandIn, Samples) {
