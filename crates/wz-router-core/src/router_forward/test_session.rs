@@ -279,7 +279,9 @@ pub(crate) fn fixture_session_init_params() -> SessionInitParams {
         whatami: wz_session_core::WhatAmI::Peer,
         zid: [0x01; 4].into(),
         seq_num_res: SnResolution::Bits8,
-        req_id_res: 0,
+        // 32 bits, as every session of a node states: a link of fewer has no id for a 256th query
+        // out at once.
+        req_id_res: 2,
         batch_size: 0,
         lease_ms: 10_000,
         keep_alive: KeepAliveConf::default(),
