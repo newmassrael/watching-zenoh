@@ -5556,6 +5556,16 @@
 "wz-capi-coop:tests::snapshot::a_snapshot_read_by_owners_:9755d220 queryable" = ""
 "wz-capi-coop:tests::snapshot::a_snapshot_read_by_owners_:9755d220 read-team" = ""
 
+# A snapshot the session's own tokens answer (`liveliness-to-self`) asked on one thread while another
+# reads the peer's answer, under the model checker (`model`): each key handed once.
+"wz-capi-coop:tests::snapshot::searches:::b894f16a" = "wz-capi-coop|lane|tests::snapshot::searches::|"
+"wz-capi-coop:tests::snapshot::searches:::b894f16a listen" = ""
+"wz-capi-coop:tests::snapshot::searches:::b894f16a liveliness-get" = ""
+"wz-capi-coop:tests::snapshot::searches:::b894f16a liveliness-to-self" = ""
+"wz-capi-coop:tests::snapshot::searches:::b894f16a model" = ""
+"wz-capi-coop:tests::snapshot::searches:::b894f16a query" = ""
+"wz-capi-coop:tests::snapshot::searches:::b894f16a queryable" = ""
+
 # A snapshot of a session opened from zenoh's document (`open-plan`), which the document's wait
 # for a current interest ends where no peer has.
 "wz-capi-coop:tests::snapshot::under_a_document:::51c766f8" = "wz-capi-coop|hook|tests::snapshot::under_a_document::|"
