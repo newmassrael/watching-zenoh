@@ -601,6 +601,7 @@ fn a_peers_answer_read_inside_the_issue_comes_after_the_own_tokens_once() {
 /// a group took it.
 #[cfg(all(
     feature = "liveliness-to-self",
+    feature = "group",
     feature = "multicast-beside-unicast",
     feature = "listen",
     feature = "push"
@@ -1803,6 +1804,7 @@ mod searches {
     use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     use wz_host_sync::model::{scope, switch_point};
+    use wz_session_core::limits::SessionLimits;
 
     use super::super::sim::{every_schedule, IpEngine};
     use super::*;
@@ -1811,21 +1813,17 @@ mod searches {
     const OWN: [&str; 3] = ["demo/snap/a", "demo/snap/b", "demo/snap/both"];
     const PEERS: [&str; 2] = ["demo/snap/both", "demo/snap/peer"];
 
-    /// A session told each of its own tokens, under the config `tune` made, that holds [`OWN`],
+    /// A session told each of its own tokens, under `limits`, that holds [`OWN`],
     /// dialling a router that holds [`PEERS`]: asked on one thread and read on another. Its keys as
     /// they were handed, each with whether the thread that reads handed it; no call of the get's ran
     /// beside another.
-    fn asked_beside_a_read(
-        sim: &Sim,
-        tune: impl FnOnce(CoopConfig) -> CoopConfig,
-    ) -> Vec<(ReplyKind, String, bool)> {
+    fn asked_beside_a_read(sim: &Sim, limits: SessionLimits) -> Vec<(ReplyKind, String, bool)> {
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config().with(|config| {
-            tune(CoopConfig {
-                liveliness_to_self: Some(crate::LivelinessToSelf::EachToken),
-                ..config
-            })
-        }));
+        let config = sim.config().under(limits).with(|config| CoopConfig {
+            liveliness_to_self: Some(crate::LivelinessToSelf::EachToken),
+            ..config
+        });
+        let engine = sim.open_ip(config);
         for key in OWN {
             engine
                 .declare_entity_on_wire(
@@ -1888,7 +1886,7 @@ mod searches {
         let handed_by: [Arc<AtomicUsize>; 2] = Default::default();
         let count = handed_by.clone();
         every_schedule(move |sim| {
-            let handed = asked_beside_a_read(sim, |config| config);
+            let handed = asked_beside_a_read(sim, SessionLimits::defaults());
             let mut keys: Vec<_> = handed
                 .iter()
                 .map(|(kind, key, _)| (*kind, &**key))
@@ -1917,7 +1915,7 @@ mod searches {
             let limits = super::super::entity_tables::lowered(|l| {
                 l.select_max_pending_replies(Quota::at_most(1))
             });
-            let handed = asked_beside_a_read(sim, move |config| CoopConfig { limits, ..config });
+            let handed = asked_beside_a_read(sim, limits);
             let told_short = handed.iter().any(|(kind, ..)| *kind != ReplyKind::Put);
             for key in OWN.into_iter().chain(PEERS) {
                 assert!(
