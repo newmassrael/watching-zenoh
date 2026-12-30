@@ -4494,8 +4494,8 @@ impl State {
     /// The next source, from the slot `from` on, that holds back for a get of every publisher's history
     /// that is out, or whose token waits for it to bring its own ([`Self::joins_every`]), and whose node
     /// is not known to have given all of its answer: with the nodes the engine had come to reach as the
-    /// last such get was asked, by which its host asks the engine whether it did ([`Self::node_answered`]). None while such a history is owed, which every node is
-    /// asked.
+    /// last such get was asked, by which its host asks the engine whether it did
+    /// ([`Self::node_answered`]). None while such a history is owed, which every node is asked.
     #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
     pub(super) fn next_unheard(&mut self, from: &mut usize) -> Option<(SourceTag, SourceKey, u32)> {
         if self.global_pending_queries == 0 || self.marks.has(Self::HISTORY_OWED) {
