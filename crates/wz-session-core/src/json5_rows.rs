@@ -6,31 +6,42 @@
 //! the next, and the one reader of a list of rows ([`read_rows`]), whose rows differ in nothing but
 //! the members they may state.
 //!
-//! The reader of a door that answers one code for every refusal is built on it, so a refusal
-//! carries no reason ([`Refused`]). A list of rows is read by one body from a table of the members
+//! The reader of a door that answers one code for every value it does not take is built on it, so
+//! a refusal says only whether it was the document's or the heap's ([`Refused`]). A list of rows is read by one body from a table of the members
 //! ([`RowMember`]): what a member's value means is its row's taker's.
 
 use alloc::string::String;
 #[cfg(feature = "row-name-lists")]
 use alloc::vec::Vec;
 
+#[cfg(feature = "row-name-lists")]
+use crate::bounded::push_heap_row;
 use crate::json5::number_as_u64;
 use crate::json5_lex::{Json5Error, Json5Str, Lexer};
+use crate::text_out::HeapText;
 
-/// A value of the document the reader does not take.
+/// Why a reading ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Refused;
+pub enum Refused {
+    /// A value of the document the reader does not take.
+    Value,
+    /// The heap has no room for what the document states, which may be one the reader takes.
+    NoRoom,
+}
 
 impl From<Json5Error> for Refused {
-    fn from(_: Json5Error) -> Self {
-        Self
+    fn from(error: Json5Error) -> Self {
+        match error.is_no_room() {
+            true => Self::NoRoom,
+            false => Self::Value,
+        }
     }
 }
 
 /// The first reading of a member: a second one is refused.
 pub fn first(seen: &mut bool) -> Result<(), Refused> {
     if core::mem::replace(seen, true) {
-        Err(Refused)
+        Err(Refused::Value)
     } else {
         Ok(())
     }
@@ -39,7 +50,7 @@ pub fn first(seen: &mut bool) -> Result<(), Refused> {
 /// Into an object whose `{` is next, or [`Refused`] for a value that is not an object.
 pub fn open_object(lex: &mut Lexer<'_>) -> Result<(), Refused> {
     if lex.peek() != Some(b'{') {
-        return Err(Refused);
+        return Err(Refused::Value);
     }
     lex.bump();
     Ok(())
@@ -54,7 +65,7 @@ pub fn after_member(lex: &mut Lexer<'_>) -> Result<(), Refused> {
 /// Into a list whose `[` is next, when `depth` admits one more level, or [`Refused`].
 pub fn open_list(lex: &mut Lexer<'_>, depth: usize) -> Result<(), Refused> {
     if depth == 0 || lex.peek() != Some(b'[') {
-        return Err(Refused);
+        return Err(Refused::Value);
     }
     lex.bump();
     Ok(())
@@ -68,7 +79,7 @@ pub fn next_element(lex: &mut Lexer<'_>) -> Result<bool, Refused> {
             lex.bump();
             Ok(false)
         }
-        None => Err(Refused),
+        None => Err(Refused::Value),
         _ => Ok(true),
     }
 }
@@ -86,21 +97,26 @@ fn after(lex: &mut Lexer<'_>, close: u8) -> Result<(), Refused> {
             Ok(())
         }
         Some(byte) if byte == close => Ok(()),
-        _ => Err(Refused),
+        _ => Err(Refused::Value),
     }
 }
 
 /// The string next, its escapes resolved, or [`Refused`] for a value that is none.
 pub fn read_text(lex: &mut Lexer<'_>) -> Result<String, Refused> {
-    let mut text = String::new();
-    string_next(lex)?.decode_into(&mut text)?;
-    Ok(text)
+    decoded(string_next(lex)?)
+}
+
+/// `text` with its escapes resolved.
+pub fn decoded(text: Json5Str<'_>) -> Result<String, Refused> {
+    let mut out = HeapText::new();
+    text.decode_into(&mut out)?;
+    out.finish().map_err(|_| Refused::NoRoom)
 }
 
 /// The string next as the document writes it, or [`Refused`] for a value that is none.
 fn string_next<'t>(lex: &mut Lexer<'t>) -> Result<Json5Str<'t>, Refused> {
     if !lex.at_string() {
-        return Err(Refused);
+        return Err(Refused::Value);
     }
     Ok(lex.string()?)
 }
@@ -111,9 +127,9 @@ pub fn read_whole(lex: &mut Lexer<'_>) -> Result<u64, Refused> {
         return Ok(whole);
     }
     if !lex.at_number() {
-        return Err(Refused);
+        return Err(Refused::Value);
     }
-    number_as_u64(lex.number()?).ok_or(Refused)
+    number_as_u64(lex.number()?).ok_or(Refused::Value)
 }
 
 /// What a member of a row holds.
@@ -161,11 +177,10 @@ pub struct Row<'t> {
 }
 
 impl<'t> Row<'t> {
-    /// The string the member at `place` stated.
-    pub fn text(&mut self, place: usize) -> Option<String> {
-        let mut text = String::new();
-        self.written(place)?.decode_into(&mut text).ok()?;
-        Some(text)
+    /// The string the member at `place` stated, `None` for one it did not, or the refusal of a
+    /// heap with no room for it.
+    pub fn text(&mut self, place: usize) -> Result<Option<String>, Refused> {
+        self.written(place).map(decoded).transpose()
     }
 
     /// The string the member at `place` stated, as the document writes it.
@@ -226,7 +241,7 @@ pub fn read_more_rows<'t>(
     while next_element(lex)? {
         // The list, each row and a row's set: three levels.
         if depth < 2 {
-            return Err(Refused);
+            return Err(Refused::Value);
         }
         last.read(lex, depth, members, &mut row)?;
         take(&mut row)?;
@@ -289,8 +304,9 @@ impl<'t> Written<'t> {
         let mut at = 0;
         while let Some(place) = self.next_place(lex, at, members, row)? {
             let place = usize::from(place);
-            let value = members.get(place).ok_or(Refused)?.value;
-            *row.values.get_mut(place).ok_or(Refused)? = Some(read_value(lex, depth, value)?);
+            let value = members.get(place).ok_or(Refused::Value)?.value;
+            *row.values.get_mut(place).ok_or(Refused::Value)? =
+                Some(read_value(lex, depth, value)?);
             at = at.saturating_add(1);
         }
         row.end = lex.pos();
@@ -346,10 +362,10 @@ impl<'t> Written<'t> {
         let (place, _) = (0u8..)
             .zip(members)
             .find(|(_, member)| name.eq_str(member.name))
-            .ok_or(Refused)?;
+            .ok_or(Refused::Value)?;
         // Each member once, so there are no more values than places.
         if !matches!(row.values.get(usize::from(place)), Some(None)) {
-            return Err(Refused);
+            return Err(Refused::Value);
         }
         if let (Some(before), Some(of)) = (self.before.get_mut(at), self.places.get_mut(at)) {
             (*before, *of) = (text, place);
@@ -367,9 +383,9 @@ fn read_names(lex: &mut Lexer<'_>, depth: usize) -> Result<Vec<String>, Refused>
     while next_element(lex)? {
         let name = read_text(lex)?;
         if names.contains(&name) {
-            return Err(Refused);
+            return Err(Refused::Value);
         }
-        names.push(name);
+        push_heap_row(&mut names, name).map_err(|_| Refused::NoRoom)?;
         after_element(lex)?;
     }
     Ok(names)
@@ -384,9 +400,9 @@ fn read_set(lex: &mut Lexer<'_>, depth: usize, below: u8) -> Result<u64, Refused
             .ok()
             .filter(|number| *number < u32::from(below))
             .and_then(|number| 1u64.checked_shl(number))
-            .ok_or(Refused)?;
+            .ok_or(Refused::Value)?;
         if set & bit != 0 {
-            return Err(Refused);
+            return Err(Refused::Value);
         }
         set |= bit;
         after_element(lex)?;
@@ -424,7 +440,7 @@ mod tests {
         let mut lex = Lexer::new(text);
         let mut taken = Vec::new();
         read_rows(&mut lex, depth, &MEMBERS, &mut |row| {
-            taken.push((row.text(NAME), row.whole(COUNT), row.whole(SLOTS)));
+            taken.push((row.text(NAME)?, row.whole(COUNT), row.whole(SLOTS)));
             Ok(())
         })?;
         Ok((taken, text.get(lex.pos()..).unwrap_or_default()))
@@ -496,7 +512,7 @@ mod tests {
                 .map_err(Refused::from)
                 .and_then(|_| read_whole(&mut lex))
                 .and_then(|_| after_member(&mut lex));
-            assert_eq!(walked, Err(Refused), "{fault}");
+            assert_eq!(walked, Err(Refused::Value), "{fault}");
         }
     }
 
@@ -523,7 +539,7 @@ mod tests {
             ("a row with no end", "[{name: 'a'"),
             ("a list with no end", "[{name: 'a'}"),
         ] {
-            assert_eq!(rows(text, 3), Err(Refused), "{fault}");
+            assert_eq!(rows(text, 3), Err(Refused::Value), "{fault}");
         }
     }
 
@@ -531,10 +547,10 @@ mod tests {
     /// by a level let in uncounted.
     #[test]
     fn a_list_of_rows_is_held_to_its_depth() {
-        assert_eq!(rows("[]", 0), Err(Refused));
-        assert_eq!(rows("[{}]", 1), Err(Refused));
+        assert_eq!(rows("[]", 0), Err(Refused::Value));
+        assert_eq!(rows("[{}]", 1), Err(Refused::Value));
         assert!(rows("[{name: 'a'}]", 2).is_ok());
-        assert_eq!(rows("[{slots: []}]", 2), Err(Refused));
+        assert_eq!(rows("[{slots: []}]", 2), Err(Refused::Value));
         assert!(rows("[{slots: []}]", 3).is_ok());
     }
 
@@ -591,7 +607,7 @@ mod tests {
         assert_eq!(rows(text, 3).map(|(taken, _)| taken.len()), Ok(3));
         for (end, _) in text.char_indices() {
             let cut = text.get(..end).expect("a character's");
-            assert_eq!(rows(cut, 3), Err(Refused), "{cut}");
+            assert_eq!(rows(cut, 3), Err(Refused::Value), "{cut}");
         }
     }
 
@@ -652,7 +668,7 @@ mod tests {
             let (mut written, mut row) = read(PLAIN);
             assert_eq!(
                 written.read(&mut Lexer::new(fault), 3, &MEMBERS, &mut row),
-                Err(Refused),
+                Err(Refused::Value),
                 "{fault}"
             );
         }
@@ -670,12 +686,12 @@ mod tests {
             &mut |row| {
                 handed += 1;
                 match row.whole(COUNT) {
-                    Some(2) => Err(Refused),
+                    Some(2) => Err(Refused::Value),
                     _ => Ok(()),
                 }
             },
         );
-        assert_eq!((read, handed), (Err(Refused), 2));
+        assert_eq!((read, handed), (Err(Refused::Value), 2));
     }
 
     /// A member read as what it does not hold answers nothing, and one past the table's neither.
@@ -687,7 +703,7 @@ mod tests {
             2,
             &MEMBERS,
             &mut |row| {
-                asked.push((row.whole(NAME), row.text(COUNT), row.whole(ROW_MEMBERS)));
+                asked.push((row.whole(NAME), row.text(COUNT)?, row.whole(ROW_MEMBERS)));
                 Ok(())
             },
         )
@@ -715,7 +731,7 @@ mod tests {
         let read = |text: &str, depth: usize| {
             let mut taken = Vec::new();
             read_rows(&mut Lexer::new(text), depth, &NAMES, &mut |row| {
-                taken.push((row.text(0), row.names(1)));
+                taken.push((row.text(0)?, row.names(1)));
                 Ok(())
             })
             .map(|()| taken)
@@ -735,9 +751,9 @@ mod tests {
             ("a string for a list", "[{of: 'a'}]"),
             ("a list in the list", "[{of: [['a']]}]"),
         ] {
-            assert_eq!(read(text, 3), Err(Refused), "{fault}");
+            assert_eq!(read(text, 3), Err(Refused::Value), "{fault}");
         }
-        assert_eq!(read("[{of: []}]", 2), Err(Refused), "past the depth");
+        assert_eq!(read("[{of: []}]", 2), Err(Refused::Value), "past the depth");
         let (mut as_text, mut as_whole) = (None, None);
         let mut rows = 0;
         read_rows(
@@ -747,7 +763,7 @@ mod tests {
             &mut |row| {
                 rows += 1;
                 if rows == 1 {
-                    as_text = row.text(1);
+                    as_text = row.text(1)?;
                 } else {
                     as_whole = row.whole(1);
                 }
@@ -770,11 +786,11 @@ mod tests {
             read_text(&mut Lexer::new("'a\\u0062'")),
             Ok(String::from("ab"))
         );
-        assert_eq!(read_text(&mut Lexer::new("1")), Err(Refused));
+        assert_eq!(read_text(&mut Lexer::new("1")), Err(Refused::Value));
         assert_eq!(read_whole(&mut Lexer::new("65536")), Ok(65_536));
-        assert_eq!(read_whole(&mut Lexer::new("'1'")), Err(Refused));
+        assert_eq!(read_whole(&mut Lexer::new("'1'")), Err(Refused::Value));
         let mut seen = false;
         assert_eq!(first(&mut seen), Ok(()));
-        assert_eq!(first(&mut seen), Err(Refused));
+        assert_eq!(first(&mut seen), Err(Refused::Value));
     }
 }

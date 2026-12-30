@@ -1463,13 +1463,43 @@ impl<'a> KeyValues<'a> {
     }
 }
 
+/// What a config holds on the heap, copied for its clone.
+struct HeapParts {
+    policies: crate::config_policy::PolicyStatements,
+    #[cfg(any(
+        feature = "key-wire-forms",
+        feature = "link-settings",
+        feature = "session-groups"
+    ))]
+    beside: crate::config_beside::BesideStated,
+    #[cfg(feature = "entity-link-table")]
+    link_sets: crate::link_table::LinkSets,
+}
+
+impl HeapParts {
+    /// Those of `from`, or `None` where the heap has no room for them.
+    fn of(from: &ConfigState) -> Option<Self> {
+        Some(Self {
+            policies: from.policies.try_copy()?,
+            #[cfg(any(
+                feature = "key-wire-forms",
+                feature = "link-settings",
+                feature = "session-groups"
+            ))]
+            beside: from.beside.try_copy()?,
+            #[cfg(feature = "entity-link-table")]
+            link_sets: from.link_sets.try_copy()?,
+        })
+    }
+}
+
 /// The payload behind a `z_owned_config_t` handle.
 ///
 /// Laid in the order of its fields (`repr(C)`), its table of keys last: a config's statements
 /// and the counts, rows and text its values begin at lie together at its front
 /// ([`ConfigEntries`]), so a config the process pools hand out holds one page of its slot where
 /// its values are few.
-#[derive(Clone, Default)]
+#[derive(Default)]
 #[repr(C)]
 pub(crate) struct ConfigState {
     /// What wz's own doors state about the session's policies, which no numbered key carries
@@ -1715,8 +1745,14 @@ impl ConfigState {
     }
 
     /// A config in a slot of its own, empty or a copy of `from`, written in place; `None` when the
-    /// pool of configs has no free slot. Released by [`free_config`].
+    /// pool of configs has no free slot, or the heap no room for what `from` holds there. Released
+    /// by [`free_config`].
     fn place(from: Option<&ConfigState>) -> Option<*mut ConfigState> {
+        // Every refusal is answered before a slot is taken.
+        let from = match from {
+            Some(from) => Some((from, HeapParts::of(from)?)),
+            None => None,
+        };
         let slot = crate::object_slot::Slot::<ConfigState>::take(crate::object_slot::Kind::Config)?;
         // SAFETY: `write_at` writes every field of a config at the place it is handed.
         Some(unsafe { slot.fill_in_place(|at| Self::write_at(at, from)) })
@@ -1726,8 +1762,8 @@ impl ConfigState {
     ///
     /// # Safety
     /// `at` is a place for a `ConfigState` that holds none.
-    unsafe fn write_at(at: *mut ConfigState, from: Option<&ConfigState>) {
-        let Some(from) = from else {
+    unsafe fn write_at(at: *mut ConfigState, from: Option<(&ConfigState, HeapParts)>) {
+        let Some((from, copied)) = from else {
             ConfigEntries::write_empty(addr_of_mut!((*at).entries));
             addr_of_mut!((*at).policies).write(Default::default());
             #[cfg(feature = "app-transport")]
@@ -1761,7 +1797,7 @@ impl ConfigState {
         // in both arms.
         let ConfigState {
             entries,
-            policies,
+            policies: _,
             #[cfg(feature = "app-transport")]
             transport,
             #[cfg(any(
@@ -1769,7 +1805,7 @@ impl ConfigState {
                 feature = "link-settings",
                 feature = "session-groups"
             ))]
-            beside,
+                beside: _,
             #[cfg(feature = "time-base")]
             time_base,
             #[cfg(feature = "entropy-source")]
@@ -1777,7 +1813,7 @@ impl ConfigState {
             #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
             drive,
             #[cfg(feature = "entity-link-table")]
-            link_sets,
+                link_sets: _,
             #[cfg(feature = "key-set-closed")]
             key_set,
             #[cfg(feature = "peer-slots")]
@@ -1790,7 +1826,7 @@ impl ConfigState {
         } = from;
         addr_of_mut!((*at).made_of_null).write(*made_of_null);
         entries.write_copy(addr_of_mut!((*at).entries));
-        addr_of_mut!((*at).policies).write(policies.clone());
+        addr_of_mut!((*at).policies).write(copied.policies);
         #[cfg(feature = "app-transport")]
         addr_of_mut!((*at).transport).write(transport.clone());
         #[cfg(any(
@@ -1798,7 +1834,7 @@ impl ConfigState {
             feature = "link-settings",
             feature = "session-groups"
         ))]
-        addr_of_mut!((*at).beside).write(beside.clone());
+        addr_of_mut!((*at).beside).write(copied.beside);
         #[cfg(feature = "time-base")]
         addr_of_mut!((*at).time_base).write(time_base.clone());
         #[cfg(feature = "entropy-source")]
@@ -1806,7 +1842,7 @@ impl ConfigState {
         #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
         addr_of_mut!((*at).drive).write(*drive);
         #[cfg(feature = "entity-link-table")]
-        addr_of_mut!((*at).link_sets).write(link_sets.clone());
+        addr_of_mut!((*at).link_sets).write(copied.link_sets);
         #[cfg(feature = "key-set-closed")]
         addr_of_mut!((*at).key_set).write(*key_set);
         #[cfg(feature = "peer-slots")]
