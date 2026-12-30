@@ -26,8 +26,8 @@
 //! struct. A library written against major M and minor N runs over a core of major M and minor N
 //! or later.
 //!
-//! The major version is also the name of a function the core exports, `zext_interface_major_1`
-//! for major 1. The doors of the additional features call it, so a library of them built apart
+//! The major version is also the name of a function the core exports, `zext_interface_major_2`
+//! for major 2. The doors of the additional features call it, so a library of them built apart
 //! from the core (`docs/capi-pico-additional-library.md`) names it among its imports, and the
 //! system's loader refuses to load that library over a core of another major version before any
 //! door runs. A minor version adds functions, which that library imports by name too, so a core
@@ -79,13 +79,19 @@ pub struct zext_interface_version_t {
     pub reserved: u32,
 }
 
-/// What the core says of a session that a door of the additional features reads. 40 bytes on a
-/// 64-bit target, 28 on a 32-bit one.
+/// What the core says of a session that a door of the additional features reads: the numbers, then
+/// the flags, each of which says what the session can do, its policy and the build together. 40 bytes
+/// on a 64-bit target, 28 on a 32-bit one.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct zext_session_facts_t {
     /// In: the size of this struct as the caller was compiled with it. Out: the bytes written.
     pub struct_size: usize,
+    /// How many queries one querier of the session may have in flight at once, 0 for no bound.
+    pub querier_max_pending_queries: usize,
+    /// How many frames one instance's ring of a replay cache made on the session may keep
+    /// (`REPLAY_DEPTH_MAX`), 0 for no bound.
+    pub replay_depth_max: usize,
     /// Whether the session has been closed.
     pub closed: bool,
     /// The session's `replay-reply-shape`: `ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE` or `_SEGMENTED`.
@@ -97,29 +103,23 @@ pub struct zext_session_facts_t {
     /// Whether a get the session asks may be addressed to one node (`zext_get`'s destination): the
     /// session's `targeted-query` is on, in a build whose domain of it holds on.
     pub targeted_query: bool,
-    /// Zero.
-    pub reserved: [u8; 3],
-    /// How many queries one querier of the session may have in flight at once, 0 for no bound.
-    pub querier_max_pending_queries: usize,
-    /// How many frames one instance's ring of a replay cache made on the session may keep
-    /// (`REPLAY_DEPTH_MAX`), 0 for no bound. Added in minor version 1.
-    pub replay_depth_max: usize,
-    /// Reserved: always false, and read by nothing. A key is judged where it is made, and no
-    /// session judges it again. Added in minor version 6, and written by `struct_size`: only into a
-    /// struct that holds it, so a caller of an earlier minor version is still answered.
-    pub outbound_key_canon: bool,
     /// Whether a put the session makes may be addressed to one node (`zext_put`'s destination):
-    /// its `targeted-publication` is on. Added in minor version 9, in the bytes minor version 8
-    /// left zero, so a core of an earlier minor version answers it off. Written in a build with a
-    /// transfer endpoint, the door that reads it, and off in one without.
+    /// its `targeted-publication` is on. Written in a build with a transfer endpoint, the door that
+    /// reads it, and off in one without.
     pub targeted_publication: bool,
+    /// Whether an entity or a call of the session may state a set of its links
+    /// (`zext_link_set_t`): its `entity-link-restriction` is on, in a build with `switch-doors`.
+    pub entity_link_restriction: bool,
+    /// Whether a put of the session may state a retry (`zext_retry_t`): its
+    /// `publisher-admission-retry` is on, in a build whose engine carries a retry out. A build that
+    /// carries none may still have the policy on.
+    pub publisher_admission_retry: bool,
     /// Whether the session's engine carries the node at the far end of the link each sample came
-    /// over, which `zext_sample_get_link_peer` answers. Added in minor version 9 as
-    /// `targeted_publication` is, and written in a build with a transfer endpoint and the link
-    /// peer's doors, off in any other.
+    /// over, which `zext_sample_get_link_peer` answers. Written in a build with a transfer endpoint
+    /// and the link peer's doors, off in any other.
     pub link_peer_carried: bool,
     /// Zero: the struct's end, held to its alignment with no padding the compiler adds.
-    pub reserved_tail: [u8; 5],
+    pub reserved_tail: [u8; 7],
 }
 
 /// Whether the session facts are read by a transfer endpoint's binding, the door that asks
@@ -141,40 +141,39 @@ const LINK_PEER_CARRIED: bool = BINDING_READS && crate::link_peer::CARRIED;
 #[cfg(all(wz_session_facts, not(feature = "link-peer")))]
 const LINK_PEER_CARRIED: bool = false;
 
-#[cfg(target_pointer_width = "64")]
-const _: () = assert!(
-    core::mem::offset_of!(zext_session_facts_t, outbound_key_canon) == 32
-        && size_of::<zext_session_facts_t>() == 40
-);
-#[cfg(target_pointer_width = "32")]
-const _: () = assert!(
-    core::mem::offset_of!(zext_session_facts_t, outbound_key_canon) == 20
-        && size_of::<zext_session_facts_t>() == 28
-);
-
-/// The bytes of a [`zext_session_facts_t`] that end at `replay_depth_max`, the struct of minor
-/// version 5: the least a caller's struct holds, and what is written into one that holds no more.
+/// Whether the build limits an entity or a call to a set of the session's links.
 #[cfg(wz_session_facts)]
-const SESSION_FACTS_BEFORE_KEY_GATE: usize =
-    core::mem::offset_of!(zext_session_facts_t, outbound_key_canon);
+const LINK_SETS_CARRIED: bool = cfg!(feature = "switch-doors");
 
-/// The bytes of the session facts written into a caller's struct of `stated` bytes: the whole
-/// struct of this version, or the struct of minor version 5 for a caller compiled with it; `None`
-/// for a struct short of that.
-#[cfg(wz_session_facts)]
-fn session_facts_written(stated: usize) -> Option<usize> {
-    if stated >= size_of::<zext_session_facts_t>() {
-        Some(size_of::<zext_session_facts_t>())
-    } else if stated >= SESSION_FACTS_BEFORE_KEY_GATE {
-        Some(SESSION_FACTS_BEFORE_KEY_GATE)
-    } else {
-        None
-    }
-}
+/// Whether the build's engine carries out the retry a put states.
+#[cfg(all(wz_session_facts, feature = "publish-retry"))]
+const RETRY_CARRIED: bool = wz_capi_coop::CARRIES_ADMISSION_RETRY;
+#[cfg(all(wz_session_facts, not(feature = "publish-retry")))]
+const RETRY_CARRIED: bool = false;
+
+// The layout `zext_spi.h` declares, with no padding, on every target.
+const _: () = {
+    use core::mem::offset_of;
+    const WORD: usize = size_of::<usize>();
+    assert!(offset_of!(zext_session_facts_t, struct_size) == 0);
+    assert!(offset_of!(zext_session_facts_t, querier_max_pending_queries) == WORD);
+    assert!(offset_of!(zext_session_facts_t, replay_depth_max) == 2 * WORD);
+    assert!(offset_of!(zext_session_facts_t, closed) == 3 * WORD);
+    assert!(offset_of!(zext_session_facts_t, replay_reply_shape) == 3 * WORD + 1);
+    assert!(offset_of!(zext_session_facts_t, replay_serve_holds_sends) == 3 * WORD + 2);
+    assert!(offset_of!(zext_session_facts_t, replay_live_before_answer) == 3 * WORD + 3);
+    assert!(offset_of!(zext_session_facts_t, targeted_query) == 3 * WORD + 4);
+    assert!(offset_of!(zext_session_facts_t, targeted_publication) == 3 * WORD + 5);
+    assert!(offset_of!(zext_session_facts_t, entity_link_restriction) == 3 * WORD + 6);
+    assert!(offset_of!(zext_session_facts_t, publisher_admission_retry) == 3 * WORD + 7);
+    assert!(offset_of!(zext_session_facts_t, link_peer_carried) == 3 * WORD + 8);
+    assert!(offset_of!(zext_session_facts_t, reserved_tail) == 3 * WORD + 9);
+    assert!(size_of::<zext_session_facts_t>() == 3 * WORD + 16);
+};
 
 /// What the core says of the process's runtime that a door of the additional features reads: the
 /// rows its limits lend each machine the door makes, under the build's values. 56 bytes on a 64-bit
-/// target, 28 on a 32-bit one. Added in minor version 2.
+/// target, 28 on a 32-bit one.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct zext_runtime_facts_t {
@@ -184,43 +183,14 @@ pub struct zext_runtime_facts_t {
     pub message_catalog_entries: usize,
     /// How many streams one reception supervisor may hold (`E2E_SUPERVISED_STREAMS`).
     pub e2e_supervised_streams: usize,
-    /// How many sender slots one receiving judge may keep (`E2E_SENDER_SLOTS`). Added in minor
-    /// version 7, as the two after it, and written by `struct_size`: only into a struct that holds
-    /// them, so a caller of an earlier minor version is still answered.
+    /// How many sender slots one receiving judge may keep (`E2E_SENDER_SLOTS`).
     pub e2e_sender_slots: usize,
     /// How many key fields one instance keyer may name (`INSTANCE_KEY_FIELDS`).
     pub instance_key_fields: usize,
     /// How many instances one instance keyer may tell apart (`INSTANCES_PER_MESSAGE`).
     pub instances_per_message: usize,
     /// The deepest replay one message of a message catalog may state (`CATALOG_REPLAY_DEPTH_MAX`).
-    /// Added in minor version 8 and written by `struct_size`, as the rows of minor version 7 are.
     pub catalog_replay_depth_max: usize,
-}
-
-/// The bytes of a [`zext_runtime_facts_t`] that end at `e2e_supervised_streams`, the struct of
-/// minor versions 2 to 6: the least a caller's struct holds, and what is written into one that
-/// holds no more.
-const RUNTIME_FACTS_BEFORE_KEYERS: usize =
-    core::mem::offset_of!(zext_runtime_facts_t, e2e_sender_slots);
-
-/// The bytes of a [`zext_runtime_facts_t`] that end at `instances_per_message`, the struct of
-/// minor version 7.
-const RUNTIME_FACTS_BEFORE_CATALOG_DEPTH: usize =
-    core::mem::offset_of!(zext_runtime_facts_t, catalog_replay_depth_max);
-
-/// The bytes of the runtime facts written into a caller's struct of `stated` bytes: the whole
-/// struct of this version, or the struct of minor version 7 or 6 for a caller compiled with one;
-/// `None` for a struct short of that of minor version 6.
-fn runtime_facts_written(stated: usize) -> Option<usize> {
-    if stated >= size_of::<zext_runtime_facts_t>() {
-        Some(size_of::<zext_runtime_facts_t>())
-    } else if stated >= RUNTIME_FACTS_BEFORE_CATALOG_DEPTH {
-        Some(RUNTIME_FACTS_BEFORE_CATALOG_DEPTH)
-    } else if stated >= RUNTIME_FACTS_BEFORE_KEYERS {
-        Some(RUNTIME_FACTS_BEFORE_KEYERS)
-    } else {
-        None
-    }
 }
 
 /// `quota` as a count of this interface, whose fields write no bound as `0`: the number, or `0`
@@ -271,7 +241,7 @@ pub unsafe extern "C" fn zext_interface_version(out: *mut zext_interface_version
 /// The major version of this interface, exported under a name that carries it: a library that calls
 /// it cannot be loaded over a core of another major version, whose function has another name.
 #[no_mangle]
-pub extern "C" fn zext_interface_major_1() -> u16 {
+pub extern "C" fn zext_interface_major_2() -> u16 {
     ZEXT_INTERFACE_MAJOR
 }
 
@@ -280,9 +250,7 @@ pub extern "C" fn zext_interface_major_1() -> u16 {
 /// query, which every door that reads it has.
 ///
 /// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`, a null session or the gravestone; `Z_EINVAL`
-/// when `struct_size` is short of the struct of minor version 5. Nothing is written on a refusal.
-/// A struct of minor version 5 is written without `outbound_key_canon`, its `struct_size` saying
-/// so.
+/// when `struct_size` is smaller than the struct of this version. Nothing is written on a refusal.
 ///
 /// # Safety
 /// `session` is null or a loaned session of this library; `out` is null or valid and writable for
@@ -299,15 +267,26 @@ pub unsafe extern "C" fn zext_interface_session_facts(
         if out.is_null() {
             return Z_ERR_NULL;
         }
-        let Some(written) = session_facts_written((*out).struct_size) else {
+        if !holds::<zext_session_facts_t>((*out).struct_size) {
             return Z_EINVAL;
-        };
+        }
         let Some(handle) = session_handle(session) else {
             return Z_ERR_NULL;
         };
         let policy = &handle.ext.policy;
-        let facts = zext_session_facts_t {
-            struct_size: written,
+        *out = zext_session_facts_t {
+            struct_size: written::<zext_session_facts_t>(),
+            #[cfg(feature = "query")]
+            querier_max_pending_queries: count_of_quota(
+                handle.ext.limits.querier_max_pending_queries,
+            ),
+            // No querier is declared, and no replay cache asks, in a build without queries.
+            #[cfg(not(feature = "query"))]
+            querier_max_pending_queries: 0,
+            #[cfg(feature = "query")]
+            replay_depth_max: count_of_quota(handle.ext.limits.replay_depth_max),
+            #[cfg(not(feature = "query"))]
+            replay_depth_max: 0,
             closed: handle.drive.is_closed(),
             replay_reply_shape: match policy.replay_reply_shape() {
                 ReplayReplyShape::FramePerSample => ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE,
@@ -323,30 +302,12 @@ pub unsafe extern "C" fn zext_interface_session_facts(
             // No get is asked in a build without queries.
             #[cfg(not(feature = "query"))]
             targeted_query: false,
-            reserved: [0; 3],
-            #[cfg(feature = "query")]
-            querier_max_pending_queries: count_of_quota(
-                handle.ext.limits.querier_max_pending_queries,
-            ),
-            // No querier is declared, and no replay cache asks, in a build without queries.
-            #[cfg(not(feature = "query"))]
-            querier_max_pending_queries: 0,
-            #[cfg(feature = "query")]
-            replay_depth_max: count_of_quota(handle.ext.limits.replay_depth_max),
-            #[cfg(not(feature = "query"))]
-            replay_depth_max: 0,
-            outbound_key_canon: false,
             targeted_publication: BINDING_READS && policy.targeted_publication(),
+            entity_link_restriction: LINK_SETS_CARRIED && policy.entity_link_restriction(),
+            publisher_admission_retry: RETRY_CARRIED && policy.publisher_admission_retry(),
             link_peer_carried: LINK_PEER_CARRIED,
-            reserved_tail: [0; 5],
+            reserved_tail: [0; 7],
         };
-        // SAFETY: the caller's struct is writable for its `struct_size`, which holds `written`
-        // bytes, and the struct has no padding: every byte of `facts` is a field's.
-        core::ptr::copy_nonoverlapping(
-            (&facts as *const zext_session_facts_t).cast::<u8>(),
-            out.cast::<u8>(),
-            written,
-        );
         Z_OK
     })
 }
@@ -355,10 +316,8 @@ pub unsafe extern "C" fn zext_interface_session_facts(
 /// set. A door asks it when it makes a machine, so the process's limits are taken from then on: the
 /// door that states them (`zext_runtime_limits_apply_document`) refuses a statement after it.
 ///
-/// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`; `Z_EINVAL` when `struct_size` is short of the
-/// struct of minor version 6. Nothing is written, and nothing taken, on a refusal. A struct of
-/// minor version 6 is written without the keyers' and the judges' rows, and one of minor version 7
-/// without the catalog's replay depth, its `struct_size` saying so.
+/// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`; `Z_EINVAL` when `struct_size` is smaller than
+/// the struct of this version. Nothing is written, and nothing taken, on a refusal.
 ///
 /// # Safety
 /// `out` is null or valid and writable for `struct_size` bytes.
@@ -368,12 +327,12 @@ pub unsafe extern "C" fn zext_interface_runtime_facts(out: *mut zext_runtime_fac
         if out.is_null() {
             return Z_ERR_NULL;
         }
-        let Some(written) = runtime_facts_written((*out).struct_size) else {
+        if !holds::<zext_runtime_facts_t>((*out).struct_size) {
             return Z_EINVAL;
-        };
+        }
         let rows = wz_session_core::process_limits::taken_rows();
-        let facts = zext_runtime_facts_t {
-            struct_size: written,
+        *out = zext_runtime_facts_t {
+            struct_size: written::<zext_runtime_facts_t>(),
             message_catalog_entries: rows.message_catalog_entries,
             e2e_supervised_streams: rows.e2e_supervised_streams,
             e2e_sender_slots: rows.e2e_sender_slots(),
@@ -381,13 +340,6 @@ pub unsafe extern "C" fn zext_interface_runtime_facts(out: *mut zext_runtime_fac
             instances_per_message: rows.instances_per_message(),
             catalog_replay_depth_max: rows.catalog_replay_depth_max,
         };
-        // SAFETY: the caller's struct is writable for its `struct_size`, which holds `written`
-        // bytes, and the struct is words alone: every byte of `facts` is a field's.
-        core::ptr::copy_nonoverlapping(
-            (&facts as *const zext_runtime_facts_t).cast::<u8>(),
-            out.cast::<u8>(),
-            written,
-        );
         Z_OK
     })
 }
@@ -397,7 +349,7 @@ pub unsafe extern "C" fn zext_interface_runtime_facts(out: *mut zext_runtime_fac
 /// caches (`MAX_HISTORY_QUERYABLES`) while the session's share of them has one, and otherwise one
 /// of `MAX_QUERYABLES`, as an application's queryable takes. A door built apart from the core
 /// reaches the engine's mark only through this. In a build with the replay cache, which every door
-/// that calls it has. Added in minor version 4.
+/// that calls it has.
 ///
 /// Returns what `z_declare_queryable` returns, and consumes `callback` on every path as it does.
 ///
@@ -456,8 +408,7 @@ pub const ZEXT_AFTER_ANSWER_LEFT: u32 = wz_capi_port::LEFT;
 pub const ZEXT_AFTER_ANSWER_AGAIN: u32 = wz_capi_port::AGAIN;
 
 /// What runs once an answer is over, and what of it the library keeps while it waits
-/// (`zext_after_answer_t`): the caller sets `run`, `context` and `awaits` and zeroes the rest. Added
-/// in minor version 10.
+/// (`zext_after_answer_t`): the caller sets `run`, `context` and `awaits` and zeroes the rest.
 #[cfg(feature = "replay-cache")]
 #[repr(C)]
 pub struct zext_after_answer_t {
@@ -469,15 +420,13 @@ pub struct zext_after_answer_t {
     /// Zero, then the library's.
     pub reserved_waits: u32,
     /// What it waits for, a `ZEXT_AFTER_ANSWER_*`, an end of the answer with
-    /// `ZEXT_AFTER_ANSWER_PUTS` added or not. Zero, the end of the answer, before minor version 12.
-    /// The library sets and clears `ZEXT_AFTER_ANSWER_CUT` in it as it runs an end, since minor
-    /// version 14.
+    /// `ZEXT_AFTER_ANSWER_PUTS` added or not. The library sets and clears
+    /// `ZEXT_AFTER_ANSWER_CUT` in it as it runs an end.
     pub awaits: u32,
 }
 
 /// What stands for the link a query came by (`zext_after_answer_link_t`): the caller sets `after` with
-/// `ZEXT_AFTER_ANSWER_LINK` in its `awaits` and `publisher`, and zeroes the rest. Added in minor
-/// version 15.
+/// `ZEXT_AFTER_ANSWER_LINK` in its `awaits` and `publisher`, and zeroes the rest.
 #[cfg(feature = "replay-cache")]
 #[repr(C)]
 pub struct zext_after_answer_link_t {
@@ -518,9 +467,9 @@ const _: () = {
 /// callbacks and with no lock of the session held; a session closed first runs it as it closes.
 /// Several may wait for one query, and one for several queries of a session, run once for each;
 /// nothing is allocated for either. In a build with the replay cache, whose publisher sends what it
-/// held behind the answer it was held for. Added in minor version 10.
+/// held behind the answer it was held for.
 ///
-/// Since minor version 12 `after` may wait for something else of the query (`awaits`).
+/// `after` may wait for something else of the query (`awaits`).
 /// `ZEXT_AFTER_ANSWER_ROOM`, asked once a reply to it was refused with
 /// `_Z_ERR_TRANSPORT_TX_FAILED`: it runs once the session looked at the query's link again and
 /// sent what it held for it, when the caller makes that reply again and asks again where it is
@@ -532,7 +481,7 @@ const _: () = {
 /// link has room, so it does not take the answer for the whole. No final leaves where the link or
 /// the session ended first.
 ///
-/// Since minor version 13 either end may have `ZEXT_AFTER_ANSWER_PUTS` added: `run` puts what the
+/// Either end may have `ZEXT_AFTER_ANSWER_PUTS` added: `run` puts what the
 /// caller held back for the answer. A put it makes on its own thread waits for no room, whatever
 /// thread that is, and is not dropped for want of it, whatever its congestion control: it goes to
 /// each link that has room, and answers `ZEXT_ERR_BUSY` where one had none, as does every put of the
@@ -545,13 +494,13 @@ const _: () = {
 /// that put then goes as any other. One such `after` of a session is run at a time until it is
 /// through, and one the session's close runs is not run again.
 ///
-/// Since minor version 14 the run of an end is told how the answer went: `awaits` has
+/// The run of an end is told how the answer went: `awaits` has
 /// `ZEXT_AFTER_ANSWER_CUT` set as `run` is called where no final left behind the whole answer (it was
 /// left short, or its link or its session ended first), and has it cleared where one did. A run with
 /// `ZEXT_AFTER_ANSWER_PUTS` reads it, by a load of the word no smaller than it: no other run changes
 /// it meanwhile, though the same `after` may be handed over for another query then.
 ///
-/// Since minor version 15 an end with `ZEXT_AFTER_ANSWER_PUTS` may have `ZEXT_AFTER_ANSWER_LINK` added,
+/// An end with `ZEXT_AFTER_ANSWER_PUTS` may have `ZEXT_AFTER_ANSWER_LINK` added,
 /// where `after` is the first field of a `zext_after_answer_link_t`: it stands for the link `query` came
 /// by from the moment it is taken, whose number is in `link` then, until it is let go of. While it
 /// stands, a put of its `publisher` made outside its run, left to it (`ZEXT_AFTER_ANSWER_LEFT`) and of a
@@ -809,8 +758,7 @@ fn kept_code(kept: Result<(), wz_capi_port::AfterRefused>) -> ZResult {
 /// yet. A session that paces the declarations it tells a new link would tell it in its turn, after
 /// a query the same link is sent; what the session sends a link with no room for the declaration
 /// waits behind it, a query among them. In a build with the replay cache, whose subscriber asks a
-/// publisher for its history once the publisher's link knows the subscriber. Added in minor
-/// version 11.
+/// publisher for its history once the publisher's link knows the subscriber.
 ///
 /// Returns `Z_OK`, where every link knows it already or none is up too; `Z_ERR_NULL` for a null
 /// `subscriber`, or one that was undeclared through its handle; `Z_ERR_ENTITY_UNKNOWN` for one
@@ -851,7 +799,7 @@ fn told_code(told: Result<(), wz_capi_port::RedeclareRefusal>) -> ZResult {
 
 /// Another hold of the program's time base, written to `out`, which the caller ends with
 /// `zext_time_base_drop`: a door that keeps its deadlines by the time base holds it for as long as
-/// it lives, as a config and a session do. Added in minor version 5.
+/// it lives, as a config and a session do.
 ///
 /// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`, or a null time base or its gravestone, with
 /// `out` the gravestone.
@@ -869,7 +817,7 @@ pub unsafe extern "C" fn zext_interface_time_base_hold(
 
 /// The time base's reading now as whole milliseconds kept in 32 bits that wrap, written to
 /// `out`: the form a door that compares its deadlines by wrapping difference keeps, derived by
-/// the core from the program's nanoseconds. Added in minor version 5.
+/// the core from the program's nanoseconds.
 ///
 /// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`, or a null time base or its gravestone, with
 /// nothing written.
@@ -888,7 +836,7 @@ pub unsafe extern "C" fn zext_interface_time_base_now_ms32(
 /// The time base's reading now as whole milliseconds in 64 bits, written to `out`: the form a
 /// door that keeps its times as one count from the time base's origin reads, derived by the core
 /// from the program's nanoseconds as `zext_interface_time_base_now_ms32` is. In a build with a
-/// transfer endpoint, whose binding to a session keeps its times so. Added in minor version 9.
+/// transfer endpoint, whose binding to a session keeps its times so.
 ///
 /// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`, or a null time base or its gravestone, with
 /// nothing written.
@@ -1403,34 +1351,6 @@ mod tests {
         assert_eq!(offset_of!(zext_interface_version_t, major), word);
         assert_eq!(offset_of!(zext_interface_version_t, reserved), word + 4);
         assert_eq!(size_of::<zext_interface_version_t>(), word + 8);
-        assert_eq!(offset_of!(zext_session_facts_t, closed), word);
-        assert_eq!(offset_of!(zext_session_facts_t, targeted_query), word + 4);
-        assert_eq!(offset_of!(zext_session_facts_t, reserved), word + 5);
-        assert_eq!(
-            offset_of!(zext_session_facts_t, querier_max_pending_queries),
-            word + 8
-        );
-        assert_eq!(
-            offset_of!(zext_session_facts_t, replay_depth_max),
-            2 * word + 8
-        );
-        assert_eq!(
-            offset_of!(zext_session_facts_t, outbound_key_canon),
-            3 * word + 8
-        );
-        assert_eq!(
-            offset_of!(zext_session_facts_t, targeted_publication),
-            3 * word + 9
-        );
-        assert_eq!(
-            offset_of!(zext_session_facts_t, link_peer_carried),
-            3 * word + 10
-        );
-        assert_eq!(
-            offset_of!(zext_session_facts_t, reserved_tail),
-            3 * word + 11
-        );
-        assert_eq!(size_of::<zext_session_facts_t>(), 3 * word + 16);
         assert_eq!(
             offset_of!(zext_runtime_facts_t, message_catalog_entries),
             word
@@ -1456,11 +1376,11 @@ mod tests {
     }
 
     /// The runtime's facts are refused, with nothing written, for no struct and for one smaller
-    /// than the struct of minor version 6.
+    /// than this version's.
     #[test]
     fn the_runtime_facts_are_refused_for_a_struct_this_version_does_not_fill() {
         let blank = zext_runtime_facts_t {
-            struct_size: RUNTIME_FACTS_BEFORE_KEYERS - 1,
+            struct_size: size_of::<zext_runtime_facts_t>() - 1,
             message_catalog_entries: 7,
             e2e_supervised_streams: 7,
             e2e_sender_slots: 7,
@@ -1509,77 +1429,12 @@ mod tests {
         );
     }
 
-    /// A caller compiled with the struct of minor version 7 is answered every row of it, and the
-    /// catalog's replay depth, which its struct does not hold, is not written. Turned red by a door
-    /// that writes this version's whole struct into one of minor version 7, or answers it as one of
-    /// minor version 6.
-    #[test]
-    fn a_struct_of_minor_version_seven_is_answered_without_the_catalogs_depth() {
-        let mut facts = zext_runtime_facts_t {
-            struct_size: RUNTIME_FACTS_BEFORE_CATALOG_DEPTH,
-            message_catalog_entries: 0,
-            e2e_supervised_streams: 0,
-            e2e_sender_slots: 0,
-            instance_key_fields: 0,
-            instances_per_message: 0,
-            catalog_replay_depth_max: 7,
-        };
-        // SAFETY: a local the door may write, larger than the bytes its size states.
-        assert_eq!(unsafe { zext_interface_runtime_facts(&mut facts) }, Z_OK);
-        let rows = wz_session_core::process_limits::held_rows();
-        assert_eq!(
-            facts,
-            zext_runtime_facts_t {
-                struct_size: RUNTIME_FACTS_BEFORE_CATALOG_DEPTH,
-                message_catalog_entries: rows.message_catalog_entries,
-                e2e_supervised_streams: rows.e2e_supervised_streams,
-                e2e_sender_slots: rows.e2e_sender_slots(),
-                instance_key_fields: rows.instance_key_fields(),
-                instances_per_message: rows.instances_per_message(),
-                catalog_replay_depth_max: 7,
-            }
-        );
-        assert_eq!(RUNTIME_FACTS_BEFORE_CATALOG_DEPTH, 6 * size_of::<usize>());
-    }
-
-    /// A caller compiled with the struct of minor version 6 is answered its two rows, and the
-    /// bytes past them, which its struct does not hold, are not written. Turned red by a door that
-    /// writes this version's whole struct into a smaller one, or refuses it.
-    #[test]
-    fn a_struct_of_minor_version_six_is_answered_its_rows_alone() {
-        let mut facts = zext_runtime_facts_t {
-            struct_size: RUNTIME_FACTS_BEFORE_KEYERS,
-            message_catalog_entries: 0,
-            e2e_supervised_streams: 0,
-            e2e_sender_slots: 7,
-            instance_key_fields: 7,
-            instances_per_message: 7,
-            catalog_replay_depth_max: 7,
-        };
-        // SAFETY: a local the door may write, larger than the bytes its size states.
-        assert_eq!(unsafe { zext_interface_runtime_facts(&mut facts) }, Z_OK);
-        let rows = wz_session_core::process_limits::held_rows();
-        assert_eq!(
-            facts,
-            zext_runtime_facts_t {
-                struct_size: RUNTIME_FACTS_BEFORE_KEYERS,
-                message_catalog_entries: rows.message_catalog_entries,
-                e2e_supervised_streams: rows.e2e_supervised_streams,
-                e2e_sender_slots: 7,
-                instance_key_fields: 7,
-                instances_per_message: 7,
-                catalog_replay_depth_max: 7,
-            }
-        );
-        assert_eq!(RUNTIME_FACTS_BEFORE_KEYERS, 3 * size_of::<usize>());
-    }
-
     #[test]
     fn the_function_named_by_the_major_version_answers_it() {
-        assert_eq!(zext_interface_major_1(), ZEXT_INTERFACE_MAJOR);
+        assert_eq!(zext_interface_major_2(), ZEXT_INTERFACE_MAJOR);
         assert_eq!(
-            ZEXT_INTERFACE_MAJOR, 1,
-            "a new major version renames zext_interface_major_1 with its number"
+            ZEXT_INTERFACE_MAJOR, 2,
+            "a new major version renames zext_interface_major_2 with its number"
         );
     }
 
@@ -1655,18 +1510,18 @@ mod tests {
     fn the_facts_of_no_session_are_refused_and_nothing_is_written() {
         let blank = zext_session_facts_t {
             struct_size: size_of::<zext_session_facts_t>(),
+            querier_max_pending_queries: 7,
+            replay_depth_max: 7,
             closed: true,
             replay_reply_shape: 7,
             replay_serve_holds_sends: true,
             replay_live_before_answer: 7,
             targeted_query: true,
-            reserved: [7; 3],
-            querier_max_pending_queries: 7,
-            replay_depth_max: 7,
-            outbound_key_canon: true,
             targeted_publication: true,
+            entity_link_restriction: true,
+            publisher_admission_retry: true,
             link_peer_carried: true,
-            reserved_tail: [7; 5],
+            reserved_tail: [7; 7],
         };
         let mut facts = blank;
         // SAFETY: a local the doors may write, a null session and a gravestone's loan.
@@ -1688,7 +1543,7 @@ mod tests {
                 zext_interface_session_facts(core::ptr::null(), core::ptr::null_mut()),
                 Z_ERR_NULL
             );
-            facts.struct_size = 4;
+            facts.struct_size = blank.struct_size - 1;
             assert_eq!(
                 zext_interface_session_facts(core::ptr::null(), &mut facts),
                 Z_EINVAL,
@@ -1698,7 +1553,7 @@ mod tests {
         assert_eq!(
             facts,
             zext_session_facts_t {
-                struct_size: 4,
+                struct_size: blank.struct_size - 1,
                 ..blank
             }
         );
@@ -1753,31 +1608,73 @@ mod tests {
         assert_eq!(world.close(&mut listening), Z_OK);
     }
 
-    /// A caller's struct of this version is written whole, and one of minor version 5, which ends
-    /// at `replay_depth_max`, is written up to there, so a program compiled before the key gate's
-    /// fact is still answered; a struct short of that is refused. Turned red by a door that asks
-    /// for the whole struct of this version (`holds`), or that writes the fact into a struct whose
-    /// size does not cover it.
-    #[cfg(feature = "query")]
+    /// The facts say which of the two statements a put may carry the session keeps: a set of links
+    /// where its `entity-link-restriction` is on and the build has the sets, a retry where its
+    /// `publisher-admission-retry` is on and the engine carries one out, each by its own policy.
+    /// Turned red by a fact read of the other's policy, by one written on for a policy that is off,
+    /// or by a retry said to be kept by a build that carries none and has the policy on.
+    #[cfg(all(
+        wz_session_facts,
+        feature = "peer",
+        feature = "config-policy",
+        feature = "app-transport",
+        feature = "session-step",
+        feature = "config-drive",
+        feature = "connectivity",
+        feature = "time-base"
+    ))]
     #[test]
-    fn the_session_facts_are_written_as_far_as_the_caller_s_struct_holds_them() {
-        let whole = size_of::<zext_session_facts_t>();
-        let minor_five = 8 + 3 * size_of::<usize>();
-        assert_eq!(SESSION_FACTS_BEFORE_KEY_GATE, minor_five);
-        for (stated, written) in [
-            (0, None),
-            (4, None),
-            (minor_five - 1, None),
-            (minor_five, Some(minor_five)),
-            (whole - 1, Some(minor_five)),
-            (whole, Some(whole)),
-            (whole + 8, Some(whole)),
-        ] {
+    fn the_facts_say_which_statements_the_session_keeps() {
+        use crate::config_policy::zext_config_set_policy;
+        use crate::result::Z_ERR_CONFIG_INVALID_VALUE;
+        use crate::session::z_session_loan;
+        use crate::sim_world::World;
+
+        let sets = cfg!(feature = "switch-doors");
+        let retries = cfg!(feature = "publish-retry") && wz_capi_coop::CARRIES_ADMISSION_RETRY;
+        let value = |on| if on { c"on" } else { c"off" };
+        for (links, retry) in [(false, false), (true, false), (false, true), (true, true)] {
+            let world = World::new();
+            world.configure_next_open(move |config| {
+                // SAFETY: the config of the world's next open, loaned mutably, and live strings.
+                let stated = unsafe {
+                    [
+                        (c"entity-link-restriction", links),
+                        (c"publisher-admission-retry", retry),
+                    ]
+                    .map(|(policy, on)| {
+                        zext_config_set_policy(config, policy.as_ptr(), value(on).as_ptr())
+                    })
+                };
+                // A build without the sets has no value of their policy to state.
+                let of_links = if sets {
+                    Z_OK
+                } else {
+                    Z_ERR_CONFIG_INVALID_VALUE
+                };
+                assert_eq!(stated, [of_links, Z_OK], "links {links}, retry {retry}");
+            });
+            let mut session = world.listening();
+            // SAFETY: a session of the world's, open until the world closes it below, and a local
+            // struct the door writes.
+            let facts = unsafe {
+                let mut facts: zext_session_facts_t = core::mem::zeroed();
+                facts.struct_size = size_of::<zext_session_facts_t>();
+                assert_eq!(
+                    zext_interface_session_facts(z_session_loan(session.place()), &mut facts),
+                    Z_OK
+                );
+                facts
+            };
             assert_eq!(
-                session_facts_written(stated),
-                written,
-                "a struct of {stated} bytes"
+                (
+                    facts.entity_link_restriction,
+                    facts.publisher_admission_retry
+                ),
+                (links && sets, retry && retries),
+                "links {links}, retry {retry}"
             );
+            assert_eq!(world.close(&mut session), Z_OK);
         }
     }
 

@@ -291,32 +291,34 @@ impl Default for SendWithoutLink {
 /// would lose as this one does. What was lost may be a declaration, so from then on the
 /// peer is read as one that may have declared any key: it is sent every put, delete and
 /// query, and a matching listener is told that something may match. A node that meets it as
-/// a peer asks it to say again what it declares, one KeepAlive interval after the loss, and
-/// once it answered whole, what it did not say again is taken as undeclared and it is read
-/// by what it declares, as before. An ask it does not answer is made again after twice the
-/// wait, up to the lease, and not after four at that pace; a router or a client is not
-/// asked. There the peer is read as above while the link stands. An answer that names a key
-/// by a number the peer never said the key of over the link does not count as whole, as
-/// zenoh says a key it numbered once: the link is closed for a new one, over which the peer
-/// says its keys again, and the node that dialled it dials it again for a lease, whatever
-/// `reconnect` says. Closed so again and again it waits first, from one KeepAlive interval
-/// up to the lease, and after four in a row at that pace the link stands, the peer read as
-/// above. A frame lost with nothing behind it shows as well: under every value but `off`, a
-/// KeepAlive over such a link repeats the number of the declarations' last frame, 2 bytes
-/// or more where a plain one is 1. A zenoh-pico peer says no number while it is quiet and
-/// answers no such ask, so a subscriber it took back in a datagram that was lost stays
-/// declared until its link ends. `always` treats every forward jump on the reliable channel
-/// as a lost link. The frame that showed the jump is dropped, and the supervisor of a
-/// reconnecting session opens the session again and redoes the declaration sync. One number
-/// left out before a fragment that carries nothing is no loss under any value: a sender
-/// that dropped the rest of a message for want of room tells its peer so. A frame that does
-/// not advance the number is dropped as before, and the best-effort channels are not
-/// affected. A jump that ends no link is told in the log, at the first one and at each
-/// doubling of the numbers jumped over. `until-declarations-synced-when-begun` is
-/// `until-declarations-synced` on a link this node dialled; on a link it accepted, a peer
-/// that lets DECLARATION_SYNC_RX_NO_PROGRESS_MS pass without sending any declaration of its
-/// initial interest is taken to have none to send, which ends its sync then, while a peer
-/// that began them is waited for as under `until-declarations-synced`. With that limit at 0
+/// a peer asks it to say again what it declares, one KeepAlive interval after the loss, or
+/// within DECLARATION_SYNC_FINAL_TIMEOUT_MS of the ask for the key of a number that a
+/// message named and no declaration did, and once it answered whole, what it did not say
+/// again is taken as undeclared and it is read by what it declares, as before. An ask it
+/// does not answer is made again after twice the wait, up to the lease, and not after four
+/// at that pace; a router or a client is not asked. There the peer is read as above while
+/// the link stands. An answer that names a key by a number the peer never said the key of
+/// over the link does not count as whole, as zenoh says a key it numbered once: the link is
+/// closed for a new one, over which the peer says its keys again, and the node that dialled
+/// it dials it again for a lease, whatever `reconnect` says. Closed so again and again it
+/// waits first, from one KeepAlive interval up to the lease, and after four in a row at
+/// that pace the link stands, the peer read as above. A frame lost with nothing behind it
+/// shows as well: under every value but `off`, a KeepAlive over such a link repeats the
+/// number of the declarations' last frame, 2 bytes or more where a plain one is 1. A
+/// zenoh-pico peer says no number while it is quiet and answers no such ask, so a
+/// subscriber it took back in a datagram that was lost stays declared until its link ends.
+/// `always` treats every forward jump on the reliable channel as a lost link. The frame
+/// that showed the jump is dropped, and the supervisor of a reconnecting session opens the
+/// session again and redoes the declaration sync. One number left out before a fragment
+/// that carries nothing is no loss under any value: a sender that dropped the rest of a
+/// message for want of room tells its peer so. A frame that does not advance the number is
+/// dropped as before, and the best-effort channels are not affected. A jump that ends no
+/// link is told in the log, at the first one and at each doubling of the numbers jumped
+/// over. `until-declarations-synced-when-begun` is `until-declarations-synced` on a link
+/// this node dialled; on a link it accepted, a peer that lets
+/// DECLARATION_SYNC_RX_NO_PROGRESS_MS pass without sending any declaration of its initial
+/// interest is taken to have none to send, which ends its sync then, while a peer that
+/// began them is waited for as under `until-declarations-synced`. With that limit at 0
 /// there is no such shorter wait. A multicast group has no link to reopen: under every
 /// value a member whose reliable channel jumps is kept, the gap is skipped to the new
 /// number and the member's later samples are delivered.
@@ -1963,22 +1965,29 @@ impl Default for LossClose {
 
 /// `group-key-form`: How a session names its keys to the groups it holds. `whole` names
 /// each whole, or by the declaration the group was told where multicast declarations are
-/// on, as zenoh-pico does. `shared` names it by the list of keys every node of the
-/// deployment holds (the shared-key-ids capability): a put, a get, a reply, an Interest and
-/// a declaration name a key of the list by its number, or by the number of the entry it
-/// goes on from and the rest, whichever is shorter than the whole key, and no declaration
-/// of a key of the list goes ahead of them, so a member that joins late reads them too. A
-/// key outside the list is named as under `whole`, and what a routing node hands on to a
-/// group names its keys whole. The session's JOIN says which list it holds. A member that
-/// says another in its own is still sent the numbers, reads none of them, and none of its
-/// numbers is read in this session's list; one that says none is held to share the list,
-/// and its numbers are read by it. The log names each such member once. Every member of the
-/// group holds the list: a zenoh-pico without it leaves the group and joins it again at
-/// each number it is sent, and hears little of what is named whole either, and a zenoh
-/// drops what is named by a number. A JOIN does not tell either from a node that holds the
-/// list and does not say so. A session opened with `shared` and no list is refused, and so
-/// is one in a build without the group-key-form capability, which has only `whole`. A link
-/// is named keys as key-wire-form says, whatever this one.
+/// on, as zenoh-pico does. `shared` names it by the list of keys the nodes of the
+/// deployment hold (the shared-key-ids capability) while every member of the group has
+/// shown that it holds the same list, and whole otherwise, which every node reads. By the
+/// list, a put, a get, a reply, an Interest and a declaration name a key of it by its
+/// number, or by the number of the entry it goes on from and the rest, whichever is shorter
+/// than the whole key. A key outside the list always goes whole, no declaration of a key
+/// goes to the group, and what a routing node hands on to a group names its keys whole. The
+/// session's JOIN says which list it holds. A member shows that it holds the list by saying
+/// it in its own, or, where its JOIN says none, by naming a key by a number of the list
+/// that it did not declare. It shows that it does not by saying another list, by declaring
+/// a key of its own, or by declaring something on a key of the list with the key whole, and
+/// that wins over what it showed before, until it starts again. While a member has shown
+/// neither, as a zenoh-pico or a zenoh without the list, or a node that says nothing, the
+/// group is named keys whole. So is a group just joined or joined again, for two of the
+/// session's JOIN intervals and 5.5 seconds at the least, in which the nodes that stood
+/// there are met. A node whose JOIN says no list is held to have the same one from the
+/// first such number on: that its list is another, or a shorter one, cannot be told. No
+/// number of a member that says another list is read. The log says when the group goes over
+/// to numbers or back, with how many members hold it back and the first of them, and warns
+/// of a member that says another list, each at the first, the second, the fourth and each
+/// doubling of the times. A session opened with `shared` and no list is refused, and so is
+/// one in a build without the group-key-form capability, which has only `whole`. A link is
+/// named keys as key-wire-form says, whatever this one.
 /// Upstream: Names a key on a group whole, or by the id of a declaration its members heard
 /// where the build's multicast declarations are on
 /// (`vendor/zenoh-pico/src/session/keyexpr.c` @

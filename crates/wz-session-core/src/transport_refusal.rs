@@ -7,14 +7,14 @@
 //! that decides them. A runtime reads its own facts into them (a dial's text refused
 //! ([`DialRefused`]), a stack that opened no link ([`LinkOpenError`]), a spawn refused).
 
+use wz_link_cause::LinkCause;
+#[cfg(feature = "call-cause")]
+use wz_link_cause::LinkCauseKind;
 use wz_runtime_core::error::SpawnRefusal;
 
 use crate::caps;
 use crate::close_reason::CloseReason;
 use crate::group_locator::GroupLocatorError;
-use crate::link::LinkCause;
-#[cfg(feature = "call-cause")]
-use crate::link::LinkCauseKind;
 #[cfg(feature = "call-cause")]
 use crate::link_restriction::LinkSlot;
 
@@ -90,6 +90,13 @@ impl EndpointRefusal {
             slot: before.slot,
             ..self
         }
+    }
+
+    /// The refusal as the library's log tells it, its endpoint left out: the word of why, then
+    /// what its link was told of the handshake's end where that says more, such as a peer that
+    /// closed it for want of room and not of right.
+    pub const fn told(&self) -> EndpointRefusalTold<'_> {
+        EndpointRefusalTold(self)
     }
 
     /// The refusal as a program prints it, `text` being its endpoint's: the text of the row the
@@ -369,6 +376,8 @@ impl Refusal {
             }
             Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer) => LinkCauseKind::PeerRefused,
             Refusal::HandshakeClosed(_) => LinkCauseKind::AnswerRefused,
+            Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost) => LinkCauseKind::AnswerLost,
+            Refusal::HandshakeEnded(HandshakeLoss::SessionHeld) => LinkCauseKind::OldSession,
             Refusal::HandshakeEnded(how) if how.is_refusal() => LinkCauseKind::AnswerRefused,
             Refusal::ScoutNotSent | Refusal::ScoutSocketsLost | Refusal::GroupLinkDidNotOpen => {
                 LinkCauseKind::NoSocket
@@ -386,7 +395,13 @@ impl Refusal {
     #[cfg(feature = "call-cause")]
     pub fn handshake_cause(self, told: HandshakeTold) -> LinkCause {
         let of_its_own = self.link_cause();
-        if of_its_own.kind == LinkCauseKind::AnswerRefused {
+        // This end's own judgment of what the far end sent, which its Close after says less of.
+        let judged_here = match self {
+            Refusal::HandshakeClosed(_) => of_its_own.kind == LinkCauseKind::AnswerRefused,
+            Refusal::HandshakeEnded(how) => how.is_refusal(),
+            _ => false,
+        };
+        if judged_here {
             return of_its_own;
         }
         if let Some(reason) = told.peer_close {
@@ -435,6 +450,21 @@ impl Refusal {
             Refusal::HandshakeEnded(how) => !how.is_refusal(),
             _ => true,
         }
+    }
+}
+
+/// An endpoint's refusal as the log tells it ([`EndpointRefusal::told`]).
+#[derive(Debug, Clone, Copy)]
+pub struct EndpointRefusalTold<'a>(&'a EndpointRefusal);
+
+impl core::fmt::Display for EndpointRefusalTold<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.0.why.cause())?;
+        #[cfg(feature = "call-cause")]
+        if self.0.cause != self.0.why.link_cause() {
+            write!(f, ": {}", self.0.cause)?;
+        }
+        Ok(())
     }
 }
 
@@ -770,6 +800,35 @@ mod tests {
     use super::*;
     use std::string::ToString;
 
+    /// A handshake the peer closed is told in the log with what the Close said: a full peer apart
+    /// from one that refused this node, whose word is one, and one that ended for what its word
+    /// says is told by the word alone. Turned red by a cause left out, or one written twice.
+    #[cfg(feature = "call-cause")]
+    #[test]
+    fn a_peers_close_is_told_with_what_it_said() {
+        let closed = Refusal::HandshakeEnded(HandshakeLoss::ClosedByPeer);
+        let told = |reason: CloseReason| {
+            let cause = closed.handshake_cause(HandshakeTold {
+                peer_close: Some(reason as u8),
+                ..HandshakeTold::default()
+            });
+            EndpointRefusal::new(EndpointAt::Dial(0), closed)
+                .told_as(cause)
+                .told()
+                .to_string()
+        };
+        assert_eq!(
+            told(CloseReason::MaxSessions),
+            "handshake_closed_by_peer: the peer is full (native 3)"
+        );
+        assert_eq!(
+            told(CloseReason::Invalid),
+            "handshake_closed_by_peer: refused by the peer (native 2)"
+        );
+        let alone = EndpointRefusal::new(EndpointAt::Dial(0), closed);
+        assert_eq!(alone.told().to_string(), "handshake_closed_by_peer");
+    }
+
     /// A refusal reads as its endpoint's text, read where it is reported from the config's row it
     /// names, then why: the text cut at the last whole character within a row's length, so one
     /// refused for its length reads as the part a row would hold, and why alone for a refusal that
@@ -809,13 +868,31 @@ mod tests {
         assert_eq!(lost.reads_as("").to_string(), "the link was lost");
     }
 
-    /// A refusal names its endpoint by its row of the config's lists and holds no text: it is
-    /// smaller than one row of text, and prints the row where no text is read. Turned red by a
+    /// A refusal names its endpoint by its row of the config's lists and holds no text: no part of
+    /// it has room for a row of text, and it prints the row where no text is read. Turned red by a
     /// text kept in the refusal, or a row printed in the other role's words.
     #[test]
     fn a_refusal_names_its_endpoint_by_its_row_and_holds_no_text() {
-        assert!(core::mem::size_of::<EndpointRefusal>() < caps::MAX_LOCATOR_LEN);
-        assert!(core::mem::size_of::<TransportRefusal>() < caps::MAX_LOCATOR_LEN);
+        // Every field is named, so one added is held here too.
+        let EndpointRefusal {
+            endpoint,
+            why,
+            #[cfg(feature = "call-cause")]
+            cause,
+            #[cfg(feature = "call-cause")]
+            slot,
+        } = EndpointRefusal::new(EndpointAt::Dial(1), Refusal::NoAnswerInTime);
+        assert!(core::mem::size_of_val(&endpoint) < caps::MAX_LOCATOR_LEN);
+        assert!(core::mem::size_of_val(&why) < caps::MAX_LOCATOR_LEN);
+        #[cfg(feature = "call-cause")]
+        {
+            assert!(core::mem::size_of_val(&cause) < caps::MAX_LOCATOR_LEN);
+            assert!(core::mem::size_of_val(&slot) < caps::MAX_LOCATOR_LEN);
+        }
+        // What a transport's refusal holds beside its endpoint's.
+        let beside =
+            core::mem::size_of::<TransportRefusal>() - core::mem::size_of::<EndpointRefusal>();
+        assert!(beside < caps::MAX_LOCATOR_LEN);
         assert_eq!(
             EndpointRefusal::new(EndpointAt::Dial(1), Refusal::NoAnswerInTime).to_string(),
             "endpoint 1 to dial: no answer in time"
@@ -1123,6 +1200,14 @@ mod tests {
                 Refusal::HandshakeEnded(HandshakeLoss::SizesRefused),
                 LinkCauseKind::AnswerRefused,
             ),
+            (
+                Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost),
+                LinkCauseKind::AnswerLost,
+            ),
+            (
+                Refusal::HandshakeEnded(HandshakeLoss::SessionHeld),
+                LinkCauseKind::OldSession,
+            ),
             (Refusal::GroupLinkDidNotOpen, LinkCauseKind::NoSocket),
             (Refusal::ScoutNotSent, LinkCauseKind::NoSocket),
             (Refusal::ScoutSocketsLost, LinkCauseKind::NoSocket),
@@ -1178,12 +1263,19 @@ mod tests {
             LinkCauseKind::Timeout,
             "a link that says nothing of a dial no one answered"
         );
-        assert_eq!(
-            Refusal::HandshakeEnded(HandshakeLoss::PatchRefused)
-                .handshake_cause(closed(CloseReason::Generic))
-                .kind,
-            LinkCauseKind::AnswerRefused
-        );
+        for (how, kind) in [
+            (HandshakeLoss::PatchRefused, LinkCauseKind::AnswerRefused),
+            (HandshakeLoss::OpenAckLost, LinkCauseKind::AnswerLost),
+            (HandshakeLoss::SessionHeld, LinkCauseKind::OldSession),
+        ] {
+            assert_eq!(
+                Refusal::HandshakeEnded(how)
+                    .handshake_cause(closed(CloseReason::Generic))
+                    .kind,
+                kind,
+                "{how:?}"
+            );
+        }
     }
 
     /// A group refused for its cap names the key and the rows its table holds, which may be fewer

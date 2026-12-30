@@ -93,6 +93,15 @@ pub trait LinkReport: Sync {
     fn tell_reason(&self, entry: usize, reason: LinkReason) {
         let _ = (entry, reason);
     }
+
+    /// Whether the operation goes on where its engine reports no operation of its kind, `noted`
+    /// saying whether its sends are noted here all the same. A report the caller asked for refuses
+    /// it, as every one does by default. One that lets it go on with nothing noted is not to read
+    /// the want of a note as the want of a link.
+    fn goes_without(&self, noted: bool) -> bool {
+        let _ = noted;
+        false
+    }
 }
 
 /// One call of a [`LinkReport`]'s methods.
@@ -101,11 +110,13 @@ enum ReportAsk<'a> {
     Settle(usize, LinkOutcome),
     ByMember,
     TellReason(usize, LinkReason),
+    GoesWithout(bool),
 }
 
 crate::thin_fn! {
     /// A report called by one function: the entry a note answers, or an entry where it is asked
-    /// whether it notes a group by its members and does; nothing for the others.
+    /// whether it notes a group by its members, or whether its operation goes on without it, and
+    /// does; nothing for the others.
     struct ReportCall: Fn(ask: ReportAsk<'_>) -> Option<usize>;
 }
 
@@ -140,6 +151,7 @@ impl<'a> ReportRef<'a> {
                 report.tell_reason(entry, reason);
                 None
             }
+            ReportAsk::GoesWithout(noted) => report.goes_without(noted).then_some(0),
         }))
     }
 
@@ -166,6 +178,11 @@ impl<'a> ReportRef<'a> {
     /// [`LinkReport::tell_reason`].
     pub fn tell_reason(&self, entry: usize, reason: LinkReason) {
         let _ = self.0.call(ReportAsk::TellReason(entry, reason));
+    }
+
+    /// [`LinkReport::goes_without`].
+    pub fn goes_without(&self, noted: bool) -> bool {
+        self.0.call(ReportAsk::GoesWithout(noted)).is_some()
     }
 }
 
@@ -244,9 +261,10 @@ mod tests {
         assert_eq!(*past, 1, "the note past the room is counted");
     }
 
-    /// A report that notes a group by its members and keeps reasons is asked and told both through
-    /// its `ReportRef`. Turned red by a `ReportRef` that answers the trait's provided methods for
-    /// the report's own.
+    /// A report that notes a group by its members, keeps reasons and lets its operation go on
+    /// without it where its sends are noted is asked and told each through its `ReportRef`; one that
+    /// says nothing of the last refuses. Turned red by a `ReportRef` that answers the trait's
+    /// provided methods for the report's own.
     #[test]
     fn a_reports_own_answers_are_reached_through_its_reference() {
         #[derive(Default)]
@@ -267,11 +285,23 @@ mod tests {
             fn tell_reason(&self, entry: usize, reason: LinkReason) {
                 self.0.lock().unwrap().push((entry, reason));
             }
+            fn goes_without(&self, noted: bool) -> bool {
+                noted
+            }
         }
         let reasons = Reasons::default();
         let report = ReportRef::of(&reasons);
         assert!(report.by_member());
         report.tell_reason(3, LinkReason::NoPeer);
         assert_eq!(*reasons.0.lock().unwrap(), [(3, LinkReason::NoPeer)]);
+        assert_eq!(
+            [true, false].map(|noted| report.goes_without(noted)),
+            [true, false]
+        );
+        let two = Two::default();
+        assert!(
+            !ReportRef::of(&two).goes_without(true),
+            "refused by default"
+        );
     }
 }

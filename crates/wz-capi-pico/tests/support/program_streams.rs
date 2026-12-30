@@ -858,7 +858,8 @@ impl Streams {
     }
 
     /// Carry `bytes` from `from` to every other member of its group, one datagram each: whether
-    /// `from` is of a group. A member with no room for it does not hear it, as a datagram is lost.
+    /// `from` is of a group. A member with no room for it, in its session or in what its stack keeps
+    /// ([`Self::keep_refused`]), does not hear it, as a datagram is lost.
     fn send_to_group(&self, from: End, bytes: &[u8]) -> bool {
         let Some((others, source)) = self.carried().members_beside(from) else {
             return false;
@@ -869,7 +870,7 @@ impl Streams {
                 under_way.push((to, Arrival::Bytes(bytes.to_vec(), Some(source.clone()))));
                 continue;
             }
-            let _ = self.hand(to, bytes, Some(&source));
+            let _ = self.bring(to, bytes, Some(&source));
         }
         true
     }

@@ -814,10 +814,14 @@ zext_config_set_path(z_loaned_config_t *config, const char *name,
  * last is the one put last.
  *
  * With the policy group-key-form shared (config.h), the session names the keys
- * of its list (zext_config_set_key_ids) to its groups by their numbers. Every
- * member of such a group holds the same list: a zenoh-pico without it leaves the
- * group and joins it again at each number it is sent, and hears little of what
- * is named whole either.
+ * of its list (zext_config_set_key_ids) to a group by their numbers while every
+ * member of it has shown that it holds the same list, and in full otherwise, so a
+ * node without the list hears each key. A key outside the list always goes in
+ * full. A member shows the list in its JOIN, or by naming a key by a number of the
+ * list it did not declare; a group just joined is named keys in full for two JOIN
+ * intervals and 5.5 seconds at the least. A node whose JOIN says no list is held
+ * to have the same one from the first such number on: that its list is another, or
+ * a shorter one, cannot be told.
  *
  * What a row states of its group. The struct is sized by the program,
  * struct_size first, and zero is every member's default: the session's
@@ -1320,8 +1324,10 @@ typedef struct zext_call_cause_t {
   uint32_t serial;     /* how many calls failed on this thread, wrapping */
   int32_t native;      /* the system's own number for it; 0 for none. An
                           unsigned one (a Windows error) is kept bit for bit */
-  uint32_t links_lost; /* the links and groups that did not take the write;
-                          0 for a call that counts none */
+  uint32_t links_failed; /* the links and groups this call failed on: they
+                            did not take the write; 0 for a call that counts
+                            none. zext_session_counts_t's links_lost is
+                            another count, of links that ended */
   z_result_t result;   /* the code the call answered; 0: no call failed */
   zext_cause_kind_t kind; /* ZEXT_LINK_CAUSE_* or ZEXT_CAUSE_*;
                              ZEXT_LINK_CAUSE_UNSTATED where the code says all
@@ -1373,8 +1379,10 @@ typedef struct zext_endpoint_facts_t {
  * that was up and went is told by its own event and counts as no failed try.
  * Z_OK; ZEXT_ERR_NULL for a NULL session or out; Z_EINVAL for a struct_size
  * short of the struct; ZEXT_ERR_NOT_FOUND for a slot the session has no
- * endpoint in; ZEXT_ERR_SESSION_CLOSED for a closed session. out is written
- * only with Z_OK. Since revision @abi-revision(call-cause).
+ * endpoint in; ZEXT_ERR_SESSION_CLOSED for a session the program closed. A
+ * session that closed by itself, as a client does whose endpoints came to no
+ * link, answers until the program closes it. out is written only with Z_OK.
+ * Since revision @abi-revision(call-cause).
  * Requires: call-cause. Stable. */
 #if defined(ZEXT_FEATURE_CALL_CAUSE) && ZEXT_FEATURE_CALL_CAUSE == 1
 ZEXT_API z_result_t ZEXT_CALL

@@ -291,6 +291,7 @@ impl LinkRun {
             run: self.node.after.run,
             context: self.node.after.context,
             puts: core::ptr::null(),
+            goes_on: (core::ptr::null(), 0),
         }
     }
 

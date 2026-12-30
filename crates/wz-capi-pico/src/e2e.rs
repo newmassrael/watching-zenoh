@@ -291,18 +291,18 @@ mod tests {
     ) -> crate::ext_interface::zext_session_facts_t {
         crate::ext_interface::zext_session_facts_t {
             struct_size: core::mem::size_of::<crate::ext_interface::zext_session_facts_t>(),
+            querier_max_pending_queries: 0,
+            replay_depth_max: 0,
             closed: false,
             replay_reply_shape: shape,
             replay_serve_holds_sends: holds,
             replay_live_before_answer: live,
             targeted_query: false,
-            reserved: [0; 3],
-            querier_max_pending_queries: 0,
-            replay_depth_max: 0,
-            outbound_key_canon: false,
             targeted_publication: false,
+            entity_link_restriction: false,
+            publisher_admission_retry: false,
             link_peer_carried: false,
-            reserved_tail: [0; 5],
+            reserved_tail: [0; 7],
         }
     }
 

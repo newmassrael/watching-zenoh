@@ -6,6 +6,6 @@
 //! libraries, so each is built with the version of the tree it is built from.
 
 /// The major version of this interface.
-pub const ZEXT_INTERFACE_MAJOR: u16 = 1;
+pub const ZEXT_INTERFACE_MAJOR: u16 = 2;
 /// The minor version of this interface.
-pub const ZEXT_INTERFACE_MINOR: u16 = 16;
+pub const ZEXT_INTERFACE_MINOR: u16 = 0;
