@@ -3339,7 +3339,7 @@ fn a_group_is_not_counted_among_max_faces() {
 /// What a member's group received is in the session's message reading, and stays there when the
 /// group's join is replaced by a join again and when the session closes. Turned red by a reading
 /// of the links alone, or by a join whose end was read, or one let go of at the close, with its
-/// count not retired (`EngineHalf::retired_groups`), or retired from the cells of the join that
+/// count not retired (`LinkSupervisor::retire_reading`), or retired from the cells of the join that
 /// replaced it. Run under each seed of `SEEDS`, every member stepped by the test's turns.
 #[cfg(feature = "resource-snapshot")]
 #[test]
@@ -3393,7 +3393,7 @@ fn what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_th
 /// What a member's group counted is in the session's counts, and stays there when the group's
 /// join is replaced by a join again: the new join counts on from what the ended one had counted.
 /// Turned red by counts of the joins up alone, or by a join whose end was read with its counts
-/// not retired (`EngineHalf::retired_group_totals`), or read again from the join that ended
+/// not retired (`LinkSupervisor::retire_totals`), or read again from the join that ended
 /// (the join's totals read for a join whose end was read). Run under each seed of `SEEDS`, both
 /// members stepped by the test's turns.
 #[cfg(feature = "session-counts")]
@@ -7454,6 +7454,54 @@ mod alive {
             opens_anew(&network, ANOTHER, 0, &[(4, SHARED)]);
             turns.for_ms(50);
             assert_eq!(taken(&heard), [(Put, SHARED.to_owned())], "CONTROL");
+            SessionDrive::close(&*session);
+        });
+    }
+
+    /// A token a member declares by its key alone, under the id `0`, is that member's as one it numbers
+    /// is: another member's on the same key is another, each goes with its own member, and one said
+    /// again at another address of its node is the same token, which its node takes back there. The
+    /// CONTROL is both told alive. Turned red by a token held under no member
+    /// (`MappingSpaces::sourced`), which stays as its member goes, or by one that stays at the address
+    /// it was said at (`registry::name_token`). Run under each seed of `SEEDS`.
+    #[test]
+    fn a_token_a_member_declares_by_its_key_is_that_members() {
+        use LivelinessSampleKind::{Delete, Put};
+        const MOVES: u8 = 9;
+        const LEAVES: u8 = 10;
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            let (_subscriber, heard) = subscribe(&session, "demo/alive/**", true);
+            turns.for_ms(50);
+            opens_anew(&network, MOVES, 0, &[(0, SHARED), (0, OF_TWO)]);
+            turns.for_ms(50);
+            let both = [(Put, SHARED.to_owned()), (Put, OF_TWO.to_owned())];
+            assert_eq!(taken(&heard), both, "CONTROL");
+            opens_anew(&network, LEAVES, 0, &[(0, SHARED), (0, OF_THREE)]);
+            turns.for_ms(50);
+            let others = [(Put, SHARED.to_owned()), (Put, OF_THREE.to_owned())];
+            assert_eq!(taken(&heard), others, "the other's too");
+            opens_anew(&network, MOVES, 1, &[(0, SHARED), (0, OF_TWO)]);
+            turns.for_ms(50);
+            assert_eq!(taken(&heard), [], "one node's, at whichever address");
+            let from = moved_to(MOVES, 1);
+            let back = fx::declare(fx::undecl_token_naming(0, 0, OF_TWO));
+            let back = encode_frame_with_declare(2, fx::stamped(back), true);
+            hand_in_from(&network, 1, &from, &back);
+            turns.for_ms(50);
+            assert_eq!(taken(&heard), [(Delete, OF_TWO.to_owned())], "taken back");
+            let mut close = [0u8; 8];
+            let len = encode_multicast_close_into_slice(&mut close).expect("a close");
+            for (member, nth, own) in [(LEAVES, 0, OF_THREE), (MOVES, 1, SHARED)] {
+                hand_in_from(&network, 1, &moved_to(member, nth), &close[..len]);
+                turns.for_ms(50);
+                let gone = [(Delete, own.to_owned())];
+                assert_eq!(taken(&heard), gone, "with member {member}");
+            }
             SessionDrive::close(&*session);
         });
     }

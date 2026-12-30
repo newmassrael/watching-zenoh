@@ -252,7 +252,7 @@ fn a_start_refused_before_the_first_link_leaves_that_link_unbatched() {
 /// refused as one on a closed session, so the program reads its own close and not a session that
 /// was never prepared, and the start takes nothing of the hold. The CONTROL is the same start on a
 /// session whose close has not begun, taken. Turned red by a start that reads the close's end
-/// alone (`Session::is_closed`), which takes the hold of a session whose close began and dials.
+/// alone (`Session::has_ended`), which takes the hold of a session whose close began and dials.
 #[test]
 fn a_start_the_close_overtook_is_refused_as_closed() {
     each_seed(|seed| {
@@ -418,6 +418,114 @@ fn a_session_its_links_ended_is_let_go_of_at_its_close() {
         assert_eq!(marks(&client), (false, false), "CONTROL: seed {seed:#x}");
         SessionDrive::close(&*client);
         assert_eq!(marks(&client), (true, true), "seed {seed:#x}: closed whole");
+    });
+}
+
+/// A session whose close was called and waits still reads closed to its program and closing by its
+/// phase, while nothing of it has ended: what it holds is not let go of, and what of it runs goes
+/// on, a step of it among them, until the close is past its waits. The CONTROL is the open session.
+/// Turned red by a session that reads closed only as it ends (`Session::is_closed` read as
+/// `Session::has_ended`), one that ends as its close is called (`Session::has_ended` read as
+/// `Session::is_closed`), or a phase that says the session ended while its close waits
+/// (`Session::phase` reading `Session::is_closed`).
+#[test]
+fn a_session_whose_close_waits_reads_closed_and_has_not_ended() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, client) = opened(&sim);
+        let marks = || {
+            let closed = SessionDrive::is_closed(&*client) && SessionApi::is_closed(&*client);
+            let refuses = client.life().is_closed();
+            (
+                closed,
+                refuses,
+                client.has_ended(),
+                SessionApi::is_let_go(&*client),
+            )
+        };
+        assert_eq!(
+            marks(),
+            (false, false, false, false),
+            "CONTROL: seed {seed:#x}: open"
+        );
+        client.mark_closed_to_the_program();
+        assert_eq!(
+            marks(),
+            (true, true, false, false),
+            "seed {seed:#x}: its close called"
+        );
+        #[cfg(feature = "session-state")]
+        assert_eq!(
+            client.phase(),
+            crate::SessionPhase::Closing,
+            "seed {seed:#x}: what of it runs may run still"
+        );
+        assert!(
+            SessionDrive::step_once(&*client, 0).is_ok(),
+            "seed {seed:#x}: what of it runs goes on"
+        );
+        SessionDrive::close(&*client);
+        assert_eq!(
+            marks(),
+            (true, true, true, true),
+            "seed {seed:#x}: past its waits"
+        );
+        #[cfg(feature = "session-state")]
+        assert_eq!(
+            client.phase(),
+            crate::SessionPhase::Closed,
+            "seed {seed:#x}: ended"
+        );
+        assert!(
+            SessionDrive::step_once(&*client, 0).is_err(),
+            "seed {seed:#x}: and nothing of it runs"
+        );
+    });
+}
+
+/// A query a callback is in as its session's close is called is kept past that callback and ended by
+/// its Final once the program lets go of it, for as long as the close waits. The CONTROL is the kept
+/// query, no Final sent. Turned red by a keep that is refused from the close's call on
+/// (`Session::keep_row`), or a Final owed no more from then on (`Session::hand_query`), which leaves
+/// the peer that asked waiting for its timeout.
+#[cfg(feature = "queryable")]
+#[test]
+fn a_query_kept_as_the_close_waits_is_ended_by_its_final() {
+    use std::sync::Mutex;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim);
+        let kept: Arc<Mutex<Option<wz_capi_port::QueryRow>>> = Arc::default();
+        let slot = kept.clone();
+        super::queryable::declare(&engine, "demo/closing/**", move |engine, _query, row| {
+            engine.mark_closed_to_the_program();
+            *slot.lock().unwrap() = engine
+                .keep_query(row)
+                .expect("a query is kept while its close waits");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(9, "demo/closing/a"));
+        sim.steps_until(&engine, 0, "the callback to keep the query", || {
+            kept.lock().unwrap().is_some()
+        });
+        assert!(
+            router.seen(|s| s.answers.is_empty()),
+            "CONTROL: seed {seed:#x}: no Final while it is kept"
+        );
+        let held = kept.lock().unwrap().take().expect("the kept query");
+        engine.release_query(held);
+        sim.steps_until(&engine, 0, "the Final", || {
+            router.seen(|s| s.answers.len()) == 1
+        });
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            ["final"],
+            "seed {seed:#x}"
+        );
+        SessionDrive::close(&*engine);
     });
 }
 

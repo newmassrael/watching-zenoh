@@ -86,8 +86,11 @@ pub const fn entity_sender(id: u64) -> u64 {
 pub(crate) const MEMBER_IDS_END: u64 = 1 << 62;
 
 /// The tag of the group's member an entity or a key held under `id` is of: `None` for one of a link's
-/// one peer, whichever of the ids its table holds it under.
+/// one peer, whichever of the ids its table holds it under, and in a build that joins no group.
 pub(crate) const fn entity_member(id: u64) -> Option<u64> {
+    if !cfg!(feature = "session-multicast") {
+        return None;
+    }
     match entity_sender(id) {
         0 => None,
         _ if id >= MEMBER_IDS_END => None,

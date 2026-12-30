@@ -155,6 +155,13 @@ pub mod establishment_ext_id {
     /// (`crate::extkeytable`), a z64 on both Init messages, not mandatory, on the id below the
     /// key table's for the reason that one is at the top.
     pub const DICTIONARY: u8 = 0x0E;
+    /// wz's own, not upstream's: the tag of a datagram link (`crate::link_tag`), a z64 on the four
+    /// messages of its handshake and on its Close, not mandatory. The ids below the dictionary's are
+    /// given out in one table (`docs/formal/link-tag`): `0x0D` is kept for the ledger of a link's
+    /// credit. Were upstream to assign this id a z64 of its own, a node with the policy on would read
+    /// it as a tag that is not its link's, and upstream this one's as its own: the tag then takes
+    /// another id, and the two builds of wz read each other as peers that know none.
+    pub const LINK_TAG: u8 = 0x0C;
 }
 
 /// Ext ids in the ZENOH-BODY space — the chain that rides a `Put` / `Del` /

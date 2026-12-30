@@ -13,7 +13,7 @@ use wz_router_core::gossip::rows::{
     owed_span_bytes, FaceSlotOf, HeldGossipStore, NodeSlot, NodeSlotOf, OwedSpan,
 };
 use wz_router_core::heard_again::{HeardCell, HEARD};
-use wz_session_core::bounded::{At, Laid};
+use wz_session_core::bounded::{At, Laid, UnmadeTable};
 
 use super::*;
 use crate::arena::GossipRowCounts;
@@ -33,12 +33,18 @@ type Nodes = BoundedVec<NodeRowOf, NODE_ROWS, crate::StatePolicy>;
 /// The face rows: the dial role's face and each one `MAX_FACES` admits beside it.
 type Faces = BoundedVec<FaceRowOf, { caps::MAX_FACES + 1 }, crate::StatePolicy>;
 type OwedBytes = BoundedVec<u8, OWED_BYTES, crate::StatePolicy>;
+/// The dials under way, whose rows the open leaves as they are lent.
+pub(crate) type DialRows = BoundedVec<Dialling, { caps::MAX_FACES + 1 }, crate::StatePolicy>;
+/// The bytes of a dial's row.
+pub(crate) const DIAL_BYTES: usize = core::mem::size_of::<Dialling>();
+/// Those rows, no table made over them.
+type UnmadeDials = UnmadeTable<Dialling, { caps::MAX_FACES + 1 }>;
 /// The cells of the ring of the publications the session heard.
 pub(super) type HeardCells = BoundedVec<HeardCell, HEARD, crate::StatePolicy>;
 pub(super) type Store = HeldGossipStore<Nodes, Faces, NODE_ROWS, LOCATOR_ROWS>;
 
 /// The rows of a session's gossip as the open is given them: its node rows, its face rows, the cells
-/// of the ring of the publications it heard and the span it owes in, lent by the session's plan, or
+/// of the ring of the publications it heard, the span it owes in and its dials', lent by the session's plan, or
 /// counted where the tables take their memory on use, none holding a row until they are filled
 /// ([`Self::filled`]).
 pub(crate) struct GossipRows {
@@ -46,28 +52,31 @@ pub(crate) struct GossipRows {
     faces: Faces,
     heard: HeardCells,
     owed: OwedBytes,
+    dials: UnmadeDials,
     counts: GossipRowCounts,
 }
 
 impl GossipRows {
     /// The rows `counts` counts, made in `laid` from `at` as the plan laid them out
-    /// (`ArenaPlan::lay_out`): the node rows, the face rows after them, the ring's cells, then the
-    /// span it owes in.
+    /// (`ArenaPlan::lay_out`): the node rows, the face rows after them, the ring's cells, the
+    /// span it owes in, then the dials'.
     pub(crate) fn laid(laid: &Laid, at: At, counts: GossipRowCounts) -> Self {
         let faces_at = at.past_rows(counts.nodes, core::mem::size_of::<NodeRowOf>());
         let heard_at = faces_at.past_rows(counts.faces, core::mem::size_of::<FaceRowOf>());
         let owed_at = heard_at.past_rows(HEARD, core::mem::size_of::<HeardCell>());
+        let dials_at = owed_at.past_rows(counts.owed_bytes, 1);
         Self {
             nodes: laid.table(at, counts.nodes),
             faces: laid.table(faces_at, counts.faces),
             heard: laid.table(heard_at, HEARD),
             owed: laid.table(owed_at, counts.owed_bytes),
+            dials: laid.unmade(dials_at, DialRows::ROWS),
             counts,
         }
     }
 
     /// Every row filled, a node row, a face row and a cell holding nothing and the span zero, as the table
-    /// made over them reads its rows. The plan laid out the rows it counts, so the tables take them
+    /// made over them reads its rows; the dials' are the table's to fill, a row for each dial. The plan laid out the rows it counts, so the tables take them
     /// all.
     pub(crate) fn filled(mut self) -> Self {
         while self.nodes.push_with(|| NodeSlot::Fresh) {}
@@ -102,6 +111,7 @@ impl SessionGossip {
             faces,
             heard,
             owed,
+            dials,
             ..
         } = rows;
         Self::over(
@@ -110,6 +120,7 @@ impl SessionGossip {
             policy,
             HeldGossipStore::new(nodes, faces),
             OwedSpace::over(owed),
+            dials.table(),
             || heard,
         )
     }
@@ -131,6 +142,7 @@ mod tests {
     use alloc::vec::Vec;
     use core::mem::MaybeUninit;
     use core::ptr::NonNull;
+    use wz_session_core::bounded::{Arena, TableLender};
 
     /// `N` rows of `T` that stand for the test's life, a table over them as the plan lends one.
     fn leaked<T, const N: usize>() -> BoundedVec<T, N, crate::StatePolicy> {
@@ -139,6 +151,19 @@ mod tests {
         // SAFETY: `N` places of `T`, aligned for it, leaked so they stand for the test's life and
         // reached by the table alone.
         unsafe { BoundedVec::placed_over(at, N) }
+    }
+
+    /// The rows of a table of `N` rows of `T` that stand for the test's life, as the plan lends them.
+    fn unmade<T, const N: usize>() -> UnmadeTable<T, N> {
+        let bytes = Arena::table_bytes::<T>(N).expect("within the address space");
+        let base = NonNull::from(alloc::vec![0_u128; bytes.div_ceil(16)].leak()).cast::<u8>();
+        // SAFETY: the words are on an arena's alignment, leaked so they stand for the test's life
+        // and reached by the table alone.
+        let mut arena = unsafe { Arena::over(base, bytes) };
+        let mut lend = TableLender::new(&mut arena);
+        let rows = lend.unmade(N);
+        assert_eq!(lend.finish(), Ok(()), "CONTROL: the rows fit their span");
+        rows
     }
 
     /// The rows a session's open is given at the build's bounds, filled.
@@ -153,6 +178,7 @@ mod tests {
             faces: leaked(),
             heard: leaked(),
             owed: leaked(),
+            dials: unmade(),
             counts,
         };
         rows.filled()

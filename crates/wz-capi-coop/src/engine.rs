@@ -121,23 +121,6 @@ type PreparedSlots = PlacedRef<FilterRows>;
 /// What the write filters keep apart from the engine's own fields.
 #[cfg(all(wz_prepared_puts, wz_rows_apart))]
 type FilterRows = wz_session_core::filter_verdicts::FilterRows<{ crate::arena::FACE_SLOT_WORDS }>;
-/// The bytes at the end of those slots the first put kept is written in, which lie on a page with the
-/// first link's queue ([`ArenaPlan::place_first_queue`]): the last slot, and what fills the span past
-/// it. None where the slots lie in the puts, or no put is kept.
-#[cfg(wz_queues_parted)]
-const FIRST_PREPARED: usize = {
-    #[cfg(all(wz_prepared_puts, wz_rows_apart))]
-    let bytes = {
-        const SPANNED: &str = "the rows that hold these slots were spanned";
-        let slots = core::mem::size_of::<FilterRows>();
-        let span = wz_session_core::bounded::Arena::span(slots).expect(SPANNED);
-        let last = FilterRows::FIRST_BYTES + (span - slots);
-        wz_session_core::bounded::Arena::span(last).expect(SPANNED)
-    };
-    #[cfg(not(all(wz_prepared_puts, wz_rows_apart)))]
-    let bytes = 0;
-    bytes
-};
 use wz_session_core::filter_verdicts::FilterVerdicts;
 /// One of them, as the take that sent it kept it.
 #[cfg(wz_prepared_puts)]
@@ -351,6 +334,8 @@ mod query;
 // The rows of the engine's own tables, which no open writes.
 #[cfg(wz_rows_handed)]
 mod table_rows;
+#[cfg(all(wz_rows_apart, wz_queues_parted, wz_face_spans))]
+pub(crate) use table_rows::{FIRST_PREPARED, QUEUE_FRONT_BYTES};
 
 // What the program runs once the Final of an answer left.
 #[cfg(feature = "replay-cache")]
@@ -749,7 +734,7 @@ type QueryPlace<'p, L, C, Abi> = dyn FnMut(&EngineState<L, C, Abi>) -> Option<us
 type HeldBack = [Option<KeyexprHandle>; 2];
 
 #[cfg(feature = "connectivity")]
-mod told;
+pub(crate) mod told;
 #[cfg(feature = "connectivity")]
 use told::Telling;
 use wz_session_core::face::FaceRowSink;
@@ -1463,7 +1448,7 @@ impl ProgramDrive {
 #[cfg(all(test, feature = "std"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LifeWords {
-    /// The close ended ([`Session::is_closed`]).
+    /// The session ended ([`Session::has_ended`]).
     pub(crate) closed: bool,
     /// The close began.
     pub(crate) closing: bool,
@@ -1512,11 +1497,13 @@ pub enum SessionPhase {
     Starting,
     /// Open: its links are opened, or were with the open.
     Open,
-    /// A close has begun and not closed it: a declaration or a get made now is refused as one on
-    /// a closed session, while what it declared is served and what it asked goes on
-    /// ([`Session::begin_closing`], or a close still waiting for its read task).
+    /// A close has begun and the session has not ended: a declaration or a get made now is refused as
+    /// one on a closed session, while what it declared is served and what it asked goes on. A close
+    /// that stopped short leaves it so ([`Session::begin_closing`]), and one that waits for a callback
+    /// reads so while it waits, though the session is closed to its program from the call of that
+    /// close ([`Session::is_closed`]).
     Closing,
-    /// Closed.
+    /// Closed ([`Session::has_ended`]).
     Closed,
 }
 
@@ -1531,9 +1518,8 @@ pub struct Life {
 }
 
 impl Life {
-    /// Whether the session is closed, or its close began: ended by a move of its links, or the
-    /// program's close begun, whose close may still wait for the read task before the session is
-    /// marked closed. It takes nothing new.
+    /// Whether the session is closed ([`Session::is_closed`]) or marked closing
+    /// ([`Session::begin_closing`]). It takes nothing new.
     pub const fn is_closed(self) -> bool {
         self.closed
     }
@@ -3955,9 +3941,10 @@ pub struct Session<
     /// (`let_go_later`): a lock of its own, taken inside no other and holding none.
     #[cfg(feature = "app-transport")]
     let_go_later: Mutex<LeftInCall<let_go_later::LetGoLater<Abi>>>,
-    /// Whether the program's close has begun: a declaration or a get made from then on is refused
-    /// as one on a closed session, while the close may still wait for the read task to stop
-    /// before it marks the session closed (`standing`), which ends what the session reads.
+    /// Whether the session takes nothing new of its program, which began to close it: a declaration
+    /// or a get made from then on is refused as one on a closed session. A close that stops short
+    /// leaves this alone set, the session open ([`Self::begin_closing`]); one that closes it raises
+    /// its stage (`standing`) after this.
     closing: AtomicBool,
     /// Where the session stands once closed, while the peers of its links are read to their ends by
     /// the reads of the program's other sessions (`wz_runtime_coop::reading_out`).
@@ -4135,7 +4122,9 @@ impl wz_runtime_coop::faces::LeavesOwing for LeftStanding {
     }
 }
 
-/// How far the session's close came, in one word a reader reads whole: open, closed (what the
+/// How far the session's close came, in one word a reader reads whole: open, begun (its close was
+/// called and waits for what of the session runs, which goes on: the session is closed to its
+/// program, [`Session::is_closed`], and has not ended, [`Session::has_ended`]), closed (what the
 /// session reads ends there, by its close or by its links' end), closing (its close is under way
 /// and takes the rows once it released them, waiting for their links meanwhile with nothing of the
 /// session held), then released by the close (its rows close whole from there). A
@@ -4157,16 +4146,21 @@ type StandingWord = wz_session_core::app_link_table::LinkCallsWord;
 #[cfg(not(feature = "app-transport"))]
 type StandingWord = crate::atomic::portable::AtomicU8;
 
+// The last stage lies whole in the bits the word that holds the calls keeps for it.
+#[cfg(feature = "app-transport")]
+const _: () = assert!(StandingWord::stage(Standing::OVER as u32) == Standing::OVER);
+
 impl Standing {
     const OPEN: u8 = 0;
-    const CLOSED: u8 = 1;
+    const BEGUN: u8 = 1;
+    const CLOSED: u8 = 2;
     #[cfg(feature = "threads")]
-    const CLOSING: u8 = 2;
+    const CLOSING: u8 = 3;
     #[cfg(feature = "threads")]
-    const RELEASED: u8 = 3;
+    const RELEASED: u8 = 4;
     /// Released, and the time its close gave its links' peers is over.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    const EXPIRED: u8 = 4;
+    const EXPIRED: u8 = 5;
     /// The stage of a close that ended past [`Self::EXPIRED`].
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     const EXPIRED_ENDED: u8 = Self::EXPIRED + Self::ENDED;
@@ -4177,7 +4171,7 @@ impl Standing {
     const ENDED: u8 = 2;
     /// The last stage: the session was released, no call of it runs and no row of it holds a link,
     /// which stays so, as a released session begins none. A close from here on returns at its door.
-    const OVER: u8 = 7;
+    const OVER: u8 = 8;
 
     fn new() -> Self {
         #[cfg(feature = "app-transport")]
@@ -4278,8 +4272,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     pub fn shut(&self) -> Option<Shut> {
         let word = self.standing.0.load(Ordering::Acquire);
-        // The word of a session at [`Standing::OPEN`], and with no call out where its word counts them.
-        if word == 0 {
+        // A session at a stage below [`Standing::CLOSED`], and with no call out where its word
+        // counts them, which lie above the stages.
+        #[cfg(feature = "app-transport")]
+        let ended = u32::from(Standing::CLOSED);
+        #[cfg(not(feature = "app-transport"))]
+        let ended = Standing::CLOSED;
+        if word < ended {
             return None;
         }
         #[cfg(feature = "app-transport")]
@@ -4352,7 +4351,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if StandingWord::calls(word) && self.rooms.waits().calls_program_for(calls_at) {
             return Some(Shut::InCall);
         }
-        (StandingWord::stage(word) != Standing::OPEN).then_some(Shut::Closed)
+        (StandingWord::stage(word) >= Standing::CLOSED).then_some(Shut::Closed)
     }
 
     /// Raise the stage of the session's close to `stage`. [`Standing::RELEASED`] and what follows
@@ -10105,10 +10104,6 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// the cookie key of each dial and, through each link's handshake binding (a handle on it,
     /// cloned per link), the cookie nonce and challenges of each handshake it accepts.
     entropy: SessionEntropy<SharedCount>,
-    /// What the joins of the groups had received when they were replaced by a join again or let go
-    /// of at the close (`resource-snapshot`), so the session's reading never falls when one ends.
-    #[cfg(all(feature = "resource-snapshot", feature = "group"))]
-    retired_groups: wz_session_core::resource_snapshot::BuildReceiveLedger,
     /// The registry of the session's transports its admin space's metrics leg is written from,
     /// for a session whose config keeps one ([`SessionStats::registry`]).
     #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
@@ -10137,10 +10132,6 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// (`SessionCounts::frames_refused`).
     #[cfg(feature = "session-counts")]
     frames_refused: u64,
-    /// What the joins of the groups had counted when their ends were read or they were let go of
-    /// at the close (`session-counts`), so the session's totals never fall when one ends.
-    #[cfg(all(feature = "session-counts", feature = "group"))]
-    retired_group_totals: wz_runtime_coop::faces::LinkTotals,
     /// Of [`Self::links_lost`], the links whose peer the session had begun to tell its declarations
     /// ([`UpFacts::declared_to`]), saturating (`SessionCounts::declared_links_lost`).
     #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
@@ -13698,9 +13689,8 @@ pub(crate) struct OpenHolds {
     /// The rows of the ABI's own places ([`AbiPlaces::ROWS`]).
     pub(crate) places: &'static [PlaceRow],
     /// How far into the session's block its arena starts, past the state and the engine
-    /// (`crate::image::arena_at`): what the links' buffers and the first one's queue are placed in a
-    /// page by.
-    #[cfg(any(wz_links_lent, wz_queues_parted))]
+    /// (`crate::image::arena_at`): what the rows a first link writes are placed in a page by.
+    #[cfg(feature = "host-pages")]
     pub(crate) arena_at: usize,
     /// The place of the sockets of the session's lookup, where its dial role's walk looks its node
     /// up (`DialFrom::LookedUp`): the config's own where the open lays its plan out from it, the
@@ -13793,6 +13783,18 @@ const OPEN_ROWS_MOST: usize = 2656;
 #[cfg(all(feature = "host-pages", wz_queues_parted, wz_face_spans))]
 const PROGRAM_ROW_MOST: usize = 624;
 
+/// The most pages of its block the open of a session of one face and its first link write, by its
+/// links of zenoh-pico's batch: from the block's first byte, the state and the engine among them, to
+/// the page that holds the front of the face's row, and the two the later rows meet in
+/// ([`ArenaPlan::place_on_pages`]). Counted from the block's start, as pages past the arena's own
+/// first move with the bytes of the state: a smaller one would count one more of them.
+#[cfg(all(feature = "host-pages", wz_face_spans))]
+const OPEN_PAGES_MOST: usize = 7;
+
+/// The batch those links advertise.
+#[cfg(all(feature = "host-pages", wz_face_spans))]
+const OPEN_PAGES_BATCH: u16 = 2048;
+
 /// Lay out on `plan`, a plan of no rows, the arena of a session of `shape` under `limits`, which
 /// count `counts`, whose engine holds `holds`: the records of the transport's tables, the faces'
 /// rooms, the span of its runtime and the ABI's places the open writes first, each sized by the engine's types alone, so where they lie is a constant of the engine
@@ -13881,16 +13883,14 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     // The program's queues are the arena's last rows, whose end the open may leave unreserved
     // (`ArenaPlan::reserved_over`).
     #[cfg(wz_queues_parted)]
-    plan.lay_program_queues(FIRST_PREPARED);
+    plan.lay_program_queues();
     #[cfg(all(feature = "app-transport", not(wz_queues_parted)))]
     if let Some(links) = program_links {
         plan.lay_program_rows(links);
     }
     // The head is whole, so what lies past it is placed by its length.
-    #[cfg(wz_links_lent)]
-    plan.place_link_buffers(holds.arena_at);
-    #[cfg(wz_queues_parted)]
-    plan.place_first_queue(holds.arena_at, FIRST_PREPARED);
+    #[cfg(feature = "host-pages")]
+    plan.place_on_pages(holds.arena_at, holds.engine_rows, table_rows::PAGE_END);
     // Each hold keeps its refusal in the plan, the first one kept, so the plan is asked once,
     // after them all, and answers what the first refused hold would have.
     plan.settled()
@@ -15473,7 +15473,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         let (tokens, again) = {
             let hears = hears_tokens(tables(app), group.nth());
             let faces = &self.faces;
-            let holds = |member| registry::holds_token(faces, at, member);
+            let holds = |member, said| registry::holds_token(faces, at, member, said);
             let tokens = hears && group.asks_tokens(push, holds);
             (tokens, hears && !tokens && group.asks_tokens_again())
         };
@@ -15601,7 +15601,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         // What the join received is retired as its end is read: a join of the group again
         // places its cells in the group's row, the ended join's own let go of.
         #[cfg(feature = "resource-snapshot")]
-        self.engine.retired_groups.retire(&group.ended_reading());
+        self.engine
+            .transport
+            .links
+            .retire_reading(&group.ended_reading());
         // The messages it lost are kept with those of the links that ended, for every reader.
         #[cfg(feature = "link-facts")]
         self.engine
@@ -15610,11 +15613,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             .retire_lost(group.messages_lost_this_life());
         #[cfg(feature = "session-counts")]
         self.engine
-            .retired_group_totals
-            .absorb(&wz_runtime_coop::faces::LinkTotals {
-                lost_messages: 0,
-                ..group.ended_totals()
-            });
+            .transport
+            .links
+            .retire_totals(&group.ended_totals());
         // The join's transports in the session's registry close with what it last counted,
         // read before a join again places fresh counters in the group's row.
         #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
@@ -17195,7 +17196,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
         {
             #[cfg(feature = "resource-snapshot")]
             for group in groups_of(&self.faces).joins() {
-                self.engine.retired_groups.retire(&group.message_reading());
+                self.engine
+                    .transport
+                    .links
+                    .retire_reading(&group.message_reading());
             }
             self.drop_groups();
         }
@@ -18584,6 +18588,54 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     };
 
+    /// The most pages of its block the open of a session and of its first link write, where the
+    /// block's pages are the system's, of a session that dials one endpoint and one that listens on
+    /// one for one face: read off the layout as the open lays it out, the state and the engine with
+    /// it. What of them lies past the faces' rows takes one page for each run of it, so a row that
+    /// pushes one over a page's end fails the build. None for limits that admit no such session, or
+    /// no such batch: a build of them opens none.
+    #[cfg(all(feature = "host-pages", wz_face_spans))]
+    pub(crate) const OPEN_PAGES: usize = {
+        let policy = wz_session_core::policy::SessionPolicy::defaults();
+        let shapes = [
+            crate::arena::PlanShape::dial_only(1, OPEN_PAGES_BATCH, &policy),
+            #[cfg(feature = "listen")]
+            crate::arena::PlanShape::listening(0, 1, 1, OPEN_PAGES_BATCH, &policy),
+        ];
+        let holds = Self::open_holds(
+            wz_runtime_coop::session_drive::LinksShape::of_type::<L, LinkCount>(),
+            Self::RUNTIME_BYTES,
+        );
+        let limits = LaidLimits::of(&SessionLimits::BUILD);
+        let mut most = 0;
+        let mut left: &[crate::arena::PlanShape] = &shapes;
+        while let Some((shape, rest)) = left.split_first() {
+            let mut plan = ArenaPlan::vacant();
+            if lay_out_open(&mut plan, &holds, *shape, limits, &CountedRows::BUILD).is_ok() {
+                let front = direct::DirectFace::<L, C, Abi>::MADE_BYTES;
+                assert!(
+                    front <= crate::arena::BLOCK_PAGE,
+                    "a face's row is made in a page"
+                );
+                let pages = plan.laid().opened_pages(holds.arena_at, front);
+                if pages > most {
+                    most = pages;
+                }
+            }
+            left = rest;
+        }
+        most
+    };
+
+    /// Holds [`Self::OPEN_PAGES`] to [`OPEN_PAGES_MOST`]. Read by [`Self::BUILD_HOLDS`] alone: the
+    /// bound is of the engine a library ships, whose state is of a few faces, and an engine of a
+    /// thousand, as this crate's own tests open, keeps a state of more pages than that.
+    #[cfg(all(feature = "host-pages", wz_face_spans))]
+    pub(crate) const OPEN_PAGES_HELD: () = {
+        // A difference, not an assertion: the compiler states both numbers.
+        let _left = OPEN_PAGES_MOST - Self::OPEN_PAGES;
+    };
+
     /// What an open of this engine lays out beside the rows its limits size (`lay_out_open`): what
     /// its links of the shape `links` ask of it, their cells, their queues and their wake, its
     /// faces' rooms, the ABI's places, the runtime's span of `runtime` bytes where the arena holds
@@ -18598,7 +18650,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             links,
             rooms: link_rooms_bytes::<L>(),
             places: Self::PLACE_ROWS,
-            #[cfg(any(wz_links_lent, wz_queues_parted))]
+            #[cfg(feature = "host-pages")]
             arena_at: Self::arena_at(),
             runtime,
             #[cfg(feature = "link-admission")]
@@ -19905,9 +19957,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 left_empty(addr_of_mut!((*at).engine.frames_missed));
                 left_empty(addr_of_mut!((*at).engine.frames_refused));
             }
-            #[cfg(all(feature = "session-counts", feature = "group"))]
-            addr_of_mut!((*at).engine.retired_group_totals)
-                .write(wz_runtime_coop::faces::LinkTotals::default());
             #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
             left_empty(addr_of_mut!((*at).engine.declared_links_lost));
             #[cfg(all(feature = "session-close-ingress", feature = "router"))]
@@ -19934,12 +19983,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 addr_of_mut!((*at).engine.links_so_far).write(LinksSoFar::PortsAlone);
             }
             #[cfg(feature = "link-history-gate")]
-            addr_of_mut!((*at).engine.history_gates).write(history_gates::PublisherGates::new());
+            addr_of_mut!((*at).engine.history_gates).write(history_gates::PublisherGates::over(
+                engine_rows.gates.table(),
+            ));
             #[cfg(feature = "paced-window")]
             addr_of_mut!((*at).engine.paced_wake).write(None);
-            #[cfg(all(feature = "resource-snapshot", feature = "group"))]
-            addr_of_mut!((*at).engine.retired_groups)
-                .write(wz_session_core::resource_snapshot::BuildReceiveLedger::new());
             addr_of_mut!((*at).engine.ledger).write(ledger);
             #[cfg(all(feature = "advanced", feature = "query"))]
             addr_of_mut!((*at).engine.get_room).write(get_room::GetRoom::new());
@@ -20053,8 +20101,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(any(feature = "time-base", feature = "threads"))]
                             wake: _,
                         entropy: _,
-                        #[cfg(all(feature = "resource-snapshot", feature = "group"))]
-                            retired_groups: _,
                         #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
                             face_stats: _,
                         #[cfg(feature = "session-counts")]
@@ -20067,8 +20113,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             frames_missed: _,
                         #[cfg(feature = "session-counts")]
                             frames_refused: _,
-                        #[cfg(all(feature = "session-counts", feature = "group"))]
-                            retired_group_totals: _,
                         #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
                             declared_links_lost: _,
                         #[cfg(all(feature = "session-close-ingress", feature = "router"))]
@@ -20927,7 +20971,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How far into the session's block its arena starts, past the state and the engine.
-    #[cfg(any(wz_links_lent, wz_queues_parted))]
+    #[cfg(any(feature = "host-pages", test))]
     pub(crate) const fn arena_at() -> usize {
         crate::image::arena_at::<StateLayout<FaceRec<C, L, Abi>, Abi>, Self>()
     }
@@ -23178,7 +23222,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn hands_off_past_the_first(&self, key: &str, payload: &[u8]) -> bool {
         self.hand_off(
             wz_session_core::handed::HandedKey::Text(key),
-            payload,
+            payload.into(),
             &wz_session_core::publish_options::PublishOptions::put(),
             self.rooms.dropped_on(0),
         )
@@ -23319,8 +23363,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// What the receive paths of the session's links and groups counted (`resource-snapshot`),
-    /// those up and those let go of (`LinkSupervisor::message_reading`,
-    /// `EngineHalf::retired_groups`), as one reading that only grows. Read under the session's
+    /// those up and those let go of (`LinkSupervisor::message_reading`, which keeps a join's as a
+    /// link's), as one reading that only grows. Read under the session's
     /// lock, the one a link or a join is let go of under, so one that goes meanwhile is counted
     /// once; a closed session reads what its links and groups had counted when they ended.
     #[cfg(feature = "resource-snapshot")]
@@ -23328,13 +23372,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let held = self.lock();
         #[cfg(feature = "group")]
         {
-            let groups = groups_of(&held.0.faces).joins();
-            let mut total = held
-                .0
-                .engine
-                .retired_groups
-                .total(groups.map(|group| group.message_reading()));
-            total.merge(&held.0.engine.transport.links.message_reading(&held.0.faces));
+            let mut total = held.0.engine.transport.links.message_reading(&held.0.faces);
+            for group in groups_of(&held.0.faces).joins() {
+                total.merge(&group.message_reading());
+            }
             total
         }
         #[cfg(not(feature = "group"))]
@@ -29741,7 +29782,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn share_history_queryables(&self, share: usize) -> Result<(), HistoryShareRefused> {
         // The tables of a build that lays out no row have nothing to add under the lock.
         if !wz_session_core::session_tables::HistoryQueryables::LAID_OUT {
-            return Err(match self.is_closed() {
+            return Err(match self.has_ended() {
                 true => HistoryShareRefused::Closed,
                 false => HistoryShareRefused::PastKept { reserved: 0 },
             });
@@ -29776,7 +29817,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// still opening, one the program closed meanwhile, and one opened by the call that opened it,
     /// which answered itself.
     pub fn opening_failed(&self) -> Option<OpenError> {
-        if !self.opens_by_steps() || !Session::is_closed(self) {
+        if !self.opens_by_steps() || !Session::has_ended(self) {
             return None;
         }
         self.lock_called().0.engine.ended_by.clone()
@@ -30665,17 +30706,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The session's [`SessionApi::is_closed`].
+    /// The session's [`SessionApi::is_closed`]: closed from the moment its close was called, though
+    /// that close may wait still for a callback, which may ask this to end by it, as zenoh-pico's
+    /// close marks its session before it waits (`vendor/zenoh-pico/src/session/utils.c` @
+    /// `_z_atomic_bool_store(&zn->_is_closed, true, _z_memory_order_release);`) and zenoh's takes the
+    /// session's primitives first (`zenoh/src/api/session.rs` @
+    /// `let primitives = zwrite!(self.0.state).primitives.take();`).
     pub fn is_closed(&self) -> bool {
         // Not `Self::shut`: a session closed is so inside a call into the program too.
         self.standing.stage() != Standing::OPEN
+    }
+
+    /// Whether what the session reads and answers came to its end, by its close or with its links:
+    /// its rows may be let go of from here on. A session closed to its program whose close waits
+    /// still ([`Self::is_closed`]) has not: what of it runs goes on to its end.
+    pub fn has_ended(&self) -> bool {
+        self.standing.stage() >= Standing::CLOSED
     }
 
     /// Each word of the session's life as it lies now ([`LifeWords`]).
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn life_words(&self) -> LifeWords {
         LifeWords {
-            closed: Session::is_closed(self),
+            closed: Session::has_ended(self),
             closing: self.closing.load(Ordering::Acquire),
             dial_opened: self.dial_opened.load(Ordering::Acquire),
             links_held: !matches!(
@@ -30808,11 +30861,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(copies.collect())
     }
 
-    /// Where the session is in its life ([`SessionPhase`]): closed, closing, and otherwise as
-    /// its links' hold says. Read with no take of its lock: each word it reads moves one way.
+    /// Where the session is in its life ([`SessionPhase`]): closed once it ended
+    /// ([`Self::has_ended`]), closing from its close's beginning until then, and otherwise as its
+    /// links' hold says. Read with no take of its lock: each word it reads moves one way.
     #[cfg(feature = "session-state")]
     pub fn phase(&self) -> SessionPhase {
-        if Session::is_closed(self) {
+        if Session::has_ended(self) {
             SessionPhase::Closed
         } else if self.closing.load(Ordering::Acquire) {
             SessionPhase::Closing
@@ -31194,10 +31248,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return wz_capi_port::Retraction::found(
                 self.undeclare_decl_watch::<DETACHED>(id),
-                || {
-                    wz_capi_port::SessionApi::is_closed(self)
-                        || self.decl_watches.of_earlier_session(id)
-                },
+                || self.has_ended() || self.decl_watches.of_earlier_session(id),
             );
         }
         // A matching listener on a filter is a row of the one table of entities, named by its
@@ -31823,6 +31874,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(self)
     }
 
+    /// Mark the session closed to its program, whatever its close still waits for: from here on
+    /// nothing new is declared or asked (`Self::is_closing`) and [`Self::is_closed`] says so, in that
+    /// order, so a call that reads the session closed is refused. What of the session runs goes on.
+    #[inline(always)]
+    pub(crate) fn mark_closed_to_the_program(&self) {
+        self.closing.store(true, Ordering::Release);
+        self.raise(Standing::BEGUN);
+    }
+
     /// The session's [`SessionDrive::close`].
     pub fn close(&self) {
         if self.standing.over() {
@@ -31830,9 +31890,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(test)]
         self.takes.closes_run.fetch_add(1, Ordering::Relaxed);
-        // From here on nothing new is declared or asked (`Self::is_closing`), whatever the close
-        // still waits for.
-        self.closing.store(true, Ordering::Release);
+        self.mark_closed_to_the_program();
         // Whether the close waits for the calls in flight on other threads, as an undeclaration
         // does (`Self::join`): read before any lock, and not from inside a delivery, whose call
         // may be below on this stack.
@@ -32404,9 +32462,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "threads")]
     pub fn read_task_is_running(&self) -> bool {
         // A task armed for the program's thread serves the session as one running does. The
-        // library's own thread ends unstopped only once the session closed.
+        // library's own thread ends unstopped only once the session ended.
         let runs =
-            self.reader_run.load(Ordering::Acquire) & TASK_RUNS != 0 && !Session::is_closed(self);
+            self.reader_run.load(Ordering::Acquire) & TASK_RUNS != 0 && !Session::has_ended(self);
         // One whose stop gave up at its deadline runs until its thread ends.
         #[cfg(feature = "task-deadlines")]
         let runs = runs
@@ -32466,7 +32524,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<(), SessionClosed> {
         #[cfg(feature = "driven-reader")]
         if self.driven_read_armed() {
-            return if Session::is_closed(self) {
+            return if Session::has_ended(self) {
                 Err(SessionClosed)
             } else {
                 Ok(())
@@ -33454,7 +33512,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }) {
             return Ok(facts);
         }
-        if !Session::is_closed(self) || self.closing.load(Ordering::Acquire) {
+        if !Session::has_ended(self) || self.closing.load(Ordering::Acquire) {
             return Err(Declined::Closed);
         }
         let core = self.lock_called();
@@ -33470,8 +33528,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The session's [`SessionApi::session_counts`]: what it counted since its open, `None` once
     /// it closed. Its links' totals, those up and those let go of
-    /// (`LinkSupervisor::link_totals`), and its groups', those joined and those whose joins
-    /// ended (`EngineHalf::retired_group_totals`), are read under the session's lock, the one a
+    /// (`LinkSupervisor::link_totals`), the joins of its groups that ended among them, and its
+    /// groups', those joined, are read under the session's lock, the one a
     /// link or a join is let go of under, so one that goes meanwhile is counted once. What the
     /// dispatch lanes let go of is read past that lock, as every task of a path is. What the caches of
     /// a history lost is the ABI's to write (`AbiPlaces::write_counts`). What the build
@@ -33485,7 +33543,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         let totals = {
             let mut totals = totals;
-            totals.absorb(&engine.retired_group_totals);
             for group in groups_of(&core.0.faces).joins() {
                 totals.absorb(&group.totals());
             }
@@ -34228,10 +34285,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Session::is_closed(self)
     }
 
-    // The close marks itself before it marks the session closed.
+    // The close marks itself before it ends the session.
     #[inline(always)]
     fn is_let_go(&self) -> bool {
-        Session::is_closed(self) && self.is_closing()
+        Session::has_ended(self) && self.is_closing()
     }
 
     #[inline(always)]

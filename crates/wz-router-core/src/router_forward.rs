@@ -3345,7 +3345,7 @@ pub enum LocalFaceEvent {
     /// (upstream's `maybe_unpropagate_token`, its second arm): `keyexpr` is then the key.
     TokenDown { id: u64, keyexpr: Option<String> },
     /// The answers to the interest the face asked under `interest` are all told: the router
-    /// relayed a gateway's end of a current interest the face asked beyond the node
+    /// relayed the last end of a current interest the face asked beyond the node
     #[cfg_attr(
         feature = "routing-token-tables",
         doc = "([`FaceRouter::ask_routers_current_tokens`]), or ended it unanswered."
@@ -6963,22 +6963,24 @@ impl<
         self.tables
             .faces
             .values()
-            .filter(|state| {
-                !state.facts.initial_final
-                    && self
-                        .exchanges_initial_declarations(state.runtime.tier, &state.runtime.actions)
-            })
+            .filter(|face| self.owes_initial_end(face))
             .count()
+    }
+
+    /// Whether `face` owes this node the end of its initial declarations.
+    fn owes_initial_end(&self, face: &Face<'_, F, L>) -> bool {
+        !face.facts.initial_final
+            && self.exchanges_initial_declarations(face.runtime.tier, &face.runtime.actions)
     }
 
     /// Whether face `id` owes this node the end of its initial declarations, as
     /// [`Self::initial_declares_pending`] counts it: a face of which the node expects none owes
     /// none. `None` for a face the node does not hold.
     pub fn initial_declarations_owed(&self, id: FaceId) -> Option<bool> {
-        self.tables.faces.get(&id).map(|state| {
-            !state.facts.initial_final
-                && self.exchanges_initial_declarations(state.runtime.tier, &state.runtime.actions)
-        })
+        self.tables
+            .faces
+            .get(&id)
+            .map(|face| self.owes_initial_end(&face))
     }
 
     /// Whether the far end of face `id` told this node a link-state list since the face came up,
@@ -10359,21 +10361,19 @@ impl<
             .is_some_and(|s| self.tables.serves_asking_peers(s.runtime.tier))
     }
 
-    /// Whether a token interest of `face` is answered with the tokens the router knows of at the
-    /// time. A client's is; so is a peer's of the peer hat, which asks as any session does (a
-    /// liveliness get, a subscriber with its history) and which the pin's peer hat answers.
-    /// Ask a router above the node for the liveliness tokens alive on `keyexpr`, for the `Local`
-    /// face under `interest_id`, as a liveliness get of the node's own session: the answers and
-    /// then their end reach the face ([`LocalFaceEvent::TokenUp`] under that interest,
-    /// [`LocalFaceEvent::InterestFinal`]). How many routers were asked: none for a node that asks
-    /// no router, or one built without the interest broker, whose get reads its own tables alone.
+    /// Ask a router above the node, and every peer that has not ended its initial declarations
+    /// ([`FaceRouter::initial_declarations_owed`]), for the liveliness tokens alive on `keyexpr`,
+    /// which the node's tables may not hold: for the `Local` face under `interest_id`, as a
+    /// liveliness get of the node's own session. The answers and then their end reach the face
+    /// ([`LocalFaceEvent::TokenUp`] under that interest, [`LocalFaceEvent::InterestFinal`]). How many nodes were asked: none for a node of mode
+    /// Router, or one built without the interest broker, whose get reads its own tables alone.
     /// `keyexpr` is the session's: under its namespace, if it has one, the router names it.
     #[cfg(feature = "routing-token-tables")]
     pub fn ask_routers_current_tokens(&self, interest_id: u64, keyexpr: &str) -> usize {
         #[cfg(feature = "routing-interest-pending-gc")]
         {
             let target = self.fwd.wire_key(keyexpr);
-            self.ask_gateways_current_tokens(interest_id, &target)
+            self.ask_upstreams_current_tokens(interest_id, &target)
         }
         #[cfg(not(feature = "routing-interest-pending-gc"))]
         {
@@ -10382,6 +10382,9 @@ impl<
         }
     }
 
+    /// Whether a token interest of `face` is answered with the tokens the router knows of at the
+    /// time. A client's is; so is a peer's of the peer hat, which asks as any session does (a
+    /// liveliness get, a subscriber with its history) and which the pin's peer hat answers.
     #[cfg(feature = "routing-token-tables")]
     fn asks_for_tokens(&self, face: FaceId) -> bool {
         self.tables.faces.get(&face).is_some_and(|s| {
@@ -23006,7 +23009,113 @@ mod tests {
         );
     }
 
-    /// A node with no gateway answers the client at once: there is nobody to ask.
+    /// The `DeclareFinal` of interest `interest_id`.
+    #[cfg(feature = "routing-interest-pending-gc")]
+    fn end_of_interest(interest_id: u64) -> NetworkMessage {
+        NetworkMessage::Declare(Box::new(
+            wz_session_core::lent_control::LentDeclaration::FinalReply { interest_id }
+                .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+                .read_back()
+                .expect("an answer's end"),
+        ))
+    }
+
+    /// What a peer holds may not have come in yet while it owes the end of its initial
+    /// declarations, so a client's liveliness get is asked of it, and of no peer that ended them:
+    /// the client is told the peer's token and is ended only once the peer has answered.
+    #[cfg(all(
+        feature = "routing-interest-pending-gc",
+        feature = "routing-token-tables"
+    ))]
+    #[test]
+    fn a_clients_liveliness_get_is_asked_of_a_peer_that_has_not_ended_its_declarations() {
+        use wz_session_core::interest_build::build_interest_liveliness_get;
+
+        let fwd = RouterForwarder::peer(zid(0x05));
+        let (owing, sink_owing) = face(zid(0xAA), WIRE_PEER);
+        let (client, sink_client) = face(zid(0xCC), WIRE_CLIENT);
+        let (ended, sink_ended) = face(zid(0xBB), WIRE_PEER);
+        fwd.register(FaceId(0), &owing);
+        fwd.register(FaceId(1), &client);
+        fwd.register(FaceId(2), &ended);
+        forward_one(&fwd, FaceId(2), end_of_interest(INITIAL_INTEREST_ID));
+        for sink in [&sink_owing, &sink_client, &sink_ended] {
+            sink.reset();
+        }
+
+        let get = build_interest_liveliness_get(7, 0, Some("demo/**")).expect("build get");
+        forward_one(&fwd, FaceId(1), NetworkMessage::Interest(get));
+        assert_eq!(
+            [
+                sink_owing.frame_count(),
+                sink_client.frame_count(),
+                sink_ended.frame_count(),
+            ],
+            [1, 0, 0],
+            "the peer that owes its end is asked, and the client waits for it"
+        );
+
+        let copy = forwarded_interest(&sink_owing.frame_bytes(0)).interest_id;
+        let token = wz_session_core::lent_control::LentDeclaration::Token {
+            id: 0,
+            mapping_id: 0,
+            suffix: Some("demo/alive"),
+        }
+        .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+        .in_interest(Some(copy))
+        .read_back()
+        .expect("build token");
+        forward_one(&fwd, FaceId(0), NetworkMessage::Declare(Box::new(token)));
+        assert_eq!(sink_client.frame_count(), 1, "the peer's token is told");
+        let told = forwarded_declare(&sink_client.frame_bytes(0));
+        assert!(matches!(
+            told.body,
+            DeclareOwnedVariant::CodecZenohDeclToken(_)
+        ));
+        assert_eq!(told.interest_id, Some(7).into());
+
+        // The end of what it declares unasked is not the end of its answer.
+        forward_one(&fwd, FaceId(0), end_of_interest(INITIAL_INTEREST_ID));
+        assert_eq!(sink_client.frame_count(), 1, "the client still waits");
+        forward_one(&fwd, FaceId(0), end_of_interest(copy));
+        assert_eq!(sink_client.frame_count(), 2, "and is ended once");
+        let done = forwarded_declare(&sink_client.frame_bytes(1));
+        assert!(matches!(
+            done.body,
+            DeclareOwnedVariant::CodecZenohDeclFinal(_)
+        ));
+        assert_eq!(done.interest_id, Some(7).into());
+        assert_eq!(fwd.pending_interests_len(), 0);
+    }
+
+    /// A liveliness get of the node's own session is asked of the peers that owe the end of their
+    /// initial declarations and of one gateway, and once every peer has ended them, of the
+    /// gateway alone.
+    #[cfg(all(
+        feature = "routing-interest-pending-gc",
+        feature = "routing-token-tables"
+    ))]
+    #[test]
+    fn the_nodes_own_liveliness_get_is_asked_of_the_peers_that_have_not_ended() {
+        let fwd = RouterForwarder::peer(zid(0x05));
+        for (id, node, mode) in [
+            (0, 0xAA, WIRE_ROUTER),
+            (1, 0xAB, WIRE_ROUTER),
+            (2, 0xBB, WIRE_PEER),
+            (3, 0xBC, WIRE_PEER),
+        ] {
+            fwd.register(FaceId(id), &face(zid(node), mode).0);
+        }
+        assert_eq!(fwd.ask_routers_current_tokens(9, "demo/**"), 3);
+        for peer in [2, 3] {
+            forward_one(&fwd, FaceId(peer), end_of_interest(INITIAL_INTEREST_ID));
+        }
+        assert_eq!(fwd.ask_routers_current_tokens(10, "demo/**"), 1);
+    }
+
+    /// A node with no gateway answers the client at once: there is nobody to ask. The peer owes the
+    /// end of its initial declarations and is not asked all the same, for an interest that asks
+    /// for subscribers now, which a stock peer answers with nothing.
     #[cfg(feature = "routing-interest-pending-gc")]
     #[test]
     fn a_subscribers_interest_without_a_gateway_is_answered_inline() {

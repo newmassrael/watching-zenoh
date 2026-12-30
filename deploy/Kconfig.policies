@@ -4691,6 +4691,51 @@ config WZ_POLICY_CLOSE_TELLS_PEERS_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+config WZ_POLICY_DATAGRAM_CLOSE_TAG
+	bool "datagram-close-tag"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_DATAGRAM_CLOSE_TAG
+	help
+	  Whether the two ends of a datagram link (udp/, dtls/) know the Close of their
+	  session from a late one of another session of the same two addresses, which the
+	  network kept back or carries twice. Such addresses are the same only where the
+	  node that dials chose its port (`#bind=`): each dial takes another otherwise.
+	  Off, as zenoh and zenoh-pico, a Close ends the link of the address it came from,
+	  so a late one ends the session that stands there now. On, a node draws a tag
+	  for each such link it dials, the messages of its handshake and each Close carry
+	  it, and an end that knows its peer carries it passes over one with another tag
+	  or none. It acts between two sessions that both have it on, where the one that
+	  listens opens a link by that link's own cookie: one whose handshake-cookie is
+	  fixed or unchecked says no tag, and its links are as with it off. The tag is an
+	  extension a peer that does not know it reads past, zenoh, zenoh-pico and a
+	  session with it off among them: none of them ends a session for it, the InitSyn
+	  alone brings it to them, and with them each end reads a Close as with it off.
+	  The Close of a dial given up before its peer answered carries none, and may
+	  end a later dial that has not opened yet. A build without the datagram-close-tag
+	  capability has only off.
+	  Upstream: A Close says its reason and nothing of whose it is, and ends the
+	  link of the address it came from
+	  (`commons/zenoh-protocol/src/transport/close.rs` @ `pub struct Close {`,
+	  `vendor/zenoh-pico/src/protocol/codec/transport.c` @
+	  `z_result_t _z_close_decode(_z_t_msg_close_t *msg, _z_zbuf_t *zbf, uint8_t header) {`).
+
+config WZ_POLICY_DATAGRAM_CLOSE_TAG_ALLOWS_OFF
+	bool "datagram-close-tag allows off" if WZ_POLICY_DATAGRAM_CLOSE_TAG
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_DATAGRAM_CLOSE_TAG_ALLOWS_ON
+	bool "datagram-close-tag allows on" if !WZ_POLICY_DATAGRAM_CLOSE_TAG
+	default y
+	depends on WZ_CAP_DATAGRAM_CLOSE_TAG
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 choice WZ_POLICY_CLOSE_CONFIRM
 	prompt "close-confirm"
 	default WZ_POLICY_CLOSE_CONFIRM_WAIT

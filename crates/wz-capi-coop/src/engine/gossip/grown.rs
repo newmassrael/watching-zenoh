@@ -8,10 +8,14 @@
 
 use wz_router_core::gossip::rows::{GrowingGossipStore, GrownSpan};
 use wz_router_core::heard_again::{HeardCell, HEARD};
+use wz_session_core::bounded::Static;
 
 use super::*;
 
 pub(super) type Store = GrowingGossipStore;
+
+/// The dials under way, a row for each the session may have at once.
+pub(super) type DialRows = BoundedVec<Dialling, { caps::MAX_FACES + 1 }, Static>;
 
 /// The room a session's gossip owes in.
 pub(super) type OwedSpace = GrownSpan;
@@ -28,6 +32,7 @@ impl SessionGossip {
             policy,
             GrowingGossipStore::new(),
             OwedSpace::default(),
+            DialRows::new_static(),
             || alloc::vec![HeardCell::default(); HEARD],
         )
     }

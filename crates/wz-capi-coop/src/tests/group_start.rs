@@ -1489,6 +1489,65 @@ fn a_session_counts_its_entities_from_a_place_of_its_own_where_it_joins_a_group(
     });
 }
 
+/// A token a node said behind its last JOIN, or as it opened, is told gone where the node ends without
+/// a word and starts again within its lease, at its address and under its zid, and declares none: once,
+/// within a lease of its start. No JOIN says of such a life that it sent anything, so the one that
+/// begins the next may be taken for one of the same life come late. The CONTROLs are the token told
+/// there, and that no JOIN left the node behind it. Turned red by a life so begun taken for the same
+/// (`PeerSlot::began_again`), or by the group not asked then for its members' tokens
+/// (`NodeDebt::may_have_said`). Run under each seed of `SEEDS`.
+#[test]
+fn a_token_said_behind_the_last_join_ends_with_its_life() {
+    const JOIN_MS: u64 = 1_000;
+    const LEASE_MS: u64 = JOIN_MS * 4;
+    const SOON_MS: u64 = 250;
+    const NODE: u8 = 2;
+    each_seed(|seed| {
+        for (settled, down_ms) in [(false, 50), (false, 2_000), (true, 50), (true, 2_000)] {
+            let case = format!("settled {settled}, down {down_ms} ms, seed {seed:#x}");
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let config = |member| {
+                let mut config = member_config(member, GROUP);
+                config.groups[0].profile.join_interval_ms = JOIN_MS;
+                config.groups[0].profile.lease_ms = LEASE_MS;
+                config
+            };
+            let watcher = turns.open(&network, 1, config(1)).expect("it joins");
+            let told = watch_alive_with(&watcher, "demo/alive/**", false);
+            turns.for_ms(300);
+            let first = turns.open(&network, NODE, config(NODE)).expect("it joins");
+            let joins = || {
+                let beacons = network.beacons.lock().unwrap();
+                beacons.iter().filter(|from| **from == NODE).count()
+            };
+            if settled {
+                turns.for_ms(2 * JOIN_MS);
+                let before = joins();
+                turns.until("CONTROL: a JOIN of the node", || joins() > before);
+            }
+            let before = joins();
+            says(&first, &key_of(NODE));
+            turns.until("CONTROL: the token", || *told.lock().unwrap() == [true]);
+            assert!(!settled || joins() == before, "CONTROL: {case}");
+
+            network.unheard.lock().unwrap().push((NODE, 1));
+            SessionDrive::close(&*first);
+            drop(first);
+            turns.for_ms(down_ms);
+            network.unheard.lock().unwrap().clear();
+            let again = turns.open_again(&network, NODE, config(NODE));
+            let again = again.expect("the node joins again");
+            turns.for_ms(LEASE_MS + SOON_MS);
+            assert_eq!(*told.lock().unwrap(), [true, false], "{case}");
+            turns.for_ms(2 * LEASE_MS);
+            assert_eq!(*told.lock().unwrap(), [true, false], "for good, {case}");
+            SessionDrive::close(&*again);
+            SessionDrive::close(&*watcher);
+        }
+    });
+}
+
 /// A node that ends without a word and is there again under its zid within its lease, with the token
 /// it held and one more, is told gone at neither, and each token alive once: it says the first by
 /// another id than before. The end of each is told once as it takes it back. Turned red by a token
@@ -1606,20 +1665,49 @@ fn a_node_started_again_under_its_id_is_asked_for_no_token() {
     });
 }
 
+/// A JOIN of `node` that states `next` as the next number of each of its channels.
+fn join_at(node: u8, next: u64) -> Vec<u8> {
+    let mut join = beacon(node);
+    let level = [0x27, wz_session_core::extpatch::CURRENT_PATCH];
+    let patch = if join.ends_with(&level) {
+        level.len()
+    } else {
+        0
+    };
+    let at = join.len() - patch - 2;
+    assert_eq!(join[at..at + 2], [0, 0], "CONTROL: the numbers' place");
+    let mut number = Vec::new();
+    let mut rest = next;
+    while rest > 0x7f {
+        number.push((rest & 0x7f) as u8 | 0x80);
+        rest >>= 7;
+    }
+    number.push(rest as u8);
+    join.splice(at..at + 2, [number.clone(), number].concat());
+    join
+}
+
+/// The datagram of the number `number` that declares the token `id` on `demo/alive/<id>`.
+fn token_at(number: u64, id: u64) -> Vec<u8> {
+    use wz_session_core_test_support as fx;
+    let key = format!("demo/alive/{id}");
+    let token = fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some(&key)));
+    wz_session_core::frame_encode::encode_frame_with_declare(number, fx::stamped(token), true)
+}
+
 /// A member met again after its lease is asked for its tokens where it goes on in the life it was let
 /// go of in, and in no other case, as an ask of the group for the tokens that stand may end a node that
 /// listens there: it goes on where it comes from the address it had, a number no further past the last
 /// heard than a silence bears. One of another life may count from any number, from that address or
-/// another, and says its tokens itself; nor is it asked for them where a datagram of it is lost then.
-/// The CONTROLs are the asks for the rest at each return and at each JOIN after, and its own word of its
-/// token, told. Turned red by a life told by its number's half of the ring
-/// (`PeerSlot::FRAMES_UNHEARD`), by one of any address (`PeerSlot::resumes`), or by a loss of
-/// another life's read as one of the last's (`NodeDebt::unheard`). Run under each seed of `SEEDS`.
+/// another, and says its tokens itself; where a datagram of it is lost in that life, it is asked for
+/// them then where it counts from 0, and else for none, as the one it is held to hold it may have
+/// taken back in that datagram. The CONTROLs are the asks for the rest at each return and at each JOIN
+/// after, and its own word of its token, told. Turned red by a life told by its number's half of the
+/// ring (`PeerSlot::FRAMES_UNHEARD`), by one of any address (`PeerSlot::resumes`), by a loss that
+/// asks for nothing in the life it lies in (`NodeDebt::is_unread`), or by a token held to stand past
+/// one (`MulticastDispatcher::may_have_said_at`). Run under each seed of `SEEDS`.
 #[test]
 fn a_member_met_again_is_asked_for_its_tokens_only_where_it_goes_on_in_its_life() {
-    use wz_session_core::frame_encode::encode_frame_with_declare;
-    use wz_session_core_test_support as fx;
-
     use super::group_wire::hand_in_from;
 
     const NODE: u8 = 9;
@@ -1628,31 +1716,6 @@ fn a_member_met_again_is_asked_for_its_tokens_only_where_it_goes_on_in_its_life(
     /// Past the lease the node states and before the next ask by it.
     const PAST_LEASE_MS: u64 = 11_000;
     const BEAT_MS: u64 = 1_250;
-    let join = |next: u64| {
-        let mut join = beacon(NODE);
-        let level = [0x27, wz_session_core::extpatch::CURRENT_PATCH];
-        let patch = if join.ends_with(&level) {
-            level.len()
-        } else {
-            0
-        };
-        let at = join.len() - patch - 2;
-        assert_eq!(join[at..at + 2], [0, 0], "CONTROL: the numbers' place");
-        let mut number = Vec::new();
-        let mut rest = next;
-        while rest > 0x7f {
-            number.push((rest & 0x7f) as u8 | 0x80);
-            rest >>= 7;
-        }
-        number.push(rest as u8);
-        join.splice(at..at + 2, [number.clone(), number].concat());
-        join
-    };
-    let token = |number: u64, id: u64| {
-        let key = format!("demo/alive/{id}");
-        let token = fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some(&key)));
-        encode_frame_with_declare(number, fx::stamped(token), true)
-    };
     each_seed(|seed| {
         for (from, next, goes_on) in [
             (AT, 5, true),
@@ -1672,35 +1735,148 @@ fn a_member_met_again_is_asked_for_its_tokens_only_where_it_goes_on_in_its_life(
                 .expect("the member joins");
             let told = watch_alive_with(&session, "demo/alive/**", false);
             turns.for_ms(50);
-            hand_in_from(&network, 1, AT, &join(0));
-            hand_in_from(&network, 1, AT, &token(0, 4));
+            hand_in_from(&network, 1, AT, &join_at(NODE, 0));
+            hand_in_from(&network, 1, AT, &token_at(0, 4));
             turns.for_ms(PAST_LEASE_MS);
             assert_eq!(*told.lock().unwrap(), [true, false], "CONTROL: {case}");
             assert_eq!(standing_tokens_asks(&network), 0, "CONTROL: {case}");
 
             let asked = asks_of(&network, 1);
+            // Over a lease, in which each ask it owes is made.
             let beats = |next| {
-                for _ in 0..4 {
-                    hand_in_from(&network, 1, from, &join(next));
+                for _ in 0..8 {
+                    hand_in_from(&network, 1, from, &join_at(NODE, next));
                     turns.for_ms(BEAT_MS);
                 }
             };
             beats(next);
             assert!(asks_of(&network, 1) > asked + 1, "CONTROL: {case}");
-            assert_eq!(standing_tokens_asks(&network) > 1, goes_on, "{case}");
+            assert_eq!(standing_tokens_asks(&network) != 0, goes_on, "{case}");
             if !goes_on {
-                hand_in_from(&network, 1, from, &token(next, 5));
+                hand_in_from(&network, 1, from, &token_at(next, 5));
                 turns.for_ms(5);
                 let there = [true, false, true];
                 assert_eq!(*told.lock().unwrap(), there, "its own word, {case}");
                 // The number between is lost.
-                hand_in_from(&network, 1, from, &token(next + 2, 6));
+                hand_in_from(&network, 1, from, &token_at(next + 2, 6));
                 let asked = asks_of(&network, 1);
                 beats(next + 3);
+                beats(next + 3);
                 assert!(asks_of(&network, 1) > asked, "CONTROL: a loss, {case}");
-                assert_eq!(standing_tokens_asks(&network), 0, "of a loss, {case}");
+                let stand = standing_tokens_asks(&network);
+                assert_eq!(stand != 0, next == 0, "of a loss, {case}");
             }
             SessionDrive::close(&*session);
+        }
+    });
+}
+
+/// Beside a node that counts from any number and holds no token, which an ask of the group for the
+/// tokens that stand may end, a session whose subscriber asked for no history makes none, whatever
+/// becomes of a member: another that starts again past its lease or whose link is cut for longer, and
+/// that node itself, started again, cut off, or stopped and going on with nothing sent. One that goes on
+/// in its life has its token told again with its first JOIN, as it stands until that life takes it back.
+/// The CONTROLs are the ask for the rest at each return, and the same with a token that node holds and
+/// was heard to say since, which it does not leave for: then the other is asked where it was cut off, and
+/// told nothing of till it answers. Turned red by an ask that looks at none of the members
+/// (`GroupFace::asks_tokens`), by a node held to leave no more once it was let go of
+/// (`NodeDebt::shows_as`), by one held to stay by a token it may have taken back
+/// (`MulticastDispatcher::may_have_said_at`), by one started again asked for what stands
+/// (`NodeDebt::is_unread`), or by a token that waits for an ask not made
+/// (`DirectSink::tell_held_back`). Run under each seed of `SEEDS`.
+#[test]
+fn no_return_beside_a_node_that_may_leave_asks_for_the_tokens_that_stand() {
+    use super::group_wire::hand_in_from;
+
+    const HOLDER: (u8, &str) = (9, "udp/192.0.2.9:7447");
+    const LISTENS: (u8, &str) = (10, "udp/192.0.2.10:7447");
+    /// What the second counts from, and where it stands after its token.
+    const FROM: u64 = 123_456_789;
+    const BEAT_MS: u64 = 1_250;
+    /// Beats past the lease the nodes state.
+    const AWAY: usize = 9;
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Way {
+        Restarts,
+        CutOff,
+        Stops,
+    }
+    each_seed(|seed| {
+        let scenes = [
+            (HOLDER, Way::Restarts),
+            (HOLDER, Way::CutOff),
+            (LISTENS, Way::Restarts),
+            (LISTENS, Way::CutOff),
+            (LISTENS, Way::Stops),
+        ];
+        for (left, way) in scenes {
+            for holds in [false, true] {
+                let case = format!("{left:?} {way:?}, holds one: {holds}, seed {seed:#x}");
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let session = turns
+                    .open(&network, 1, member_config(1, GROUP))
+                    .expect("the member joins");
+                let told = watch_ends(&session);
+                turns.for_ms(50);
+                // Each node with where it says its next JOIN from, and the number it states.
+                let mut nodes = [(HOLDER, 0), (LISTENS, FROM)];
+                for ((node, from), next) in nodes {
+                    hand_in_from(&network, 1, from, &join_at(node, next));
+                }
+                hand_in_from(&network, 1, HOLDER.1, &token_at(0, 4));
+                nodes[0].1 += 1;
+                if holds {
+                    hand_in_from(&network, 1, LISTENS.1, &token_at(FROM, 5));
+                    nodes[1].1 += 1;
+                }
+                let beats = |nodes: &[((u8, &str), u64)], count| {
+                    for _ in 0..count {
+                        for ((node, from), next) in nodes {
+                            hand_in_from(&network, 1, from, &join_at(*node, *next));
+                        }
+                        turns.for_ms(BEAT_MS);
+                    }
+                };
+                beats(&nodes, 2);
+                let stays: Vec<_> = nodes
+                    .iter()
+                    .copied()
+                    .filter(|(at, _)| *at != left)
+                    .collect();
+                beats(&stays, AWAY);
+                let asked = asks_of(&network, 1);
+                assert_eq!(standing_tokens_asks(&network), 0, "CONTROL: {case}");
+                let of_holder = left == HOLDER;
+                let its = if of_holder {
+                    Some(4)
+                } else {
+                    holds.then_some(5)
+                };
+                let gone = its.map(|id| (LivelinessSampleKind::Delete, format!("demo/alive/{id}")));
+                let taken = || core::mem::take(&mut *told.lock().unwrap());
+                assert_eq!(taken().get(1 + usize::from(holds)), gone.as_ref(), "{case}");
+
+                let back = nodes.iter_mut().find(|(at, _)| *at == left);
+                let back = back.expect("it is one of the two");
+                match way {
+                    // From another port, as one whose socket the system names has.
+                    Way::Restarts => *back = ((left.0, "udp/192.0.2.77:9000"), 77_777_777),
+                    Way::CutOff => back.1 += 5,
+                    Way::Stops => {}
+                }
+                let asks_it = of_holder && holds && way == Way::CutOff;
+                beats(&nodes, 1);
+                let again = its.filter(|_| way != Way::Restarts && !asks_it);
+                let again = again.map(|id| (LivelinessSampleKind::Put, format!("demo/alive/{id}")));
+                let again: Vec<_> = again.into_iter().collect();
+                assert_eq!(taken(), again, "with its JOIN, {case}");
+                beats(&nodes, 15);
+                assert!(asks_of(&network, 1) > asked, "CONTROL: {case}");
+                assert_eq!(standing_tokens_asks(&network) != 0, asks_it, "{case}");
+                assert_eq!(taken(), [], "and no more, {case}");
+                SessionDrive::close(&*session);
+            }
         }
     });
 }
@@ -2446,6 +2622,74 @@ fn a_member_that_was_silent_for_its_lease_joins_ahead_of_its_first_value() {
             for session in &opened {
                 SessionDrive::close(&**session);
             }
+        }
+    });
+}
+
+/// A member no thread ran for longer than its lease, so that the others let go of it, says a JOIN
+/// ahead of the first value it puts, made before the member steps again: every value is heard, behind
+/// one JOIN, and the step behind them sends no second. The CONTROL is the member let go of. Turned red
+/// by a put judged by no clock in the form whose sends share a lock (`GroupTx::join_if_awaited`), or
+/// by a step that judges the silence by its own dues alone (`GroupHost::let_go_ms`). Run under each
+/// seed of `SEEDS`.
+#[cfg(feature = "push")]
+#[test]
+fn a_member_stopped_past_its_lease_joins_ahead_of_its_first_value() {
+    use wz_capi_port::PeerLists;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::sink::SampleRef;
+    const LEASE_MS: u64 = 4_000;
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let opened = [1, 2].map(|member| {
+            let mut config = member_config(member, GROUP);
+            // No beacon but the first comes due in the test.
+            config.groups[0].profile.join_interval_ms = LEASE_MS * 10;
+            config.groups[0].profile.lease_ms = LEASE_MS;
+            turns
+                .open(&network, member, config)
+                .expect("the member joins")
+        });
+        let [said, hears] = &opened;
+        let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let into = Arc::clone(&heard);
+        let sink = wz_capi_port::SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            into.lock().unwrap().extend_from_slice(sample.payload);
+        });
+        hears
+            .declare_entity_on_wire(
+                "demo/value",
+                WireKey::literal(),
+                None,
+                ListenerAsk::subscriber(Locality::Any, sink),
+            )
+            .expect("a session with ids left declares");
+        turns.until("the members to meet", || {
+            opened.iter().all(|m| m.group_member_zids().len() == 1)
+        });
+        turns.for_ms(LEASE_MS / 2);
+        turns.for_ms_without(0, LEASE_MS + LEASE_MS / 2);
+        assert!(
+            hears.group_member_zids().is_empty(),
+            "CONTROL: it is let go of (seed {seed:#x})"
+        );
+        let since = network.beacons.lock().unwrap().len();
+        let options = PublishOptions::put().with_locality(Locality::Remote);
+        for value in 1..=3 {
+            said.publish_on_wire_all("demo/value", &WireKey::literal(), &[value], &options)
+                .expect("a put the group has room for");
+        }
+        turns.for_ms(LEASE_MS / 8);
+        assert_eq!(*heard.lock().unwrap(), [1, 2, 3], "seed {seed:#x}");
+        let joins = network.beacons.lock().unwrap()[since..]
+            .iter()
+            .filter(|of| **of == 1)
+            .count();
+        assert_eq!(joins, 1, "seed {seed:#x}");
+        for session in &opened {
+            SessionDrive::close(&**session);
         }
     });
 }

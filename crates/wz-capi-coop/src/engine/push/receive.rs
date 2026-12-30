@@ -513,7 +513,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(held) = self.live() else {
             return self.taken_by_none(opts);
         };
-        let sample = opts.loopback_record_shared(keyexpr, &view);
+        let mut sample = opts.loopback_record_shared(keyexpr, &view);
+        // Nothing here reads the payload once the walk made its last call.
+        sample.last_call = wz_session_core::sink::LastCall::ToCome;
         let mut fan = PinnedFanOut::local(keyexpr);
         Ok(self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false))
     }

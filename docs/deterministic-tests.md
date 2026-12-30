@@ -498,9 +498,12 @@ the system layer's.
   each of which binds a host socket and hands back a port that is free only until another process
   takes it;
 - threads of its own: `thread::spawn`, `thread::Builder`, `thread::scope`, and a runtime's
-  workers or blocking pool (`spawn_blocking`, `new_multi_thread`, `worker_threads`); a thread
-  the subject starts itself, such as `start_read_task`, is the subject's and not the test's. The
-  `flavor` a literal names is not read;
+  workers or blocking pool (`spawn_blocking`, `new_multi_thread`, `worker_threads`,
+  `flavor = "multi_thread"`), and one a test starts through this workspace's own doors
+  (`wz_host_sync::spawn_fn` and the others of its family, `std_thread::spawn`,
+  `wz_platform::os::spawn`), unless the model checker runs the scenario that starts it
+  (`wz_host_sync::model::check`, `check_with`, `simulate`): there its schedule is the checker's. A
+  thread the subject starts itself, such as `start_read_task`, is the subject's and not the test's;
 - the host's randomness: `PosixEntropy`, `thread_rng`, `rand::random`, `StdRng::from_entropy`,
   `OsRng`, `getrandom`; a generator made from a seed the test names draws the
   same in every run and is not read;
@@ -525,15 +528,14 @@ implementation of the protocol) lives in its crate's `tests/system/`
 ## 5. The gate
 
 `tools/wz-verify/wz-verify/src/gates/deterministic_test_layer_gate.rs`, run as
-`scripts/wz-verify.sh deterministic_test_layer_gate` with `--check`, `--selftest` or `--owed`, a
-text read with no build:
+`scripts/wz-verify.sh deterministic_test_layer_gate` with `--check`, `--selftest` or `--owed`, the
+tests read by the grammar with no build (`src/test_code.rs` beside it):
 
 - **Population**, derived: every tracked `.rs` file of a covered crate whose path is a test's (a
   `tests/` or `benches/` directory, a file named `tests.rs` or `*_tests.rs`). The covered crates
   are derived, not listed: every crate with a tracked manifest below `crates/` that declares a
-  `[package]`, and a file belongs to the deepest of them whose directory holds it. Each file is
-  read with its comments and the bodies of its literals blanked by the language's lexer
-  (`wz_corpus::strip`). In every covered crate, each
+  `[package]`, and a file belongs to the deepest of them whose directory holds it. A file the
+  grammar does not read is refused. In every covered crate, each
   outermost inline module of a product file that a `cfg` naming `test` compiles only into a
   test build is a module too, named by the file's path and its inline modules
   (`src/held_tick.rs::tests`); it reaches what its own text names, its file's product items
@@ -548,17 +550,16 @@ text read with no build:
   targets declare is a module of each, and one a `#[path]` brings from another crate (the TLS
   helpers of `wz-tls-mbedtls`) is the module of the target that declares it. A test file no walk
   reaches is placed by its path, where the compiler would look for it.
-- **Reach**, derived: a module reaches a source when its text names one of the source's needles
-  (section 4), or when it takes from another module of the population placed in the same target
-  an item that reaches it: a `use` of a `crate::`, `super::` or `self::` path, or of a path
-  that starts at a file module it declares (`mod common; use common::..`), or such a path in its
-  code (a `super`, a `self` or a declared module's name inside an inline module stays in its
-  file). An item's text is its definition and, for a type, every impl block of that type in its
-  file; an item reaches what its text names, what the items of its own module it names reach,
-  and what its module's imports it names reach, to a fixed point. The read through imports is
-  load-bearing: `tests::admission_heap` names no source and opens its sessions on the host's
-  links through the test root's `open_with`, and a read of what a module names alone put it in
-  the unit layer.
+- **Reach**, derived: a function reaches a source when a path in it is one of the source's
+  (section 4), and it reaches what each item it names reaches, to a fixed point over the target. What
+  a path is, the `use`s say: a name of a list, another name, a glob, what a module gives on, an inline
+  module's own scope. Naming a type brings every impl block of it. A module reaches what its
+  functions do, and two sources only through its tests: the runtime's clock, which a pause takes
+  from what runs on it, and a thread by the workspace's doors, which the model checker takes from the
+  scenario it is handed, by the test or by a function that hands its own argument on. The read
+  through other modules is load-bearing: `tests::admission_heap` names no source and opens its
+  sessions on the host's links through the test root's `open_with`, and a read of what a module names
+  alone put it in the unit layer.
 - **Two trees**: where a change lands, the gate reads this tree and the one it stands on (the commit
   it left main at) with one reader. Main's tip is named to it (`--base`) by the push hook and the
   check before a submission: it reads no `origin/main` of the clone's own, which may be weeks old
@@ -604,16 +605,19 @@ text read with no build:
   visibility, one inside a plain module, and as CONTROLs a `cfg(not(test))` module, a plain one
   and one in a comment: the three test modules alone are found, each reaches what it names and
   no product item's needle; an inline test module of another crate reaches what it names, and
-  as a CONTROL a test file holds no inline test module of its own. Each source's needles are
+  as a CONTROL a test file holds no inline test module of its own. Each source's names are
   held one case each (an environment write, a working directory, a mutable static, a blocking
   pool, a runtime's workers, a Unix socket pair, a raw socket, each of the three port pickers),
   beside CONTROLs that reach
   nothing: an environment read, a child's environment (`process` alone), a static that is not
-  `mut`, a runtime of the current thread.
+  `mut`, a runtime of the current thread. A thread is held by what its name means: joined in the
+  expression that starts it, inside an assertion, by another name, through a helper of another
+  module, a re-export, a macro or an impl block; and, held to reach nothing, one of a scenario the
+  model checker runs, handed to it by the test or through a function.
 
-What the gate does not see, by its construction: a source reached through a macro, a re-export,
-an impl block in another file than its type, or a product item; a module an `include!` brings or
-a `path` a `cfg_attr` gives is not walked; an inline `#[cfg(test)] mod tests` inside a product
+What the gate does not see, by its construction: a source reached through what a macro of another
+crate makes, a method whose name alone says nothing (`ROLE.spawn(..)`), or a product item; a module
+an `include!` brings or a `path` a `cfg_attr` gives is not walked; an inline `#[cfg(test)] mod tests` inside a product
 file is in the population in every covered crate; and a `cfg` is
 not read, so a source under a `cfg` no lane builds still counts.
 

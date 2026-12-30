@@ -325,7 +325,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// returned, since a hold taken then could come after the Final it was meant to keep. Refused
     /// as [`super::SessionApi::keep_query`] says.
     pub(super) fn keep_row(&self, row: QueryRow) -> Result<Option<QueryRow>, Refusal> {
-        if super::SessionApi::is_closed(self) {
+        // A query is kept as long as it runs, one a close that waits lets run on too.
+        if self.has_ended() {
             return Err(Refusal::Closed);
         }
         // A close that waits for the session's threads takes nothing more to keep, and gives back
