@@ -1225,7 +1225,7 @@ pub struct RowRead {
     pub taken: bool,
     /// Whether an ask for the node's tokens is out or to come.
     pub asks_tokens: bool,
-    /// What became of the ask for its tokens made ahead of the group's last, and whether it reads such.
+    /// The asks for its tokens it has yet to answer, and what it showed of those it reads.
     #[cfg(feature = "liveliness-subscriber")]
     pub tokens: u8,
     /// Whether the member stands and what its node declared is still waited for.
@@ -3598,8 +3598,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 taken: !debt.is_free(),
                 asks_tokens: debt.owes_tokens() || debt.may_have_said(),
                 #[cfg(feature = "liveliness-subscriber")]
-                tokens: debt.histories.load(Ordering::Relaxed)
-                    & (NodeDebt::TOKENS | NodeDebt::KNOWS),
+                tokens: debt.histories.load(Ordering::Relaxed),
                 waits: peer.stands() && (debt.owed() || debt.at() == NodeDebt::LOST),
                 doubted: debt.is_doubted(),
             }
@@ -9324,7 +9323,7 @@ mod tests {
 
     /// The answer to the ask for a member's tokens is what its end says it is: of a member that ended it
     /// the answer to the ask behind it is one of its tokens too, and of one that ended none, as a member
-    /// that reads no such ask, it is whole without them and asks for no more. One that ended such an
+    /// that reads no such ask, it is not the whole, and the next is for the tokens that stand. One that ended such an
     /// answer once reads the ask: where it ends none again, the ask or its answer was lost, and the whole
     /// of what is owed is not said, to another member's ask either. What it declares is read as said
     /// again from the ask on to the end of the answer behind it alone. The CONTROLs are the ends of asks
@@ -9357,9 +9356,12 @@ mod tests {
         };
 
         asks_again(&mut d);
-        assert!(d.note_answered(0), "it reads no such ask");
-        assert!(!d.told_tokens(0) && !d.asks_tokens_again());
+        assert!(!d.note_answered(0), "it reads no such ask");
+        assert!(!d.told_tokens(0) && d.owes_tokens());
         assert!(!d.says_tokens_again(0), "its answer is over");
+        d.note_asked(true);
+        assert!(d.note_answered(0), "the whole of it, as it stands");
+        assert!(!d.asks_tokens_again() && !d.owes_tokens());
 
         asks_again(&mut d);
         d.note_tokens_told(0);
@@ -9383,6 +9385,71 @@ mod tests {
         }
         d.note_tokens_told(1);
         assert!(!d.told_tokens(1), "no member stands in that row");
+    }
+
+    /// A member may leave the group for an ask of the tokens that stand by the number of its first JOIN
+    /// alone, however far it counts since and past a loss it goes on after, till it answers an ask no
+    /// zenoh node reads; begun again, by the first of that life. The CONTROL is one met at 0. Turned red
+    /// by a number read of each JOIN (`NodeDebt::shows`), by one forgotten with a loss
+    /// (`NodeDebt::shows_as`), or by a member that answers held to leave (`NodeDebt::is_shy`).
+    #[cfg(feature = "liveliness-subscriber")]
+    #[test]
+    fn a_member_may_leave_the_group_by_the_number_it_was_met_by() {
+        let at = |next| JoinBaseline {
+            next_sn_reliable: next,
+            ..sn0()
+        };
+        let mut d = running_dispatcher::<2>(5_000);
+        let _ = d.ingest_join(ZID_A, SRC_A, at(0), 0);
+        let _ = d.ingest_join(ZID_B, SRC_B, at(7), 0);
+        let [first, second] = [SRC_A, SRC_B].map(|src| d.row_of(src).expect("it stands"));
+        let shy = |d: &MulticastDispatcher<2>| {
+            let next = |after: &usize| d.next_shy(after + 1);
+            core::iter::successors(d.next_shy(0), next).collect::<Vec<_>>()
+        };
+        assert_eq!(shy(&d), [second]);
+        let _ = d.ingest_join(ZID_A, SRC_A, at(5), 1_000);
+        let _ = d.ingest_join(ZID_B, SRC_B, at(7), 1_000);
+        assert_eq!(shy(&d), [second], "it counts on");
+        assert_eq!(d.sweep(100_000), 2, "their leases ran out");
+        assert_eq!(shy(&d), [], "none stands");
+        let _ = d.ingest_join(ZID_A, SRC_A, at(6), 100_000);
+        let _ = d.ingest_join(ZID_B, SRC_B, at(8), 100_000);
+        assert_eq!(
+            [SRC_A, SRC_B].map(|src| d.row_of(src)),
+            [Some(first), Some(second)]
+        );
+        assert_eq!(shy(&d), [second], "each goes on");
+        d.note_asked(false);
+        d.note_tokens_asked();
+        d.note_tokens_told(second);
+        assert_eq!(shy(&d), [], "it reads the ask");
+        let _ = d.ingest_join(ZID_A, SRC_A, at(3), 101_000);
+        assert!(d.began_anew(), "CONTROL: another life");
+        assert_eq!(shy(&d), [first], "met at 3");
+    }
+
+    /// The group is asked for the tokens that stand where a number of a member that stands was lost and it
+    /// answers no ask to say them again, but not where the JOIN that says so is further on than a silence
+    /// bears: another life of the member may count from there. The CONTROL is the ask to say them again. Turned
+    /// red by a JOIN of any number read as the same life's (`PeerSlot::leaps`).
+    #[cfg(feature = "liveliness-subscriber")]
+    #[test]
+    fn a_member_that_leaps_ahead_is_asked_for_no_token_that_stands() {
+        for (states, leaps) in [(10, false), (100_000, true)] {
+            let mut d = running_dispatcher::<2>(5_000);
+            let _ = d.ingest_join(ZID_A, SRC_A, sn0(), 0);
+            let sent = JoinBaseline {
+                next_sn_reliable: states,
+                ..sn0()
+            };
+            let _ = d.ingest_join(ZID_A, SRC_A, sent, 1_000);
+            assert!(d.asks_tokens_again(), "CONTROL: {states}");
+            d.note_asked(false);
+            d.note_tokens_asked();
+            assert_eq!(d.note_answered(0), leaps, "{states}");
+            assert_eq!(d.owes_tokens(), !leaps, "{states}");
+        }
     }
 
     /// What a life that is over said ends with that life's lease wherever the asks stand, begun again
