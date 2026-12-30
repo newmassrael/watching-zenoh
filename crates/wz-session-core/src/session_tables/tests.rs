@@ -20680,6 +20680,62 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
     assert_eq!(row.own(), own_of(&tables, &made).row);
 }
 
+/// A liveliness subscriber whose set is read by a rule is refused by name, whichever rule it is,
+/// with nothing declared and its callback left to the caller. The CONTROLs are its set with no rule
+/// and, by each rule, a subscriber and a token, each made. Turned red by a rule let through to the
+/// row (`RowAsk::refuses_rule_of`), or refused of an entity that answers by it.
+#[cfg(feature = "entity-link-rules")]
+#[test]
+fn a_liveliness_subscriber_takes_no_rule_of_its_links() {
+    use crate::declare_refusal::{DeclareRefusal, Refusal, StatementNotHonoured};
+    use crate::link_restriction::{LinkRestriction, LinkRule, RowLinks};
+    use crate::policy::{EntityLinkRestriction, SessionPolicy};
+    use crate::policy_binding::PolicyValue;
+    use crate::session_tables::own_key::OwnPrefix;
+    // A build that fixes the policy off refuses every set, whoever's it is.
+    if !EntityLinkRestriction::DOMAIN.contains(EntityLinkRestriction::On) {
+        return;
+    }
+    let mut tables = of_build::<Calls>();
+    let mut policy = SessionPolicy::defaults();
+    policy
+        .select_entity_link_restriction(EntityLinkRestriction::On)
+        .expect("the test build's domain holds every value");
+    tables.rule(&policy);
+    let set = LinkRestriction::only([1, 10]).expect("two slots");
+    let ask = |links| Asked {
+        key: "demo/a/**",
+        stated: own_stated(OwnPrefix::NonWild, None, true),
+        links: Some(links),
+    };
+    let hears_tokens = || Entity::Listener(ListenerAsk::liveliness_subscriber(false, 1));
+    let both = LinkRule::PATH_AND_PEERS;
+    for bits in [both, both | LinkRule::REGISTERED_ONLY, LinkRule::HEAR_ALL] {
+        let rule = LinkRule::of_bits(bits, true).expect("a rule");
+        let ruled = RowLinks::ruled(set, rule, 1 << 10);
+        let refused = declare_in(&mut tables, ask(ruled), hears_tokens());
+        assert_eq!(
+            refused.map(|_| ()).map_err(|refused| refused.at),
+            Err(DeclareRefusal::Key(Refusal::NotHonoured(
+                StatementNotHonoured::Links
+            ))),
+            "{rule:?}"
+        );
+        assert!(tables.keyexprs().is_empty(), "nothing declared");
+    }
+    declare_in(&mut tables, ask(RowLinks::of(set)), hears_tokens())
+        .expect("CONTROL: its set with no rule");
+    let ruled = RowLinks::ruled(
+        set,
+        LinkRule::of_bits(both, false).expect("a rule"),
+        1 << 10,
+    );
+    let subscriber = Entity::Listener(ListenerAsk::subscriber(Locality::Any, 1));
+    declare_in(&mut tables, ask(ruled), subscriber).expect("CONTROL: a subscriber by the rule");
+    let token = Entity::Listener(ListenerAsk::token(()));
+    declare_in(&mut tables, ask(ruled), token).expect("CONTROL: a token by the rule");
+}
+
 /// An entity refused at its id gives back the hold its key step took of a retired declaration it
 /// held again: the declaration is retired once more, still the peers'; one the step made now goes
 /// with its row, as no peer was told it; and the retired one a full table evicted for that one is
