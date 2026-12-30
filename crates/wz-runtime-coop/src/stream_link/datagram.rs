@@ -34,6 +34,8 @@ use wz_session_core::transport_refusal::LinkOpenError;
 use super::{Behind, FlowKind, Reading, StreamFlow};
 #[cfg(wz_group_links)]
 use crate::atomic::{AtomicU32, Ordering};
+#[cfg(wz_group_links)]
+use crate::datagram_loss::DatagramLoss;
 use crate::erased_socket::{
     AnySide, Carry, DatagramSide, ErasedSocket, HoldsSocket, PlacedSockets, SocketFault,
 };

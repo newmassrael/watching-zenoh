@@ -4325,7 +4325,7 @@ impl State {
                 // holds it. One of a source ordered by time that waits is let go of there, as what is
                 // older than it may still come.
                 Hold::Overflowed => {
-                    let own = (state.held.len() != 0).then_some((tag, Some(How::First)));
+                    let its_first = (state.held.len() != 0).then_some((tag, Some(How::First)));
                     let timed = matches!(source, SourceKey::Timestamped(_))
                         && state.waits(&source, held_for_history);
                     let passes = (out.held.as_ref())
@@ -4342,7 +4342,8 @@ impl State {
                             if !held.is_outgrown_by(sample.0, sources.blocks()) =>
                         {
                             let gives = if alone {
-                                own.map(|(tag, first)| (tag, if timed { passes } else { first }))
+                                its_first
+                                    .map(|(tag, first)| (tag, if timed { passes } else { first }))
                             } else {
                                 gives_up(sources, held, history_pending, (tag, bytes))
                                     .filter(|&(of, how)| !past || of != tag || how.is_none())
@@ -4373,7 +4374,7 @@ impl State {
                             return self.waits_no_more(tag);
                         }
                         _ if timed || past => None,
-                        _ => own,
+                        _ => its_first,
                     };
                     if let (None, true, Some((_, state))) = (gives, past, sources.tagged_mut(tag)) {
                         state.went.set(SourceState::LET_GO, true);

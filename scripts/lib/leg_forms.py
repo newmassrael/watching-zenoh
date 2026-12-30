@@ -160,7 +160,7 @@ import subprocess
 import sys
 import tempfile
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Callable, Iterable, Iterator, Mapping, NamedTuple
 
@@ -1720,6 +1720,9 @@ class Report:
     #: whose predicates moved
     switched: int = 0
     apart: int = 0
+    #: beside those: after the builds `made` that `forms` was given, the form that holds the most conditions none of them holds, then
+    #: the one that holds the most still open, each with how many
+    beyond: list[tuple[Form, int]] = field(default_factory=list)
 
     def tiers(self) -> list[tuple[int, str, str]]:
         """The parts the order starts with: how many forms, what they were taken for, and what is said of one the cut leaves
@@ -2182,9 +2185,10 @@ def shipped_forms(tree, root: str, space: lane_graph.Workspace) -> list[Form]:
             for key in space.find(SHIPPED_LIBRARY) if space.packages[key].member for platform in SHIPPED]
 
 
-def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
+def forms(tip, base, changed: dict[str, Change], legs_text: str, made: Iterable[Form] = ()) -> Report:
     """The forms a change asks for. base is the tree the removed lines are read from, None for
-    files whose every line is asked for and no use of their items."""
+    files whose every line is asked for and no use of their items. `made` are builds the caller makes whatever is asked
+    for here: `Report.beyond` is what to compile after them."""
     spaces = lane_graph.workspaces(tip)
     sources = Sources(tip)
     before = Sources(base, sources) if base is not None else None
@@ -2241,6 +2245,7 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
         sources.drop(path)
         if before is not None:
             before.drop(path)
+    made = tuple(made)
     asked_all: dict[Condition, str] = {}
     report = Report([], asked_all, {u.name for u in uses}, [], {}, [], 0)
     reached: set[str] = set()
@@ -2312,6 +2317,10 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
                 still = set(left)
                 left = ask(beyond, {k: conds & still for k, conds in held.items()})
                 tried += beyond
+            if whole := [form for form in made if form.root == root]:
+                held_there = functools.reduce(operator.or_, (bits(reader.answers(form, k, conds)[0], place)
+                                                             for form in whole for k, conds in held.items()), 0)
+                report.beyond += cover(every_one & ~held_there, answers, ())
             always = [form for k in sorted(keys) for form in (plain[k], *largest.get(k, ()))]
             firsts |= set(always)
             # The lines first, with the fewest forms that hold them all, and before the cut: a landing's one call that no
@@ -2357,6 +2366,8 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
     report.ahead = len(first_above - before_them)
     before_them |= first_above
     report.switched, report.apart = len(early[0] - before_them), len(early[1] - early[0] - before_them)
+    # Each workspace's order counts down, so the whole does.
+    report.beyond.sort(key=lambda t: -t[1])
     return report
 
 
@@ -2546,8 +2557,8 @@ def unit_words(units: list[dict]) -> list[str]:
     return [packed[n:n + WORD_MAX] for n in range(0, len(packed), WORD_MAX)]
 
 
-def plan_units(words: list[str], prefix: str = FORM_UNIT) -> list[dict]:
-    """The units, each `<prefix>:<name>`, given to a set's plan as its arguments (`nondefault_legs.py form-units`), as
+def plan_units(words: list[str], *prefixes: str) -> list[dict]:
+    """The units, each `<prefix>:<name>` of one of `prefixes` (none named: a form's), given to a set's plan as its arguments (`nondefault_legs.py form-units`), as
     `unit_words` writes them. The plan runs confined (bx RFC 0066), so what it plans is
     handed to it as arguments, the one way a value reaches it; ValueError for one that is no unit."""
     if words and words[0].startswith(PACKED):
@@ -2559,7 +2570,7 @@ def plan_units(words: list[str], prefix: str = FORM_UNIT) -> list[dict]:
         told = [json.loads(word) for word in words]
     for got in told:
         if not (isinstance(got, dict) and isinstance(got.get("name"), str)
-                and str(got["name"]).startswith(f"{prefix}:") and isinstance(got.get("argv"), list)):
+                and str(got["name"]).startswith(tuple(f"{prefix}:" for prefix in prefixes or (FORM_UNIT,))) and isinstance(got.get("argv"), list)):
             raise ValueError(f"{json.dumps(got)[:80]!r} is no unit of a form")
     return told
 
@@ -2602,14 +2613,17 @@ def rows_of(text: str) -> list[dict]:
 HEAR_SECS = 2.0
 
 
-def bx_run(root: Path, tip: str, units: list[dict], heard: Callable[[dict], None] = lambda _row: None) -> Ran:
-    """The units judged by one `bx --checks` call at the commit `tip`, in the fleet; `heard` is told of each as it ends,
+#: The set the forms are judged in, and the command that prints the units it is given.
+FORMS_DOOR = (LAND_SET, "scripts/lib/nondefault_legs.py", "form-units")
+
+
+def bx_run(root: Path, tip: str, units: list[dict], heard: Callable[[dict], None] = lambda _row: None,
+           door: tuple[str, str, str] = FORMS_DOOR) -> Ran:
+    """The units judged by one `bx --checks` call at the commit `tip`, in the fleet, in the set of `door`; `heard` is told of each as it ends,
     once: a run of thirty forms goes on for an hour after the first of them failed."""
     with tempfile.TemporaryDirectory(prefix="wz-land-forms-") as work:
         results, kept = Path(work) / "results.jsonl", Path(work) / "units"
-        argv = ["bx", "--checks", LAND_SET, "--at", tip, "--results", str(results), "--",
-                "python3", "-I", "scripts/lib/nondefault_legs.py", "form-units",
-                *unit_words(units)]
+        argv = ["bx", "--checks", door[0], "--at", tip, "--results", str(results), "--", "python3", "-I", *door[1:], *unit_words(units)]
         try:
             run = subprocess.Popen(argv, cwd=root, env={**os.environ, "BX_UNIT_OUTPUT_DIR": str(kept)})
         except OSError as err:
@@ -2827,6 +2841,25 @@ def broken_unseen_cases(asked: Callable[[dict, dict], Report], legs: str) -> Non
     then = surface.source("pub struct A {\n    pub b: u8,\n    pub a: u8,\n}\npub struct B(u8);\nstruct C {\n    c: u8, d: u8,\n}\n", PurePosixPath("a.rs"))
     assert grown(src, then, Change(frozenset(), frozenset({2}))) == {"A"} and not grown(src, src, Change(frozenset(), frozenset({2})))
     assert list(written_out("impl A { fn x() -> A { A { a: 1 } } }", "A")) == [23]
+
+    # What is compiled past the builds a caller makes itself: first the form that holds the most of what none of those does. Red
+    # if one of theirs is asked for again, if the order is by all a form holds, or if a form that holds nothing more is named.
+    was = {lib: FIXTURE[lib]}
+    now = {lib: was[lib] + "pub fn a() {}\n" + "".join(f'#[cfg(feature = "{on}")]\npub fn {name}() {{}}\n'
+                                                       for on, name in (("group", "b"), ("spare", "c"), ("spare", "d")))
+           + '#[cfg(all(feature = "spare", not(feature = "group")))]\npub fn e() {}\n'}
+    stood, tree = MemoryTree({**FIXTURE, **was}), MemoryTree({**FIXTURE, **now})
+
+    def beyond(*made: Form) -> list[tuple[str, tuple[str, ...]]]:
+        report = forms(tree, stood, moved(was, now), legs, made)
+        assert [n for _, n in report.beyond] == sorted((n for _, n in report.beyond), reverse=True), report.beyond
+        return [(form.package, form.tokens) for form, n in report.beyond if n]
+
+    key = next(k for k, p in lane_graph.workspaces(tree)["w"].packages.items() if p.name == "engine")
+    own, spared = Form("w", key, "engine", (), plain=True), Form("w", key, "engine", ("spare",), plain=True)
+    assert not beyond() and not forms(tree, stood, moved(was, now), legs, [replace(own, root="x")]).beyond
+    assert beyond(own)[:2] == [("engine", ("spare",)), ("engine", ("group",))], beyond(own)
+    assert beyond(own, spared)[0] == ("engine", ("group",)) and ("engine", ("spare",)) not in beyond(own, spared), beyond(own, spared)
 
 
 #: The legs of the package of `FIXTURE`.
