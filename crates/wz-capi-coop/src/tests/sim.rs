@@ -5860,6 +5860,32 @@ impl Sim {
         self.begun_over(SESSION_HOST, self.ip_links(SESSION_HOST), config, policy)
     }
 
+    /// [`Self::open_ip_begun`] over `links`: a session its program drives whose streams the test
+    /// carries to the world's.
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "declare",
+        feature = "interest-answer",
+        feature = "liveliness",
+        feature = "query",
+        feature = "queryable",
+        feature = "listen",
+        feature = "push",
+        feature = "threads",
+        feature = "model"
+    ))]
+    pub(super) fn open_begun_over<L>(
+        &self,
+        links: L,
+        config: crate::tests::Stated,
+    ) -> EngineHold<Session<L, SetClock>>
+    where
+        L: CoopLinks + crate::LinksEntropy<Source = SeededEntropy> + 'static,
+    {
+        let policy = crate::engine::resolve_policy(&config);
+        self.begun_over(SESSION_HOST, links, config, policy)
+    }
+
     /// The engine's own IP links over the world's sockets, bound on `host`, waited on by their
     /// owner, as [`Self::open_ip`] opens a session over.
     pub(super) fn ip_links<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(

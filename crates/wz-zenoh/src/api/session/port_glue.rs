@@ -738,6 +738,11 @@ pub(super) fn publish_error(
             publication.key
         )
         .into(),
+        FanoutError::SessionClosed => zerror!(
+            "the publication on {} was not sent: its session is closed",
+            publication.key
+        )
+        .into(),
         FanoutError::NoPush => zerror!(
             "the publication on {} was not sent: the engine was built without the Push",
             publication.key
