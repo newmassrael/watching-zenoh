@@ -2236,6 +2236,33 @@
 "wz-capi-coop:tests::app_step::datagrams:::d2b020ab link-facts" = ""
 "wz-capi-coop:tests::app_step::datagrams:::d2b020ab udp-listen" = ""
 
+# What a thread that does not drive the session sends, which leaves in the drive thread's next step
+# (`tests::app_step::elsewhere::`), of every kind a session sends: in a build of one thread and in
+# one of threads, where the losses are counted.
+"wz-capi-coop:tests::app_step::elsewhere:::428742a5" = "wz-capi-coop|hook|tests::app_step::elsewhere::|"
+"wz-capi-coop:tests::app_step::elsewhere:::428742a5 -default" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::428742a5 app-transport" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::428742a5 declare" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::428742a5 link-facts" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::428742a5 listen" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::428742a5 liveliness" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::428742a5 push" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::428742a5 query" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::428742a5 queryable" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::428742a5 std" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e" = "wz-capi-coop|hook|tests::app_step::elsewhere::|"
+"wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e -default" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e app-transport" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e declare" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e link-facts" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e listen" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e liveliness" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e push" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e query" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e queryable" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e std" = ""
+"wz-capi-coop:tests::app_step::elsewhere:::a2bd1a0e threads" = ""
+
 # What a session lays out, and when a link takes its memory, where its links take their buffers of
 # their pipeline (`link-pipeline`) and one thread steps it: `tests::arena` and `tests::arena_supply`.
 "wz-capi-coop:tests::arena:5b89fa93" = "wz-capi-coop|hook|tests::arena|"
@@ -5883,6 +5910,14 @@
 "wz-capi-coop:tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open:201e91e7 listen" = ""
 "wz-capi-coop:tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open:201e91e7 lookup-walk" = ""
 "wz-capi-coop:tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open:201e91e7 scout-datagram" = ""
+
+# The simulated world's groups in a build whose rules may govern one: a governed group is joined
+# again where another device took its interface's place, and its link is not laid again.
+"wz-capi-coop:tests::world_group:::526fd415" = "wz-capi-coop|hook|tests::world_group::|"
+"wz-capi-coop:tests::world_group:::526fd415 access-acl-multicast" = ""
+"wz-capi-coop:tests::world_group:::526fd415 group" = ""
+"wz-capi-coop:tests::world_group:::526fd415 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::world_group:::526fd415 udp-listen" = ""
 
 # The session's clock and word over a time base the program supplies (`time_base::tests::`,
 # 3, compiled with `time-base`): the clock reads the program's time, the word is the session's

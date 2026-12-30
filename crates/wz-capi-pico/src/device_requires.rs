@@ -315,6 +315,7 @@ fn refused_reading(why: wz_session_core::transport_refusal::DialRefused) -> Refu
             "this platform has no resolver to turn a host name into an \
              address, so it dials addresses alone"
         }
+        DialRefused::BadValue => "an endpoint states a value its key does not take",
         _ => "the engine reads no address it can open in an endpoint",
     };
     (crate::result::Z_ERR_TRANSPORT_OPEN_FAILED, reason)
@@ -677,6 +678,7 @@ mod tests {
         for (why, words) in [
             (DialRefused::NoResolver, "no resolver"),
             (DialRefused::BadAddress, "no address"),
+            (DialRefused::BadValue, "a value its key does not take"),
         ] {
             let (code, reason) = refused_reading(why);
             assert_eq!(code, crate::result::Z_ERR_TRANSPORT_OPEN_FAILED, "{why:?}");

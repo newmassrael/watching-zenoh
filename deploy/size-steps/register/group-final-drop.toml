@@ -1,8 +1,8 @@
 title = "a group's Request takes a place for its Final as it enters, or is refused there"
 design = "docs/design/reader-stops-for-room.md"
-section = "A group's read stops at a Request"
+section = "A group's read is not stopped"
 status = "withdrawn"
-reason = "it already works this way. A Request of a group that finds no row is refused before any callback, and a group whose four places for such a Final are taken leaves the next Request in its datagram, for its wait before close at most: a Final past them is then lost to congestion and counted, as upstream's multicast drops on congestion"
+reason = "it already works this way. A Request of a group that finds no row is refused before any callback, and a group's read never stops for room: a Final past its four places is lost to congestion and counted, as upstream's multicast drops on congestion"
 families = ["query", "multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "sizeget2-1210"

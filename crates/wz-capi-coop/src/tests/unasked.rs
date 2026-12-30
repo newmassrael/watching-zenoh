@@ -783,7 +783,7 @@ fn of_a_column(engine: &IpEngine, tag: u64, timeout_ms: u32) -> Result<usize, Re
     let options = remote_get();
     let mut query = options.ask();
     query.parts.timeout_ms = timeout_ms;
-    query.owner = Some(GetsOwner::of_column(column.at()));
+    query.owner = Some(GetsOwner::of_column(column.at(), timeout_ms));
     engine.issue_get(
         &GetOrder::plain(KEY, &WireKey::literal(), GetOf::Query(query)),
         None,

@@ -173,6 +173,7 @@ fn dial_from(plan: &OpenPlan) -> Result<crate::DialFrom, PlanNotOpened> {
             ),
             sockets: crate::look_up::LookSockets {
                 interface: scouting.interface.clone(),
+                of_locator: false,
                 ttl: scouting.ttl,
                 loopback: policy.multicast_loopback(),
             },
