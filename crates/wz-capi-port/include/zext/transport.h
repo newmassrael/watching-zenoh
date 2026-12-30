@@ -136,7 +136,9 @@ typedef zext_cause_kind_t zext_link_cause_kind_t;
 #define ZEXT_CAUSE_SEND_ROOM ((zext_cause_kind_t)65) /* a link or a group that
                     stands had no room to send within the wait */
 #define ZEXT_CAUSE_PENDING_LIMIT ((zext_cause_kind_t)66) /* as many gets wait
-                    for their end as the session holds */
+                    for their end as the session holds. On a link that agreed on
+                    request ids of 8 bits at most 255 gets wait for their Final:
+                    there is room again once a Final comes or that link goes */
 #define ZEXT_CAUSE_ENTITY_LIMIT ((zext_cause_kind_t)67) /* as many entities,
                     keys or listeners of the kind are declared as the session
                     holds */

@@ -1604,6 +1604,64 @@ impl KnownWalk {
         }
     }
 
+    /// Read the session's own tokens on from the row `from` of the table of entities, or no more of
+    /// them for none: what a snapshot's row says before each step (`GetRow::own_tokens_ahead`), as
+    /// another thread may have handed some since the last. A walk past them reads on where it stands.
+    #[cfg(wz_own_snapshot)]
+    pub(super) fn own_from(&mut self, from: Option<usize>) {
+        if self.reads_own() {
+            self.at = HistoryCursor {
+                place: from.map_or(0, |row| OWN_TOKENS | row),
+                after: None,
+            };
+        }
+    }
+
+    /// Whether the walk is not past the session's own tokens.
+    #[cfg(wz_own_snapshot)]
+    pub(super) const fn reads_own(&self) -> bool {
+        self.at.place & OWN_TOKENS != 0
+    }
+
+    /// The row the session's own tokens are read on from past the one read last; `None` where the
+    /// walk is past them.
+    #[cfg(wz_own_snapshot)]
+    pub(super) fn own_past(&self) -> Option<usize> {
+        self.reads_own().then_some(self.at.place & !OWN_TOKENS)
+    }
+
+    /// Read into the walk the next of the session's own tokens the snapshot `get`, asked under the
+    /// Interest id `asked`, was not handed yet, from where its row says, on the key the row keeps:
+    /// whether there was one.
+    #[cfg(wz_own_snapshot)]
+    pub(super) fn step_own<Abi: EngineCallbacks>(
+        &mut self,
+        app: &App<Abi>,
+        faces: &impl FaceSets,
+        get: PendingGetHandle,
+        asked: wz_session_core::wire_id::EntityId,
+    ) -> bool {
+        let Some((row, gate)) = app
+            .tables
+            .kept_pending_get(get)
+            .and_then(|row| Some((row.own_tokens_ahead()?, row.gate()?)))
+        else {
+            return false;
+        };
+        self.own_from(Some(row));
+        let known = KnownTokens {
+            places: Some(&LinkLegs::NONE),
+            own: true,
+            keys_once: true,
+            given: asked,
+            ..KnownTokens::of_faces(
+                AskedKey::new(gate),
+                wz_session_core::link_restriction::RowLinks::ANY,
+            )
+        };
+        self.step(app, faces, known)
+    }
+
     /// Read the next token of `known` ([`next_known_token`]) into the walk, each key once where
     /// `known` says so ([`first_on_its_key`]): whether there was one.
     // Out of line: a history's pin and a snapshot's hand-out both step by it.
@@ -4086,14 +4144,15 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     /// Admit `reply`, the token a walk of what the session knows read at `at`
     /// ([`next_known_token`]), to the snapshot `get` names on the leg of the face it is of, or on
     /// the session itself's ([`LOCAL_PLACE`]) for its own, as [`Self::admit_token`] admits a
-    /// peer's: the call begun for it, to make once the session is let go of. A snapshot no longer
-    /// standing, or that is owed nothing more there, begins none.
+    /// peer's, in `taken` where that was taken for it: the call begun for it, to make once the session
+    /// is let go of. A snapshot no longer standing, or that is owed nothing more there, begins none.
     #[cfg(feature = "liveliness-get")]
     pub(super) fn admit_known_token(
         &mut self,
         get: PendingGetHandle,
         at: HistoryCursor,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
+        #[cfg(wz_leaves_answers)] taken: &mut Option<Reserved<Abi>>,
     ) -> Option<GetCall<Abi>> {
         #[cfg(wz_own_snapshot)]
         if at.place & OWN_TOKENS != 0 {
@@ -4102,7 +4161,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                 (LOCAL_PLACE, 0),
                 reply,
                 #[cfg(wz_leaves_answers)]
-                &mut None,
+                taken,
             );
         }
         self.admit_token(
@@ -4110,7 +4169,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             (at.place, at.after.unwrap_or(0)),
             reply,
             #[cfg(wz_leaves_answers)]
-            &mut None,
+            taken,
         )
     }
 }
