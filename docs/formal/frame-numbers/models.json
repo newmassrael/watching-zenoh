@@ -1,0 +1,74 @@
+{
+  "v": 1,
+  "models": [
+    {
+      "module": "FrameNumbers",
+      "decision": "when a frame takes its sequence number: as the writer of its link takes its record up, not as its sender lays it out; docs/formal/frame-numbers/README.md",
+      "parts": {
+        "AtWrite": "TRUE",
+        "GiveBack": "TRUE",
+        "LastOnly": "TRUE",
+        "SaidByWriter": "TRUE",
+        "GapCountsWait": "TRUE",
+        "GapCountsHand": "TRUE",
+        "SayOnMany": "FALSE"
+      },
+      "runs": [
+        {
+          "config": "FrameNumbers.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "FrameNumbers_one_channel.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "FrameNumbers_one_link.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "FrameNumbers_without_at_write.cfg",
+          "expect": "violates",
+          "invariant": "NoHole",
+          "without": "AtWrite"
+        },
+        {
+          "config": "FrameNumbers_without_give_back.cfg",
+          "expect": "violates",
+          "invariant": "NoHole",
+          "without": "GiveBack"
+        },
+        {
+          "config": "FrameNumbers_without_last_only.cfg",
+          "expect": "violates",
+          "invariant": "Fits",
+          "without": "LastOnly"
+        },
+        {
+          "config": "FrameNumbers_without_said_by_writer.cfg",
+          "expect": "violates",
+          "invariant": "SaysLast",
+          "without": "SaidByWriter"
+        },
+        {
+          "config": "FrameNumbers_without_gap_counts_wait.cfg",
+          "expect": "violates",
+          "invariant": "Fits",
+          "without": "GapCountsWait"
+        },
+        {
+          "config": "FrameNumbers_without_gap_counts_hand.cfg",
+          "expect": "violates",
+          "invariant": "Fits",
+          "without": "GapCountsHand"
+        },
+        {
+          "config": "FrameNumbers_say_on_many.cfg",
+          "expect": "violates",
+          "invariant": "SaysLast",
+          "without": "SayOnMany"
+        }
+      ]
+    }
+  ]
+}
