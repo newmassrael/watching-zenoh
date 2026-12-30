@@ -602,8 +602,9 @@ pub struct GroupStep<W: WordCell, P> {
     /// was due ([`next_due`]), and 0 while a JOIN is asked for. An instant and not the last JOIN's,
     /// so a step reads its sends' due with no parameter.
     beacon_due_ms: u64,
-    /// When the JOIN owed to the members met leaves, as the last step's end read it off the table
-    /// ([`MulticastDispatcher::join_due_ms`]): 0 at once, `u64::MAX` for none owed.
+    /// When the JOIN owed to the members met leaves, or the next ask of one that did not answer is due,
+    /// as the last step's end read it off the table ([`MulticastDispatcher::join_due_ms`]): 0 at once,
+    /// `u64::MAX` for neither.
     answer_due_ms: u64,
     /// The session's one due, as its last step's end stated it: the first of its sends' due, its
     /// members' first lapse and its chains' first deadline, each held where it is kept. A JOIN
@@ -1117,9 +1118,17 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         // What the socket refused goes first, and the beacon and the keep-alive wait behind it.
         let full = host.offer_held(link, stats);
         if due_came && !full {
-            // The JOIN owed the members met is a beacon that leaves ahead of its time.
+            // The JOIN owed the members met is a beacon that leaves ahead of its time. An ask of a
+            // node that did not answer the last takes none ahead: each heard one as it was met, or
+            // hears the beacon next.
             if now >= self.answer_due_ms {
-                self.beacon_due_ms = 0;
+                let dispatcher = table.exclusive(held);
+                if dispatcher.owes_join() {
+                    self.beacon_due_ms = 0;
+                } else {
+                    dispatcher.note_ask_due(now);
+                    self.answer_due_ms = u64::MAX;
+                }
             }
             let dues = host.dues_beside(self.own_dues());
             self.beacon_due_ms = dues.join_ms;
@@ -1280,7 +1289,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         // The reads' records let the lock go, and the step's end reads the table, the chains and the
         // due under it.
         let mut events = Held::of(events);
-        // The JOIN of this step left ahead of an ask no JOIN of a member calls for.
+        // An ask no JOIN of a member calls for is due, behind the JOIN of this step where one left.
         if table.get(events.hold()).takes_ask() {
             events.event(IterationEvent::MulticastPeerReturned);
         }
