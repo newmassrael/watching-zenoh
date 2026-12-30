@@ -180,8 +180,7 @@ move by these changes, which the next reading of each says.
   plane's `dispatch_iteration_event*`.
 - The unit tests of the changes: `cargo test -p wz-session-core --features reassembly --lib
   a_router_built_in_place` and `cargo test -p wz-runtime-coop --features
-  session-unicast,alloc,reassembly --lib -- in_place a_lent_router_built_in_place
-  a_session_spawned_over_a_router`.
+  session-unicast,alloc,reassembly --lib -- in_place a_session_spawned_over_a_router`.
 - The frames of 3 to 6 in the image: the prologues of `z_open`, `open_request`,
   `CoopEngine::assemble`, `CoopEngine::open_links`, `Core::dial_from`, `Core::start_wire`,
   `resolve_snapshots` and, in an image that scouts, `scout_datagram::window` and

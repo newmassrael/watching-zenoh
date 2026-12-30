@@ -484,7 +484,7 @@ lifetime-counts = ["link-loss-count", "dep:wz-session-core"]
 link-loss-detail = ["link-loss-count"]
 
 # A session that reassembles stages its fragments into the slots of a
-# `reassembly_pool_mcu` table of its own (`reassembly_rx::InPlaceReassembly`), a
+# `reassembly_pool_mcu` table of its own (`reassembly_rx::ReassemblyArena`), a
 # fragment copied once from where the link holds it into its slot and the
 # completed message read in that slot, in place of chains grown on the heap. A
 # selector for the fixed-memory MCU profile, off by default.

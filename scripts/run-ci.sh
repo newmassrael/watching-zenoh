@@ -20818,7 +20818,7 @@ _layer_g_target() {
     # CoopReassembly + mcu_reassembly() over the SCE buffer-pool SSOT
     # reassembly_pool_mcu.scxml) cross-compiles no_std + no-alloc on
     # every Phase W target. The bottom-up MCU consumer of the
-    # ReassemblyDispatcher that G.8 only build-checked at the
+    # ReassemblyDispatcher, a group's, that G.8 only build-checked at the
     # session-core layer; the ~22 KiB no_std dispatcher (vendor/sce
     # 4ec1aa642 metadata elision + fragment.chunk payload-field
     # removal) is SRAM-resident. No alloc: the seam stages into inline

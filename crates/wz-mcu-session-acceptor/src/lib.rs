@@ -264,7 +264,7 @@ pub enum DataMode {
     FragmentChainStalled,
     /// A two-fragment chain whose second fragment carries a NON-CONSECUTIVE SN
     /// (FRAG_SN_0=10 then FRAG_SN_OOO=12, skipping 11). The strict-in-order
-    /// policy (§2.5) aborts the chain on ingest (`fragment.ooo`), which
+    /// policy (§2.5) ends the message on ingest, which
     /// surfaces as `IterationEvent::ReassemblyDropped(OutOfOrder)` — the
     /// abort-path proof. No advancing clock needed (the abort is immediate on
     /// the second fragment), so a frozen clock suffices. Gated on `reassembly`.
@@ -285,13 +285,6 @@ pub enum AcceptorE2eOutcome {
     /// `Established` was reached but the application Frame never surfaced as
     /// a `FramePayload` dispatch (data-plane fault).
     FrameNotDispatched,
-    /// `Established` was reached and a reassembly chain was started, but its
-    /// continuation never arrived; the deadline sweep evicted the chain
-    /// (`ReassemblyTimeout`) instead of a dispatch completing. The expected
-    /// verdict for [`DataMode::FragmentChainStalled`] — distinct from
-    /// `FrameNotDispatched` (a fault) because the timeout is the correct
-    /// outcome for an abandoned chain.
-    ReassemblyTimedOut,
     /// `Established` was reached and a reassembly chain was started, but a
     /// fragment ingest aborted/refused it (`IterationEvent::ReassemblyDropped`)
     /// instead of completing — e.g. the out-of-order abort. The expected
@@ -324,10 +317,8 @@ pub struct AcceptorE2eReport {
     pub last_lent_sn: Option<u64>,
     /// Wire/codec parse errors surfaced during dispatch.
     pub parse_error: u32,
-    /// Reassembly chains evicted by the deadline sweep
-    /// (`IterationEvent::ReassemblyTimeout`). Non-zero only when a chain was
-    /// started and abandoned — the `FragmentChainStalled` mode's success
-    /// signal; 0 for `WholeFrame` / `FragmentChain` (which complete in time).
+    /// Reassembly chains ended by a deadline (`IterationEvent::ReassemblyTimeout`):
+    /// 0 in every mode, `FragmentChainStalled` included.
     pub reassembly_timed_out: u32,
     /// Reassembly chains dropped at ingest (`IterationEvent::ReassemblyDropped`
     /// — out-of-order / capacity abort, or quota / pool refusal). Non-zero in
@@ -527,8 +518,7 @@ impl Run {
                 }
                 on_fragment();
             }
-            // The deadline sweep evicted an abandoned chain — count it (the
-            // FragmentChainStalled verdict).
+            // Chains a time ended, of which a session has none.
             IterationEvent::ReassemblyTimeout(n) => self.reassembly_timed_out += n as u32,
             // A fragment ingest aborted/refused a chain — count it + record
             // the reason (the FragmentChainOoo verdict asserts OutOfOrder).
@@ -638,10 +628,6 @@ impl Run {
             AcceptorE2eOutcome::NotEstablished
         } else if self.frame_dispatched {
             AcceptorE2eOutcome::EstablishedAndDispatched
-        } else if self.reassembly_timed_out > 0 {
-            // Established, no dispatch, but a chain was evicted on its deadline —
-            // the abandoned-chain timeout path, not a fault.
-            AcceptorE2eOutcome::ReassemblyTimedOut
         } else if self.reassembly_dropped > 0 {
             // Established, no dispatch, but a chain was aborted/refused at ingest
             // (e.g. out-of-order) — the malformed-stream drop path, not a fault.
@@ -685,8 +671,8 @@ impl Run {
 /// whole [`DataMode::WholeFrame`] or a reassembled chain. Both verdicts
 /// assert the data dispatch surfaced as a `FramePayload` (at
 /// [`DATA_FRAME_SN`] / [`FRAG_SN_1`] respectively); a chain additionally
-/// exercises the `ReassemblyDispatcher` ingest + sweep and requires the
-/// `reassembly` feature on the build.
+/// exercises the link's own rejoin buffers and requires the `reassembly`
+/// feature on the build.
 ///
 /// `on_fragment` fires once per fragment the session reads
 /// (`IterationEvent::InPlaceFragment`), BEFORE the reassembly ingest arms or continues the chain

@@ -3,8 +3,11 @@
 
 //! R311in carry\[3\] — the MCU-profile live reassembly seam.
 //!
-//! This is the MCU sibling of the AP host's reassembly drive (the
-//! `wz-runtime-tokio::session_glue::TokioReassembly`). It binds the engine-free
+//! What this runtime rejoins fragments in. A session's pump rejoins its link's messages in the
+//! link's own buffers (`session_drive::DefaultStage`), as an engine's link does where its engine
+//! names no Router (`SessionFaceRejoin`); a group of the MCU loop, whose members share one pool of
+//! chains, rejoins them in the Router below, the MCU sibling of the AP host's
+//! (`wz-runtime-tokio::session_glue::TokioReassembly`). It binds the engine-free
 //! [`ReassemblyDispatcher`] to the MCU machine's pool policy — sourced
 //! from the SCE-codegen'd buffer-pool constants whose SSOT is
 //! `sources/network/reassembly_pool_mcu.scxml` (carry \[0\] established the
@@ -16,7 +19,7 @@
 //! one decoded `T_MID_FRAGMENT` and [`ReassemblyDispatcher::sweep`]
 //! reclaims deadline-elapsed chains. This module supplies the typed
 //! constructor [`mcu_reassembly`] (MCU dims + config from the scxml) and
-//! re-exports the driving types, so the MCU main loop owns one dispatcher
+//! re-exports the driving types, so a group's loop owns one dispatcher
 //! and drives it:
 //!
 //! ```ignore
@@ -56,14 +59,13 @@ use wz_session_core::bounded::OnUse;
 #[cfg(feature = "alloc")]
 use wz_session_core::byte_cells::HeapByteCells;
 use wz_session_core::byte_cells::{CellFlag, LentByteCells};
+#[cfg(any(test, not(feature = "growing-chains")))]
 use wz_session_core::caps;
 #[cfg(feature = "alloc")]
 use wz_session_core::chain_staging::OwnStaging;
 use wz_session_core::chain_staging::{ChainStaging, LentStaging, ReclaimsChains};
 use wz_session_core::policy::SessionPolicy;
-use wz_session_core::reassembly_dispatch::{
-    ChainPeers, FirstAfterGap, PoolOverflow, ReassemblyConfig, ReassemblyDispatcher,
-};
+use wz_session_core::reassembly_dispatch::{ChainPeers, ReassemblyConfig, ReassemblyDispatcher};
 use wz_session_core::sn::PEER_CHANNELS;
 
 // Re-export the types the MCU loop needs to drive the dispatcher, so a
@@ -86,20 +88,25 @@ pub const MCU_REASSEMBLY_SLOT_SIZE: usize = crate::reassembly_pool_mcu::SLOT_SIZ
 /// enforces, so reassembly is genuinely bounded on the MCU profile.
 pub type CoopReassembly = ReassemblyDispatcher<MCU_REASSEMBLY_SLOTS, MCU_REASSEMBLY_SLOT_SIZE>;
 
-/// Reassembly config (`per_peer_quota` / `reassembly_timeout_ms`) from
-/// the MCU buffer-pool SSOT. The emit types them as `u32`;
-/// [`ReassemblyConfig`] takes `u16` / `u64`, so the two widening casts
-/// are the only adaptation. What a full pool does is the
-/// `reassembly-pool-overflow` policy of `policy`, the snapshot of the session
-/// that reassembles, and what a First after a gap does its
-/// `fragment-first-after-gap`.
+/// The window a best-effort chain ends at, in milliseconds: the MCU buffer-pool SSOT's.
+#[cfg(not(feature = "growing-chains"))]
+const BEST_EFFORT_WINDOW_MS: u64 = crate::reassembly_pool_mcu::REASSEMBLY_TIMEOUT_MS as u64;
+
+/// None where chains grow to the session's bound: upstream's defragmentation buffer keeps a chain
+/// until its next fragment, a gap in its sequence or the link's end ends it
+/// (`io/zenoh-transport/src/common/defragmentation.rs` @ `if sn != self.sn.get() {`), so a chain of
+/// a message of mebibytes is not ended for the time its fragments take to cross.
+#[cfg(feature = "growing-chains")]
+const BEST_EFFORT_WINDOW_MS: u64 = u64::MAX;
+
+/// The config of every Router this runtime builds, for the session whose snapshot is `policy`:
+/// the per-peer quota of the MCU buffer-pool SSOT and [`ReassemblyConfig::of_participant`]'s rules.
 pub fn mcu_reassembly_config(policy: &SessionPolicy) -> ReassemblyConfig {
-    ReassemblyConfig::new(
+    ReassemblyConfig::of_participant(
         crate::reassembly_pool_mcu::PER_PEER_QUOTA as u16,
-        crate::reassembly_pool_mcu::REASSEMBLY_TIMEOUT_MS as u64,
+        BEST_EFFORT_WINDOW_MS,
+        policy,
     )
-    .with_pool_overflow(PoolOverflow::of_policy(policy.reassembly_pool_overflow()))
-    .with_first_after_gap(FirstAfterGap::of_policy(policy.fragment_first_after_gap()))
 }
 
 /// Construct the MCU reassembly Router with the deploy-sourced MCU pool
@@ -109,20 +116,6 @@ pub fn mcu_reassembly_config(policy: &SessionPolicy) -> ReassemblyConfig {
 /// module docs).
 pub fn mcu_reassembly(policy: &SessionPolicy) -> CoopReassembly {
     CoopReassembly::new(mcu_reassembly_config(policy))
-}
-
-/// [`mcu_reassembly`] built in `place` and lent back: the Router a session that keeps it in a
-/// longer-lived place (a group's) makes there, so its slot machines never pass through the stack
-/// of the call that builds the session. `place` is overwritten without dropping what it held.
-pub fn mcu_reassembly_in<'a>(
-    place: &'a mut core::mem::MaybeUninit<CoopReassembly>,
-    policy: &SessionPolicy,
-) -> &'a mut CoopReassembly {
-    CoopReassembly::init_in(
-        place,
-        mcu_reassembly_config(policy),
-        wz_session_core::chain_staging::BuildsOwnStorage::new(),
-    )
 }
 
 /// How many chains of one link's receive are staged at once in buffers its session lent:
@@ -146,39 +139,6 @@ pub const LENT_CHAINS: usize = crate::reassembly_pool_mcu::PER_PEER_QUOTA as usi
 /// one for each channel its peer numbers its fragments on (`PEER_CHANNELS`), and its message is read where that buffer holds it. A session that
 /// states fewer has a chain refused and counted where this many would have rejoined it.
 pub const SESSION_CHAIN_BUFFERS: usize = LENT_CHAINS + 1;
-
-/// The staging of a Router whose chains lie in buffers a session's arena lent
-/// ([`LentStaging`]), each claimed when its chain starts and at most the build's
-/// `PICO_FRAG_MAX_BYTES` long.
-pub type LentChains = LentStaging<MCU_REASSEMBLY_SLOTS, { caps::PICO_FRAG_MAX_BYTES }>;
-
-/// The reassembly Router of a session whose chains stage into buffers its arena lent: the pool's
-/// slots and config, the build's `PICO_FRAG_MAX_BYTES` as the slot's ceiling, and each chain bounded
-/// by its buffer, which is as long as the value the session opened under.
-pub type LentReassembly =
-    ReassemblyDispatcher<MCU_REASSEMBLY_SLOTS, { caps::PICO_FRAG_MAX_BYTES }, LentChains>;
-
-/// The Router of a session whose snapshot is `policy`, staging into `chains`.
-pub fn lent_reassembly(policy: &SessionPolicy, chains: LentChains) -> LentReassembly {
-    LentReassembly::with_staging(mcu_reassembly_config(policy), chains)
-}
-
-/// What [`lent_reassembly_in`] is made of, as a value: the maker a session's task holds until it
-/// first runs (`session_drive::spawn_session_with_router`), named so the task is.
-#[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
-pub struct LentReassemblyMaker {
-    /// The session's snapshot.
-    pub policy: SessionPolicy,
-    /// The buffers its chains stage into.
-    pub chains: LentChains,
-}
-
-#[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
-impl crate::session_drive::MakeRouter<LentReassembly> for LentReassemblyMaker {
-    fn make_in(self, place: &mut core::mem::MaybeUninit<LentReassembly>) -> &mut LentReassembly {
-        lent_reassembly_in(place, &self.policy, self.chains)
-    }
-}
 
 /// The chain slots of a session's one Router, which its links share: one for each buffer of the
 /// session's chain table (`LENT_CHAINS`). A slot stages only into a buffer, so a slot past the
@@ -419,49 +379,13 @@ where
     P: ChainPeers,
     S: ChainStaging<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP>,
 {
-    SessionReassembly::<P, S>::with_staging(session_reassembly_config(policy), chains)
-}
-
-/// The config of a session's Router: the MCU pool's, a best-effort chain ended at its deadline
-/// and a reliable one at its last fragment, a gap, its sender's stop fragment or its link's end
-/// alone (`ReassemblyConfig::untimed_reliable`): its sender was answered that the message left,
-/// and its next fragment may wait behind a slow read of its face for longer than the window.
-#[cfg(not(feature = "growing-chains"))]
-fn session_reassembly_config(policy: &SessionPolicy) -> ReassemblyConfig {
-    mcu_reassembly_config(policy).with_untimed_reliable(true)
-}
-
-/// The config of a session's Router where chains grow to the session's bound: the MCU pool's
-/// quota and overflow, and no deadline, as upstream's defragmentation buffer keeps a chain until
-/// its next fragment, a gap in its sequence or the link's end ends it
-/// (`io/zenoh-transport/src/common/defragmentation.rs` @ `if sn != self.sn.get() {`): a chain of a
-/// message of mebibytes is not ended for the time its fragments take to cross.
-#[cfg(feature = "growing-chains")]
-fn session_reassembly_config(policy: &SessionPolicy) -> ReassemblyConfig {
-    let mut config = mcu_reassembly_config(policy);
-    config.reassembly_timeout_ms = u64::MAX;
-    config
-}
-
-/// [`lent_reassembly`] built in `place` and lent back: the Router a session's pump holds, made in
-/// the pump's own field (`SessionPump::with_router_in`), so its kilobytes never pass through the
-/// stack of the call that opens the session.
-pub fn lent_reassembly_in<'a>(
-    place: &'a mut core::mem::MaybeUninit<LentReassembly>,
-    policy: &SessionPolicy,
-    chains: LentChains,
-) -> &'a mut LentReassembly {
-    LentReassembly::init_in(place, mcu_reassembly_config(policy), chains)
+    SessionReassembly::<P, S>::with_staging(mcu_reassembly_config(policy), chains)
 }
 
 // One name a re-export: a single-name `pub use` is a path the feature diagnostic's derivation
 // names and probes, where a brace group is not.
 #[cfg(feature = "reassembly-slots")]
-pub use in_place::in_place_reassembly;
-#[cfg(feature = "reassembly-slots")]
 pub use in_place::ArenaChain;
-#[cfg(feature = "reassembly-slots")]
-pub use in_place::InPlaceReassembly;
 #[cfg(feature = "reassembly-slots")]
 pub use in_place::PoolStorage;
 #[cfg(feature = "reassembly-slots")]
@@ -499,10 +423,8 @@ mod in_place {
     use wz_heap::Block;
 
     use wz_session_core::chain_staging::{ChainStaging, StagingError};
-    use wz_session_core::policy::SessionPolicy;
-    use wz_session_core::reassembly_dispatch::ReassemblyDispatcher;
 
-    use super::{mcu_reassembly_config, MCU_REASSEMBLY_SLOTS, MCU_REASSEMBLY_SLOT_SIZE};
+    use super::{MCU_REASSEMBLY_SLOTS, MCU_REASSEMBLY_SLOT_SIZE};
     use crate::reassembly_pool_mcu::{
         CpuMut, ReassemblyPoolMcu, Slot, SlotState, SLOT_COUNT, SLOT_SIZE,
     };
@@ -744,20 +666,6 @@ mod in_place {
             self.free_count()
         }
     }
-
-    /// The MCU reassembly Router over the pooled arena: what a session that
-    /// reads its units in place reassembles with.
-    pub type InPlaceReassembly =
-        ReassemblyDispatcher<MCU_REASSEMBLY_SLOTS, MCU_REASSEMBLY_SLOT_SIZE, ReassemblyArena>;
-
-    /// The Router over `arena`, with the MCU pool's config, for the session
-    /// whose snapshot is `policy`.
-    pub fn in_place_reassembly(
-        arena: ReassemblyArena,
-        policy: &SessionPolicy,
-    ) -> InPlaceReassembly {
-        InPlaceReassembly::with_staging(mcu_reassembly_config(policy), arena)
-    }
 }
 
 /// The pooled arena against the heap one, driven by the same Router through
@@ -787,13 +695,29 @@ mod in_place_tests {
         }
     }
 
+    /// A Router over the pooled arena, which several peers' chains fill as no one link's do.
+    type PooledRouter =
+        ReassemblyDispatcher<MCU_REASSEMBLY_SLOTS, MCU_REASSEMBLY_SLOT_SIZE, ReassemblyArena>;
+
+    /// The window every chain of these Routers ends at, in milliseconds.
+    const WINDOW_MS: u64 = 500;
+
+    /// The pool's quota, and the window on a reliable chain too.
+    fn timed() -> ReassemblyConfig {
+        ReassemblyConfig::new(crate::reassembly_pool_mcu::PER_PEER_QUOTA as u16, WINDOW_MS)
+    }
+
+    fn pooled_over(storage: PoolStorage) -> PooledRouter {
+        PooledRouter::with_staging(timed(), ReassemblyArena::new(storage))
+    }
+
     /// One ingest on each Router: the two outcomes, and the bytes each
     /// delivered (if it completed a chain).
     type Step = (IngestOutcome, Option<Vec<u8>>);
 
     fn ingest_both(
         heap: &mut CoopReassembly,
-        pooled: &mut InPlaceReassembly,
+        pooled: &mut PooledRouter,
         f: Fragment<'_>,
         now_ms: u64,
     ) -> (Step, Step) {
@@ -806,7 +730,7 @@ mod in_place_tests {
 
     /// The accounting identity, on both arenas, plus the pooled arena's own
     /// answer agreeing with the generated pool's freelist.
-    fn quiescent(heap: &CoopReassembly, pooled: &InPlaceReassembly) {
+    fn quiescent(heap: &CoopReassembly, pooled: &PooledRouter) {
         let slots = MCU_REASSEMBLY_SLOTS;
         assert_eq!(heap.active_chains() + heap.staging_available(), slots);
         assert_eq!(pooled.active_chains() + pooled.staging_available(), slots);
@@ -814,13 +738,10 @@ mod in_place_tests {
         assert_eq!(heap.active_chains(), pooled.active_chains());
     }
 
-    fn pair() -> (CoopReassembly, InPlaceReassembly) {
+    fn pair() -> (CoopReassembly, PooledRouter) {
         (
-            mcu_reassembly(&SessionPolicy::defaults()),
-            in_place_reassembly(
-                ReassemblyArena::new(PoolStorage::try_owned().expect("the heap has room")),
-                &SessionPolicy::defaults(),
-            ),
+            CoopReassembly::new(timed()),
+            pooled_over(PoolStorage::try_owned().expect("the heap has room")),
         )
     }
 
@@ -945,7 +866,7 @@ mod in_place_tests {
 
         // The chains began somewhere in the millisecond 0, so their window has passed at the end of
         // the one it names.
-        let timeout = mcu_reassembly_config(&SessionPolicy::defaults()).reassembly_timeout_ms + 1;
+        let timeout = WINDOW_MS + 1;
         assert_eq!(heap.sweep(timeout), MCU_REASSEMBLY_SLOTS);
         assert_eq!(pooled.sweep(timeout), MCU_REASSEMBLY_SLOTS);
         quiescent(&heap, &pooled);
@@ -978,13 +899,8 @@ mod in_place_tests {
                 PoolStorage::Static(_) => unreachable!("try_owned() owns"),
             };
         let placed_at = placed as *const ReassemblyPoolMcu as usize;
-        let policy = SessionPolicy::defaults();
-        let mut first =
-            in_place_reassembly(ReassemblyArena::new(PoolStorage::Static(placed)), &policy);
-        let mut second = in_place_reassembly(
-            ReassemblyArena::new(PoolStorage::try_owned().expect("the heap has room")),
-            &policy,
-        );
+        let mut first = pooled_over(PoolStorage::Static(placed));
+        let mut second = pooled_over(PoolStorage::try_owned().expect("the heap has room"));
 
         first.ingest(frag(b"p", 1, true, b"hello "), MASK, 0, |_| {
             panic!("not final")
@@ -1013,6 +929,73 @@ mod in_place_tests {
         assert_eq!(second.staging().free_count(), MCU_REASSEMBLY_SLOTS);
     }
 
+    /// A link's own buffers over the pooled arena: a message on each of the peer's two channels lies
+    /// in a slot of its own, the last fragment hands it out of its slot, a message past the slot is
+    /// dropped at its last fragment, and every slot is home after each. Turned red by an arena a
+    /// link's buffers cannot claim of one by one, or by a message past its slot that keeps it.
+    #[test]
+    fn a_links_own_buffers_are_slots_of_the_pooled_arena() {
+        use wz_session_core::driver_loop::ReassemblyDropReason;
+        use wz_session_core::face_rejoin::{FaceFragment, FaceRejoin, Rejoin};
+        use wz_session_core::reassembly_dispatch::FirstAfterGap;
+
+        type Face = FaceRejoin<MCU_REASSEMBLY_SLOTS, MCU_REASSEMBLY_SLOT_SIZE, ReassemblyArena>;
+        let mut face = Face::new(ReassemblyArena::new(
+            PoolStorage::try_owned().expect("the heap has room"),
+        ));
+        fn part(reliable: bool, sn: u64, more: bool, payload: &[u8]) -> FaceFragment<'_> {
+            let sn = wz_session_core::sn::from_wire(sn);
+            FaceFragment {
+                reliable,
+                follows: true,
+                sn,
+                after: sn - 1,
+                more,
+                priority: Priority::DEFAULT,
+                markers: None,
+                first_after_gap: FirstAfterGap::Drop,
+                payload,
+            }
+        }
+        let bound = usize::MAX;
+        for reliable in [true, false] {
+            let staged = face.fragment(part(reliable, 1, true, b"in "), bound, |_| {
+                panic!("not final")
+            });
+            assert_eq!(staged.rejoin, Rejoin::Staged);
+        }
+        assert_eq!(
+            face.staging().free_count(),
+            MCU_REASSEMBLY_SLOTS - 2,
+            "a slot for each channel"
+        );
+        for reliable in [true, false] {
+            let mut seen = None;
+            let handed = face.fragment(part(reliable, 2, false, b"a slot"), bound, |message| {
+                seen = Some((message.as_slice().as_ptr(), message.as_slice().to_vec()));
+            });
+            assert_eq!((handed.rejoin, handed.dropped), (Rejoin::Handed, None));
+            let (at, bytes) = seen.expect("completed");
+            assert_eq!(bytes, b"in a slot");
+            assert!(face.staging().slot_of(at).is_some(), "read in its slot");
+        }
+        assert_eq!(face.staging().free_count(), MCU_REASSEMBLY_SLOTS);
+
+        let whole = message(MCU_REASSEMBLY_SLOT_SIZE);
+        for (sn, more, payload) in [
+            (3, true, &whole[..]),
+            (4, true, &b"x"[..]),
+            (5, false, &b"y"[..]),
+        ] {
+            let read = face.fragment(part(true, sn, more, payload), bound, |_| {
+                panic!("past the slot, nothing is handed")
+            });
+            let dropped = (!more).then_some(ReassemblyDropReason::CapacityOverflow);
+            assert_eq!(read.dropped, dropped, "fragment {sn}");
+        }
+        assert_eq!(face.staging().free_count(), MCU_REASSEMBLY_SLOTS);
+    }
+
     /// A table handed over with a slot already out is refused at construction.
     #[test]
     #[should_panic(expected = "every slot free")]
@@ -1031,7 +1014,7 @@ mod in_place_tests {
 mod tests {
     use super::*;
     use wz_session_core::qos::Priority;
-    use wz_session_core::reassembly_dispatch::OnePeer;
+    use wz_session_core::reassembly_dispatch::{FirstAfterGap, OnePeer, PoolOverflow};
 
     const ZID: &[u8] = &[0x11; 16];
 
@@ -1044,35 +1027,6 @@ mod tests {
         assert_eq!(SESSION_CHAIN_CAP, caps::PICO_FRAG_MAX_BYTES);
         #[cfg(feature = "growing-chains")]
         assert_eq!(SESSION_CHAIN_CAP, usize::MAX);
-    }
-
-    /// A Router built in its place is the one built as a value: its bound, its free slots and its
-    /// open chains, and it reassembles as that one does.
-    #[test]
-    fn a_router_built_in_its_place_is_the_one_built_as_a_value() {
-        let policy = SessionPolicy::defaults();
-        let value = mcu_reassembly(&policy);
-        let mut place = core::mem::MaybeUninit::uninit();
-        let placed = mcu_reassembly_in(&mut place, &policy);
-        assert_eq!(placed.max_message_bytes(), value.max_message_bytes());
-        assert_eq!(placed.staging_available(), value.staging_available());
-        assert_eq!(placed.staging_available(), MCU_REASSEMBLY_SLOTS);
-        assert_eq!(placed.active_chains(), 0);
-        assert_eq!(
-            placed.ingest(frag(1, 1, b"ab"), MASK, 0, |_| panic!("not final")),
-            IngestOutcome::Begun
-        );
-        let mut delivered = false;
-        assert_eq!(
-            placed.ingest(frag(2, 0, b"cd"), MASK, 0, |message| {
-                assert_eq!(message, &b"abcd"[..]);
-                delivered = true;
-            }),
-            IngestOutcome::Reassembled
-        );
-        assert!(delivered);
-        // SAFETY: `mcu_reassembly_in` wrote the Router whole.
-        unsafe { place.assume_init_drop() };
     }
 
     /// The default-resolution (0x02, 28-bit) ring the tests compare at.
@@ -1105,7 +1059,10 @@ mod tests {
         assert_eq!(MCU_REASSEMBLY_SLOT_SIZE, 4096);
         let cfg = mcu_reassembly_config(&SessionPolicy::defaults());
         assert_eq!(cfg.per_peer_quota, 2);
+        #[cfg(not(feature = "growing-chains"))]
         assert_eq!(cfg.reassembly_timeout_ms, 500);
+        #[cfg(feature = "growing-chains")]
+        assert_eq!(cfg.reassembly_timeout_ms, u64::MAX);
     }
 
     /// What a full pool does is the session's policy, not the constructor's
@@ -1796,98 +1753,33 @@ mod tests {
         }
     }
 
-    /// A lent Router's ceiling is the build's `PICO_FRAG_MAX_BYTES`, and its chains are bounded by
-    /// the buffers its session lent: a chain past its buffer ends as one past the bound does, and
-    /// the buffer goes back for the next chain.
-    #[test]
-    fn a_lent_router_bounds_a_chain_by_its_buffer() {
-        use core::ptr::NonNull;
-        use wz_session_core::bounded::Arena;
-        use wz_session_core::reassembly_dispatch::AbortReason;
-
-        #[repr(C, align(16))]
-        struct Memory([u8; 256]);
-
-        let mut memory = Memory([0; 256]);
-        // SAFETY: the memory is aligned as an arena's spans start, 256 bytes long, used by nothing
-        // else, and outlives the arena, the table and the Router, which are dropped before it.
-        let mut arena = unsafe { Arena::over(NonNull::from(&mut memory).cast::<u8>(), 256) };
-        let cells = arena
-            .lend_byte_cells(16, LENT_CHAINS)
-            .expect("the memory holds the table");
-        let mut reasm = lent_reassembly(
-            &SessionPolicy::defaults(),
-            LentChains::over(&cells, LENT_CHAINS),
-        );
-        assert_eq!(reasm.max_message_bytes(), caps::PICO_FRAG_MAX_BYTES);
-        reasm.ingest(frag(1, 1, b"0123456789"), MASK, 0, |_| {});
-        let r = reasm.ingest(frag(2, 0, b"0123456789"), MASK, 0, |_| {
-            panic!("past the buffer, no deliver")
-        });
-        assert_eq!(r, IngestOutcome::Aborted(AbortReason::CapacityOverflow));
-        assert_eq!(reasm.staging_available(), LENT_CHAINS);
-    }
-
-    /// The lent Router built in its place is the one `lent_reassembly` returns: the same ceiling,
-    /// the same chains bounded by their buffers, a buffer held only while its chain is open, and
-    /// dropped where it lies it gives the buffer of an open chain back to the session's table.
-    #[test]
-    fn a_lent_router_built_in_place_bounds_a_chain_by_its_buffer() {
-        use core::mem::MaybeUninit;
-        use core::ptr::NonNull;
-        use wz_session_core::bounded::Arena;
-        use wz_session_core::reassembly_dispatch::AbortReason;
-
-        #[repr(C, align(16))]
-        struct Memory([u8; 256]);
-
-        let mut memory = Memory([0; 256]);
-        // SAFETY: as in `a_lent_router_bounds_a_chain_by_its_buffer`: the Router is dropped
-        // below, and the table after it, both before the memory.
-        let mut arena = unsafe { Arena::over(NonNull::from(&mut memory).cast::<u8>(), 256) };
-        let cells = arena
-            .lend_byte_cells(16, LENT_CHAINS)
-            .expect("the memory holds the table");
-        let mut place = MaybeUninit::<LentReassembly>::uninit();
-        let reasm = lent_reassembly_in(
-            &mut place,
-            &SessionPolicy::defaults(),
-            LentChains::over(&cells, LENT_CHAINS),
-        );
-        assert_eq!(reasm.max_message_bytes(), caps::PICO_FRAG_MAX_BYTES);
-        assert_eq!(reasm.staging_available(), LENT_CHAINS);
-        reasm.ingest(frag(1, 1, b"0123456789"), MASK, 0, |_| {});
-        let r = reasm.ingest(frag(2, 0, b"0123456789"), MASK, 0, |_| {
-            panic!("past the buffer, no deliver")
-        });
-        assert_eq!(r, IngestOutcome::Aborted(AbortReason::CapacityOverflow));
-        assert_eq!(reasm.staging_available(), LENT_CHAINS);
-        assert_eq!(cells.in_use(), 0, "the ended chain gave its buffer back");
-        reasm.ingest(frag(3, 1, b"0123"), MASK, 0, |_| {});
-        assert_eq!(cells.in_use(), 1, "an open chain holds one buffer");
-        // SAFETY: `lent_reassembly_in` wrote the whole Router into `place`; it is dropped once.
-        unsafe { place.assume_init_drop() };
-        assert_eq!(cells.in_use(), 0, "the buffer went back with the Router");
-    }
-
-    /// The deadline sweep — the per-tick half of the drive loop — reclaims
-    /// a chain past the MCU pool's 500 ms window.
+    /// The deadline sweep, the per-tick half of the drive loop, reclaims a best-effort chain past
+    /// the MCU pool's 500 ms window and leaves a reliable one open however late: the pool's Router,
+    /// a group's, times what a session's does. Turned red by a config of a participant's Router
+    /// that times a reliable chain (`ReassemblyConfig::of_participant`).
+    #[cfg(not(feature = "growing-chains"))]
     #[test]
     fn mcu_seam_sweep_times_out_a_stale_chain() {
         let mut reasm = mcu_reassembly(&SessionPolicy::defaults());
+        let best_effort = Fragment {
+            reliable: false,
+            ..frag(1, 1, b"partial")
+        };
+        reasm.ingest(best_effort, MASK, 0, |_| {});
         reasm.ingest(frag(1, 1, b"partial"), MASK, 0, |_| {});
-        assert_eq!(reasm.active_chains(), 1);
+        assert_eq!(reasm.active_chains(), 2);
         // The clock at 500 may be less than 500 ms past the fragment.
         assert_eq!(reasm.sweep(500), 0);
-        assert_eq!(reasm.active_chains(), 1);
+        assert_eq!(reasm.active_chains(), 2);
         assert_eq!(reasm.sweep(501), 1);
-        assert_eq!(reasm.active_chains(), 0);
+        assert_eq!(reasm.sweep(u64::MAX - 1), 0);
+        assert_eq!(reasm.active_chains(), 1, "the reliable chain");
     }
 
     /// A session's Router ends a reliable chain by its fragments alone and a best-effort one at
     /// the window: past the window the best-effort chain is swept (the CONTROL) while the reliable
     /// one opened beside it stays open and completes. Turned red by a session config that leaves
-    /// the reliable channel timed (`session_reassembly_config` without `with_untimed_reliable`).
+    /// the reliable channel timed (`mcu_reassembly_config`).
     #[cfg(not(feature = "growing-chains"))]
     #[test]
     fn a_sessions_reliable_chain_outlives_the_window_and_a_best_effort_one_does_not() {

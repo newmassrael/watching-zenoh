@@ -394,7 +394,12 @@ Actions:
 
 #### §2.4.5 Receiving → TimedOut (timer)
 
-Trigger: `reassembly_timeout_ms` elapsed since `Fragment.First`.
+Trigger: `reassembly_timeout_ms` elapsed since `Fragment.First`, for a best-effort chain
+of a participant's Router (`ReassemblyConfig::of_participant`) and for every chain of a passive
+reader's. A participant's reliable chain has no deadline: its sender was answered that the
+message left, so its last fragment, a gap, the sender's stop or the link's end alone ends it. A
+link that rejoins in its own buffers (`FaceRejoin`: an engine's link, `run_session`) has none on
+either channel.
 
 **Posture: defense-in-depth beyond upstream.** zenoh-pico has no
 per-chain timer (`_z_transport_peer_common_t` carries no deadline
@@ -697,7 +702,7 @@ cleanup paths are next-OOO arrival, `Z_FRAG_MAX_SIZE` overflow
 (both attacker-controlled or attacker-avoidable), Final
 completion, and peer disconnect. watching-zenoh's
 `reassembly_timeout_ms` (§2.4.5) caps the per-chain hold time
-at a deploy-time constant; this is **defense-in-depth** beyond
+at a deploy-time constant, for a best-effort chain (§2.4.5); this is **defense-in-depth** beyond
 upstream and is not part of the parity surface. Without the
 timer, the attack cost is `N_handshakes × per_peer_quota` slots
 held until the session leases out (`lease_seconds`, typically
