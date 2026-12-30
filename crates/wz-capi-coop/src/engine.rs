@@ -1512,11 +1512,13 @@ pub enum SessionPhase {
     Starting,
     /// Open: its links are opened, or were with the open.
     Open,
-    /// A close has begun and stopped short of closing it: a declaration or a get made now is refused
-    /// as one on a closed session, while what it declared is served and what it asked goes on
-    /// ([`Session::begin_closing`]). A close that closes it reads [`Self::Closed`] from its call.
+    /// A close has begun and the session has not ended: a declaration or a get made now is refused as
+    /// one on a closed session, while what it declared is served and what it asked goes on. A close
+    /// that stopped short leaves it so ([`Session::begin_closing`]), and one that waits for a callback
+    /// reads so while it waits, though the session is closed to its program from the call of that
+    /// close ([`Session::is_closed`]).
     Closing,
-    /// Closed.
+    /// Closed ([`Session::has_ended`]).
     Closed,
 }
 
@@ -30838,11 +30840,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(copies.collect())
     }
 
-    /// Where the session is in its life ([`SessionPhase`]): closed, closing, and otherwise as
-    /// its links' hold says. Read with no take of its lock: each word it reads moves one way.
+    /// Where the session is in its life ([`SessionPhase`]): closed once it ended
+    /// ([`Self::has_ended`]), closing from its close's beginning until then, and otherwise as its
+    /// links' hold says. Read with no take of its lock: each word it reads moves one way.
     #[cfg(feature = "session-state")]
     pub fn phase(&self) -> SessionPhase {
-        if Session::is_closed(self) {
+        if Session::has_ended(self) {
             SessionPhase::Closed
         } else if self.closing.load(Ordering::Acquire) {
             SessionPhase::Closing

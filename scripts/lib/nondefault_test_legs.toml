@@ -2928,6 +2928,10 @@
 "wz-capi-coop:tests::driven_host:::969ec4c0 listen" = ""
 "wz-capi-coop:tests::driven_host:::969ec4c0 read-team" = ""
 
+# The phase of a session whose close waits (`session-state`): closing until the session ended.
+"wz-capi-coop:tests::ended_session::a_session_whose_close_waits_reads_closed_and_has_not_ended:7e5ee120" = "wz-capi-coop|hook|tests::ended_session::a_session_whose_close_waits_reads_closed_and_has_not_ended|"
+"wz-capi-coop:tests::ended_session::a_session_whose_close_waits_reads_closed_and_has_not_ended:7e5ee120 session-state" = ""
+
 # Why an endpoint of a session is no link, asked of the session with no callback (`call-cause`): a
 # name with no address, a node that refuses, answers nothing or is full, and a port held elsewhere.
 "wz-capi-coop:tests::endpoint_facts:::0bb8c25d" = "wz-capi-coop|hook|tests::endpoint_facts::|"
