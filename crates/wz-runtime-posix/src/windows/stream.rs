@@ -47,6 +47,8 @@ use wz_session_core::policy::TcpKeepalive;
 use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::transport_refusal::LinkOpenError;
 
+use crate::windows_arith::TakenByPeer;
+
 use super::{
     bound_at, close_as, keep_from_children, last_error, name_of, open_socket, poll_readable,
     set_flag, set_nonblocking, set_option, thread_id, RawAddr, WindowsNetError,
@@ -132,6 +134,8 @@ pub struct WindowsTcpSocket {
     posted: super::Standing,
     /// The bytes the stack was handed, those of a send left standing among them: a count that wraps.
     handed: AtomicU32,
+    /// What the peer took of them.
+    taken: TakenByPeer,
 }
 
 /// A failed open of a stream socket as the stack's refusal of the link: a family the system has
@@ -198,6 +202,7 @@ impl WindowsTcpSocket {
             peer: to,
             posted: super::Standing::stream(socket),
             handed: AtomicU32::new(0),
+            taken: TakenByPeer::new(),
         };
         size_buffers(socket, buffers)?;
         set_flag(socket, ws::IPPROTO_TCP, ws::TCP_NODELAY).map_err(WindowsNetError::NoDelay)?;
@@ -265,6 +270,7 @@ impl WindowsTcpSocket {
             peer: to,
             posted: super::Standing::stream(socket),
             handed: AtomicU32::new(0),
+            taken: TakenByPeer::new(),
         };
         stated_options(socket, &to, buffers, &place)?;
         set_flag(socket, ws::IPPROTO_TCP, ws::TCP_NODELAY).map_err(WindowsNetError::NoDelay)?;
@@ -603,6 +609,7 @@ impl WindowsTcpListener {
             peer: unlearnt,
             posted: super::Standing::stream(socket),
             handed: AtomicU32::new(0),
+            taken: TakenByPeer::new(),
         });
         // A connection reset between the accept and these calls is one that gave up: nothing to
         // take, and the close is the answer its peer already has. A socket `accept` made inherits
@@ -906,14 +913,15 @@ impl StreamSocket for WindowsTcpSocket {
         })
     }
 
-    // What the stack sent less what of it is on its way: a peer whose window is shut is sent
-    // nothing more, and what probes that window is never acknowledged.
+    // What the stack sent less what of it is on its way, and less the probes of a shut window, which the
+    // stack counts sent though the peer takes none. What is held is read off the stack's own count: more
+    // than is left would name a count the peer never comes to.
     fn peer_counts(&self) -> Option<wz_runtime_coop::session_drive::PeerCounts> {
         self.tcp_info().map(|info| {
-            let acked = (info.BytesOut as u32).wrapping_sub(info.BytesInFlight);
-            let held = self.handed.load(Ordering::Relaxed).wrapping_sub(acked);
+            let sent = (info.BytesOut as u32).wrapping_sub(info.BytesInFlight);
+            let held = self.handed.load(Ordering::Relaxed).wrapping_sub(sent);
             wz_runtime_coop::session_drive::PeerCounts {
-                acked,
+                acked: self.taken.of(sent, info.SndWnd == 0),
                 came: info.BytesIn as u32,
                 // The stack's count may hold what it sent twice, and be ahead of what it was handed.
                 held: if held > i32::MAX as u32 { 0 } else { held },
