@@ -78,6 +78,12 @@ pub enum LinkCauseKind {
     /// longer than its room, one or a priority the session did not agree to, or a number that leaves
     /// frames of the reliable channel out.
     Protocol = 18,
+    /// The peer opened and its last answer to the handshake did not come: this side read a message of a
+    /// session that stands where that answer was due, and ended the link.
+    AnswerLost = 19,
+    /// The peer held a session of a node before this one at this node's address, and passed over what
+    /// opens a new one: this side read a message of that session, and its Close ended it.
+    OldSession = 20,
     /// A call's: the system or the memory provided had no room.
     NoMemory = 64,
     /// A call's: a link or a group that stands had no room to send within the wait.
@@ -97,13 +103,18 @@ pub enum LinkCauseKind {
     TooLong = 71,
     /// A call's, and an endpoint's: no random bytes were given to open a session or a link with.
     NoEntropy = 72,
+    /// A call's: what the program stated, in its config, the config's document or the options of a call,
+    /// is none this build or the open takes.
+    Config = 73,
+    /// A call's: a file the program named could not be read, or is empty where it may not be.
+    File = 74,
     /// Another failure; its number says which.
     Other = 255,
 }
 
 impl LinkCauseKind {
     /// Every kind, in the order of their numbers.
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 33] = [
         Self::Unstated,
         Self::Refused,
         Self::Reset,
@@ -123,6 +134,8 @@ impl LinkCauseKind {
         Self::Endpoint,
         Self::NoSocket,
         Self::Protocol,
+        Self::AnswerLost,
+        Self::OldSession,
         Self::NoMemory,
         Self::SendRoom,
         Self::PendingLimit,
@@ -132,6 +145,8 @@ impl LinkCauseKind {
         Self::NoThread,
         Self::TooLong,
         Self::NoEntropy,
+        Self::Config,
+        Self::File,
         Self::Other,
     ];
 
@@ -162,6 +177,8 @@ impl LinkCauseKind {
             16 => Self::Endpoint,
             17 => Self::NoSocket,
             18 => Self::Protocol,
+            19 => Self::AnswerLost,
+            20 => Self::OldSession,
             64 => Self::NoMemory,
             65 => Self::SendRoom,
             66 => Self::PendingLimit,
@@ -171,6 +188,8 @@ impl LinkCauseKind {
             70 => Self::NoThread,
             71 => Self::TooLong,
             72 => Self::NoEntropy,
+            73 => Self::Config,
+            74 => Self::File,
             255 => Self::Other,
             _ => return None,
         })
@@ -188,7 +207,9 @@ impl LinkCauseKind {
                 | Self::PeerRefused
                 | Self::AnswerRefused
                 | Self::Endpoint
-                | Self::Protocol,
+                | Self::Protocol
+                | Self::AnswerLost
+                | Self::OldSession,
             ) => None,
             Some(kind) if code < 64 || code == Self::Other.code() => Some(kind),
             _ => None,
@@ -217,6 +238,8 @@ impl LinkCauseKind {
             Self::Endpoint => "no endpoint of this build",
             Self::NoSocket => "no socket",
             Self::Protocol => "ended over what the peer sent",
+            Self::AnswerLost => "the peer's last answer did not come",
+            Self::OldSession => "the peer held an earlier session of this address",
             Self::NoMemory => "no memory",
             Self::SendRoom => "no room to send",
             Self::PendingLimit => "too many gets waiting",
@@ -226,6 +249,8 @@ impl LinkCauseKind {
             Self::NoThread => "no thread",
             Self::TooLong => "too long",
             Self::NoEntropy => "no random bytes",
+            Self::Config => "stated what is not taken",
+            Self::File => "a file is not read",
             Self::Other => "other",
         }
     }
@@ -381,13 +406,13 @@ mod tests {
     /// Turned red by a kind renumbered.
     #[test]
     fn each_kind_keeps_the_abis_number() {
-        let codes = (0..=18).chain(64..=72).chain([255u8]);
+        let codes = (0..=20).chain(64..=74).chain([255u8]);
         assert_eq!(codes.clone().count(), LinkCauseKind::ALL.len());
         for (kind, code) in LinkCauseKind::ALL.into_iter().zip(codes) {
             assert_eq!(kind.code(), code);
             assert_eq!(LinkCauseKind::from_code(code), Some(kind));
         }
-        for none in [19, 63, 73, 127, 128, 254] {
+        for none in [21, 63, 75, 127, 128, 254] {
             assert_eq!(LinkCauseKind::from_code(none), None, "{none}");
         }
         assert!(!LinkCause::UNSTATED.is_stated());
