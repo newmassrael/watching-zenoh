@@ -284,7 +284,7 @@ pub unsafe extern "C" fn zext_transport_new(
         // the transport names by the calling thread's word: the cooperative engine's sessions
         // alone. The single-threaded arm names it only where a session may be driven so.
         #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
-        let thread: Option<fn() -> usize> = Some(wz_platform::os::current_word);
+        let thread: Option<fn() -> usize> = Some(crate::drive_mode::calling_word);
         #[cfg(not(any(feature = "multi-thread", feature = "config-drive")))]
         let thread = None;
         let transport = program_port::transport(calls, facts, thread);
