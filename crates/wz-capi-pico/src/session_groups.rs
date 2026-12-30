@@ -245,6 +245,12 @@ impl StatedGroups {
         Ok(())
     }
 
+    /// Whether a row more is refused for the rows held, whatever the heap has.
+    #[cfg(feature = "config-document")]
+    pub(crate) fn is_full(&self) -> bool {
+        self.rows.len() >= GROUP_ROWS
+    }
+
     /// The rows, in their order.
     pub(crate) fn rows(&self) -> &[GroupRow] {
         &self.rows
