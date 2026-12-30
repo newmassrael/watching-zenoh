@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The release commit moves once more, for two defects a Windows program meets.
+
+A session that only joins a group laid the slots its peers share over the stores of the unsent replies, by at most 4,080 bytes: the walk that lays the links' buffers asked how many faces the session counts, and the placing that moves them asked how many sets of face tables. On Windows those stores wait uncommitted, so the first row a peer declared ended the program. The DLL for 32-bit Windows did not link, for want of the compiler's helpers that shift a 64-bit integer. Nothing else enters.
+'''
+changes = '''
+- One answer, of the session's rows, says whether the links' buffers lie right past the peers' pools; the walk, the placing and what an open leaves waiting ask it.
+- The runtime the package brings for MSVC defines the three 64-bit shifts an x86 Windows DLL calls, and the packager names them.
+'''
+verification = '''
+- With the reserved pages closed to reads and writes until they are committed, as on Windows, the C ABI's tests of the delivered form ended by a signal before the repair; after it all 1,850 pass, and all 3,130 of the engine's.
+- A plan of a session that joins a group alone lays its buffers right past its pools at every start of the arena in a page; the test's older shape, of many faces, holds as before.
+- The Linux tests of the delivered forms pass at the repair, the engine's with threads and with one, and the C ABI's with one. The package built for 32-bit Windows passes its own programs, one of which ended by an access violation before the repair; the 64-bit one had not ended as this was written.
+- The three shifts answer as the compiler's own over the counts zero to 255, on a 32-bit Linux; the x86 DLL of both forms links, where it did not.
+'''
+carry = '''
+- A blocking put beside a full group and a full link waits its limit twice; the repair lands after this.
+- A session whose open returned before its links may bring its first link up one wait of the reader late; no call that meets it is known.
+'''
