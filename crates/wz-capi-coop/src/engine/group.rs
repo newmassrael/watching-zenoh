@@ -5898,24 +5898,41 @@ impl<
         }
     }
 
-    /// Whether what no node said again by the end of its lease ends now
-    /// (`MulticastDispatcher::takes_overdue`). Under the session's lock.
+    /// Whether a node had till now to say again what it declares, and, where one had, whether the
+    /// group is to be asked now as well (`MulticastDispatcher::takes_overdue`). Under the session's
+    /// lock.
     #[cfg(feature = "liveliness")]
-    pub(super) fn takes_overdue(&self) -> bool {
-        self.member_table().is_some_and(MemberTable::takes_overdue)
+    pub(super) fn takes_overdue(&self) -> Option<bool> {
+        self.member_table()?.takes_overdue()
     }
 
-    /// The tag of the first member past the one tagged `after` whose node is still waited for to say
-    /// what it declares, and ends what it does not (`MulticastDispatcher::next_waited`). Under the
-    /// session's lock.
+    /// The tag of the first member past the one tagged `after` whose node did not answer in the time
+    /// it had, and whether what it said under no name of its own ends
+    /// (`MulticastDispatcher::next_overdue`). Under the session's lock.
     #[cfg(feature = "liveliness")]
     #[cold]
-    pub(super) fn next_waited(&self, after: u64) -> Option<u64> {
+    pub(super) fn next_overdue(&self, after: u64) -> Option<(u64, bool)> {
         // A tag is its row counted from one, so the row past it is the tag itself.
-        member_tag(
-            self.member_table()?
-                .next_waited(usize::try_from(after).ok()?)?,
-        )
+        let past = usize::try_from(after).ok()?;
+        let (row, ends) = self.member_table()?.next_overdue(past)?;
+        Some((member_tag(row)?, ends))
+    }
+
+    /// Whether the member the JOIN heard last admitted goes on in the life it was let go of in
+    /// (`MulticastDispatcher::goes_on`). Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn goes_on(&self) -> bool {
+        self.member_table().is_some_and(MemberTable::goes_on)
+    }
+
+    /// Whether the member tagged `sender` may have gone on where it is read as one that began again
+    /// (`MulticastDispatcher::doubted_at`). Under the session's lock.
+    #[cfg(feature = "liveliness")]
+    #[cold]
+    pub(super) fn is_doubted(&self, sender: u64) -> bool {
+        member_row(sender)
+            .zip(self.member_table())
+            .is_some_and(|(row, table)| table.doubted_at(row))
     }
 
     /// Whether what the member whose records are handed under the tag `sender` says in answer to an
