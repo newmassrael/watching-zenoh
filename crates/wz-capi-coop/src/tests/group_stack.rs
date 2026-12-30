@@ -47,8 +47,6 @@ pub(super) struct Network {
     pub(super) moved: Mutex<Vec<u8>>,
     /// The members whose stacks have no room for the next JOIN they send, each once per JOIN.
     pub(super) no_room: Mutex<Vec<u8>>,
-    /// The members whose stacks take no datagram, as a socket whose send buffer is full.
-    pub(super) full: Mutex<Vec<u8>>,
     /// How many of the joins the stacks are asked next they refuse.
     pub(super) refusals: AtomicUsize,
     /// How many times a member's stack was told to leave the group.
@@ -97,16 +95,7 @@ impl Network {
     }
 
     /// Have `member`'s stack say its group's link takes datagrams again.
-    #[cfg(any(
-        feature = "threads",
-        all(
-            feature = "liveliness",
-            feature = "multicast-beside-unicast",
-            feature = "query",
-            feature = "queryable",
-            wz_owes_answers
-        )
-    ))]
+    #[cfg(feature = "threads")]
     pub(super) fn writable(&self, member: u8) {
         let held: Vec<_> = self
             .joined
@@ -251,9 +240,6 @@ impl AppPort for MemberStack {
     }
 
     fn send(&self, _link: LinkHandle, bytes: &[u8]) -> ProgramSend {
-        if self.network.full.lock().unwrap().contains(&self.member) {
-            return ProgramSend::WouldBlock;
-        }
         // A beacon is sent alone in its datagram; the low five bits of a header are its id.
         if bytes
             .first()
@@ -731,13 +717,6 @@ impl Turns {
             feature = "multicast-send-hold",
             feature = "push",
             any(feature = "listen", feature = "threads")
-        ),
-        all(
-            feature = "liveliness",
-            feature = "multicast-beside-unicast",
-            feature = "query",
-            feature = "queryable",
-            wz_owes_answers
         )
     ))]
     pub(super) fn now_us(&self) -> u64 {

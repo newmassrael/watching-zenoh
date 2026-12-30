@@ -332,9 +332,8 @@ unsafe impl Sync for OwesMark {}
 /// How many Finals of refused Requests a face's mark keeps while its link or group has no room
 /// for them, or another send holds its send place (docs/design/reader-stops-for-room.md, section
 /// "The bounds"). A link's read stops once it keeps one (`Session::reads_stop_for_room`), so a
-/// link keeps one, or one a link that joined its face. A group's read stops at the next Request once
-/// all are taken, for the session's wait for room at most (`Session::group_leaves_request`), and past
-/// that wait its congestion drops them as it drops a reply.
+/// link keeps one, or one a link that joined its face: a group's read never stops for room, and
+/// past these its congestion drops them as it drops a reply.
 #[cfg(wz_owes_answers)]
 pub(super) const REFUSED_FINALS: usize = 4;
 
@@ -745,15 +744,6 @@ impl Debts {
     #[inline(always)]
     pub(super) fn holds_final(self) -> bool {
         self.0 & FINAL != 0
-    }
-
-    /// Whether each place for a refused Request's Final was taken ([`REFUSED_FINALS`]): one refused
-    /// past them has none.
-    #[cfg(all(wz_owes_answers, feature = "group"))]
-    #[inline(always)]
-    pub(super) fn finals_full(self) -> bool {
-        let kept = ring_at(self.0, TAIL_SHIFT).wrapping_sub(ring_at(self.0, HEAD_SHIFT));
-        kept & RING_BITS == REFUSED_FINALS
     }
 
     /// Whether the read may have kept Requests of the face's link ([`OwesMark::keep_requests`]).
