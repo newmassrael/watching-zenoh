@@ -14497,7 +14497,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.owner_steps[1].fetch_add(1, Ordering::Release);
             // Let go of by a stop the turn made on this thread: the set holds it no more.
             if self.owns_now(owned.at, member, run) {
-                if owned.is_of(link()) && claims.iter().any(|claim| self.keeps_owned(claim, on)) {
+                if owned.still_of(link(), set)
+                    && claims.iter().any(|claim| self.keeps_owned(claim, on))
+                {
                     pending |= Self::owner_waits_on(face, owned, on, base, set);
                 } else {
                     gone.lend(owned.at);

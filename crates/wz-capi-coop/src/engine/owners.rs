@@ -703,6 +703,20 @@ impl Owned {
         self.on.is_some()
     }
 
+    /// Whether the set's hold is of the link of generation `link`, the face's now, asked as a turn of
+    /// the face ends: a hold of the link that turn ended is let go of by `set` here. A send may keep
+    /// that link's socket open for a while yet, and a set finds an ended one ready at every wait: the
+    /// owner, which holds the face no more, would ask again and again with nothing to turn. No socket
+    /// opened since has its number in the set, which the owner held nothing by in between.
+    pub(crate) fn still_of(&mut self, link: u16, set: &AnySet) -> bool {
+        if self.link != link {
+            if let Some(on) = self.on.take() {
+                set.let_go(on);
+            }
+        }
+        self.on.is_some()
+    }
+
     /// Hold the link no more: the socket the set held was closed and another has its number.
     #[cfg(feature = "group")]
     pub(crate) fn forget(&mut self) {

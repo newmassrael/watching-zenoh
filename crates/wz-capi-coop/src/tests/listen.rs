@@ -700,6 +700,109 @@ fn a_link_past_the_count_its_address_states_never_comes_up() {
     });
 }
 
+/// The link an owner's turn found ended is let go of by the owner's set in that turn, so the owner is
+/// woken for the end once: the set here finds each link it holds ready at every wait, as a host's does
+/// an ended one whose socket a send still keeps open. CONTROL: the set holds the link while it is up,
+/// and the turn gave the face back. Turned red by a turn that only forgets the link its set holds
+/// (`Owned::is_of`): every wait after it ends at once. Run under each seed of `SEEDS`.
+#[cfg(wz_owners)]
+#[test]
+fn an_owner_asks_once_for_a_link_that_ended() {
+    use crate::engine::owners::{Owned, OwnedRun, PooledSession, RowOwner};
+    use wz_runtime_coop::session_drive::{AnySet, ReadySet, WaitOn};
+    use wz_session_core::policy::ConcurrentReads;
+
+    const MEMBER: usize = 0;
+    // No read task was started, so the session's run of them is its first.
+    const RUN: usize = 0;
+    /// The one listened row a link is taken into first.
+    const AT: usize = 0;
+    /// The waits an owner that asks without end is given.
+    const ENOUGH: usize = 8;
+
+    /// The links held, each found ready at every wait.
+    struct AlwaysReady(Mutex<Vec<(WaitOn, usize)>>);
+    impl ReadySet for AlwaysReady {
+        fn hold(&self, on: WaitOn, key: usize, _room: bool) -> bool {
+            let mut held = self.0.lock().unwrap();
+            held.retain(|(of, _)| *of != on);
+            held.push((on, key));
+            true
+        }
+        fn let_go(&self, on: WaitOn) {
+            self.0.lock().unwrap().retain(|(of, _)| *of != on);
+        }
+        fn wake(&self) {}
+        fn wait(&self, keys: &mut [usize], _timeout_ms: u32) -> usize {
+            let held = self.0.lock().unwrap();
+            let found = keys.iter_mut().zip(held.iter());
+            found.map(|(into, (_, key))| *into = *key).count()
+        }
+    }
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| config.max_faces = 3,
+            |config| {
+                let mut policy = crate::engine::resolve_policy(config);
+                policy
+                    .select_concurrent_reads(ConcurrentReads::On)
+                    .expect("a build carrying concurrent-reads admits it on");
+                policy
+            },
+        );
+        let listener = sim.hand(listener);
+        let peer = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("CONTROL: the face up", || listener.faces_up() == 1);
+        sim.turns_to_rest();
+        PooledSession::owners(&*listener).give(AT, RowOwner::new(MEMBER, RUN));
+        let set = AnySet::new(AlwaysReady(Mutex::default()));
+        let mut mine = OwnedRun {
+            faces: vec![Owned {
+                at: AT,
+                on: None,
+                link: 0,
+                room: false,
+                owed: true,
+            }],
+            ..OwnedRun::default()
+        };
+        // A turn, and what the pool does of the faces it gave back (`OwnerPool::leave`).
+        let mut turn = |came: &[usize]| {
+            let pass = PooledSession::own_pass(&*listener, MEMBER, RUN, 0, &mut mine, came, &set);
+            assert!(pass.wait_ms.is_some(), "the run goes on (seed {seed:#x})");
+            mine.faces.retain(|owned| {
+                let gone = pass.gone.holds(owned.at);
+                if let Some(on) = owned.on.filter(|_| gone) {
+                    set.let_go(on);
+                }
+                !gone
+            });
+            mine.faces.len()
+        };
+        let mut keys = [0usize; 2];
+        for _ in 0..2 {
+            assert_eq!(turn(&[]), 1, "CONTROL: the face stays (seed {seed:#x})");
+            assert_eq!(set.wait(&mut keys, 0), 1, "CONTROL: held (seed {seed:#x})");
+        }
+        drop(peer);
+        let mut asked = 0;
+        while asked < ENOUGH {
+            let found = set.wait(&mut keys, 0);
+            if found == 0 {
+                break;
+            }
+            asked += 1;
+            let left = turn(&keys[..found]);
+            assert_eq!(left, 0, "CONTROL: the turn took the end (seed {seed:#x})");
+        }
+        assert_eq!(asked, 1, "seed {seed:#x}: waits the ended link ended");
+    });
+}
+
 /// The open refuses a count of links past what the session holds, and one stated for an endpoint it
 /// dials, before anything is bound or dialled. The CONTROL is a count of all it holds. Turned red by
 /// a count judged against no bound, or one an open keeps for a link no port takes
