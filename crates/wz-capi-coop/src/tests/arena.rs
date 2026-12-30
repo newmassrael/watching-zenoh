@@ -3856,7 +3856,7 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
         plan.lay_program_rows(wz_session_core::app_link_table::QueueRows::of(2, 1, queue));
     }
     #[cfg(wz_queues_parted)]
-    plan.lay_program_queues(0);
+    plan.lay_program_queues();
     plan.settled()
         .expect("the build's limits lay the admission's and the faces' places out");
     let laid = plan.rows().count();
