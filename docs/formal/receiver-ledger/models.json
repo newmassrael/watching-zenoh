@@ -1,0 +1,216 @@
+{
+  "v": 1,
+  "models": [
+    {
+      "module": "ReceiverLedger",
+      "decision": "the one account a sender keeps of its receivers, one on a link and several in a group: how the receivers divide their buffers among those that send to them, and how long one that does not keep up holds them: a design, of which no build holds any code; docs/formal/receiver-ledger/README.md",
+      "parts": {
+        "Divide": "TRUE",
+        "KeepFloor": "TRUE",
+        "Retell": "TRUE",
+        "LeaveBehind": "TRUE",
+        "MarkStands": "TRUE",
+        "LeaseEnds": "TRUE",
+        "LeaseOnly": "TRUE"
+      },
+      "progress": [
+        "AllWritten",
+        "WrittenOnceRead",
+        "Back"
+      ],
+      "runs": [
+        {
+          "config": "ReceiverLedger.cfg",
+          "expect": "holds",
+          "states": 35251
+        },
+        {
+          "config": "ReceiverLedger_no_loss.cfg",
+          "expect": "holds",
+          "states": 23967
+        },
+        {
+          "config": "ReceiverLedger_live.cfg",
+          "expect": "holds",
+          "states": 33830
+        },
+        {
+          "config": "ReceiverLedger_live_two.cfg",
+          "expect": "holds",
+          "states": 74023
+        },
+        {
+          "config": "ReceiverLedger_link.cfg",
+          "expect": "holds",
+          "states": 2286
+        },
+        {
+          "config": "ReceiverLedger_link_stream.cfg",
+          "expect": "holds",
+          "states": 518
+        },
+        {
+          "config": "ReceiverLedger_links_of_one.cfg",
+          "expect": "holds",
+          "states": 122509
+        },
+        {
+          "config": "ReceiverLedger_count.cfg",
+          "expect": "holds",
+          "states": 280442
+        },
+        {
+          "config": "ReceiverLedger_count_live.cfg",
+          "expect": "holds",
+          "states": 26531
+        },
+        {
+          "config": "ReceiverLedger_refuse.cfg",
+          "expect": "holds",
+          "states": 21181
+        },
+        {
+          "config": "ReceiverLedger_in_time.cfg",
+          "expect": "holds",
+          "states": 1495
+        },
+        {
+          "config": "ReceiverLedger_in_time_no_wait.cfg",
+          "expect": "violates",
+          "invariant": "LosesNothing",
+          "against": "a wait longer than the reader is late"
+        },
+        {
+          "config": "ReceiverLedger_later.cfg",
+          "expect": "holds",
+          "states": 90508
+        },
+        {
+          "config": "ReceiverLedger_later_no_wait.cfg",
+          "expect": "holds",
+          "states": 23131
+        },
+        {
+          "config": "ReceiverLedger_later_is_left.cfg",
+          "expect": "violates",
+          "invariant": "HealthyKept",
+          "against": "a healthy reader late by less than the wait"
+        },
+        {
+          "config": "ReceiverLedger_later_backlog.cfg",
+          "expect": "violates",
+          "invariant": "LosesNothing",
+          "against": "a buffer of Pace * Late + Lane"
+        },
+        {
+          "config": "ReceiverLedger_later_no_wait_short.cfg",
+          "expect": "violates",
+          "invariant": "LosesNothing",
+          "against": "a buffer of what comes to be written while the reader is late"
+        },
+        {
+          "config": "ReceiverLedger_past_of_each.cfg",
+          "expect": "violates",
+          "invariant": "LostWithinPastOfEach",
+          "against": "LostWithinPast, which sums the senders"
+        },
+        {
+          "config": "ReceiverLedger_late_at_the_wait.cfg",
+          "expect": "violates",
+          "invariant": "HealthyKept",
+          "against": "a healthy reader late by less than the wait"
+        },
+        {
+          "config": "ReceiverLedger_loss_at_the_wait.cfg",
+          "expect": "violates",
+          "invariant": "HealthyKept",
+          "against": "a wait longer than (Losses + 1) * Late + Losses * AskEvery"
+        },
+        {
+          "config": "ReceiverLedger_skip_loses.cfg",
+          "expect": "violates",
+          "invariant": "LosesNothing",
+          "against": "Refuse, or Alone with one receiver"
+        },
+        {
+          "config": "ReceiverLedger_refuse_held.cfg",
+          "expect": "violates",
+          "property": "AllWritten",
+          "against": "Refuse = FALSE"
+        },
+        {
+          "config": "ReceiverLedger_live_without_fairness.cfg",
+          "expect": "violates",
+          "property": "AllWritten",
+          "against": "the fairness of LiveSpec"
+        },
+        {
+          "config": "ReceiverLedger_without_divide.cfg",
+          "expect": "violates",
+          "invariant": "LossOnlyBehind",
+          "without": "Divide"
+        },
+        {
+          "config": "ReceiverLedger_without_divide_past.cfg",
+          "expect": "violates",
+          "invariant": "LostWithinPast",
+          "without": "Divide"
+        },
+        {
+          "config": "ReceiverLedger_without_divide_fits.cfg",
+          "expect": "violates",
+          "invariant": "Fits",
+          "without": "Divide"
+        },
+        {
+          "config": "ReceiverLedger_without_floor.cfg",
+          "expect": "violates",
+          "invariant": "HealthyKept",
+          "without": "KeepFloor"
+        },
+        {
+          "config": "ReceiverLedger_without_floor_crossed.cfg",
+          "expect": "violates",
+          "invariant": "NotCrossed",
+          "without": "KeepFloor"
+        },
+        {
+          "config": "ReceiverLedger_without_retell.cfg",
+          "expect": "violates",
+          "invariant": "HealthyKept",
+          "without": "Retell"
+        },
+        {
+          "config": "ReceiverLedger_live_without_retell.cfg",
+          "expect": "violates",
+          "property": "Back",
+          "without": "Retell"
+        },
+        {
+          "config": "ReceiverLedger_live_without_leave.cfg",
+          "expect": "violates",
+          "property": "AllWritten",
+          "without": "LeaveBehind"
+        },
+        {
+          "config": "ReceiverLedger_without_mark.cfg",
+          "expect": "violates",
+          "invariant": "StandsOnce",
+          "without": "MarkStands"
+        },
+        {
+          "config": "ReceiverLedger_without_lease.cfg",
+          "expect": "violates",
+          "property": "WrittenOnceRead",
+          "without": "LeaseEnds"
+        },
+        {
+          "config": "ReceiverLedger_ended_by_the_wait.cfg",
+          "expect": "violates",
+          "property": "Back",
+          "without": "LeaseOnly"
+        }
+      ]
+    }
+  ]
+}
