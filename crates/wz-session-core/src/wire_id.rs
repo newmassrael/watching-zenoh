@@ -213,7 +213,9 @@ impl NarrowRequests {
     /// The id after the last one given, of those `taken` does not say are kept back, by a pending
     /// get or by an answer still to come; `None` once each is.
     pub fn next(&mut self, taken: impl Fn(RequestId) -> bool) -> Option<u16> {
-        (0..=self.mask).find_map(|_| {
+        // Counted up to the size, not through its highest id: a closed range's last step is laid out
+        // apart, and `taken`, a walk of the session's gets, with it.
+        (0..u32::from(self.mask).saturating_add(1)).find_map(|_| {
             self.last = self.last.wrapping_add(1) & self.mask;
             // An id whose row's bits are zero names no row ([`request_word`]), so none is given.
             let names_a_row = self.last & REQUEST_ROW_MASK as u16 != 0;
