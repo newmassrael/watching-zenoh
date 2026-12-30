@@ -5249,7 +5249,27 @@ impl Sim {
 
     /// Have each stand-in made from here on hold `ids`, as its handshake announces: a node of the
     /// deployment that names keys by them, and not a stock one.
-    #[cfg(feature = "shared-key-ids")]
+    #[cfg(all(
+        feature = "shared-key-ids",
+        any(
+            wz_push_runs,
+            all(
+                feature = "listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "threads"
+            ),
+            all(
+                feature = "push",
+                feature = "listen",
+                feature = "declare",
+                any(
+                    not(wz_told_at_once),
+                    all(feature = "query", feature = "queryable", feature = "liveliness-get")
+                )
+            )
+        )
+    ))]
     pub(super) fn stand_ins_hold(&self, ids: wz_session_core::shared_key_ids::KeyIds) {
         WORLD.with(|world| *world.dictionary.borrow_mut() = Some(ids));
     }
@@ -8660,6 +8680,13 @@ impl HandedSession {
             feature = "query",
             feature = "queryable",
             feature = "threads"
+        ),
+        all(
+            wz_owes_answers,
+            feature = "push",
+            feature = "listen",
+            feature = "query",
+            feature = "link-facts"
         ),
         all(
             feature = "gossip",

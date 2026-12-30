@@ -1323,6 +1323,13 @@ pub trait LinkWaits: Send + Sync {
         write();
     }
 
+    /// The datagrams the session's links lost since this was last asked, each made on a thread the
+    /// program may not be called on for its link, which does not keep it: counted anew from here.
+    /// The provided form calls no program.
+    fn take_sends_not_made(&self) -> u32 {
+        0
+    }
+
     /// A readiness set of this stack's, made for one thread that owns some of a session's links
     /// and waits on them alone ([`ReadySet`]): each link registered once, for as long as the
     /// thread owns it, rather than gathered into a wait at every pass. `None` for a stack that
@@ -4408,6 +4415,22 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     ) -> Result<crate::group_transport::GroupHalves<Self::Group>, LinkOpenError> {
         let _ = carrier;
         self.open_group(endpoint, group, options, joined)
+    }
+
+    /// Name in `group` the interface it is joined on, where its endpoint leaves it to the joiner
+    /// ([`GroupJoiner::choose_interface`](crate::group_transport::GroupJoiner::choose_interface)),
+    /// by the stack a link stated to ride `carrier` rides (`link-settings`): whether one was named.
+    /// The provided form names none; a stack that wraps another asks that one.
+    #[cfg(feature = "alloc")]
+    fn choose_group_interface(
+        &self,
+        group: &mut wz_session_core::group_locator::UdpGroup,
+        #[cfg(feature = "link-settings")] carrier: wz_session_core::link_settings::LinkCarrier,
+    ) -> bool {
+        #[cfg(feature = "link-settings")]
+        let _ = carrier;
+        let _ = group;
+        false
     }
 
     /// By what the groups these links join are told apart on a port they share
@@ -9371,7 +9394,7 @@ mod wake_budget_tests {
             over(link, |SessionPump { record, peer, .. }| {
                 let past_ms = START_US / 1_000 + record.session.actions().adopted_lease_ms() + 1;
                 if hears {
-                    record.hear_unread(past_ms, false);
+                    record.hear_unread(past_ms);
                 }
                 let rx = PumpRx {
                     session: &mut record.session,
@@ -9441,7 +9464,7 @@ mod wake_budget_tests {
                         "a lease with time left"
                     );
                     let mut judge = |at_ms: u64| {
-                        record.hear_unread(at_ms, false);
+                        record.hear_unread(at_ms);
                         let rx = PumpRx {
                             session: &mut record.session,
                             transport: &mut record.transport,
@@ -9822,6 +9845,28 @@ pub(crate) mod listen_row_tests {
         ) -> Result<Self::Listener, LinkOpenError> {
             Err(answer(endpoint, row))
         }
+    }
+
+    /// What a stand-in names the interface a group's endpoint leaves open.
+    pub(crate) fn names_beside(group: &mut wz_session_core::group_locator::UdpGroup) -> bool {
+        group.name_iface("beside0")
+    }
+
+    /// The interface a group's endpoint leaves open is named by the stack beside `links`, whose
+    /// stand-in names it with [`names_beside`].
+    pub(crate) fn the_stack_beside_names_the_interface(links: &impl SessionLinks) {
+        let mut group = wz_session_core::group_locator::parse_group_locator(
+            "udp/239.1.2.3:7447#iface=auto",
+            wz_session_core::group_locator::PairRule::OF_THE_BUILD,
+        )
+        .expect("a group");
+        let group = group.udp_mut().expect("a UDP group");
+        assert!(links.choose_group_interface(
+            group,
+            #[cfg(feature = "link-settings")]
+            wz_session_core::link_settings::LinkCarrier::Config,
+        ));
+        assert_eq!(group.iface(), Some("beside0"));
     }
 
     /// The stack beside `links` is handed the endpoint's text and its row, and neither for a port

@@ -141,7 +141,14 @@ pub(crate) fn checked(endpoint: &str, side: Side) -> Result<Checked<'_>, crate::
         return Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN);
     }
     if streams || matches!(view.scheme, Scheme::Ws | Scheme::Udp) {
-        address_judged(view, side)?;
+        let port_zero = matches!(
+            side,
+            Side::Listen {
+                port_zero: true,
+                ..
+            }
+        );
+        address_judged(view, side, port_zero)?;
     }
     let timeout_ms = stated_timeout(view.scheme, row.written())?;
     // A program that reads the session itself never gets its thread back of a read with no end, and
@@ -164,8 +171,9 @@ pub(crate) fn checked(endpoint: &str, side: Side) -> Result<Checked<'_>, crate::
 ///
 /// One pico's validators refuse, with no host or no port, names no link:
 /// `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` (`vendor/zenoh-pico/src/link/link.c` @
-/// `ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;`), a port of 0 among them, which a listen locator
-/// takes under `listen-port-zero` on ([`Side::Listen`]).
+/// `ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;`), a port of 0 among them but where `port_zero`
+/// holds: a listen locator's under `listen-port-zero` on ([`Side::Listen`]), and a group's the
+/// program's stack gives ([`group_judged`]).
 ///
 /// A host that is neither an address nor a name passes them, and pico answers what its resolver's
 /// refusal comes to on the link of the scheme: `_Z_ERR_GENERIC` where the link is made over the
@@ -180,17 +188,14 @@ pub(crate) fn checked(endpoint: &str, side: Side) -> Result<Checked<'_>, crate::
 /// links' to answer: the cell `z_open 0 scene-unresolved-host`.
 // Out of line: a unicast endpoint and a group's are judged by it.
 #[inline(never)]
-fn address_judged(view: &EndpointView<'_>, side: Side) -> Result<(), crate::result::ZResult> {
+fn address_judged(
+    view: &EndpointView<'_>,
+    side: Side,
+    port_zero: bool,
+) -> Result<(), crate::result::ZResult> {
     use crate::result::{
         Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN, Z_ERR_GENERIC, Z_ERR_TRANSPORT_OPEN_FAILED,
     };
-    let port_zero = matches!(
-        side,
-        Side::Listen {
-            port_zero: true,
-            ..
-        }
-    );
     let Some((host, ..)) = view
         .address_parts()
         .filter(|(_, _, port)| *port != 0 || port_zero)
@@ -212,12 +217,55 @@ fn address_judged(view: &EndpointView<'_>, side: Side) -> Result<(), crate::resu
 /// does (`vendor/zenoh-pico/src/link/multicast/udp.c` @
 /// `z_result_t ret = _z_udp_unicast_address_valid(&endpoint->_locator._address);`), so it is judged
 /// as a `udp/` dial's. A `reth/` group has no host.
-pub(crate) fn group_judged(endpoint: &str) -> Result<(), crate::result::ZResult> {
+///
+/// Over the program's transport (`programs`) a port of 0 is one the program's stack gives the group,
+/// where pico's link has none to ask for.
+#[cfg(feature = "multicast-transport")]
+pub(crate) fn group_judged(endpoint: &str, programs: bool) -> Result<(), crate::result::ZResult> {
     let view = &read_endpoint(endpoint);
     if view.scheme != Scheme::Udp {
         return Ok(());
     }
-    address_judged(view, Side::Dial)
+    address_judged(view, Side::Dial, programs)
+}
+
+/// Why a scout asks nobody at `locator`, which the reader of a scout's locator `refused`
+/// (`wz_session_core::group_locator::read_udp_endpoint`), as the code `z_open` answers for an
+/// endpoint of the text: no locator, or one whose metadata or config does not read, is
+/// `_Z_ERR_CONFIG_LOCATOR_INVALID`; another scheme names no link a scout asks by; and the address is
+/// judged as a `udp/` dial's ([`address_judged`]). One that passes is a host to look up, which a
+/// scout does not: it names no node now, and is told as a link that did not open.
+#[cfg(any(feature = "scout", feature = "scout-mcu"))]
+#[cold]
+#[inline(never)]
+pub(crate) fn scout_refused(
+    locator: &str,
+    refused: wz_session_core::group_locator::GroupLocatorError,
+) -> crate::result::ZResult {
+    use crate::result::{
+        Z_ERR_CONFIG_LOCATOR_INVALID, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+        Z_ERR_TRANSPORT_OPEN_FAILED,
+    };
+    use wz_session_core::group_locator::GroupLocatorError;
+    let view = &read_endpoint(locator);
+    if view.scheme == Scheme::Unnamed || view.address.is_empty() || view.metadata_unread() {
+        return Z_ERR_CONFIG_LOCATOR_INVALID;
+    }
+    if view.scheme != Scheme::Udp {
+        return Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;
+    }
+    if let Err(code) = address_judged(view, Side::Dial, false) {
+        return code;
+    }
+    if refused != GroupLocatorError::NotAGroup {
+        return Z_ERR_CONFIG_LOCATOR_INVALID;
+    }
+    #[cfg(feature = "call-cause")]
+    crate::call_cause::because(
+        Z_ERR_TRANSPORT_OPEN_FAILED,
+        crate::call_cause::Why::of(wz_session_core::link::LinkCauseKind::NameNotFound),
+    );
+    Z_ERR_TRANSPORT_OPEN_FAILED
 }
 
 /// The `tout` of `row`, the text the engine is handed of an endpoint of `scheme`, in
@@ -969,10 +1017,12 @@ mod tests {
     }
 
     /// The address of a group to join is judged as pico's multicast link judges it: the generic code
-    /// for a host no resolver finds, and no link for one with no host, no port, or a port of 0. The
-    /// CONTROLS are a group either family names, and one over raw Ethernet, whose address is no
-    /// host's. Turned red by a group left to the join, which answers every one of them as a link
-    /// that did not open.
+    /// for a host no resolver finds, and no link for one with no host or no port, whichever stack
+    /// carries the group; a port of 0 names no link on the sockets and is the program's stack's to
+    /// give over its transport. The CONTROLS are a group either family names, and one over raw
+    /// Ethernet, whose address is no host's. Turned red by a group left to the join, which answers
+    /// every one of them as a link that did not open.
+    #[cfg(feature = "multicast-transport")]
     #[test]
     fn a_groups_address_is_judged_as_picos_multicast_link_judges_it() {
         for taken in [
@@ -980,23 +1030,37 @@ mod tests {
             "udp/[ff02::1]:7447#iface=lo",
             "reth/02:00:00:00:00:01",
         ] {
-            assert_eq!(group_judged(taken), Ok(()), "CONTROL: {taken}");
+            for programs in [false, true] {
+                assert_eq!(
+                    group_judged(taken, programs),
+                    Ok(()),
+                    "CONTROL: {taken}, the program's {programs}"
+                );
+            }
         }
         for (refused, code) in [
             ("udp/[::zz]:7447#iface=lo", Z_ERR_GENERIC),
             ("udp/224.0.0.256:7447#iface=lo", Z_ERR_GENERIC),
-            (
-                "udp/224.0.0.224:0#iface=lo",
-                Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
-            ),
             (
                 "udp/224.0.0.224#iface=lo",
                 Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
             ),
             ("udp/:7447#iface=lo", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
         ] {
-            assert_eq!(group_judged(refused), Err(code), "{refused}");
+            for programs in [false, true] {
+                assert_eq!(
+                    group_judged(refused, programs),
+                    Err(code),
+                    "{refused}, the program's {programs}"
+                );
+            }
         }
+        let unnamed = "udp/224.0.0.224:0#iface=lo";
+        assert_eq!(
+            group_judged(unnamed, false),
+            Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
+        );
+        assert_eq!(group_judged(unnamed, true), Ok(()), "its stack gives one");
     }
 
     /// An address pico's validators refuse names no link, for a dial and for a listener: a port of

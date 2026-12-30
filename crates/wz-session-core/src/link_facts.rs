@@ -78,6 +78,10 @@ const NUMBERED_DEFAULT: u64 = 1 << 6;
 const NUMBERED_CONTROL: u64 = 1 << 7;
 /// Where the kind's byte lies in the link word: past the flags'.
 const KIND_SHIFT: u32 = 8;
+/// The link is written by a program's steps ([`BoxedLinkDriver::is_stepped`]): a bit past the
+/// kind's byte, whose low neighbours are taken.
+#[cfg(feature = "app-link")]
+const STEPPED: u64 = 1 << 16;
 /// Where the high half of the link word lies: the receive bound's.
 const HIGH_HALF: u32 = 32;
 
@@ -243,6 +247,8 @@ impl<W: WordCell> FactWords<W> {
                 driver.carries_apart(Reliability::BestEffort),
                 BEST_EFFORT_APART,
             );
+        #[cfg(feature = "app-link")]
+        let flags = flags | bit(driver.is_stepped(), STEPPED);
         #[cfg(feature = "alloc")]
         let kind = driver.link_kind();
         #[cfg(not(feature = "alloc"))]
@@ -351,6 +357,13 @@ impl<W: WordCell> FactWords<W> {
         } else {
             Some(crate::qos::Priority::DEFAULT)
         }
+    }
+
+    /// Whether the link is written by a program's steps ([`BoxedLinkDriver::is_stepped`]).
+    #[cfg(feature = "app-link")]
+    #[inline]
+    pub fn is_stepped(&self) -> bool {
+        self.flag(STEPPED)
     }
 
     /// Whether the link reports when its writer put bytes on the wire

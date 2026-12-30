@@ -41,6 +41,11 @@ pub struct FaceRow<P: Storage = crate::bounded::Profile, R = ()> {
     /// (`SessionLinkActions::brings_each_once`), so what the peer did not declare is not known to
     /// be absent, whatever end of its declarations arrived. Said of each link as it comes up.
     pub loses_unseen: bool,
+    /// The face's peer tells a declaration only where an Interest of the session's asks for it, and
+    /// lets go of it, retracting it no more, as the last of them ends: zenoh's router to a peer
+    /// (`zenoh/src/net/routing/hat/peer/interests.rs` @
+    /// `.remove_simple_resource_interest(msg.id);`). Said of each link as it comes up.
+    pub tells_as_asked: bool,
     /// What a write filter answers of the face's link, as its endpoint or its node states it in
     /// place of the session's `write-filter-scope`: `None` for the session's. Said of each link as
     /// it comes up.
@@ -70,6 +75,7 @@ impl<P: Storage, R: Default> FaceRow<P, R> {
                 replies: _,
                 retracting: _,
                 loses_unseen: _,
+                tells_as_asked: _,
                 #[cfg(feature = "link-write-filter")]
                     write_filter: _,
                 dropped: _,
@@ -81,6 +87,7 @@ impl<P: Storage, R: Default> FaceRow<P, R> {
             addr_of_mut!((*at).replies).write(R::default());
             addr_of_mut!((*at).retracting).write(false);
             addr_of_mut!((*at).loses_unseen).write(false);
+            addr_of_mut!((*at).tells_as_asked).write(false);
             #[cfg(feature = "link-write-filter")]
             addr_of_mut!((*at).write_filter).write(None);
             addr_of_mut!((*at).dropped).write(DroppedLog::default());
@@ -120,6 +127,7 @@ impl<P: Storage, R: Default> FaceRow<P, R> {
         self.peer.forget_peer();
         self.retracting = false;
         self.loses_unseen = false;
+        self.tells_as_asked = false;
         #[cfg(feature = "link-write-filter")]
         {
             self.write_filter = None;

@@ -433,6 +433,10 @@ impl<L: RxBytes, J: GroupJoiner<L>, O: RawEthOpen> GroupJoiner<L> for RawethJoin
             .ok_or(LinkOpenError::Exhausted)
     }
 
+    fn choose_interface(&self, group: &mut wz_session_core::group_locator::UdpGroup) -> bool {
+        self.inner.choose_interface(group)
+    }
+
     // A raw Ethernet group has no port another shares; the UDP groups are the wrapped joiner's.
     fn groups_apart(&self) -> crate::group_transport::GroupsApart {
         self.inner.groups_apart()
@@ -663,6 +667,53 @@ mod tests {
             ),
             Err(LinkOpenError::Refused)
         ));
+    }
+
+    /// The wrapped joiner names the interface a `udp/` group's endpoint leaves open. The CONTROL is a
+    /// wrapped joiner that names none. Turned red by a composition that asks nobody.
+    #[test]
+    fn a_udp_groups_interface_is_named_by_the_wrapped_joiner() {
+        struct Names;
+        impl<L: RxBytes> GroupJoiner<L> for Names {
+            type Transport = crate::group_transport::NoGroup;
+
+            fn join(
+                &self,
+                _group: &GroupLocator,
+                _options: GroupOptions,
+                _rx: GroupBuffer<L>,
+                _joined: &JoinedGroup<'_>,
+            ) -> Result<GroupHalves<Self::Transport>, LinkOpenError> {
+                Err(LinkOpenError::Unsupported)
+            }
+
+            fn choose_interface(
+                &self,
+                group: &mut wz_session_core::group_locator::UdpGroup,
+            ) -> bool {
+                group.name_iface("eth9")
+            }
+        }
+        let read = |by: &dyn Fn(&mut wz_session_core::group_locator::UdpGroup) -> bool| {
+            let mut group =
+                parse_group_locator("udp/224.0.0.224:7446#iface=auto", PairRule::OF_THE_BUILD)
+                    .expect("udp");
+            let udp = group.udp_mut().expect("a UDP group");
+            let named = by(udp);
+            (named, udp.iface().map(String::from))
+        };
+        let medium = Arc::default();
+        let none = joiner(&medium);
+        let names = RawethJoiner::new(Names, none.raweth);
+        assert_eq!(
+            read(&|group| GroupJoiner::<ByteBuf>::choose_interface(&names, group)),
+            (true, Some(String::from("eth9")))
+        );
+        assert_eq!(
+            read(&|group| GroupJoiner::<ByteBuf>::choose_interface(&joiner(&medium), group)),
+            (false, Some(String::from("auto"))),
+            "CONTROL"
+        );
     }
 
     /// A `reth/` group that states a loopback is not joined, and no device is opened for it: a

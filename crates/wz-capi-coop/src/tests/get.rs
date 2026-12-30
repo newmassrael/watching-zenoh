@@ -2525,6 +2525,109 @@ fn a_third_nodes_value_is_heard_within_a_round_of_a_flooded_gets_calls() {
     });
 }
 
+/// As the test above, where the program's one thread steps the session: however many replies a frame
+/// carries, a third node's value is heard within a round of the calls of a get two peers flood, and
+/// the get is handed every reply. Turned red by a step that reads its link on past a call that took
+/// long (`DirectSink::judge_step`): 4.8 s for frames of ten replies or more.
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "queryable",
+    not(feature = "threads")
+))]
+#[test]
+fn a_third_nodes_value_is_heard_within_a_round_on_one_thread() {
+    use core::net::{Ipv4Addr, SocketAddr};
+    use wz_session_core::query_mode::ConsolidationMode;
+
+    const LASTS_MS: u64 = 12;
+    const REPLIES: u8 = 200;
+    const THIRD: &str = "demo/third";
+    each_seed(|seed| {
+        for per_frame in [1, 10, REPLIES] {
+            let case = format!("seed {seed:#x}, {per_frame} a frame");
+            let sim = Sim::new(seed);
+            let hosts = [(3, 0xc1), (5, 0xc2), (7, 0xc3)]
+                .map(|(n, zid)| (SocketAddr::from((Ipv4Addr::new(10, 0, 0, n), 7447)), zid));
+            let peers = hosts.map(|(at, zid)| sim.tcp_stand_in(at, zid, CatchAll::None));
+            let engine = sim.open_ip(
+                sim.config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        dial_set: crate::DialSet::Every,
+                        lease_ms: 60_000,
+                        ..config
+                    })
+                    .dial(hosts.map(|(at, _)| format!("tcp/{at}"))),
+            );
+            sim.steps_until(&engine, 0, "the links", || engine.faces_up() == 3);
+            let (heard, clock) = (Arc::new(Mutex::new(Vec::new())), sim.clock());
+            let into = heard.clone();
+            engine
+                .declare_entity_on_wire(
+                    THIRD,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                            into.lock().unwrap().push(clock.now_us());
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            for peer in &peers {
+                peer.send(Command::Silence);
+            }
+            sim.rest(&engine);
+
+            let mut opts = remote_get().with_consolidation(ConsolidationMode::None);
+            opts.timeout_ms = 60_000;
+            let clock = sim.clock();
+            let inside: Inside = Arc::new(move || clock.advance_ms(LASTS_MS));
+            let (issued, leg) = ask_running(&engine, "demo/g/*", &opts, None, Some(inside));
+            assert_eq!(issued, Ok(3), "{case}");
+            sim.rest(&engine);
+            let rids = peers.each_ref().map(|peer| {
+                peer.seen(|s| s.request_ids.last().copied())
+                    .expect("the peer holds the query")
+            });
+            for (at, key) in ["demo/g/a", "demo/g/b"].into_iter().enumerate() {
+                for _ in 0..REPLIES / per_frame {
+                    peers[at].send(Command::ReplyBatch(rids[at], key, per_frame));
+                }
+                peers[at].send(Command::EndReplies(rids[at]));
+            }
+            peers[2].send(Command::EndReplies(rids[2]));
+            let clock = sim.clock();
+            let mut puts = Vec::new();
+            let mut steps = 0;
+            while !ended(&leg) || heard.lock().unwrap().len() < puts.len() {
+                steps += 1;
+                assert!(steps < 20_000, "{case}: the get ends and every value comes");
+                if heard.lock().unwrap().len() == puts.len() {
+                    peers[2].send(Command::Push(THIRD, b"v"));
+                    puts.push(clock.now_us());
+                }
+                sim.turn();
+                SessionDrive::step_once(&*engine, 0).expect("the session steps");
+            }
+            assert_eq!(
+                leg.lock().unwrap().replies.len(),
+                2 * usize::from(REPLIES),
+                "{case}: nothing lost"
+            );
+            let heard = heard.lock().unwrap();
+            let late = heard.iter().zip(&puts).map(|(at, put)| at - put);
+            let worst = late.max().unwrap_or_default();
+            assert!(
+                worst <= 2 * LASTS_MS * 1_000,
+                "{case}: a value is {worst} us late"
+            );
+        }
+    });
+}
+
 /// A get asked of two peers that loses the link of one before that one's Final ends as the peers
 /// left to it have answered, long before its deadline, however the link goes: closed by the peer,
 /// its stream ended or reset, or silent for its lease. Where no other peer was asked, or the other
@@ -2951,6 +3054,11 @@ fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
 
         let (refused, unsent) = ask(&engine, "demo/g/b", &remote_get(), None);
         assert_eq!(refused, Err(Refusal::Unavailable), "the get is told why");
+        #[cfg(feature = "call-cause")]
+        assert_eq!(
+            super::entity_tables::noted(),
+            Some(super::entity_tables::WRITER_GONE)
+        );
         {
             let seen = unsent.lock().unwrap();
             assert_eq!(seen.minted, 1, "one callback for the get");
@@ -3460,6 +3568,21 @@ pub(super) fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>
     opts: &QueryOptions,
     token: Option<TokenRef>,
 ) -> (Result<usize, Refusal>, &'static Told) {
+    ask_told_of(
+        engine,
+        keyexpr,
+        wz_capi_port::GetOf::Query(opts.ask()),
+        token,
+    )
+}
+
+/// [`ask_told`] of the get `of` states.
+fn ask_told_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &Session<L, C>,
+    keyexpr: &str,
+    of: wz_capi_port::GetOf<'_>,
+    token: Option<TokenRef>,
+) -> (Result<usize, Refusal>, &'static Told) {
     let told: &'static Told = Box::leak(Box::default());
     let context = core::ptr::from_ref(told)
         .cast_mut()
@@ -3468,15 +3591,83 @@ pub(super) fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>
     let callback =
         unsafe { ReplyCallback::raw_told(told_reply, context, Some(told_drop), told_end) };
     let issued = engine.issue_get(
-        &wz_capi_port::GetOrder::plain(
-            keyexpr,
-            &WireKey::literal(),
-            wz_capi_port::GetOf::Query(opts.ask()),
-        ),
+        &wz_capi_port::GetOrder::plain(keyexpr, &WireKey::literal(), of),
         token,
         callback,
     );
     (issued, told)
+}
+
+/// A get a session its program drives makes once its one link is gone asks nobody: the call answers
+/// `Ok(0)` and its callback is told it was answered, as every get that reached nobody is, whatever
+/// target it states and whichever node it names, and a snapshot of tokens as a query. The CONTROL is
+/// the get asked while the link is up, which is not over as its call returns. Turned red by a get
+/// the call takes let go of as one no engine took (`Session::issue_order`).
+#[test]
+fn a_get_on_a_driven_session_whose_link_is_gone_is_told_what_the_call_answers() {
+    use wz_capi_port::{GetOf, GetOutcome};
+    use wz_session_core::query_mode::QueryTarget;
+    use wz_session_core::session_zid::SessionZid;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_begun(sim.config().with(|config| CoopConfig {
+            redial_ms: core::num::NonZeroU64::new(50),
+            ..config
+        }));
+        sim.steps_until(&engine, 0, "the link to come up", || engine.faces_up() == 1);
+        let (issued, told) = ask_told(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(issued, Ok(1), "CONTROL: seed {seed:#x}");
+        assert!(!told.dropped(), "CONTROL: seed {seed:#x}: still asked");
+        router.send(Command::Close);
+        drop(router);
+        sim.steps_until(&engine, 0, "the link to be lost", || {
+            engine.faces_up() == 0 && told.dropped()
+        });
+        assert!(!engine.has_transport(), "CONTROL: seed {seed:#x}");
+
+        let nodes: &[Option<SessionZid>] = if cfg!(feature = "get-to-peer") {
+            &[
+                None,
+                Some(SessionZid::from([super::ROUTER_ZID; 4])),
+                Some(SessionZid::from([0x5a; 4])),
+            ]
+        } else {
+            &[None]
+        };
+        for node in nodes {
+            let check = |what: &str, (issued, told): (Result<usize, Refusal>, &Told)| {
+                assert_eq!(
+                    (issued, told.end(), told.ends(), told.dropped()),
+                    (Ok(0), Some(GetOutcome::Answered), 1, true),
+                    "seed {seed:#x}, {what}, to {node:?}"
+                );
+            };
+            for target in [None, Some(QueryTarget::All), Some(QueryTarget::AllComplete)] {
+                let mut opts = remote_get();
+                opts.target = target;
+                opts.target_peer = *node;
+                check(
+                    &format!("a get of {target:?}"),
+                    ask_told(&engine, "demo/g/a", &opts, None),
+                );
+            }
+            #[cfg(feature = "liveliness-get")]
+            {
+                let of = match node {
+                    Some(node) => GetOf::Tokens {
+                        timeout_ms: 0,
+                        target_peer: Some(*node),
+                    },
+                    None => GetOf::tokens(0),
+                };
+                check("a snapshot", ask_told_of(&engine, "demo/g/a", of, None));
+            }
+        }
+        #[cfg(not(feature = "liveliness-get"))]
+        let _ = GetOf::tokens;
+    });
 }
 
 /// The cooperative engine tells a get's callback how the get ended, once, before its drop: its

@@ -51,7 +51,7 @@ use wz_capi_port::ScoutAsk;
 use crate::prelude::*;
 
 use wz_session_core::caps;
-use wz_session_core::group_locator::{read_udp_endpoint, PairRule, UdpEndpoint};
+use wz_session_core::group_locator::{read_udp_endpoint, GroupLocatorError, PairRule, UdpEndpoint};
 use wz_session_core::placed::{ValuePlace, ValueWritten};
 use wz_session_core::scouting_host::held_hello::HeldHello;
 use wz_session_core::scouting_host::{
@@ -60,6 +60,7 @@ use wz_session_core::scouting_host::{
 
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::session_zid::SessionZid;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::abi::{z_loaned_string_t, z_view_string_t};
 #[cfg(test)]
@@ -108,6 +109,7 @@ mod window {
     use wz_session_core::placed::ValueWritten;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::scouting_host::held_hello::HeldHello;
+    use wz_session_core::transport_refusal::LinkOpenError;
 
     use crate::config::ConfigState;
 
@@ -163,13 +165,13 @@ mod window {
     /// A window over the clock the scout's call runs it on
     /// (`wz_capi_coop::session_time::TimedLinks::within_call`): its ask, what it leaves by,
     /// the bytes it reads into ([`storage::lay`]), whom it hands each Hello, with the bytes past
-    /// it, and whether it had a socket to ask from.
+    /// it, and why it had no socket to ask from, where it had none.
     pub(super) struct Window<'a, F> {
         pub(super) ask: ScoutAsk,
         pub(super) leaving: Leaving<'a>,
         pub(super) bytes: &'a mut [u8],
         pub(super) on_hello: F,
-        pub(super) asked: &'a mut bool,
+        pub(super) asked: &'a mut Result<(), LinkOpenError>,
     }
 
     // SAFETY: the window reads the clock within `links` alone and answers nothing that holds it.
@@ -229,6 +231,7 @@ mod window {
     pub(super) fn leaving<'a>(iface: Option<&'a str>, policy: &SessionPolicy) -> Leaving<'a> {
         wz_capi_coop::scout::AskSockets {
             interface: iface,
+            of_locator: true,
             ttl: None,
             loopback: policy.multicast_loopback(),
         }
@@ -242,7 +245,7 @@ mod window {
 
     /// One window of the host's for the whole budget of `ask`, read into `bytes`
     /// ([`storage::lay`]) and each Hello handed to `on_hello`: over a socket for each interface the
-    /// window `leaving` asks by with `scout`. Whether one opened.
+    /// window `leaving` asks by with `scout`. Why none opened, where none did.
     #[cfg(feature = "scout")]
     pub(super) fn host_window(
         clock: &Clock,
@@ -250,7 +253,7 @@ mod window {
         leaving: Leaving<'_>,
         bytes: &mut [u8],
         on_hello: impl FnMut(HeldHello<'_>, &mut [u8]),
-    ) -> bool {
+    ) -> Result<(), LinkOpenError> {
         wz_capi_coop::scout::scout_window::<crate::coop_host::Multicast, _>(
             clock,
             ask,
@@ -269,7 +272,7 @@ mod window {
         _leaving: Leaving<'_>,
         bytes: &mut [u8],
         on_hello: impl FnMut(HeldHello<'_>, &mut [u8]),
-    ) -> bool {
+    ) -> Result<(), LinkOpenError> {
         crate::coop_host::scout_window(clock, ask, bytes, caps::SCOUT_RECORD_BYTES, on_hello)
     }
 }
@@ -850,21 +853,41 @@ pub(crate) const LOOKUP_PLACE: core::alloc::Layout =
 
 /// The address and the interface a scout's `locator` names, read by the one reader of a `udp/`
 /// endpoint under the build's `endpoint-pair-rule`, as the session's links and groups are read
-/// (`wz_session_core::group_locator::read_udp_endpoint`), or `None` for one the reader refuses,
-/// the refusal named in the log. `z_scout` answers it with `Z_ERR_CONFIG_LOCATOR_INVALID`; an
+/// (`wz_session_core::group_locator::read_udp_endpoint`), or why the reader refuses it, named in
+/// the log. `z_scout` answers it as an endpoint of the text ([`crate::endpoint::scout_refused`]); an
 /// open's lookup answers as zenoh-pico's, whose scout that cannot open a link on its locator
 /// returns no Hello (`vendor/zenoh-pico/src/session/scout.c` @
 /// `if (_z_scout_init(&scout, locator) != _Z_RES_OK) {`).
-fn scouting_locator(locator: &str) -> Option<UdpEndpoint<'_>> {
+fn scouting_locator(locator: &str) -> Result<UdpEndpoint<'_>, GroupLocatorError> {
     wz_session_core::group_locator::tell_unread_keys(locator);
-    read_udp_endpoint(locator, PairRule::OF_THE_BUILD)
-        .map_err(|refused| {
-            // Its cause in a word, so the log takes no `Debug` form of it.
-            let why = refused.as_str();
-            let shown = wz_session_core::endpoint::ShownEndpoint(locator);
-            wz_session_core::diag_warn!("scout: the locator {shown} is refused: {why}");
-        })
-        .ok()
+    read_udp_endpoint(locator, PairRule::OF_THE_BUILD).inspect_err(|refused| {
+        // Its cause in a word, so the log takes no `Debug` form of it.
+        let why = refused.as_str();
+        let shown = wz_session_core::endpoint::ShownEndpoint(locator);
+        wz_session_core::diag_warn!("scout: the locator {shown} is refused: {why}");
+    })
+}
+
+/// What `z_scout` answers for a window that asked nobody for `why`: the locator reads, so it is a
+/// link that did not open, whether its interface is absent or down or the host gave no socket, and
+/// the thread's record tells which. zenoh-pico's scout has this code for it and drops it
+/// (`vendor/zenoh-pico/src/session/scout.c` @
+/// `return _z_scout_links_size(&scout->_links) > 0 ? _Z_RES_OK : _Z_ERR_TRANSPORT_OPEN_FAILED;`):
+/// the cell `z_scout 0 scene-no-interface-to-ask-by`.
+#[cold]
+#[inline(never)]
+fn asked_nobody(why: LinkOpenError) -> ZResult {
+    #[cfg(feature = "call-cause")]
+    {
+        let cause = why.link_cause();
+        crate::call_cause::because(
+            crate::result::Z_ERR_TRANSPORT_OPEN_FAILED,
+            crate::call_cause::Why::with_native(cause.kind, cause.native),
+        );
+    }
+    let shown = why.as_str();
+    wz_session_core::diag_warn!("scout: no socket to ask by: {shown}");
+    crate::result::Z_ERR_TRANSPORT_OPEN_FAILED
 }
 
 /// The address a scout asks, as its ask names it.
@@ -895,7 +918,8 @@ pub(crate) fn look_ask<'p>(
     at: ValuePlace<'p, wz_capi_coop::DialFrom>,
 ) -> Result<ValueWritten<'p, wz_capi_coop::DialFrom>, ZResult> {
     let read = ScoutConfig::read(Some(cfg), None)?;
-    let locator = scouting_locator(read.locator).ok_or(crate::result::Z_ERR_SCOUT_NO_RESULTS)?;
+    let locator =
+        scouting_locator(read.locator).map_err(|_| crate::result::Z_ERR_SCOUT_NO_RESULTS)?;
     // A test that stands up a scouting group of its own looks there.
     #[cfg(test)]
     let port = crate::scout_world::lookup().unwrap_or(LOOKUP);
@@ -913,6 +937,7 @@ pub(crate) fn look_ask<'p>(
             ),
             sockets: wz_capi_coop::look_up::LookSockets {
                 interface: locator.iface().map(alloc::string::String::from),
+                of_locator: true,
                 ttl: None,
                 loopback: policy.multicast_loopback(),
             },
@@ -942,10 +967,13 @@ pub(crate) fn look_ask<'p>(
 /// The Scout names the id `Z_CONFIG_SESSION_ZID_KEY` states, and no asker when
 /// it states none, as upstream's starts from `_z_id_empty()`; an id `z_open`
 /// would refuse is refused here with the same `Z_EINVAL`, and so is a config key read for the
-/// `what` or the `timeout_ms` whose text is no number (`config_number`). A group locator no scout
-/// can ask on, one that is no `udp/` address or names an interface that opens no socket, is
-/// refused with `Z_ERR_CONFIG_LOCATOR_INVALID`, nothing sent, and a scout of every interface of a
-/// host that has none to ask by with `Z_ERR_TRANSPORT_OPEN_FAILED`.
+/// `what` or the `timeout_ms` whose text is no number (`config_number`). A group locator whose
+/// text names no `udp/` address is refused as `z_open` refuses an endpoint of that text, nothing
+/// sent. One that reads and opens no socket, its interface absent or down, the host with none to
+/// ask by or with no descriptor left, is `Z_ERR_TRANSPORT_OPEN_FAILED`, which a later scout may
+/// not answer, and `zext_call_get_cause` tells which of them it was. `#iface=auto` leaves the
+/// interface to the library, the one a group of that locator is joined on, and with none it is
+/// refused as an interface that is absent; an open's lookup asks by the same.
 ///
 /// The bytes the window reads each datagram into lie in this call's frame
 /// (`WindowFrame`), and no Hello is kept past its callback, where zenoh-pico
@@ -1123,15 +1151,16 @@ unsafe fn scout_for(
     }
     // A scout that asks nobody was not triggered, which is what the header has the code say;
     // zenoh-pico's answers `Z_OK` for it: the cell `z_scout 0 scene-locator-it-cannot-ask-on`.
-    let Some(scouting) = scouting_locator(locator) else {
-        return crate::result::Z_ERR_CONFIG_LOCATOR_INVALID;
+    let scouting = match scouting_locator(locator) {
+        Ok(read) => read,
+        Err(refused) => return crate::endpoint::scout_refused(locator, refused),
     };
     let ask = ScoutAsk::under(scouted_address(&scouting), what, zid, budget_ms, policy);
     let leaving = window::leaving(scouting.iface(), policy);
     let Some(bytes) = window::storage::lay(storage) else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
-    let mut asked = false;
+    let mut asked = Ok(());
     // The window runs on the clock of the time base the config names, which `cfg` holds and the
     // caller keeps for this call, or on the system's.
     match (wz_capi_coop::session_time::TimedLinks {
@@ -1153,18 +1182,10 @@ unsafe fn scout_for(
         Ok(()) => {}
         Err(never) => match never {},
     }
-    // A window with no socket asked nobody either. The interface the program named is its locator's
-    // fault; a host with none to ask by is the code zenoh-pico's scout has for it and drops
-    // (`vendor/zenoh-pico/src/session/scout.c` @
-    // `return _z_scout_links_size(&scout->_links) > 0 ? _Z_RES_OK : _Z_ERR_TRANSPORT_OPEN_FAILED;`):
-    // the cell `z_scout 0 scene-no-interface-to-ask-by`.
-    if !asked {
-        return match scouting.iface() {
-            Some(_) => crate::result::Z_ERR_CONFIG_LOCATOR_INVALID,
-            None => crate::result::Z_ERR_TRANSPORT_OPEN_FAILED,
-        };
+    match asked {
+        Ok(()) => crate::result::Z_OK,
+        Err(why) => asked_nobody(why),
     }
-    crate::result::Z_OK
 }
 
 #[cfg(test)]
@@ -1227,7 +1248,7 @@ mod tests {
     #[test]
     fn a_scout_takes_its_interface_by_the_builds_rule() {
         use wz_session_core::locator_grammar::RepeatedKey;
-        let iface = |locator| scouting_locator(locator).map(|read| read.iface());
+        let iface = |locator| scouting_locator(locator).ok().map(|read| read.iface());
         assert_eq!(
             iface("udp/224.0.0.224:7446#iface=lo;tout=100;join=224.0.0.225"),
             Some(Some("lo"))
@@ -1278,6 +1299,7 @@ mod tests {
         ];
         for text in texts {
             let scout = scouting_locator(text)
+                .ok()
                 .map(|read| (scouted_address(&read), read.iface().map(String::from)));
             let group = parse_group_locator(text, PairRule::OF_THE_BUILD)
                 .ok()
@@ -1683,7 +1705,7 @@ mod tests {
         assert!(config._this.handle.is_null(), "the config was consumed");
     }
 
-    /// `z_scout` with a group no UDP window can scout on answers `Z_ERR_CONFIG_LOCATOR_INVALID`:
+    /// `z_scout` with a group no UDP window can scout on answers as an endpoint of no link:
     /// the closure is never called and its drop runs once. Turned red by an answer of `Z_OK` for a
     /// scout that asked nobody, a refusal that skips the closure's drop, or one that scouts the
     /// default group instead.
@@ -1729,7 +1751,7 @@ mod tests {
         };
         // SAFETY: both values are live locals, and `z_scout` consumes them.
         let rc = unsafe { z_scout(&mut config, &mut closure, core::ptr::null()) };
-        assert_eq!(rc, crate::result::Z_ERR_CONFIG_LOCATOR_INVALID);
+        assert_eq!(rc, crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN);
         assert_eq!(
             seen.calls.load(Ordering::SeqCst),
             0,
@@ -1738,6 +1760,54 @@ mod tests {
         assert_eq!(seen.drops.load(Ordering::SeqCst), 1, "the drop ran once");
         assert!(config._this.handle.is_null(), "the config was consumed");
         assert!(closure._this.drop.is_none(), "the closure was consumed");
+    }
+
+    /// A scout whose locator's text names nothing to ask is refused as `z_open` refuses the endpoint
+    /// of that text, before anything of the host is asked: no locator, another link's scheme, an
+    /// address with no host or no port, a host no resolver finds, and a name, which a scout looks
+    /// up nowhere. Turned red by one code for every one of them.
+    #[test]
+    fn a_scout_is_refused_by_what_its_locators_text_lacks() {
+        use crate::result::{
+            Z_ERR_CONFIG_LOCATOR_INVALID, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN, Z_ERR_GENERIC,
+            Z_ERR_TRANSPORT_OPEN_FAILED,
+        };
+        for (locator, code) in [
+            ("not a locator", Z_ERR_CONFIG_LOCATOR_INVALID),
+            ("udp/", Z_ERR_CONFIG_LOCATOR_INVALID),
+            ("udp/224.0.0.224:7446?bare", Z_ERR_CONFIG_LOCATOR_INVALID),
+            ("tcp/224.0.0.224:7446", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            ("udp/224.0.0.224", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            ("udp/:7446", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            ("udp/224.0.0.256:7446", Z_ERR_GENERIC),
+            ("udp/[::zz]:7446", Z_ERR_GENERIC),
+            ("udp/node.example:7446", Z_ERR_TRANSPORT_OPEN_FAILED),
+        ] {
+            let mut cfg = ConfigState::default();
+            cfg.insert(Z_CONFIG_MULTICAST_LOCATOR_KEY, locator);
+            let mut config = crate::abi::z_moved_config_t {
+                _this: crate::abi::z_owned_config_t {
+                    handle: Box::into_raw(Box::new(cfg)) as *mut c_void,
+                    _pad: [core::ptr::null_mut(); 3],
+                },
+            };
+            let mut closure = z_moved_closure_hello_t {
+                _this: z_owned_closure_hello_t::null_value(),
+            };
+            // SAFETY: both values are live locals, and `z_scout` consumes them.
+            let rc = unsafe { z_scout(&mut config, &mut closure, core::ptr::null()) };
+            assert_eq!(rc, code, "{locator}");
+            #[cfg(feature = "call-cause")]
+            {
+                use wz_session_core::link::LinkCauseKind;
+                let kind = if code == Z_ERR_TRANSPORT_OPEN_FAILED {
+                    LinkCauseKind::NameNotFound
+                } else {
+                    LinkCauseKind::Unstated
+                };
+                assert_eq!(crate::call_cause::last().why.kind, kind, "{locator}");
+            }
+        }
     }
 
     /// A hello lends its locator array by POINTER, so the array handle must

@@ -118,7 +118,7 @@ pub unsafe extern "C" fn zext_session_get_state(
         // Whether the session owes its program is read under its lock, which the frames below a call
         // of its own transport may hold.
         if handle.drive.engine_ref().is_in_program_call() {
-            return crate::result::Z_ERR_TRANSPORT_TX_FAILED;
+            return crate::session::refused_in_call();
         }
         // The phase first: a session closed between the two readings reads closed and settled,
         // never open and settled for a close that ended what it owed.
