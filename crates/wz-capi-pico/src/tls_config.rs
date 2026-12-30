@@ -1114,6 +1114,27 @@ fn tell_left_out(tls: &wz_platform::tls_material::CapiTlsConfig, ends: Ends) {
     }
 }
 
+/// Where a config names the keys of its session's TLS material. It reaches the log of a channel that
+/// refused the material, and nothing else: no setting is read of it.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+#[derive(Clone, Copy)]
+pub(crate) struct MaterialKeys<'t>(&'t crate::config::ConfigState);
+
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+impl<'t> MaterialKeys<'t> {
+    pub(crate) fn of(cfg: &'t crate::config::ConfigState) -> Self {
+        Self(cfg)
+    }
+}
+
 /// Tell the log which keys the material the channel `H` refused an open over was given by, and what
 /// each does not hold: of the session's own keys, where a link of an endpoint of `open` is made of them,
 /// and otherwise, where `endpoints` have material of their own in that channel, of the first of those
@@ -1127,7 +1148,7 @@ fn tell_left_out(tls: &wz_platform::tls_material::CapiTlsConfig, ends: Ends) {
 #[cold]
 #[inline(never)]
 pub(crate) fn tell_refused_material<'a, H: wz_capi_coop::tls::HostChannel>(
-    cfg: &crate::config::ConfigState,
+    MaterialKeys(cfg): MaterialKeys<'_>,
     open: &crate::session::OpenConfig<'a>,
     read: &crate::session::ReadEndpoints<'a>,
     refuses_empty: bool,
