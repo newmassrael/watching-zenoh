@@ -279,13 +279,11 @@ impl SessionGossip {
     }
 
     /// Whether each node the table named was dialled, or is not to be.
-    #[cfg(feature = "open-plan")]
     pub(super) fn rests(&self) -> bool {
         !self.owes_dials()
     }
 
     /// Whether the far end of the face `face` told this session a list since the face came up.
-    #[cfg(feature = "open-plan")]
     pub(super) fn told_by(&self, face: FaceId) -> bool {
         self.table.table().told_by(face)
     }

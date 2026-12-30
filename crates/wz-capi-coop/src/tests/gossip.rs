@@ -27,7 +27,7 @@ use wz_session_core::WhatAmI;
 use super::redial_heap::counted;
 use super::sim::{each_seed, HandedSession, IpEngine, Sim};
 use super::{client_config, config_zid};
-use crate::{CoopConfig, DialSet, GossipAsk};
+use crate::{CoopConfig, DialSet, GossipAsk, InitialFinal};
 
 /// The host `10.0.0.{last}` of the world.
 fn host(last: u8) -> IpAddr {
@@ -311,15 +311,17 @@ fn a_node_told_of_is_dialled_at_its_next_locator_once_where_a_dial_ends() {
     each_locator_of_a_node_told_of_is_dialled_once(|config| config);
 }
 
-/// An open reads the list that came with its hub's answer, dials the node the list names and returns
-/// once the node is reached, no time passing: upstream's open adds each such node to the conditions
-/// it waits for within `scouting/delay` (`zenoh/src/net/protocol/gossip.rs` @
-/// `runtime.start_conditions().add_peer_connector_zid(zid);`). An open that states no window returns
-/// with that dial under way. Turned red by an open that returns before it read what came with the
-/// answer, which dialled nobody, or by one that waits for a named node past the window it states.
+/// An open waits for the list its hub tells it, dials the node the list names and returns once the
+/// node is reached, no time passing: upstream's open adds each node it connects to, and each such a
+/// one names, to the conditions it waits for within `scouting/delay`
+/// (`zenoh/src/net/protocol/gossip.rs` @
+/// `runtime.start_conditions().add_peer_connector_zid(zid);`). An open that states no window waits for
+/// no list, and the reads after it dial the node. Turned red by an open that returns before its hub
+/// told it, which dialled nobody (`Session::besides_wait_us`), or by one that reads behind the answer
+/// with no window stated.
 #[test]
 fn an_open_returns_with_the_node_its_hub_names_reached_within_its_window() {
-    for (gossip, faces) in [(shipped(), 2), (shipped_with_no_window(), 1)] {
+    for (gossip, faces, dialled) in [(shipped(), 2, 1), (shipped_with_no_window(), 1, 0)] {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let (_hub, hub_at) = peer(&sim, 2, 0xa1, None, shipped());
@@ -345,11 +347,12 @@ fn an_open_returns_with_the_node_its_hub_names_reached_within_its_window() {
             );
             assert_eq!(
                 (session.faces_up(), sim.dialled(host(4), b_at).made),
-                (faces, 1),
-                "the faces the open returned with, B dialled once"
+                (faces, dialled),
+                "the faces the open returned with, and how often it dialled B"
             );
             assert_eq!(sim.clock().now_us(), asked, "no time was waited for");
             sim.turns_until("the session to hold B", || session.faces_up() == 2);
+            assert_eq!(sim.dialled(host(4), b_at).made, 1, "B dialled once");
         });
     }
 }
@@ -652,6 +655,56 @@ fn a_node_its_gossip_names_that_answers_within_the_delay_is_up_when_the_open_ret
             "seed {seed:#x}: the open spent its scouting delay ({took_ms} ms) on a node that answered"
         );
     });
+}
+
+/// An open whose hub tells it no list waits for one no longer than `scouting/delay`, and not that
+/// long for a hub that ends its declarations, which has nothing more to tell a node that came up; a
+/// session that does not gossip waits for neither. Turned red by an open that waits for the hub's
+/// list past its window or takes no other word of it (`AddedFaces::connectors_told`).
+#[test]
+fn an_open_waits_for_a_hub_that_tells_no_list_no_longer_than_its_scouting_delay() {
+    for (gossip, ends, waits) in [
+        (shipped(), InitialFinal::NO_LINK, true),
+        (shipped(), InitialFinal::EVERY_PEER_LINK, false),
+        (None, InitialFinal::NO_LINK, false),
+    ] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let hub = sim.open_ip_on(
+                host(2),
+                client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        zid: config_zid(0xa1),
+                        initial_final: ends,
+                        ..config
+                    })
+                    .listen(vec![format!("tcp/{}:0", host(2))]),
+            );
+            let hub_at = crate::tests::listened(&hub)
+                .pop()
+                .expect("one port is bound");
+            let _hub = sim.hand(hub);
+            sim.spend_idle_waits();
+            let since = sim.clock().now_us();
+            let session = sim.open_ip_on(
+                host(4),
+                client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        zid: config_zid(0xc3),
+                        gossip,
+                        ..config
+                    })
+                    .dial(vec![hub_at]),
+            );
+            let took_ms = (sim.clock().now_us() - since) / 1_000;
+            let case = format!("seed {seed:#x}, gossips {}, {ends:?}", gossip.is_some());
+            assert_eq!(session.faces_up(), 1, "{case}");
+            assert_eq!(took_ms >= SCOUTING_DELAY_MS, waits, "{case}: {took_ms} ms");
+            assert!(took_ms < 2 * SCOUTING_DELAY_MS, "{case}: {took_ms} ms");
+        });
+    }
 }
 
 /// The open waits for each endpoint of its own to its dial's end whether or not the session
