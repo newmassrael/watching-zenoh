@@ -2666,8 +2666,8 @@ mod routed_queries {
     /// queryables the session holds (`Session::host_session_entities`), a queryable's
     /// declaration the router is not told of (`HostAs::Queryable` in `Session::declare_row`),
     /// a hand-out of what the router handed that never runs (`Session::hand_routed_query`), a
-    /// reply not written through the router's hold (`Session::reply_routed` in
-    /// `Session::reply_row`), a queryable hosted whatever its origin, or an undeclaration the
+    /// reply not written through the router's hold (`Session::answer_routed` in
+    /// `Session::send_reply`), a queryable hosted whatever its origin, or an undeclaration the
     /// router keeps hosting (`Hosted::Queryable` in `Session::unhost_in_router`).
     #[test]
     fn a_query_a_face_asks_reaches_the_routing_sessions_own_queryables() {
@@ -2716,10 +2716,9 @@ mod routed_queries {
     /// reply made under the keep reaches the asker, and the router's Final follows the release.
     /// C's reply, heard while the kept query holds the get open, is the control that the router
     /// routed the query. Turned red by a keep the routed query does not take
-    /// (`Session::keep_routed` in `Session::keep_row`: the Final leaves with the callback),
-    /// a reply to a kept query refused (`Session::reply_routed`), or a release that does not
-    /// let the router's hold go (`Session::release_routed` in `Session::answer`: the get
-    /// never ends).
+    /// (`Session::keep_row`: the Final leaves with the callback), a reply to a kept query refused
+    /// (`Session::answer_routed`), or a release that does not let the router's hold go
+    /// (`Session::end_routed`: the get never ends).
     #[test]
     fn a_routed_query_the_session_keeps_is_answered_and_ended_by_its_release() {
         each_seed(|seed| {

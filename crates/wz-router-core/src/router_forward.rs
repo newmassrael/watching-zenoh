@@ -4026,8 +4026,11 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::local_face:
 where
     Self: Send + Sync,
 {
-    fn reply(&self, answer: &mut dyn FnMut(&mut dyn ReplyOut)) {
-        HeldRouterQuery::reply(self, answer);
+    fn reply(
+        &self,
+        parts: &wz_session_core::reply_stage::ReplyParts<'_>,
+    ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+        self.forwarder.send_held(&self.record, parts)
     }
 
     fn hold_replies(&self) -> bool {
@@ -5385,6 +5388,11 @@ router_entry_points! { on_tables:
     #[cfg(feature = "routing-token-tables")]
     fn ask_routers_current_tokens(&self, interest_id: u64, keyexpr: &str) -> usize;
     fn reply_held(&self, record: &HeldRecord, answer: &mut dyn FnMut(&mut dyn ReplyOut));
+    fn send_held(
+        &self,
+        record: &HeldRecord,
+        parts: &wz_session_core::reply_stage::ReplyParts<'_>,
+    ) -> Result<(), wz_session_core::query_sink::ReplyError>;
     fn release_held(&self, record: &HeldRecord);
     fn north_net_node_count(&self) -> usize;
     fn north_net_edge_count(&self) -> usize;
@@ -14904,6 +14912,26 @@ impl<
             &mut replies,
         );
         answer(&mut responder);
+    }
+
+    /// Send one reply to a held query as the host's session made it, under the querier's own request
+    /// id: the session staged it by its own policies and holds it to its own bounds, so nothing here
+    /// does again. One of a query no longer pending goes nowhere, as in [`Self::reply_held`].
+    fn send_held(
+        &self,
+        record: &HeldRecord,
+        parts: &wz_session_core::reply_stage::ReplyParts<'_>,
+    ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+        let Some(to) = L::with(&self.pending, |pending| {
+            pending.peek(LOCAL_FACE, record.qid)
+        }) else {
+            return Ok(());
+        };
+        let parts = wz_session_core::reply_stage::ReplyParts {
+            rid: to.rid,
+            ..*parts
+        };
+        self.send_queryable_reply(&parts, to.face, record.reliable, record.namespaced)
     }
 
     /// Let go of one hold of a held query; the last one ends its branch of the fan, which sends

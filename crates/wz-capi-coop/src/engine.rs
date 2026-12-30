@@ -18324,7 +18324,13 @@ type EngineTypesOf<L, C, Abi> = fn() -> (L, C, Abi);
 
 /// Whether no link of the session's brought the query `row` names: the session's own get's, or the
 /// router's.
-#[cfg(feature = "replay-cache")]
+#[cfg(any(
+    feature = "replay-cache",
+    all(
+        feature = "queryable",
+        any(feature = "router", feature = "local-queryable")
+    )
+))]
 fn is_of_no_link(row: wz_capi_port::QueryRow) -> bool {
     #[cfg(feature = "router")]
     if row.generation == router_role::ROUTED_QUERY {
@@ -27535,14 +27541,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return self.reply_told(answer, parts, Err(ReplyError::NoRoom));
         }
         let generation = answer.generation;
-        #[cfg(feature = "local-queryable")]
-        if generation == query::LOCAL_QUERY {
+        #[cfg(any(feature = "router", feature = "local-queryable"))]
+        if is_of_no_link(wz_capi_port::QueryRow {
+            generation,
+            rid: answer.rid,
+        }) {
             // An answer given up takes no other reply, as a link's takes none (`own_msg`).
             #[cfg(feature = "replay-cache")]
             if answer.short {
                 return Err(ReplyError::NoRoom);
             }
-            return self.reply_told(answer, parts, self.answer_own_get(parts));
+            return self.reply_told(answer, parts, self.answer_unlinked(generation, parts));
         }
         // Its link's replies are held from the first one, so the rest and the Final join its frame
         // and the answer leaves in one send. A hold another turn raised is that turn's to let go of.
@@ -27734,6 +27743,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "queryable")]
     fn reply_fits(core: &EngineState<L, C, Abi>, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
         reply_within(core.engine.limits.max_reply_payload_bytes(), parts)
+    }
+
+    /// One reply to the query `parts` names, which no link brought (`is_of_no_link`): to the router that
+    /// handed it, or to the session's own get.
+    #[cfg(all(
+        feature = "queryable",
+        any(feature = "router", feature = "local-queryable")
+    ))]
+    #[inline(always)]
+    fn answer_unlinked(&self, generation: u64, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
+        #[cfg(feature = "router")]
+        if generation == router_role::ROUTED_QUERY {
+            return self.answer_routed(parts);
+        }
+        let _ = generation;
+        #[cfg(feature = "local-queryable")]
+        {
+            self.answer_own_get(parts)
+        }
+        #[cfg(not(feature = "local-queryable"))]
+        {
+            Err(ReplyError::NoQuery)
+        }
     }
 
     /// One reply to the session's own get, answered to its pending entry, which is the registry's:
@@ -28041,12 +28073,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         #[cfg(feature = "router")]
         if generation == router_role::ROUTED_QUERY {
-            let whole = self.release_routed(rid, release);
-            #[cfg(feature = "replay-cache")]
-            self.run_own_answered(wz_capi_port::QueryRow { generation, rid }, whole);
-            #[cfg(not(feature = "replay-cache"))]
-            let _ = whole;
-            return;
+            return self.end_routed(rid, release);
         }
         // The session's own get is answered to its pending entry, which is the registry's.
         #[cfg(feature = "local-queryable")]
@@ -28259,11 +28286,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session's [`SessionApi::give_up_answer`].
     #[cfg(feature = "replay-cache")]
     pub fn give_up_answer(&self, row: wz_capi_port::QueryRow) {
-        #[cfg(feature = "router")]
-        if row.generation == router_role::ROUTED_QUERY {
-            self.give_up_routed(row.rid);
-            return;
-        }
         self.plane
             .with_holds(|holds| holds.give_up(row.generation, row.rid));
     }
@@ -28384,10 +28406,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// it, or its Final waits for its link's room.
     #[cfg(feature = "replay-cache")]
     fn answers(&self, row: wz_capi_port::QueryRow) -> bool {
-        #[cfg(feature = "router")]
-        if row.generation == router_role::ROUTED_QUERY {
-            return self.answers_routed(row.rid);
-        }
         self.plane
             .with_holds(|holds| holds.has_row(row.generation, row.rid))
     }
