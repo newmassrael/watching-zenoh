@@ -18285,23 +18285,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.program_drive.drives.store(true, Ordering::Relaxed);
     }
 
-    /// State that the library drives the session, which a test steps itself all the same: its sends
-    /// wait for room as those of one a read task serves.
-    #[cfg(all(
-        test,
-        feature = "std",
-        feature = "app-transport",
-        feature = "group",
-        feature = "link-facts",
-        feature = "listen",
-        feature = "multicast-beside-unicast",
-        feature = "push",
-        wz_face_places
-    ))]
-    pub(crate) fn driven_by_the_library(&self) {
-        self.program_drive.drives.store(false, Ordering::Relaxed);
-    }
-
     /// Have the session answer the Scouts of its scouting group from now on (`scout-answer`):
     /// its open returned. The session's turn is owed, as a reader may keep the entries it put
     /// before from one wait to the next, and a reader already waiting is woken, so its next wait

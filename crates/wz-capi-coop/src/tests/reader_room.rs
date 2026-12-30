@@ -162,8 +162,8 @@ fn assert_refused(answers: &Answers, told: FanoutError, arrived: &[Vec<u8>], who
 /// stand-in, whose link then takes nothing more, and is handed [`COUNT`] samples in one frame,
 /// each answered by its callback with a put under `congestion`: the session is kept and its reader
 /// waits for nothing. Once the peer reads again the session rests, and what reached the peer is
-/// exactly the puts answered as sent, every other told as `told` and lost on the link once, a
-/// callback's droppable one as the program's own put after them.
+/// exactly the puts answered as sent, every other told as `told` and, where it may be dropped, lost
+/// on the link once, a callback's as the program's own after them.
 fn callbacks_on_a_full_link(
     seed: u64,
     keeps: bool,
@@ -208,7 +208,11 @@ fn callbacks_on_a_full_link(
         let lost =
             || wz_capi_port::SessionApi::session_link_counts(&*publisher).messages_lost_this_life;
         let by_callbacks = answers.lock().unwrap().refused.len() as u64;
-        assert_eq!(lost(), by_callbacks, "each callback's refused put, once");
+        let counted = match congestion {
+            CongestionControl::Drop => by_callbacks,
+            _ => 0,
+        };
+        assert_eq!(lost(), counted, "one its caller keeps is lost on no link");
         if congestion == CongestionControl::Drop {
             let own = publisher.publish_on_wire_all(
                 "demo/own",
@@ -243,7 +247,8 @@ fn callbacks_on_a_full_link(
 /// session kept, whether its expiry policy keeps the session or closes it as upstream's does, and
 /// every put answered as sent arrives. Turned red by a reader that waits for room (the clock
 /// moves by the whole wait), a want of room the expiry settles (the session closes under
-/// upstream's policy, or the refusal is `Expired`), or a refused put the link sends after all.
+/// upstream's policy, or the refusal is `Expired`), a refused put the link sends after all, or one
+/// counted lost on it.
 #[test]
 fn a_callbacks_blocking_put_on_a_full_link_is_refused_for_room_and_the_session_kept() {
     let (block, told) = (CongestionControl::Block, FanoutError::NoRoom);
