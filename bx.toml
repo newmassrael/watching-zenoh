@@ -716,8 +716,8 @@ keep = false
 memory = { floor_mb = 12288, want_mb = 12288 }
 
 # TWO BUILDS OF ONE COMMIT, BYTE FOR BYTE, ON WINDOWS: the package of host-peer-ext-admin of one width
-# (`WZ_PICO_ARCH`) built twice in one run, in one target directory whose `pico-nostd` is emptied before each
-# build, and the two held to each other by `pico_windows_package.py --compare-builds`, which names each
+# (`WZ_PICO_ARCH`) built twice in one run, in two target directories whose names are of two lengths, `pico-nostd`
+# emptied before each build, and the two held to each other by `pico_windows_package.py --compare-builds`, which names each
 # difference by its first offset and field. Its memory is pico-size-windows's, which builds the same package
 # once: the builds here run one after the other. The report comes back.
 [commands.pico-dll-repro-windows]
