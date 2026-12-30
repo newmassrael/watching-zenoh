@@ -4250,10 +4250,12 @@ pub(super) fn leaves_unsaid<Rec: RowParts>(faces: &FaceTable<Rec>, at: usize, se
 /// token on the key it names, by another id or at another address it stands at: a token is its node's
 /// and its key's, and an id is a name of it at one address. A node gives an id to one
 /// token in all its life, so one held on another key that it said by the same id elsewhere, or as it
-/// was before, ends with this word: it is held by the id `record` names, which waits for it to be let
-/// go of (`DirectSink::declare_renumbered`), so its end is told ahead of the other. Whether the node
-/// is to be asked instead what it holds: `record` takes back a token by such an id and no key says
-/// which, or answers an ask, whose rest may yet say the token held by an id of its own.
+/// was before, ends with this word where the key `record` names is one it was not held to say: it is
+/// held by the id `record` names, which waits for it to be let go of
+/// (`DirectSink::declare_renumbered`), so its end is told ahead of the other. Whether the node is to
+/// be asked instead what it holds: `record` takes back a token by such an id and no key says which,
+/// or it answers an ask, whose rest may yet say the token held by an id of its own, or its key is
+/// held, as of a node that says all it holds again and numbers it apart at each address.
 // Out of line: a token comes by a name of its own, and is taken back by it.
 #[cfg(all(feature = "group", feature = "liveliness", wz_counts_others))]
 #[cold]
@@ -4304,13 +4306,14 @@ pub(super) fn name_token<Abi: EngineCallbacks, Rec: RowParts>(
         tokens.iter().find(other).map(|(held, _)| held)
     };
     let named = declare.interest_id.as_option().copied();
-    let answers = wz_session_core::extbound::answers_current_interest(named);
+    let asks = wz_session_core::extbound::answers_current_interest(named)
+        || tokens.iter().any(|(held, on)| on == key && says(held));
     // The token `record` names is given its name once the one that ends has left it.
-    let renamed = ended.filter(|_| !answers).or(found);
+    let renamed = ended.filter(|_| !asks).or(found);
     if let Some((held, place)) = renamed.zip(faces.get_mut(at)) {
         place.row.peer.tokens_mut().rename(held, now);
     }
-    answers && ended.is_some()
+    asks && ended.is_some()
 }
 
 /// The id and the key of the next of the session's own tokens, from the row `row` of `app`'s tables
