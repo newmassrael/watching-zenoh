@@ -18981,13 +18981,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let key = PlaceKey::under(&core.0);
         #[cfg(not(wz_one_lock))]
         let key = PlaceKey::unlocked();
-        match face.site.try_hold_send_under(key) {
+        // Bound first, so that the hold is let go of before the lock whose key it was tried by.
+        let due = match face.site.try_hold_send_under(key) {
             Lend::Lent(send) => GroupRowHold::of(send)
                 .tx()
                 .map_or(super::group::KeptDue::Nothing, |tx| tx.kept_due()),
             Lend::Held => super::group::KeptDue::Held,
             Lend::Empty => super::group::KeptDue::Nothing,
-        }
+        };
+        due
     }
 
     /// Whether the session's store keeps datagrams of the group of the row `face`, which its next step
