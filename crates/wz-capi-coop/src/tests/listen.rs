@@ -847,7 +847,14 @@ fn listener_owners_read(sim: &Sim) -> (EngineHold<IpEngine>, String) {
 #[test]
 fn an_owner_asks_once_for_a_link_that_ended() {
     each_seed(|seed| {
-        for sent_on in [false, cfg!(wz_place_waits)] {
+        // The place is taken between the read's step of the end and its look at it.
+        let holds = cfg!(all(
+            debug_assertions,
+            feature = "std",
+            wz_face_places,
+            wz_place_waits
+        ));
+        for sent_on in [false, holds] {
             let sim = Sim::new(seed);
             let (listener, endpoint) = listener_owners_read(&sim);
             let listener = sim.hand(listener);
@@ -860,15 +867,24 @@ fn an_owner_asks_once_for_a_link_that_ended() {
                 assert!(owner.found(), "CONTROL: the set holds it (seed {seed:#x})");
             }
             drop(peer);
-            #[cfg(wz_place_waits)]
+            #[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_place_waits))]
             let looks = if sent_on {
-                listener
-                    .beside_held_place(OwnerOfOne::AT, || owner.looks(&listener, false))
-                    .expect("CONTROL: the link's parts are in the place")
+                // The owner's thread is handed the session by reference.
+                let (session, owner): (&IpEngine, _) = (&listener, &mut owner);
+                std::thread::scope(|scope| {
+                    let look = hold_the_ended_look(&session.takes);
+                    let looks = scope.spawn(|| owner.looks(session, false));
+                    look.ended();
+                    let held = session.holding_the_send_place_of(OwnerOfOne::AT, || {
+                        look.goes_on();
+                        looks.join().expect("the owner waits for no send")
+                    });
+                    held.expect("CONTROL: the link's parts are in the place")
+                })
             } else {
                 owner.looks(&listener, false)
             };
-            #[cfg(not(wz_place_waits))]
+            #[cfg(not(all(debug_assertions, feature = "std", wz_face_places, wz_place_waits)))]
             let looks = owner.looks(&listener, false);
             assert_eq!(looks, 1, "seed {seed:#x}, a send on it {sent_on}: looks");
             assert!(

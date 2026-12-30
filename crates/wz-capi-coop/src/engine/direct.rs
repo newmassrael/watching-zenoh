@@ -31282,26 +31282,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(f())
     }
 
-    /// Run `f` with the send place of row `row` held, as a send of another thread has it: `None`
-    /// where the place holds no link's parts.
-    #[cfg(all(
-        test,
-        wz_owners,
-        wz_place_waits,
-        feature = "std",
-        feature = "listen",
-        feature = "query",
-        feature = "queryable"
-    ))]
-    pub(crate) fn beside_held_place<T>(&self, row: usize, f: impl FnOnce() -> T) -> Option<T> {
-        let Lend::Lent(_send) = self.direct.get(row)?.site.try_hold_send() else {
-            return None;
-        };
-        #[cfg(debug_assertions)]
-        let f = || wz_runtime_coop::sync::RankHeld::on_another_thread(f);
-        Some(f())
-    }
-
     /// Run `f` on `face`'s read part with its read slot held between reads, waited for as a read
     /// holds it.
     #[cfg(all(
