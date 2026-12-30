@@ -5329,6 +5329,15 @@
 "wz-capi-coop:tests::router_group::a_peer_in_a_group_routes_between_it_and_a_client:56c0ec8b open-plan" = ""
 "wz-capi-coop:tests::router_group::a_peer_in_a_group_routes_between_it_and_a_client:56c0ec8b router" = ""
 
+# What a node's router hands a group whose send place another send holds: the form whose group's
+# read waits for no send (`interest-answer`), which the module's own leg does not build. NOT YET
+# MEASURED.
+"wz-capi-coop:tests::router_group::behind_a_send:::4dbdd031" = "wz-capi-coop|hook|tests::router_group::behind_a_send::|"
+"wz-capi-coop:tests::router_group::behind_a_send:::4dbdd031 app-transport" = ""
+"wz-capi-coop:tests::router_group::behind_a_send:::4dbdd031 group" = ""
+"wz-capi-coop:tests::router_group::behind_a_send:::4dbdd031 interest-answer" = ""
+"wz-capi-coop:tests::router_group::behind_a_send:::4dbdd031 router" = ""
+
 # A node's group under a member that names keys by the dictionary of key ids
 # (`tests::router_group::key_ids::`, `shared-key-ids`): the member names its put on the group
 # whole, so a client hears it through a node that holds no dictionary. A leg of its own, so that

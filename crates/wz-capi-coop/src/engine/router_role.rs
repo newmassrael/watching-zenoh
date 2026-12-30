@@ -9,9 +9,9 @@
 //! written: a send waits for the place, a try that finds it held reads as no room, and a face whose
 //! place holds no link reads as one whose transport is gone. What it hands a group whose place is
 //! held waits in the group's row for the next holder ([`wz_router_core::group_held`]). What the
-//! router is handed of a face's records is the read's to give it: a look of a face hands the router the face's link once it
-//! is up and takes it back once it is not, and the walk of a face whose link the router holds
-//! reads it through the router's read of the face, which routes each record it reads.
+//! router is handed of a face's records is the read's to give it: a look of a face hands the router
+//! the face's link once it is up and takes it back once it is not, and the walk of a face whose link
+//! the router holds reads it through the router's read of the face, which routes each record it reads.
 //!
 //! The session is the router's local face: once the router is made it speaks for the session on
 //! every face it holds, and the session tells its faces' peers nothing of its own (its
