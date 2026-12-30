@@ -1275,10 +1275,12 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     }
 
     /// End the step, its reads made, `read_to_bound` where they ended on their bound: the first of
-    /// what is left of the session's dues, and of what the reads brought, held as the next due.
+    /// what is left of the session's dues, and of what the reads brought, held as the next due. `own`
+    /// is the session's id ([`MulticastDispatcher::takes_ask`]).
     pub fn settle<L, H, Q, E, const MAX_PEERS: usize, G, W2>(
         &mut self,
         read_to_bound: bool,
+        own: &crate::session_zid::SessionZid,
         parts: &mut StepParts<'_, '_, L, H, Q, MAX_PEERS, G, W2>,
         events: &mut E,
     ) where
@@ -1295,8 +1297,9 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         // The reads' records let the lock go, and the step's end reads the table, the chains and the
         // due under it.
         let mut events = Held::of(events);
-        // An ask no JOIN of a member calls for is due, behind the JOIN of this step where one left.
-        if table.get(events.hold()).takes_ask() {
+        // The group is to be asked, behind the JOIN of this step where one left.
+        let now_ms = self.walk.now_ms;
+        if table.exclusive(events.hold()).takes_ask(now_ms, own) {
             events.event(IterationEvent::MulticastPeerReturned);
         }
         // A member met in the reads is answered with a JOIN at the next step, one for all of them,
@@ -1680,7 +1683,8 @@ where
             let walk = &self.step.walk;
             // A run its hand read on no further of was not told of the socket's end.
             let read_to_bound = walk.read == walk.most.get() || walk.run == StepRun::Timed;
-            self.step.settle(read_to_bound, self.parts, sink);
+            self.step
+                .settle(read_to_bound, &self.params.zid, self.parts, sink);
         }
     }
 }
