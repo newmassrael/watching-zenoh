@@ -51,6 +51,11 @@ pub(super) const FAR: bool = cfg!(test)
         None => true,
     };
 
+/// Which part of the far bytes the joined keys may hold at a time ([`KeyStore::take_joined`]): of the
+/// default arena less than what 65,535 keys of the length its limit's text names leave of it, so those
+/// are kept whatever joined keys stand.
+const JOINED_SHARE: u32 = 32;
+
 /// Where the two blocks hung under one are named in it: in the word of its head the allocator
 /// leaves its holder where that holds them, else past the head.
 const KIDS_AT: usize = if SIZE_WORD_AT >= size_of::<[u32; 2]>() {
@@ -69,6 +74,9 @@ struct FarKeys {
     blocks: Blocks,
     /// The block the tree hangs under, or [`NIL`].
     root: u32,
+    /// The bytes the blocks of joined keys take ([`KeyStore::take_joined`]), in the word `root` leaves
+    /// of its line.
+    joined: u32,
 }
 
 /// Where a block hangs in the tree: under which block and on which of its two sides, or the tree's
@@ -154,7 +162,11 @@ impl KeyStore {
                 blocks.end_at_committed((self.far_start(), area), &far.late.get());
                 blocks
             };
-            at.write(FarKeys { blocks, root: NIL });
+            at.write(FarKeys {
+                blocks,
+                root: NIL,
+                joined: 0,
+            });
         }
         far.classes.set(far.classes.get() | LAID);
         Some(at)
@@ -181,6 +193,33 @@ impl KeyStore {
         self.set_word(at, SIZE, held_word(len, kind, 0));
         self.set_word(at, LINK, HOLDER);
         Some((at, bytes as u32))
+    }
+
+    /// [`Self::take_far`] for the `len` bytes of a joined key ([`KeySpace::joined`](super::KeySpace)),
+    /// which hold a [`JOINED_SHARE`]th part of the far area between them, or one key of `least` bytes
+    /// where that is more. Out of the near blocks, so none takes a place a short key would.
+    #[cold]
+    pub(super) fn take_joined(&self, len: u32, least: u32) -> Option<(u32, u32)> {
+        let far = self.far().or_else(|| self.lay_far())?;
+        let most = (self.far.first()?.bytes.get() / JOINED_SHARE).max(least);
+        // SAFETY: the state lies where it was laid, read as in `take_far`.
+        let held = unsafe { (*far.as_ptr()).joined };
+        if held.saturating_add(len) > most {
+            return None;
+        }
+        let (at, size) = self.take_far(len, BlockKind::BYTES)?;
+        // SAFETY: as above; `take_far` holds no reference to the state any more.
+        unsafe { (*far.as_ptr()).joined = held.wrapping_add(size) };
+        Some((at, size))
+    }
+
+    /// The `size` bytes of a joined key's far block went.
+    #[cold]
+    pub(super) fn joined_went(&self, size: u32) {
+        if let Some(far) = self.far() {
+            // SAFETY: as in `Self::take_joined`, which counted the block.
+            unsafe { (*far.as_ptr()).joined -= size };
+        }
     }
 
     /// Whether the bytes of the far area no block has reached hold a block of `len` bytes.

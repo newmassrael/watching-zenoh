@@ -430,6 +430,15 @@ impl KeyStore {
             .or_else(|| FAR.then(|| self.take_far(len, kind)).flatten())
     }
 
+    /// Count the `size` bytes of a block just held.
+    #[inline(always)]
+    fn took(&self, size: u32) {
+        // `used` counts held blocks, which lie inside the `u32` bytes of blocks: it does not wrap.
+        let used = self.used.get().wrapping_add(size);
+        self.used.set(used);
+        self.peak.set(self.peak.get().max(used));
+    }
+
     /// Give back the held block at `at`, whose last holder just went: the bytes `used` counts, the
     /// text its class counts and the block itself. Cold and apart from [`KeyRef`]'s drop, as `Arc`
     /// keeps its `drop_slow`: a drop that leaves a holder behind is the count's exchange alone,
@@ -605,17 +614,21 @@ impl KeySpace {
         self.store().longest.get().admits(len)
     }
 
-    /// Whether a block of `len` bytes leaves a quarter of the arena to the keys of the session's own
-    /// bound, whatever a peer or another keeper of long bytes asks for. An arena of near blocks alone
-    /// is too small to be shared out so, and keeps no such rule.
+    /// Whether a block of `len` bytes leaves a quarter of the arena to the keys.
     #[cold]
     #[inline(never)]
     fn spares(&self, len: usize) -> bool {
         let KeyCounts { bytes, used, .. } = self.counts();
-        bytes == self.store().bytes as usize
-            || block_bytes(len).is_some_and(|need| {
-                used.saturating_add(need) <= bytes.saturating_sub(bytes / KEYS_SHARE)
-            })
+        block_bytes(len).is_some_and(|need| {
+            used.saturating_add(need) <= bytes.saturating_sub(bytes / KEYS_SHARE)
+        })
+    }
+
+    /// The longest key of a peer's that takes room as the session's own do, with no share kept from it
+    /// ([`Self::spares`]): four times as long as those.
+    fn unshared(&self) -> usize {
+        let own = self.store().longest.get().most();
+        own.map_or(0, |own| own.saturating_mul(4))
     }
 
     /// Count a key refused for want of room.
@@ -625,13 +638,13 @@ impl KeySpace {
         refused.set(refused.get().wrapping_add(1));
     }
 
-    /// `text`, longer than the session's own keys, kept as [`Self::key`] keeps one, in the room such a
-    /// key may take ([`Self::spares`]).
+    /// `text`, longer than the session's own keys, kept as [`Self::key`] keeps one: past
+    /// [`Self::unshared`] only where it spares the others their quarter ([`Self::spares`]).
     #[cold]
     #[inline(never)]
     fn long_key(&self, text: &str) -> Result<KeyRef, KeyUnkept> {
         let found = self.find(text);
-        if !found.is_kept() && !self.spares(text.len()) {
+        if text.len() > self.unshared() && !found.is_kept() && !self.spares(text.len()) {
             self.refuse();
             return Err(KeyUnkept::NoRoom);
         }
@@ -639,8 +652,9 @@ impl KeySpace {
     }
 
     /// The key a peer names by `base`, the key of an id, and `rest`, what its message says after the
-    /// id, joined at its own length in the room such a key may take ([`Self::spares`]); `None`,
-    /// counted as a refused key is, where there is none.
+    /// id, joined at its own length in room of the joined keys' own ([`KeyStore::take_joined`]), so none
+    /// keeps a declaration out for as long as it stands; in an arena of near blocks alone, in what
+    /// spares the keys their quarter. `None`, counted as a refused key is, where there is none.
     #[cold]
     #[inline(never)]
     pub(crate) fn joined(&self, base: &str, rest: &str) -> Option<LongKey> {
@@ -650,21 +664,36 @@ impl KeySpace {
                 return Some(LongKey::holding(&key));
             }
         }
+        let store = self.store();
+        store.assert_owner_lock();
         let len = base.len().saturating_add(rest.len());
-        if !self.spares(len) {
+        let taken = if len > MAX_KEY_LEN {
+            None
+        } else if FAR && store.far.first().is_some_and(|far| far.bytes.get() != 0) {
+            // Neither is past `MAX_KEY_LEN`, a `u32`.
+            store.take_joined(len as u32, self.unshared().min(MAX_KEY_LEN) as u32)
+        } else {
+            block_bytes(len)
+                .filter(|_| self.spares(len))
+                .and_then(|need| store.take_past_top(need as u32, len as u32, BlockKind::BYTES))
+        };
+        let Some((at, size)) = taken else {
             self.refuse();
             return None;
+        };
+        store.took(size);
+        // SAFETY: the block at `at` holds its header and at least `len` bytes after it, the sum of the
+        // two lengths, and neither text lies in a block no one held.
+        unsafe {
+            let to = store.blocks.as_ptr().add(at as usize).add(BLOCK_HEADER);
+            core::ptr::copy_nonoverlapping(base.as_ptr(), to, base.len());
+            core::ptr::copy_nonoverlapping(rest.as_ptr(), to.add(base.len()), rest.len());
         }
-        self.block_of(len, BlockKind::BYTES, |at| {
-            // SAFETY: `at` starts `len` writable bytes of the arena's blocks, the sum of the two
-            // lengths, and neither text lies in a block no one holds yet.
-            unsafe {
-                core::ptr::copy_nonoverlapping(base.as_ptr(), at, base.len());
-                core::ptr::copy_nonoverlapping(rest.as_ptr(), at.add(base.len()), rest.len());
-            }
-        })
-        .ok()
-        .map(LongKey::of_text)
+        Some(LongKey::of_text(ArenaBytes {
+            store: self.store,
+            at,
+            len: len as u32,
+        }))
     }
 
     /// Give back `key`, one the arena made ([`LongKey`]).
@@ -672,7 +701,15 @@ impl KeySpace {
     pub(crate) fn give_back(&self, key: LongKey) {
         let LongKey(block) = key;
         assert!(block.is_of(self), "a key given back to another arena");
+        let (store, at) = (self.store(), block.at);
+        // A joined key is bytes, held by this alone; a text is a row's key held once more.
+        let joined =
+            FAR && at != NIL && at >= store.bytes && !BlockKind::is_text(store.word(at, SIZE));
+        let before = store.used.get();
         drop(core::mem::ManuallyDrop::into_inner(block));
+        if joined {
+            store.joined_went(before.wrapping_sub(store.used.get()));
+        }
     }
 
     /// Whether the arena holds one more key of the longest it is sure to keep, a peer's among them, in
@@ -690,7 +727,7 @@ impl KeySpace {
         let longest =
             if crate::caps::PEER_KEYS_RUN_LONGER && store.longest.admits_peer_key(usize::MAX) {
                 let most = (self.counts().bytes / KEYS_SHARE).min(u16::MAX as usize);
-                most.max(own.saturating_mul(4))
+                most.max(self.unshared())
             } else {
                 own
             };
@@ -700,7 +737,7 @@ impl KeySpace {
         // `top` is never past `bytes`, so the difference is exact.
         (store.bytes.wrapping_sub(store.top.get()) as usize >= need
             || FAR && store.far_holds(longest))
-            && (longest == own || self.spares(longest))
+            && (longest <= self.unshared() || self.spares(longest))
     }
 
     /// `len` bytes of the arena for bytes that are no key's, unwritten and the caller's until it gives
@@ -720,10 +757,7 @@ impl KeySpace {
             return None;
         }
         let (at, size) = store.take_far(len as u32, BlockKind::BYTES)?;
-        // As in `Self::block_of`: the bytes of held blocks lie inside a `u32`.
-        let used = store.used.get().wrapping_add(size);
-        store.used.set(used);
-        store.peak.set(store.peak.get().max(used));
+        store.took(size);
         // SAFETY: the block at `at` holds its header and at least `len` bytes after it.
         Some(unsafe { store.blocks.add(at as usize).add(BLOCK_HEADER) })
     }
@@ -811,10 +845,7 @@ impl KeySpace {
         let Some((at, size)) = top.or_else(|| store.take_past_top(need32, len32, kind)) else {
             return Err(refused(Some(need)));
         };
-        // `used` counts held blocks, which lie inside the `u32` bytes of blocks: it does not wrap.
-        let used = store.used.get().wrapping_add(size);
-        store.used.set(used);
-        store.peak.set(store.peak.get().max(used));
+        store.took(size);
         // SAFETY: the block at `at` holds its header and at least `len` bytes after it, inside the
         // blocks, and no key reads them until this one is made.
         write(unsafe { store.blocks.as_ptr().add(at as usize).add(BLOCK_HEADER) });
@@ -2104,13 +2135,13 @@ mod tests {
 
     /// The key of a peer's joined of two texts is their text whole, in a block of its own that no find
     /// of the text answers, near or far, until it is given back; one of a text the arena keeps already
-    /// is one more holder of that, which stands after its others went; and a key past what leaves a quarter of an arena with far blocks to the
-    /// session's own is refused and counted, by either way of keeping it, while one of those still
-    /// finds room. Turned red by a joined key a row could come to share, by a holder not counted, by a
-    /// key given back twice or never, and by one that takes the session's quarter.
+    /// is one more holder of that, which stands after its others went; and a key past the room such a
+    /// one may take is refused and counted, by either way of keeping it, while one of the session's own
+    /// still finds room. Turned red by a joined key a row could come to share, by a holder not counted,
+    /// by a key given back twice or never, and by one that takes the session's quarter.
     #[test]
     fn a_long_key_stands_until_it_is_given_back_and_leaves_room_for_the_sessions_own() {
-        for bytes in [4096, super::far::NEAR_KEY_BYTES + 60_000] {
+        for bytes in [4096, super::far::NEAR_KEY_BYTES + 100_000] {
             let keys = keys_of(bytes);
             let (base, rest) = ("b".repeat(1_500), "/r".repeat(500));
             let whole = std::format!("{base}{rest}");

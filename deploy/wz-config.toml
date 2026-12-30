@@ -4932,7 +4932,11 @@ of 200, and where the tokens filled it the session's next subscriber on a key
 of its own is refused. The default holds 65,535 keys of up to 216 bytes. A key
 given back is taken again. The replies
 the session's gets hold back past what its tables hold lie in it too
-(MAX_PENDING_REPLIES), and leave a quarter of it to the keys. An open
+(MAX_PENDING_REPLIES), and leave a quarter of it to the keys. So does a key a
+message names by an id with more after it, where that is longer than
+MAX_KEYEXPR_BYTES, until its callback returns: those hold a thirty-second part of
+an arena of more than 11,984 bytes between them, past which such a message is not
+handed, and is counted. An open
 reserves the arena's addresses and writes none of it: a page is taken as keys
 first reach it. On Windows, which charges memory as it is committed, the bytes
 past the first 11,984 are committed only then, and a key whose page the system
