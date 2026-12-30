@@ -7058,6 +7058,77 @@ fn a_long_history_of_small_samples_costs_as_much_as_it_is_long() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Where a subscriber is behind its publisher, the samples put while its history is out fill the hold-back
+/// and are in the cache's answer too. What went for the room is asked for from there on, and each sample is
+/// handed on once and in its order, no one of them brought over the link more than twice: live, and by one
+/// answer. Turned red by a get that asks for what went on before, or by an answer let go of for a live
+/// sample it brings again (`SourceState::reaches`).
+#[test]
+fn the_rest_of_a_history_is_asked_for_from_where_it_went_on() {
+    const PUT: u8 = 200;
+    let stamp = |v: u8| Some(TimestampHint::new(u64::from(v) << 32, &[0x02]).unwrap());
+    let live_of = |v: u8| {
+        let mut live = Sample::new_put("demo/data", vec![v]);
+        live.timestamp = stamp(v);
+        live
+    };
+    let kept_of = |v: u8| {
+        let mut kept = reply(0, v);
+        if let InboundReplyBody::Put {
+            source_info,
+            timestamp,
+            ..
+        } = &mut kept.body
+        {
+            (*source_info, *timestamp) = (None, stamp(v));
+        }
+        kept
+    };
+    let (given, losses) = (AtomicU64::new(0), AtomicU64::new(0));
+    let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+    let mut words = Vec::new();
+    let script = Script::new(1);
+    let lent = lent_core_over(
+        &mut core,
+        &mut words,
+        bytes_of_records(16, &live_of(0).record()),
+        crate::advanced_cache::Overflow::EvictOldest,
+        &given,
+    );
+    // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after both.
+    let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
+    let (subscriber, delivered) = asking_history_in(&script, lent);
+    let mut brought = [0u8; PUT as usize + 1];
+    let (mut put, mut get) = (40, 0);
+    while get < script.get_count() {
+        assert!(get < 20, "asked without end");
+        let since = {
+            let gets = script.gets.lock().unwrap();
+            wz_session_core::selector_params::param_value(&gets[get].parameters, "_since")
+                .map_or(0, |since| since.parse::<u64>().expect("a time"))
+        };
+        for v in put + 1..=PUT.min(put + 32) {
+            script.callback(0)(&live_of(v).record());
+            brought[usize::from(v)] += 1;
+            put = v;
+        }
+        for v in (1..=put).filter(|&v| u64::from(v) << 32 >= since) {
+            script.reply(get, 0, &kept_of(v));
+            brought[usize::from(v)] += 1;
+        }
+        script.answer_leg(get, 0);
+        get += 1;
+    }
+    assert_eq!(put, PUT, "CONTROL: put while a history was out");
+    let all: Vec<u8> = (1..=PUT).collect();
+    assert_eq!(*delivered.lock().unwrap(), all);
+    assert_eq!(losses.load(Ordering::SeqCst), 0);
+    let more: Vec<usize> = (0..brought.len()).filter(|&v| brought[v] > 2).collect();
+    assert_eq!(more, [], "brought more than twice in {get} gets");
+    drop(subscriber);
+    drop(script);
+}
+
 /// The history of a publisher whose live samples come before the answer, as over a slow link they all do
 /// that were put by then, is handed on whole and before them though they fill the hold-back and take
 /// many seconds, however long each does: one that went for the room comes with what is asked for after.

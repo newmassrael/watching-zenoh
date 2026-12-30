@@ -93,6 +93,10 @@ const KEY: u32 = 1 << 9;
 const SHARED: u32 = 1 << 10;
 /// One of the samples a put may have let go of ([`RecordQueue::could_have`]).
 const COUNTED: u32 = 1 << 11;
+/// The same bit of a sample a subscriber holds back, none of which is a cache's: an answer brought it
+/// ([`mark_answered`]).
+#[cfg(feature = "advanced-history")]
+const ANSWERED: u32 = COUNTED;
 /// A record was written in the block; one with neither this nor [`QUEUE`] is another holder's.
 const KEPT: u32 = 1 << 12;
 /// The block holds a [`Queue`].
@@ -695,6 +699,22 @@ fn shape_at(block: NonNull<u8>) -> *mut u32 {
     tests::TOUCHED.with(|touched| touched.set(touched.get() + 1));
     // SAFETY: a block's head, inside it.
     unsafe { addr_of_mut!((*block.cast::<Record>().as_ptr()).shape) }
+}
+
+/// Mark the sample held at `record` as one an answer brought, or as one none did.
+#[cfg(feature = "advanced-history")]
+pub(crate) fn mark_answered(record: NonNull<Record>, answered: bool) {
+    let mark = if answered { ANSWERED } else { 0 };
+    let shape = shape_at(record.cast());
+    // SAFETY: a held block's word, its holder's alone.
+    unsafe { shape.write(shape.read() & !ANSWERED | mark) };
+}
+
+/// Whether an answer brought the sample held at `record` ([`mark_answered`]).
+#[cfg(feature = "advanced-history")]
+pub(crate) fn is_answered(record: NonNull<Record>) -> bool {
+    // SAFETY: as [`mark_answered`]'s, read alone.
+    unsafe { shape_at(record.cast()).read() & ANSWERED != 0 }
 }
 
 /// A block of `table` of at least `bytes` bytes, by its id, and the bytes it has: its record, or

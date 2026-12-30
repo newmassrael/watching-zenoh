@@ -106,6 +106,11 @@ pub const fn anyke_suffix(parameters: &[u8]) -> &'static [u8] {
 /// consolidating a window the caller asked for.
 pub const TIME_RANGE_PARAM: &str = "_time";
 
+/// The earliest time of the samples a history is asked for again from, an NTP64 word in decimal: a wz
+/// advanced cache answers none put before it, however it reads [`TIME_RANGE_PARAM`], and one of another
+/// implementation reads nothing of it.
+pub const SINCE_PARAM: &str = "_since";
+
 /// Trim the trailing separators zenoh strips when a receiver builds its
 /// `Parameters` from an owned string (`trim_end_matches` over
 /// `;` / `=` / `|`, `parameters.rs:359-366`; the queryable side goes through that

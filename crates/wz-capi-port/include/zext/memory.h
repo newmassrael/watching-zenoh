@@ -1050,8 +1050,8 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * history's answers bring as they come once the bytes are full: each
  * publisher's in order, though no longer in one order of time across them.
  * Its live samples wait for the last answer; one let go of for the room is
- * asked for again as the wait ends, and what no answer brings back is lost,
- * and counted (zext_advanced_subscriber_get_losses). The
+ * asked for again as the wait ends, from its time on, and what no answer brings
+ * back is lost, and counted (zext_advanced_subscriber_get_losses). The
  * history's max_samples bounds what each cache gives of such a source, not
  * what is held of it meanwhile.
  *

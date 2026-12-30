@@ -1019,10 +1019,19 @@ impl SourceState {
     #[cfg(feature = "advanced-recovery")]
     const FILLS: Marks = Marks(1 << 2);
 
+    /// The get of this timestamped source is the one that brings what its notes are of
+    /// ([`Self::note_came`]), as none came when it was asked: a mark of the numbered sources' otherwise.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    const LONE_GET: Marks = Self::LET_GO;
+
     /// The end of this sequenced source's history was not heard, which its numbers are to tell of yet
     /// ([`State::count_unheard`]).
     #[cfg(feature = "engine-host")]
     const UNHEARD: Marks = Marks(1 << 3);
+    /// A sample of this timestamped source an answer brought while it waits was let go of: what a later
+    /// one brings says nothing of it ([`Self::reaches`]).
+    #[cfg(feature = "advanced-history")]
+    const LEFT_ANSWER: Marks = Marks(1 << 4);
     /// An answer brought a new sample of this sequenced source since it was last asked for again
     /// ([`State::asks_holed`]): a mark of the timestamped sources' alone otherwise.
     #[cfg(feature = "engine-host")]
@@ -1123,14 +1132,25 @@ impl SourceState {
         self.marks.set(Self::BROUGHT, false);
         (self.first, self.asked_from) = (0, 0);
         if again {
-            // Past all that is noted, whose room the answers need.
-            if let Some(held) = held {
-                self.let_go_notes(held);
-            }
-            self.last = from.saturating_sub(1);
+            // Past all that is noted, whose room the answers need, and each is to come again.
+            let went = held.and_then(|held| {
+                held.unanswered(&self.held);
+                self.let_go_notes(held)
+            });
+            let went = went.unwrap_or(0);
+            self.last = from.saturating_sub(1).max(went);
             self.went.set(Self::DELIVERS, true);
         }
         again
+    }
+
+    /// The time this timestamped source's history is asked for again from ([`Self::asks_again`]), as none
+    /// before it goes on any more.
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    fn asks_since(&self) -> Option<u64> {
+        self.marks
+            .has(Self::ASKED_REST)
+            .then(|| self.last.saturating_add(1))
     }
 
     /// Let go of this timestamped source's notes: the latest time handed on beside them, if any was.
@@ -1140,6 +1160,7 @@ impl SourceState {
         self.began = 0;
         self.went.set(Self::KEEPS_ALL, false);
         self.went.set(Self::UNNOTED, false);
+        self.went.set(Self::LEFT_ANSWER, false);
         latest
     }
 
@@ -1164,6 +1185,37 @@ impl SourceState {
             };
             self.went.set(lacks, true);
         }
+        self.reaches(held, noted, of);
+    }
+
+    /// Whether what the answers bring of this timestamped source comes once, though another get was asked
+    /// before ([`Self::LONE_GET`]): not while one of every publisher's history is out, nor after.
+    #[cfg(feature = "advanced-history")]
+    fn brings_once(&mut self, history_pending: bool) -> bool {
+        #[cfg(feature = "engine-host")]
+        {
+            let lone = self.went.has(Self::LONE_GET) && !history_pending;
+            self.went.set(Self::LONE_GET, lone);
+            lone
+        }
+        #[cfg(not(feature = "engine-host"))]
+        {
+            let _ = history_pending;
+            false
+        }
+    }
+
+    /// An answer of this timestamped source reached the sample at `time` that `name` names, whose cache
+    /// answers in the order of their times: where that is the first cache to answer, all that went for
+    /// the room up to there came again or comes no more. A later one's says nothing of what the first
+    /// one's publisher put since it answered.
+    #[cfg(feature = "advanced-history")]
+    fn reaches(&mut self, held: &Held, noted: core::num::NonZeroU32, (name, time): (u64, u64)) {
+        let went = self.let_go_from().is_some_and(|from| from <= time);
+        let kept = !self.went.has(Self::LEFT_ANSWER) && !self.went.has(Self::KEEPS_ALL);
+        if went && kept && held.is_first_noted(noted, name) {
+            self.lets_go_from(time.saturating_add(1));
+        }
     }
 
     /// The first block of the notes of what answers brought of this timestamped source while it waited
@@ -1176,13 +1228,12 @@ impl SourceState {
 
     /// Whether the least sample this source holds back goes on for the room though it waits: of one
     /// ordered by time, whose publishers are each handed on in their order while all are out, a sample
-    /// that is older than every live one, which only an answer brings again, and older than what was
+    /// an answer brought, all before which its publisher's cache has answered, and older than what was
     /// let go of. Where one that came is not known when it comes again ([`Self::KEEPS_ALL`]) it waits.
     #[cfg(feature = "advanced-history")]
     fn passes(&self, source: &SourceKey, held: &Held, history_pending: bool) -> bool {
         matches!(source, SourceKey::Timestamped(_))
             && (history_pending || self.pending_queries != 0)
-            && !self.delivers()
             && self.first_passes(held).is_some()
             && self.noted().is_some()
             && !self.went.has(Self::KEEPS_ALL)
@@ -1192,9 +1243,8 @@ impl SourceState {
     /// source's wait is over ([`Self::passes`]).
     #[cfg(feature = "advanced-history")]
     fn first_passes(&self, held: &Held) -> Option<u64> {
-        let (time, _) = held.first(&self.held, Order::Time)?;
-        let older = self.last == 0 || time < self.last;
-        (older && self.let_go_from().is_none_or(|from| time < from)).then_some(time)
+        (held.first_answered(&self.held))
+            .filter(|&time| self.let_go_from().is_none_or(|from| time < from))
     }
 
     /// Whether a history of the source began to come and what it holds back waited no second get.
@@ -1238,7 +1288,7 @@ impl SourceState {
     #[cfg(feature = "advanced-history")]
     fn let_go(&mut self, time: u64) {
         if self.let_go_from().is_none_or(|from| time < from) {
-            (self.first, self.asked_from) = ((!time >> 32) as u32, !time as u32);
+            self.lets_go_from(time);
         }
         self.untold = self.untold.saturating_add(1);
     }
@@ -1250,6 +1300,12 @@ impl SourceState {
         if !self.delivers() && (self.last == 0 || time < self.last) {
             self.last = time;
         }
+    }
+
+    /// What was let go of is no earlier than `time` ([`Self::let_go_from`]).
+    #[cfg(feature = "advanced-history")]
+    fn lets_go_from(&mut self, time: u64) {
+        (self.first, self.asked_from) = ((!time >> 32) as u32, !time as u32);
     }
 
     /// An answer brought the sample at `time` of this timestamped source, which holds none of that
@@ -2047,7 +2103,12 @@ impl Outlet<'_> {
                     }
                 }
                 #[cfg(feature = "advanced-history")]
-                Order::Time if held.holds_key(&state.held, order, key) => return Hold::Again,
+                Order::Time if held.holds_key(&state.held, order, key) => {
+                    if !live {
+                        held.answered(&state.held, key);
+                    }
+                    return Hold::Again;
+                }
                 #[cfg(feature = "advanced-history")]
                 Order::Time if state.is_first_of_rest(key) => {
                     state.came_back(key, known);
@@ -2068,6 +2129,9 @@ impl Outlet<'_> {
         #[cfg(feature = "advanced-history")]
         if held && !live && !numbered {
             state.came_back(key, known);
+            if let Some(held) = self.held.as_mut() {
+                held.answered(&state.held, key);
+            }
         }
         if held {
             return if again { Hold::Again } else { Hold::Held };
@@ -2413,13 +2477,18 @@ fn lets_go_newest(
     let Some((source, state)) = sources.tagged_mut(tag) else {
         return false;
     };
-    let went = held.let_go_newest_but_one(&mut state.held, source.order(), key);
+    let gone = held.let_go_newest_but_one(&mut state.held, source.order(), key);
+    let went = gone.map(|(went, _)| went);
     #[cfg(feature = "advanced-history")]
-    if let (SourceKey::Timestamped(_), Some(time)) = (source, went) {
-        if !live && went == key {
+    if let (SourceKey::Timestamped(_), Some((time, answered))) = (source, gone) {
+        let answer = !live && went == key;
+        if answer {
             state.came_back(time, known);
         }
         state.let_go(time);
+        if answer || answered {
+            state.went.set(SourceState::LEFT_ANSWER, true);
+        }
     }
     #[cfg(not(feature = "advanced-history"))]
     let _ = (live, known);
@@ -3191,8 +3260,9 @@ impl State {
     /// did not come back is lost ([`SourceState::asks_again`]). Counted as one more get of it out,
     /// which its caller gives back ([`Self::recovery_ended`]). `None` past the last.
     ///
-    /// Its whole history, under the bounds of the subscriber's: a range of time is read by the clock of
-    /// the cache's node, which this one's may not agree with, and what went on before goes on no more.
+    /// From there on ([`Self::asks_since`]), a time the samples themselves bear, as no range counted back
+    /// from now would do: that is read by the clock of the cache's node, which this one's may not agree
+    /// with. A cache that reads no such time answers with all it has, and what went on goes on no more.
     #[cfg(feature = "advanced-history")]
     pub(super) fn next_rest(&mut self, asks: bool) -> Option<(SourceTag, Option<SourceKey>)> {
         if !self.rests || self.global_pending_queries != 0 {
@@ -3216,6 +3286,14 @@ impl State {
         }
         self.rests = false;
         None
+    }
+
+    /// The time the get of the source `of` names asks from, an NTP64 word, where that is for the rest of a
+    /// history ([`Self::next_rest`]).
+    #[cfg(all(feature = "engine-host", feature = "advanced-history"))]
+    pub(super) fn asks_since(&mut self, of: Option<SourceTag>) -> Option<u64> {
+        let (source, state) = self.sources.tagged_mut(of?)?;
+        matches!(source, SourceKey::Timestamped(_)).then(|| state.asks_since())?
     }
 
     /// Admit `sample` ([`Self::admit`]) and hand on what its step says, with the state borrowed.
@@ -3653,6 +3731,10 @@ impl State {
             SourceKey::Timestamped(_) => name_of_notes(sample.0.keyexpr, answerer),
             SourceKey::Sequenced(_) => 0,
         };
+        #[cfg(feature = "advanced-history")]
+        let repeats = repeats
+            && !(matches!(source, SourceKey::Timestamped(_))
+                && state.brings_once(held_for_history));
         let hold_depth = match &source {
             SourceKey::Sequenced(_) => match state.last_sn() {
                 None => (held_for_history || state.pending_queries != 0 || holds)
@@ -3715,9 +3797,8 @@ impl State {
         }
         // An answer to a source ordered by time that waits, noted once it is held or let go of.
         #[cfg(feature = "advanced-history")]
-        let notes = matches!(source, SourceKey::Timestamped(_))
-            && !state.delivers()
-            && state.waits(&source, held_for_history);
+        let notes =
+            matches!(source, SourceKey::Timestamped(_)) && state.waits(&source, held_for_history);
         #[cfg(feature = "advanced-history")]
         if let (true, None, Some(held)) = (notes, state.noted(), out.held.as_mut()) {
             state.began = held.first_notes().map_or(0, core::num::NonZeroU32::get);
@@ -3811,6 +3892,7 @@ impl State {
                     {
                         if !live {
                             state.came_back(key, known);
+                            state.went.set(SourceState::LEFT_ANSWER, true);
                         }
                         state.let_go(key);
                         if let (true, Some(held)) = (notes, out.held.as_mut()) {
@@ -5058,6 +5140,12 @@ impl State {
         let Some((source, state)) = self.sources.tagged_mut(tag) else {
             return by_ms;
         };
+        #[cfg(feature = "advanced-history")]
+        if matches!(source, SourceKey::Timestamped(_)) {
+            state
+                .went
+                .set(SourceState::LONE_GET, state.noted().is_none());
+        }
         let by_ms = if state.attempt.step() == 0 && !state.waited(source) {
             by_ms
         } else {
