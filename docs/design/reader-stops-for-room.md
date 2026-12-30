@@ -120,9 +120,9 @@ walk reads on, and the face is waited on for its input or its room.
   (`Session::give_up_answer`), however many caches answer one query. A reply refused for its size
   (`ReplyError::PayloadTooLarge`), or whose own bytes cannot be written (`ReplyError::Unwritable`),
   marks the row too, and nothing takes that mark back. A get of the session's own is told by the same
-  mark, right before it ends (`Session::cut_own_get`); a query a router handed the session, which no
-  row holds, is answered an Err in the place of each reply refused for its size or as unwritable
-  (`ReplyParts::cut_in_place`), and is told nothing of one refused in the program's transport.
+  mark, right before it ends (`Session::cut_own_get`), and so is whoever asks through a router whose
+  session answers: a query a router hands its session holds a row as a link's does
+  (`Session::end_routed`).
 - A Request that finds every row held by the program's kept queries is not handed to a callback
   but is answered by its Final, so its requester ends with no reply instead of a timeout (ruling
   D1). Refusals are counted. A link's is owed by the rows where they have a place for it

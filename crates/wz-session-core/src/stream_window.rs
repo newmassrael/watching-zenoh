@@ -524,6 +524,32 @@ mod tests {
         assert!(window.between_frames());
     }
 
+    /// A four-byte prefix naming exactly what a frame may hold is no refusal: the frame is lent
+    /// whole. Turned red by a bound one byte short.
+    #[test]
+    fn a_frame_of_the_most_a_frame_may_hold_is_passed() {
+        let mut bytes = (MAX_FRAME_PAYLOAD as u32).to_le_bytes().to_vec();
+        bytes.resize(4 + MAX_FRAME_PAYLOAD, 7);
+        let mut lengths = Vec::new();
+        let window = &mut RxWindow::<FixedCarry<1>>::new();
+        window
+            .push(&bytes, 4, &mut |frame: &[u8]| lengths.push(frame.len()))
+            .expect("a frame of the bound is no oversize batch");
+        assert_eq!(lengths, [MAX_FRAME_PAYLOAD]);
+    }
+
+    /// A released carry holds nothing: a window between frames keeps no byte of the last one.
+    /// Turned red by a release that leaves what was added.
+    #[test]
+    fn a_released_fixed_carry_holds_nothing() {
+        let mut carry = FixedCarry::<4>::new();
+        assert!(carry.begin(3));
+        carry.extend(b"abc");
+        assert_eq!(carry.bytes(), b"abc", "CONTROL: it held the frame");
+        carry.release();
+        assert_eq!(carry.bytes(), b"");
+    }
+
     /// A spanning frame larger than the fixed carry is refused, naming its length and leaving the
     /// window between frames; the same frame lying whole inside one delivery is still passed, and
     /// a frame that fits is assembled.

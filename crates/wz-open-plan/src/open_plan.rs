@@ -1481,7 +1481,7 @@ pub struct TlsUnread {
 /// `if let Some(value) = config.get(tls_private_key_raw_config_key) {`). The session's keys name
 /// files alone ([`INLINE_CERTIFICATE_KEYS`] are refused), so each material the endpoint states, in
 /// any spelling, wins over the session's, and each it leaves out is the session's.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct EndpointMaterial {
     /// Whether the endpoint is dialled (`connect`) or listened on (`listen`).
     pub role: TlsRole,
@@ -1626,7 +1626,7 @@ fn endpoint_material_of<E: EngineBuild>(
             let mut own = EndpointMaterial {
                 role,
                 row,
-                tls: tls.clone(),
+                tls: tls.try_clone().ok_or(std::io::ErrorKind::OutOfMemory)?,
                 unread: unread.clone(),
                 handshake_timeout_ms: keys.handshake_timeout_ms,
                 switch_unread,

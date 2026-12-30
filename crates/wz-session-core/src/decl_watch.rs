@@ -16,8 +16,9 @@
 //! of a declaration it was told already, whose retraction may come among them, then what the peers
 //! declare from then on, on every link the session holds and every link that comes
 //! up later. Each declaration is told once, or, when the engine had no room to hold the events a
-//! watch is owed, the watch is told how many it lost ([`DeclWatchEvent::Lost`]) ahead of its next
-//! event. A watch declared after a peer finished its initial declarations is not told
+//! watch is owed, or none for a declaration in its tables, the watch is told how many it lost
+//! ([`DeclWatchEvent::Lost`]) ahead of its next event. A watch whose catch-up is over is told so once
+//! too where the tables miss what a peer declared before. A watch declared after a peer finished its initial declarations is not told
 //! [`DeclWatchEvent::Synced`] for that link. A link that is lost tells no undeclaration for what
 //! its peer held: the declarations went with the link, and the next establishment is told from its
 //! start. The members of a multicast group are not watched: a group carries no declaration of a
@@ -95,12 +96,19 @@ pub enum DeclWatchEvent<'a> {
         /// As [`DeclWatchEvent::Declared`]'s.
         peer: Option<&'a [u8]>,
     },
-    /// The engine had no room to hold events the watch was owed, and dropped them: told ahead of
-    /// the watch's next event, so a program that keeps a picture of what the peers hold knows it
-    /// is no longer whole. Names no peer, as the events lost may be of more than one.
+    /// The watch does not know all the peers hold: told ahead of the watch's next event, so a
+    /// program that keeps a picture of it knows it is not whole. Names no peer, as what is missing
+    /// may be of more than one.
     Lost {
-        /// How many events the watch lost since it was last told.
+        /// How many events the watch lost since it was last told; with `initial`, at least how many
+        /// declarations the peers hold that the engine does not.
         count: u64,
+        /// Whether the watch's catch-up ended and the engine's tables miss declarations of the
+        /// peers', on whatever key: a watch declared again is told the same. Else the engine had no
+        /// room to hold events the watch was owed, whose declarations a watch declared again is told
+        /// where the tables hold them, or none in its tables for a declaration the watch would have
+        /// been told.
+        initial: bool,
     },
 }
 
@@ -131,10 +139,10 @@ impl<'a> DeclWatchEvent<'a> {
         }
     }
 
-    /// How many events a [`DeclWatchEvent::Lost`] counts; `None` for the others.
+    /// What a [`DeclWatchEvent::Lost`] counts; `None` for the others.
     pub fn lost(&self) -> Option<u64> {
         match *self {
-            Self::Lost { count } => Some(count),
+            Self::Lost { count, .. } => Some(count),
             Self::Declared { .. } | Self::Undeclared { .. } | Self::Synced { .. } => None,
         }
     }
@@ -149,13 +157,14 @@ impl<'a> DeclWatchEvent<'a> {
         }
     }
 
-    /// When the event's declaration was made against the watch: a declaration's phase, and every
-    /// retraction and sync live; `None` for a loss, which may span both.
+    /// When the event's declaration was made against the watch: a declaration's phase, every
+    /// retraction and sync live, and what the tables missed as the catch-up ended initial; `None`
+    /// for any other loss, which may span both.
     pub fn phase(&self) -> Option<DeclPhase> {
         match *self {
             Self::Declared { phase, .. } => Some(phase),
             Self::Undeclared { .. } | Self::Synced { .. } => Some(DeclPhase::Live),
-            Self::Lost { .. } => None,
+            Self::Lost { initial, .. } => initial.then_some(DeclPhase::Initial),
         }
     }
 }
@@ -273,7 +282,10 @@ mod tests {
         assert_eq!(synced.peer(), Some(&PEER[..]));
         assert_eq!(synced.lost(), None);
 
-        let lost = DeclWatchEvent::Lost { count: 3 };
+        let lost = DeclWatchEvent::Lost {
+            count: 3,
+            initial: false,
+        };
         assert_eq!(lost.lost(), Some(3));
         assert_eq!(
             lost.declaration_id(),
@@ -283,6 +295,15 @@ mod tests {
         assert_eq!(lost.keyexpr(), None);
         assert_eq!(lost.peer(), None, "a loss names no peer");
         assert_eq!(lost.phase(), None, "a loss may span both phases");
+        let missed = DeclWatchEvent::Lost {
+            count: 2,
+            initial: true,
+        };
+        assert_eq!(
+            (missed.lost(), missed.phase()),
+            (Some(2), Some(DeclPhase::Initial)),
+            "what the tables missed as the catch-up ended"
+        );
         assert_eq!(synced.phase(), Some(DeclPhase::Live));
         assert_eq!(declared.lost(), None);
     }
@@ -335,7 +356,10 @@ mod tests {
         assert!(every.tells(&unkeyed));
         assert!(!narrowed.tells(&unkeyed), "a retraction it cannot judge");
         assert!(narrowed.tells(&DeclWatchEvent::Synced { peer: None }));
-        assert!(narrowed.tells(&DeclWatchEvent::Lost { count: 2 }));
+        assert!(narrowed.tells(&DeclWatchEvent::Lost {
+            count: 2,
+            initial: true,
+        }));
         assert!(!narrowed.tells(&DeclWatchEvent::Declared {
             id: 1,
             keyexpr: "other/a",

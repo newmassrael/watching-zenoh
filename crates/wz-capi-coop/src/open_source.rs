@@ -13,7 +13,9 @@
 
 use wz_capi_port::group::GroupJoin;
 use wz_runtime_coop::faces::{EndpointTextRefused, EndpointTexts};
-use wz_session_core::endpoint::{read_endpoint, EndpointView};
+#[cfg(any(feature = "tls-mbedtls", feature = "tls-rustls"))]
+use wz_session_core::endpoint::read_endpoint;
+use wz_session_core::endpoint::EndpointView;
 use wz_session_core::limit_binding::UnlentRows;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::locator_directory::{LocatorText, LOCATOR_TEXT_BYTES};
@@ -34,74 +36,37 @@ pub fn binds_datagram_port(endpoint: &str) -> bool {
     #[cfg(feature = "link-dtls")]
     if crate::tls::dtls::is_dtls(endpoint)
         || (endpoint.starts_with("tls/")
-            && wz_runtime_coop::locator_text::dtls_address_of_tls(&read_endpoint(endpoint))
-                .is_some())
+            && wz_runtime_coop::locator_text::tls_names_dtls(&read_endpoint(endpoint)))
     {
         return true;
     }
     endpoint.starts_with("udp/")
 }
 
-/// An endpoint of an open as its one reading left it: the text its row holds, a part of the text
-/// the ABI keeps, or, where the row's text is no part of it, the endpoint as the ABI keeps it, of
-/// which the row's text is made ([`Self::write`]). Made where the ABI first reads the endpoint
-/// ([`Self::read`], [`Self::of`]), so what the open does of it afterwards, its judgement, its count
-/// of the rows and the write of its row, cuts nothing again.
+/// An endpoint of an open as its config writes it, by which the config states its link's settings and
+/// the form its keys go in: the text its row holds, or, where that leaves a part of the endpoint out,
+/// the one the row's text is made of ([`Self::write`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RowText<'a> {
     // The text and nothing beside it: an open keeps a view of each endpoint in its frame.
     text: &'a str,
-    // The endpoint as its config writes it, by which the config states its link's settings and the
-    // form its keys go in: the row's text may leave a part of it out.
-    #[cfg(any(feature = "link-settings", feature = "key-wire-forms"))]
-    stated: &'a str,
 }
 
 impl<'a> RowText<'a> {
-    /// The row's text of `endpoint`, of which `view` is the reading
-    /// (`wz_runtime_coop::locator_text::link_text`); `None` where the reading refuses its form.
+    /// `endpoint`, of which `view` is the reading; `None` where the reading refuses its form
+    /// (`wz_runtime_coop::locator_text::is_well_formed`).
     pub fn read(endpoint: &'a str, view: &EndpointView<'a>) -> Option<Self> {
-        let read = wz_runtime_coop::locator_text::link_text(endpoint, view)?;
-        Some(Self::kept(endpoint, read))
+        wz_runtime_coop::locator_text::is_well_formed(view).then_some(Self::of(endpoint))
     }
 
-    /// The row's text of `endpoint` whose form its reading refuses ([`Self::read`]): the whole of
-    /// it, for the dial or the listen to refuse by name.
-    pub fn unread(endpoint: &'a str) -> Self {
-        Self {
-            text: endpoint,
-            #[cfg(any(feature = "link-settings", feature = "key-wire-forms"))]
-            stated: endpoint,
-        }
+    /// `endpoint`, whatever its form: one its reading refuses ([`Self::read`]) is the dial's or the
+    /// listen's to refuse by name.
+    pub const fn of(endpoint: &'a str) -> Self {
+        Self { text: endpoint }
     }
 
-    /// The row's text of `endpoint`, read here.
-    pub fn of(endpoint: &'a str) -> Self {
-        Self::read(endpoint, &read_endpoint(endpoint)).unwrap_or(Self::unread(endpoint))
-    }
-
-    /// The row's text of `endpoint` whose reading read `read` of it.
-    fn kept(endpoint: &'a str, read: &'a str) -> Self {
-        #[cfg(not(any(feature = "link-settings", feature = "key-wire-forms")))]
-        const {
-            assert!(size_of::<Self>() == size_of::<&str>())
-        };
-        let whole = Self::unread(endpoint);
-        if whole.made() {
-            whole
-        } else {
-            Self {
-                text: read,
-                #[cfg(any(feature = "link-settings", feature = "key-wire-forms"))]
-                stated: whole.stated,
-            }
-        }
-    }
-
-    /// Whether the row's text is made of `text`, which is then the endpoint as it is written: a
-    /// `tls/` or a `dtls/` endpoint that states a config, whose material is no part of its row.
-    /// Told by the text itself: one whose row's text is a part of it was cut before its config or
-    /// states none.
+    /// Whether the row's text is made of `text` and not `text` itself: a `tls/` or a `dtls/`
+    /// endpoint that states a config, whose material is no part of its row.
     fn made(&self) -> bool {
         #[cfg(any(feature = "tls-mbedtls", feature = "tls-rustls"))]
         let sealed = self.text.starts_with("tls/");
@@ -112,8 +77,7 @@ impl<'a> RowText<'a> {
         sealed && !wz_session_core::locator_grammar::endpoint_config(self.text).is_empty()
     }
 
-    /// The endpoint as its reading reads it: its row's text, or, for one whose row's text
-    /// is made, the endpoint as the ABI keeps it, its material's keys with it.
+    /// The endpoint as its config writes it, its material's keys with it.
     pub fn written(&self) -> &'a str {
         self.text
     }
@@ -218,7 +182,7 @@ impl<'a> OpenEndpoints<'a> {
         let listed = |list: &'a [RowText<'a>], at: fn(usize) -> EndpointAt| {
             list.iter()
                 .enumerate()
-                .map(move |(row, endpoint)| (at(row), endpoint.stated))
+                .map(move |(row, endpoint)| (at(row), endpoint.text))
         };
         let groups = self.groups.iter().enumerate();
         listed(self.dial, EndpointAt::Dial)
@@ -482,61 +446,53 @@ pub fn row_text_into(endpoint: &str, row: &mut LocatorText) -> bool {
 }
 
 /// Make in `row`, handed empty, the text of a `tls/` or a `dtls/` `endpoint` that states a config:
-/// its text without the keys of its material, which the open reads apart from it, and where its
-/// transport is `dtls` the `dtls/` locator of its address; `false` for one past `row`'s room.
+/// its text without the pairs of the keys no row holds
+/// (`wz_runtime_coop::locator_text::keys_off_the_row`), under the scheme `dtls/` where its transport
+/// is `dtls`; `false` for one past `row`'s room. A pair the reading would refuse is kept for it to
+/// refuse.
 // Out of line: each writer of a row holds a call of it, for the endpoints that have one made.
 #[cfg(any(feature = "tls-mbedtls", feature = "tls-rustls"))]
 #[inline(never)]
 fn make_text(endpoint: &str, row: &mut LocatorText) -> bool {
+    use wz_runtime_coop::locator_text::keys_off_the_row;
     use wz_session_core::bounded::push_text;
-    use wz_session_core::endpoint::Scheme;
+    use wz_session_core::locator_grammar::{config_extent, split_byte, PairRule};
 
     let view = read_endpoint(endpoint);
-    #[cfg(feature = "link-dtls")]
-    if let Some(address) = wz_runtime_coop::locator_text::dtls_address_of_tls(&view) {
-        return push_text(row, "dtls/").is_ok() && push_text(row, address).is_ok();
-    }
-    if view.scheme == Scheme::Tls && !view.config.is_empty() {
-        return without_material(endpoint, view.config, row).is_some();
-    }
-    let read = wz_runtime_coop::locator_text::link_text(endpoint, &view).unwrap_or(endpoint);
-    push_text(row, read).is_ok()
+    let left_out = keys_off_the_row(&view);
+    let mut make = || -> Option<()> {
+        // Up to the `#` before the config.
+        let head = endpoint
+            .len()
+            .checked_sub(view.config.len())?
+            .checked_sub(1)?;
+        let head = endpoint.get(..head)?;
+        #[cfg(feature = "link-dtls")]
+        let head = if wz_runtime_coop::locator_text::tls_names_dtls(&view) {
+            push_text(row, "dtls/").ok()?;
+            head.strip_prefix("tls/")?
+        } else {
+            head
+        };
+        push_text(row, head).ok()?;
+        let mut before = "#";
+        for pair in split_byte(view.config, b';') {
+            let read = config_extent(pair, left_out, PairRule::OF_THE_BUILD);
+            if read.left || read.malformed {
+                push_text(row, before).ok()?;
+                push_text(row, pair).ok()?;
+                before = ";";
+            }
+        }
+        Some(())
+    };
+    make().is_some()
 }
 
 /// No text is made in a build that has no link of material ([`RowText::made`]).
 #[cfg(not(any(feature = "tls-mbedtls", feature = "tls-rustls")))]
 fn make_text(_: &str, _: &mut LocatorText) -> bool {
     false
-}
-
-/// `endpoint`, the text of a `tls/` endpoint whose config is `config`, with the pairs of its config
-/// and none its material is read from: those may name files by paths of any
-/// length, which are no part of where the link goes. A pair the reading would refuse is kept for
-/// it to refuse. Made in `made`; `None` for a text past its room.
-#[cfg(any(feature = "tls-mbedtls", feature = "tls-rustls"))]
-fn without_material(endpoint: &str, config: &str, made: &mut LocatorText) -> Option<()> {
-    use wz_session_core::bounded::push_text;
-    use wz_session_core::locator_grammar::{
-        config_extent, split_byte, PairRule, TLS_MATERIAL_KEYS, TLS_PSK_KEYS,
-    };
-
-    // Up to the `#` before the config.
-    let head = endpoint.len().checked_sub(config.len())?.checked_sub(1)?;
-    push_text(made, endpoint.get(..head)?).ok()?;
-    let mut before = "#";
-    for pair in split_byte(config, b';') {
-        let material = config_extent(
-            pair,
-            TLS_MATERIAL_KEYS.and(TLS_PSK_KEYS),
-            PairRule::OF_THE_BUILD,
-        );
-        if material.left || material.malformed {
-            push_text(made, before).ok()?;
-            push_text(made, pair).ok()?;
-            before = ";";
-        }
-    }
-    Some(())
 }
 
 /// The open's refusal of the endpoint in row `row` of the list of `role`, for `why`.
@@ -810,6 +766,41 @@ mod tests {
         assert_eq!(rows.text(EndpointRole::Listen, 0), "dtls/0.0.0.0:7449");
     }
 
+    /// A `dtls/` link's row holds the waits its endpoint states and none of its key, written
+    /// `dtls/` or as a `tls/` endpoint of that transport, whose link has no stream to size: the
+    /// link reads its waits off the row, to dial and to listen on. Turned red by a row cut at its
+    /// config, or by one that holds a key of the material or of a stream's socket.
+    #[cfg(all(feature = "link-dtls", feature = "link-times"))]
+    #[test]
+    fn a_dtls_row_holds_the_waits_of_its_endpoint_and_none_of_its_key() {
+        use wz_session_core::link_settings::{LinkRetry, LinkSettings};
+        const KEY: &str = "psk=000102030405060708090a0b0c0d0e0f;psk_identity=n";
+        const WAITS: &str = "retry_period_init_ms=250;retry_period_max_ms=4000";
+        let own = format!("dtls/127.0.0.1:7448#{KEY};{WAITS}");
+        let by_transport =
+            format!("tls/127.0.0.1:7448#retry_period_init_ms=250;{KEY};transport=dtls;retry_period_max_ms=4000");
+        #[cfg(feature = "stream-socket-buffers")]
+        let by_transport = format!("{by_transport};so_rcvbuf=65536");
+        let dial = [own.as_str(), by_transport.as_str()];
+        let rows = admitted(written(&dial, &[own.as_str()]), (2, 1)).expect("admitted");
+        for text in [
+            rows.text(EndpointRole::Dial, 0),
+            rows.text(EndpointRole::Dial, 1),
+            rows.text(EndpointRole::Listen, 0),
+        ] {
+            assert_eq!(text, format!("dtls/127.0.0.1:7448#{WAITS}"));
+            let mut stated = LinkSettings::default();
+            stated.read_endpoint_config(text);
+            assert_eq!(
+                stated.retry(),
+                Some(LinkRetry {
+                    first_ms: 250,
+                    most_ms: 4000
+                })
+            );
+        }
+    }
+
     /// A `tls/` endpoint's row holds its locator, its metadata and the keys its link reads, in the
     /// order written, and none of the keys its material is read from, wherever they stand: a
     /// material longer than a row is admitted, one whose other keys are is refused, and a form
@@ -829,10 +820,7 @@ mod tests {
             let text = "tls/10.0.0.1:7447#enable_mtls=1";
             let mut row = LocatorText::new();
             assert!(row_text_into(text, &mut row));
-            assert_eq!(
-                Some(row.as_str()),
-                wz_runtime_coop::locator_text::link_text(text, &read_endpoint(text))
-            );
+            assert_eq!(row.as_str(), text);
             return;
         }
         let path = "d".repeat(MAX_LOCATOR_LEN);
@@ -905,7 +893,9 @@ mod tests {
         let kept = made.as_str();
         assert_eq!(kept, "tls/10.0.0.1:7447#garbage");
         if PairRule::OF_THE_BUILD.is_pico() {
-            assert!(wz_runtime_coop::locator_text::link_text(kept, &read_endpoint(kept)).is_none());
+            assert!(!wz_runtime_coop::locator_text::is_well_formed(
+                &read_endpoint(kept)
+            ));
         }
         let mut made = LocatorText::new();
         assert!(row_text_into("tls/10.0.0.1:7447", &mut made));

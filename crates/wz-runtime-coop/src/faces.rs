@@ -4306,6 +4306,19 @@ impl<T> Listening<T> {
         }
     }
 
+    /// Whether the port gives a read's wait nothing, by the states that give none
+    /// ([`PortState::quiet`]): with the rest, or listening while it is held apart from them.
+    #[inline(always)]
+    fn is_quiet(&self, quiet: u8) -> bool {
+        #[cfg(feature = "listen-set")]
+        let quiet = if self.held_apart {
+            quiet | PortState::quiet(true)
+        } else {
+            quiet
+        };
+        quiet.wrapping_shr(self.state.place()) & 1 != 0
+    }
+
     /// What an ask of the port does at the next step, the ports held as `held` says.
     fn ask_for(&self, held: bool) -> Ask {
         match self.state {
@@ -4422,6 +4435,35 @@ enum PortState {
     /// listener, refused, is asked for nothing.
     #[cfg(feature = "listen-in-background")]
     Again(u64),
+}
+
+#[cfg(feature = "listen")]
+impl PortState {
+    /// The state's place among the states: its bit in [`Self::quiet`].
+    const fn place(&self) -> u32 {
+        match self {
+            PortState::Listening => 0,
+            PortState::UnderWay => 1,
+            PortState::Refused => 2,
+            #[cfg(feature = "listen-in-background")]
+            PortState::Again(_) => 3,
+        }
+    }
+
+    /// The states whose ports give a read's wait nothing, the ports held as `held` says, a bit a
+    /// state ([`Self::place`]): a port refused, listened on again later or not, whose listener has
+    /// nothing to wait on, and one that listens while the ports are held. A port whose open is under
+    /// way is waited on, held or not, as its open takes no connection.
+    const fn quiet(held: bool) -> u8 {
+        /// The states with no listener that stands: every place from `Refused`'s on.
+        const REFUSED: u8 = u8::MAX.wrapping_shl(PortState::Refused.place());
+        const HELD: u8 = REFUSED | 1u8.wrapping_shl(PortState::Listening.place());
+        if held {
+            HELD
+        } else {
+            REFUSED
+        }
+    }
 }
 
 /// What an ask of a port for a connection came to ([`LinkSupervisor::accept_at`]); the link of a
@@ -17919,6 +17961,22 @@ mod tests {
         assert_eq!(wait_of(&mut faces), (true, false), "and waited on");
     }
 
+    /// The states whose ports give a wait nothing: a refused port's in either hold, a listening
+    /// one's while the ports are held, and never that of a port whose open is under way. Turned red
+    /// by a mask that misses a state, or one that reads the hold for an open under way.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_held_port_is_quiet_while_it_listens_and_a_refused_one_always() {
+        let quiet = |state: PortState| {
+            [false, true].map(|held| PortState::quiet(held).wrapping_shr(state.place()) & 1 != 0)
+        };
+        assert_eq!(quiet(PortState::Listening), [false, true]);
+        assert_eq!(quiet(PortState::UnderWay), [false, false]);
+        assert_eq!(quiet(PortState::Refused), [true, true]);
+        #[cfg(feature = "listen-in-background")]
+        assert_eq!(quiet(PortState::Again(7)), [true, true]);
+    }
+
     /// A port held apart is asked for no connection while the other port is asked, and is asked
     /// again once let go; a hold apart is a move of the ports, and one that changes nothing is
     /// none (`LinkSupervisor::hold_rows`). CONTROL: both ports are asked before
@@ -17964,6 +18022,10 @@ mod tests {
         assert!(matches!(faces.accept_at(1), Some(Accepted::Idle)));
         assert_eq!(asked.get(), 3, "the other port is asked");
         assert!(faces.ports_to_ask(), "and counted to ask");
+        assert!(faces.idle_wait(&(), 10_000, [], None).is_some());
+        let other = LinkWait::port(WaitOn::Socket(9), 1, false);
+        assert_eq!(faces.room, [other], "a wait names the other port alone");
+        faces.waited(0);
 
         faces.links.hold_rows(|_| false);
         assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));

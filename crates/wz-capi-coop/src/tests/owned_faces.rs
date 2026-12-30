@@ -742,6 +742,73 @@ fn a_redial_whose_peer_puts_at_once_hands_out_nothing_on_the_seat() {
     );
 }
 
+/// An owner whose client dialled a `udp/` port leaves what lies behind a datagram that came alone to
+/// its set's wait, looking there itself less than every other time, and loses none by it: a burst
+/// behind the lone ones is heard whole and in order with the world's clock standing, no wait's bound
+/// spent. CONTROL: the face is an owner's, and it looked some of the times. Turned red by an owner
+/// that says nothing of its wait (`Session::own_pass`), whose link asks the socket once more for
+/// each datagram, and by a wait that does not find what the walk left. Run under each seed of
+/// `SEEDS`.
+#[cfg(feature = "udp-listen")]
+#[test]
+fn an_owner_leaves_what_lies_behind_a_lone_datagram_to_its_sets_wait() {
+    /// The puts sent with the world at rest between them, and those sent at once.
+    const LONE: u8 = 64;
+    const BURST: u8 = 40;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let lease_ms = 4 * u64::from(BOUND_MS);
+        let (peer, endpoint) = world_listening_on(&sim, SESSION_HOST, |config| {
+            config.set_listen(vec![format!("udp/{SESSION_HOST}:0")]);
+            config.lease_ms = lease_ms;
+        });
+        let config = client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xd1),
+                idle_wait_ms: BOUND_MS,
+                lease_ms,
+                ..config
+            })
+            .dial(vec![endpoint]);
+        let policy = reading(&config, ConcurrentReads::On);
+        let at = super::listen::host(3);
+        let opened = sim.open_ip_keyed(at, config, policy, crate::OpenKeyIds::none());
+        let dialler = sim.hand_team(opened.expect("the client opens"), 1);
+        let heard = Heard::by(&dialler);
+        sim.turns_until("the listener reached", || peer.faces_up() == 1);
+        sim.turns_to_rest();
+        put(&peer, KEY, b"first");
+        sim.turns_until("CONTROL: the client's face owned", || {
+            owned(&dialler) == 1 && heard.count() == 1
+        });
+        sim.turns_to_rest();
+        let (began_us, found_none) = (sim.clock().now_us(), sim.empty_receives(at));
+        let mut sent = vec![b"first".to_vec()];
+        for n in 0..LONE {
+            put(&peer, KEY, &[n]);
+            sent.push(vec![n]);
+            sim.turns_until("the lone put heard", || heard.count() == sent.len());
+            sim.turns_to_rest();
+        }
+        let looked = sim.empty_receives(at) - found_none;
+        assert!(
+            (1..usize::from(LONE) / 2).contains(&looked),
+            "seed {seed:#x}: {looked} receives found nothing behind {LONE} lone puts"
+        );
+        for n in 0..BURST {
+            put(&peer, KEY, &[LONE + n]);
+            sent.push(vec![LONE + n]);
+        }
+        sim.turns_until("the burst heard", || heard.count() == sent.len());
+        assert_eq!(*heard.samples.lock().unwrap(), sent, "seed {seed:#x}");
+        assert_eq!(
+            sim.clock().now_us(),
+            began_us,
+            "seed {seed:#x}: no bound spent"
+        );
+    });
+}
+
 /// A connection that arrives while every face is owned and the seat waits on the ports alone is
 /// taken at once, not at the seat's wait bound: the port is in what the seat waits on, beside the
 /// session's own entry. The world's clock stands from the dial to the second face. CONTROL: the

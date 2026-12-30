@@ -384,9 +384,12 @@ const fn bit_of_code(code: u8) -> u64 {
 /// is told neither a `Put` that is no key's first nor a `Delete` that is not its last; every row
 /// is told no `Delete` of a lost node's token on a key another node it hears still says.
 ///
-/// Every holder's slots are kept in one set, since a row reads a link by either of its names
-/// ([`RowLinks::admits`]). A row that reads its set by a rule (`LinkRule`) is read here by either
-/// name too, so a rule of two conditions may be met by two holders, one each.
+/// Every holder's slots are kept in one set, which answers exactly for the rows that ask: a
+/// liveliness subscriber's row reads a link by either of its names, as the tables admit none that
+/// reads its set by a rule (`SessionTables::declare`).
+/// The set is of the one moment the news was made at, and is asked of the rows pinned under later
+/// holds too: read again there, a second holder come or gone between would have both its news and
+/// this one told to a row, or neither.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct KeyHolders {
     /// Whether anything holds the key.
@@ -776,7 +779,10 @@ pub enum LinkRuleError {
 impl LinkRule {
     /// Either name of a face admits it: the reading without a rule.
     pub const EITHER: Self = Self(0);
-    /// The link a face came through and its peer are two conditions that must both hold.
+    /// The link a face came through and its peer are two conditions that must both hold. Of no
+    /// liveliness subscriber, as no rule is: its rows are told a token over several holds, and
+    /// which of the other links that say the key meet both conditions at the first of them is an
+    /// answer of its own for each row, which nothing keeps.
     pub const PATH_AND_PEERS: u8 = 1 << 0;
     /// Of the peers, those a table names alone (with [`Self::PATH_AND_PEERS`]).
     pub const REGISTERED_ONLY: u8 = 1 << 1;
@@ -1112,6 +1118,36 @@ mod tests {
         assert!(!holders.reach(of(2)), "a link that holds nothing");
         holders.hold_own();
         assert!(holders.reach(of(2)), "the session's own is behind no link");
+    }
+
+    /// A row that states no rule is reached by the holders of a key exactly where it admits the link
+    /// of one of them, for every two holders and every set of the slots they are named by. Turned
+    /// red by `KeyHolders::hold` or `KeyHolders::reach` reading a link otherwise than
+    /// `RowLinks::admits` does.
+    #[cfg(feature = "link-sets")]
+    #[test]
+    fn the_holders_of_a_key_reach_a_row_of_no_rule_where_it_admits_one_of_their_links() {
+        let names = [None, slot(1), slot(2), slot(9), slot(10)];
+        let links: [FaceLink; 25] =
+            core::array::from_fn(|at| FaceLink::of(names[at % 5]).with_peer(names[at / 5]));
+        for pair in 0..links.len() * links.len() {
+            let (first, second) = (links[pair % 25], links[pair / 25]);
+            let mut holders = KeyHolders::default();
+            holders.hold(first);
+            holders.hold(second);
+            for bits in 1u8..16 {
+                let named = (names.iter().flatten().enumerate())
+                    .filter(|(at, _)| bits & (1u8 << at) != 0)
+                    .fold(0u64, |mask, (_, slot)| mask | (1u64 << slot.get()));
+                let row = RowLinks::of(LinkRestriction::Only(named));
+                assert_eq!(
+                    holders.reach(row),
+                    row.admits(first) || row.admits(second),
+                    "{first:?} and {second:?} of {named:#x}"
+                );
+            }
+            assert!(holders.reach(RowLinks::ANY));
+        }
     }
 
     fn slot(n: u8) -> Option<LinkSlot> {

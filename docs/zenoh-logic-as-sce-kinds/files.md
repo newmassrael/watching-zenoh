@@ -170,6 +170,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/group.rs` | S8 | |
 | `crates/wz-capi-c/src/handlers.rs` | S8 | |
 | `crates/wz-capi-c/src/heap_after_open.rs` | excluded: test | What the sessions of the simulated world allocate after they open, by operation family; compiled only under `#[cfg(test)]` (`lib.rs`). |
+| `crates/wz-capi-c/src/heap_refusal_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/identity.rs` | S8 | |
 | `crates/wz-capi-c/src/keyexpr.rs` | S8 | |
 | `crates/wz-capi-c/src/layout.rs` | S8 | |
@@ -607,6 +608,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/queryable.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/queryable/stopped_peer.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/reader_room.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/reads_at_once.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/redial_heap.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/redial_step.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/redial_wait.rs` | excluded: test | Test-only file by its name. |
@@ -1247,6 +1249,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/local.rs` | S5 | |
 | `crates/wz-runtime-coop/src/locator_text.rs` | S5 | |
 | `crates/wz-runtime-coop/src/lockset.rs` | S5 | |
+| `crates/wz-runtime-coop/src/look_gate.rs` | S5 | |
 | `crates/wz-runtime-coop/src/once_rows.rs` | S7 | |
 | `crates/wz-runtime-coop/src/owned_session.rs` | S5 | |
 | `crates/wz-runtime-coop/src/peer_links.rs` | S5 | |

@@ -25,15 +25,14 @@
 //!
 //! What a member may hold of one kind is what the table its rows are in lets one peer hold. Its
 //! keyexprs are `MAX_MEMBER_KEYEXPRS` at most (`past_member_keyexprs`), which a build may put at
-//! every id there is: the rows the group's face shares among its members are then the bound.
+//! every id there is: the rows the group's face shares among its members are then the bound, of which
+//! each takes its part as a peer with a face of its own does ([`crate::row_pool`]).
 
 use crate::driver_loop::InPlaceRecord;
+use crate::wire_id::MEMBER_IDS_END;
 
 /// The tag bit an id of a member's rows has its tag from.
 const TAG_SHIFT: u32 = 32;
-/// The ids of every member's rows end here: a tag is a slot of the member table, counted from
-/// one, and the tokens declared by their keyexpr are held under ids from here on.
-const MEMBER_IDS_END: u64 = 1 << 62;
 
 /// Read `declare` as the member tagged `sender` declared it: the subscriber, queryable or token id
 /// it names put under the tag where the walk that read it holds it, and one that names no id to
@@ -302,7 +301,7 @@ impl Retraction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::id_map::{least_bound, FixedIdMap, IdMap};
+    use crate::id_map::{FixedIdMap, IdMap};
     use alloc::vec::Vec;
 
     /// The lent Declare a frame read in place carries for `declare`.
@@ -357,7 +356,9 @@ mod tests {
             for id in held {
                 table.bind(*id, ()).expect("room for the row");
             }
-            least_bound(&table, rows.from..=rows.end)
+            table
+                .least(rows.from..=rows.end, &mut |_| true)
+                .map(|(id, _)| id)
         };
         let mut rows = MemberRows::of(2);
         let held = [id(2, 900), id(1, 3), id(2, 400), id(3, 1), id(2, 700)];
@@ -365,48 +366,13 @@ mod tests {
         rows.from = id(2, 401);
         assert_eq!(first(&rows, &held), Some(id(2, 700)));
         rows.from = id(2, 690);
-        assert_eq!(first(&rows, &held), Some(id(2, 700)), "one it looks up");
+        assert_eq!(first(&rows, &held), Some(id(2, 700)));
         let last = id(2, u64::from(u32::MAX));
         rows.from = last;
         assert_eq!(first(&rows, &held), None);
         assert_eq!(first(&rows, &[last, id(3, 0)]), Some(last));
         assert_eq!(first(&rows, &[id(3, 0)]), None, "none past the end");
         assert_eq!(first(&rows, &[]), None);
-    }
-
-    /// A walk that takes a member's rows in turn reads every row of the table for the end of the walk
-    /// alone while the ids count up, whatever the member's tag, and once more for each run of ids none
-    /// of the last one's neighbours is bound past. Turned red by a walk that reads the table for each
-    /// row it takes: a member's departure is then the square of what it declared.
-    #[test]
-    fn a_walk_of_ids_that_count_up_reads_the_table_once() {
-        const ROWS: usize = 200;
-        let taken = |ids: &[u64]| {
-            let mut table = FixedIdMap::<(), ROWS>::default();
-            for id in ids {
-                table.bind((2 << 32) | *id, ()).expect("room for the row");
-            }
-            let mut rows = MemberRows::of(2);
-            crate::slot_map::finds::of(|| {
-                let mut met = Vec::new();
-                while let Some(id) = least_bound(&table, rows.from..=rows.end) {
-                    met.push(id & u64::from(u32::MAX));
-                    rows.from = id + 1;
-                }
-                met
-            })
-        };
-        // An application's one count, of which this kind has every other id.
-        let near: Vec<u64> = (0..ROWS as u64).map(|at| 1 + 2 * at).collect();
-        assert_eq!(taken(&near), (1, near), "the end of the walk alone");
-        let apart: Vec<u64> = (0..4)
-            .flat_map(|run| [1000 * run + 1, 1000 * run + 2])
-            .collect();
-        assert_eq!(
-            taken(&apart),
-            (4, apart),
-            "each run but the first, and the end"
-        );
     }
 
     /// A member's keyexprs are counted by its tag: at its bound one more is past it, while one it

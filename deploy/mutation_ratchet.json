@@ -8,8 +8,20 @@
         "crates/wz-session-core/src/wrapping_ticks.rs",
         "crates/wz-session-core/src/stream_window.rs"
       ],
+      "features": [
+        "codec-close",
+        "codec-join",
+        "codec-push",
+        "liveliness-subscriber",
+        "received-loss-count",
+        "session-multicast",
+        "storage-profile",
+        "transport-batching",
+        "transport-fragmentation",
+        "transport-qos"
+      ],
       "timeout_multiplier": 3,
-      "why": "The arithmetic a transport orders its frames by: the sequence-number ring and its half-window precedence, a span of ticks over a counter that wraps, and the frame boundaries a stream link reads out of the bytes that arrived.",
+      "why": "The arithmetic a transport orders its frames by: the sequence-number ring and its half-window precedence, a span of ticks over a counter that wraps, and the frame boundaries a stream link reads out of the bytes that arrived. The features compile each body of the files: the conduits of a group and of a QoS link, the fragments, the window a sender opens and gives back, and the counts of what a group lost.",
       "row": {
         "caught": 43,
         "missed": 6,
@@ -25,6 +37,7 @@
         "crates/wz-session-core/src/link_step.rs",
         "crates/wz-session-core/src/link_admission.rs"
       ],
+      "features": [],
       "timeout_multiplier": 3,
       "why": "What a unicast establishment decides: the state an acceptor's cookie carries for each extension, what a handshake step does with a message it does not await, and which of two links to one node a session keeps.",
       "row": {
@@ -42,6 +55,7 @@
         "crates/wz-session-core/src/retry_period.rs",
         "crates/wz-session-core/src/admission_retry.rs"
       ],
+      "features": [],
       "timeout_multiplier": 3,
       "why": "When a session gives up or tries again: the lease deadline and its wire unit, the wait between dials and how it grows, and how often a publish is offered again when no link had room.",
       "row": {
@@ -59,6 +73,7 @@
         "crates/wz-codecs/src/whatami.rs",
         "crates/wz-codecs/src/encoding_ids.rs"
       ],
+      "features": [],
       "timeout_multiplier": 3,
       "why": "The hand-written part of the codec crate: the variable-length integer, the node role and the encoding id table. The rest of the crate is generated from sources/codecs into out/ and is not a scope's file.",
       "row": {
@@ -76,6 +91,7 @@
         "crates/wz-capi-pico/src/string_array.rs",
         "crates/wz-capi-pico/src/zid.rs"
       ],
+      "features": [],
       "timeout_multiplier": 4,
       "why": "Door glue of the pico C ABI: the encoding, string array and identity doors, each a C export over a Rust value whose edge cases (a null or empty argument, an out-of-range index, the byte order of a rendered id) a C program relies on. The multiplier is higher because the crate's suite opens sessions over loopback.",
       "row": {

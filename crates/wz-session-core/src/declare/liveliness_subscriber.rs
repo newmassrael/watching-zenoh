@@ -748,6 +748,20 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
         table.0.least_let_go(keys, ids_of(sender)).is_some()
     }
 
+    /// Whether a token of the group's member tagged `sender` is held, one told gone with it among them.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "codec-declare",
+        feature = "storage-profile"
+    ))]
+    #[cold]
+    pub fn holds_any_of(self, sender: u64) -> bool {
+        let (table, keys) = self.parts();
+        let ids = ids_of(sender);
+        let mut held = table.tokens(keys).into_entries();
+        held.any(|(id, _)| ids.contains(&id))
+    }
+
     /// Whether the peer holds the token `id`, on `key`, bound after no entity id past `given`, and
     /// did not take it back over another link (`take_back`).
     #[cfg(feature = "storage-profile")]
@@ -790,23 +804,26 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
     /// The next token of a lost link, unbound, its `Delete` written into `news`: the one of the
     /// lowest id, as `flush_on_link_loss_while` retracts them, for a caller that hands it
     /// to the liveliness subscribers itself, one row at a time with the tables let go of. A link
-    /// loss is a live event, so the news is not historical. `false` once none is left. `after` is
-    /// the id of the token this took last of the same table, which none left is below.
+    /// loss is a live event, so the news is not historical. `false` once none is left.
     #[cfg(feature = "storage-profile")]
-    pub fn take_lost(&mut self, news: &mut TokenNews, after: Option<u64>) -> bool {
+    pub fn take_lost(&mut self, news: &mut TokenNews) -> bool {
         let (table, lent) = self.lent_parts();
-        table.take_lost(lent, news, after)
+        table.take_lost(lent, news)
     }
 
     /// The peer answered an ask for all it declares whole: the token of the lowest id it did not say
     /// again, unbound, its `Delete` written into `news` as [`Self::take_lost`] writes a lost link's.
-    /// `false` once none is left, and the table holds every token of the peer's again.
+    /// `false` once none is left, and the table holds every token of the peer's again. `after`: the id
+    /// of the token this took last, past which the next is looked for first.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     #[cold]
-    pub fn take_unheard(&mut self, news: &mut TokenNews) -> bool {
+    pub fn take_unheard(&mut self, news: &mut TokenNews, mut after: Option<u64>) -> bool {
         let (table, lent) = self.lent_parts();
         let (keys, link) = lent.parts();
-        while let Some(id) = table.0.first_unheard(keys, TOKEN) {
+        while let Some(id) = next_round(0..=u64::MAX, after, &|ids| {
+            table.0.least_unheard(keys, TOKEN, ids)
+        }) {
+            after = Some(id);
             let Some(row) = table.0.unbind(keys, TOKEN, id) else {
                 break;
             };
@@ -847,29 +864,37 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
 
     /// The next token of the group's member tagged `sender` told gone with it
     /// ([`super::remote::RowSaid::LET_GO`]), there again in the life it goes on with: held as one it
-    /// has yet to say again, its `Put` written into `news`. `None` once none is left, and else
-    /// whether there is any news of it.
+    /// has yet to say again, its `Put` written into `news`. `None` once none is left, and else its id
+    /// and whether there is any news of it. `after` as [`Self::take_unheard`]'s.
     #[cfg(all(
         feature = "session-multicast",
         feature = "codec-declare",
         feature = "storage-profile"
     ))]
     #[cold]
-    pub fn take_let_go(&mut self, sender: u64, news: &mut TokenNews) -> Option<bool> {
+    pub fn take_let_go(
+        &mut self,
+        sender: u64,
+        news: &mut TokenNews,
+        after: Option<u64>,
+    ) -> Option<(u64, bool)> {
         let (table, lent) = self.lent_parts();
         let (keys, link) = lent.parts();
-        let id = table.0.least_let_go(keys, ids_of(sender))?;
+        let id = next_round(ids_of(sender), after, &|ids| {
+            table.0.least_let_go(keys, ids)
+        })?;
         let said = super::remote::RowSaid::token(news.given).marked(true);
         table.0.say(keys, TOKEN, id, said);
         let row = table.tokens(keys).find(id)?;
-        Some(news.write(
+        let told = news.write(
             LivelinessSampleKind::Put,
             row.keyexpr.as_ref(),
             crate::bounded::KeyBacking::held(&row.keyexpr),
             id,
             false,
             link,
-        ))
+        );
+        Some((id, told))
     }
 
     /// Let go of the tokens of the group's member tagged `sender` that were told gone with it: the
@@ -882,8 +907,12 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
     #[cold]
     pub fn forget_let_go(&mut self, sender: u64) {
         let (table, keys) = self.parts();
-        while let Some(id) = table.0.least_let_go(keys, ids_of(sender)) {
+        let mut after = None;
+        while let Some(id) = next_round(ids_of(sender), after, &|ids| {
+            table.0.least_let_go(keys, ids)
+        }) {
             let _ = table.0.unbind(keys, TOKEN, id);
+            after = Some(id);
         }
     }
 
@@ -1150,27 +1179,22 @@ impl<P: Storage> RemoteTokens<P> {
     }
 }
 
-/// The rows of `rows` bound to the ids next above `after`, lowest first, each found by its id:
-/// what a walk in ascending id, which keeps no place between two steps, looks at before it scans
-/// the rows for its next one. A peer hands its ids out by counting up, whatever each is given to,
-/// so a token's next is one of the ids after it, and a walk of many tokens that scanned them all
-/// for each would take the square of them. As many ids are looked for as a sixteenth of the rows,
-/// so a peer whose ids lie wider apart costs a walk little beside the scan it then makes.
-#[cfg(feature = "storage-profile")]
-fn near_above<'a, V: 'a>(
-    rows: impl IdRead<'a, V>,
+/// The least id of `ids` that `least` answers past `after`, the one answered last, or, where none is
+/// past it, of those up to it: the next of a walk that lets go of the tables between two steps, while
+/// a row it passed may come to be one it is to take. It passes each row once, and once more for the
+/// end of the walk.
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+fn next_round(
+    ids: core::ops::RangeInclusive<u64>,
     after: Option<u64>,
-) -> impl Iterator<Item = (u64, &'a V)> {
-    let near = match after {
-        Some(_) => (rows.count() as u64 / 16).saturating_add(1),
-        None => 0,
+    least: &dyn Fn(core::ops::RangeInclusive<u64>) -> Option<u64>,
+) -> Option<u64> {
+    let Some(after) = after.filter(|after| ids.contains(after)) else {
+        return least(ids);
     };
-    (1..=near).filter_map(move |by| {
-        #[cfg(test)]
-        crate::slot_map::finds::one();
-        let id = after?.checked_add(by)?;
-        rows.find(id).map(|row| (id, row))
-    })
+    let past = after.checked_add(1).filter(|past| past <= ids.end());
+    past.and_then(|past| least(past..=*ids.end()))
+        .or_else(|| least(*ids.start()..=after))
 }
 
 /// Tell the log of a token said again on another key than its id is held on.
@@ -1197,17 +1221,6 @@ fn ids_of(sender: u64) -> core::ops::RangeInclusive<u64> {
 #[cfg(feature = "storage-profile")]
 fn stands(said: super::remote::RowSaid, given: crate::wire_id::EntityId) -> bool {
     said.given() <= given && !said.is_gone()
-}
-
-/// Every row of `rows`, in no order: the one scan a walk in ascending id makes.
-#[cfg(feature = "storage-profile")]
-fn scanned<'a, V: 'a>(rows: impl IdRead<'a, V>) -> impl Iterator<Item = (u64, &'a V)> {
-    #[cfg(test)]
-    let rows_read = |_: &(u64, &'a V)| crate::slot_map::finds::one();
-    let rows = rows.into_entries();
-    #[cfg(test)]
-    let rows = rows.inspect(rows_read);
-    rows
 }
 
 /// More of what its set lends of the tokens the peer declared, to write.
@@ -2826,18 +2839,15 @@ impl<P: Storage> RemoteTokens<P> {
     /// The next token of a lost link, unbound, its `Delete` written into `news`: the one of the
     /// lowest id, as [`Self::flush_on_link_loss_while`] retracts them, for a caller that hands it
     /// to the liveliness subscribers itself, one row at a time with the tables let go of. A link
-    /// loss is a live event, so the news is not historical. `false` once none is left. `after` is
-    /// the id of the token this took last of this table, which none left is below.
+    /// loss is a live event, so the news is not historical. `false` once none is left.
     #[cfg(feature = "storage-profile")]
     pub(crate) fn take_lost(
         &mut self,
         lent: crate::table_view::SetLent<'_, P::Keys>,
         news: &mut TokenNews,
-        mut after: Option<u64>,
     ) -> bool {
         let (keys, link) = lent.parts();
-        while let Some((id, keyexpr)) = self.unbind_lowest(keys, after) {
-            after = Some(id);
+        while let Some((id, keyexpr)) = self.unbind_lowest(keys) {
             if news.write(
                 LivelinessSampleKind::Delete,
                 keyexpr.as_ref(),
@@ -2854,27 +2864,17 @@ impl<P: Storage> RemoteTokens<P> {
     }
 
     /// The token of the lowest id, taken out of the table: the order a lost link's tokens are
-    /// retracted in, whether the rows are told at once or by a caller handed each. `after` is an id
-    /// every token held is above, if one is known. A token told gone before, as its node took it back
-    /// over another link or with its member, is let go of and passed over.
+    /// retracted in, whether the rows are told at once or by a caller handed each. A token told gone
+    /// before, as its node took it back over another link or with its member, is let go of and passed
+    /// over.
     #[cfg(feature = "storage-profile")]
-    fn unbind_lowest(
-        &mut self,
-        keys: &P::Keys,
-        mut after: Option<u64>,
-    ) -> Option<(u64, crate::id_map::KeyText<P>)> {
+    fn unbind_lowest(&mut self, keys: &P::Keys) -> Option<(u64, crate::id_map::KeyText<P>)> {
         loop {
-            let tokens = self.tokens(keys);
-            let near = near_above(tokens, after).next();
-            let id = match near {
-                Some((id, _)) => id,
-                None => scanned(tokens).map(|(id, _)| id).min()?,
-            };
+            let (id, _) = self.tokens(keys).least(0..=u64::MAX, &mut |_| true)?;
             let row = self.0.unbind(keys, TOKEN, id)?;
             if !row.said.is_gone() {
                 return Some((id, row.keyexpr));
             }
-            after = Some(id);
         }
     }
 
@@ -2900,15 +2900,13 @@ impl<P: Storage> RemoteTokens<P> {
                 face,
             };
             let mut flushed = 0usize;
-            let mut after = None;
             while self.count(keys) > 0 {
                 if !room() {
                     return (flushed, false);
                 }
-                let Some((id, keyexpr)) = self.unbind_lowest(keys, after) else {
+                let Some((id, keyexpr)) = self.unbind_lowest(keys) else {
                     break;
                 };
-                after = Some(id);
                 // A link loss is a LIVE event — the peer's tokens are going
                 // away NOW — so it reaches every matching slot regardless of
                 // its history flag, exactly as the live `UndeclToken` fan does.
@@ -3045,8 +3043,7 @@ impl<P: Storage> RemoteTokens<P> {
     /// The token of this peer a walk of what the session knows on `pattern` reads next: the one
     /// of the lowest id above `after` (any, for `None`) whose keyexpr intersects it, of those bound
     /// after no entity id past `given`. `None` once there is none, and on a backing with no peer
-    /// token table. The ids next above `after` are looked for first (`near_above`), and a scan is
-    /// over at most `caps::MAX_REMOTE_DECLS` rows.
+    /// token table.
     pub(crate) fn next_known_token<'a>(
         &'a self,
         keys: &'a P::Keys,
@@ -3056,10 +3053,6 @@ impl<P: Storage> RemoteTokens<P> {
     ) -> Option<(u64, &'a str)> {
         #[cfg(feature = "storage-profile")]
         {
-            let peer_token_table = self.tokens(keys);
-            if !peer_token_table.is_bound() {
-                return None;
-            }
             // R2662 (open-debt item 763) — INTERSECTION. A TOKEN's keyexpr may itself be a
             // pattern: `local_token.rs` @ `pub fn register` constrains only the id, the byte
             // length and the table capacity, and upstream's `declare_token` takes a
@@ -3068,25 +3061,14 @@ impl<P: Storage> RemoteTokens<P> {
             // `demo/*`. On the fixed backing an over-deep TOKEN keyexpr is skipped rather than
             // intersected truncated: the matcher applies the chunk bound itself, the same refusal
             // `tell` gets from it.
-            let near = near_above(peer_token_table, after)
-                .find(|(_, row)| stands(row.said, given) && pattern.meets(row.keyexpr.as_ref()));
-            if let Some((token_id, row)) = near {
-                return Some((token_id, row.keyexpr.as_ref()));
-            }
-            let mut next: Option<(u64, &str)> = None;
-            for (token_id, row) in scanned(peer_token_table) {
-                if !stands(row.said, given)
-                    || after.is_some_and(|last| token_id <= last)
-                    || next.is_some_and(|(lowest, _)| token_id >= lowest)
-                {
-                    continue;
-                }
-                let keyexpr = row.keyexpr.as_ref();
-                if pattern.meets(keyexpr) {
-                    next = Some((token_id, keyexpr));
-                }
-            }
-            next
+            let from = match after {
+                Some(last) => last.checked_add(1)?,
+                None => 0,
+            };
+            let next = self.tokens(keys).least(from..=u64::MAX, &mut |row| {
+                stands(row.said, given) && pattern.meets(row.keyexpr.as_ref())
+            });
+            next.map(|(token_id, row)| (token_id, row.keyexpr.as_ref()))
         }
         #[cfg(not(feature = "storage-profile"))]
         {
@@ -4474,8 +4456,7 @@ mod tests {
         }
         assert!(peer.take_lost(
             crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
-            &mut news,
-            None
+            &mut news
         ));
         assert_eq!(
             told(&news),
@@ -4483,8 +4464,7 @@ mod tests {
         );
         assert!(peer.take_lost(
             crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
-            &mut news,
-            None
+            &mut news
         ));
         assert_eq!(
             told(&news),
@@ -4493,8 +4473,7 @@ mod tests {
         assert!(
             !peer.take_lost(
                 crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
-                &mut news,
-                None
+                &mut news
             ),
             "none left"
         );
@@ -4538,15 +4517,15 @@ mod tests {
         assert!(declare(&mut decls, &mut news, 5));
         let mut tokens =
             crate::table_view::TableViewMut::from_set(&mut decls, lent()).into_tokens();
-        for gone in [1, 3] {
-            assert!(tokens.take_unheard(&mut news));
+        for (after, gone) in [(None, 1), (Some(1), 3)] {
+            assert!(tokens.take_unheard(&mut news, after));
             let sample = news.sample();
             assert_eq!(
                 (sample.kind, sample.keyexpr, sample.token_id),
                 (LivelinessSampleKind::Delete, NAMES[gone as usize], gone)
             );
         }
-        assert!(!tokens.take_unheard(&mut news));
+        assert!(!tokens.take_unheard(&mut news, Some(3)));
         assert_eq!(tokens.shared().count(), 3, "2, 4 taken back, and 5");
     }
 
@@ -4620,17 +4599,26 @@ mod tests {
             assert_eq!(goes!(nth), DeclareCame::NOTHING, "CONTROL: told once");
             assert!(!tokens.shared().holds(id(nth), NAMES[nth], EntityId::MAX));
         }
-        assert_eq!(tokens.take_let_go(2, &mut news), None, "CONTROL: another's");
+        assert_eq!(
+            tokens.take_let_go(2, &mut news, None),
+            None,
+            "CONTROL: another's"
+        );
         for nth in [1, 2] {
-            assert_eq!(tokens.take_let_go(1, &mut news), Some(true), "{nth}");
+            let after = Some(id(nth - 1));
+            let taken = tokens.take_let_go(1, &mut news, after);
+            assert_eq!(taken, Some((id(nth), true)), "{nth}");
             assert!(told(&news, Put, nth), "the lowest first: {nth}");
             assert!(tokens.shared().holds(id(nth), NAMES[nth], EntityId::MAX));
         }
-        assert_eq!(tokens.take_let_go(1, &mut news), None, "each once");
+        assert_eq!(tokens.take_let_go(1, &mut news, None), None, "each once");
         assert_eq!(declares!(1), DeclareCame::NOTHING, "it was told there");
-        assert!(tokens.take_unheard(&mut news), "its answer leaves one out");
+        assert!(
+            tokens.take_unheard(&mut news, None),
+            "its answer leaves one out"
+        );
         assert!(told(&news, Delete, 2));
-        assert!(!tokens.take_unheard(&mut news), "and no other");
+        assert!(!tokens.take_unheard(&mut news, Some(id(2))), "and no other");
 
         assert_eq!(goes!(1), DeclareCame::MOVED);
         assert_eq!(declares!(1), DeclareCame::MOVED, "said again");
@@ -4639,12 +4627,12 @@ mod tests {
         assert_eq!(declares!(2), DeclareCame::MOVED);
         assert_eq!(goes!(2), DeclareCame::MOVED);
         assert_eq!(declares!(3), DeclareCame::MOVED, "in the row of the second");
-        assert_eq!(tokens.take_let_go(1, &mut news), None, "which went");
+        assert_eq!(tokens.take_let_go(1, &mut news, None), None, "which went");
 
         assert_eq!(goes!(1), DeclareCame::MOVED);
         assert_eq!(tokens.shared().count(), 2, "CONTROL: its row stands");
         tokens.forget_let_go(1);
-        assert_eq!(tokens.take_let_go(1, &mut news), None, "another life");
+        assert_eq!(tokens.take_let_go(1, &mut news, None), None, "another life");
         assert_eq!(tokens.shared().count(), 1);
     }
 
@@ -4686,14 +4674,13 @@ mod tests {
         );
     }
 
-    /// A walk of many tokens in ascending id, a history's or that of a lost link's retractions,
-    /// reads each row a few times, whether the peer's ids follow one another or lie a few apart,
-    /// and ids far apart and the highest one are read in their order all the same. Turned red by a
-    /// walk that scans the rows for each token it reads (`near_above` left out of
-    /// `RemoteTokens::next_known_token` or `RemoteTokens::unbind_lowest`), by one that passes an
-    /// id over, and by one that begins again past the highest id. The tokens are as many as the
-    /// table takes where its rows are laid out in itself, and the last sixteen rows, too few for a
-    /// walk to look past the next id, are let be scanned for each of them.
+    /// A walk of many tokens in ascending id, a history's, that of a lost link's retractions, or of
+    /// those an answer left unsaid among as many it said, reads each row a few times whatever ids the
+    /// peer chose, and the highest one is read in its order all the same. A table whose rows are laid
+    /// out in itself, no more than the build fixes, is read whole for each and only its order is held
+    /// here. Turned red by a walk that starts at the least id again for each token it reads
+    /// (`RemoteTokens::next_known_token`, `next_round`), by one that passes an id over, and by one that
+    /// begins again past the highest id.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_walk_of_many_tokens_reads_each_row_a_few_times() {
@@ -4732,13 +4719,39 @@ mod tests {
         let lost = |ids: &[u64]| {
             let mut decls = held(ids);
             let peer: &mut RemoteTokens = decls.kind_mut();
-            let (mut read, mut after) = (Vec::new(), None);
+            let mut read = Vec::new();
             let mut news = TokenNews::default();
-            while peer.take_lost(lent(), &mut news, after) {
+            while peer.take_lost(lent(), &mut news) {
                 read.push(news.sample().token_id);
-                after = Some(news.sample().token_id);
             }
             read
+        };
+        // Every other one said again, and the rest taken.
+        let unsaid = |ids: &[u64]| {
+            let mut decls = held(ids);
+            let mut peer = crate::table_view::TableViewMut::from_set(&mut decls, lent());
+            peer.mark_unheard(&mut |_, _| true);
+            let mut news = TokenNews::default();
+            for &id in ids.iter().step_by(2) {
+                let tokens: &mut RemoteTokens = decls.kind_mut();
+                assert!(!tokens.take_token(
+                    lent(),
+                    &DeclareOwnedVariant::CodecZenohDeclToken(decl_token(id, 0, Some("t/a"))),
+                    &HashMap::new(),
+                    false,
+                    &mut news,
+                ));
+            }
+            let mut tokens =
+                crate::table_view::TableViewMut::from_set(&mut decls, lent()).into_tokens();
+            crate::slot_map::finds::of(|| {
+                let (mut read, mut after) = (Vec::new(), None);
+                while tokens.take_unheard(&mut news, after) {
+                    read.push(news.sample().token_id);
+                    after = Some(news.sample().token_id);
+                }
+                read
+            })
         };
         let tokens = {
             let mut decls: RemoteDeclPeer = RemoteDeclPeer::default();
@@ -4758,15 +4771,22 @@ mod tests {
             tokens == MANY || tokens == caps::INLINE_REMOTE_DECLS as u64,
             "the table takes them all, or fills its rows: {tokens}"
         );
-        for apart in [1, 2] {
+        for apart in [1, 2, 100, 1 << 40] {
             let ids: Vec<u64> = (1..=tokens).map(|nth| nth * apart).collect();
-            let few = (tokens * 6 + 16 * 16) as usize;
+            let few = if tokens == MANY {
+                (tokens * 6 + 16 * 16) as usize
+            } else {
+                usize::MAX
+            };
             let (reads, read) = crate::slot_map::finds::of(|| history(&ids));
             assert_eq!(read, ids);
             assert!(reads < few, "{apart} apart, a history: {reads}");
             let (reads, read) = crate::slot_map::finds::of(|| lost(&ids));
             assert_eq!(read, ids);
             assert!(reads < few, "{apart} apart, a lost link: {reads}");
+            let (reads, read) = unsaid(&ids);
+            assert!(read.iter().eq(ids.iter().skip(1).step_by(2)));
+            assert!(reads < few, "{apart} apart, an answer: {reads}");
         }
         // Where a token declared under `0` is held under an id past the others, `0` is no row's id.
         let least = u64::from(cfg!(feature = "sourced-tokens"));
@@ -4861,8 +4881,7 @@ mod tests {
         ));
         assert!(peer.take_lost(
             crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
-            &mut news,
-            None
+            &mut news
         ));
         assert_eq!(
             told(&news),
@@ -4871,8 +4890,7 @@ mod tests {
         assert!(
             !peer.take_lost(
                 crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
-                &mut news,
-                None
+                &mut news
             ),
             "none left"
         );

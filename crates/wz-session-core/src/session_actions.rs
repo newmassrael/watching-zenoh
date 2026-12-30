@@ -4553,7 +4553,7 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         self.dispatch_declare_lent(&crate::lent_control::LentDeclaration::TokenReply {
             token_id,
             keyexpr,
-            interest_id,
+            interest_id: Some(interest_id),
         })
     }
     #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
@@ -24624,7 +24624,7 @@ mod lent_declaration_tests {
     #[test]
     fn a_token_reply_is_written_as_the_declaration_of_its_kind() {
         let reply = LentDeclaration::TokenReply {
-            interest_id: 7,
+            interest_id: Some(7),
             token_id: 3,
             keyexpr: "lv/a",
         };

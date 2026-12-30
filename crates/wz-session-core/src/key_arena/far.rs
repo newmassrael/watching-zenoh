@@ -173,16 +173,26 @@ impl KeyStore {
     }
 
     /// A far block of `len` bytes, its header written as a block of `kind` with one holder, and the
-    /// bytes it takes; `None` where no far block holds it.
+    /// bytes it takes; `None` where no far block holds it. One past the bytes blocks have reached leaves
+    /// `keep` of those no block has.
     #[cold]
     #[inline(never)]
-    pub(super) fn take_far(&self, len: u32, kind: BlockKind) -> Option<(u32, u32)> {
-        let far = self.far().or_else(|| self.lay_far())?;
+    pub(super) fn take_far(&self, len: u32, kind: BlockKind, keep: usize) -> Option<(u32, u32)> {
         let need = (HEADER_AT + BLOCK_HEADER).checked_add(len as usize)?;
+        let past = self.far_spares(len as usize, keep);
+        let far = match self.far() {
+            Some(far) => far,
+            None if past => self.lay_far()?,
+            None => return None,
+        };
         // SAFETY: the state lies where it was laid, reached by the thread that holds the owner's
         // lock and through no other reference.
         let blocks = unsafe { &mut (*far.as_ptr()).blocks };
-        let (block, bytes) = self.take_reached(blocks, need)?;
+        let (block, bytes) = if past {
+            self.take_reached(blocks, need)?
+        } else {
+            blocks.take_hole(need)?
+        };
         // SAFETY: the block holds the place its kids are named in and its header, both aligned.
         let at = unsafe {
             block.add(KIDS_AT).cast::<[u32; 2]>().write([NIL; 2]);
@@ -207,7 +217,7 @@ impl KeyStore {
         if held.saturating_add(len) > most {
             return None;
         }
-        let (at, size) = self.take_far(len, BlockKind::BYTES)?;
+        let (at, size) = self.take_far(len, BlockKind::BYTES, 0)?;
         // SAFETY: as above; `take_far` holds no reference to the state any more.
         unsafe { (*far.as_ptr()).joined = held.wrapping_add(size) };
         Some((at, size))
@@ -222,25 +232,39 @@ impl KeyStore {
         }
     }
 
-    /// Whether the bytes of the far area no block has reached hold a block of `len` bytes.
-    #[cfg(wz_owes_interest)]
+    /// What the joined keys may take still of the part of the far area that is theirs
+    /// ([`Self::take_joined`]).
+    pub(super) fn joined_room(&self) -> usize {
+        let share = self.far.first().map_or(0, |far| far.bytes.get()) / JOINED_SHARE;
+        let held = self.far().map_or(0, |far| {
+            // SAFETY: the state as in `take_far`, read alone.
+            unsafe { (*far.as_ptr()).joined }
+        });
+        share.saturating_sub(held) as usize
+    }
+
+    /// Whether the bytes of the far area no block has reached hold a block of `len` bytes and `keep`
+    /// beside it.
     #[cold]
     #[inline(never)]
-    pub(super) fn far_holds(&self, len: usize) -> bool {
+    pub(super) fn far_spares(&self, len: usize, keep: usize) -> bool {
+        len.checked_add(HEADER_AT + BLOCK_HEADER)
+            .and_then(|need| need.checked_next_multiple_of(GRANULE))
+            .and_then(|need| need.checked_add(keep))
+            .is_some_and(|need| self.far_room() >= need)
+    }
+
+    /// The bytes of the far area no block has reached, past its state and the allocator's lists,
+    /// whether they are laid or not.
+    pub(super) fn far_room(&self) -> usize {
         let Some(area) = self.far.first().map(|far| far.bytes.get() as usize) else {
-            return false;
+            return 0;
         };
         let reached = self.far().map_or(0, |far| {
             // SAFETY: the state as in `take_far`, read alone.
             unsafe { (*far.as_ptr()).blocks.reached_bytes() }
         });
-        let need = len
-            .checked_add(HEADER_AT + BLOCK_HEADER)
-            .and_then(|need| need.checked_next_multiple_of(GRANULE));
-        need.is_some_and(|need| {
-            let used = head_bytes(area).saturating_add(reached);
-            area.saturating_sub(used) >= need
-        })
+        area.saturating_sub(head_bytes(area).saturating_add(reached))
     }
 
     /// Hang the far block at `at`, its text written, in the tree.
@@ -390,17 +414,9 @@ impl KeyStore {
 
     /// The bytes of the far area no block has reached.
     pub(super) fn far_untouched(&self) -> usize {
-        let Some(whole) = self.far.first() else {
-            return 0;
-        };
-        let whole = whole.bytes.get() as usize;
-        match self.far() {
-            // SAFETY: as in `take_far`.
-            Some(far) => {
-                let reached = unsafe { &(*far.as_ptr()).blocks }.reached_bytes();
-                whole.saturating_sub(head_bytes(whole).saturating_add(reached))
-            }
-            None => whole,
+        match (self.far(), self.far.first()) {
+            (None, Some(whole)) => whole.bytes.get() as usize,
+            _ => self.far_room(),
         }
     }
 }

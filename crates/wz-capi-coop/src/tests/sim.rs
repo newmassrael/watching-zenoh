@@ -102,7 +102,7 @@ use wz_runtime_coop::session_drive::LinkListener;
 use wz_runtime_coop::session_drive::{
     AfterUnit, BodyPlace, Dialled, HeapBody, HeldDial, HeldUnit, KeepDial, LinkProto, LinkWait,
     LinkWaits, Locator, OpenedLink, PendingDial, SessionDatagramLink, SessionLinks, SessionRole,
-    StackWake, WaitOn,
+    StackWake, WaitOn, WalkedBy,
 };
 #[cfg(all(wz_owners, feature = "driven-reader"))]
 use wz_runtime_coop::session_drive::{AnySet, ReadySet};
@@ -650,6 +650,19 @@ struct NetState {
         feature = "threads"
     ))]
     joins_of_groups: BTreeMap<SocketAddr, usize>,
+    /// The receives each host's datagram sockets made that found nothing (`Sim::empty_receives`).
+    #[cfg(all(
+        wz_owners,
+        feature = "driven-reader",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "std",
+        feature = "threads",
+        feature = "udp-listen"
+    ))]
+    empty_receives: BTreeMap<IpAddr, usize>,
     /// The sockets that send to a group (`SimUdpSocket::send_to_group_of`), by handle.
     #[cfg(feature = "group")]
     senders: BTreeMap<usize, GroupSends>,
@@ -2386,7 +2399,7 @@ impl SessionDatagramLink for SimEnd {
     }
 
     // A datagram is a receive of its own: what a session answers is counted alone.
-    fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
+    fn unit_after(&self, unit: HeldUnit, _by: WalkedBy) -> Result<HeldUnit, bool> {
         WORLD.with(|world| world.read_ons.set(world.read_ons.get() + 1));
         Err(self.unit_over(unit, AfterUnit::Passed))
     }
@@ -4352,7 +4365,25 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
         _right: wz_runtime_coop::read_right::ReadRight<'_>,
         buf: &mut [u8],
     ) -> Result<Option<Received>, SocketRefused> {
-        Ok(self.net.take(self.local, buf))
+        let got = self.net.take(self.local, buf);
+        #[cfg(all(
+            wz_owners,
+            feature = "driven-reader",
+            feature = "listen",
+            feature = "push",
+            feature = "query",
+            feature = "queryable",
+            feature = "std",
+            feature = "threads",
+            feature = "udp-listen"
+        ))]
+        if got.is_none() {
+            uncounted(|| {
+                let mut state = self.net.state();
+                *state.empty_receives.entry(self.local.ip()).or_default() += 1;
+            });
+        }
+        Ok(got)
     }
 
     fn address_in_use(error: &SocketRefused) -> bool {
@@ -7832,6 +7863,23 @@ impl Sim {
     pub(super) fn joins_of_group(&self, group: SocketAddr) -> usize {
         let state = self.net.state();
         state.joins_of_groups.get(&group).copied().unwrap_or(0)
+    }
+
+    /// The receives the datagram sockets of `host` made that found nothing.
+    #[cfg(all(
+        wz_owners,
+        feature = "driven-reader",
+        feature = "listen",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "std",
+        feature = "threads",
+        feature = "udp-listen"
+    ))]
+    pub(super) fn empty_receives(&self, host: IpAddr) -> usize {
+        let state = self.net.state();
+        state.empty_receives.get(&host).copied().unwrap_or(0)
     }
 
     /// The sockets that receive what is sent to `group`.

@@ -330,21 +330,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "liveliness")]
     pub(super) fn hand_lost_tokens(&self) {
         let mut news = TokenNews::default();
-        let mut last = None;
         loop {
             let mut held = LiveCore::of(self.lock());
             let_go_news(&held, &mut news);
             let core = &mut held.0;
             let Some(at) =
                 core.departed
-                    .take_lost_token(&core.matching, &mut core.faces, &mut news, last)
+                    .take_lost_token(&core.matching, &mut core.faces, &mut news)
             else {
                 // Every token handed: the places departed faces kept for theirs go.
                 #[cfg(feature = "listen")]
                 core.let_go_retracted();
                 return;
             };
-            last = Some(at);
             self.hand_unsaid_token(held, &news, at);
         }
     }
@@ -357,15 +355,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub(super) fn hand_unheard_tokens(&self, at: usize) {
         let mut news = TokenNews::default();
+        let mut after = None;
         while let Some(mut held) = self.live() {
             let_go_news(&held, &mut news);
             let core = &mut held.0;
             let Some(place) = core.faces.face_mut(at) else {
                 return;
             };
-            if !place.row.peer.tokens_mut().take_unheard(&mut news) {
+            if !place.row.peer.tokens_mut().take_unheard(&mut news, after) {
                 return;
             }
+            after = Some(news.sample().token_id);
             core.matching.wrote();
             self.hand_unsaid_token(held, &news, at);
         }
@@ -373,12 +373,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand the liveliness subscribers the tokens of the group's member tagged `member`, of the face at
     /// `at`, that its loss told gone, as ones that are there again: it goes on in the life it said them
-    /// in, and sent nothing since that this node did not hear.
+    /// in, and sent nothing since that this node did not hear, or says its tokens again to no ask.
     #[cfg(all(feature = "liveliness", feature = "group"))]
     #[cold]
     #[inline(never)]
     pub(super) fn hand_let_go_tokens(&self, at: usize, member: u64) {
         let mut news = TokenNews::default();
+        let mut after = None;
         while let Some(mut held) = self.live() {
             let_go_news(&held, &mut news);
             let core = &mut held.0;
@@ -386,9 +387,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(place) = core.faces.get_mut(at) else {
                 return;
             };
-            let Some(told) = place.row.peer.tokens_mut().take_let_go(member, &mut news) else {
+            let peer = &mut place.row.peer;
+            let taken = peer.tokens_mut().take_let_go(member, &mut news, after);
+            let Some((id, told)) = taken else {
                 return;
             };
+            after = Some(id);
             core.matching.wrote();
             if told {
                 self.hand_unsaid_token(held, &news, at);
