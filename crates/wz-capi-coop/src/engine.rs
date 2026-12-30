@@ -765,10 +765,15 @@ use {
     wz_session_core::reply_sink::ReplyRef,
     wz_session_core::session_tables::EndedGets,
     wz_session_core::session_tables::{
-        request_of, EndsGets, GetBegun, GetFate, GetKind, GetsPicked, LegEnded, PendingGetAsk,
-        PendingGetHandle,
+        EndsGets, GetBegun, GetFate, GetKind, GetsPicked, LegEnded, PendingGetAsk, PendingGetHandle,
     },
 };
+// What is asked beside the links is asked under the id the get's row makes.
+#[cfg(all(
+    feature = "query",
+    any(feature = "local-queryable", feature = "router", feature = "group")
+))]
+use wz_session_core::session_tables::request_of;
 
 /// How a session holds the endpoints it dials ([`CoopConfig::dial_set`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -26143,6 +26148,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     cold_path();
                     if let Some(get) = cancelled {
                         self.cancel_get(get);
+                    }
+                    // Taken, and over with no row to end it by: nobody was asked, and its callback,
+                    // still the issue's, is told what the call answers.
+                    if let (Ok(_), Some(by)) = (&answer, &by) {
+                        by.callback.note_end(wz_capi_port::GetOutcome::Answered);
                     }
                     break 'legs answer;
                 }
