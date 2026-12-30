@@ -14277,7 +14277,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: &mut StepRead,
         by: Option<NonZeroUsize>,
     ) -> Result<Took, StepRefused> {
-        let mut until_us = None;
+        // Until when the passes go on, 0 where nothing says so yet. What is kept from pass to pass
+        // lies under every callback of the read, so it is kept in few words.
+        let mut until_us = 0;
         let mut may_hold = HELD_AT_LEAST;
         if most_us != 0 {
             let (now_us, idle_us) = self.read_begins();
@@ -14285,41 +14287,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "app-transport")]
             let time_us = if self.program_drives() { 0 } else { time_us };
             if time_us != 0 {
-                (until_us, may_hold) = (Some(now_us.saturating_add(time_us)), 0);
+                (until_us, may_hold) = (now_us.saturating_add(time_us), 0);
             }
             #[cfg(any(feature = "listen", feature = "group"))]
             {
                 at.now_us = now_us;
             }
         }
-        let timed = until_us.is_some();
-        let mut took = self.read_direct(most_us, at, by)?;
-        #[cfg(not(feature = "threads"))]
-        if self.deliveries.reads_one() {
-            return Ok(took);
-        }
-        let mut last = took;
-        while last.units != 0 && last.left && self.left_input() {
+        let timed = until_us != 0;
+        let mut wait_us = most_us;
+        let mut took = Took::NONE;
+        loop {
+            let last = match self.read_direct(wait_us, at, by) {
+                Ok(last) => last,
+                // Behind a pass that took input: another thread's read took the seat, and reads on.
+                Err(StepRefused::ReadUnderWay) if took.units != 0 => break,
+                Err(refused) => return Err(refused),
+            };
+            took.and(last);
+            #[cfg(not(feature = "threads"))]
+            if self.deliveries.reads_one() {
+                break;
+            }
+            if last.units == 0 || !last.left || !self.left_input() {
+                break;
+            }
             let (now_us, _) = self.read_begins();
-            let left_us = until_us
-                .get_or_insert(now_us.saturating_add(HELD_FOR_US))
-                .saturating_sub(now_us);
+            if until_us == 0 {
+                until_us = now_us.saturating_add(HELD_FOR_US);
+            }
+            let left_us = until_us.saturating_sub(now_us);
             may_hold = may_hold.saturating_sub(last.units);
             if left_us == 0 && may_hold == 0 {
                 break;
             }
+            wait_us = if timed { left_us } else { 0 };
             *at = StepRead::default();
             #[cfg(any(feature = "listen", feature = "group"))]
             {
                 at.now_us = now_us;
             }
-            last = match self.read_direct(if timed { left_us } else { 0 }, at, by) {
-                Ok(more) => more,
-                // Another thread's read took the seat, and reads on.
-                Err(StepRefused::ReadUnderWay) => break,
-                Err(refused) => return Err(refused),
-            };
-            took.and(last);
         }
         Ok(took)
     }
