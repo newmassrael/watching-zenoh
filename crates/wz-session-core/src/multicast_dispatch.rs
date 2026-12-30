@@ -887,6 +887,13 @@ impl NodeDebt {
         self.joins.store(1, Ordering::Relaxed);
     }
 
+    /// An ask for its tokens is not answered to this day: they are asked for again with the next.
+    fn asked_in_vain(&self) {
+        if self.why() & Self::WHY_BESIDE == 0 && self.tokens.load(Ordering::Relaxed) != 0 {
+            self.step(Self::OWED, Self::HOLED);
+        }
+    }
+
     /// The member began again at its address, and declares what it says from here on alone: owed from
     /// the next of its JOINs that is counted, so it has said by then what it opened with.
     fn began_again(&self) {
@@ -2740,11 +2747,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         })
     }
 
-    /// The word of the last ask, and how many members no row remembers left: read with
-    /// [`Self::rows_read`].
+    /// The word of the last ask, that of the asks made by the lease, and how many members no row
+    /// remembers left: read with [`Self::rows_read`].
     #[cfg(feature = "test-doors")]
-    pub fn asked_read(&self) -> (u8, u16) {
-        (self.asked.load(Ordering::Relaxed), self.forgotten)
+    pub fn asked_read(&self) -> (u8, u8, u16) {
+        let again = self.owes_join.again.holds();
+        (self.asked.load(Ordering::Relaxed), again, self.forgotten)
     }
 
     /// The row of the first other address past row `after` the node in row `row` stands at: `None`
@@ -3590,6 +3598,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             self.owes_join.again.ends();
         } else if self.owes_join.again.joined(now_ms, due_ms) {
             self.asks_from_ms = pause_after(now_ms, &self.config);
+            // The asks for tokens may be what was lost, so they are made again too.
+            for peer in &self.peers {
+                peer.debt.asked_in_vain();
+            }
         }
     }
 

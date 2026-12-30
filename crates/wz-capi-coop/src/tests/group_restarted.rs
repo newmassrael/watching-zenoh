@@ -86,7 +86,7 @@ fn token(sn: u64, (id, key): (u64, &str), asked: Option<u64>) -> Vec<u8> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Asked {
     Answers,
-    /// The first ask is lost on the way.
+    /// The first ask for its tokens is lost on the way, with those made beside it.
     LosesFirst,
     /// It answers none, as a node that knows no Interest does.
     Silent,
@@ -220,7 +220,8 @@ fn runs(run: Run) -> Told {
             }
             read = said.len();
         }
-        if !asked.is_empty() && (run.asked == Asked::Silent || core::mem::take(&mut loses)) {
+        let loses = asked.iter().any(|(_, tokens)| *tokens) && core::mem::take(&mut loses);
+        if loses || run.asked == Asked::Silent {
             continue;
         }
         for (ask, tokens) in asked {
