@@ -392,6 +392,35 @@ fn a_door_reads_the_start_the_end_and_the_close_in_one_reading() {
     });
 }
 
+/// A session its links ended is closed and not let go of until its close
+/// (`SessionApi::is_let_go`), by which a child in its places reaches it. The CONTROL is the open
+/// session, one whose close has begun and closed nothing yet among them. Turned red by an end of the
+/// links read as the close, which leaves the child what it held for an answer, or by a close read as
+/// that end.
+#[test]
+fn a_session_its_links_ended_is_let_go_of_at_its_close() {
+    each_seed(|seed| {
+        let marks = |engine: &SimEngine| {
+            let closed = SessionApi::is_closed(engine);
+            (closed, SessionApi::is_let_go(engine))
+        };
+        let sim = Sim::new(seed);
+        let (router, client) = opened(&sim);
+        assert_eq!(marks(&client), (false, false), "CONTROL: seed {seed:#x}");
+        end_by_a_step(&sim, router, &client);
+        assert_eq!(marks(&client), (true, false), "seed {seed:#x}: ended");
+        SessionDrive::close(&*client);
+        assert_eq!(marks(&client), (true, true), "seed {seed:#x}: closed");
+
+        let sim = Sim::new(seed);
+        let (_router, client) = opened(&sim);
+        client.mark_closing();
+        assert_eq!(marks(&client), (false, false), "CONTROL: seed {seed:#x}");
+        SessionDrive::close(&*client);
+        assert_eq!(marks(&client), (true, true), "seed {seed:#x}: closed whole");
+    });
+}
+
 /// Declare the entity `order` makes on `key` of `engine`.
 fn declare(
     engine: &SimEngine,
