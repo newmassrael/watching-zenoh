@@ -248,6 +248,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // The projection's key is resolved apart from the peer's table: no plan is read for it.
         let mut sample = owned.record();
+        // Nothing of this body reads the payload once the walk made its last call.
+        #[cfg(feature = "transport-shm")]
+        {
+            sample.last_call = wz_session_core::sink::LastCall::ToCome;
+        }
         #[cfg(feature = "gossip")]
         if held.0.engine.heard_again(face.id(), &sample) {
             return PushHanded::DONE;

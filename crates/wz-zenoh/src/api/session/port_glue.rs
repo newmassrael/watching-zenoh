@@ -501,7 +501,17 @@ pub(super) fn subscriber_sink(
             #[cfg(feature = "unstable")]
             Some(&timestamps),
         ) {
-            Ok(sample) => ordered.deliver(sample),
+            Ok(sample) => {
+                #[cfg(all(feature = "shared-memory", wz_engine))]
+                if let (wz_session_core::sink::LastCall::Now, Some(payload)) =
+                    (view.last_call, view.payload_shared)
+                {
+                    // SAFETY: the engine says this call is the last that reads the payload, and
+                    // `view` is read no more here.
+                    unsafe { crate::api::shm::transport::let_go(payload) };
+                }
+                ordered.deliver(sample);
+            }
             Err(error) => tracing::error!("a sample could not be delivered: {error}"),
         }
     })
