@@ -53,6 +53,8 @@ use crate::channel::{
 };
 #[cfg(feature = "psk")]
 use crate::channel::{Psk, PskVersions};
+#[cfg(feature = "vendored")]
+use crate::refusal::Refusal;
 
 /// Why a [`TlsStream`] call failed: the stream under the channel's, or the channel's.
 pub type TlsStreamError<E> = tls::TlsStreamError<E, TlsError>;
@@ -298,6 +300,19 @@ impl<P: Keeps> MbedChannel<P> {
             wz_session_core::diag_warn!(target: LINK_TARGET, "tls handshake: {why}");
         }
     }
+
+    /// Say in the log that the peer refused this end once its own half of the handshake was over: in
+    /// TLS 1.3 a server judges a client's certificate after the client's last flight, so its alert
+    /// is what a read of a link that is up finds. Any other end of a read says nothing here: the
+    /// link's end is told where it is let go of.
+    #[cold]
+    #[inline(never)]
+    fn tell_alert(&self, error: TlsError) {
+        let why = self.state.with(|state| state.session.refusal(error));
+        if let Ok(Some(why @ Refusal::Alert(_))) = why {
+            wz_session_core::diag_warn!(target: LINK_TARGET, "tls: {why}");
+        }
+    }
 }
 
 impl<P: Keeps> SealedChannel for MbedChannel<P> {
@@ -322,8 +337,14 @@ impl<P: Keeps> SealedChannel for MbedChannel<P> {
     }
 
     fn read<T: Transport>(&self, io: &T, buf: &mut [u8]) -> Result<Step<usize>, TlsError> {
-        self.state
-            .call(|state| state.session.read(&Lent::of(io), buf))
+        let read = self
+            .state
+            .call(|state| state.session.read(&Lent::of(io), buf));
+        #[cfg(feature = "vendored")]
+        if let (true, Err(error)) = (Doublings::TELLS, read) {
+            self.tell_alert(error);
+        }
+        read
     }
 
     // A part of a record the session keeps is not among the bytes it holds: it waits for the rest
