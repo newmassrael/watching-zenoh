@@ -671,6 +671,7 @@ mod reconnect_locator_tests {
             baudrate: 115200,
             options: Default::default(),
             qos: None,
+            retry: None,
         });
         assert_eq!(
             ReconnectLocator::try_from(any),
@@ -687,6 +688,7 @@ mod reconnect_locator_tests {
         let any = AnyLocator::Unixsock(UnixsockEndpoint {
             path: "/tmp/zenoh.sock".into(),
             qos: None,
+            retry: None,
         });
         assert_eq!(
             ReconnectLocator::try_from(any),
@@ -703,6 +705,7 @@ mod reconnect_locator_tests {
             cid: 1,
             port: 17000,
             qos: None,
+            retry: None,
         });
         assert_eq!(
             ReconnectLocator::try_from(any),

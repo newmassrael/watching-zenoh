@@ -3151,15 +3151,6 @@ impl MeshDialTarget {
         }
     }
 
-    /// The endpoint's own `#`-tail retry span, where its shape carries one
-    /// (the IP family's; the other shapes re-dial at the global policy).
-    pub fn retry(&self) -> Option<&wz_session_core::locator::LocatorRetry> {
-        match &self.locator {
-            AnyLocator::Ip(parsed) => parsed.retry.as_deref(),
-            _ => None,
-        }
-    }
-
     /// The socket address, for the IP family alone: what a peer tag or a
     /// multilink bind reads where only an address can answer.
     pub fn ip_addr(&self) -> Option<std::net::SocketAddr> {
@@ -7456,6 +7447,22 @@ mod tests {
                 "{admitted} is mesh-dialable by its own key"
             );
         }
+        // The waits between its dials are the endpoint's own, whatever its shape.
+        for stated in [
+            "tcp/127.0.0.1:7447#retry_period_init_ms=20",
+            "unixsock-stream//tmp/wz.sock#retry_period_init_ms=20",
+            "unixpipe//tmp/wz.pipe#retry_period_init_ms=20",
+            "vsock/3:7447#retry_period_init_ms=20",
+            "serial//dev/ttyUSB0#baudrate=115200;retry_period_init_ms=20",
+        ] {
+            let locator = parse_any_locator(stated).expect("parses");
+            let plan = mesh_dial_plan(locator).expect("has a key");
+            assert_eq!(
+                plan.locator.retry().and_then(|retry| retry.period_init_ms),
+                Some(20),
+                "{stated}"
+            );
+        }
         // An address that exists only after a resolution this synchronous seam
         // does not perform — the loop must never block on a resolver — for every
         // IP-family scheme that can carry a name.
@@ -7705,7 +7712,11 @@ mod tests {
         assert_eq!(
             parse_any_locator(&advertised),
             Ok(AnyLocator::Unixsock(
-                wz_session_core::locator::UnixsockEndpoint { path, qos: None }
+                wz_session_core::locator::UnixsockEndpoint {
+                    path,
+                    qos: None,
+                    retry: None
+                }
             )),
         );
         drop(listener);
