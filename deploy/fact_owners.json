@@ -515,6 +515,7 @@
         "wz-capi-pico::config_policy",
         "wz-capi-pico::session_groups",
         "wz-capi-pico::link_table",
+        "wz-capi-pico::open_table",
         "wz-capi-pico::message_catalog",
         "wz-capi-pico::scout",
         "wz-capi-pico::session::TablesAtOpen",

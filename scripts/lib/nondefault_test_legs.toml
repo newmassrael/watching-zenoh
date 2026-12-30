@@ -8294,6 +8294,17 @@
 "wz-capi-pico:files::open_declared_sessions:::d7fc8de2 session-step" = ""
 "wz-capi-pico:files::open_declared_sessions:::d7fc8de2 time-base" = ""
 
+# A session of a table beside one of the config it was made of (`files::open_table_sessions::`), its
+# random bytes a source of the program's.
+"wz-capi-pico:files::open_table_sessions:::2d62f355" = "wz-capi-pico|hook|files::open_table_sessions::|"
+"wz-capi-pico:files::open_table_sessions:::2d62f355 app-transport" = ""
+"wz-capi-pico:files::open_table_sessions:::2d62f355 config-drive" = ""
+"wz-capi-pico:files::open_table_sessions:::2d62f355 entropy-source" = ""
+"wz-capi-pico:files::open_table_sessions:::2d62f355 object-pool" = ""
+"wz-capi-pico:files::open_table_sessions:::2d62f355 open-table-tool" = ""
+"wz-capi-pico:files::open_table_sessions:::2d62f355 session-step" = ""
+"wz-capi-pico:files::open_table_sessions:::2d62f355 time-base" = ""
+
 # What a peer sees of the library's defaults, over the program's transport on the program's time:
 # no default leg builds the four doors its world steps by.
 "wz-capi-pico:files::pico_defaults_on_the_wire:::5a1be054" = "wz-capi-pico|hook|files::pico_defaults_on_the_wire::|"
@@ -9004,6 +9015,26 @@
 # (`close-keep-closing`).
 "wz-capi-pico:open_declared:::d38d1d07" = "wz-capi-pico|hook|open_declared::|"
 "wz-capi-pico:open_declared:::d38d1d07 close-keep-closing" = ""
+
+# A session opened from a table: with every part a table may hold and the door that makes one
+# (`open-table-tool`); in a build that reads tables alone, as a device carries one; and with the tool
+# in a build that has none of the parts beside a config's own.
+"wz-capi-pico:open_table:::779a82eb" = "wz-capi-pico|hook|open_table::|"
+"wz-capi-pico:open_table:::779a82eb config-e2e" = ""
+"wz-capi-pico:open_table:::779a82eb entity-link-table" = ""
+"wz-capi-pico:open_table:::779a82eb gossip" = ""
+"wz-capi-pico:open_table:::779a82eb group-key-form" = ""
+"wz-capi-pico:open_table:::779a82eb key-set-closed" = ""
+"wz-capi-pico:open_table:::779a82eb link-settings" = ""
+"wz-capi-pico:open_table:::779a82eb listen-set" = ""
+"wz-capi-pico:open_table:::779a82eb named-link-sets" = ""
+"wz-capi-pico:open_table:::779a82eb open-table-tool" = ""
+"wz-capi-pico:open_table:::779a82eb peer-slots" = ""
+"wz-capi-pico:open_table:::779a82eb session-groups" = ""
+"wz-capi-pico:open_table:::b1f92ae5" = "wz-capi-pico|hook|open_table::|"
+"wz-capi-pico:open_table:::b1f92ae5 open-table" = ""
+"wz-capi-pico:open_table:::f0cca2ac" = "wz-capi-pico|hook|open_table::|"
+"wz-capi-pico:open_table:::f0cca2ac open-table-tool" = ""
 
 # The pico ABI's single-threaded arm stated (`single-thread`), as the nostd client is built:
 # the feature reaches the host's locks, so a thread the library would start is refused. One

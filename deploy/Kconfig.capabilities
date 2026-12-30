@@ -522,6 +522,23 @@ config WZ_CAP_OPEN_DECLARED
 	  A session opened and closed with its declarations (zext_open, zext_close, wz-own doors).
 	  Exported by: pico.
 
+config WZ_CAP_OPEN_TABLE
+	bool "open-table"
+	default n
+	select WZ_CAP_OPEN_DECLARED
+	select WZ_CAP_CONFIG_DOCUMENT
+	help
+	  A session opened from constant bytes that hold what a config states, made once as the program is built, with what one device brings handed beside them (zext_open_from, a wz-own door).
+	  Exported by: pico.
+
+config WZ_CAP_OPEN_TABLE_TOOL
+	bool "open-table-tool"
+	default n
+	select WZ_CAP_OPEN_TABLE
+	help
+	  The constant bytes a session is opened from made of a config and told as text, for a program of the build (zext_open_table_from_config, zext_open_table_to_text, wz-own doors).
+	  Exported by: pico.
+
 config WZ_CAP_CLOSE_KEEP_CLOSING
 	bool "close-keep-closing"
 	default n

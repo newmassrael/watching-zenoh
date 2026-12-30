@@ -1793,6 +1793,14 @@ transmit-hold = ["multi-thread", "testing-doors", "wz-capi-coop?/transmit-hold"]
 # the whole set, and closed with them. Off by default, as zenoh-pico has no such door; the
 # engine opens such a session.
 open-declared = ["wz-capi-coop?/close-undeclarations"]
+# `open-table`: `zext_open_from`, a session opened from constant bytes that hold what a config
+# states (`src/open_table.rs`), with no config text read on the device. Off by default, as zenoh-pico
+# has no such door; what the bytes state is held where a document's statements are.
+open-table = ["open-declared", "config-document"]
+# `open-table-tool`: `zext_open_table_from_config` and `zext_open_table_to_text`, those bytes made of
+# a config and told as text (`src/open_table/write.rs`), for a program of the build. Off by default: a
+# library a device carries opens such bytes and makes none.
+open-table-tool = ["open-table"]
 # `close-keep-closing`: `zext_close` with `ZEXT_CLOSE_STAY_CLOSING` (`session-state`) and a
 # `timeout_ms` other than 0, a close that waits for its session's threads under one deadline over
 # every call of it and leaves the session closing where they have not ended (`wz-capi-coop`'s
@@ -2282,6 +2290,8 @@ pinning-lock = [
     "testing-doors",
     "transmit-hold",
     "open-declared",
+    "open-table",
+    "open-table-tool",
     "close-keep-closing",
     "declaration-refusal-excludes",
     "unheld-token-retraction",

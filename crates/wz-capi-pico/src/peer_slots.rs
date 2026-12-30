@@ -43,6 +43,13 @@ fn code(refused: PeerSlotError) -> ZResult {
     }
 }
 
+/// `rows` as a config keeps them, judged as one table. The slots the session takes are judged at the
+/// open, which knows its ports and groups.
+pub(crate) fn admitted(rows: &'static [PeerSlotRow]) -> Result<&'static [PeerSlotRow], ZResult> {
+    judge_peer_slots(rows, |_| false).map_err(code)?;
+    Ok(rows)
+}
+
 /// Hand `config` the table of `count` rows `rows` points to: a face of a session opened from the
 /// config whose handshake names a node a row names is given that row's slot besides its own, so a
 /// set naming the slot reaches that node alone. The rows are borrowed, not copied: they stay
@@ -77,9 +84,7 @@ pub unsafe extern "C" fn zext_config_set_peer_slots(
         // SAFETY: the caller's: `count` readable rows that stay readable and unchanged while the
         // config or a session opened from it stands, which is what the config keeps them for.
         let lent: &'static [PeerSlotRow] = unsafe { core::slice::from_raw_parts(rows, count) };
-        // The slots the session takes are judged at the open, which knows its ports and groups.
-        judge_peer_slots(lent, |_| false).map_err(code)?;
-        state.peer_slots = lent;
+        state.peer_slots = admitted(lent)?;
         Ok(())
     };
     // SAFETY: the caller's: `config` is null or a live loaned config.

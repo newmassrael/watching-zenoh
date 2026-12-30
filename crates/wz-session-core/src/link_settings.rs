@@ -1713,6 +1713,13 @@ impl LinkStatements {
         stated_for_node(&self.nodes, node)
     }
 
+    /// Each endpoint stated, by its locator with its statement, in the order they were first stated.
+    pub fn links(&self) -> impl Iterator<Item = (&str, &LinkSettings)> {
+        self.links
+            .iter()
+            .map(|(locator, settings)| (locator.as_str(), settings))
+    }
+
     /// Each node stated, by its zid with its statement, in the order they were first stated.
     pub fn nodes(&self) -> impl Iterator<Item = (&[u8; CREDENTIAL_ZID_BYTES], &LinkSettings)> {
         self.nodes.iter().map(|(zid, settings)| (zid, settings))

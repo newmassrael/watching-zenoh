@@ -509,11 +509,29 @@ fn is_no_key(name: &str) -> bool {
     !name.is_empty() && named_key(name, LinkKey::LONGEST) != name
 }
 
-impl core::fmt::Display for ShownEndpoint<'_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let mut rest = self.0;
+/// One stretch of an endpoint's text, through the separator that ends it.
+struct ShownPiece<'a> {
+    /// What stands before the part not shown, empty where nothing does.
+    name: &'a str,
+    /// The part not shown, none in a stretch shown whole.
+    hidden: Option<&'a str>,
+    /// What is shown after it, the separator among it.
+    after: &'a str,
+}
+
+impl<'a> ShownEndpoint<'a> {
+    /// Each value the text hides, in its order: what a holder of the text must treat as a secret.
+    pub fn hidden_values(self) -> impl Iterator<Item = &'a str> {
+        self.pieces().filter_map(|piece| piece.hidden)
+    }
+
+    /// The text cut into its stretches: the one reading of which part of an endpoint is a secret.
+    #[inline(always)]
+    fn pieces(self) -> impl Iterator<Item = ShownPiece<'a>> {
+        let mut left = Some(self.0);
         let mut first = true;
-        loop {
+        core::iter::from_fn(move || {
+            let mut rest = left?;
             let piece = rest.find(['?', '#', ';']).unwrap_or(rest.len());
             let piece = &rest[..piece];
             // Where in `rest` what is not shown begins.
@@ -531,20 +549,50 @@ impl core::fmt::Display for ShownEndpoint<'_> {
                 None => Some(0),
             };
             first = false;
-            if let Some(from) = hidden {
-                let (name, value) = rest.split_at(from);
-                let len = value.find(';').unwrap_or(value.len());
+            let mut name = "";
+            let hidden = hidden.map(|from| {
+                let (before, value) = rest.split_at(from);
+                let (value, after) = value.split_at(value.find(';').unwrap_or(value.len()));
+                name = before;
+                rest = after;
+                value
+            });
+            let after = match rest.find(['?', '#', ';']) {
+                Some(at) => {
+                    let (shown, after) = rest.split_at(at.saturating_add(1));
+                    left = Some(after);
+                    shown
+                }
+                None => {
+                    left = None;
+                    rest
+                }
+            };
+            Some(ShownPiece {
+                name,
+                hidden,
+                after,
+            })
+        })
+    }
+}
+
+impl core::fmt::Display for ShownEndpoint<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        for piece in self.pieces() {
+            let ShownPiece {
+                name,
+                hidden,
+                after,
+            } = piece;
+            if let Some(value) = hidden {
+                let len = value.len();
                 let unnamed = if name.is_empty() { "no name, " } else { "" };
                 write!(f, "{name}<{unnamed}{len} bytes>")?;
-                rest = &value[len..];
             }
-            let Some(at) = rest.find(['?', '#', ';']) else {
-                return f.write_str(rest);
-            };
-            let (shown, after) = rest.split_at(at.saturating_add(1));
-            f.write_str(shown)?;
-            rest = after;
+            f.write_str(after)?;
         }
+        Ok(())
     }
 }
 
@@ -1295,6 +1343,25 @@ mod tests {
             ),
         ] {
             assert_eq!(alloc::format!("{}", ShownEndpoint(text)), shown);
+        }
+    }
+
+    /// Each value a shown text hides is handed out by itself and in its order, and none of a text that
+    /// is shown whole. Turned red by a value handed out with its name or with what follows it.
+    #[test]
+    fn a_shown_endpoint_hands_out_each_value_it_hides() {
+        for (text, hidden) in [
+            ("tcp/h:1#iface=lo;tout=5", [].as_slice()),
+            ("tls/h:1#psk=S#1;iface=lo", &["S#1"]),
+            ("tls/h:1#iface=lo;SECRET;psk=", &["SECRET", ""]),
+            ("", &[]),
+        ] {
+            assert!(
+                ShownEndpoint(text)
+                    .hidden_values()
+                    .eq(hidden.iter().copied()),
+                "{text}"
+            );
         }
     }
 

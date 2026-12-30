@@ -405,7 +405,7 @@ unsafe fn stated_at(
 }
 
 /// The code the door answers a refusal of the session core's with.
-fn refusal_code(refused: LinkSettingsRefused) -> ZResult {
+pub(crate) fn refusal_code(refused: LinkSettingsRefused) -> ZResult {
     match refused {
         LinkSettingsRefused::WidthOutsideDomain { .. }
         | LinkSettingsRefused::CrossingOutsideDomain { .. } => ZEXT_ERR_POLICY_OFF,
@@ -620,6 +620,11 @@ fn tasks_of(raw: &zext_path_tasks_t) -> Result<PathTasks, ZResult> {
             _ => return Err(Z_EINVAL),
         },
     };
+    tasks_run_here(tasks)
+}
+
+/// `tasks` where the build runs them, `ZEXT_ERR_UNSUPPORTED` for a task it does not ([`tasks_of`]).
+pub(crate) fn tasks_run_here(tasks: PathTasks) -> Result<PathTasks, ZResult> {
     #[cfg(not(feature = "link-dispatch"))]
     if tasks.dispatch_bytes.is_some() {
         return Err(ZEXT_ERR_UNSUPPORTED);
@@ -632,7 +637,7 @@ fn tasks_of(raw: &zext_path_tasks_t) -> Result<PathTasks, ZResult> {
 }
 
 /// The code the path door answers a refusal of the session core's with.
-fn path_refusal_code(refused: PathRefused) -> ZResult {
+pub(crate) fn path_refusal_code(refused: PathRefused) -> ZResult {
     match refused {
         PathRefused::Name
         | PathRefused::NoMembers

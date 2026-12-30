@@ -1986,6 +1986,39 @@ abis = ["core", "pico"]
 implies = []
 help = "A session opened and closed with its declarations (zext_open, zext_close, wz-own doors)."
 
+# A session opened from what a config states written once as constant bytes (zext_open_from), so the
+# program that opens it reads no config text. The bytes hold what the config states and nothing it
+# leaves unsaid, each under a name or a number never given to anything else, and are judged at the
+# open by the body z_open judges a config by, so a library newer than their maker opens them. Off by
+# default: zenoh-pico opens a session from a config alone. It opens as zext_open does
+# (open-declared), and holds what the bytes state as it holds a document's statements
+# (config-document), whose reader an image that calls no document door does not link.
+[[capability]]
+id = "open-table"
+kconfig = "WZ_CAP_OPEN_TABLE"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["open-declared", "config-document"]
+basis = "use: A program whose sessions are configured as it is built opens each of them from constant bytes, and reads no config text on the device."
+help = "A session opened from constant bytes that hold what a config states, made once as the program is built, with what one device brings handed beside them (zext_open_from, a wz-own door)."
+
+# What makes such bytes of a config and tells them as text (zext_open_table_from_config,
+# zext_open_table_to_text), for a program of the build and not for a device's. It reads what a config
+# states and an open's judgement of it, so the reader and the maker of a table are of one library. Off
+# by default: zenoh-pico has neither, and a library a device carries needs neither.
+[[capability]]
+id = "open-table-tool"
+kconfig = "WZ_CAP_OPEN_TABLE_TOOL"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["open-table"]
+basis = "use: The program that builds a device's image makes the constant bytes its sessions are opened from out of the config it would have stated, and shows a person what they state."
+help = "The constant bytes a session is opened from made of a config and told as text, for a program of the build (zext_open_table_from_config, zext_open_table_to_text, wz-own doors)."
+
 # A close that waits for its session's threads under one deadline (zext_close with
 # ZEXT_CLOSE_STAY_CLOSING and a timeout_ms other than 0), on session-state's close that leaves the
 # session closing: the first call that finds nothing to refuse the close sets the deadline, which
