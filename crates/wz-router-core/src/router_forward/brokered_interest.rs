@@ -705,8 +705,11 @@ impl<
         // withdrawn, and the node can only withdraw what it holds: the token is also registered
         // as the gateway's declaration, as a subscriber or a queryable answer is. The face holds
         // it once, since a token has one id on a face ([`OnTables::number_declaration`]),
-        // whether it is sent as the answer or in the flood of the registration.
-        !self.asks_for_declarations(interest.src_face)
+        // whether it is sent as the answer or in the flood of the registration. One that asked for
+        // the tokens of now alone is told no withdrawal, and the gateway sends the node none: a
+        // token held for it would stand for ever (`zenoh/src/net/routing/dispatcher/token.rs` @
+        // `if interest.mode.is_future() {`).
+        !(interest.current_future && self.asks_for_declarations(interest.src_face))
     }
 
     /// The UNWIND: a gateway answered (or died, or timed out), so its pending entry is dropped
