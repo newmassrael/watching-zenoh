@@ -2528,7 +2528,7 @@ fn a_third_nodes_value_is_heard_within_a_round_of_a_flooded_gets_calls() {
 /// As the test above, where the program's one thread steps the session: however many replies a frame
 /// carries, a third node's value is heard within a round of the calls of a get two peers flood, and
 /// the get is handed every reply. Turned red by a step that reads its link on past a call that took
-/// long (`DirectSink::judge_step`): 4.8 s for frames of ten replies or more.
+/// long (`Session::step_ends`): 4.8 s for frames of ten replies or more.
 #[cfg(all(
     feature = "listen",
     feature = "push",

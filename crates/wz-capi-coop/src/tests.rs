@@ -9586,6 +9586,13 @@ mod drop_waits;
 // What the log says of a peer's message the session drops with the link kept.
 #[cfg(feature = "query")]
 mod dropped;
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "declare",
+    wz_peer_progress
+))]
+mod long_callback;
 // A read held between its step of a link's end and its look at the loss, for the tests of a send
 // that takes the face's place there.
 #[cfg(all(
