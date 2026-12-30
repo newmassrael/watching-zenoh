@@ -9976,6 +9976,69 @@ fn handed_on_at(
     now
 }
 
+/// The answer to the get `get` of `script` brings the samples 3 and 4 of its source, each named by its
+/// number or, where the source is `timed`, by its time alone.
+fn brings_two(script: &Script, get: usize, timed: bool) {
+    for sn in 3..5 {
+        let v = 10 + sn as u8;
+        let mut reply = reply(sn, v);
+        if let (
+            true,
+            InboundReplyBody::Put {
+                source_info,
+                timestamp,
+                ..
+            },
+        ) = (timed, &mut reply.body)
+        {
+            let time = TimestampHint::new(u64::from(v), &[0x02]).unwrap();
+            (*source_info, *timestamp) = (None, Some(time));
+        }
+        script.reply(get, 0, &reply);
+    }
+}
+
+/// An answer asked for again that speaks is silent as soon after its last word as the first was: with
+/// the ends of two answers lost, a first sample held goes on two silences after the first word, of a
+/// source with numbers and of one ordered by time. The CONTROLs are the instants before, and the third
+/// asking, which waits twice as long. Turned red by an answer heard that is waited on as long as one
+/// that says nothing (`Attempt::before`), or by an engine told of no instant that soon
+/// (`State::note_asking`, `State::note_asking_every`).
+#[test]
+fn an_answer_that_speaks_is_silent_as_soon_as_the_one_before_it() {
+    const NEW: u64 = 1_000;
+    for timed in [false, true] {
+        let script = Script::new(1);
+        let (_subscriber, delivered, misses) = told_of_silence(&script);
+        let mut live = sample(5, 15);
+        if timed {
+            live.source_info = None;
+            live.timestamp = Some(TimestampHint::new(15, &[0x02]).unwrap());
+        }
+        script.callback(0)(&live.record());
+        script.time_comes(NEW);
+        brings_two(&script, usize::from(!timed), timed);
+        let mut now = NEW;
+        let mut again = 0..0;
+        for _ in 0..2 {
+            let asked = script.get_count();
+            now += SILENCE;
+            silence_comes(&script, now - 1);
+            assert_eq!(script.get_count(), asked, "CONTROL: before {now}");
+            silence_comes(&script, now);
+            again = asked..script.get_count();
+            assert!(!again.is_empty(), "asked again at {now}, timed {timed}");
+            (again.clone()).for_each(|get| brings_two(&script, get, timed));
+        }
+        silence_comes(&script, now + SILENCE);
+        assert_eq!(script.get_count(), again.end, "CONTROL: twice as long");
+        assert!(delivered.lock().unwrap().is_empty(), "CONTROL: held");
+        again.for_each(|get| script.answer_leg(get, 0));
+        assert_eq!(*delivered.lock().unwrap(), [13, 14, 15], "timed {timed}");
+        assert!(misses.lock().unwrap().is_empty());
+    }
+}
+
 /// A first sample held for its source's history goes on one get's time after the last answer that
 /// brought a new one, however often the same answer comes again while its end is lost, as each asking
 /// after a silence brings the history from its start: of a source with numbers, which asks for its
@@ -9994,24 +10057,7 @@ fn a_first_sample_waits_one_gets_time_however_often_the_same_answer_comes() {
             (live.source_info, live.timestamp) = (None, time(15));
         }
         script.callback(0)(&live.record());
-        let brings = |get| {
-            for sn in 3..5 {
-                let v = 10 + sn as u8;
-                let mut reply = reply(sn, v);
-                if let (
-                    true,
-                    InboundReplyBody::Put {
-                        source_info,
-                        timestamp,
-                        ..
-                    },
-                ) = (timed, &mut reply.body)
-                {
-                    (*source_info, *timestamp) = (None, time(v));
-                }
-                script.reply(get, 0, &reply);
-            }
-        };
+        let brings = |get| brings_two(&script, get, timed);
         script.time_comes(NEW);
         brings(usize::from(!timed));
         let asked = script.get_count();
