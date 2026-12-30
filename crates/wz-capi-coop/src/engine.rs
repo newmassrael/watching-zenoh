@@ -11904,6 +11904,23 @@ fn next_get_due<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     deadline_us
 }
 
+/// Whether a node may come to the session of `core` by what the session does itself: a face stands,
+/// its link or its group up, being made or to be made again, or a port does. One the program would
+/// add is not known of here, nor what a build's autoconnect finds, a thread's beside the session: a
+/// session that is no client's may be given one by it.
+#[cfg(all(feature = "advanced", feature = "query"))]
+#[cold]
+fn may_reach_a_node<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    core: &EngineState<L, C, Abi>,
+) -> bool {
+    use wz_session_core::link_life::LinkPhase;
+    let finds =
+        cfg!(feature = "scout-autoconnect") && core.engine.config.whatami != WhatAmI::Client;
+    finds
+        || core.engine.transport.links.listens()
+        || (core.faces.placed()).any(|(_, place)| place.life.phase() != LinkPhase::Closed)
+}
+
 #[cfg(all(feature = "advanced", feature = "query"))]
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> EngineHalf<L, C, Abi> {
     /// A column's get, which would have ended by `due_us`, found no row: its machine is told once
@@ -31870,10 +31887,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub(crate) fn awaits_node_after(&self, since: u32, by_ms: Option<u64>) -> bool {
         self.live().is_some_and(|mut held| {
-            let engine = &mut held.0.engine;
-            let waits = engine.get_room.awaits_node_after(since);
+            let core = &mut held.0;
+            let waits = core.engine.get_room.awaits_node_after(since);
             if let Some(by_ms) = by_ms.filter(|_| waits) {
-                engine.get_refused(Some(by_ms.saturating_mul(1000)));
+                // Told at the next bookkeeping where nothing brings a node to wait for.
+                let by_ms = if may_reach_a_node(core) { by_ms } else { 0 };
+                core.engine.get_refused(Some(by_ms.saturating_mul(1000)));
             }
             waits
         })
