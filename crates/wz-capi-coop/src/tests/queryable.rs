@@ -6682,7 +6682,7 @@ fn a_query_kept_past_its_session_holds_none_of_it() {
         );
         assert_eq!(
             refused,
-            Err(ReplyError::NoRoom),
+            Err(ReplyError::SessionClosed),
             "a closed session tells of the reply it does not send"
         );
         assert_eq!(
