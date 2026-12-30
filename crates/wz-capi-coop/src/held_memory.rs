@@ -24,7 +24,7 @@ use wz_capi_port::EngineCallbacks;
 use wz_session_core::bounded::RowCount;
 use wz_session_core::session_memory::MemoryRow;
 
-use crate::arena::{ArenaPart, ArenaRow, OpenRows, ROWS_BESIDE};
+use crate::arena::{ArenaPart, ArenaRow, OpenRows, TABLES_BESIDE};
 use crate::engine::{app_table, AfterArena};
 use wz_session_core::byte_cells::LentByteCells;
 
@@ -174,7 +174,7 @@ fn parts<Abi: EngineCallbacks>(
     if links != 0 {
         each(row_of((c"table links", c""), links, 1));
     }
-    if ROWS_BESIDE {
+    if TABLES_BESIDE {
         each(row_of(
             (c"places between tables", c""),
             AfterArena::<Abi>::UNUSED,
