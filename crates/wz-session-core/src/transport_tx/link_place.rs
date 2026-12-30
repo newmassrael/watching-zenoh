@@ -184,7 +184,14 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
     ) {
         self.route
             .with_conduit_link(channel(reliable), priority, |link| {
-                link.count_lost_messages(u64::from(messages.all));
+                // What a batch open as its link ended held was answered as sent.
+                let answered = messages.all.saturating_sub(messages.own);
+                if link.transport_available.is_open() || answered == 0 {
+                    link.count_lost_messages(u64::from(messages.all));
+                } else {
+                    link.count_lost_messages(u64::from(messages.own));
+                    link.count_never_left(answered, messages.bytes as u64);
+                }
                 #[cfg(feature = "link-loss-detail")]
                 link.count_framed_data_lost(u64::from(messages.framed_data));
             });

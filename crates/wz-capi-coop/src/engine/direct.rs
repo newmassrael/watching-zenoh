@@ -8206,6 +8206,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> MessageCount for KernelCount
         self.0.link.tx.count_lost_messages(1);
     }
 
+    #[cfg(feature = "link-facts")]
+    fn take_never_left(&self) -> wz_session_core::link::NeverLeft {
+        self.0.link.tx.take_never_left()
+    }
+
     // Asked where the runtime sums each link's counters, whichever crates of the graph turned
     // its totals and the counters on.
     #[cfg(wz_runtime_link_stats)]
@@ -12631,6 +12636,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 state.note_link_lost(at, cause);
             }
+            // Before the face forgets its link: what is held for it is the link's to the end.
+            #[cfg(feature = "link-facts")]
+            let closes = self.engine.is_closing();
+            #[cfg(feature = "link-facts")]
+            if let Some(records) = records_of(self.slot) {
+                (self.engine).count_what_stays(state, self.face, &records.actions, closes);
+            }
             // The face's facts go with its link: what its queries left owed is sent on no link
             // the row holds from here (`DirectWords::generation`).
             #[cfg(all(wz_owes_answers, feature = "link-facts"))]
@@ -12662,6 +12674,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if refused != 0 {
                     count_gone(state, at, refused);
                 }
+            }
+            // A close that began says it with the rest of what it left.
+            #[cfg(feature = "link-facts")]
+            if !closes {
+                state.say_never_left();
             }
         }
         self.face.drop_recorded_link(
@@ -12813,6 +12830,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let now_us = state.engine.now_us();
         state.read_group_end(at, now_us);
         self.drop_join(state);
+        // A close that began says it with the rest of what it left.
+        #[cfg(feature = "link-facts")]
+        if !self.engine.is_closing() {
+            state.say_never_left();
+        }
     }
 
     /// Let go of the join the row holds.
@@ -17722,6 +17744,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             placing.carry_left();
         }
         if core.engine.released {
+            // Before the look, past which the face is owed nothing.
+            #[cfg(feature = "link-facts")]
+            if let Some(records) = records_of(slot) {
+                self.count_what_stays(core, face, &records.actions, true);
+            }
             // A close asks no dial and no handshake and ends no session: nothing to read of it.
             let _ = core.look(
                 face.at(),
@@ -17819,6 +17846,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !beside {
             wz_runtime_coop::reading_out::wait_for_all();
         }
+        #[cfg(feature = "link-facts")]
+        self.say_what_the_close_left();
         whole
     }
 
@@ -22971,8 +23000,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Send the puts kept for the end of the declarations of their links (`Self::keep_put`), which the
     /// close that began tells no more: each link begins chains from here on, and what it has no room
     /// for is tried again for as long as the close waits for what the session holds
-    /// (`Self::look_at_owed`). What is left then is let go of, counted lost
-    /// on its link and said in the log. What is left of the `given_us` the close waits for its links.
+    /// (`Self::look_at_owed`). What is left then is counted lost and said in the log. What is left of the `given_us` the close waits for its links.
     #[cfg(wz_keeps_puts)]
     #[inline(always)]
     pub(super) fn end_kept_puts(&self, given_us: u64) -> u64 {
@@ -22987,7 +23015,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_keeps_puts)]
     #[inline(never)]
     fn end_kept_puts_of(&self, given_us: u64) -> u64 {
-        use last_writes::{say_left, LinksWait, NextLook};
+        use last_writes::{LinksWait, NextLook};
         let keeps = || (self.direct.slots().enumerate()).any(|(at, _)| self.keeps_puts_at(at));
         if !keeps() {
             return given_us;
@@ -23020,22 +23048,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 NextLook::Never => break,
             }
         }
-        let (mut links, mut messages) = (0_usize, 0_u32);
-        for (at, face) in self.direct.slots().enumerate() {
-            let Some(face) = face else {
-                continue;
-            };
-            let lost = self.answers_owed.let_go_puts_at(at, &face.words.owes);
-            if lost != 0 {
-                links = links.saturating_add(1);
+        // Elsewhere what is left is counted as its link goes (`Self::count_what_stays`).
+        #[cfg(not(feature = "link-facts"))]
+        {
+            let (mut links, mut messages) = (0_usize, 0_u32);
+            for (at, face) in self.direct.slots().enumerate() {
+                let Some(face) = face else {
+                    continue;
+                };
+                let lost = self.answers_owed.let_go_puts_at(at, &face.words.owes);
+                links = links.saturating_add(usize::from(lost != 0));
                 messages = messages.saturating_add(lost);
-                let held = self.lock_called();
-                #[cfg(feature = "link-facts")]
-                self.of_waited_link(&held.0, at, |link| link.count_refused_lost(lost));
-                drop(held);
             }
+            last_writes::say_left(links, messages);
         }
-        say_left(links, messages);
         wait.left_us(self.read_out_clock_us())
     }
 
@@ -30947,6 +30973,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 let _ = self.close_row(face, &mut held.0, &mut HoldersWait::none());
             }
+        }
+        #[cfg(feature = "link-facts")]
+        if left_us.is_none() {
+            self.say_what_the_close_left();
         }
         let left_us = left_us?;
         if let Some(wake) = wake {
