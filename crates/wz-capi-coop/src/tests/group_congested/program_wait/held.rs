@@ -421,7 +421,7 @@ fn a_close_sends_the_group_each_put_delete_and_get_it_took() {
 /// The replies another thread makes, each to a query of its own that it then lets go of, leave as the
 /// session closes with no step after them, and the end of each answer with them: a member that holds the
 /// replies of its get until the answer ends would hear none of an answer whose end stayed behind.
-/// Turned red by a close that leaves the Finals in their queries' rows (`Session::write_group_rows`).
+/// Turned red by a close that leaves the Finals in their queries' rows (`Session::write_rows_left`).
 #[test]
 fn a_close_sends_the_group_each_reply_it_took_and_the_end_of_its_answer() {
     closes_behind(
@@ -468,7 +468,7 @@ fn a_close_sends_the_group_each_reply_it_took_and_the_end_of_its_answer() {
 /// The declarations another thread makes, which a session never refuses, all leave as the session closes
 /// with no step after them: those the batch held, and behind them all that stand, told again for the ones
 /// past it. Turned red by a close that leaves what its group had no room for untold
-/// (`Session::write_group_rows`).
+/// (`Session::write_rows_left`).
 #[test]
 fn a_close_tells_the_group_each_declaration_it_took() {
     closes_behind(

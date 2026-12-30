@@ -297,9 +297,11 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_replies_together)");
     // A group's datagram takes as many replies as it holds of an answer whose maker says which come
     // after each, as a replay cache's does (`GroupTx::replies`).
-    if set("CARGO_FEATURE_GROUP") && set("CARGO_FEATURE_REPLAY_CACHE") {
+    let replies_together = set("CARGO_FEATURE_GROUP") && set("CARGO_FEATURE_REPLAY_CACHE");
+    if replies_together {
         println!("cargo:rustc-cfg=wz_replies_together");
     }
+    println!("cargo:rustc-check-cfg=cfg(wz_replies_paced)");
     println!("cargo:rustc-check-cfg=cfg(wz_asks_again)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_by_link)");
     println!("cargo:rustc-check-cfg=cfg(wz_replies_wait)");
@@ -796,6 +798,11 @@ fn main() {
     // the reader's look at what it owes a link walks (`src/engine/unasked.rs`).
     if owes_answers && queries && set("CARGO_FEATURE_ADVANCED") {
         println!("cargo:rustc-cfg=wz_asks_again");
+    }
+    // Such an answer goes on in the turns of a session whose replays are paced, where its maker is told
+    // to come back for the rest (`Session::waits_its_turn`).
+    if owes_answers && replies_together {
+        println!("cargo:rustc-cfg=wz_replies_paced");
     }
     if owes_answers {
         println!("cargo:rustc-cfg=wz_owes_answers");

@@ -96,6 +96,10 @@ pub const ZEXT_LINK_CAUSE_NO_SOCKET: zext_cause_kind_t = LinkCauseKind::NoSocket
 /// longer than its room, one or a priority the session did not agree to, or a missing number of the
 /// reliable channel.
 pub const ZEXT_LINK_CAUSE_PROTOCOL: zext_cause_kind_t = LinkCauseKind::Protocol as u8;
+/// The peer opened and its last answer to the handshake did not come.
+pub const ZEXT_LINK_CAUSE_ANSWER_LOST: zext_cause_kind_t = LinkCauseKind::AnswerLost as u8;
+/// The peer held a session of a node before this one at this node's address.
+pub const ZEXT_LINK_CAUSE_OLD_SESSION: zext_cause_kind_t = LinkCauseKind::OldSession as u8;
 /// The system or the memory provided had no room.
 #[cfg(feature = "call-cause")]
 pub const ZEXT_CAUSE_NO_MEMORY: zext_cause_kind_t = LinkCauseKind::NoMemory as u8;
@@ -124,6 +128,14 @@ pub const ZEXT_CAUSE_TOO_LONG: zext_cause_kind_t = LinkCauseKind::TooLong as u8;
 /// No random bytes were given to open the session or a link with.
 #[cfg(feature = "call-cause")]
 pub const ZEXT_CAUSE_NO_ENTROPY: zext_cause_kind_t = LinkCauseKind::NoEntropy as u8;
+/// What the program stated, in its config, the config's document or the options of a call, is none this
+/// build or the open takes; the number is the document's line, where one is told.
+#[cfg(feature = "call-cause")]
+pub const ZEXT_CAUSE_CONFIG: zext_cause_kind_t = LinkCauseKind::Config as u8;
+/// A file the program named could not be read, the system's number for it told, or is empty where it
+/// may not be, with no number.
+#[cfg(feature = "call-cause")]
+pub const ZEXT_CAUSE_FILE: zext_cause_kind_t = LinkCauseKind::File as u8;
 /// Another failure; its number says which.
 pub const ZEXT_LINK_CAUSE_OTHER: zext_link_cause_kind_t = LinkCauseKind::Other as u8;
 
@@ -468,6 +480,8 @@ mod tests {
             (ZEXT_LINK_CAUSE_ENDPOINT, LinkCauseKind::Endpoint),
             (ZEXT_LINK_CAUSE_NO_SOCKET, LinkCauseKind::NoSocket),
             (ZEXT_LINK_CAUSE_PROTOCOL, LinkCauseKind::Protocol),
+            (ZEXT_LINK_CAUSE_ANSWER_LOST, LinkCauseKind::AnswerLost),
+            (ZEXT_LINK_CAUSE_OLD_SESSION, LinkCauseKind::OldSession),
             (ZEXT_LINK_CAUSE_OTHER, LinkCauseKind::Other),
         ] {
             assert_eq!(kind.code(), code);
@@ -489,6 +503,8 @@ mod tests {
             (ZEXT_CAUSE_NO_THREAD, LinkCauseKind::NoThread),
             (ZEXT_CAUSE_TOO_LONG, LinkCauseKind::TooLong),
             (ZEXT_CAUSE_NO_ENTROPY, LinkCauseKind::NoEntropy),
+            (ZEXT_CAUSE_CONFIG, LinkCauseKind::Config),
+            (ZEXT_CAUSE_FILE, LinkCauseKind::File),
         ] {
             assert_eq!(kind.code(), code);
         }

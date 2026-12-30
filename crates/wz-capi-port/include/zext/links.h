@@ -1317,8 +1317,10 @@ typedef struct zext_call_cause_t {
   uint32_t serial;     /* how many calls failed on this thread, wrapping */
   int32_t native;      /* the system's own number for it; 0 for none. An
                           unsigned one (a Windows error) is kept bit for bit */
-  uint32_t links_lost; /* the links and groups that did not take the write;
-                          0 for a call that counts none */
+  uint32_t links_failed; /* the links and groups this call failed on: they
+                            did not take the write; 0 for a call that counts
+                            none. zext_session_counts_t's links_lost is
+                            another count, of links that ended */
   z_result_t result;   /* the code the call answered; 0: no call failed */
   zext_cause_kind_t kind; /* ZEXT_LINK_CAUSE_* or ZEXT_CAUSE_*;
                              ZEXT_LINK_CAUSE_UNSTATED where the code says all

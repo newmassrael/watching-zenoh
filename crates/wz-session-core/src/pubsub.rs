@@ -1113,13 +1113,17 @@ impl RowAsks {
     /// Told of every one of those ([`KeptTold::whole`]).
     #[cfg(feature = "declare-undeclare")]
     const HELD_TOLD: Self = Self(32);
+    /// Its asker ended the Interest: the row stands for the declarations the peer holds by its id.
+    /// A build that keeps an Interest owed says it beside what the row owes ([`OwedCurrent::ENDED`]).
+    #[cfg(all(feature = "declare-undeclare", not(wz_owes_interest)))]
+    const ENDED: Self = Self(64);
 
     fn has(self, asked: Self) -> bool {
         self.0 & asked.0 != 0
     }
 
     /// The kinds alone.
-    #[cfg(wz_owes_interest)]
+    #[cfg(feature = "declare-undeclare")]
     const fn kinds(self) -> u8 {
         self.0 & Self::SUBSCRIBERS.and(Self::QUERYABLES).0
     }
@@ -1186,11 +1190,11 @@ impl<P: Storage> InboundSubInterest<P> {
     /// declaration id, as no id is 0, and which no walk of the FUTURE half reads; and one whose
     /// Interest ended ([`Self::ended`]).
     fn keeps_future(&self) -> bool {
-        #[cfg(wz_owes_interest)]
+        #[cfg(feature = "declare-undeclare")]
         {
             self.numbered() && !self.ended()
         }
-        #[cfg(not(wz_owes_interest))]
+        #[cfg(not(feature = "declare-undeclare"))]
         {
             true
         }
@@ -1218,7 +1222,20 @@ impl<P: Storage> InboundSubInterest<P> {
         }
         #[cfg(not(wz_owes_interest))]
         {
-            false
+            self.asks.has(RowAsks::ENDED)
+        }
+    }
+
+    /// Hold the row's Interest as ended by its asker ([`Self::ended`]).
+    #[cfg(feature = "declare-undeclare")]
+    fn end(&mut self) {
+        #[cfg(wz_owes_interest)]
+        {
+            self.owed = OwedCurrent::HELD_ON;
+        }
+        #[cfg(not(wz_owes_interest))]
+        {
+            self.asks = self.asks.and(RowAsks::ENDED);
         }
     }
 
@@ -1230,7 +1247,7 @@ impl<P: Storage> InboundSubInterest<P> {
 
     /// Whether the row stands for the declarations an aggregated Interest on `pattern` for the kinds of
     /// `asks` is answered by, though the Interest it was kept for ended.
-    #[cfg(wz_owes_interest)]
+    #[cfg(feature = "declare-undeclare")]
     fn stands_for(&self, pattern: Option<&str>, asks: RowAsks) -> bool {
         self.ended()
             && self.asks.kinds() == asks.kinds()
@@ -2836,7 +2853,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             // a recycled id cannot inherit a dead publisher's keyexpr.
             #[cfg(feature = "interest-future")]
             if !current && !future {
-                interests.retire(keys, interest_id);
+                interests.end(keys, interest_id);
             }
             return;
         };
@@ -2901,7 +2918,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         let Some(body) = crate::interest_build::interest_body(&interest.header_c_or_f) else {
             #[cfg(feature = "interest-future")]
             if !current && !future {
-                interests.retire(keys, interest_id);
+                interests.end(keys, interest_id);
             }
             return;
         };
@@ -5443,13 +5460,16 @@ impl<P: Storage> InterestSide<P> {
         // What the peer holds on this key by the id of an Interest it ended answers this one: by
         // another id its end would tell the peer nothing of the first, and one taken back between the
         // two would shut a filter that matches still.
-        #[cfg(wz_owes_interest)]
+        #[cfg(feature = "declare-undeclare")]
         if let Some(row) = Self::rows_mut(&mut self.rows, keys)
             .iter_mut()
             .find(|row| aggregate && row.stands_for(pattern, asks))
         {
             row.interest_id = interest_id;
-            row.owed = OwedCurrent::NONE;
+            #[cfg(wz_owes_interest)]
+            {
+                row.owed = OwedCurrent::NONE;
+            }
             row.keyed = pattern.is_some();
             let told = row.asks.told();
             row.asks = asks;
@@ -5553,13 +5573,25 @@ impl<P: Storage> InterestSide<P> {
         } = ask;
         if !current && !future {
             // Interest FINAL — a cancellation, not a solicitation.
-            self.retire(keys, interest_id);
+            self.end(keys, interest_id);
             return 0;
         }
         // The row is kept FIRST: the CURRENT dump's aggregate declaration is made by the id the
         // row takes, so a CURRENT-only interest needs it too.
         let asks = RowAsks::SUBSCRIBERS;
-        let decl_id = match self.keep(keys, subs, interest_id, pattern, aggregate, asks) {
+        let kept = self.keep(keys, subs, interest_id, pattern, aggregate, asks);
+        // What an ended Interest told keeps no place from one that is asked.
+        #[cfg(feature = "declare-undeclare")]
+        let kept = {
+            let mut kept = kept;
+            // A key no row may hold finds no more room with a row given up.
+            let fits = self.key_quota.admits_in::<P>(pattern.unwrap_or("**").len());
+            while kept.is_err() && fits && self.give_up_ended(keys, answers) {
+                kept = self.keep(keys, subs, interest_id, pattern, aggregate, asks);
+            }
+            kept
+        };
+        let decl_id = match kept {
             Ok(decl_id) => Some(decl_id),
             Err(Unkept::Key) => {
                 // A keyexpr past the bounded field, or with no room where the side keeps its
@@ -5693,18 +5725,35 @@ impl<P: Storage> InterestSide<P> {
         answers: &dyn DeclareReplySink,
     ) {
         let face = self.face;
-        for row in Self::rows_mut(&mut self.rows, keys).iter_mut() {
+        let mut rows = Self::rows_mut(&mut self.rows, keys);
+        for row in rows.iter_mut() {
             if row.aggregate && row.announced && !any_matches(subs, Some(&*row.keyexpr), face) {
                 let _ = answers.send_undeclare_subscriber_reply(u64::from(row.aggregate_decl_id));
                 row.announced = false;
             }
         }
+        rows.retain(|row| !row.ended() || row.holds_told());
     }
 
-    /// Retire the row of `interest_id`: the peer cancelled it, or a recycled id
-    /// must not inherit a dead publisher's keyexpr.
-    #[cfg(feature = "interest-future")]
-    fn retire(&mut self, keys: &P::Keys, interest_id: u64) {
+    /// Give up the first row whose Interest its asker ended, telling the peer the end of what it
+    /// holds by the row's id. Whether there was one.
+    #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
+    fn give_up_ended(&mut self, keys: &P::Keys, answers: &dyn DeclareReplySink) -> bool {
+        let mut rows = Self::rows_mut(&mut self.rows, keys);
+        let Some(id) = rows.iter_mut().find_map(|row| {
+            (row.ended() && row.asks.told().is_none()).then_some(row.aggregate_decl_id)
+        }) else {
+            return false;
+        };
+        let _ = answers.send_undeclare_subscriber_reply(u64::from(id));
+        rows.retain(|row| row.aggregate_decl_id != id);
+        true
+    }
+
+    /// The peer ended Interest `interest_id`: its row goes, so a recycled id inherits no dead
+    /// publisher's keyexpr. This build tells no declaration its end.
+    #[cfg(all(feature = "interest-future", not(feature = "declare-undeclare")))]
+    fn end(&mut self, keys: &P::Keys, interest_id: u64) {
         Self::rows_mut(&mut self.rows, keys).retain(|row| row.interest_id != interest_id);
     }
 
@@ -5713,18 +5762,23 @@ impl<P: Storage> InterestSide<P> {
     /// (`SubscriberPeer::settle_aggregates`), as zenoh's stands past the Interest
     /// (`zenoh/src/net/routing/hat/broker/interests.rs` @ `fn unregister_interest(`), or until its
     /// place is wanted ([`Self::end_for`]). What a plain one told is told its end with the entity's
-    /// ([`Unasked::Ended`]).
-    #[cfg(wz_owes_interest)]
+    /// (`Unasked::Ended`), in a build that tells a link's peer its subscribers as it asks.
+    #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
     fn end(&mut self, keys: &P::Keys, interest_id: u64) {
         let mut rows = Self::rows_mut(&mut self.rows, keys);
+        #[cfg(wz_owes_interest)]
         let mut plain = false;
         for row in rows.iter_mut() {
             if row.interest_id == interest_id && row.keeps_future() {
-                row.owed = OwedCurrent::HELD_ON;
-                plain |= !row.aggregate && row.asks.has(RowAsks::SUBSCRIBERS);
+                row.end();
+                #[cfg(wz_owes_interest)]
+                {
+                    plain |= !row.aggregate && row.asks.has(RowAsks::SUBSCRIBERS);
+                }
             }
         }
         rows.retain(|row| row.interest_id != interest_id || row.ended() && row.holds_told());
+        #[cfg(wz_owes_interest)]
         if plain && self.unasked == Unasked::None {
             self.unasked = Unasked::Ended;
         }
@@ -6402,10 +6456,7 @@ impl<P: Storage> SubscriberPeer<P> {
         } = self;
         let id = interest.interest_id;
         let Some(body) = crate::interest_build::interest_body(&interest.header_c_or_f) else {
-            #[cfg(wz_owes_interest)]
             interests.end(keys, id);
-            #[cfg(not(wz_owes_interest))]
-            interests.retire(keys, id);
             return A::ENDED;
         };
         #[cfg(wz_owes_interest)]
