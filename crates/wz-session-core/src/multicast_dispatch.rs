@@ -134,6 +134,9 @@ use core::mem::MaybeUninit;
 use core::net::SocketAddr;
 use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicU8, Ordering};
+
+#[cfg(feature = "group-key-form")]
+use crate::peer_list::{GroupNaming, PeerList, Said, Shown};
 use sce_rust_runtime::helpers::session_id::SessionId;
 
 /// The ids the multicast machines are built under (SCE ADR 0045: the host gives a machine its
@@ -1021,55 +1024,21 @@ fn join_due_ms(owes: &JoinDebt, paused_ms: u64, lease_ms: u64) -> u64 {
     }
 }
 
-/// Which list of keys a member's JOIN said it names keys by, beside the session's own
-/// (`group-key-form`).
-#[cfg(feature = "group-key-form")]
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SaidList {
-    /// The row holds no member that was asked yet.
-    Unheard,
-    /// The list the session reads its members by.
-    Same,
-    /// Another list, or one where the session reads its members by none.
-    Other,
-    /// None: held to share the list, as a node opened with the list its deployment holds and with no
-    /// word of it in its JOIN does; one that names keys whole is told apart from it by nothing.
-    Silent,
-}
-
-#[cfg(feature = "group-key-form")]
-impl SaidList {
-    fn of(told: Option<u64>, list: Option<&crate::shared_key_ids::GroupList>) -> Self {
-        match told {
-            None => Self::Silent,
-            Some(told) if list.is_some_and(|list| list.is(told)) => Self::Same,
-            Some(_) => Self::Other,
-        }
-    }
-
-    /// Whether a number of the member that it declared no key by is read in the session's list.
-    fn is_read(self) -> bool {
-        match self {
-            Self::Same | Self::Silent => true,
-            Self::Unheard | Self::Other => false,
-        }
-    }
-}
-
 /// Say in the log that the member at `src` holds another list than this node's, or says none.
 #[cfg(feature = "group-key-form")]
 #[cold]
 #[inline(never)]
-fn tell_list(src: SocketAddr, said: SaidList) {
+fn tell_list(src: SocketAddr, said: Said) {
     match said {
-        SaidList::Unheard | SaidList::Same => {}
-        SaidList::Other => crate::diag_warn!(
+        Said::Unheard | Said::Same => {}
+        Said::Other => crate::diag_warn!(
             "group member {src}: it numbers keys by a list this node does not read its group by: \
              no such number of it is read here, and it reads none this node's list gives"
         ),
-        SaidList::Silent => crate::diag_warn!(
+        Said::Silent => crate::diag_warn!(
             "group member {src}: it says no list of keys and is held to share this node's: its key \
-             numbers are read by it, and one that holds none reads no number this node sends"
+             numbers are read by it, and the group is named keys in full until what it says shows \
+             that it holds the list"
         ),
     }
 }
@@ -1470,9 +1439,9 @@ struct PeerSlot<W: MemberRow> {
     /// zenoh LEAKS the `mcast_faces` shell (`router.rs:239`, write-only Vec).
     #[cfg(feature = "multicast-declarations")]
     remote_subs: core::cell::RefCell<hashbrown::HashMap<u64, alloc::string::String>>,
-    /// Which list of keys the member's last JOIN said it names keys by.
+    /// What the member has shown of the list the session names keys by.
     #[cfg(feature = "group-key-form")]
-    said: SaidList,
+    list: PeerList,
 }
 
 impl<W: MemberRow> PeerSlot<W> {
@@ -1507,7 +1476,7 @@ impl<W: MemberRow> PeerSlot<W> {
                 #[cfg(feature = "multicast-declarations")]
                     remote_subs: _,
                 #[cfg(feature = "group-key-form")]
-                    said: _,
+                    list: _,
             } = free;
         };
         // SAFETY: `at` points at storage for one slot that holds no value. The machine is built
@@ -1541,7 +1510,7 @@ impl<W: MemberRow> PeerSlot<W> {
             addr_of_mut!((*at).remote_subs)
                 .write(core::cell::RefCell::new(hashbrown::HashMap::new()));
             #[cfg(feature = "group-key-form")]
-            addr_of_mut!((*at).said).write(SaidList::Unheard);
+            addr_of_mut!((*at).list).write(PeerList::free());
             &mut *at
         };
         // W3C SCXML 3.3: enter the initial `Free` leaf.
@@ -1755,7 +1724,7 @@ impl<W: MemberRow> PeerSlot<W> {
         // The next member of the row is read by no list before its own JOIN says which.
         #[cfg(feature = "group-key-form")]
         {
-            self.said = SaidList::Unheard;
+            self.list = PeerList::free();
         }
         owed
     }
@@ -1854,6 +1823,9 @@ pub struct MulticastDispatcher<
     /// The list the numbers of the group's members are read by ([`Self::set_key_list`]).
     #[cfg(feature = "group-key-form")]
     key_list: Option<crate::shared_key_ids::GroupList>,
+    /// Whether every member that stands has shown that it holds that list, as of the last step.
+    #[cfg(feature = "group-key-form")]
+    naming: GroupNaming,
     /// No member lapses before this ([`Self::first_lapse_ms`]): the one due the members share,
     /// raised by the walk that reads them ([`Self::sweep_one`]) and brought down by a member
     /// admitted or restating its lease (`Self::hold_lapse`). A receipt only moves a lapse later and
@@ -2477,6 +2449,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     ingress_gate: _,
                 #[cfg(feature = "group-key-form")]
                     key_list: _,
+                #[cfg(feature = "group-key-form")]
+                    naming: _,
                 first_lapse_ms: _,
                 #[cfg(feature = "transport-keepalive")]
                     least_lease_ms: _,
@@ -2525,6 +2499,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             addr_of_mut!((*at).ingress_gate).write(None);
             #[cfg(feature = "group-key-form")]
             addr_of_mut!((*at).key_list).write(None);
+            #[cfg(feature = "group-key-form")]
+            addr_of_mut!((*at).naming).write(GroupNaming::new());
             addr_of_mut!((*at).first_lapse_ms).write(0);
             #[cfg(feature = "transport-keepalive")]
             addr_of_mut!((*at).least_lease_ms).write(u64::MAX);
@@ -2565,8 +2541,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         // A member whose numbers are not read in the session's list says so beside its tag, which
         // every reader of its keys is handed.
         #[cfg(feature = "group-key-form")]
-        if let (Some(_), Some(slot)) = (&self.key_list, self.peers.get(peer_idx)) {
-            if !slot.said.is_read() {
+        if let (Some(list), Some(slot)) = (&self.key_list, self.peers.get(peer_idx)) {
+            if !slot.list.is_read(list.forms().reads_silent) {
                 return sender.map(|sender| sender | crate::wire_id::HOLDS_NO_LIST);
             }
         }
@@ -2584,21 +2560,89 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// The member at `src` said in its JOIN that it names keys by the list of the digest `told`, or
     /// said none. One that holds another list than the session reads its group by is written to the
     /// log once, and so is one that says none to a session that reads its group by one.
+    ///
+    /// Whether the group is to be named every key in full from here on: the session names keys by the
+    /// list, and this member has not shown that it holds it.
     #[cfg(feature = "group-key-form")]
-    pub(crate) fn hear_list(&mut self, src: SocketAddr, told: Option<u64>) {
-        let said = SaidList::of(told, self.key_list.as_ref());
-        let Some(slot) = self
-            .find_by_src(src)
-            .and_then(|idx| self.peers.get_mut(idx))
-        else {
-            return;
+    pub(crate) fn hear_list(&self, src: SocketAddr, told: Option<u64>) -> bool {
+        let said = Said::of(told, self.key_list.as_ref());
+        let Some(slot) = self.find_by_src(src).and_then(|idx| self.peers.get(idx)) else {
+            return false;
         };
-        if slot.said != said {
-            slot.said = said;
-            if said == SaidList::Other || self.key_list.is_some() {
+        let forms = self.key_list.as_ref().map(|list| list.forms());
+        if slot.list.says(said) {
+            self.naming.moved();
+            if said == Said::Other || forms.is_some_and(|forms| forms.reads_silent) {
                 tell_list(src, said);
             }
         }
+        forms.is_some_and(|forms| forms.names) && slot.list.shown() != Shown::Holds
+    }
+
+    /// The member in row `row` said `record` on its reliable channel: what that shows of the list the
+    /// session names the group's keys by is kept. Whether the member is one that lacks it by this
+    /// alone, as the group is to be named every key in full from here on.
+    #[cfg(wz_hears_lists)]
+    #[cold]
+    pub fn hear_shown(
+        &self,
+        row: usize,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+    ) -> bool {
+        use crate::peer_list::Evidence;
+        let ids = self.key_list.as_ref().and_then(|list| list.naming());
+        let (Some(ids), Some(slot)) = (ids, self.peers.get(row)) else {
+            return false;
+        };
+        let facts = crate::judged::JudgedFacts::of_record(record);
+        let shown = Evidence::of(&facts, ids).filter(|_| facts.reliable());
+        let before = slot.list.shown();
+        if let Some(evidence) = shown.filter(|_| slot.list.said() == Said::Silent) {
+            slot.list.hears(evidence);
+        }
+        let now = slot.list.shown();
+        if now == before {
+            return false;
+        }
+        self.naming.moved();
+        now == Shown::Lacks
+    }
+
+    /// What the member in row `row` has shown of the session's list.
+    #[cfg(all(test, wz_hears_lists))]
+    pub(crate) fn shown_at(&self, row: usize) -> Option<Shown> {
+        self.peers.get(row).map(|slot| slot.list.shown())
+    }
+
+    /// Whether the records of the member in row `row` are still to show whether it holds the list the
+    /// session names the group's keys by ([`Self::hear_shown`]).
+    #[cfg(wz_hears_lists)]
+    #[inline]
+    pub(crate) fn awaits_shown(&self, row: usize) -> bool {
+        let names = self
+            .key_list
+            .as_ref()
+            .is_some_and(|list| list.forms().names);
+        names && self.peers.get(row).is_some_and(|slot| slot.list.awaits())
+    }
+
+    /// Whether the group is named keys by the numbers of the session's list from the step at `now_ms`
+    /// on, its JOINs `interval_ms` apart: `None` where the session names none by it.
+    #[cfg(feature = "group-key-form")]
+    pub(crate) fn names_by_list(&mut self, now_ms: u64, interval_ms: u64) -> Option<bool> {
+        self.key_list.as_ref()?.naming()?;
+        let Self {
+            naming,
+            peers,
+            members,
+            ..
+        } = self;
+        let mut standing = peers.iter().filter(|peer| peer.stands());
+        Some(
+            naming.step(now_ms, GroupNaming::opening_ms(interval_ms), || {
+                *members != 0 && standing.all(|peer| peer.list.shown() == Shown::Holds)
+            }),
+        )
     }
 
     /// Whether the member at row `row` numbers its keys by a list this node does not read it by: a
@@ -2606,7 +2650,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     #[cfg(feature = "group-key-form")]
     pub fn holds_another_list(&self, row: usize) -> bool {
         self.standing_at(row)
-            .is_some_and(|peer| peer.said == SaidList::Other)
+            .is_some_and(|peer| peer.list.said() == Said::Other)
     }
 
     /// Install the admission gate over this group's inbound messages (call on the owned
@@ -3096,6 +3140,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             }
             self.by_src.cleared();
             self.members = 0;
+            #[cfg(feature = "group-key-form")]
+            self.naming.moved();
             for peer in self.peers.iter_mut().filter(|peer| peer.stands()) {
                 let zid = peer.rx.zid().copied();
                 // A departure owed is dropped: the release is the one fact the host is told.
@@ -3303,6 +3349,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 // told so with nothing after it, the last of what it said lost.
                 let sent = next_reliable(&baseline, qos_next_sns.as_ref());
                 if peer.rx.gates().lost_before(sent) {
+                    #[cfg(feature = "group-key-form")]
+                    peer.list.missed();
                     debt.lost();
                 }
                 // One that numbers again from before what it sent opened its transport anew, and
@@ -3320,6 +3368,11 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 let life_ends_ms = peer.rx.lapse_due_ms().filter(|_| began_again);
                 if began_again {
                     debt.began_again();
+                    #[cfg(feature = "group-key-form")]
+                    {
+                        peer.list.begins(sent == 0, qos_next_sns.is_some());
+                        self.naming.moved();
+                    }
                 }
                 let paused = pause_after(now_ms, &self.config);
                 if asks {
@@ -3411,8 +3464,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 if remembers {
                     self.forgotten = self.forgotten.saturating_add(1);
                 }
+                #[cfg(feature = "group-key-form")]
+                let bands = qos_next_sns.is_some();
                 if let Some(peer) = self.peers.get_mut(idx) {
                     peer.admit(src, zid, baseline, qos_next_sns, now_ms);
+                    #[cfg(feature = "group-key-form")]
+                    peer.list.begins(!missed, bands);
                     if !beside {
                         peer.debt = NodeDebt::new(owes);
                     }
@@ -3429,6 +3486,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 self.by_src.admitted(src, idx);
                 self.peers.relink(|peer| peer.src.map(source_hash));
                 self.members = self.members.saturating_add(1);
+                #[cfg(feature = "group-key-form")]
+                self.naming.moved();
                 if !self.owes_join.answered_by(next, now_ms) {
                     // One that comes back past its lease is no such: a lease lies between two.
                     self.owes_join.owe(now_ms, beside || left.is_some());
@@ -3522,6 +3581,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             ingress_gate,
             #[cfg(feature = "group-key-form")]
             key_list,
+            #[cfg(feature = "group-key-form")]
+            naming,
             first_lapse_ms,
             #[cfg(feature = "transport-keepalive")]
             least_lease_ms,
@@ -3561,6 +3622,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         #[cfg(feature = "group-key-form")]
         {
             *key_list = None;
+            *naming = GroupNaming::new();
         }
         #[cfg(feature = "multicast-ingress-gate")]
         {
@@ -3804,6 +3866,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// that it did not at this one, asked for only of a member met beside one.
     pub fn note_answered(&self, row: usize, unsaid: impl FnOnce() -> bool) -> bool {
         let whole = self.debt_at(row).is_some_and(|debt| debt.answered(unsaid));
+        #[cfg(feature = "group-key-form")]
+        if whole && (self.key_list.as_ref()).is_some_and(|list| list.forms().asks_keys) {
+            if let Some(slot) = self.standing_at(row) {
+                slot.list.heard_whole();
+                self.naming.moved();
+            }
+        }
         if whole && self.asks_by_lease() && !self.waits() {
             self.owes_join.again.ends();
         }
@@ -3992,6 +4061,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let verdict = slot.rx.admit_head(head);
         if head.reliable && matches!(verdict, sn::RxAdmit::Gap { .. }) {
             self.debt_of(slot).lost();
+            #[cfg(feature = "group-key-form")]
+            slot.list.missed();
         }
         HeadIngest::Judged {
             peer_idx,
@@ -4137,6 +4208,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let debt = core::mem::replace(&mut peer.debt, NodeDebt::free());
         let lost = peer.evict(reason, sender);
         self.members = self.members.saturating_sub(1);
+        #[cfg(feature = "group-key-form")]
+        self.naming.moved();
         let beside = zid.and_then(|zid| self.addresses_of(&zid).next());
         if let Some(beside) = beside {
             // The node goes on at another address, and its debt with it.
@@ -5087,15 +5160,16 @@ mod tests {
     }
 
     /// Whether a member's numbers are read by the session's list follows what the last JOIN of the
-    /// member said, and is said beside its tag, which stays the row's: the same list is read, another
-    /// is not, one that says none is, and one that was heard say nothing yet is not, the next member of
-    /// its row among them. The CONTROL is the group with no
-    /// list, whose tags carry no mark. Turned red by a row that keeps what its last member said
-    /// (`PeerSlot::leave`), or by a member read before it said (`SaidList::Unheard`).
+    /// member said, and is said beside its tag, which stays the row's: the same list is read, whether the
+    /// session names its own keys by it or not, another is not, one that says none is by a session that
+    /// holds its members to share the list alone, and one that was heard say nothing yet is not, the
+    /// next member of its row among them. The CONTROL is the group with no list, whose tags carry no
+    /// mark. Turned red by a row that keeps what its last member said
+    /// (`PeerSlot::leave`), or by a member read before it said (`Said::Unheard`).
     #[cfg(feature = "group-key-form")]
     #[test]
     fn a_member_is_read_by_the_list_only_as_its_last_join_says() {
-        use crate::shared_key_ids::{GroupList, KeyIds};
+        use crate::shared_key_ids::{GroupForms, GroupList, KeyIds};
         use crate::wire_id::{sender_tag, HOLDS_NO_LIST};
         let ids = KeyIds::new([(1, "lab/listed")]).expect("a valid list");
         let digest = ids.digest().expect("a list that says itself");
@@ -5110,12 +5184,17 @@ mod tests {
             };
             d.hear_list(SRC_A, Some(digest));
             assert!(!marked(&d), "CONTROL: a group of no list marks nobody");
-            d.set_key_list(Some(GroupList::new(ids.clone(), names)));
+            let forms = GroupForms {
+                names,
+                reads_silent: names,
+                asks_keys: false,
+            };
+            d.set_key_list(Some(GroupList::new(ids.clone(), forms)));
             assert!(marked(&d), "it said nothing since the list came");
             for (told, reads) in [
                 (Some(digest), true),
                 (Some(digest ^ 1), false),
-                (None, true),
+                (None, names),
                 (Some(digest), true),
             ] {
                 d.hear_list(SRC_A, told);

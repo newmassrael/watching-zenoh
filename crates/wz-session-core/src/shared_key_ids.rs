@@ -933,6 +933,12 @@ impl KeyIds {
         None
     }
 
+    /// Whether a node that holds the dictionary names `key` by an entry alone.
+    #[cfg(feature = "group-key-form")]
+    pub fn names_entry(&self, key: &str) -> bool {
+        matches!(self.shared_wire(key), KeyWire::Shared { suffix: None, .. })
+    }
+
     /// How `key` goes to a group whose nodes hold the dictionary ([`Self::shared_wire`]): `None` for
     /// one no entry names for less than its text.
     #[cfg(feature = "group-key-form")]
@@ -1037,52 +1043,83 @@ pub fn check_groups(policy: &SessionPolicy, holds_dictionary: bool) -> Result<()
 pub struct GroupList {
     ids: KeyIds,
     digest: Option<u64>,
-    names: bool,
+    forms: GroupForms,
+}
+
+/// What a session does with the list its group's nodes share ([`GroupList`]).
+#[cfg(feature = "group-key-form")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupForms {
+    /// Whether it names the keys of the group by the list, while every member has shown that it holds
+    /// it ([`crate::peer_list`]).
+    pub names: bool,
+    /// Whether it reads the numbers of a member that says no list by its own.
+    pub reads_silent: bool,
+    /// Whether what it asks its members for names the keys they number, so that an answer heard whole
+    /// tells every number of theirs.
+    pub asks_keys: bool,
 }
 
 #[cfg(feature = "group-key-form")]
 impl GroupList {
-    /// The list `ids` of a session that reads the group's numbers by it, and `names` the keys of the
-    /// group by it or whole.
-    pub fn new(ids: KeyIds, names: bool) -> Self {
+    /// The list `ids` of a session that reads the group's numbers by it as `forms` says.
+    pub fn new(ids: KeyIds, forms: GroupForms) -> Self {
         Self {
             digest: ids.digest(),
             ids,
-            names,
+            forms,
         }
+    }
+
+    /// What the session does with the list.
+    pub fn forms(&self) -> GroupForms {
+        self.forms
     }
 
     /// The entries where the session names the keys of the group by them.
     pub fn naming(&self) -> Option<&KeyIds> {
-        self.names.then_some(&self.ids)
+        self.forms.names.then_some(&self.ids)
     }
 
     /// How the session names `key` to the group by the list, `None` for a key it names as a group of
     /// no list is named it. `told` is how the session's tables name it, an id and what follows it:
-    /// one of the list's alone is the key's, as the session declares no other under it.
+    /// one of the list's alone is the key's, as the session declares no other under it. In full where
+    /// not every member of the group `holds` the list, as the group is told no declaration of an entry.
     pub fn name<'k>(
         &self,
         key: &'k str,
         told: (ExprId, Option<&'k str>),
+        holds: bool,
     ) -> Option<crate::declare_form::GroupKey<'k>> {
         let ids = self.naming()?;
-        match told {
-            (id, None) if id != 0 && ids.reserves(id) => Some(crate::declare_form::GroupKey {
+        let (id, rest) = told;
+        let by_entry = id != 0 && ids.reserves(id);
+        match (holds, by_entry, rest) {
+            (true, true, None) => Some(crate::declare_form::GroupKey {
                 mapping_id: id,
                 suffix: None,
             }),
-            _ => ids.group_key(key),
+            (true, ..) => ids.group_key(key),
+            (false, true, _) => Some(crate::declare_form::GroupKey::literal(key)),
+            (false, false, _) => None,
         }
     }
 
     /// `named` as the group is named it by the list, `None` for a key it names as a group of no list is
-    /// named it.
+    /// named it. In full where not every member `holds` the list, as [`Self::name`] says.
     pub fn renamed<'k>(
         &self,
         named: crate::named_key::NamedKey<'k>,
+        holds: bool,
     ) -> Option<crate::named_key::NamedKey<'k>> {
         let text = named.text();
-        let key = self.naming()?.group_key(text)?;
+        let ids = self.naming()?;
+        if !holds {
+            return (ids.reserves(named.wire().id()))
+                .then(|| crate::named_key::NamedKey::literal(text))
+                .flatten();
+        }
+        let key = ids.group_key(text)?;
         let of_entry = text.len().checked_sub(key.suffix.map_or(0, str::len))?;
         crate::named_key::NamedKey::under(
             text,
@@ -1095,7 +1132,7 @@ impl GroupList {
 
     /// What the session's JOIN says of the list: nothing where it names no key by it.
     pub fn said(&self) -> Option<u64> {
-        self.digest.filter(|_| self.names)
+        self.digest.filter(|_| self.forms.names)
     }
 
     /// Whether `told`, which a member's JOIN says, is this list's.
@@ -1310,11 +1347,12 @@ impl KeyIdsAtOpen {
         LinkKeyForms::new(session, &self.links, self.holds_dictionary(), rows)
     }
 
-    /// Whether the open hands the session a dictionary: never in a build without one.
+    /// Whether the open hands the session a dictionary, one of an entry at least: never in a build
+    /// without one.
     pub fn holds_dictionary(&self) -> bool {
         #[cfg(feature = "shared-key-ids")]
         {
-            self.ids.is_some()
+            self.ids.as_ref().is_some_and(|ids| !ids.is_empty())
         }
         #[cfg(not(feature = "shared-key-ids"))]
         {
@@ -3309,16 +3347,32 @@ mod resolve_tests {
         use crate::declare_form::GroupKey;
         use crate::named_key::NamedKey;
         let by = |mapping_id, suffix| Some(GroupKey { mapping_id, suffix });
-        let list = GroupList::new(dictionary(), true);
+        let forms = |names| GroupForms {
+            names,
+            reads_silent: true,
+            asks_keys: true,
+        };
+        let held = GroupList::new(dictionary(), forms(true));
+        struct Held<'l>(&'l GroupList);
+        impl Held<'_> {
+            fn name<'k>(
+                &self,
+                key: &'k str,
+                told: (ExprId, Option<&'k str>),
+            ) -> Option<GroupKey<'k>> {
+                self.0.name(key, told, true)
+            }
+        }
+        let list = Held(&held);
         let whole = (0, None);
         assert_eq!(list.name("lab/rig/alpha", whole), by(41, None));
         assert_eq!(list.name("lab/rig/gamma", whole), by(40, Some("/gamma")));
         assert_eq!(list.name("lab/rig/alpha", (41, None)), by(41, None));
         assert_eq!(list.name("lab/other", whole), None);
         assert_eq!(list.name("lab/other", (7, None)), None, "its own number");
-        assert_eq!(list.said(), dictionary().digest());
+        assert_eq!(held.said(), dictionary().digest());
 
-        let renamed = |key| list.renamed(NamedKey::literal(key).expect("a key"));
+        let renamed = |key| held.renamed(NamedKey::literal(key).expect("a key"), true);
         let entry = renamed("lab/rig/alpha").expect("an entry");
         assert_eq!(entry.text(), "lab/rig/alpha");
         assert_eq!(Some(GroupKey::from(entry.wire())), by(41, None));
@@ -3327,10 +3381,45 @@ mod resolve_tests {
         assert_eq!(Some(GroupKey::from(below.wire())), by(40, Some("/gamma")));
         assert!(renamed("lab/other").is_none());
 
-        let reads = GroupList::new(dictionary(), false);
+        let reads = GroupList::new(dictionary(), forms(false));
         assert_eq!(reads.said(), None);
-        assert_eq!(reads.name("lab/rig/alpha", whole), None);
+        assert_eq!(reads.name("lab/rig/alpha", whole, true), None);
         assert!(reads.is(dictionary().digest().expect("a digest")));
+    }
+
+    /// How the same session names a key while a member has not shown that it holds the list: the key of
+    /// an entry's number in full, with what follows the number or without, as the group is told no
+    /// declaration of an entry, and any other key as a group of no list is named it. Turned red by an
+    /// entry's number said still, or by a key of a number of the session's own said in full.
+    #[cfg(feature = "group-key-form")]
+    #[test]
+    fn a_group_with_a_member_of_no_list_is_named_an_entry_in_full() {
+        use crate::declare_form::GroupKey;
+        use crate::named_key::{NamedKey, Prefix};
+        use crate::wire_key::MappedId;
+        let forms = GroupForms {
+            names: true,
+            reads_silent: true,
+            asks_keys: true,
+        };
+        let list = GroupList::new(dictionary(), forms);
+        let named = |key: &'static str, told| list.name(key, told, false);
+        let full = |key| Some(GroupKey::literal(key));
+        assert_eq!(named("lab/rig/alpha", (41, None)), full("lab/rig/alpha"));
+        let below = named("lab/rig/gamma", (40, Some("/gamma")));
+        assert_eq!(below, full("lab/rig/gamma"));
+        assert_eq!(named("lab/rig/alpha", (0, Some("lab/rig/alpha"))), None);
+        assert_eq!(named("lab/other", (7, None)), None, "its own number");
+
+        let under = |key: &'static str, id, literal| {
+            let id = MappedId::new(id).expect("an id");
+            NamedKey::under(key, Prefix::of(id, literal)).expect("a key below the literal")
+        };
+        let entry = under("lab/rig/gamma", 40, "lab/rig");
+        let renamed = list.renamed(entry, false).expect("an entry's number");
+        assert_eq!(renamed.wire().id(), 0);
+        assert_eq!(renamed.text(), "lab/rig/gamma");
+        assert!(list.renamed(under("lab/other", 7, "lab"), false).is_none());
     }
 
     /// A session names its groups' keys by a list only where it holds one, refused by a word that
