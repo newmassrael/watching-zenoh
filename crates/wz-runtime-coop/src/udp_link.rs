@@ -445,11 +445,10 @@ pub trait DatagramSocket: Sized {
     /// Wait up to `timeout_us` microseconds for the socket to take another datagram, and answer
     /// whether it will, or would fail the send that follows, and how many microseconds the wait
     /// took, measured on the socket's platform, as a stream's wait for its room does
-    /// (`StreamSocket::wait_writable`). Asked by a group's link after a send that found none, by a
+    /// (`StreamSocket::wait_writable`). Asked by a link after a send that found none, by a
     /// link that keeps a datagram the socket refused, before its sender's next
-    /// (`multicast-send-hold`), where [`Self::ROOM_IS_ASKED`], and, with
-    /// no wait, before a link promises a sender room (`room-promises`). The provided answer is room
-    /// at once.
+    /// (`multicast-send-hold`), where [`Self::ROOM_IS_ASKED`], and, with no wait, before a link
+    /// promises a sender room (`room-promises`). The provided answer is room at once.
     fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
         let _ = timeout_us;
         (true, 0)
@@ -3345,7 +3344,7 @@ mod tests {
     use wz_session_core::link::{
         LinkCause, LinkDropCause, LinkEndpoints, LinkEnds, LinkSendOutcome,
     };
-    #[cfg(wz_group_links)]
+    #[cfg(wz_sends_wait)]
     use wz_session_core::link::{LinkRoom, RoomAnswer, RoomWait};
     #[cfg(feature = "stream-socket-buffers")]
     use wz_session_core::locator_grammar::StreamBuffers;
@@ -5552,12 +5551,12 @@ mod tests {
         holds: core::cell::RefCell<Vec<u64>>,
         /// How many microseconds into a wait for its room (`wait_to_send`) the socket has some
         /// again, `None` for never, and each wait it was asked for.
-        #[cfg(any(wz_group_links, feature = "multicast-send-hold"))]
+        #[cfg(any(wz_sends_wait, feature = "multicast-send-hold"))]
         drains_after_us: Cell<Option<u64>>,
-        #[cfg(any(wz_group_links, feature = "multicast-send-hold"))]
+        #[cfg(any(wz_sends_wait, feature = "multicast-send-hold"))]
         room_waits: core::cell::RefCell<Vec<u64>>,
         /// Whether the room a wait answers is none the send after it finds.
-        #[cfg(wz_group_links)]
+        #[cfg(wz_sends_wait)]
         room_is_gone: Cell<bool>,
     }
 
@@ -5772,11 +5771,14 @@ mod tests {
         }
 
         // As a hold's: a wait takes what the test said it would.
-        #[cfg(any(wz_group_links, feature = "multicast-send-hold"))]
+        #[cfg(any(wz_sends_wait, feature = "multicast-send-hold"))]
         fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
             self.room_waits.borrow_mut().push(timeout_us);
-            #[cfg(wz_group_links)]
+            #[cfg(wz_sends_wait)]
             if self.room_is_gone.get() {
+                return (true, 0);
+            }
+            if self.refusing.get().is_none() {
                 return (true, 0);
             }
             match self.drains_after_us.get() {
@@ -6658,11 +6660,15 @@ mod tests {
         assert_eq!(link.lost(), None, "CONTROL: the link stands");
         assert!(!link.holds_input(), "CONTROL: nothing waits to be read");
         #[cfg(feature = "keeps-rest")]
-        assert_eq!(
-            link.owes_write_if_free(),
-            Some(false),
-            "CONTROL: a datagram lost alone leaves the reader nothing to end"
-        );
+        {
+            // What a look at the socket with room again leaves owed of the datagram it had none for.
+            assert_eq!(link.write_owed_now(), Ok(()));
+            assert_eq!(
+                link.owes_write_if_free(),
+                Some(false),
+                "CONTROL: a datagram lost alone leaves the reader nothing to end"
+            );
+        }
         link.looped().refusing.set(Some(Refused::Failed));
         assert_eq!(
             link.send_blocking(b"failed", Reliability::Reliable),
@@ -6699,17 +6705,13 @@ mod tests {
     }
     over_each_place!(a_datagram_the_socket_has_no_room_for_is_lost_and_the_link_goes_on);
 
-    /// A group's link waits for its socket's room where a send found none, as long as the
-    /// datagram's sender said it may and for that datagram alone: the sender's question is answered
-    /// at once with no wait, the refused datagram leaves once the socket has room, and one whose
-    /// wait is spent is lost alone. One no sender asked room for, a JOIN's, waits nothing, nor does
-    /// one behind a datagram that did. The CONTROL is a link of one peer, which waits for none.
-    /// Turned red by a group's send that is lost where its socket has no room at once
-    /// (`StreamFlow::send_with_room` not reached), by one that waits with no sender's leave, by a
-    /// wait left for the next datagram (`send_datagram_frame`'s end of it), or by one that waits
-    /// past what it was let.
-    #[cfg(wz_group_links)]
-    fn a_groups_send_waits_for_its_sockets_room_as_long_as_its_sender_may<P: LoopPlace>() {
+    /// `link`, new, waits for its socket's room where a send found none, as long as the datagram's
+    /// sender said it may and for that datagram alone: the sender's question is answered at once
+    /// with no wait, the refused datagram leaves once the socket has room, and one whose wait is
+    /// spent is lost alone. One no sender asked room for, a JOIN's or a KeepAlive's, waits nothing,
+    /// nor does one behind a datagram that did.
+    #[cfg(wz_sends_wait)]
+    fn waits_as_long_as_its_sender_may<P: LoopPlace>(link: LinkIn<P>) {
         const WAIT_US: u64 = 50_000;
         let no_room = LinkSendOutcome::Dropped(LinkDropCause::NoRoom);
         let put = |link: &LinkIn<P>| link.send_blocking(b"put", Reliability::Reliable);
@@ -6723,61 +6725,134 @@ mod tests {
         };
         let waits = |link: &LinkIn<P>| link.looped().room_waits.borrow().clone();
 
-        let group = driver::<P>(LoopState::default()).sending_to_a_group();
-        ask(&group);
-        assert_eq!(put(&group), LinkSendOutcome::Sent);
-        assert!(waits(&group).is_empty(), "CONTROL: room at once");
+        ask(&link);
+        assert_eq!(put(&link), LinkSendOutcome::Sent);
+        assert!(waits(&link).is_empty(), "CONTROL: room at once");
 
-        full(&group, Some(20_000));
-        ask(&group);
-        assert!(waits(&group).is_empty(), "the question waits for nothing");
-        assert_eq!(put(&group), LinkSendOutcome::Sent, "room within the wait");
-        assert_eq!(waits(&group), [WAIT_US]);
-        assert_eq!(group.looped().sent.borrow().len(), 2);
+        full(&link, Some(20_000));
+        ask(&link);
+        assert!(waits(&link).is_empty(), "the question waits for nothing");
+        assert_eq!(put(&link), LinkSendOutcome::Sent, "room within the wait");
+        assert_eq!(waits(&link), [WAIT_US]);
+        assert_eq!(link.looped().sent.borrow().len(), 2);
 
-        full(&group, Some(20_000));
-        assert_eq!(put(&group), no_room, "the wait was the last one's");
-        assert_eq!(waits(&group), [WAIT_US]);
+        full(&link, Some(20_000));
+        assert_eq!(put(&link), no_room, "the wait was the last one's");
+        assert_eq!(waits(&link), [WAIT_US]);
 
-        full(&group, None);
-        ask(&group);
-        assert_eq!(put(&group), no_room, "no room within the wait");
-        assert_eq!(waits(&group), [WAIT_US; 2]);
-        assert_eq!(group.looped().sent.borrow().len(), 2);
-        assert_eq!(group.lost(), None, "lost alone");
+        full(&link, None);
+        ask(&link);
+        assert_eq!(put(&link), no_room, "no room within the wait");
+        assert_eq!(waits(&link), [WAIT_US; 2]);
+        assert_eq!(link.looped().sent.borrow().len(), 2);
+        assert_eq!(link.lost(), None, "lost alone");
+    }
 
-        let one_peer = driver::<P>(LoopState::default());
-        full(&one_peer, Some(20_000));
-        ask(&one_peer);
-        assert_eq!(put(&one_peer), no_room);
-        assert!(waits(&one_peer).is_empty(), "CONTROL: a link of one peer");
+    /// Turned red by a group's send that is lost where its socket has no room at once
+    /// (`StreamFlow::sent_with_room` not reached), by one that waits with no sender's leave, by a
+    /// wait left for the next datagram (`send_datagram_frame`'s end of it), or by one that waits
+    /// past what it was let.
+    #[cfg(wz_group_links)]
+    fn a_groups_send_waits_for_its_sockets_room_as_long_as_its_sender_may<P: LoopPlace>() {
+        waits_as_long_as_its_sender_may::<P>(
+            driver::<P>(LoopState::default()).sending_to_a_group(),
+        );
     }
     #[cfg(wz_group_links)]
     over_each_place!(a_groups_send_waits_for_its_sockets_room_as_long_as_its_sender_may);
 
-    /// A socket that answers room its send does not bear out ends the wait of a group's send all
-    /// the same: each answer spends a tick of it. Turned red by a wait that counts what the socket
-    /// says it took alone, which here is nothing, so the send never returns.
-    #[cfg(wz_group_links)]
-    fn room_a_groups_send_does_not_find_spends_its_wait<P: LoopPlace>() {
+    /// As a group's: the socket itself never waits (`DatagramSocket::send_to`), so a send to one
+    /// peer waits here, or a full socket would lose what a stream's sender waits for. Turned red by
+    /// a wait of a group's link alone (`DatagramPeer::waits_in_send`).
+    #[cfg(wz_sends_wait)]
+    fn a_send_to_one_peer_waits_for_its_sockets_room_as_a_groups_does<P: LoopPlace>() {
+        waits_as_long_as_its_sender_may::<P>(driver::<P>(LoopState::default()));
+    }
+    #[cfg(wz_sends_wait)]
+    over_each_place!(a_send_to_one_peer_waits_for_its_sockets_room_as_a_groups_does);
+
+    /// A socket that answers room its send does not bear out ends the wait of a send all the same:
+    /// each answer spends a tick of it. Turned red by a wait that counts what the socket says it
+    /// took alone, which here is nothing, so the send never returns.
+    #[cfg(wz_sends_wait)]
+    fn room_a_send_does_not_find_spends_its_wait<P: LoopPlace>() {
         let tick_us = u64::from(SERVICE_WAIT_MS.unsigned_abs()) * 1_000;
-        let group = driver::<P>(LoopState::default()).sending_to_a_group();
-        group.looped().refusing.set(Some(Refused::Full));
-        group.looped().room_is_gone.set(true);
+        let link = driver::<P>(LoopState::default());
+        link.looped().refusing.set(Some(Refused::Full));
+        link.looped().room_is_gone.set(true);
         let wait_us = 3 * tick_us;
-        let answer = group.wait_for_room(Priority::Data, RoomWait::Block { wait_us });
+        let answer = link.wait_for_room(Priority::Data, RoomWait::Block { wait_us });
         assert_eq!(answer, RoomAnswer::at_once(LinkRoom::Free));
         assert_eq!(
-            group.send_blocking(b"put", Reliability::Reliable),
+            link.send_blocking(b"put", Reliability::Reliable),
             LinkSendOutcome::Dropped(LinkDropCause::NoRoom)
         );
         assert_eq!(
-            *group.looped().room_waits.borrow(),
+            *link.looped().room_waits.borrow(),
             [3 * tick_us, 2 * tick_us, tick_us]
         );
     }
-    #[cfg(wz_group_links)]
-    over_each_place!(room_a_groups_send_does_not_find_spends_its_wait);
+    #[cfg(wz_sends_wait)]
+    over_each_place!(room_a_send_does_not_find_spends_its_wait);
+
+    /// A batch offered to a link whose socket has no room stays its session's where the build's
+    /// sessions keep one (`SESSION_KEEPS_REFUSED`): the slot stays lent, and the batch offered again
+    /// leaves whole. In another build it is the datagram the link let go, and a sender that may not
+    /// wait is told there is no room until the socket has some. Either way the link owes its stack a
+    /// write, for whoever waits for the room to wait on the socket, until the session says it keeps
+    /// none or the socket has room. A group's link lets its datagram go and owes nothing. Turned red
+    /// by a refused batch answered as let go where its session keeps it, whose messages were answered
+    /// as sent (`offer_datagram_frame`), by a link that owes nothing for one, or by one that owes it
+    /// still once it left (`StreamFlow::kept_none`, `StreamFlow::room_came`).
+    #[cfg(all(wz_sends_wait, feature = "keeps-rest"))]
+    fn a_batch_the_socket_has_no_room_for_stays_its_sessions<P: LoopPlace>() {
+        use wz_session_core::link::{Carried, SESSION_KEEPS_REFUSED};
+        let no_room = Some(LinkSendOutcome::Dropped(LinkDropCause::NoRoom));
+        let lend = |link: &LinkIn<P>| {
+            let lent = link.tx_lend(32, Priority::Data).expect("a slot");
+            // SAFETY: the slot was lent to this test alone and is 32 bytes long.
+            unsafe { core::slice::from_raw_parts_mut(lent.base, 3) }.copy_from_slice(b"put");
+            lent.grant.slot
+        };
+        let offer = |link: &LinkIn<P>, slot| {
+            let (reliable, carried) = (Reliability::Reliable, Carried::messages(1));
+            link.tx_offer(slot, 0, 3, reliable, Priority::Data, carried)
+        };
+        let kept = SESSION_KEEPS_REFUSED;
+
+        let link = driver::<P>(LoopState::default());
+        link.looped().refusing.set(Some(Refused::Full));
+        let slot = lend(&link);
+        assert_eq!(offer(&link, slot), if kept { None } else { no_room });
+        assert_eq!(link.owes_write_if_free(), Some(true));
+        assert_eq!(link.write_owed_now(), Ok(()));
+        assert!(link.owes_write(), "the socket is full still");
+        assert_eq!(link.lost(), None, "CONTROL: the link stands");
+        let tries = || link.wait_for_room(Priority::Data, RoomWait::Drop { wait_us: 0 });
+        assert_eq!(tries(), RoomAnswer::at_once(LinkRoom::Congested));
+        link.looped().refusing.set(None);
+        if kept {
+            assert_eq!(offer(&link, slot), Some(LinkSendOutcome::Sent));
+            let (to, bytes) = link.looped().sent.borrow()[0].clone();
+            assert_eq!((to, bytes.as_slice()), (PEER, b"put".as_slice()));
+            link.kept_none();
+        } else {
+            assert_eq!(link.write_owed_now(), Ok(()));
+        }
+        assert_eq!(link.owes_write_if_free(), Some(false), "none is kept");
+        assert_eq!(tries(), RoomAnswer::at_once(LinkRoom::Free));
+        assert_eq!(offer(&link, lend(&link)), Some(LinkSendOutcome::Sent));
+
+        #[cfg(wz_group_links)]
+        {
+            let group = driver::<P>(LoopState::default()).sending_to_a_group();
+            group.looped().refusing.set(Some(Refused::Full));
+            assert_eq!(offer(&group, lend(&group)), no_room, "a group's is let go");
+            assert_eq!(group.owes_write_if_free(), Some(false));
+        }
+    }
+    #[cfg(all(wz_sends_wait, feature = "keeps-rest"))]
+    over_each_place!(a_batch_the_socket_has_no_room_for_stays_its_sessions);
 
     #[test]
     fn the_test_syn_is_an_init_syn() {

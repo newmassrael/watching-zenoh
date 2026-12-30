@@ -391,6 +391,21 @@ fn main() {
         println!("cargo:rustc-cfg=wz_data_send");
     }
 
+    // Whether a unicast session's send place gives up a frame its link let go for want of room, whose
+    // message is then offered again within its wait or answered congested, rather than lose it
+    // (`RouteGroup::gives_up`): over a host's sockets, whose datagram links answer so. Whether a send
+    // place of the build gives one up at all: a group's does too.
+    println!("cargo:rustc-check-cfg=cfg(wz_unicast_lets_go)");
+    println!("cargo:rustc-check-cfg=cfg(wz_room_let_go)");
+    let unicast_lets_go =
+        (on("CARGO_CFG_UNIX") || on("CARGO_CFG_WINDOWS")) && unicast_runtime_items && data_send;
+    if unicast_lets_go {
+        println!("cargo:rustc-cfg=wz_unicast_lets_go");
+    }
+    if unicast_lets_go || on("CARGO_FEATURE_SESSION_MULTICAST") {
+        println!("cargo:rustc-cfg=wz_room_let_go");
+    }
+
     // Whether a sender may say several messages to a group in one window that is answered as one
     // (`SessionLinkActions::begin_told_window`): a build that batches and sends data to groups through
     // the bundle's own doors, whose senders ask for room once (`RoomAsk`).

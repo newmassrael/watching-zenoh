@@ -220,9 +220,12 @@ impl<S: DatagramSocket, C, const HELD: usize, F: FarEnd> Transport for Below<S, 
     fn send(&self, buf: &[u8]) -> Io {
         match self.peer.get().send(&self.socket, buf) {
             Ok(()) => Io::Done(buf.len()),
-            // A datagram the socket had no room for is a datagram the network lost, which the
-            // session's timers and the link's reliability above it answer.
-            Err(error) if S::lost_datagram(&error).is_some() => Io::Done(buf.len()),
+            // A datagram the socket had no room for ends no session: a flight of the handshake is
+            // sent again on the session's timer, and a link's sender is told (`Self::left`).
+            Err(error) if S::lost_datagram(&error).is_some() => {
+                self.failed.set(Some(error));
+                Io::Done(buf.len())
+            }
             Err(error) => {
                 self.failed.set(Some(error));
                 Io::Failed
@@ -259,6 +262,15 @@ impl<S: DatagramSocket, C: ClockSource, const HELD: usize, F: FarEnd> Datagrams
 }
 
 impl<S: DatagramSocket, C, const HELD: usize, F: FarEnd> Below<S, C, HELD, F> {
+    /// Whether the record a session sealed since `failed` was last cleared left by the socket: the
+    /// loss it was let go for otherwise, as a socket with nothing sealed over it answers its sender,
+    /// which seals the bytes again in a record of their own once the socket has room.
+    fn left(&self) -> Result<(), DtlsError<S::Error>> {
+        self.failed
+            .take()
+            .map_or(Ok(()), |error| Err(DtlsError::Socket(error)))
+    }
+
     /// The socket's own read, by its right; nothing while a waiting read holds that, which takes
     /// what the socket is handed.
     fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, S::Error> {
@@ -529,9 +541,11 @@ impl<S: DatagramSocket, C: ClockSource> DatagramSocket for DtlsSocket<S, C> {
         }
         let _turn = self.below.turns.take();
         let mut session = self.session.borrow_mut();
+        self.below.failed.set(None);
         match session.write(&self.below, bytes) {
-            Ok(Step::Done(_)) => Ok(()),
-            // The socket below never answers that it cannot take a datagram now.
+            Ok(Step::Done(_)) => self.below.left(),
+            // The session is never told that the socket below cannot take a datagram now
+            // (`Below::send`).
             Ok(Step::Wait(_)) => Err(DtlsError::Channel(TlsError::State)),
             Err(error) => Err(self.failure(error)),
         }
@@ -675,6 +689,10 @@ impl<S: DatagramSocket, C: ClockSource> DatagramSocket for DtlsSocket<S, C> {
 
         fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
             self.below.socket.input_wait()
+        }
+
+        fn send_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
+            self.below.socket.send_wait()
         }
     }
 }
@@ -1180,8 +1198,9 @@ where
             .find(|peer| peer.open && peer.end.at == to)
             .ok_or(DtlsError::Unbound)?;
         self.memory.below.peer.set(peer.end);
+        self.memory.below.failed.set(None);
         match peer.session.write(&self.memory.below, bytes) {
-            Ok(Step::Done(_)) => Ok(()),
+            Ok(Step::Done(_)) => self.memory.below.left(),
             Ok(Step::Wait(_)) => Err(DtlsError::Channel(TlsError::State)),
             Err(error) => Err(self.failure(error)),
         }
@@ -1337,6 +1356,10 @@ where
 
         fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
             self.memory.below.socket.input_wait()
+        }
+
+        fn send_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
+            self.memory.below.socket.send_wait()
         }
     }
 
@@ -1538,7 +1561,7 @@ where
 mod tests {
     use std::boxed::Box;
     use std::collections::VecDeque;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use std::vec::Vec;
 
@@ -1564,6 +1587,8 @@ mod tests {
         /// The address of its node each datagram read of the queue reached, where one is told.
         reached: Mutex<Option<IpAddr>>,
         longest: AtomicU64,
+        /// Whether a socket has no room for a datagram to the address.
+        full: AtomicBool,
     }
 
     /// A socket bound to `at` whose datagrams go to `to`'s queue and come from its own, on the
@@ -1578,8 +1603,11 @@ mod tests {
     }
 
     impl Mem {
-        /// Queue `bytes` for the other end, told to leave from `own`.
-        fn sent(&self, own: Option<IpAddr>, bytes: &[u8]) {
+        /// Queue `bytes` for the other end, told to leave from `own`, where there is room.
+        fn sent(&self, own: Option<IpAddr>, bytes: &[u8]) -> Result<(), ()> {
+            if self.to.full.load(Ordering::Relaxed) {
+                return Err(());
+            }
             self.to
                 .longest
                 .fetch_max(bytes.len() as u64, Ordering::Relaxed);
@@ -1587,6 +1615,7 @@ mod tests {
             self.to.sources.lock().unwrap().push(own);
             self.to.kept.lock().unwrap().push(sent.clone());
             self.to.datagrams.lock().unwrap().push_back(sent);
+            Ok(())
         }
     }
 
@@ -1611,12 +1640,10 @@ mod tests {
             self.at
         }
         fn send_to(&self, _to: SocketAddr, bytes: &[u8]) -> Result<(), ()> {
-            self.sent(None, bytes);
-            Ok(())
+            self.sent(None, bytes)
         }
         fn send_from(&self, own: IpAddr, _to: SocketAddr, bytes: &[u8]) -> Result<(), ()> {
-            self.sent(Some(own), bytes);
-            Ok(())
+            self.sent(Some(own), bytes)
         }
         // A wait passes the whole bound on the pair's clock when nothing came, as a host's
         // wait would.
@@ -1666,8 +1693,9 @@ mod tests {
             None
         }
 
+        // A send fails for want of room alone (`Queue::full`).
         fn lost_datagram(_: &()) -> Option<wz_runtime_coop::datagram_loss::DatagramLoss> {
-            None
+            Some(DatagramLoss::NoRoom)
         }
 
         fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
@@ -1881,6 +1909,50 @@ mod tests {
         for queue in [&to_client, &to_server] {
             assert!(queue.longest.load(Ordering::Relaxed) <= DTLS_DATAGRAM_MAX as u64);
         }
+    }
+
+    /// A datagram sealed for a socket with no room is told its sender as one a plain socket has no
+    /// room for, so the link waits for the room and seals it again: the bytes then arrive once, in a
+    /// record of their own, from a dial's end and from a port's. The loss ends nothing: the read
+    /// behind it finds nothing queued, and a handshake whose flight was lost goes on. Turned red by a
+    /// record answered as sent that never left (`Below::left`), or by a loss read as the failure of
+    /// a later call.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
+    fn a_record_the_socket_had_no_room_for_is_told_its_sender() {
+        let _library = library();
+        let (client, mut server, to_client, to_server) = meet();
+        let no_room = Some(DatagramLoss::NoRoom);
+        let mut buf = [0u8; 2048];
+
+        to_server.full.store(true, Ordering::Relaxed);
+        let refused = client.send_to(SERVER, b"put").expect_err("no room");
+        assert_eq!(<Sealed as DatagramSocket>::lost_datagram(&refused), no_room);
+        assert_eq!(client.try_recv(&mut buf), Ok(None), "nothing failed");
+        to_server.full.store(false, Ordering::Relaxed);
+        client.send_to(SERVER, b"put").expect("room again");
+        let got = server.try_recv(&mut buf);
+        assert_eq!(got, Ok(Some(Received::whole(3, CLIENT))));
+        assert_eq!(&buf[..3], b"put");
+
+        to_client.full.store(true, Ordering::Relaxed);
+        let refused = server.send_to(CLIENT, b"back").expect_err("no room");
+        assert_eq!(<Port as DatagramSocket>::lost_datagram(&refused), no_room);
+        assert_eq!(server.try_recv(&mut buf), Ok(None), "nothing failed");
+        to_client.full.store(false, Ordering::Relaxed);
+        server.send_to(CLIENT, b"back").expect("room again");
+        let got = client.try_recv(&mut buf);
+        assert_eq!(got, Ok(Some(Received::whole(4, SERVER))));
+
+        let (dialling, _, _, to_port) = pair();
+        to_port.full.store(true, Ordering::Relaxed);
+        let psk = Psk::new(&KEY, b"wz-node").unwrap();
+        let time = dialling.time.clone();
+        let dial = DtlsSocket::begin_dial(dialling, SERVER, &psk, time);
+        assert!(dial.is_ok(), "a lost flight ends no handshake");
     }
 
     /// A datagram longer than one record carries is refused whole and read by the link as that
