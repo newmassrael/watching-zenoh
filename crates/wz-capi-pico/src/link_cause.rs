@@ -128,6 +128,10 @@ pub const ZEXT_CAUSE_TOO_LONG: zext_cause_kind_t = LinkCauseKind::TooLong as u8;
 /// No random bytes were given to open the session or a link with.
 #[cfg(feature = "call-cause")]
 pub const ZEXT_CAUSE_NO_ENTROPY: zext_cause_kind_t = LinkCauseKind::NoEntropy as u8;
+/// What the program stated, in its config, the config's document or the options of a call, is none this
+/// build or the open takes; the number is the document's line, where one is told.
+#[cfg(feature = "call-cause")]
+pub const ZEXT_CAUSE_CONFIG: zext_cause_kind_t = LinkCauseKind::Config as u8;
 /// Another failure; its number says which.
 pub const ZEXT_LINK_CAUSE_OTHER: zext_link_cause_kind_t = LinkCauseKind::Other as u8;
 
@@ -495,6 +499,7 @@ mod tests {
             (ZEXT_CAUSE_NO_THREAD, LinkCauseKind::NoThread),
             (ZEXT_CAUSE_TOO_LONG, LinkCauseKind::TooLong),
             (ZEXT_CAUSE_NO_ENTROPY, LinkCauseKind::NoEntropy),
+            (ZEXT_CAUSE_CONFIG, LinkCauseKind::Config),
         ] {
             assert_eq!(kind.code(), code);
         }

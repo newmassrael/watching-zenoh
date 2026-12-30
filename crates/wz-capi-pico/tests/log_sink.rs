@@ -945,10 +945,13 @@ fn a_runtimes_document_tells_the_sink_the_limits_no_reader_reads() {
 /// does not take, and what follows the document. The code is one for them all. No record shows any of
 /// the document's text, which may be a secret's. CONTROL: the document without a fault is told of
 /// by nothing. Turned red by a refusal with no record, by two faults told alike, by a place counted
-/// from another line, or by a record that quotes the document.
+/// from another line, by a record that quotes the document, or by a cause that has not the line.
 #[cfg(feature = "config-document")]
 #[test]
 fn a_document_refused_tells_the_sink_where_and_over_what() {
+    #[cfg(feature = "call-cause")]
+    use wz_capi_pico::link_cause::ZEXT_CAUSE_CONFIG;
+
     use wz_capi_pico::config_policy::zext_config_apply_document;
     use wz_capi_pico::result::Z_ERR_CONFIG_INVALID_VALUE;
     use wz_capi_pico::{
@@ -977,26 +980,31 @@ fn a_document_refused_tells_the_sink_where_and_over_what() {
         )
     };
     assert_eq!(told(b"{\n  mode: \"client\"\n}"), (Z_OK, vec![]), "CONTROL");
-    for (text, line) in [
+    for (text, at, line) in [
         (
             &b"{\n  mode: \"client\"\n  a4711: 1\n}"[..],
+            3,
             "the document is refused at line 3, column 3: , or } after a member is expected there",
         ),
         (
             b"{\n  mode: \"client\"\n}\n\n4711",
+            5,
             "the document is refused at line 5, column 1: the end of the document is expected there",
         ),
         (
             b"{\n  mode: \"4711\xff\"\n}",
+            2,
             "the document is refused at line 2, column 14: UTF-8 text is expected there",
         ),
         (
             b"{\n  mode: \"client\",\n  a4711: 1\n}",
+            3,
             "the document is refused at line 3, column 10: what stands there or just before is \
              none this build takes",
         ),
         (
             b"{\n  mode: \"a4711\"\n}",
+            2,
             "the document is refused at line 2, column 16: what stands there or just before is \
              none this build takes",
         ),
@@ -1007,8 +1015,25 @@ fn a_document_refused_tells_the_sink_where_and_over_what() {
             (Z_ERR_CONFIG_INVALID_VALUE, vec![line.to_owned()]),
             "{shown}"
         );
+        #[cfg(feature = "call-cause")]
+        assert_eq!(cause(), (ZEXT_CAUSE_CONFIG, at), "{shown}");
+        #[cfg(not(feature = "call-cause"))]
+        let _: i32 = at;
     }
     unset();
+}
+
+/// What the calling thread's last failure says beside its code: its kind and the number.
+#[cfg(feature = "call-cause")]
+fn cause() -> (u8, i32) {
+    use wz_capi_pico::call_cause::{zext_call_cause_t, zext_call_get_cause};
+    // SAFETY: a zeroed struct of the size it states, live for the call.
+    unsafe {
+        let mut out: zext_call_cause_t = std::mem::zeroed();
+        out.struct_size = std::mem::size_of::<zext_call_cause_t>();
+        assert_eq!(zext_call_get_cause(&mut out), Z_OK);
+        (out.kind, out.native)
+    }
 }
 
 /// A `tls/` link's material that cannot be read refuses the open by a code that is one for every
@@ -1112,6 +1137,8 @@ fn a_statement_of_a_link_never_opened_tells_the_sink_its_endpoint() {
     assert_eq!(elsewhere, Z_ERR_CONFIG_INVALID_VALUE);
     let groups = stating(DIALLED, |settings| settings.join_interval_ms = 500);
     assert_eq!(groups, Z_ERR_CONFIG_INVALID_VALUE);
+    #[cfg(feature = "call-cause")]
+    assert_eq!(cause(), (wz_capi_pico::link_cause::ZEXT_CAUSE_CONFIG, 0));
     assert_eq!(
         kept.messages("session"),
         [
@@ -1140,6 +1167,11 @@ fn a_group_that_names_no_interface_tells_the_sink_its_endpoint() {
     assert_eq!(
         open_of(&[(Z_CONFIG_LISTEN_KEY, group)]),
         Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
+    );
+    #[cfg(feature = "call-cause")]
+    assert_eq!(
+        cause(),
+        (wz_capi_pico::link_cause::ZEXT_LINK_CAUSE_ENDPOINT, 0)
     );
     assert_eq!(
         kept.messages("session"),
@@ -1174,6 +1206,8 @@ fn a_key_form_with_no_list_tells_the_sink_why() {
         assert_eq!(stated, Z_OK);
     });
     assert_eq!(opened, Z_EINVAL);
+    #[cfg(feature = "call-cause")]
+    assert_eq!(cause(), (wz_capi_pico::link_cause::ZEXT_CAUSE_CONFIG, 0));
     assert_eq!(
         kept.messages("session"),
         [(
