@@ -6449,7 +6449,6 @@ impl<
 
     /// Whether the node of the member tagged `sender` stands at another address too. Under the session's
     /// lock.
-    #[cfg(feature = "liveliness")]
     #[inline(always)]
     pub(super) fn stands_beside(&self, sender: u64) -> bool {
         self.next_beside(sender, 0).is_some()

@@ -155,7 +155,7 @@ use wz_runtime_coop::transport::{
 };
 #[cfg(all(wz_atomic_tx, feature = "group"))]
 use wz_session_core::atomic_tx::LegRoom;
-#[cfg(feature = "liveliness")]
+#[cfg(any(feature = "liveliness", feature = "group"))]
 use wz_session_core::declare::remote::DeclKind;
 use wz_session_core::driver_loop::DriverLoopOutcome;
 #[cfg(feature = "declare")]
@@ -3309,10 +3309,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 }
                 moved
             } else {
+                #[cfg(feature = "group")]
+                self.names_none(&mut held.0, declare);
                 self.declare(&mut held.0, declare, None)
             }
             #[cfg(not(feature = "liveliness"))]
-            self.declare(&mut held.0, declare)
+            {
+                #[cfg(feature = "group")]
+                self.names_none(&mut held.0, declare);
+                self.declare(&mut held.0, declare)
+            }
         };
         if let Some(held) = taken {
             self.end_declare(held, quiet && !moved);
@@ -4499,12 +4505,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         DeclareCame::moving(moved)
     }
 
-    /// Have the token `declare` names held under the name its member gives it
-    /// (`registry::name_token`), before it is read. Whether that member took back one by an id that
+    /// Have the entity `declare` names held under the name its member gives it
+    /// (`registry::name_entity`), before it is read. Whether that member took back a token by an id that
     /// names none it was heard to say: no word of it says which, so none ends. One that gives another
     /// token the id of one held is asked for what it declares.
-    #[cfg(all(feature = "group", feature = "liveliness", wz_counts_others))]
-    #[inline(always)]
+    #[cfg(feature = "group")]
+    #[inline]
     fn names_none(
         &self,
         core: &mut EngineState<L, C, Abi>,
@@ -4515,8 +4521,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             return false;
         };
         let (at, sender) = (self.records.face.at(), declare.sender());
-        let named = wz_session_core::declare::remote::named_token(declare.view());
-        let Some((id, taken_back)) = named else {
+        let named = wz_session_core::declare::remote::named_entity(declare.view());
+        let Some((kind, id, taken_back)) = named else {
             return false;
         };
         let Some(place) = core.faces.get(at) else {
@@ -4524,19 +4530,32 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         let names = |id| {
             let id = wz_session_core::wire_id::sender_entity_id(sender, id);
-            place.row.peer.tokens().names(id)
+            place.row.peer.remote().key_of(kind, id).is_some()
         };
-        let nameless = || names(wz_session_core::declare::remote::nameless(id));
-        let another = if taken_back {
-            id != 0
-        } else {
-            group.notes.stands_beside(sender) || nameless()
-        };
-        if !another || names(id) {
+        if names(id) {
             return false;
         }
+        let token = kind == DeclKind::Token;
+        let another = names(wz_session_core::declare::remote::nameless(id))
+            || match taken_back {
+                true => token,
+                false => group.notes.stands_beside(sender),
+            };
+        // One declared by no number is its key's alone, but a token's is its node's too.
+        if !another || (id == 0 && (taken_back || !token)) {
+            return false;
+        }
+        #[cfg(feature = "liveliness")]
         let again = group.notes.says_tokens_again(sender);
-        let asks = super::registry::name_token(&mut core.app, &mut core.faces, at, declare, again);
+        let asks = super::registry::name_entity(
+            &mut core.app,
+            &mut core.faces,
+            at,
+            declare,
+            #[cfg(feature = "liveliness")]
+            again,
+        );
+        #[cfg(feature = "liveliness")]
         if asks && !taken_back {
             group.notes.note_owed(sender);
         }
@@ -4625,7 +4644,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             .takes
             .token_rooms
             .fetch_add(1, Ordering::Relaxed);
-        #[cfg(all(feature = "group", wz_counts_others))]
+        #[cfg(feature = "group")]
         if self.names_none(&mut core.0, declare) {
             return false;
         }

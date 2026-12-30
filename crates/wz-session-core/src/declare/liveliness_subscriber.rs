@@ -728,13 +728,6 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
         table.iter(keys)
     }
 
-    /// Whether a row is held under `id`, whatever it says.
-    #[cfg(feature = "storage-profile")]
-    pub fn names(self, id: u64) -> bool {
-        let (table, keys) = self.parts();
-        table.tokens(keys).find(id).is_some()
-    }
-
     /// Whether a token of the group's member tagged `sender` that was told gone with it waits for the
     /// member's word yet (`Self::forget_let_go`).
     #[cfg(all(
@@ -925,14 +918,6 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
         table
             .0
             .set_aside(keys, TOKEN, id, crate::wire_id::entity_sender(id));
-    }
-
-    /// Hold the token `id` of a group's member under `now`, the name its node gives it now, which no row
-    /// is held under.
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub fn rename(&mut self, id: u64, now: u64) {
-        let (table, keys) = self.parts();
-        table.0.rename(keys, TOKEN, id, now, false);
     }
 
     /// `dispatch_declare_view_historical` for a caller that hands the token to the

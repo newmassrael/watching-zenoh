@@ -114,11 +114,13 @@ use wz_session_core::session_tables::{GetKind, PendingGetHandle};
     wz_group_senders,
     all(feature = "group", feature = "liveliness-get"),
     all(feature = "liveliness", wz_counts_others),
-    wz_two_ways
+    feature = "group"
 ))]
 use wz_session_core::session_zid::SessionZid;
 
 use wz_session_core::declare::matching::MatchingSink;
+#[cfg(feature = "group")]
+use wz_session_core::declare::remote::DeclKind;
 use wz_session_core::declare::remote::KeyRule;
 use wz_session_core::link_life::{LinkRole, LinkTimes};
 use wz_session_core::policy::AggregateFilterMatch;
@@ -1058,7 +1060,7 @@ pub(super) trait FaceGroups {
     /// The node whose declarations the rows of the face at place `at` of `faces` hold under the tag
     /// `sender` (`wire_id::entity_sender`): a link's one peer under 0, the group's member of that tag
     /// under another. `None` where none stands.
-    #[cfg(any(all(feature = "liveliness", wz_counts_others), wz_two_ways))]
+    #[cfg(any(all(feature = "liveliness", wz_counts_others), feature = "group"))]
     fn node_at(faces: &FaceTable<Self>, at: usize, sender: u64) -> Option<SessionZid>
     where
         Self: RowParts + Sized,
@@ -1070,7 +1072,7 @@ pub(super) trait FaceGroups {
     /// The tag the rows of the face at place `at` of `faces` hold the declarations of `node` under:
     /// what [`Self::node_at`] reads it back by. A node may stand at more than one address of a group,
     /// each of a tag of its own: the first past `after`.
-    #[cfg(all(feature = "liveliness", wz_counts_others))]
+    #[cfg(any(all(feature = "liveliness", wz_counts_others), feature = "group"))]
     fn tag_at(
         faces: &FaceTable<Self>,
         at: usize,
@@ -4575,36 +4577,80 @@ pub(super) fn leaves_unheard<Rec: RowParts>(
     rows.next_in(peer).is_some()
 }
 
-/// Hold the token the Declare `record` names under the name it gives it, where a member of the group
-/// whose face is at place `at` sent it, by an id nothing is held under, and its node is held to say a
-/// token on the key it names, by another id or at another address it stands at: a token is its node's
-/// and its key's, and an id is a name of it at one address. A node gives an id to one
-/// token in all its life, so one held on another key that it said by the same id elsewhere, or as it
-/// was before, ends with this word where the key `record` names is one it was not held to say: it is
-/// held by the id `record` names, which waits for it to be let go of
-/// (`DirectSink::declare_renumbered`), so its end is told ahead of the other. Whether `record` leaves
-/// what the node holds unsaid: it takes back a token by such an id and no key says which,
-/// or it answers an ask (`again` for one it does not name), whose rest may yet say the token held by an
-/// id of its own, or its key is held, as of a node that says all it holds again and numbers it apart at each address.
-// Out of line: a token comes by a name of its own, and is taken back by it.
-#[cfg(all(feature = "group", feature = "liveliness", wz_counts_others))]
+/// The id the rows of the group whose face is at place `at` hold what `node` said of `kind` by the
+/// number `id` under, where `which` admits it by that id and its key: at each address the node stands
+/// at, by the number itself and as it is held where that name stands no more
+/// (`wz_session_core::declare::remote::nameless`). A node gives a number to one entity in all its life.
+#[cfg(feature = "group")]
 #[cold]
 #[inline(never)]
-pub(super) fn name_token<Abi: EngineCallbacks, Rec: RowParts>(
+fn numbered_alike<Rec: RowParts>(
+    faces: &FaceTable<Rec>,
+    at: usize,
+    node: &SessionZid,
+    (kind, id): (DeclKind, u64),
+    which: &dyn Fn(u64, &str) -> bool,
+) -> Option<u64> {
+    use wz_session_core::declare::remote::nameless;
+    use wz_session_core::wire_id::sender_entity_id;
+    let peer = &faces.get(at)?.row.peer;
+    let mut after = None;
+    loop {
+        let tag = Rec::tag_at(faces, at, node, after)?;
+        for held in [id, nameless(id)].map(|id| sender_entity_id(tag, id)) {
+            let key = peer.remote().key_of(kind, held);
+            if key.is_some_and(|key| which(held, key)) {
+                return Some(held);
+            }
+        }
+        after = Some(tag);
+    }
+}
+
+/// The ids of `tokens` held on `key` that `says` admits, one told gone among them.
+#[cfg(all(feature = "group", feature = "liveliness"))]
+fn said_on<'t>(
+    tokens: impl Iterator<Item = (u64, &'t str)> + 't,
+    key: &'t str,
+    says: impl Fn(u64) -> bool + 't,
+) -> impl Iterator<Item = u64> + 't {
+    tokens.filter_map(move |(held, on)| (on == key && says(held)).then_some(held))
+}
+
+/// Hold the entity the Declare `record` names under the name it gives it, where a member of the group
+/// whose face is at place `at` sent it, by an id nothing is held under, and its node is held to have
+/// said it: a number names one entity in all a node's life, wherever the node says it, so a
+/// subscriber or a queryable on the same key by the same number is that one said again, and its
+/// retraction, which names no key, is of the one the member said by that number before.
+///
+/// A token is its node's and its key's, so it is held by its key too, said by another id or at another
+/// address its node stands at. One held on another key that its node said by the same id elsewhere, or
+/// as it was before, ends with this word where the key `record` names is one it was not held to say:
+/// it is held by the id `record` names, which waits for it to be let go of
+/// (`DirectSink::declare_renumbered`), so its end is told ahead of the other. Whether `record` leaves
+/// what the node holds unsaid, which only a token's does: it takes back a token by such an id and no
+/// key says which, or it answers an ask (`again` for one it does not name), whose rest may yet say the
+/// token held by an id of its own, or its key is held, as of a node that says all it holds again and
+/// numbers it apart at each address.
+// Out of line: an entity comes by a name of its own, and is taken back by it.
+#[cfg(feature = "group")]
+#[cold]
+#[inline(never)]
+pub(super) fn name_entity<Abi: EngineCallbacks, Rec: RowParts>(
     app: &mut App<Abi>,
     faces: &mut FaceTable<Rec>,
     at: usize,
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
-    again: bool,
+    #[cfg(feature = "liveliness")] again: bool,
 ) -> bool {
-    use wz_session_core::declare::remote::{named_token, named_token_key, nameless};
-    use wz_session_core::wire_id::{entity_sender, sender_entity_id, sender_tag, EntityId};
+    use wz_session_core::declare::remote::{named_entity, named_key, nameless};
+    use wz_session_core::wire_id::{sender_entity_id, sender_tag};
     use wz_session_core::wireexpr_resolve::ComposeRoom;
     let (sender, declare) = (record.sender(), record.view());
     let (Some(place), Some(node)) = (faces.get(at), Rec::node_at(faces, at, sender)) else {
         return false;
     };
-    let Some((id, taken_back)) = named_token(declare) else {
+    let Some((kind, id, taken_back)) = named_entity(declare) else {
         return false;
     };
     let mut frame = Default::default();
@@ -4614,38 +4660,49 @@ pub(super) fn name_token<Abi: EngineCallbacks, Rec: RowParts>(
         .mapping_spaces_of(record, &app.tables)
         .from_sender(sender);
     let (now, sender) = (sender_entity_id(sender, id), sender_tag(sender));
-    let tokens = place.row.peer.tokens();
-    let says = |held: u64| Rec::node_at(faces, at, entity_sender(held)).as_ref() == Some(&node);
-    let mut held = tokens.iter();
-    let Some(key) = named_token_key(declare, spaces, composed) else {
-        return taken_back && held.any(|(held, _)| says(held));
-    };
-    // By the same id at another address first, as a node that opens its transport anew says it.
-    let ids = [id, nameless(id)].map(|id| sender_entity_id(0, id));
-    let alike = |held: u64| ids.contains(&sender_entity_id(0, held));
-    let found = held
-        .filter(|&(held, on)| on == key && says(held))
-        .filter(|&(held, _)| taken_back || entity_sender(held) != sender)
-        .map(|(held, _)| held)
-        .min_by_key(|&held| !alike(held));
-    let other = |&(held, on): &(u64, &str)| {
-        alike(held) && on != key && says(held) && tokens.holds(held, on, EntityId::MAX)
-    };
-    let ended = if taken_back {
-        None
+    let key = named_key(declare, spaces, composed);
+    let alike =
+        |which: &dyn Fn(u64, &str) -> bool| numbered_alike(faces, at, &node, (kind, id), which);
+    let (renamed, unsaid) = if kind != DeclKind::Token {
+        let held = if taken_back {
+            Some(sender_entity_id(sender, nameless(id)))
+        } else {
+            key.and_then(|key| alike(&|_, on| on == key))
+        };
+        (held, false)
     } else {
-        tokens.iter().find(other).map(|(held, _)| held)
+        #[cfg(not(feature = "liveliness"))]
+        {
+            (None, false)
+        }
+        #[cfg(feature = "liveliness")]
+        {
+            use wz_session_core::wire_id::{entity_sender, EntityId};
+            let tokens = place.row.peer.tokens();
+            let says = |held| Rec::node_at(faces, at, entity_sender(held)).as_ref() == Some(&node);
+            let Some(key) = key else {
+                return taken_back && tokens.iter().any(|(held, _)| says(held));
+            };
+            // One its member holds by another id is another token, till it takes one of them back.
+            let of_it = |held| taken_back || entity_sender(held) != sender;
+            // By the same id first, as a node that opens its transport anew says it.
+            let found = alike(&|held, on| on == key && of_it(held))
+                .or_else(|| said_on(tokens.iter(), key, says).find(|held| of_it(*held)));
+            let ended = alike(&|held, on| {
+                !taken_back && on != key && tokens.holds(held, on, EntityId::MAX)
+            });
+            let named = declare.interest_id.as_option().copied();
+            let asks = again
+                || wz_session_core::extbound::answers_current_interest(named)
+                || said_on(tokens.iter(), key, says).next().is_some();
+            // The token `record` names is given its name once the one that ends has left it.
+            (ended.filter(|_| !asks).or(found), asks && ended.is_some())
+        }
     };
-    let named = declare.interest_id.as_option().copied();
-    let asks = again
-        || wz_session_core::extbound::answers_current_interest(named)
-        || tokens.iter().any(|(held, on)| on == key && says(held));
-    // The token `record` names is given its name once the one that ends has left it.
-    let renamed = ended.filter(|_| !asks).or(found);
     if let Some((held, place)) = renamed.zip(faces.get_mut(at)) {
-        place.row.peer.tokens_mut().rename(held, now);
+        place.row.peer.remote_mut().rename(kind, held, now);
     }
-    asks && ended.is_some()
+    unsaid
 }
 
 /// The id and the key of the next of the session's own tokens, from the row `row` of `app`'s tables
