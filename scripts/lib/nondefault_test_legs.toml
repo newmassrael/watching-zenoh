@@ -5198,15 +5198,9 @@
 "wz-capi-coop:tests::redial_heap:::53dc657c connectivity" = ""
 
 # What a link states apart from the session's (`link-settings`): an origin past the session's
-# ring is refused at the open, before anything is dialled (`tests::redial_heap::`). And each
-# allocation of an open refused alone, over links dialled and listened on, a group and the links'
-# tasks (`link-dispatch`).
+# ring is refused at the open, before anything is dialled (`tests::redial_heap::`).
 "wz-capi-coop:tests::redial_heap:::5d9aa174" = "wz-capi-coop|hook|tests::redial_heap::|"
-"wz-capi-coop:tests::redial_heap:::5d9aa174 group" = ""
-"wz-capi-coop:tests::redial_heap:::5d9aa174 link-dispatch" = ""
 "wz-capi-coop:tests::redial_heap:::5d9aa174 link-settings" = ""
-"wz-capi-coop:tests::redial_heap:::5d9aa174 listen" = ""
-"wz-capi-coop:tests::redial_heap:::5d9aa174 udp-listen" = ""
 
 # A peer that restarts at the address its old link stands on, over `udp/` (`udp-listen`) and over TCP,
 # and a node that dials from the address of its session of before.
@@ -12274,11 +12268,10 @@
 "wz-session-core:multicast_dispatch::tests::a_member_is_read_by_the_list_only_as_its_last_join_says:b322dcbd group-key-form" = ""
 
 # The JOIN of a session that says the digest of its list of keys (`group-key-form`).
-"wz-session-core:multicast_join:::02856fc1" = "wz-session-core|hook|multicast_join::|"
-"wz-session-core:multicast_join:::02856fc1 codec-join" = ""
-"wz-session-core:multicast_join:::02856fc1 group-key-form" = ""
-"wz-session-core:multicast_join:::02856fc1 reassembly" = ""
-"wz-session-core:multicast_join:::02856fc1 transport-qos" = ""
+"wz-session-core:multicast_join:::fe8922de" = "wz-session-core|hook|multicast_join::|"
+"wz-session-core:multicast_join:::fe8922de group-key-form" = ""
+"wz-session-core:multicast_join:::fe8922de reassembly" = ""
+"wz-session-core:multicast_join:::fe8922de transport-qos" = ""
 
 # A group member's declarations scoped by the member (`multicast_member_scope::`), with the
 # read whose sink a walk hands a lent payload through and stops where it says: that test is
