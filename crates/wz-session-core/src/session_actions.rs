@@ -4646,6 +4646,14 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
             complete,
         })
     }
+    #[cfg(all(
+        feature = "alloc",
+        feature = "declare-queryable",
+        feature = "declare-undeclare"
+    ))]
+    fn send_undeclare_queryable_reply(&self, queryable_id: u64) -> crate::response_sink::ReplySent {
+        Self::send_undeclare_queryable(self, queryable_id)
+    }
 }
 
 // F3/R311ka — drain target for the registry's staged get
@@ -11688,6 +11696,29 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             Some(lease) if joining => lease.reserve_joining(remote_zid),
             Some(lease) => lease.reserve(remote_zid),
             None => true,
+        })
+    }
+
+    /// Whether the link whose InitSyn named the node `remote_zid` goes on to its InitAck; `true` for
+    /// one the node does not guard or that named none. See
+    /// [`crate::link_admission::LinkAdmission::arrives`].
+    // Called from the admission of a frame walk alone (`drive::decide_admitted`).
+    #[cfg(all(
+        feature = "link-capacity",
+        target_has_atomic = "ptr",
+        feature = "codec-init-body",
+        feature = "session-unicast-accept",
+        wz_frame_admission
+    ))]
+    pub(crate) fn link_arrives(&self, remote_zid: Option<&SessionZid>) -> bool {
+        #[cfg(feature = "transport-multilink")]
+        let joining = self.multilink_negotiated();
+        #[cfg(not(feature = "transport-multilink"))]
+        let joining = false;
+        R::with_mutex_mut(&self.link.link_lease, |slot| {
+            slot.as_ref()
+                .zip(remote_zid)
+                .is_none_or(|(lease, zid)| lease.arrives(zid, joining))
         })
     }
 

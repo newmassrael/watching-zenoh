@@ -358,6 +358,17 @@ pub const fn reply_lost_reply(rid: crate::wire_id::RequestId) -> ReplyRef<'stati
     session_error(rid, b"Reply lost")
 }
 
+/// The error reply a get is handed before its end where a message of a node it waited for was lost on a
+/// datagram link or in a group: nothing says what it was, so its replies may be all there are. In the
+/// text a node says of an answer it could not send whole. Shaped as [`timeout_reply`].
+pub const fn answer_cut_reply(rid: crate::wire_id::RequestId) -> ReplyRef<'static> {
+    session_error(rid, ANSWER_CUT)
+}
+
+/// The payload of the error reply that says an answer was cut short, said by the node that could not
+/// send it whole or by the session that may not have heard it whole.
+pub(crate) const ANSWER_CUT: &[u8] = b"the answer was cut short";
+
 /// The error reply a get is handed before its end where the session's links were still to be opened as
 /// it was asked: what came, if anything, is of the nodes linked by then alone. Shaped as
 /// [`timeout_reply`].
@@ -1256,6 +1267,7 @@ mod consolidating_sink_tests {
             (link_lost_reply(42), &b"Link lost"[..]),
             (link_full_reply(42), &b"Link full"[..]),
             (reply_lost_reply(42), &b"Reply lost"[..]),
+            (answer_cut_reply(42), &b"the answer was cut short"[..]),
             (not_linked_reply(42), &b"Not linked yet"[..]),
         ] {
             assert_eq!(told.payload, text);

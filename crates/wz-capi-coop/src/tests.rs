@@ -623,15 +623,13 @@ enum Command {
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event",
-        all(
-            feature = "push",
-            feature = "udp-listen",
-            feature = "query",
-            feature = "queryable",
-            feature = "connectivity"
-        )
+        feature = "query"
     ))]
     SkipReliable,
+    /// [`Command::SkipReliable`] of the best-effort channel. Sent only by the tests of what a get
+    /// hears of a loss (`tests::dropped`), and compiled where they are.
+    #[cfg(all(feature = "listen", feature = "push", feature = "query"))]
+    SkipBestEffort,
     /// Declare each subscriber and each token named, id and key, as an answer to Interest `ask`, and
     /// end that answer where `whole`.
     #[cfg(all(
@@ -3203,18 +3201,20 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             #[cfg(any(
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event",
-                all(
-                    feature = "push",
-                    feature = "udp-listen",
-                    feature = "query",
-                    feature = "queryable",
-                    feature = "connectivity"
-                )
+                feature = "query"
             ))]
             Command::SkipReliable => {
                 let _ = self.actions.next_outbound_frame_sn(
                     wz_session_core::qos::Priority::DEFAULT,
                     true,
+                    self.actions.negotiated_sn_mask(),
+                );
+            }
+            #[cfg(all(feature = "listen", feature = "push", feature = "query"))]
+            Command::SkipBestEffort => {
+                let _ = self.actions.next_outbound_frame_sn(
+                    wz_session_core::qos::Priority::DEFAULT,
+                    false,
                     self.actions.negotiated_sn_mask(),
                 );
             }
@@ -3912,7 +3912,8 @@ pub(crate) fn facts_of(
 }
 
 /// A batch under which the longest message a session rejoins (`PICO_FRAG_MAX_BYTES`) leaves in a
-/// chain of more frames than a link's ring holds records.
+/// chain of more frames than a link's ring holds records, and which a session's links and its groups
+/// both take as it opens, however long a message the build lets it rejoin.
 #[cfg(all(
     feature = "push",
     any(
@@ -3927,8 +3928,21 @@ pub(crate) fn facts_of(
         )
     )
 ))]
-const SHORT_BATCH: usize =
-    wz_session_core::caps::PICO_FRAG_MAX_BYTES / (wz_session_core::tx_ring::RING_RECORDS + 3);
+const SHORT_BATCH: usize = {
+    let opens = wz_session_core::limits::SessionLimits::defaults();
+    let (link, group) = (
+        opens.pico_unicast_batch_bytes(),
+        opens.pico_multicast_batch_bytes(),
+    );
+    let opens = if group < link { group } else { link };
+    let of_a_chain =
+        wz_session_core::caps::PICO_FRAG_MAX_BYTES / (wz_session_core::tx_ring::RING_RECORDS + 3);
+    if of_a_chain < opens {
+        of_a_chain
+    } else {
+        opens
+    }
+};
 
 /// A payload whose put leaves, under [`SHORT_BATCH`], in more frames than any link's ring holds,
 /// and which the session that hears it rejoins.
@@ -9597,6 +9611,13 @@ mod drop_waits;
 // What the log says of a peer's message the session drops with the link kept.
 #[cfg(feature = "query")]
 mod dropped;
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "declare",
+    wz_peer_progress
+))]
+mod long_callback;
 // A read held between its step of a link's end and its look at the loss, for the tests of a send
 // that takes the face's place there.
 #[cfg(all(

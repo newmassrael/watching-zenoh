@@ -585,9 +585,10 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * where its writes go.
  *
  * Since the same revision, max_links says how many links taken on this endpoint
- * the session holds at once, 1 to 65535; a peer past them is refused at the end
- * of its handshake, as a second link to a node the session holds is, and never
- * was a peer of the session. 0 for the session's limit alone, which holds beside
+ * the session holds at once, 1 to 65535; a peer past them is refused in place
+ * of the answer to its first message, or at the end of its handshake where
+ * another took the last place meanwhile, and never was a peer of the session.
+ * 0 for the session's limit alone, which holds beside
  * every max_links. A link counts from the end of its handshake until it is
  * gone, so a peer that ends none keeps no other out. An endpoint of several
  * addresses counts each address by itself. */
@@ -853,6 +854,12 @@ ZEXT_API void ZEXT_CALL zext_group_options_default(zext_group_options_t *options
  * letters, digits, '_' and '-', the first a letter), with what options states
  * of its group (NULL for nothing stated). A row whose id another row the
  * function added has replaces that row in place, its slot kept.
+ *
+ * In a library with link-settings a group's locator, here, in a document and
+ * in the listen key, may state the buffers of its sockets in bytes:
+ * "#so_rcvbuf=" holds what the group's members send in one burst, and
+ * "#so_sndbuf=" what this node sends. The system holds a size to its own
+ * maximum (net.core.rmem_max on Linux), which the log tells.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL config or locator; Z_EINVAL for a
  * struct_size under the struct, text that is not UTF-8, a locator that names

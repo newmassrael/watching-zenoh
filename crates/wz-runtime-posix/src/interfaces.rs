@@ -90,8 +90,8 @@ pub struct Kept {
 /// An interface a multicast socket leaves by: a scouting window's asker, or a link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MulticastInterface {
-    /// The interface's index, 0 when the system names none, and for an interface named by its
-    /// IPv4 address alone, which is all an IPv4 socket names its interface by.
+    /// The interface's index, 0 when the system names none, and for an interface a locator names by
+    /// its IPv4 address, which is all an IPv4 socket names its interface by.
     pub index: u32,
     /// The interface's first address of the family asked for that is its own.
     pub address: IpAddr,
@@ -939,6 +939,190 @@ pub(crate) enum Standing {
     Moved,
 }
 
+/// An address of an interface as Windows gave it, which one given again is told from: neither the
+/// address nor the interface's index says it, as an adapter set down and up again may have both, and
+/// the memberships taken by the address before are of the one that went. Its interface is told by
+/// its LUID, which stays an adapter's own where the index may change.
+#[cfg(any(windows, all(test, feature = "host-multicast")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GivenAddress {
+    address: IpAddr,
+    /// The interface's `NET_LUID`.
+    interface: u64,
+    /// When the address was given (`CreationTimeStamp`).
+    given_at: i64,
+    /// Whether it was found gone, or its interface without a network, since.
+    was_gone: bool,
+}
+
+/// What Windows says of a [`GivenAddress`] now.
+#[cfg(any(windows, all(test, feature = "host-multicast")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AddressNow {
+    /// Its interface holds it and has a network: when it was given.
+    Held(i64),
+    /// Its interface holds it and has no network, or may not use it yet.
+    Down,
+    /// Its interface holds it no more, or is no more.
+    Gone,
+    /// The system did not say.
+    Unread,
+}
+
+#[cfg(any(windows, all(test, feature = "host-multicast")))]
+impl GivenAddress {
+    /// The address `address` given to the interface `interface` at `given_at`, for a test to state.
+    #[cfg(test)]
+    pub(crate) const fn stated(address: IpAddr, interface: u64, given_at: i64) -> Self {
+        Self {
+            address,
+            interface,
+            given_at,
+            was_gone: false,
+        }
+    }
+
+    /// What became of the interface a link was laid on by this address, of which the system says
+    /// `now`; `list` is what its table of adapters says, read only where the address is gone, as
+    /// only the table tells what the link's name stands for since. One that was gone is another once
+    /// it is back, whatever it is told by.
+    pub(crate) fn stands(&mut self, now: AddressNow, list: impl FnOnce() -> Standing) -> Standing {
+        match now {
+            AddressNow::Unread => Standing::Here,
+            AddressNow::Held(at) if at == self.given_at && !self.was_gone => Standing::Here,
+            AddressNow::Held(_) => Standing::Moved,
+            AddressNow::Down => {
+                self.was_gone = true;
+                Standing::Away
+            }
+            AddressNow::Gone => {
+                self.was_gone = true;
+                match list() {
+                    Standing::Here => Standing::Moved,
+                    told => told,
+                }
+            }
+        }
+    }
+}
+
+/// The address `address` as the interface of index `index` holds it now; `None` where it holds none
+/// that a link may be laid on, or the system does not say.
+#[cfg(all(windows, feature = "host-multicast"))]
+pub(crate) fn given_address(address: IpAddr, index: u32) -> Option<GivenAddress> {
+    if index == 0 {
+        return None;
+    }
+    let row = address_row(address, 0, index).ok()?;
+    // SAFETY: both readings of the LUID are its one 64-bit value.
+    let interface = unsafe { row.InterfaceLuid.Value };
+    let given = GivenAddress {
+        address,
+        interface,
+        given_at: row.CreationTimeStamp,
+        was_gone: false,
+    };
+    matches!(address_now(&given), AddressNow::Held(_)).then_some(given)
+}
+
+/// What the system says of `given` now, asked of its own row and its interface's, each filled where
+/// it lies on this frame: no table is made, and nothing is allocated here.
+#[cfg(all(windows, feature = "host-multicast"))]
+pub(crate) fn address_now(given: &GivenAddress) -> AddressNow {
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND, NO_ERROR};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetIpInterfaceEntry, MIB_IPINTERFACE_ROW,
+    };
+    use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
+    use windows_sys::Win32::Networking::WinSock::{
+        IpDadStateDeprecated, IpDadStatePreferred, AF_INET, AF_INET6,
+    };
+    let refused = |code| match code {
+        ERROR_FILE_NOT_FOUND | ERROR_NOT_FOUND => AddressNow::Gone,
+        _ => AddressNow::Unread,
+    };
+    let row = match address_row(given.address, given.interface, 0) {
+        Ok(row) => row,
+        Err(code) => return refused(code),
+    };
+    if row.DadState != IpDadStatePreferred && row.DadState != IpDadStateDeprecated {
+        return AddressNow::Down;
+    }
+    let mut interface = MIB_IPINTERFACE_ROW {
+        Family: if given.address.is_ipv6() {
+            AF_INET6
+        } else {
+            AF_INET
+        },
+        InterfaceLuid: NET_LUID_LH {
+            Value: given.interface,
+        },
+        ..Default::default()
+    };
+    // SAFETY: the row is this frame's, its family and LUID set as the call asks, and is written for
+    // the call alone.
+    match unsafe { GetIpInterfaceEntry(&mut interface) } {
+        NO_ERROR if interface.Connected => AddressNow::Held(row.CreationTimeStamp),
+        NO_ERROR => AddressNow::Down,
+        code => refused(code),
+    }
+}
+
+/// The system's row of the unicast address `address` of the interface of the LUID `luid`, or of the
+/// index `index` where the LUID is 0 (`GetUnicastIpAddressEntry`), or the code it refused with.
+#[cfg(all(windows, feature = "host-multicast"))]
+fn address_row(
+    address: IpAddr,
+    luid: u64,
+    index: u32,
+) -> Result<windows_sys::Win32::NetworkManagement::IpHelper::MIB_UNICASTIPADDRESS_ROW, u32> {
+    use windows_sys::Win32::Foundation::NO_ERROR;
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetUnicastIpAddressEntry, MIB_UNICASTIPADDRESS_ROW,
+    };
+    use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
+    use windows_sys::Win32::Networking::WinSock::{
+        AF_INET, AF_INET6, IN6_ADDR, IN6_ADDR_0, IN_ADDR, IN_ADDR_0, SOCKADDR_IN, SOCKADDR_IN6,
+        SOCKADDR_INET,
+    };
+    let address = match address {
+        IpAddr::V4(address) => SOCKADDR_INET {
+            Ipv4: SOCKADDR_IN {
+                sin_family: AF_INET,
+                sin_addr: IN_ADDR {
+                    S_un: IN_ADDR_0 {
+                        S_addr: u32::from_ne_bytes(address.octets()),
+                    },
+                },
+                ..Default::default()
+            },
+        },
+        IpAddr::V6(address) => SOCKADDR_INET {
+            Ipv6: SOCKADDR_IN6 {
+                sin6_family: AF_INET6,
+                sin6_addr: IN6_ADDR {
+                    u: IN6_ADDR_0 {
+                        Byte: address.octets(),
+                    },
+                },
+                ..Default::default()
+            },
+        },
+    };
+    let mut row = MIB_UNICASTIPADDRESS_ROW {
+        Address: address,
+        InterfaceLuid: NET_LUID_LH { Value: luid },
+        InterfaceIndex: index,
+        ..Default::default()
+    };
+    // SAFETY: the row is this frame's, its address and interface set as the call asks, and is
+    // written for the call alone.
+    match unsafe { GetUnicastIpAddressEntry(&mut row) } {
+        NO_ERROR => Ok(row),
+        code => Err(code),
+    }
+}
+
 /// What became of the interface of index `index` that a link of the family `v6` names was laid on as
 /// `laid` says. On Linux an interface that stands is asked in a few calls that take no memory and
 /// wait for nothing, and the host's list is read only where it does not.
@@ -1063,8 +1247,8 @@ pub fn link_interface(v6: bool) -> Result<Option<MulticastInterface>, IfaceResol
 
 /// The adapter named `name` (its `AdapterName`, its `FriendlyName` or its `Description`, the names
 /// upstream reads an adapter by), by its first unicast address of the family `v6` names, with the
-/// index an IPv6 group is joined on, read from the adapter table now in one walk of it; an IPv4 one
-/// is named by its address, its index 0. `Ok(None)` for an adapter that holds no address of the
+/// index the family has there, read from the adapter table now in one walk of it: an IPv6 group is
+/// joined on it, and an IPv4 one by the address. `Ok(None)` for an adapter that holds no address of the
 /// family. A name no adapter answers to, and one whose adapters are all down, are refused as on a
 /// POSIX host, where upstream joins by whatever address the table holds
 /// (`commons/zenoh-util/src/net/mod.rs` @
@@ -1313,6 +1497,8 @@ const ADAPTER_RULES: &[AdapterRule] = &[AdapterRule {
 struct Adapter<'a> {
     /// `Ipv6IfIndex`, which is the index upstream gives for an IPv4 address too.
     ipv6_if_index: u32,
+    /// `IfIndex`, the adapter's index as an IPv4 interface.
+    if_index: u32,
     /// Whether `OperStatus` says the adapter can pass packets, which an adapter that is disabled
     /// or has no carrier does not.
     up: bool,
@@ -1371,7 +1557,7 @@ enum AdapterQuestion<'q, 'b> {
         unnamed: &'q mut bool,
     },
     /// The first unicast address of the family `v6` names of the first adapter that answers to
-    /// `name`, is up and holds one, with its `Ipv6IfIndex` for an IPv6 one, and what the walk saw of
+    /// `name`, is up and holds one, with the family's index of it, and what the walk saw of
     /// the adapters of that name.
     FirstOfName {
         name: &'q str,
@@ -1431,7 +1617,11 @@ impl AdapterQuestion<'_, '_> {
                         .iter()
                         .find(of_family)
                         .map(|address| MulticastInterface {
-                            index: if *v6 { adapter.ipv6_if_index } else { 0 },
+                            index: if *v6 {
+                                adapter.ipv6_if_index
+                            } else {
+                                adapter.if_index
+                            },
                             address: *address,
                         });
             }
@@ -1526,6 +1716,8 @@ fn each_adapter(family: u32, visit: &mut dyn FnMut(&Adapter<'_>)) -> bool {
         };
         visit(&Adapter {
             ipv6_if_index: adapter.Ipv6IfIndex,
+            // SAFETY: the union's two readings are its alignment and the length and index in it.
+            if_index: unsafe { adapter.Anonymous1.Anonymous.IfIndex },
             up: adapter.OperStatus == IfOperStatusUp,
             #[cfg(feature = "host-multicast")]
             carries_groups: {
@@ -1681,6 +1873,62 @@ mod tests {
         }
     }
 
+    /// A link laid by an address stands while its interface holds that one, and is to be laid again
+    /// once the address is another: given at another time, of either family, elsewhere by the table,
+    /// or back after it was gone or had no network, though it is told by the same interface, address
+    /// and time. While it is away it is away, and a system that does not say leaves the link. The
+    /// table of adapters is read only where the address is gone. Turned red by a link judged by the
+    /// table alone (`listed_standing`), or by an absence not kept (`GivenAddress::stands`).
+    #[cfg(feature = "host-multicast")]
+    #[test]
+    fn a_link_stands_by_the_address_it_was_laid_by_and_not_by_one_given_again() {
+        use AddressNow::{Down, Gone, Held, Unread};
+        use Standing::{Away, Here, Moved};
+
+        let unread = || panic!("the table is read for an address that is not gone");
+        for own in [ip("10.0.0.5"), ip("fe80::5")] {
+            let laid = GivenAddress::stated(own, 6, 40);
+            let mut stays = laid;
+            for now in [Held(40), Unread, Held(40)] {
+                assert_eq!(stays.stands(now, unread), Here, "{own} {now:?}");
+            }
+            assert_eq!(stays, laid, "nothing was gone");
+            assert_eq!(stays.stands(Held(41), unread), Moved, "{own} given again");
+            for (gone, table) in [(Gone, Away), (Down, Away)] {
+                let mut left = laid;
+                assert_eq!(left.stands(gone, || table), Away, "{own} {gone:?}");
+                assert_eq!(left.stands(Unread, unread), Here, "{own}: not said");
+                assert_eq!(left.stands(Held(40), unread), Moved, "{own} back {gone:?}");
+            }
+            for (table, stands) in [(Away, Away), (Moved, Moved), (Here, Moved)] {
+                let mut left = laid;
+                assert_eq!(left.stands(Gone, || table), stands, "{own} {table:?}");
+            }
+        }
+    }
+
+    /// The host's loopback address is held as it was given for as long as nobody takes it, and an
+    /// address the loopback does not hold, or an interface that is none, is given to no link. Turned
+    /// red by a row or a code read as the system does not write it (`address_row`, `address_now`).
+    #[cfg(all(windows, feature = "host-multicast"))]
+    #[test]
+    fn the_loopbacks_address_is_held_as_it_was_given() {
+        let own = IpAddr::V4(crate::windows::loopback_v4().expect("the host's loopback"));
+        let mut index = [0u32];
+        interface_indices_of_address(own, &mut index).expect("the table of adapters");
+        let given = given_address(own, index[0]).expect("the loopback holds its address");
+        for _ in 0..2 {
+            assert_eq!(address_now(&given), AddressNow::Held(given.given_at));
+        }
+        let elsewhere = ip("192.0.2.1");
+        assert_eq!(given_address(elsewhere, index[0]), None);
+        assert_eq!(given_address(own, 0), None, "no interface was named");
+        let none = GivenAddress::stated(elsewhere, given.interface, given.given_at);
+        assert_eq!(address_now(&none), AddressNow::Gone, "not its address");
+        let nowhere = GivenAddress::stated(own, u64::MAX, given.given_at);
+        assert_eq!(address_now(&nowhere), AddressNow::Gone, "no such interface");
+    }
+
     /// The host's loopback stands as a link was laid on it, by its name, by its address or by
     /// neither, and an address no interface holds is away. Turned red by a question whose request or
     /// answer is laid out as the kernel does not read or write it (`asked::stands`).
@@ -1729,12 +1977,16 @@ mod tests {
         }
     }
 
+    /// How far past a row's IPv6 index its IPv4 one is, so an answer says which of them it read.
+    const V4_INDEX_PAST: u32 = 100;
+
     /// `question` asked of `row`, an adapter that carries groups or not.
     fn ask_row(row: &AdapterRow, carries_groups: bool, question: &mut AdapterQuestion<'_, '_>) {
         let friendly_name: alloc::vec::Vec<u16> = row.names[1].encode_utf16().collect();
         let description: alloc::vec::Vec<u16> = row.names[2].encode_utf16().collect();
         question.visit(&Adapter {
             ipv6_if_index: row.ipv6_if_index,
+            if_index: row.ipv6_if_index + V4_INDEX_PAST,
             up: row.up,
             carries_groups,
             unicast: &row.unicast,
@@ -1857,6 +2109,7 @@ mod tests {
         let unicast = [ip("10.0.0.9")];
         let named = Adapter {
             ipv6_if_index: 9,
+            if_index: 0,
             up: true,
             carries_groups: true,
             unicast: &unicast,
@@ -2595,10 +2848,11 @@ mod tests {
         }
         assert_eq!(
             adapter_of_name(&rows, "Ethernet", false),
-            of(0, "10.0.0.4"),
-            "the first adapter of the name that is up, named by its address alone"
+            of(V4_INDEX_PAST, "10.0.0.4"),
+            "the first adapter of the name that is up, with its IPv4 index"
         );
-        assert_eq!(adapter_of_name(&rows, "{A5}", false), of(0, "10.0.0.5"));
+        let by_its_v4_index = of(V4_INDEX_PAST + 5, "10.0.0.5");
+        assert_eq!(adapter_of_name(&rows, "{A5}", false), by_its_v4_index);
         assert_eq!(
             adapter_of_name(&rows, "{A4}", true),
             Ok(None),
@@ -2761,18 +3015,19 @@ mod adapter_table_tests {
     }
 
     /// Each adapter of this host that is up is found by its `AdapterName`, by its first address of
-    /// each family, the index of one that holds an IPv6 address the one that address finds; a name
-    /// no adapter has is not found. Turned red by a table read for one family, an index of another
-    /// adapter, or a status read wrong.
+    /// each family with the index the family has there, by which the system finds that address's own
+    /// row; the index of one that holds an IPv6 address is the one that address finds, and a name no
+    /// adapter has is not found. Turned red by a table read for one family, an index of the other
+    /// family or of another adapter, or a status read wrong.
     #[test]
     fn an_adapter_of_this_host_is_found_by_its_name() {
-        let mut adapters: Vec<(String, u32, Vec<IpAddr>)> = Vec::new();
+        let mut adapters: Vec<(String, [u32; 2], Vec<IpAddr>)> = Vec::new();
         assert!(
             each_adapter(u32::from(AF_UNSPEC), &mut |adapter| {
                 if adapter.up && !adapter.unicast.is_empty() {
                     adapters.push((
                         String::from_utf8_lossy(adapter.adapter_name).into_owned(),
-                        adapter.ipv6_if_index,
+                        [adapter.if_index, adapter.ipv6_if_index],
                         adapter.unicast.to_vec(),
                     ));
                 }
@@ -2780,21 +3035,27 @@ mod adapter_table_tests {
             "the adapter table is read"
         );
         assert!(!adapters.is_empty(), "the host's loopback is up");
-        for (name, index, unicast) in &adapters {
+        for (name, indices, unicast) in &adapters {
             for v6 in [false, true] {
                 let first = unicast
                     .iter()
                     .find(|address| address.is_ipv6() == v6)
                     .map(|address| MulticastInterface {
-                        index: if v6 { *index } else { 0 },
+                        index: indices[usize::from(v6)],
                         address: *address,
                     });
                 assert_eq!(interface_named(name, v6), Ok(first), "{name}");
+                #[cfg(feature = "host-multicast")]
+                if let Some(MulticastInterface { index, address }) = first {
+                    assert_ne!(index, 0, "{name}: 0 names no interface");
+                    let row = address_row(address, 0, index).map(|_| ());
+                    assert_eq!(row, Ok(()), "{name}: {address} by its index {index}");
+                }
             }
             if let Some(v6) = unicast.iter().find(|address| address.is_ipv6()) {
-                let mut indices = [0u32; 16];
-                let kept = interface_indices_of_address(*v6, &mut indices).expect("the table");
-                assert!(indices[..kept.len].contains(index), "{name} holds {v6}");
+                let mut held = [0u32; 16];
+                let kept = interface_indices_of_address(*v6, &mut held).expect("the table");
+                assert!(held[..kept.len].contains(&indices[1]), "{name} holds {v6}");
             }
         }
         assert_eq!(

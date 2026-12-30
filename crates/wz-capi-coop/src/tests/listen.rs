@@ -559,7 +559,18 @@ fn open_syn(ack: &[u8]) -> Vec<u8> {
 /// The InitAck, whole, a listener answers the InitSyn of a client of zid `zid` ([`init_syn`]) with
 /// on `stream`: the handshake the test holds there is then the test's to end
 /// ([`answer_init_ack`]).
-#[cfg(feature = "link-admission")]
+#[cfg(any(
+    feature = "link-admission",
+    all(
+        wz_rows_late,
+        wz_links_lent,
+        feature = "memory-rows",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        unix
+    )
+))]
 pub(super) fn init_acked(sim: &Sim, stream: &mut SimStream, zid: u8) -> Vec<u8> {
     assert!(
         matches!(stream.write(&init_syn(zid)), Ok(9)),
@@ -579,7 +590,18 @@ pub(super) fn init_acked(sim: &Sim, stream: &mut SimStream, zid: u8) -> Vec<u8> 
 
 /// End the handshake of `stream` from its client's side: the OpenSyn that answers `ack`
 /// ([`open_syn`]).
-#[cfg(feature = "link-admission")]
+#[cfg(any(
+    feature = "link-admission",
+    all(
+        wz_rows_late,
+        wz_links_lent,
+        feature = "memory-rows",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        unix
+    )
+))]
 pub(super) fn answer_init_ack(stream: &mut SimStream, ack: &[u8]) {
     let framed = open_syn(ack);
     assert!(
@@ -589,28 +611,42 @@ pub(super) fn answer_init_ack(stream: &mut SimStream, ack: &[u8]) {
 }
 
 /// Of two peers that dial an address that states one link, the first to end its handshake is the
-/// address's link and the second is refused as it ends its: no watcher of the faces is told of it and
-/// it counts among none, though the session holds room for more. Once the first goes, the next peer
-/// is taken. The CONTROL is an address that states no count, where both come up. Run with one
-/// handshake after the other, and with both under way at once where the build admits two. Turned red
-/// by a handshake that counts as a link (the first refused), a link past the count that
-/// comes up before it is refused (a second `Up` told), or a count kept for a link that went. Run
-/// under each seed of `SEEDS`.
+/// address's link and the second is refused: no watcher of the faces is told of it and it counts among
+/// none, though the session holds room for more. Once the first goes, the next peer is taken. Dialling
+/// once the first is up, the second is refused at its InitSyn; with both handshakes under way at once,
+/// where the build admits two, it has its InitAck before the place goes and is refused as it ends its
+/// own, reading there what `link-refusal` says. The CONTROL is an address that states no count, where both come up. Turned red by a handshake
+/// that counts as a link (the first refused), a link past the count that comes up before it is refused
+/// (a second `Up` told), one refused at one of the two alone, or a count kept for a link that went.
+/// Run under each seed of `SEEDS`.
 #[cfg(all(feature = "link-capacity", feature = "connectivity"))]
 #[test]
 fn a_link_past_the_count_its_address_states_never_comes_up() {
     use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
+    use wz_session_core::policy::LinkRefusal;
     each_seed(|seed| {
-        for (at_once, most) in [(1, Some(1)), (1, None), (2, Some(1)), (2, None)] {
+        for (at_once, most, value) in [
+            (1, Some(1), LinkRefusal::Fin),
+            (1, None, LinkRefusal::Fin),
+            (2, Some(1), LinkRefusal::Fin),
+            (2, Some(1), LinkRefusal::CloseWithReason),
+            (2, None, LinkRefusal::Fin),
+        ] {
             if at_once > wz_session_core::caps::MAX_ACCEPT_PENDING {
                 continue;
             }
             let sim = Sim::new(seed);
-            let (listener, endpoint) = world_listening(&sim, |config| {
-                config.max_faces = 3;
-                config.accept_pending = at_once;
-                config.hold_at_most(most);
-            });
+            let (listener, endpoint) = world_listener_under(
+                &sim,
+                SESSION_HOST,
+                |config| {
+                    config.max_faces = 3;
+                    config.accept_pending = at_once;
+                    config.hold_at_most(most);
+                },
+                |config| refusing(config, value),
+            );
+            let listener = sim.hand(listener);
             let told = Arc::new(wz_host_sync::Mutex::new(Vec::new()));
             let into = told.clone();
             let end: &IpEngine = &listener;
@@ -627,8 +663,12 @@ fn a_link_past_the_count_its_address_states_never_comes_up() {
             let beside = (at_once == 2).then(|| init_acked(&sim, &mut second, 0xc2));
             answer_init_ack(&mut first, &first_ack);
             sim.turns_until("the first link to come up", || listener.faces_up() == 1);
-            let second_ack = beside.unwrap_or_else(|| init_acked(&sim, &mut second, 0xc2));
-            answer_init_ack(&mut second, &second_ack);
+            if most.is_some() && beside.is_none() {
+                second.write(&init_syn(0xc2)).expect("the InitSyn goes");
+            } else {
+                let ack = beside.unwrap_or_else(|| init_acked(&sim, &mut second, 0xc2));
+                answer_init_ack(&mut second, &ack);
+            }
             if most.is_none() {
                 sim.turns_until("CONTROL: the second to come up", || {
                     listener.faces_up() == 2
@@ -640,6 +680,11 @@ fn a_link_past_the_count_its_address_states_never_comes_up() {
             sim.turns_with_time(10, "the link past the count to be refused", || {
                 read_to_end(&second, &mut read)
             });
+            let refusal: &[u8] = match value {
+                LinkRefusal::CloseWithReason => &[2, 0, 0x03, 0x04],
+                LinkRefusal::Fin => &[],
+            };
+            assert_eq!(read, refusal, "{value:?}, {at_once} at once: what it reads");
             sim.turns_to_rest();
             assert_eq!(listener.faces_up(), 1, "the first stands");
             assert_eq!(
@@ -652,6 +697,109 @@ fn a_link_past_the_count_its_address_states_never_comes_up() {
             let _next = world_client(&sim, &endpoint, 5, 0xc3);
             sim.turns_until("the next peer to be taken", || listener.faces_up() == 1);
         }
+    });
+}
+
+/// The link an owner's turn found ended is let go of by the owner's set in that turn, so the owner is
+/// woken for the end once: the set here finds each link it holds ready at every wait, as a host's does
+/// an ended one whose socket a send still keeps open. CONTROL: the set holds the link while it is up,
+/// and the turn gave the face back. Turned red by a turn that only forgets the link its set holds
+/// (`Owned::is_of`): every wait after it ends at once. Run under each seed of `SEEDS`.
+#[cfg(wz_owners)]
+#[test]
+fn an_owner_asks_once_for_a_link_that_ended() {
+    use crate::engine::owners::{Owned, OwnedRun, PooledSession, RowOwner};
+    use wz_runtime_coop::session_drive::{AnySet, ReadySet, WaitOn};
+    use wz_session_core::policy::ConcurrentReads;
+
+    const MEMBER: usize = 0;
+    // No read task was started, so the session's run of them is its first.
+    const RUN: usize = 0;
+    /// The one listened row a link is taken into first.
+    const AT: usize = 0;
+    /// The waits an owner that asks without end is given.
+    const ENOUGH: usize = 8;
+
+    /// The links held, each found ready at every wait.
+    struct AlwaysReady(Mutex<Vec<(WaitOn, usize)>>);
+    impl ReadySet for AlwaysReady {
+        fn hold(&self, on: WaitOn, key: usize, _room: bool) -> bool {
+            let mut held = self.0.lock().unwrap();
+            held.retain(|(of, _)| *of != on);
+            held.push((on, key));
+            true
+        }
+        fn let_go(&self, on: WaitOn) {
+            self.0.lock().unwrap().retain(|(of, _)| *of != on);
+        }
+        fn wake(&self) {}
+        fn wait(&self, keys: &mut [usize], _timeout_ms: u32) -> usize {
+            let held = self.0.lock().unwrap();
+            let found = keys.iter_mut().zip(held.iter());
+            found.map(|(into, (_, key))| *into = *key).count()
+        }
+    }
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| config.max_faces = 3,
+            |config| {
+                let mut policy = crate::engine::resolve_policy(config);
+                policy
+                    .select_concurrent_reads(ConcurrentReads::On)
+                    .expect("a build carrying concurrent-reads admits it on");
+                policy
+            },
+        );
+        let listener = sim.hand(listener);
+        let peer = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("CONTROL: the face up", || listener.faces_up() == 1);
+        sim.turns_to_rest();
+        PooledSession::owners(&*listener).give(AT, RowOwner::new(MEMBER, RUN));
+        let set = AnySet::new(AlwaysReady(Mutex::default()));
+        let mut mine = OwnedRun {
+            faces: vec![Owned {
+                at: AT,
+                on: None,
+                link: 0,
+                room: false,
+                owed: true,
+            }],
+            ..OwnedRun::default()
+        };
+        // A turn, and what the pool does of the faces it gave back (`OwnerPool::leave`).
+        let mut turn = |came: &[usize]| {
+            let pass = PooledSession::own_pass(&*listener, MEMBER, RUN, 0, &mut mine, came, &set);
+            assert!(pass.wait_ms.is_some(), "the run goes on (seed {seed:#x})");
+            mine.faces.retain(|owned| {
+                let gone = pass.gone.holds(owned.at);
+                if let Some(on) = owned.on.filter(|_| gone) {
+                    set.let_go(on);
+                }
+                !gone
+            });
+            mine.faces.len()
+        };
+        let mut keys = [0usize; 2];
+        for _ in 0..2 {
+            assert_eq!(turn(&[]), 1, "CONTROL: the face stays (seed {seed:#x})");
+            assert_eq!(set.wait(&mut keys, 0), 1, "CONTROL: held (seed {seed:#x})");
+        }
+        drop(peer);
+        let mut asked = 0;
+        while asked < ENOUGH {
+            let found = set.wait(&mut keys, 0);
+            if found == 0 {
+                break;
+            }
+            asked += 1;
+            let left = turn(&keys[..found]);
+            assert_eq!(left, 0, "CONTROL: the turn took the end (seed {seed:#x})");
+        }
+        assert_eq!(asked, 1, "seed {seed:#x}: waits the ended link ended");
     });
 }
 
@@ -827,9 +975,11 @@ fn a_link_to_a_node_the_session_holds_is_refused_as_the_link_refusal_policy_says
 /// standing: peers refused one behind another take none. Where the session has no face for it, the peer's
 /// InitSyn comes only once its Close was written, on a host whose reset takes what its peer had not
 /// read, and the Close is read all the same; and where a refused stream takes no byte the refusal is
-/// as short. The CONTROLs are the InitAcks the peers past the other two bounds read first. Turned
-/// red by a refused link left to its peer to end (`refuse_link` of the session core), or a stream
-/// let go of over what came (`refuse_with_reason`). Run under each seed of `SEEDS`.
+/// as short. Past the count of the address the Close comes in place of the InitAck too: a client of
+/// zenoh-pico takes one behind its OpenSyn for an open link, and dials again with no pause. The
+/// CONTROL is the InitAck the second link to the node reads first. Turned red by a refused link left
+/// to its peer to end (`refuse_link` of the session core), a stream let go of over what came
+/// (`refuse_with_reason`), or a full address that answers an InitSyn (`link_arrives`). Run under each seed of `SEEDS`.
 #[cfg(all(
     feature = "connectivity",
     feature = "link-admission",
@@ -887,19 +1037,16 @@ fn a_connection_refused_with_a_reason_is_told_and_over_in_the_turn_that_refuses_
                     let from = sim
                         .dialled_from(host(last), at)
                         .expect("the peer's stream is bound");
-                    let answer = (past != Past::Session).then(|| {
-                        let zid = if past == Past::Node {
-                            0xc1
-                        } else {
-                            0xc0 + last
-                        };
-                        init_acked(&sim, &mut over, zid)
-                    });
+                    let answer = (past == Past::Node).then(|| init_acked(&sim, &mut over, 0xc1));
                     if !takes {
                         sim.withhold_room(from);
                     }
                     match &answer {
                         Some(ack) => answer_init_ack(&mut over, ack),
+                        None if past == Past::Address => {
+                            over.write(&init_syn(0xc0 + last))
+                                .expect("the InitSyn goes");
+                        }
                         None => {
                             let (beside, mut speaks) = (clock.clone(), true);
                             sim.beside_stream_waits(move || beside.advance_us(1_000));
@@ -960,7 +1107,7 @@ fn next_datagram(sim: &Sim, socket: &mut super::sim::SimUdpSocket, what: &str) -
 /// second link to a node held reads the Close there too: a node started again as itself waits for
 /// no more than its old link's end. Either way the refused link holds no place, and the datagram it
 /// was refused at, sent again as a network that carries one twice sends it, is judged anew and
-/// holds none either. The CONTROLs are the InitAcks the peers past the other two bounds read first.
+/// holds none either. The CONTROL is the InitAck the second link to the node reads first.
 /// Turned red by a `fin` refusal for a count that writes on a datagram link (`refuse_link` of the
 /// session core, `close_unplaced`), one that is told neither for a node held nor under
 /// `close-with-reason`, or one that leaves the refused link held. Run under each seed of `SEEDS`.
@@ -979,6 +1126,9 @@ fn a_link_refused_over_datagrams_reads_what_the_link_refusal_policy_says() {
     use wz_session_core::policy::{LinkAdmission, LinkRefusal};
 
     const REFUSED: [u8; 2] = [0x03, 0x04];
+    /// Turns that take a link off the port and read what it said, more than that needs: a world at
+    /// rest may hold a link it has yet to read. The Close of `close-with-reason` shows them enough.
+    const ANSWERED: usize = 16;
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Past {
         Session,
@@ -1026,7 +1176,7 @@ fn a_link_refused_over_datagrams_reads_what_the_link_refusal_policy_says() {
                 SimUdpSocket::bind(SocketAddr::new(host(4), 0)).expect("a socket of the test's");
             let mut said = INIT_SYN_DATAGRAM.to_vec();
             second.send_to(at, &said).expect("the InitSyn goes");
-            if past != Past::Session {
+            if past == Past::Node {
                 let ack = next_datagram(&sim, &mut second, "CONTROL: the listener's InitAck");
                 said = open_syn_datagram(&ack);
                 second.send_to(at, &said).expect("the OpenSyn goes");
@@ -1035,7 +1185,9 @@ fn a_link_refused_over_datagrams_reads_what_the_link_refusal_policy_says() {
                 if sent > 0 {
                     second.send_to(at, &said).expect("the datagram goes again");
                 }
-                sim.turns_to_rest();
+                for _ in 0..ANSWERED {
+                    sim.turn();
+                }
                 let mut read = Vec::new();
                 let mut buf = [0u8; 16];
                 while let Ok(Some(got)) = second.try_recv(&mut buf) {
@@ -1043,7 +1195,7 @@ fn a_link_refused_over_datagrams_reads_what_the_link_refusal_policy_says() {
                 }
                 let says = value == LinkRefusal::CloseWithReason || past == Past::Node;
                 // An OpenSyn sent again comes from an address the port holds no link of.
-                let told: &[[u8; 2]] = if says && (past == Past::Session || sent == 0) {
+                let told: &[[u8; 2]] = if says && (past != Past::Node || sent == 0) {
                     &[REFUSED]
                 } else {
                     &[]

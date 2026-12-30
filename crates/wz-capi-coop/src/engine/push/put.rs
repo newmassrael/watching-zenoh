@@ -7607,6 +7607,13 @@ fn leg_failure(error: SendWireError, fails: bool) -> Option<FanoutError> {
     }
 }
 
+/// Whether a send answered `error` for the message's own length, and for no other of the failures
+/// [`leg_failure`] answers as a message no link could have carried.
+#[cfg(feature = "call-cause")]
+fn past_a_message(error: SendWireError) -> bool {
+    PublishError::from(error) == PublishError::ExceedsCapacity
+}
+
 /// [`leg_failure`] of a send that answered `error` on the link of `actions`. A link that still
 /// takes sends lost the one message and not its writer, as a datagram its stack refused is lost
 /// alone (`wz_session_core::link::LinkDropCause::NoRoom`): the publish was dropped on it
@@ -7621,7 +7628,12 @@ fn leg_failure_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
     let failed = leg_failure(error, actions.fails_unsent())?;
     if failed != FanoutError::LinkLost {
         #[cfg(feature = "call-cause")]
-        crate::engine::room_wait::note_leg(actions, failed);
+        if failed == FanoutError::ExceedsCapacity && !past_a_message(error) {
+            use wz_session_core::link::{LinkCause, LinkCauseKind};
+            actions.note_unsent(LinkCause::new(LinkCauseKind::Other, 0));
+        } else {
+            crate::engine::room_wait::note_leg(actions, failed);
+        }
         return Some(failed);
     }
     if actions.sends_open() {
@@ -7889,6 +7901,23 @@ mod spent_retry_tests {
 #[cfg(test)]
 mod leg_failure_tests {
     //! What a publish's leg answers for each way its send ended.
+    /// A put is told its own length for a message its codec could not write, and for no chain left
+    /// off part-way, which is answered by the same failure. Turned red by either told as the other.
+    #[cfg(feature = "call-cause")]
+    #[test]
+    fn a_put_is_told_its_length_for_that_alone() {
+        use super::{leg_failure, past_a_message, FanoutError, SendWireError};
+        let long = SendWireError::Codec(sce_forge_runtime::codec::CodecError::LengthOutOfRange);
+        for (error, past) in [
+            (long, true),
+            (SendWireError::FragmentTxBudgetExhausted, false),
+        ] {
+            let failed = leg_failure(error, true);
+            assert_eq!(failed, Some(FanoutError::ExceedsCapacity), "{error:?}");
+            assert_eq!(past_a_message(error), past, "{error:?}");
+        }
+    }
+
     use super::{leg_failure, LegFate};
     use wz_session_core::send_wire_error::SendWireError;
 

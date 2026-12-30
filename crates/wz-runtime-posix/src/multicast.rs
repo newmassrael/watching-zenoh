@@ -53,6 +53,8 @@ use wz_session_core::byte_cells::ByteBuf;
 use wz_session_core::group_locator::SendKeys;
 #[cfg(feature = "host-multicast")]
 use wz_session_core::group_locator::{sent_by_own, UdpGroup};
+#[cfg(feature = "stream-socket-buffers")]
+use wz_session_core::locator_grammar::StreamBuffers;
 use wz_session_core::text_out::AddrText;
 
 #[cfg(feature = "host-multicast")]
@@ -98,6 +100,10 @@ pub struct SocketConfig<'a> {
     pub sends: SendKeys,
     /// `#join=<group>` groups, joined beside the locator's own group, each of its family.
     pub extra_joins: &'a [IpAddr],
+    /// `#so_rcvbuf=` and `#so_sndbuf=`: the receive buffer of the joined socket and the send buffer of
+    /// the one the member sends from, in a build that sizes a link's sockets.
+    #[cfg(feature = "stream-socket-buffers")]
+    pub buffers: StreamBuffers,
     /// The `multicast-loopback` policy.
     pub loopback: Loopback,
     /// The `multicast-link-requires-iface` policy: a multicast LINK whose locator resolved to no
@@ -118,6 +124,8 @@ impl<'a> SocketConfig<'a> {
             #[cfg(feature = "multicast-locator-keys")]
             sends: group.sends(),
             extra_joins: group.joins(),
+            #[cfg(feature = "stream-socket-buffers")]
+            buffers: group.buffers(),
             loopback,
             link_requires_iface,
             // No door hands a host group a rule yet, so every word of `#iface=` is a name.
@@ -244,6 +252,9 @@ pub enum PlanError {
     Ttl(u32),
     /// The `multicast-link-requires-iface` policy refuses a link whose locator chose no interface.
     NoInterfaceChosen,
+    /// `#so_rcvbuf=` or `#so_sndbuf=` is stated, and the stack sizes no socket.
+    #[cfg(feature = "stream-socket-buffers")]
+    UnsizedStack,
     /// No step of the rule `#iface=` names found an interface on this host.
     #[cfg(feature = "interface-rule")]
     RuleFoundNone,
@@ -257,6 +268,10 @@ impl PlanError {
     /// Whether the locator is refused so whatever the host becomes: by what its keys state alone,
     /// where the other refusals are of an interface or an address, which may come.
     pub const fn lasts(&self) -> bool {
+        #[cfg(feature = "stream-socket-buffers")]
+        if matches!(self, Self::UnsizedStack) {
+            return true;
+        }
         matches!(
             self,
             Self::IfaceFamily | Self::Join | Self::Bind | Self::Ttl(_) | Self::NoInterfaceChosen
@@ -291,6 +306,10 @@ impl fmt::Display for PlanError {
                 "a multicast link needs an interface its locator chose (#iface=), and this one has \
                  none, so the multicast-link-requires-iface policy refuses it",
             ),
+            #[cfg(feature = "stream-socket-buffers")]
+            Self::UnsizedStack => {
+                f.write_str("#so_rcvbuf= or #so_sndbuf= is stated and the stack sizes no socket")
+            }
             #[cfg(feature = "interface-rule")]
             Self::RuleFoundNone => f.write_str(
                 "#iface= names an interface rule, and no step of it found an interface on this \
@@ -789,6 +808,10 @@ pub struct Stands {
     /// Whether the host's other members observe what the link sends, as its session states it and
     /// no locator does: what the link is laid again under.
     loopback: Loopback,
+    /// The address the group was joined by, as the system gave it, which it is asked of again;
+    /// `None` where the system said nothing of it.
+    #[cfg(any(windows, test))]
+    given: Option<interfaces::GivenAddress>,
 }
 
 /// By what a link's interface was chosen ([`Stands`]).
@@ -815,15 +838,15 @@ impl Stands {
         if own.is_unspecified() {
             return None;
         }
-        let holder = || {
+        let holder_of = |address| {
             let mut first = [0];
-            let kept = interfaces::interface_indices_of_address(own, &mut first).ok()?;
+            let kept = interfaces::interface_indices_of_address(address, &mut first).ok()?;
             first_kept(&first, kept)
         };
+        let holder = || holder_of(own);
         let named = cfg.iface.filter(|iface| !Self::is_no_name(iface, cfg));
         let (index, laid) = match (named, plan.iface) {
-            // A Windows adapter an IPv4 link names has no index, and is told by its address.
-            (Some(_), Some(on)) if on.index != 0 || cfg!(windows) => {
+            (Some(_), Some(on)) if on.index != 0 => {
                 let laid = if own == on.address {
                     Laid::Name
                 } else {
@@ -849,10 +872,22 @@ impl Stands {
                 (index, laid)
             }
         };
+        #[cfg(windows)]
+        let given = {
+            let on = plan.iface.filter(|on| !on.address.is_unspecified());
+            let (index, address) = on.map_or((index, own), |on| (on.index, on.address));
+            let index = Some(index).filter(|&index| index != 0);
+            (index.or_else(|| holder_of(address)))
+                .and_then(|index| interfaces::given_address(address, index))
+        };
         Some(Self {
             index,
             laid,
             loopback: cfg.loopback,
+            #[cfg(windows)]
+            given,
+            #[cfg(all(test, not(windows)))]
+            given: None,
         })
     }
 
@@ -880,7 +915,35 @@ impl Stands {
 
     /// What became of the interface the link stands on, which `iface` names in its locator where
     /// it names one, the link sending from `own`.
-    fn now(self, iface: Option<&str>, own: IpAddr) -> Standing {
+    fn now(&mut self, iface: Option<&str>, own: IpAddr) -> Standing {
+        #[cfg(windows)]
+        let stands = self.by_its_address(interfaces::address_now, |on| on.listed(iface, own));
+        #[cfg(not(windows))]
+        let stands = self.listed(iface, own);
+        stands
+    }
+
+    /// [`Self::now`] by the address the group was joined by, which `now` says what became of;
+    /// `listed` answers for a link that holds none, and what the host's list says for one whose
+    /// address is gone.
+    #[cfg(any(windows, test))]
+    fn by_its_address(
+        &mut self,
+        now: impl FnOnce(&interfaces::GivenAddress) -> interfaces::AddressNow,
+        listed: impl FnOnce(Self) -> Standing,
+    ) -> Standing {
+        let on = *self;
+        match &mut self.given {
+            Some(given) => {
+                let now = now(given);
+                given.stands(now, || listed(on))
+            }
+            None => listed(on),
+        }
+    }
+
+    /// [`Self::now`] by the interface's index and address, as the host lists them.
+    fn listed(self, iface: Option<&str>, own: IpAddr) -> Standing {
         let at = |index, laid| interfaces::standing(index, laid, own.is_ipv6());
         match (self.laid, iface) {
             (Laid::Name, Some(name)) => at(self.index, LaidOn::Name(name, Some(own))),
@@ -896,9 +959,24 @@ impl Stands {
         }
     }
 
+    /// What `now` answers of the link, asked where the host refused it a send, `refused`, or where it
+    /// is asked at each beacon; a link the host is not asked of stands.
+    fn asked(&mut self, refused: bool, now: impl FnOnce(&mut Self) -> Standing) -> Standing {
+        if refused || self.asked_at_a_beacon() {
+            now(self)
+        } else {
+            Standing::Here
+        }
+    }
+
     /// Whether the host is asked of the link's interface with nothing refused: of one its locator
-    /// names, on Linux, which is asked without memory.
-    const fn asked_at_a_beacon(self) -> bool {
+    /// names, on Linux, and on Windows of one joined by an address the system told, each of which
+    /// is asked without memory.
+    const fn asked_at_a_beacon(&self) -> bool {
+        #[cfg(any(windows, test))]
+        if self.given.is_some() {
+            return true;
+        }
         cfg!(target_os = "linux") && matches!(self.laid, Laid::Name | Laid::NameAndAddress(_))
     }
 }
@@ -1207,6 +1285,9 @@ fn lay_link_told<S: MulticastSocket>(
 ) -> Result<LinkSockets<S>, MulticastError<S::Error>> {
     let mut plan = Plan::unpinned(group);
     let hops = plan.link_into(cfg)?;
+    // Read ahead of the joins, so an address given again while they are made is not the link's.
+    #[cfg(feature = "host-multicast")]
+    let stands = stands_on(&plan, cfg);
     // A link's membership is the link, so a refused one ends it.
     let read = joined_on::<S>(&plan, plan.wildcard(port), false, cfg.loopback, told)
         .map_err(MulticastError::Socket)?;
@@ -1215,6 +1296,26 @@ fn lay_link_told<S: MulticastSocket>(
         named => named,
     };
     let write = sent_from::<S>(&plan, cfg.loopback, hops, port).map_err(MulticastError::Socket)?;
+    // Each socket holds what its own direction keeps: the joined one sends nothing, and nothing is
+    // read on the sender.
+    #[cfg(feature = "stream-socket-buffers")]
+    if cfg.buffers != StreamBuffers::NONE {
+        let StreamBuffers { send, receive } = cfg.buffers;
+        size_group_socket(
+            &read.socket,
+            StreamBuffers {
+                send: None,
+                receive,
+            },
+        )?;
+        size_group_socket(
+            &write.socket,
+            StreamBuffers {
+                send,
+                receive: None,
+            },
+        )?;
+    }
     // The link sends on this socket alone, so it alone is marked, as upstream's link marks its own.
     #[cfg(all(feature = "host-multicast", feature = "multicast-locator-keys"))]
     if let Some(dscp) = cfg.sends.dscp {
@@ -1234,8 +1335,22 @@ fn lay_link_told<S: MulticastSocket>(
         #[cfg(feature = "host-multicast")]
         destinations,
         #[cfg(feature = "host-multicast")]
-        stands: stands_on(&plan, cfg),
+        stands,
     })
+}
+
+/// Give `socket` the buffers a group's locator states, refused on a stack that sizes no socket: a key
+/// the locator states is never left unapplied. A host that holds a socket to less tells it
+/// ([`DatagramSocket::size_buffers`]).
+#[cfg(feature = "stream-socket-buffers")]
+fn size_group_socket<S: MulticastSocket>(
+    socket: &S,
+    buffers: StreamBuffers,
+) -> Result<(), MulticastError<S::Error>> {
+    match socket.size_buffers(buffers) {
+        Some(sized) => sized.map_err(MulticastError::Socket),
+        None => Err(PlanError::UnsizedStack.into()),
+    }
 }
 
 /// [`lay_link`]'s two sockets made non-blocking: a send that finds no room returns, which the
@@ -2407,17 +2522,18 @@ wz_runtime_coop::with_heap_link_seams! {
         }
 
         fn look_at_interface(&mut self, look: InterfaceLook<'_>) -> LookedAt {
-            let asked = |on: &Stands| look.refused || on.asked_at_a_beacon();
-            let Some(stands) = self.stands.filter(asked) else {
+            let iface = look.group.and_then(UdpGroup::iface);
+            let own = self.own.ip();
+            let Some(stands) = &mut self.stands else {
                 return LookedAt::Stands;
             };
-            let iface = look.group.and_then(UdpGroup::iface);
-            match stands.now(iface, self.own.ip()) {
+            match stands.asked(look.refused, |on| on.now(iface, own)) {
                 Standing::Here => LookedAt::Stands,
                 Standing::Away => LookedAt::Away,
                 Standing::Moved => {
+                    let loopback = stands.loopback;
                     let group = look.group.filter(|_| look.lays_again);
-                    let laid = group.and_then(|group| self.lay_again(group, stands.loopback));
+                    let laid = group.and_then(|group| self.lay_again(group, loopback));
                     if laid.is_none() {
                         self.carrier.fail();
                     }
@@ -2659,6 +2775,59 @@ mod tests {
     // The tests open concrete sockets, whose datagram methods are the trait's; the code above
     // reaches them through the `MulticastSocket` bound alone.
     use wz_runtime_coop::udp_link::DatagramSocket;
+
+    wz_runtime_coop::with_heap_link_seams! {
+        /// A link joined by an address the system told is asked of at each beacon, with no send
+        /// refused, and is to be joined again where that address is another: at another place by the
+        /// table, given again with the interface's index and the address it had, of either family, or
+        /// back after it was gone though the time it was given is the same. CONTROL: an address held
+        /// as it was given leaves the link, and a link of none is asked of where a send was refused
+        /// alone, by the host's list. Turned red by a link asked of at a refused send alone
+        /// (`Stands::asked_at_a_beacon`) or judged by its index and address (`Stands::listed`).
+        #[test]
+        fn a_link_is_joined_again_wherever_its_address_was_given_again() {
+            use crate::interfaces::AddressNow::{self, Gone, Held};
+            use crate::interfaces::GivenAddress;
+
+            const INDEX: u32 = 6;
+            let v4 = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+            let v6 = IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 5));
+            let on = |given| Stands {
+                index: INDEX,
+                laid: Laid::Name,
+                loopback: Loopback::OsDefault,
+                given,
+            };
+            // What the link is told at a beacon with nothing refused, one after another; the host's
+            // list says `listed` for the same index and address.
+            let told = |own, says: &[AddressNow], listed| {
+                let mut stands = on(Some(GivenAddress::stated(own, 9, 40)));
+                (says.iter())
+                    .map(|&now| stands.asked(false, |on| on.by_its_address(|_| now, |_| listed)))
+                    .collect::<Vec<_>>()
+            };
+            use Standing::{Away, Here, Moved};
+            assert_eq!(told(v4, &[Gone], Moved), [Moved], "another address");
+            for own in [v4, v6] {
+                assert_eq!(told(own, &[Held(41)], Here), [Moved], "{own}: given again");
+                assert_eq!(told(own, &[Gone], Here), [Moved], "{own}: on another adapter");
+                assert_eq!(
+                    told(own, &[Gone, Held(40)], Away),
+                    [Away, Moved],
+                    "{own}: back with the time it had"
+                );
+                assert_eq!(told(own, &[Held(40); 2], Moved), [Here; 2], "CONTROL: held");
+            }
+            let mut untold = on(None);
+            let mut ask = |refused| {
+                let by_list = |_: &GivenAddress| panic!("no address was told");
+                untold.asked(refused, |on| on.by_its_address(by_list, |_| Moved))
+            };
+            let named = if cfg!(target_os = "linux") { Moved } else { Here };
+            assert_eq!(ask(false), named, "CONTROL: a name is asked of on Linux alone");
+            assert_eq!(ask(true), Moved, "CONTROL: by the host's list");
+        }
+    }
 
     const GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 77, 9);
     const GROUP_V6: Ipv6Addr = Ipv6Addr::new(0xff05, 0, 0, 0, 0, 0, 0x7a, 0x7709);
@@ -4191,6 +4360,30 @@ mod tests {
             }
         }
 
+        /// A link whose locator states a buffer is refused for good on a stack that sizes no socket,
+        /// and one that states none (the CONTROL) is laid there. Turned red by a buffer dropped with
+        /// no word.
+        #[cfg(feature = "stream-socket-buffers")]
+        #[test]
+        fn a_stack_that_sizes_no_socket_refuses_a_link_that_states_a_buffer() {
+            let laid = |buffers| {
+                let cfg = SocketConfig {
+                    iface: Some(LOOPBACK_IFACE),
+                    buffers,
+                    ..SocketConfig::default()
+                };
+                lay_link::<NoHost>(IpAddr::V4(GROUP), 7446, &cfg).err()
+            };
+            assert_eq!(laid(StreamBuffers::NONE), None, "CONTROL");
+            for (send, receive) in [(Some(8_192), None), (None, Some(65_536))] {
+                assert_eq!(
+                    laid(StreamBuffers { send, receive }),
+                    Some(MulticastError::Plan(PlanError::UnsizedStack))
+                );
+            }
+            assert!(PlanError::UnsizedStack.lasts());
+        }
+
         /// A node hears the Scouts of an IPv4 group on each interface its config names, the first of
         /// them the one its socket leaves by, and on every interface of the host beside the system's
         /// choice where it names none, a membership refused on one costing the others nothing. An
@@ -4328,6 +4521,50 @@ mod tests {
         link.write
             .send_to(link.group, b"join")
             .expect("a datagram sent to the group");
+    }
+
+    /// A link whose locator states the buffers of its sockets has its joined socket hold the receive
+    /// buffer and its sender the send buffer, read back from the kernel, each other buffer left the
+    /// host's, as both are of a link that states none (the CONTROL). Turned red by a link that opens
+    /// on the host's buffers whatever its locator states.
+    #[cfg(feature = "stream-socket-buffers")]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets on the host's loopback, which the interpreter does not have"
+    )]
+    fn a_links_two_sockets_hold_the_buffers_its_locator_states() {
+        let held = |buffers| {
+            let cfg = SocketConfig {
+                iface: Some(LOOPBACK_IFACE),
+                buffers,
+                ..SocketConfig::default()
+            };
+            let link = lay_link::<PosixUdpSocket>(IpAddr::V4(GROUP), 0, &cfg)
+                .expect("a link on the loopback");
+            [&link.read, &link.write].map(|socket| {
+                [libc::SO_RCVBUF, libc::SO_SNDBUF]
+                    .map(|name| option(socket, libc::SOL_SOCKET, name, -1))
+            })
+        };
+        let host = held(StreamBuffers::NONE);
+        assert!(host.as_flattened().iter().all(|bytes| *bytes > 0));
+        // A Linux host doubles what it is asked for, for the records it charges.
+        let given = |asked: c_int| {
+            if cfg!(any(target_os = "linux", target_os = "android")) {
+                2 * asked
+            } else {
+                asked
+            }
+        };
+        let [[_, read_sends], [write_receives, _]] = host;
+        assert_eq!(
+            held(StreamBuffers {
+                send: Some(16_384),
+                receive: Some(40_960),
+            }),
+            [[given(40_960), read_sends], [write_receives, given(16_384)]]
+        );
     }
 
     /// A link whose group is not one is not joined: the kernel refuses the membership, and the
@@ -4709,6 +4946,49 @@ mod tests {
                 left.open_link(false, Blocks(&mut blocks)),
                 Err(LinkOpenError::Unsupported)
             );
+        }
+
+        /// A link laid again beneath its session, its interface having come back as another, holds the
+        /// buffers its locator states in the two sockets put in the places of the old, as the ones it
+        /// was joined with did. Turned red by a link laid again without what the locator states
+        /// (`SocketConfig::of_group`).
+        #[cfg(all(target_os = "linux", feature = "host-multicast", feature = "stream-socket-buffers"))]
+        #[test]
+        #[cfg_attr(miri, ignore = "the test binds UDP sockets on the host's loopback, which the interpreter does not have")]
+        fn a_link_laid_again_holds_the_buffers_its_locator_states() {
+            use wz_session_core::group_locator::parse_group_locator;
+            use wz_session_core::locator_grammar::PairRule;
+            let text = alloc::format!(
+                "udp/{GROUP}:7474#iface={LOOPBACK_IFACE};so_rcvbuf=40960;so_sndbuf=16384"
+            );
+            let named = parse_group_locator(&text, PairRule::OF_THE_BUILD).expect("a group");
+            let group = named.udp().expect("a udp group");
+            let cfg = SocketConfig::of_group(group, false, Loopback::OsDefault);
+            let link = bind_link::<PosixUdpSocket>(group.group().ip(), group.group().port(), &cfg)
+                .expect("a link on the loopback");
+            let mut stands = link.stands.expect("a link on an interface");
+            // No interface of the host: the loopback is another than the link was laid on.
+            stands.index = u32::MAX;
+            let numbers = [link.read.fd(), link.write.fd()];
+            let GroupHalves { transport: _sends, mut receive } =
+                halves_of(link.read, link.write, group.group(), None);
+            receive.stand_on(Some(stands));
+            let buffers = || {
+                [(numbers[0], libc::SO_RCVBUF), (numbers[1], libc::SO_SNDBUF)]
+                    .map(|(fd, name)| crate::net::buffer_held(fd, name))
+            };
+            // A Linux host doubles what it is asked for, for the records it charges.
+            let stated = [Some(2 * 40_960), Some(2 * 16_384)];
+            assert_eq!(buffers(), stated, "CONTROL: as joined");
+            let was = receive.own;
+            let looked = receive.look_at_interface(InterfaceLook {
+                group: Some(group),
+                refused: true,
+                lays_again: true,
+            });
+            assert!(matches!(looked, LookedAt::LaidAgain(_)), "{looked:?}");
+            assert_ne!(receive.own, was, "a sender of its own port");
+            assert_eq!(buffers(), stated, "as laid again");
         }
 
         /// A buffer the session lent goes back with the receive half made apart from the group, as

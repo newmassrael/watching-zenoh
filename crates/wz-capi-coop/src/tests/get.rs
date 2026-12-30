@@ -2528,7 +2528,7 @@ fn a_third_nodes_value_is_heard_within_a_round_of_a_flooded_gets_calls() {
 /// As the test above, where the program's one thread steps the session: however many replies a frame
 /// carries, a third node's value is heard within a round of the calls of a get two peers flood, and
 /// the get is handed every reply. Turned red by a step that reads its link on past a call that took
-/// long (`DirectSink::judge_step`): 4.8 s for frames of ten replies or more.
+/// long (`Session::step_ends`): 4.8 s for frames of ten replies or more.
 #[cfg(all(
     feature = "listen",
     feature = "push",
@@ -3568,6 +3568,21 @@ pub(super) fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>
     opts: &QueryOptions,
     token: Option<TokenRef>,
 ) -> (Result<usize, Refusal>, &'static Told) {
+    ask_told_of(
+        engine,
+        keyexpr,
+        wz_capi_port::GetOf::Query(opts.ask()),
+        token,
+    )
+}
+
+/// [`ask_told`] of the get `of` states.
+fn ask_told_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &Session<L, C>,
+    keyexpr: &str,
+    of: wz_capi_port::GetOf<'_>,
+    token: Option<TokenRef>,
+) -> (Result<usize, Refusal>, &'static Told) {
     let told: &'static Told = Box::leak(Box::default());
     let context = core::ptr::from_ref(told)
         .cast_mut()
@@ -3576,15 +3591,83 @@ pub(super) fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>
     let callback =
         unsafe { ReplyCallback::raw_told(told_reply, context, Some(told_drop), told_end) };
     let issued = engine.issue_get(
-        &wz_capi_port::GetOrder::plain(
-            keyexpr,
-            &WireKey::literal(),
-            wz_capi_port::GetOf::Query(opts.ask()),
-        ),
+        &wz_capi_port::GetOrder::plain(keyexpr, &WireKey::literal(), of),
         token,
         callback,
     );
     (issued, told)
+}
+
+/// A get a session its program drives makes once its one link is gone asks nobody: the call answers
+/// `Ok(0)` and its callback is told it was answered, as every get that reached nobody is, whatever
+/// target it states and whichever node it names, and a snapshot of tokens as a query. The CONTROL is
+/// the get asked while the link is up, which is not over as its call returns. Turned red by a get
+/// the call takes let go of as one no engine took (`Session::issue_order`).
+#[test]
+fn a_get_on_a_driven_session_whose_link_is_gone_is_told_what_the_call_answers() {
+    use wz_capi_port::{GetOf, GetOutcome};
+    use wz_session_core::query_mode::QueryTarget;
+    use wz_session_core::session_zid::SessionZid;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_begun(sim.config().with(|config| CoopConfig {
+            redial_ms: core::num::NonZeroU64::new(50),
+            ..config
+        }));
+        sim.steps_until(&engine, 0, "the link to come up", || engine.faces_up() == 1);
+        let (issued, told) = ask_told(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(issued, Ok(1), "CONTROL: seed {seed:#x}");
+        assert!(!told.dropped(), "CONTROL: seed {seed:#x}: still asked");
+        router.send(Command::Close);
+        drop(router);
+        sim.steps_until(&engine, 0, "the link to be lost", || {
+            engine.faces_up() == 0 && told.dropped()
+        });
+        assert!(!engine.has_transport(), "CONTROL: seed {seed:#x}");
+
+        let nodes: &[Option<SessionZid>] = if cfg!(feature = "get-to-peer") {
+            &[
+                None,
+                Some(SessionZid::from([super::ROUTER_ZID; 4])),
+                Some(SessionZid::from([0x5a; 4])),
+            ]
+        } else {
+            &[None]
+        };
+        for node in nodes {
+            let check = |what: &str, (issued, told): (Result<usize, Refusal>, &Told)| {
+                assert_eq!(
+                    (issued, told.end(), told.ends(), told.dropped()),
+                    (Ok(0), Some(GetOutcome::Answered), 1, true),
+                    "seed {seed:#x}, {what}, to {node:?}"
+                );
+            };
+            for target in [None, Some(QueryTarget::All), Some(QueryTarget::AllComplete)] {
+                let mut opts = remote_get();
+                opts.target = target;
+                opts.target_peer = *node;
+                check(
+                    &format!("a get of {target:?}"),
+                    ask_told(&engine, "demo/g/a", &opts, None),
+                );
+            }
+            #[cfg(feature = "liveliness-get")]
+            {
+                let of = match node {
+                    Some(node) => GetOf::Tokens {
+                        timeout_ms: 0,
+                        target_peer: Some(*node),
+                    },
+                    None => GetOf::tokens(0),
+                };
+                check("a snapshot", ask_told_of(&engine, "demo/g/a", of, None));
+            }
+        }
+        #[cfg(not(feature = "liveliness-get"))]
+        let _ = GetOf::tokens;
+    });
 }
 
 /// The cooperative engine tells a get's callback how the get ended, once, before its drop: its
