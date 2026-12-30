@@ -5783,6 +5783,42 @@ mod tests {
         );
     }
 
+    /// A message that cuts a kept chain has the one room its link had: it leaves next, at the number
+    /// the chain's next fragment would have had, and the peer is told of the chain's end behind it,
+    /// once there is room again. Turned red by a cut that sends the chain's stop in that room
+    /// (`PlaceState::resume_chain`), behind which the message finds none.
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+    #[test]
+    fn a_message_that_cuts_a_kept_chain_has_the_room_its_link_had() {
+        let conf = waits(0);
+        // The chain's first fragment, and one datagram more.
+        let socket = Socket::with_room(2);
+        let mut place = place(24, false);
+        keep_a_chain(&mut place, &socket, &conf);
+        assert_eq!(
+            push_by(
+                &mut place,
+                &socket,
+                message(true, false),
+                b"other",
+                PushDeadline::spent(false, &conf).of_sender(8)
+            ),
+            Ok(PushOutcome::Pushed)
+        );
+        assert_eq!(socket.seen()[1], frame(true, 1, &[b"other"]));
+        #[cfg(wz_tells_cut)]
+        {
+            assert!(place.tell_cut_end(&socket, Priority::DEFAULT), "no room");
+            socket.room.set(1);
+            assert!(!place.tell_cut_end(&socket, Priority::DEFAULT), "told");
+            assert_eq!(
+                empty_firsts(&socket.seen()),
+                [3],
+                "past the number left out"
+            );
+        }
+    }
+
     /// A sender that holds the room it sends in, behind a chain kept for another, is not refused
     /// the room it was promised: the kept chain gives way, with its stop fragment where the build
     /// carries one, and the message leaves after it; the chain's sender, back, finds nothing kept
