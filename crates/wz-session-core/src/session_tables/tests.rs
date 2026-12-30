@@ -3873,6 +3873,7 @@ fn a_rows_key_is_asked_with_what_its_declaration_read_of_it() {
 /// kind, each key it meets, or its own key where the answer is aggregated; one that asks nothing asks
 /// for none, nor does one that ended. Turned red by an aggregated filter that asks for every key it
 /// meets, or by an id or a kind not read (`SessionTables::asks_peers_for`).
+#[cfg(feature = "keyexpr-wildcard-single")]
 #[test]
 fn a_filter_asks_the_peers_for_what_its_interest_names() {
     use crate::declare::remote::DeclKind::{Queryable, Subscriber};

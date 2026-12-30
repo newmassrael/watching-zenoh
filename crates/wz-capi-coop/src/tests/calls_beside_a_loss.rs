@@ -307,7 +307,9 @@ fn a_publishers_put_waits_for_the_read_that_drops_the_lost_link() {
 
 /// Make `call` on a thread of its own beside the read that finds the peer's Close, in every schedule
 /// of the two: `judge` is handed what each answered, and whether it was handed to its link. The
-/// CONTROL is that some schedules hand it to the link and some to none.
+/// CONTROL is that some schedules hand it to the link and some to none, told by the count the form's
+/// walk keeps of its legs: the places tried where each face has its own, and the marks of the one
+/// holder where the sends share a lock.
 #[cfg(any(wz_send_lock, wz_write_reports))]
 fn beside_the_read<T: Send>(
     call: impl Fn(&IpEngine, Declared) -> T + Sync + Send + 'static,
@@ -318,7 +320,11 @@ fn beside_the_read<T: Send>(
     let counts = seen.clone();
     every_schedule(move |sim| {
         let (router, engine, declared) = session_of(sim, SendWithoutLink::Refuse);
-        let handed = || engine.takes.face_marks.load(Ordering::SeqCst);
+        #[cfg(wz_face_places)]
+        let legs = &engine.takes.place_tries;
+        #[cfg(not(wz_face_places))]
+        let legs = &engine.takes.face_marks;
+        let handed = || legs.load(Ordering::SeqCst);
         let before = handed();
         router.send(Command::Close);
         drop(router);
