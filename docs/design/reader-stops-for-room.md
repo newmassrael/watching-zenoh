@@ -126,7 +126,12 @@ walk reads on, and the face is waited on for its input or its room.
 - A Request that finds every row held by the program's kept queries is not handed to a callback
   but is answered by its Final, so its requester ends with no reply instead of a timeout (ruling
   D1). Refusals are counted. A link's is owed by the rows where they have a place for it
-  (`FinalHolds::keep_end`): beside one it follows or goes before in number, or in a row that came free.
+  (`FinalHolds::keep_end`): beside one near it in number, or in a row that came free. A row that holds no
+  query says how its own ends and, in the two bytes only a held one needs, either how many of those
+  numbered next end alike, up to 65,535, or how each of the next eight ends: whole, cut, asked of no
+  queryable, or not a query of the link (`FinalHold::past`). While a Final is owed the last free row is
+  no query's: it is left to those refused, whose Finals share it as they follow one another
+  (`FinalHolds::admits_query`), so a table of 1,024 answers 1,023 queries at once then.
   Where they have none it waits in one place of the face it came by, named by the
   link's generation, so one sent after the place came to hold another session is let go of and
   counted stale. A face's read once stopped at the first answer it owed, so one place a face was
@@ -362,13 +367,16 @@ and the fragments before it in their chain, and it is handed whole
 in its turn. Only a Request is left for the link's room, known by the first byte of its chain, so the read of the
 peer's answers goes on past one of any length. zenoh waits in the same place, its receive task in
 the send of the answer before the Request (section 2), and its requester is answered late and not
-with nothing. The store holds each kept Request with its face's link (`FaceGate::link`), and one
-of a link that went is let go of undispatched and counted stale.
+with nothing. The store holds each kept Request with its face's link (`FaceGate::link`). Those kept as the link's own
+read finds its session over are handed first, in the order they came, and then the program is told that
+the link went: their answers have nowhere to go, so none waits and none is owed an end
+(`DirectSink::hand_kept`). One of a link let go of in another way, a session closed by its program
+or a link another one of its peer took the place of, is let go of undispatched and counted stale.
 
 A link's Request is refused only for want of a row, as it is dispatched, and only a Request its
 link owes nothing before is dispatched. The refused one's Final is owed by the rows, and the read goes
-on. Where they have no place for it, the program keeping every row, or the Finals in them standing
-apart from each other in number, it waits in the send place, makes the link owe and
+on. Where they have no place for it, the program keeping every row, or the Finals in every row more than
+eight apart from each other in number, it waits in the send place, makes the link owe and
 stops its read until it is sent or a row takes it, so a link's send place keeps one refused Final at most
 (`LINK_REFUSED_FINALS`, tied to `REFUSED_FINALS` by a constant assertion); the place's overflow
 is unreachable for a link (a debug assertion, and a count where it is not built). Nothing on the link
@@ -376,7 +384,8 @@ tells of a row that comes free, so past the wait for room the link is looked at 
 `session_drive::LOOK_US` (`Session::owed_until`). The lease of a link so stopped is judged as any
 stopped read's is (section 4, "The expiry"): a peer that lives keeps it. The tests are
 `tests::queryable::stopped_peer::queries_behind_more_ends_than_the_rows_hold_are_handed_and_each_ends`,
-`a_query_behind_ends_that_do_not_follow_one_another_still_ends` and
+`a_query_behind_ends_that_do_not_follow_one_another_still_ends`,
+`a_read_goes_on_over_ends_of_every_kind` and
 `queries_wait_unread_only_while_the_program_keeps_every_row`. A group's read
 never stops for room: it keeps `OWED_FINALS` of them and its congestion drops past them, as it
 drops a reply.
