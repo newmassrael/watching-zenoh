@@ -187,6 +187,8 @@ pub(crate) struct Script {
     behind: Mutex<Vec<SessionZid>>,
     /// Whether a peer of the session is still telling what it declares.
     telling: AtomicBool,
+    /// The nodes that gave all of their answer to each get that is out.
+    answered: Mutex<Vec<SessionZid>>,
     /// Whether each cancellation of an owner's gets was asked to wait, in order.
     cancels: Mutex<Vec<bool>>,
     /// What was declared and retracted, in order.
@@ -925,6 +927,11 @@ impl wz_capi_port::SessionApi for Script {
             None if later || self.opens.load(Ordering::SeqCst) => NextNode::Awaited,
             None => NextNode::Over,
         }
+    }
+
+    fn node_answered(&self, _: wz_capi_port::GetsOwner, node: &[u8], _: u32) -> bool {
+        let answered = self.answered.lock().unwrap();
+        answered.iter().any(|one| one.as_slice() == node)
     }
 
     fn links_moved(&self) -> u64 {
@@ -5358,6 +5365,61 @@ fn a_publisher_asked_for_a_hole_waits_for_every_history_too() {
     script.end_leg(2, 0);
     assert_eq!(*delivered.lock().unwrap(), [14, 15]);
     assert!(misses.lock().unwrap().is_empty());
+}
+
+/// A publisher's node that gave all of its answer ends the wait of its own publishers, numbered or not,
+/// while another node's answer to the same get is out: what they kept and put goes on, and one of them
+/// whose token stood and that brought nothing is asked by itself. The CONTROL is another node's answer,
+/// which ends none of it. Turned red by a wait that ends with the get.
+#[test]
+fn a_node_heard_whole_ends_its_own_publishers_wait() {
+    let [other, own] = [0x0C, 0x02].map(|zid| SessionZid::new(&[zid]).unwrap());
+    for numbered in [true, false] {
+        let script = Script::new(1);
+        let (_subscriber, delivered, misses) = told_of_room(&script);
+        let of = |at: u32| {
+            let mut sample = sample(at, at as u8);
+            if !numbered {
+                sample.source_info = None;
+                let time = u64::from(at) << 32;
+                sample.timestamp = wz_session_core::sample::TimestampHint::new(time, &[0x02]);
+            }
+            sample
+        };
+        script.callback(0)(&of(5).record());
+        let gets = script.get_count();
+        if numbered {
+            assert_eq!(gets, 2, "CONTROL: what came before it");
+            script.end_leg(1, 0);
+        }
+        script.answered.lock().unwrap().push(other);
+        tell_room(&script, false);
+        assert!(delivered.lock().unwrap().is_empty(), "another's answer");
+        script.answered.lock().unwrap().push(own);
+        tell_room(&script, false);
+        assert_eq!(*delivered.lock().unwrap(), [5], "numbered {numbered}");
+        script.callback(0)(&of(6).record());
+        assert_eq!(*delivered.lock().unwrap(), [5, 6], "nothing holds it");
+        assert_eq!(script.get_count(), gets);
+        script.end_leg(0, 0);
+        assert_eq!(*delivered.lock().unwrap(), [5, 6], "once");
+        assert!(misses.lock().unwrap().is_empty());
+    }
+
+    let script = Script::new(1);
+    let (_subscriber, delivered, _) = told_of_room(&script);
+    token_stood(
+        &script,
+        &format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+    );
+    assert_eq!(script.get_count(), 1, "CONTROL: it waits for every history");
+    script.answered.lock().unwrap().push(own);
+    tell_room(&script, false);
+    let own = crate::advanced_ke::recovery_get_ke("demo/data", &publisher_hex(), 7);
+    assert_eq!(keys_asked(&script)[1..], [own]);
+    script.reply(1, 0, &reply(4, 14));
+    script.end_leg(1, 0);
+    assert_eq!(*delivered.lock().unwrap(), [14]);
 }
 
 /// A source's job whose start its engine refuses is not taken as started: the next history end
