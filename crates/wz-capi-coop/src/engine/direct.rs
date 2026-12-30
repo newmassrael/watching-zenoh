@@ -329,11 +329,49 @@ struct GroupLegs<'a> {
     reached: Option<super::filter_scope::GroupPlaces>,
     /// The one wait of a put that may be dropped.
     drops: Drops<'a>,
-    #[cfg(wz_send_waits)]
-    wait: &'a super::room_wait::SendWait,
     /// The name of its sends (`Session::chain_sender`).
     #[cfg(wz_send_waits)]
     sender: u64,
+}
+
+/// Which pass of a put over its groups one is, and where it says what became of its legs.
+#[cfg(all(wz_face_places, wz_send_waits, feature = "group"))]
+#[derive(Clone, Copy)]
+enum GroupsPass<'a> {
+    /// The first, made with no wait: it keeps how many fragments left of the furthest chain a group
+    /// keeps for the put, `None` where none does.
+    First(&'a core::cell::Cell<Option<usize>>),
+    /// One of the put's wait, to the groups named, or to every one.
+    Waits(&'a super::room_wait::SendWait, Option<&'a super::Again>),
+}
+
+#[cfg(all(wz_face_places, wz_send_waits, feature = "group"))]
+impl<'a> GroupsPass<'a> {
+    /// The groups the pass is made to again, `None` on the first.
+    #[inline(always)]
+    fn again(self) -> Option<&'a super::Again> {
+        match self {
+            Self::First(_) => None,
+            Self::Waits(_, again) => again,
+        }
+    }
+
+    /// A group had no room for the put, and keeps a chain of it (`SendWait::kept`).
+    #[inline(always)]
+    fn kept(self, before: Option<usize>, after: Option<usize>) {
+        match self {
+            Self::First(chain) => chain.set(chain.get().max(after)),
+            Self::Waits(wait, _) => wait.kept(before, after),
+        }
+    }
+
+    /// A group's leg came to `leg`, which the first pass answers by what all of them came to.
+    #[inline(always)]
+    fn settled(self, leg: &GroupsSent) {
+        if let Self::Waits(wait, _) = self {
+            leg.settle(wait);
+        }
+    }
 }
 
 /// What a put's legs on its groups leave to the legs beside them (`Session::put_on_group_rows`).
@@ -373,6 +411,8 @@ impl GroupsLeft {
 ))]
 pub(super) struct GroupsBehind<'a> {
     legs: GroupLegs<'a>,
+    /// The links' wait.
+    wait: &'a super::room_wait::SendWait,
     /// Those that had no room for the first pass.
     pub(super) found: DroppedOn,
     /// What the groups came to.
@@ -401,9 +441,9 @@ impl<'a> GroupsBehind<'a> {
                 put,
                 reached,
                 drops: None,
-                wait,
                 sender: left.sender,
             },
+            wait,
             found: left.refused,
             sent,
             refused: DroppedOn::none(0),
@@ -28324,20 +28364,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> GroupsSent {
         let refused = &mut left.refused;
         #[cfg(wz_send_waits)]
-        let (wait, sender) = (
-            super::room_wait::SendWait::of(droppable).carrying(put.payload.len()),
-            self.chain_sender(),
-        );
-        #[cfg(wz_send_waits)]
-        let (began, ask) = (wait.began(), RoomAsk::Tries);
+        let (sender, ask) = (self.chain_sender(), RoomAsk::Tries);
         #[cfg(not(wz_send_waits))]
-        let (began, ask) = (&DropWait::new(), RoomAsk::Waits);
+        let ask = RoomAsk::Waits;
+        // The rest of the wait is made once a group had no room (`Self::groups_until_room`), so none of
+        // it lies under a send.
+        let began = DropWait::carrying(put.payload.len());
+        #[cfg(wz_send_waits)]
+        let chain = core::cell::Cell::new(None);
         let legs = GroupLegs {
             put,
             reached,
-            drops: droppable.then_some(began),
-            #[cfg(wz_send_waits)]
-            wait: &wait,
+            drops: droppable.then_some(&began),
             #[cfg(wz_send_waits)]
             sender,
         };
@@ -28349,7 +28387,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &legs,
             ask,
             #[cfg(wz_send_waits)]
-            None,
+            GroupsPass::First(&chain),
             GroupsSent::NONE,
             refused,
             #[cfg(wz_send_waits)]
@@ -28366,7 +28404,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return sent;
             }
             let found = core::mem::replace(refused, DroppedOn::none(0));
-            return self.groups_until_room(&legs, sent, &found, refused);
+            return self.groups_until_room(&legs, sent, chain.get(), &found, refused);
         }
         sent
     }
@@ -28378,10 +28416,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn groups_in_a_callback(&self, legs: &GroupLegs<'_>, refused: &mut DroppedOn) -> GroupsSent {
         let mut behind = DroppedOn::none(0);
-        let first = GroupsSent::NONE;
-        let sent = self.groups_again(legs, RoomAsk::Spent, None, first, &mut behind, refused);
+        let chain = core::cell::Cell::new(None);
+        let (pass, first) = (GroupsPass::First(&chain), GroupsSent::NONE);
+        let sent = self.groups_again(legs, RoomAsk::Spent, pass, first, &mut behind, refused);
         if !behind.is_empty() {
-            return self.groups_until_room(legs, sent, &behind, refused);
+            return self.groups_until_room(legs, sent, chain.get(), &behind, refused);
         }
         self.count_groups_refused(sent.took, refused);
         sent
@@ -28467,9 +28506,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         legs: &GroupLegs<'_>,
         first: GroupsSent,
+        chain: Option<usize>,
         found: &DroppedOn,
         refused: &mut DroppedOn,
     ) -> GroupsSent {
+        let wait = &super::room_wait::SendWait::of(legs.drops.is_some())
+            .carrying(legs.put.payload.len())
+            .after_first(legs.drops, first.took, chain);
         // The set is numbered at the table's mark, which the first pass reads no lock for.
         let mark = self.rooms.mark();
         let mut no_room = DroppedOn::none(mark);
@@ -28482,14 +28525,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let last = super::Again::outside_the_lines(no_room, true);
             let mut left = DroppedOn::none(mark);
             let ask = RoomAsk::Spent;
-            let sent = self.groups_again(legs, ask, Some(&last), first, &mut left, refused);
+            let pass = GroupsPass::Waits(wait, Some(&last));
+            let sent = self.groups_again(legs, ask, pass, first, &mut left, refused);
             self.count_groups_refused(sent.took, refused);
             return sent;
         }
         let mut kept = first;
         let mut sent = self.until_room(
             mark,
-            legs.wait,
+            wait,
             (first, no_room),
             super::room_wait::EachPass::new(&mut |spent, again, no_room| {
                 let ask = if spent {
@@ -28497,13 +28541,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 } else {
                     RoomAsk::Tries
                 };
-                kept = self.groups_again(legs, ask, again, kept, no_room, refused);
+                let pass = GroupsPass::Waits(wait, again);
+                kept = self.groups_again(legs, ask, pass, kept, no_room, refused);
                 kept
             }),
             |sent, _| sent,
         );
         self.count_groups_refused(sent.took, refused);
-        if legs.wait.lost() {
+        if wait.lost() {
             sent.and_row(GroupsSent::row(Err(FanoutError::LinkLost), false));
         }
         sent
@@ -28530,7 +28575,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             RoomAsk::Tries
         };
         let (legs, sent) = (&groups.legs, groups.sent);
-        groups.sent = self.groups_again(legs, ask, Some(again), sent, no_room, &mut groups.refused);
+        let pass = GroupsPass::Waits(groups.wait, Some(again));
+        groups.sent = self.groups_again(legs, ask, pass, sent, no_room, &mut groups.refused);
     }
 
     /// A pass of `legs` after the first, as `Self::group_pass` makes it.
@@ -28541,15 +28587,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         legs: &GroupLegs<'_>,
         ask: RoomAsk,
-        again: Option<&super::Again>,
+        pass: GroupsPass<'_>,
         sent: GroupsSent,
         no_room: &mut DroppedOn,
         refused: &mut DroppedOn,
     ) -> GroupsSent {
-        self.group_pass(legs, ask, again, sent, no_room, Some(refused))
+        self.group_pass(legs, ask, pass, sent, no_room, Some(refused))
     }
 
-    /// One pass of `legs` over the groups' rows, those of `again` after the first, each group's room
+    /// One pass of `legs` over the groups' rows, those `pass` names after the first, each group's room
     /// asked for as `ask` says: what they came to beside `sent`, what those of the passes before it
     /// did, in `no_room` the places that had none, and in `refused`, for a pass that asks with the wait
     /// spent, those that refused a put that may not be dropped (`GroupsSent::is_refused`). Under each hold of a row's send place the put
@@ -28565,7 +28611,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         legs: &GroupLegs<'_>,
         ask: RoomAsk,
-        #[cfg(wz_send_waits)] again: Option<&super::Again>,
+        #[cfg(wz_send_waits)] pass: GroupsPass<'_>,
         mut sent: GroupsSent,
         no_room: &mut DroppedOn,
         #[cfg(wz_send_waits)] mut refused: Option<&mut DroppedOn>,
@@ -28576,6 +28622,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // look at a row's kind.
         #[cfg(not(feature = "multicast-beside-unicast"))]
         let rows = core::iter::once((super::GROUP_PLACE, self.direct.get(super::GROUP_PLACE)));
+        #[cfg(wz_send_waits)]
+        let again = pass.again();
         #[cfg(wz_send_waits)]
         let drops = legs.drops.filter(|_| again.is_none());
         #[cfg(not(wz_send_waits))]
@@ -28605,7 +28653,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         None => None,
                         Some(group) => {
                             #[cfg(wz_send_waits)]
-                            let leg = self.group_leg(group, at, legs, ask, again);
+                            let leg = self.group_leg(group, at, legs, ask, pass);
                             #[cfg(not(wz_send_waits))]
                             let leg = self.group_leg_held(group, at, legs.put, ask);
                             if leg.is_none() {
@@ -28626,7 +28674,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     refused.insert(at);
                 }
                 #[cfg(wz_send_waits)]
-                leg.settle(legs.wait);
+                pass.settled(&leg);
                 sent.and_row(leg);
             }
         }
@@ -28645,9 +28693,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: usize,
         legs: &GroupLegs<'_>,
         ask: RoomAsk,
-        again: Option<&super::Again>,
+        pass: GroupsPass<'_>,
     ) -> Option<GroupsSent> {
-        let sender = legs.sender;
+        let (sender, again) = (legs.sender, pass.again());
         if self.passes_over_owing(at, again, || false, || group.keeps_chain_for(sender)) {
             return None;
         }
@@ -28660,7 +28708,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             group.put_waits(before, sent.is_none());
         }
         if sent.is_none() {
-            legs.wait.kept(kept, group.kept_chain_sent(sender));
+            pass.kept(kept, group.kept_chain_sent(sender));
         }
         sent
     }

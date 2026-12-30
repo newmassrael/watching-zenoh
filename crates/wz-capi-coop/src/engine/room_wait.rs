@@ -287,6 +287,19 @@ impl DropWait {
         }
     }
 
+    /// [`Self::new`] of a message that carries `bytes` ([`SendWait::carrying`]).
+    #[cfg(any(wz_drop_marks, all(wz_face_places, feature = "group")))]
+    #[inline(always)]
+    pub(super) fn carrying(bytes: usize) -> Self {
+        #[cfg(not(wz_drop_marks))]
+        let _ = bytes;
+        Self {
+            #[cfg(wz_drop_marks)]
+            bytes: u32::try_from(bytes).unwrap_or(u32::MAX),
+            ..Self::new()
+        }
+    }
+
     /// What is left of `whole_us` at `now_us`, the wait begun now where it had not.
     #[cfg(wz_behind_waiters)]
     pub(super) fn left_us(&self, whole_us: u64, now_us: u64) -> u64 {
@@ -517,12 +530,24 @@ impl SendWait {
         let _ = bytes;
         Self {
             #[cfg(wz_drop_marks)]
-            began: DropWait {
-                bytes: u32::try_from(bytes).unwrap_or(u32::MAX),
-                ..self.began
-            },
+            began: DropWait::carrying(bytes),
             ..self
         }
+    }
+
+    /// The wait of a put its groups had no room for on a first pass made with no wait: `began` is that
+    /// pass's own where the put may be dropped, `took` says whether a group took the put, and `chain`
+    /// how many fragments left of the furthest chain a group keeps for it, `None` where none does.
+    #[cfg(all(wz_face_places, wz_send_waits, feature = "group"))]
+    pub(super) fn after_first(self, began: Drops<'_>, took: bool, chain: Option<usize>) -> Self {
+        if let Some(began) = began {
+            self.began.began_us.set(began.began_us.get());
+        }
+        if took {
+            self.answered(LegFate::Took, None, || None);
+        }
+        self.kept(None, chain);
+        self
     }
 
     /// The wait of what the session asks, which a link with no room for it loses though no other took
