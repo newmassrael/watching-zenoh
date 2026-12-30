@@ -83,10 +83,22 @@ unsafe fn key() -> z_view_keyexpr_t {
     key
 }
 
-/// A session of `world` in the group over `streams`.
-unsafe fn member(world: &World, streams: &std::sync::Arc<Streams>) -> Node {
+/// A session of `world` in the group over `streams`, which tells its declarations at a pace where
+/// `paced`.
+unsafe fn member(world: &World, streams: &std::sync::Arc<Streams>, paced: bool) -> Node {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
+    #[cfg(feature = "config-policy")]
+    if paced {
+        let on = wz_capi_pico::config_policy::zext_config_set_policy(
+            z_config_loan_mut(&mut cfg),
+            c"declaration-sync-pacing".as_ptr(),
+            c"on".as_ptr(),
+        );
+        assert_eq!(on, Z_OK);
+    }
+    #[cfg(not(feature = "config-policy"))]
+    assert!(!paced, "no build without the policies paces a session");
     streams
         .open_with(world, &mut cfg, &[(Z_CONFIG_LISTEN_KEY, GROUP)])
         .expect("a member opens")
@@ -141,27 +153,26 @@ unsafe fn late(node: &Node, told: &Told) -> ze_owned_advanced_subscriber_t {
     subscriber
 }
 
-/// The history a late member asks a group for leaves its cache with as many values in each datagram
-/// as it holds, every value once and in order, and is handed to the subscriber whole. Turned red by a
-/// cache whose every answer is a datagram of its own on a group, by a run of answers that skips one
-/// or says one twice, and by one past what a datagram holds, which would leave in pieces.
-#[test]
-fn a_late_members_history_fills_the_datagrams_it_leaves_in() {
+/// What the cache of a member in the group left in, asked for its history by a member that came late,
+/// each datagram's values in order, and what the asker's subscriber was told. The asker's stack keeps
+/// `keeps` bytes its session has not read yet, as a socket does, and loses what comes past them. The
+/// cache's session tells its declarations at a pace where `paced` (`declaration-sync-pacing`), a burst
+/// of the default limit in each millisecond.
+fn asked_late(paced: bool, keeps: usize) -> (Vec<Vec<usize>>, Vec<usize>) {
     let _program = crate::programs::admit();
     let told = Told::default();
     let world = World::new();
     let streams = Streams::new();
-    // The member's stack keeps what its session has not read yet, as a socket does.
-    streams.keep_refused(KEPT * 1_024);
+    streams.keep_refused(keeps);
     // SAFETY: each handle is made here and let go of once; `told` outlives the subscriber.
-    unsafe {
+    let answers = unsafe {
         let serving = streams.next_session();
         streams.record_next();
-        let holds = member(&world, &streams);
+        let holds = member(&world, &streams, paced);
         let mut publisher = full_cache(&holds);
         world.for_ms(100);
         let live = streams.sent_by(serving).len();
-        let asks = member(&world, &streams);
+        let asks = member(&world, &streams, false);
         world.until("the members to meet", || {
             [&holds, &asks]
                 .iter()
@@ -171,15 +182,8 @@ fn a_late_members_history_fills_the_datagrams_it_leaves_in() {
         world.for_ms(5_000);
 
         let sent = streams.sent_by(serving);
-        let answers: Vec<_> = sent[live..].iter().map(|sent| values_in(sent)).collect();
-        let datagrams = answers.iter().filter(|values| !values.is_empty()).count();
-        let whole: Vec<usize> = (0..KEPT).collect();
-        assert_eq!(answers.concat(), whole, "sent in {datagrams} datagrams");
-        assert_eq!(*told.lock().unwrap(), whole, "heard");
-        assert!(
-            datagrams * EACH_DATAGRAM <= KEPT,
-            "{KEPT} values left in {datagrams} datagrams"
-        );
+        let answers = sent[live..].iter().map(|sent| values_in(sent));
+        let answers = answers.filter(|values| !values.is_empty()).collect();
 
         let retracted =
             ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber));
@@ -188,5 +192,48 @@ fn a_late_members_history_fills_the_datagrams_it_leaves_in() {
         assert_eq!(retracted, Z_OK);
         world.close(asks);
         world.close(holds);
-    }
+        answers
+    };
+    let heard = told.lock().unwrap().clone();
+    (answers, heard)
+}
+
+/// Every value, in the order put.
+fn whole() -> Vec<usize> {
+    (0..KEPT).collect()
+}
+
+/// The history a late member asks a group for leaves its cache with as many values in each datagram
+/// as it holds, every value once and in order, and is handed to the subscriber whole. Turned red by a
+/// cache whose every answer is a datagram of its own on a group, by a run of answers that skips one
+/// or says one twice, and by one past what a datagram holds, which would leave in pieces.
+#[test]
+fn a_late_members_history_fills_the_datagrams_it_leaves_in() {
+    let (answers, heard) = asked_late(false, KEPT * 1_024);
+    assert_eq!(answers.concat(), whole());
+    assert_eq!(heard, whole());
+    let datagrams = answers.len();
+    assert!(
+        datagrams * EACH_DATAGRAM <= KEPT,
+        "{KEPT} values left in {datagrams} datagrams"
+    );
+}
+
+/// A cache whose session tells its declarations at a pace answers a group at it too: no more values
+/// than the burst leave in an instant, so a late member whose socket holds a small part of the history,
+/// which its asker cannot tell the cache, hears all of it, every value once and in order. CONTROL: with
+/// no pace the same socket loses some. Turned red by an answer to a group that knows no turn, by one
+/// whose maker is not told to come back once its turn came, and by a rest that is passed over.
+#[cfg(feature = "config-policy")]
+#[test]
+fn a_late_members_history_leaves_at_the_sessions_pace() {
+    const SOCKET: usize = 4 * 1_500;
+    let (_, heard) = asked_late(false, SOCKET);
+    assert!(heard.len() < KEPT, "CONTROL: {} heard", heard.len());
+
+    let (answers, heard) = asked_late(true, SOCKET);
+    let burst = wz_session_core::caps::DECLARATION_SYNC_BURST_MESSAGES;
+    assert!(answers.iter().all(|values| values.len() <= burst));
+    assert_eq!(answers.concat(), whole());
+    assert_eq!(heard, whole());
 }

@@ -182,6 +182,15 @@ next says so with each reply (`AnswerParts::after`), and a group sends as many o
 datagram as its batch takes (`GroupTx::replies`): a replay cache's history leaves so. A link ignores
 it, as its stack joins what it is sent.
 
+An answer longer than a member's socket holds is lost past it, however few datagrams it leaves in. A
+session that tells its declarations at a pace (`declaration-sync-pacing`) sends such a maker's answer
+to a group at the same one: each reply takes the place of a declaration in the turn
+(`Replays::replies_left`), and one past the turn is refused as one the socket had no room for. Its
+maker's ask for the room (`Session::after_answer`) is then an ask for the next turn
+(`Session::waits_its_turn`): the group's step is due as it comes, and its maker goes on. The state is
+the one a link's answered Interests keep their turn in, at the group's place of the faces' table. With
+no pace the maker is told of no turn, and what the group's own socket has no room for is passed over.
+
 ### The expiry
 
 A face keeps since when its link's peer takes nothing of what it was sent (`DirectWords::progress`),
