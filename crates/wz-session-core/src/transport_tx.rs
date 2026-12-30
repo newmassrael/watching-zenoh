@@ -2604,7 +2604,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // A build that sends no network message opens no frame.
         #[cfg(wz_data_send)]
         {
-            batch.place.flush(&LinkWire::new(self))
+            // A link's place keeps what its link cannot begin, and waits for none under its lock.
+            batch.place.flush(&LinkWire::new(self), 0)
         }
         #[cfg(not(wz_data_send))]
         {
