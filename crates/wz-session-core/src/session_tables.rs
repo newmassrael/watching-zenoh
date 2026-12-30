@@ -10651,7 +10651,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// entity.
     pub fn release_entity(&mut self, row: DeclaredRow) -> Option<TakenRow<F>> {
         row.table.listener()?;
-        let handle = SubscriberHandle::from_bits(row.row)?;
+        self.release_retired(SubscriberHandle::from_bits(row.row)?)
+    }
+
+    /// The work of [`Self::release_entity`] and [`Self::release_entity_over`], on the row `handle`
+    /// names.
+    // Out of line: the row moves out of its slot in this one body, however it was named.
+    #[inline(never)]
+    fn release_retired(&mut self, handle: SubscriberHandle) -> Option<TakenRow<F>> {
         let mut entities = self.subscribers_mut();
         match entities.release(handle) {
             Some(row) => Some(TakenRow::of_listener(row.into_callback().into_callback())),
@@ -10687,16 +10694,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// thing a call keeps of it, so no walk of the table looks for it. `None` for an address no
     /// retired row of the one table of entities covers.
     pub fn release_entity_over(&mut self, at: core::ptr::NonNull<u8>) -> Option<TakenRow<F>> {
-        let mut entities = self.subscribers_mut();
-        match entities.release_over(at.as_ptr().cast_const()) {
-            Some(row) => Some(TakenRow::of_listener(row.into_callback().into_callback())),
-            // As in `Self::release_entity`.
-            None if Self::ROWS_OUTLIVE => {
-                let handle = entities.retired_handle_over(at.as_ptr().cast_const())?;
-                Self::close_kept(entities, handle)
-            }
-            None => None,
-        }
+        let entities = self.subscribers_mut();
+        let handle = entities.retired_handle_over(at.as_ptr().cast_const())?;
+        self.release_retired(handle)
     }
 
     // ---- the tables, to read ---------------------------------------------------------------
