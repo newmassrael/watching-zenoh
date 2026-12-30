@@ -9858,6 +9858,10 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// (`SessionLinkCounts::links_lost`), counted whether or not a watcher of the faces is set.
     #[cfg(feature = "link-facts")]
     links_lost: u64,
+    /// The messages of the session's links and groups that were let go of for naming their key by a
+    /// number the session could not read, saturating (`SessionLinkCounts::unread_key_lost`).
+    #[cfg(feature = "link-facts")]
+    unread_key_lost: u64,
     /// What the joins of the groups had counted when their ends were read or they were let go of
     /// at the close (`session-counts`), so the session's totals never fall when one ends.
     #[cfg(all(feature = "session-counts", feature = "group"))]
@@ -10763,6 +10767,16 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
         self.actions.tell_link_end(CloseReason::Generic);
         #[cfg(feature = "link-admission")]
         self.actions.begins_to_owe();
+    }
+
+    #[cfg(feature = "app-transport")]
+    fn left_to_step(&self) -> bool {
+        self.actions.left_to_step()
+    }
+
+    #[cfg(feature = "app-transport")]
+    fn step_writes(&self) {
+        self.actions.step_writes();
     }
 
     fn close_reason(&self) -> Option<CloseReason> {
@@ -11898,6 +11912,23 @@ fn next_get_due<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
         (get, room) => get.or(room),
     };
     deadline_us
+}
+
+/// Whether a node may come to the session of `core` by what the session does itself: a face stands,
+/// its link or its group up, being made or to be made again, or a port does. One the program would
+/// add is not known of here, nor what a build's autoconnect finds, a thread's beside the session: a
+/// session that is no client's may be given one by it.
+#[cfg(all(feature = "advanced", feature = "query"))]
+#[cold]
+fn may_reach_a_node<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    core: &EngineState<L, C, Abi>,
+) -> bool {
+    use wz_session_core::link_life::LinkPhase;
+    let finds =
+        cfg!(feature = "scout-autoconnect") && core.engine.config.whatami != WhatAmI::Client;
+    finds
+        || core.engine.transport.links.listens()
+        || (core.faces.placed()).any(|(_, place)| place.life.phase() != LinkPhase::Closed)
 }
 
 #[cfg(all(feature = "advanced", feature = "query"))]
@@ -15087,10 +15118,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         // places its cells in the group's row, the ended join's own let go of.
         #[cfg(feature = "resource-snapshot")]
         self.engine.retired_groups.retire(&group.ended_reading());
+        // The messages it lost are kept with those of the links that ended, for every reader.
+        #[cfg(feature = "link-facts")]
+        self.engine
+            .transport
+            .links
+            .retire_lost(group.messages_lost_this_life());
         #[cfg(feature = "session-counts")]
         self.engine
             .retired_group_totals
-            .absorb(&group.ended_totals());
+            .absorb(&wz_runtime_coop::faces::LinkTotals {
+                lost_messages: 0,
+                ..group.ended_totals()
+            });
         // The join's transports in the session's registry close with what it last counted,
         // read before a join again places fresh counters in the group's row.
         #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
@@ -19267,6 +19307,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             #[cfg(feature = "link-facts")]
             left_empty(addr_of_mut!((*at).engine.links_lost));
+            #[cfg(feature = "link-facts")]
+            left_empty(addr_of_mut!((*at).engine.unread_key_lost));
             #[cfg(all(feature = "session-counts", feature = "group"))]
             addr_of_mut!((*at).engine.retired_group_totals)
                 .write(wz_runtime_coop::faces::LinkTotals::default());
@@ -19420,6 +19462,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             face_stats: _,
                         #[cfg(feature = "link-facts")]
                             links_lost: _,
+                        #[cfg(feature = "link-facts")]
+                            unread_key_lost: _,
                         #[cfg(all(feature = "session-counts", feature = "group"))]
                             retired_group_totals: _,
                         #[cfg(feature = "link-loss-detail")]
@@ -31853,10 +31897,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub(crate) fn awaits_node_after(&self, since: u32, by_ms: Option<u64>) -> bool {
         self.live().is_some_and(|mut held| {
-            let engine = &mut held.0.engine;
-            let waits = engine.get_room.awaits_node_after(since);
+            let core = &mut held.0;
+            let waits = core.engine.get_room.awaits_node_after(since);
             if let Some(by_ms) = by_ms.filter(|_| waits) {
-                engine.get_refused(Some(by_ms.saturating_mul(1000)));
+                // Told at the next bookkeeping where nothing brings a node to wait for.
+                let by_ms = if may_reach_a_node(core) { by_ms } else { 0 };
+                core.engine.get_refused(Some(by_ms.saturating_mul(1000)));
             }
             waits
         })

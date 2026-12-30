@@ -61,6 +61,8 @@ pub fn publish_refusal(why: wz_capi_port::FanoutError) -> ZResult {
         // A publisher its session holds no more, by a handle kept past its undeclaration: nothing was
         // sent.
         wz_capi_port::FanoutError::EntityGone => Z_EGENERIC,
+        // The session's close overtook the message: answered as one its door finds closed.
+        wz_capi_port::FanoutError::SessionClosed => Z_ESESSION_CLOSED,
     }
 }
 
@@ -311,6 +313,11 @@ mod tests {
             publish_refusal(FanoutError::EntityGone),
             Z_EGENERIC,
             "a put of an undeclared publisher is a failed put, never a success"
+        );
+        assert_eq!(
+            publish_refusal(FanoutError::SessionClosed),
+            Z_ESESSION_CLOSED,
+            "a put the session's close overtook is one on a closed session"
         );
         assert_eq!(
             publish_refusal(FanoutError::NoPush),

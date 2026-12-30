@@ -146,9 +146,17 @@ const _: () = {
     #[cfg(target_pointer_width = "32")]
     assert!(offset_of!(zext_session_links_t, counts.dispatch_lost) == 64);
     #[cfg(target_pointer_width = "64")]
-    assert!(size_of::<zext_session_links_t>() == 88);
+    assert!(offset_of!(zext_session_links_t, counts.unread_key_lost) == 88);
     #[cfg(target_pointer_width = "32")]
-    assert!(size_of::<zext_session_links_t>() == 72);
+    assert!(offset_of!(zext_session_links_t, counts.unread_key_lost) == 72);
+    #[cfg(target_pointer_width = "64")]
+    assert!(offset_of!(zext_session_links_t, counts.messages_lost_since_open) == 96);
+    #[cfg(target_pointer_width = "32")]
+    assert!(offset_of!(zext_session_links_t, counts.messages_lost_since_open) == 80);
+    #[cfg(target_pointer_width = "64")]
+    assert!(size_of::<zext_session_links_t>() == 104);
+    #[cfg(target_pointer_width = "32")]
+    assert!(size_of::<zext_session_links_t>() == 88);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first. The base is the struct before `lost_frames`, the size
@@ -173,7 +181,8 @@ pub struct zext_session_links_t {
     /// What the engine counted, written where the program reads it: the header's fields after
     /// `struct_size`, in the header's order. `links_lost` is `ZEXT_LINKS_LOST_UNREAD` where the
     /// session keeps no such count, `dispatch_lost` `ZEXT_DISPATCH_LOST_UNREAD` where its engine
-    /// runs no dispatch task, and `loss_detail_result` says whether the two counts of a loss's
+    /// runs no dispatch task, `unread_key_lost` and `messages_lost_since_open`
+    /// `ZEXT_LINK_LOST_MESSAGES_UNREAD` where it keeps none, and `loss_detail_result` says whether the two counts of a loss's
     /// detail, `framed_data_lost_this_life` and `declared_links_lost`, were read: `Z_OK`, or
     /// `ZEXT_ERR_UNSUPPORTED` where the session keeps neither (a build without
     /// `link-loss-detail`), which leaves both 0.
@@ -441,6 +450,8 @@ mod tests {
             loss_detail_result: 0,
             reserved: [0; 3],
             dispatch_lost: 10,
+            unread_key_lost: 11,
+            messages_lost_since_open: 12,
         };
         let written = zext_session_links_t::of(counts);
         assert_eq!(
@@ -455,6 +466,48 @@ mod tests {
             core::mem::size_of::<zext_session_links_t>()
         );
         assert!(written.reserved_size.iter().all(|byte| *byte == 0));
+    }
+
+    /// A program sized before the messages of an unread key is written up to `dispatch_lost`, and
+    /// nothing past what it sized; one sized before those lost since the open is written the first
+    /// alone. Turned red by a door that writes past the program's size.
+    #[test]
+    fn a_program_sized_before_a_count_is_written_up_to_it() {
+        use core::mem::offset_of;
+        let counts = SessionLinkCounts {
+            dispatch_lost: 10,
+            unread_key_lost: 11,
+            messages_lost_since_open: 12,
+            ..SessionLinkCounts::default()
+        };
+        const HELD: u64 = 0xA5A5;
+        let written = |struct_size: usize| {
+            let mut held = zext_session_links_t {
+                struct_size,
+                ..zext_session_links_t::of(SessionLinkCounts {
+                    dispatch_lost: HELD,
+                    unread_key_lost: HELD,
+                    messages_lost_since_open: HELD,
+                    ..SessionLinkCounts::default()
+                })
+            };
+            // SAFETY: `held` is a live struct of no fewer bytes than its `struct_size`.
+            let out = unsafe { Out::of(&mut held) }.expect("a struct past the base is written");
+            out.put(&zext_session_links_t::of(counts));
+            assert_eq!(held.struct_size, struct_size);
+            let counts = held.counts;
+            (
+                counts.dispatch_lost,
+                counts.unread_key_lost,
+                counts.messages_lost_since_open,
+            )
+        };
+        let before = offset_of!(zext_session_links_t, counts.unread_key_lost);
+        assert_eq!(written(before), (10, HELD, HELD));
+        let between = offset_of!(zext_session_links_t, counts.messages_lost_since_open);
+        assert_eq!(written(between), (10, 11, HELD));
+        let whole = core::mem::size_of::<zext_session_links_t>();
+        assert_eq!(written(whole), (10, 11, 12));
     }
 
     /// A link's lost messages are written as the engine read them, and a count it does not keep as
@@ -798,6 +851,8 @@ mod world_tests {
                     links_lost: 0,
                     loss_detail_result: DETAIL_READ,
                     dispatch_lost: DISPATCH_LOST,
+                    unread_key_lost: 0,
+                    messages_lost_since_open: 0,
                     ..SessionLinkCounts::default()
                 }
             )
@@ -812,6 +867,8 @@ mod world_tests {
                     links_lost: 0,
                     loss_detail_result: DETAIL_READ,
                     dispatch_lost: DISPATCH_LOST,
+                    unread_key_lost: 0,
+                    messages_lost_since_open: 0,
                     ..SessionLinkCounts::default()
                 }
             )
