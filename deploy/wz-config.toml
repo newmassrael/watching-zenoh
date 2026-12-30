@@ -11366,7 +11366,11 @@ message that names a key by it, and no other key: a key outside the dictionary,
 and one whose entry the link has no room to declare, goes whole. Over a link that
 may lose a message, as a datagram's may, a link of `shared` declares no key to any
 peer, a router or one of another dictionary included, and names every key whole but
-to a peer that told of the same dictionary; one of `declared` declares there as
+to a peer that told of the same dictionary. A peer that told of none and names a
+key by an id of the dictionary it did not declare, or that the configuration
+states by its zid to hold it (zext/key-ids/holders, in a build with the
+group-key-form capability), is from there on named keys as one that told of the
+same: by the ids over either kind of link, none declared to it. A link of `declared` declares over a link that loses as
 upstream does, and a declaration lost leaves its id unknown to the peer until the
 link ends. An id its peer
 declared no key by is read in the dictionary where the peer told of the same one,
@@ -12685,7 +12689,12 @@ number of the list that it did not declare. It shows that it does not by saying
 another list, by declaring a key of its own, or by declaring something on a key
 of the list with the key whole, and that wins over what it showed before, until
 it starts again. While a member has shown neither, as a zenoh-pico or a zenoh
-without the list, or a node that says nothing, the group is named keys whole.
+without the list, or a node that says nothing, the group is named keys whole. A
+node that only listens shows nothing: the configuration states it by its zid
+(zext/key-ids/holders), and it is held to have the list from its first JOIN on,
+until it shows that it does not, which the log says once with its zid. A node
+stated by mistake that shows nothing hears no value named by a number, and
+neither end is told.
 So is a group just joined or joined again, for two of the session's JOIN
 intervals and 5.5 seconds at the least, in which the nodes that stood there are
 met. A node whose JOIN says no list is held to have the same one from the first

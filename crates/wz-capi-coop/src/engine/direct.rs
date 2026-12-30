@@ -566,6 +566,17 @@ pub(crate) trait RecordActions {
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_key(&self, record: &InPlaceRecord<'_, '_>);
 
+    /// Take a message of the peer's that named its key by the number `id` of its own, which it declared no
+    /// key by, for what it shows of the shared dictionary (`SessionLinkActions::hear_number`): how the
+    /// face's tables read its ids from this message on, `None` where it shows nothing new. A group
+    /// hears its members apart (`group::GroupNotes::hear_shown`).
+    #[cfg(feature = "shared-key-ids")]
+    fn hear_number(
+        &self,
+        id: ExprId,
+        reliable: bool,
+    ) -> Option<wz_session_core::driver_loop::KeyTableReading>;
+
     /// Take the peer's declaration of `key` under `id` as its word on the shared dictionary
     /// (`SessionLinkActions::hear_key_declared`): how the face's tables read its ids from the next
     /// record on, `None` where nothing moved. A group's form is stated for all its members, and no
@@ -667,6 +678,15 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_key(&self, record: &InPlaceRecord<'_, '_>) {
         self.note_request(record);
+    }
+
+    #[cfg(feature = "shared-key-ids")]
+    fn hear_number(
+        &self,
+        id: ExprId,
+        reliable: bool,
+    ) -> Option<wz_session_core::driver_loop::KeyTableReading> {
+        LinkActions::hear_number(self, id, reliable)
     }
 
     #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
@@ -801,6 +821,18 @@ where
     fn keep_request_key(&self, record: &InPlaceRecord<'_, '_>) {
         if let FaceSink::Link(link) = self {
             link.keep_request_key(record);
+        }
+    }
+
+    #[cfg(feature = "shared-key-ids")]
+    fn hear_number(
+        &self,
+        id: ExprId,
+        reliable: bool,
+    ) -> Option<wz_session_core::driver_loop::KeyTableReading> {
+        match self {
+            FaceSink::Link(link) => link.hear_number(id, reliable),
+            _ => None,
         }
     }
 
@@ -1105,6 +1137,52 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
         ))]
         hand.hear_decl_link(face, || self.answer.record_peer());
         entry(hand, face)
+    }
+
+    /// Whether the peer shows that it holds the session's dictionary by a message on its reliable
+    /// channel or not (`reliable`) whose key it named by `parts`: by a number it declared no key by,
+    /// over a link whose reader hears one (`RecordActions::hear_number`). The face's tables read this
+    /// message and those after it in the dictionary then, so a message let go of for that number is
+    /// handed again.
+    #[cfg(feature = "shared-key-ids")]
+    #[cold]
+    #[inline(never)]
+    pub(in crate::engine) fn shows_list<L: CoopLinks + 'static, C: ClockSource + 'static>(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        parts: &wz_session_core::wireexpr_resolve::ViewedParts<'_>,
+        reliable: bool,
+    ) -> bool {
+        let undeclared = parts.senders
+            && parts.id != 0
+            && core.hand().composed_key_len(self.face, 0, parts).is_none();
+        if !undeclared {
+            return false;
+        }
+        let Some(reading) = self.answer.hear_number(parts.id, reliable) else {
+            return false;
+        };
+        core.hand().control().read_ids_by(self.face, reading);
+        true
+    }
+
+    /// [`Self::shows_list`] ahead of the dispatch of a message that names its key by `parts`, where its
+    /// link's reader still hears one. A Push is heard where no key is read for it instead
+    /// (`DirectSink::hand_push`), so one that names a key the session knows asks nothing here.
+    #[cfg(feature = "shared-key-ids")]
+    #[inline(always)]
+    fn hear_number<'p, L: CoopLinks + 'static, C: ClockSource + 'static>(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        reliable: bool,
+        parts: impl FnOnce() -> Option<wz_session_core::wireexpr_resolve::ViewedParts<'p>>,
+    ) {
+        if core.hand().control().awaits_number(self.face) {
+            cold_path();
+            if let Some(parts) = parts() {
+                self.shows_list(core, &parts, reliable);
+            }
+        }
     }
 
     /// Keep the key form of the query `record` lends by an id of the shared dictionary, so a reply
@@ -3024,12 +3102,18 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     .takes
                     .pushes_handed
                     .fetch_add(1, Ordering::Relaxed);
-                self.engine
-                    .hand_lent_push_held(held, &self.records.face, record, None);
+                self.hand_push(held, record);
                 false
             }
             #[cfg(feature = "queryable")]
             RecordKind::Request => {
+                #[cfg(feature = "shared-key-ids")]
+                let mut held = held;
+                #[cfg(feature = "shared-key-ids")]
+                self.records
+                    .hear_number(&mut held.0, record.reliable(), || {
+                        record.request_key().map(|(_, parts)| parts)
+                    });
                 // A query by an id of the shared dictionary is kept before any queryable is handed
                 // it, so its replies mirror its key form, whether it is dispatched now or kept.
                 self.records.note_request(record);
@@ -3084,6 +3168,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "query")]
             RecordKind::Response | RecordKind::ResponseFinal => {
                 let mut held = held;
+                #[cfg(feature = "shared-key-ids")]
+                (self.records)
+                    .hear_number(&mut held.0, record.reliable(), || record.response_key());
                 self.end_due_gets(&mut held.0, record);
                 let face = self.records.face;
                 #[cfg(wz_group_senders)]
@@ -3574,8 +3661,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             return;
         }
         if let Some(held) = self.for_own_link(Some(super::LiveCore::of(held))) {
-            self.engine
-                .hand_lent_push_held(held, &self.records.face, record, None);
+            self.hand_push(held, record);
         }
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         {
@@ -3590,13 +3676,30 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     // Out of line, as each kind's own arm: the Push it lends stays in this frame.
     #[inline(never)]
     fn publish_request(&mut self, record: &InPlaceRecord<'_, '_>) {
-        let engine = self.engine;
-        let face = self.records.face;
         record.lend_publication(|push| {
             if let Some(held) = self.take_session() {
-                engine.hand_lent_push_held(held, &face, push, None);
+                self.hand_push(held, push);
             }
         });
+    }
+
+    /// The Push `record` handed under `held` (`Session::hand_lent_push_held`), and once more, the
+    /// session taken again, where the number it names its key by showed that its peer holds the
+    /// session's dictionary.
+    #[cfg(feature = "push")]
+    #[inline(always)]
+    fn hand_push(&mut self, held: LiveCore<'_, L, C, Abi>, record: &InPlaceRecord<'_, '_>) {
+        let shown = self
+            .engine
+            .hand_lent_push_held(held, &self.records, record, None);
+        if shown.hands_again() {
+            cold_path();
+            if let Some(held) = self.take_session() {
+                let _ = self
+                    .engine
+                    .hand_lent_push_held(held, &self.records, record, None);
+            }
+        }
     }
 
     /// The Request `asked` holds, handed on, and the place back in the sink (`Self::hand_asked`).
@@ -3879,6 +3982,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             }
         }
         self.tell_refused(core, declare, came.refused());
+        #[cfg(feature = "shared-key-ids")]
+        self.records
+            .hear_number(core, declare.record().reliable(), || {
+                declare.declared_parts()
+            });
         #[cfg(feature = "shared-key-ids")]
         let came = came | self.hear_key_whole(core, declare);
         came.moved()
@@ -4586,7 +4694,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let face = self.records.face;
         let rules = &self.engine.ingress;
         let loses = self.records.answer.loses_declarations();
+        let records = &self.records;
         let admission = |core: &mut EngineState<L, C, Abi>| {
+            // The rules judge a message by the key its number names once that number showed the list.
+            #[cfg(feature = "shared-key-ids")]
+            records.hear_number(core, facts.reliable(), || {
+                use wz_session_core::judged::JudgedKey;
+                match facts.key()? {
+                    JudgedKey::Wire {
+                        id,
+                        suffix,
+                        senders,
+                    } => Some(wz_session_core::wireexpr_resolve::ViewedParts {
+                        id,
+                        suffix,
+                        senders,
+                    }),
+                    _ => None,
+                }
+            });
+            #[cfg(not(feature = "shared-key-ids"))]
+            let _ = records;
             let came = super::ingress::admission(rules, core, face, facts, peer);
             if loses && came == wz_session_core::driver_loop::Admission::Drop {
                 self.engine.refused_unread(core, face, facts);

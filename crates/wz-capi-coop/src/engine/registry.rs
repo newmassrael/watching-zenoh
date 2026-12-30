@@ -2142,8 +2142,17 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         true
     }
 
-    /// The records of face `face` after this one are read by `reading`.
+    /// Whether the numbers the peer of face `face` declared no key by are read in what it declares alone,
+    /// until one shows whether the peer holds the session's dictionary (`Session::shows_list`).
     #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
+    pub(super) fn awaits_number(&mut self, face: HeldFace) -> bool {
+        self.faces
+            .set_mut(face)
+            .is_some_and(|set| set.peer.awaits_number())
+    }
+
+    /// The records of face `face` after this one are read by `reading`.
+    #[cfg(feature = "shared-key-ids")]
     #[cold]
     pub(super) fn read_ids_by(
         &mut self,
@@ -3132,6 +3141,12 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     /// nothing.
     #[cfg(any(feature = "static-key-ids", feature = "shared-key-ids"))]
     pub(super) fn follow_link(&mut self, face: HeldFace, event: IterationEvent<'_, '_>) {
+        // What a number shows of the peer is heard where it is read by none (`Session::shows_list`).
+        #[cfg(feature = "shared-key-ids")]
+        let event = match event {
+            IterationEvent::KeyTable(reading) => IterationEvent::KeyTable(reading.until_shown()),
+            other => other,
+        };
         if let Some(set) = self.state.faces.set_mut(face) {
             set.follow_link(event);
         }

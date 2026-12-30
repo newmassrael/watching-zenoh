@@ -1093,6 +1093,20 @@ fn tell_other_list(src: SocketAddr, nth: u32) {
     );
 }
 
+/// Say in the log that the member of `zid` at `src`, the `nth` told of, is stated by the deployment to
+/// hold this node's list and shows that it does not.
+#[cfg(feature = "group-key-form")]
+#[cold]
+#[inline(never)]
+fn tell_unlike_stated(zid: Option<&SessionZid>, src: SocketAddr, nth: u32) {
+    crate::diag_warn!(
+        "group member {src}: node {} is stated to hold this node's list of keys \
+         (zext/key-ids/holders), and what it says shows that it does not: it is named no key by a \
+         number while it lives ({nth} so far, told at each doubling)",
+        crate::diag::PeerId(zid.map(SessionZid::as_slice))
+    );
+}
+
 /// The first instant after an ask made at `now_ms` a JOIN counts towards the next.
 fn pause_after(now_ms: u64, config: &MulticastConfig) -> u64 {
     crate::dues::deadline_after(now_ms, config.lease_ms / NodeDebt::PAUSE_OF_LEASE)
@@ -2698,11 +2712,22 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             return false;
         };
         let named = (self.key_list.as_ref()).is_some_and(|list| list.forms().names);
+        // Looked up once for each member the row holds, by its first JOIN.
+        if slot.list.said() == Said::Unheard
+            && (self.key_list.as_ref().zip(slot.rx.zid()))
+                .is_some_and(|(list, zid)| list.is_held_by(zid))
+        {
+            slot.list.states();
+        }
         if slot.list.says(said) {
             self.naming.moved();
             if said == Said::Other {
                 if let Some(nth) = self.naming.other_said() {
-                    tell_other_list(src, nth);
+                    if slot.list.is_stated() {
+                        tell_unlike_stated(slot.rx.zid(), src, nth);
+                    } else {
+                        tell_other_list(src, nth);
+                    }
                 }
             }
         }
@@ -2720,12 +2745,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
     ) -> bool {
         use crate::peer_list::Evidence;
-        let ids = self.key_list.as_ref().and_then(|list| list.naming());
-        let (Some(ids), Some(slot)) = (ids, self.peers.get(row)) else {
+        let Some((list, slot)) = (self.key_list.as_ref().zip(self.peers.get(row)))
+            .filter(|(list, slot)| list.forms().names || slot.list.is_stated())
+        else {
             return false;
         };
         let facts = crate::judged::JudgedFacts::of_record(record);
-        let shown = Evidence::of(&facts, ids).filter(|_| facts.reliable());
+        let shown = Evidence::of(&facts, list.entries()).filter(|_| facts.reliable());
         let before = slot.list.shown();
         if let Some(evidence) = shown.filter(|_| slot.list.said() == Said::Silent) {
             slot.list.hears(evidence);
@@ -2735,7 +2761,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             return false;
         }
         self.naming.moved();
-        now == Shown::Lacks
+        if now != Shown::Lacks {
+            return false;
+        }
+        if let Some(src) = slot.src.filter(|_| slot.list.is_stated()) {
+            if let Some(nth) = self.naming.other_said() {
+                tell_unlike_stated(slot.rx.zid(), src, nth);
+            }
+        }
+        true
     }
 
     /// What the member in row `row` has shown of the session's list.
@@ -2745,15 +2779,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Whether the records of the member in row `row` are still to show whether it holds the list the
-    /// session names the group's keys by ([`Self::hear_shown`]).
+    /// session names the group's keys by, or reads the member by ([`Self::hear_shown`]).
     #[cfg(wz_hears_lists)]
     #[inline]
     pub(crate) fn awaits_shown(&self, row: usize) -> bool {
-        let names = self
-            .key_list
-            .as_ref()
-            .is_some_and(|list| list.forms().names);
-        names && self.peers.get(row).is_some_and(|slot| slot.list.awaits())
+        (self.key_list.as_ref().zip(self.peers.get(row))).is_some_and(|(list, slot)| {
+            (list.forms().names || slot.list.is_stated()) && slot.list.awaits()
+        })
     }
 
     /// Whether the group is named keys by the numbers of the session's list from the step at `now_ms`
@@ -5504,6 +5536,46 @@ mod tests {
             );
             assert_eq!(d.peer_index_by_src(SRC_B), Some(row), "CONTROL: A's row");
             assert!(marked(&d), "B has not said a list");
+        }
+    }
+
+    /// A member the deployment states to hold the session's list is held to and read by it from its first
+    /// JOIN on, whether or not the session names the group's keys by it, and again in a row it takes
+    /// later; one of a list of its own is neither. The CONTROL is the member beside it, of which
+    /// nothing is stated. Turned red by a statement taken from another member's zid, or kept for the
+    /// next member of a row.
+    #[cfg(feature = "group-key-form")]
+    #[test]
+    fn a_member_stated_to_hold_the_list_is_met_as_one_that_does() {
+        use crate::shared_key_ids::{GroupForms, GroupList, KeyIds, ListHolders};
+        let ids = KeyIds::new([(1, "lab/listed")]).expect("a valid list");
+        let holders = ListHolders::new(alloc::vec![u128::from_le_bytes(ZID_A.to_padded())]);
+        for names in [false, true] {
+            let mut d = running_with::<2>(MulticastConfig::new(5_000).scoping_members());
+            let forms = GroupForms {
+                names,
+                reads_silent: false,
+                asks_keys: false,
+            };
+            d.set_key_list(Some(
+                GroupList::new(ids.clone(), forms).held_by(holders.clone()),
+            ));
+            for (zid, src, stated) in [(ZID_A, SRC_A, true), (ZID_B, SRC_B, false)] {
+                assert_eq!(d.ingest_join(zid, src, sn0(), 0), JoinOutcome::Admitted);
+                let row = d.peer_index_by_src(src).expect("its row");
+                assert_eq!(
+                    d.hear_list(src, None),
+                    names && !stated,
+                    "in full from here on"
+                );
+                assert_eq!(d.shares_list(row), stated);
+                assert!(d.hear_list(src, Some(7)) == names && d.holds_another_list(row));
+                assert!(!d.shares_list(row), "it says another");
+            }
+            assert!(d.close_by_src(SRC_A));
+            let next = SessionZid::from_array([0xCC; 16]);
+            assert_eq!(d.ingest_join(next, SRC_A, sn0(), 9), JoinOutcome::Admitted);
+            assert_eq!(d.hear_list(SRC_A, None), names, "the row is another's now");
         }
     }
 
