@@ -1231,6 +1231,7 @@ mod tests {
             &mut arena(rows.arena_bytes().expect("small pools")),
             space,
             rows,
+            true,
         )
         .expect("the arena is the pools' span");
         crate::key_arena::LentKeys::from(space)

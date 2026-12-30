@@ -2989,7 +2989,8 @@ pub(crate) trait EachRecord<'f> {
     }
 
     /// The tag of the member of a group that sent the records, which a Declare's id is read under
-    /// (`multicast_member_scope::scope`); `None` for a link's.
+    /// (`multicast_member_scope::scope`), 0 for a link's one peer; `None` where the ids are handed as
+    /// they lie.
     #[cfg(all(
         feature = "codec-frame",
         feature = "session-multicast",

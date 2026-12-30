@@ -427,7 +427,8 @@ fn lent_peers(each: usize) -> PeerTables<Lent> {
     let keys = arena
         .lend_keys(1024, SessionLimits::defaults().max_keyexpr_bytes_held())
         .expect("the arena is laid out for the key arena");
-    lend_peer_pools(&mut arena, keys, pool_rows).expect("the arena is laid out for the pools");
+    lend_peer_pools(&mut arena, keys, pool_rows, true)
+        .expect("the arena is laid out for the pools");
     PeerTables::<Lent>::lent(&mut arena, keys, rows, &SessionLimits::defaults())
         .expect("the arena is laid out for the tables")
 }

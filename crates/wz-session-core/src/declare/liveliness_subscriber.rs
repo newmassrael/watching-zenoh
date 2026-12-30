@@ -741,18 +741,21 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
         table.0.least_let_go(keys, ids_of(sender)).is_some()
     }
 
-    /// Whether a token of the group's member tagged `sender` is held, one told gone with it among them.
+    /// Whether a token of the group's member tagged `sender` is held that was not told gone, and with
+    /// `said` one the member said since it was asked last for all it declares.
     #[cfg(all(
         feature = "session-multicast",
         feature = "codec-declare",
         feature = "storage-profile"
     ))]
     #[cold]
-    pub fn holds_any_of(self, sender: u64) -> bool {
+    pub fn holds_any_of(self, sender: u64, said: bool) -> bool {
         let (table, keys) = self.parts();
         let ids = ids_of(sender);
         let mut held = table.tokens(keys).into_entries();
-        held.any(|(id, _)| ids.contains(&id))
+        held.any(|(id, row)| {
+            ids.contains(&id) && !row.said.is_gone() && !(said && row.said.unheard())
+        })
     }
 
     /// Whether the peer holds the token `id`, on `key`, bound after no entity id past `given`, and
@@ -891,22 +894,25 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
     }
 
     /// Let go of the tokens of the group's member tagged `sender` that were told gone with it: the
-    /// member said all it holds, or another life of its stands there, or another node.
+    /// member said all it holds, or another life of its stands there, or another node. How many.
     #[cfg(all(
         feature = "session-multicast",
         feature = "codec-declare",
         feature = "storage-profile"
     ))]
     #[cold]
-    pub fn forget_let_go(&mut self, sender: u64) {
+    pub fn forget_let_go(&mut self, sender: u64) -> usize {
         let (table, keys) = self.parts();
+        let mut forgot = 0usize;
         let mut after = None;
         while let Some(id) = next_round(ids_of(sender), after, &|ids| {
             table.0.least_let_go(keys, ids)
         }) {
             let _ = table.0.unbind(keys, TOKEN, id);
+            forgot = forgot.saturating_add(1);
             after = Some(id);
         }
+        forgot
     }
 
     /// Free the id `id` of a token of a group's member for the one it declares by it now
@@ -2296,6 +2302,18 @@ impl<P: Storage> RemoteTokens<P> {
         );
     }
 
+    /// Whether the token `id` was told gone (`super::remote::RowSaid::is_gone`).
+    #[cfg(all(
+        feature = "codec-declare",
+        feature = "storage-profile",
+        feature = "sourced-tokens"
+    ))]
+    fn is_gone(&self, keys: &P::Keys, id: u64) -> bool {
+        self.tokens(keys)
+            .find(id)
+            .is_some_and(|row| row.said.is_gone())
+    }
+
     /// The token rule a token's bind (`RemoteDeclPeer::bind`, which keeps the row of an id held)
     /// is asked under: the id a token a peer declared under `id` on `resolved` is held under,
     /// or what its declaration came to: nothing for a repeat of a token declared by its keyexpr,
@@ -2305,13 +2323,19 @@ impl<P: Storage> RemoteTokens<P> {
     fn bound_as(&mut self, keys: &P::Keys, id: u64, resolved: &str) -> Result<u64, DeclareCame> {
         // A token declared by its keyexpr (id `0`) is not one id repeated but a token for each
         // keyexpr: it is held under an id of its own, found again by the keyexpr. Without
-        // `sourced-tokens` it is held under `0`, as zenoh-pico keeps a token by the id it came by.
+        // `sourced-tokens` it is held under `0`, as zenoh-pico keeps a token by the id it came by, and
+        // one of a group's member under that member's.
         #[cfg(not(feature = "sourced-tokens"))]
         let _ = (keys, resolved);
         #[cfg(feature = "sourced-tokens")]
-        let id = if id == 0 {
-            match self.0.sourced_id(keys, TOKEN, resolved) {
-                Ok(_) => return Err(DeclareCame::NOTHING),
+        let id = if super::remote::names_none(id) {
+            match self.0.sourced_id(keys, TOKEN, id, resolved) {
+                // One told gone with its member is there again.
+                Ok(held) if held == id || self.is_gone(keys, held) => held,
+                Ok(held) => {
+                    self.0.heard(keys, TOKEN, held);
+                    return Err(DeclareCame::NOTHING);
+                }
                 // No id left past the ones held: refused and counted as a full table refuses, and
                 // not held under an id another token has.
                 Err(None) => {
@@ -2345,14 +2369,15 @@ impl<P: Storage> RemoteTokens<P> {
     ) {
         // A retraction by keyexpr (id `0`) names a token held under the id its declaration was
         // given: the one the keyexpr was found under.
+        let id = peer_keyexpr_table.sourced(id);
         #[cfg(feature = "sourced-tokens")]
-        let id = if id == 0 {
+        let id = if super::remote::names_none(id) {
             match crate::declare_ext_keyexpr::resolve_ext_keyexpr_in(
                 named,
                 peer_keyexpr_table,
                 composed,
             ) {
-                Ok(Some(text)) => self.0.sourced_id(keys, TOKEN, text).unwrap_or(id),
+                Ok(Some(text)) => self.0.sourced_id(keys, TOKEN, id, text).unwrap_or(id),
                 _ => id,
             }
         } else {
@@ -2491,15 +2516,16 @@ impl<P: Storage> RemoteTokens<P> {
     ) -> DeclareCame {
         match body {
             DeclareVariant::CodecZenohDeclToken(decl) => {
+                let id = peer_keyexpr_table.sourced(decl.id);
                 let resolved =
                     resolve_wireexpr_viewed(&decl.keyexpr.body, peer_keyexpr_table, composed);
                 if crate::caps::PEER_KEYS_RUN_LONGER && resolved.is_err() {
                     let named = crate::wireexpr_resolve::ViewedParts::of(&decl.keyexpr.body);
                     let named = named.named(&peer_keyexpr_table);
-                    return self.declared_long(keys, decl.id, named, given, told);
+                    return self.declared_long(keys, id, named, given, told);
                 }
                 let resolved = self.0.resolved(keys, TOKEN, resolved);
-                self.told_declared(keys, decl.id, resolved, given, told)
+                self.told_declared(keys, id, resolved, given, told)
             }
             DeclareVariant::CodecZenohUndeclToken(undecl) => {
                 #[cfg(feature = "session-multicast")]
@@ -2547,8 +2573,8 @@ impl<P: Storage> RemoteTokens<P> {
                         (&mut composed).into(),
                     ),
                 );
-                self.told_declared(keys, decl.id, resolved, given, told)
-                    .moved()
+                let id = peer_keyexpr_table.sourced(decl.id);
+                self.told_declared(keys, id, resolved, given, told).moved()
             }
             DeclareOwnedVariant::CodecZenohUndeclToken(undecl) => self.told_undeclared(
                 keys,
@@ -2626,6 +2652,7 @@ impl<P: Storage> RemoteTokens<P> {
             Err(came) => return came,
         };
         let said = crate::declare::remote::RowSaid::token(given);
+        let mut placed = DeclareCame::NOTHING;
         let bound = loop {
             let gone = |row: &crate::id_map::PeerDeclaration<P>| {
                 row.said == crate::declare::remote::RowSaid::LET_GO
@@ -2641,6 +2668,7 @@ impl<P: Storage> RemoteTokens<P> {
                         self.0.miss(TOKEN);
                         return DeclareCame::REFUSED;
                     }
+                    placed = DeclareCame::IN_PLACE_OF_A_TOKEN;
                 }
             }
         };
@@ -2679,12 +2707,13 @@ impl<P: Storage> RemoteTokens<P> {
                 .filter(|_| resolved.len() > KeyexprRow::CAPACITY)
                 .cloned();
             if self.0.heard_as(keys, TOKEN, id, resolved) {
-                return DeclareCame::NOTHING;
+                return placed;
             }
             let held = held.as_ref();
-            return DeclareCame::moving(told(LivelinessSampleKind::Put, resolved, held, id));
+            return placed
+                | DeclareCame::moving(told(LivelinessSampleKind::Put, resolved, held, id));
         }
-        DeclareCame::moving(told(LivelinessSampleKind::Put, resolved, held, id))
+        placed | DeclareCame::moving(told(LivelinessSampleKind::Put, resolved, held, id))
     }
 
     /// Let go of the row of one token told gone with its member, for one that is there and that the
@@ -4611,12 +4640,15 @@ mod tests {
 
         assert_eq!(declares!(2), DeclareCame::MOVED);
         assert_eq!(goes!(2), DeclareCame::MOVED);
-        assert_eq!(declares!(3), DeclareCame::MOVED, "in the row of the second");
+        let in_its_row = DeclareCame::MOVED | DeclareCame::IN_PLACE_OF_A_TOKEN;
+        assert_eq!(declares!(3), in_its_row, "in the row of the second");
+        assert!(in_its_row.lost_a_row() && !DeclareCame::MOVED.lost_a_row());
         assert_eq!(tokens.take_let_go(1, &mut news, None), None, "which went");
 
         assert_eq!(goes!(1), DeclareCame::MOVED);
         assert_eq!(tokens.shared().count(), 2, "CONTROL: its row stands");
-        tokens.forget_let_go(1);
+        assert_eq!(tokens.forget_let_go(1), 1);
+        assert_eq!(tokens.forget_let_go(1), 0, "CONTROL: it went");
         assert_eq!(tokens.take_let_go(1, &mut news, None), None, "another life");
         assert_eq!(tokens.shared().count(), 1);
     }

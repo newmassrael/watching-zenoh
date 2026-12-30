@@ -605,6 +605,7 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-group-link-once",
             "carries-group-key-form",
             "carries-close-tells-peers",
+            "carries-datagram-close-tag",
             "carries-initial-final-every-peer-link",
             "carries-declaration-sync-lose-link",
             "carries-keyexpr-declare-on-interest",

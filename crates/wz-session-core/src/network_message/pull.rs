@@ -253,8 +253,6 @@ fn lend_view<'f, V: LentView<'f>, E: EachRecord<'f>>(
             feature = "storage-profile"
         ))]
         if let Some(sender) = each.sender() {
-            // A group's record alone has one.
-            core::hint::cold_path();
             view.scope(sender);
         }
         hand_over(
@@ -326,8 +324,8 @@ trait LentView<'f>: Sized {
         hand: impl FnOnce(&mut Self) -> Result<(), crate::parse_error::InboundParseError>,
     ) -> Result<(), crate::parse_error::InboundParseError>;
 
-    /// Read the record as the member of a group tagged `sender` sent it: a Declare names its entity
-    /// by the member's own id, and no other kind names one.
+    /// Read the record as the member of a group tagged `sender`, or a link's one peer (0), sent it: a
+    /// Declare names its entity by the sender's own id, and no other kind names one.
     #[cfg(all(
         feature = "codec-frame",
         feature = "session-multicast",

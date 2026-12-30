@@ -1321,6 +1321,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "datagram-close-tag": {
+              "description": "Whether the two ends of a datagram link (udp/, dtls/) know the Close of their session from a late one of another session of the same two addresses, which the network kept back or carries twice.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "close-confirm": {
               "description": "How a session that closes learns that a peer which dialled it has read all it was sent, on a stream whose bytes the peer has not read are lost once the stream is let go of.",
               "enum": [

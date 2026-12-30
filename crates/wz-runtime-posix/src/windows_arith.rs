@@ -2,11 +2,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The pure arithmetic of the Windows host: a `FILETIME` as the time since the Unix epoch the
-//! session core's wall clock reads.
+//! session core's wall clock reads, and what a TCP peer took of the bytes its connection sent.
 //!
 //! Plain integers the Win32 calls return, with no Win32 in sight, so a Linux build compiles and
 //! tests the rules and a Windows build uses them: a rule checked only on a Windows runner would
 //! be checked once, at the end.
+
+use core::sync::atomic::{AtomicU32, Ordering};
 
 /// 100 ns `FILETIME` intervals between 1601-01-01 and 1970-01-01.
 const FILETIME_UNIX_EPOCH: u64 = 116_444_736_000_000_000;
@@ -29,9 +31,134 @@ pub(crate) fn filetime_intervals(low: u32, high: u32) -> u64 {
     (u64::from(high) << 32) | u64::from(low)
 }
 
+/// The bytes of the smallest segment a TCP is made for (RFC 9293, section 3.7.1: the maximum segment
+/// size of a peer that states none).
+const SMALLEST_SEGMENT: u32 = 536;
+/// Set in [`TakenByPeer`] while the peer's window was shut as its count was last read.
+const SHUT: u32 = 1 << 31;
+
+/// What the peer of a connection took of the bytes its stack counts sent and not in flight, the
+/// probes of a shut window left out: the count as it was last told, but for its highest bit, which
+/// says whether the window was shut then.
+///
+/// Winsock counts each probe of a shut window as a byte sent (`BytesOut`), and the peer takes none
+/// of them, so the count of a peer that stopped grows by one at each probe, the first some 300 ms
+/// after the window shut and each twice as long after the one before. So where the window is shut
+/// at a reading and was at the one before, what the count grew by is probes, and the count told
+/// stands. A window that opened and shut again in between is told by how much went: a peer opens it
+/// by a segment, or by half its buffer, at the least (RFC 9293, section 3.8.6.2.2), and probes come
+/// to the bytes of one after hours alone. A window that is open is one the peer read for, so what the
+/// stack counts is told as it is.
+pub(crate) struct TakenByPeer(AtomicU32);
+
+impl TakenByPeer {
+    pub(crate) const fn new() -> Self {
+        Self(AtomicU32::new(0))
+    }
+
+    /// What the peer took, of a stack that counts `count` bytes sent and not in flight, the peer's
+    /// window `shut` or not: a count that wraps, as `count` is.
+    pub(crate) fn of(&self, count: u32, shut: bool) -> u32 {
+        // Two threads may read at once, each with a count of its own: a probe moves neither, as both
+        // tell the count that stands, and what else moves it is the peer's taking.
+        let told = self.0.load(Ordering::Relaxed);
+        let grew = count.wrapping_sub(told) & !SHUT;
+        if shut && told & SHUT != 0 && grew < SMALLEST_SEGMENT {
+            return count.wrapping_sub(grew);
+        }
+        let mark = if shut { SHUT } else { 0 };
+        self.0.store((count & !SHUT) | mark, Ordering::Relaxed);
+        count
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// When, of `readings` of a connection (milliseconds since the first, the count of its stack,
+    /// the peer's window), what the peer took was found moved last, and when the count itself was.
+    fn last_moved(readings: &[(u64, u32, u32)]) -> (u64, u64) {
+        let taken = TakenByPeer::new();
+        let (mut told, mut counted) = (None, None);
+        let (mut moved_ms, mut grew_ms) = (0, 0);
+        for &(at_ms, count, window) in readings {
+            let took = taken.of(count, window == 0);
+            if told.replace(took) != Some(took) {
+                moved_ms = at_ms;
+            }
+            if counted.replace(count) != Some(count) {
+                grew_ms = at_ms;
+            }
+        }
+        (moved_ms, grew_ms)
+    }
+
+    /// What a Windows host counted of a peer that reads nothing, its window shut from the first
+    /// reading on: the count grows by a byte at each probe, and the peer took nothing at any. CONTROL:
+    /// the count grew to the last. Turned red by a count told as the stack has it.
+    #[test]
+    fn a_shut_windows_probes_are_nothing_the_peer_took() {
+        const FROM: u32 = 65_536;
+        let readings = [
+            (0, FROM, 0),
+            (625, FROM, 0),
+            (1_254, FROM + 1, 0),
+            (1_880, FROM + 1, 0),
+            (2_505, FROM + 2, 0),
+            (5_003, FROM + 3, 0),
+            (9_380, FROM + 4, 0),
+            (19_379, FROM + 5, 0),
+        ];
+        assert_eq!(last_moved(&readings), (0, 19_379));
+    }
+
+    /// What a Windows host counted of a peer whose window stood open for five seconds with nothing
+    /// sent into it, then took the 65,281 bytes that filled it, and read nothing: those are what the
+    /// peer took, and none of the probes after them. CONTROL: the count grew to the last. Turned red by
+    /// a count told as the stack has it, and by one that leaves out what filled the window.
+    #[test]
+    fn what_fills_a_window_is_taken_and_the_probes_after_it_are_not() {
+        const FROM: u32 = 200_000;
+        const FILLED: u32 = FROM + 65_281;
+        let readings = [
+            (0, FROM, 65_280),
+            (5_003, FROM, 65_280),
+            (5_628, FILLED, 0),
+            (6_251, FILLED + 1, 0),
+            (7_503, FILLED + 2, 0),
+            (10_001, FILLED + 3, 0),
+            (14_379, FILLED + 4, 0),
+        ];
+        assert_eq!(last_moved(&readings), (5_628, 14_379));
+        let taken = TakenByPeer::new();
+        let told = readings.map(|(_, count, window)| taken.of(count, window == 0));
+        assert_eq!(told, [FROM, FROM, FILLED, FILLED, FILLED, FILLED, FILLED]);
+    }
+
+    /// A window that opened and shut again between two readings let a segment go at the least, which
+    /// the peer took; one found open tells the count as the stack has it, the bytes probed among it;
+    /// and the probes after either are left out again. So over the wrap of the count, and of the bits
+    /// it is kept in. Turned red by a rule that takes all a shut window grew by for probes.
+    #[test]
+    fn a_window_that_opened_between_two_readings_was_read_for() {
+        for from in [0, 9, SHUT - 2, SHUT, u32::MAX - 1] {
+            let taken = TakenByPeer::new();
+            let at = |bytes: u32| from.wrapping_add(bytes);
+            let readings = [
+                (at(0), true, at(0)),
+                (at(2), true, at(0)),
+                (at(2 + SMALLEST_SEGMENT), true, at(2 + SMALLEST_SEGMENT)),
+                (at(3 + SMALLEST_SEGMENT), true, at(2 + SMALLEST_SEGMENT)),
+                (at(3 + SMALLEST_SEGMENT), false, at(3 + SMALLEST_SEGMENT)),
+                (at(4 + SMALLEST_SEGMENT), true, at(4 + SMALLEST_SEGMENT)),
+                (at(5 + SMALLEST_SEGMENT), true, at(4 + SMALLEST_SEGMENT)),
+            ];
+            for (count, shut, told) in readings {
+                assert_eq!(taken.of(count, shut), told, "{from:#x}: {count:#x}");
+            }
+        }
+    }
 
     #[test]
     fn a_filetime_reads_as_the_time_since_the_unix_epoch() {

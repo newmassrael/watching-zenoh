@@ -2902,7 +2902,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// Let the member met at `addr` name keys by the ids its node declared at another address it
     /// stands at: one that opened its transport anew there goes on by them. The tokens the member let
     /// go of in its row was told gone with are told again of one that goes on in that life having sent
-    /// nothing since, stay untold of one that sent what this node did not hear, and go with any other.
+    /// nothing since, wait of one that sent what this node did not hear (`Self::tell_held_back`), and go
+    /// with any other: counted and said in the log, as a declaration the rows have no place for, where
+    /// the member took the row that remembered another, which may be back in that life.
     // Out of line: an arrival is never a record's path.
     #[cfg(feature = "group")]
     #[cold]
@@ -2923,11 +2925,58 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(feature = "liveliness")]
         if let Some(member) = group.notes.tag_at(addr) {
             if !group.notes.goes_on() {
-                place.row.peer.tokens_mut().forget_let_go(member);
+                let forgot = place.row.peer.tokens_mut().forget_let_go(member);
+                if super::dropped::HEARD && group.notes.took_over() {
+                    for _ in 0..forgot {
+                        super::dropped::tell(
+                            &mut held.0,
+                            self.records.face,
+                            #[cfg(wz_group_senders)]
+                            None,
+                            wz_session_core::dropped::Dropped::Declaration(DeclKind::Token),
+                        );
+                    }
+                }
             } else if !group.notes.is_gapped(member) {
                 drop(held);
-                self.engine.hand_let_go_tokens(at, member);
+                let _ = self.engine.hand_let_go_tokens(at, member);
             }
+        }
+    }
+
+    /// Tell again the tokens a loss told gone of each member that goes on in the life it said them in
+    /// past what this node did not hear, where no ask brings them back (`GroupNotes::next_held_back`):
+    /// a token stands until its life takes it back or ends. One taken back unheard so stands on until
+    /// that life ends, or until the member answers the ask that no node leaves the group for, which is
+    /// made next: said in the log, as the count of what was lost says it (`SessionCounts::frames_missed`).
+    /// Ahead of that ask, whose whole answer lets go of what was said before it and not again.
+    #[cfg(all(feature = "group", feature = "liveliness"))]
+    #[cold]
+    #[inline(never)]
+    fn tell_held_back(&mut self) {
+        #[cfg(feature = "threads")]
+        self.let_go();
+        let at = self.records.face.at();
+        let mut after = 0;
+        loop {
+            let held = self.engine.live();
+            let next = self.group.as_ref().zip(held.as_ref());
+            let next = next.and_then(|(group, held)| {
+                let faces = &held.0.faces;
+                let holds = |member, said| super::registry::holds_token(faces, at, member, said);
+                group.notes.next_held_back(after, holds)
+            });
+            drop(held);
+            let Some(member) = next else {
+                return;
+            };
+            if self.engine.hand_let_go_tokens(at, member) {
+                wz_session_core::diag_warn!(
+                    "group: a member is back in the life it was in, and frames it sent meanwhile are \
+                     lost: its tokens are told alive again, one it took back then among them"
+                );
+            }
+            after = member;
         }
     }
 
@@ -4393,7 +4442,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 group.id_held.set(true);
             }
         }
-        self.tell_refused(core, declare, came.refused());
+        self.tell_refused(core, declare, came.lost_a_row());
         #[cfg(feature = "shared-key-ids")]
         self.records
             .hear_number(core, declare.record().reliable(), || {
@@ -4428,7 +4477,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         DeclareCame::moving(true)
     }
 
-    /// Tell the log of a declaration the face's rows `refused`.
+    /// Tell the log of a declaration the face's rows `refused`, or took in the place of another.
     #[cfg(feature = "declare")]
     #[inline(always)]
     fn tell_refused(
@@ -4923,6 +4972,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "liveliness"))]
             let asks = true;
             if asks {
+                #[cfg(feature = "liveliness")]
+                self.tell_held_back();
                 self.ask_returned();
             }
         }
@@ -10191,7 +10242,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "threads")]
     fn wake_reader_of(&self, at: usize) {
         #[cfg(wz_owners)]
-        if self.wake_owner(at) && self.standing.stage() == Standing::OPEN {
+        if self.wake_owner(at) && !self.has_ended() {
             return;
         }
         #[cfg(not(wz_owners))]
@@ -15089,6 +15140,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _row = Self::FACE_ROW_BYTES;
         #[cfg(all(feature = "host-pages", wz_face_spans))]
         let () = Self::OPEN_ROWS_HELD;
+        #[cfg(all(feature = "host-pages", wz_face_spans))]
+        let () = Self::OPEN_PAGES_HELD;
     };
 
     /// What a step or a send reads of a face's words ends in two lines.
@@ -32250,7 +32303,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline]
     pub(super) fn hand_over_close(&self) {
         #[cfg(all(wz_leaders, wz_close_waits_place))]
-        let ends = self.standing.stage() != Standing::OPEN;
+        let ends = self.has_ended();
         #[cfg(not(all(wz_leaders, wz_close_waits_place)))]
         let ends = self.standing.released();
         if ends {
@@ -32774,7 +32827,11 @@ fn close_unplaced<
         && core.engine.policy.link_refusal()
             == wz_session_core::policy::LinkRefusal::CloseWithReason
     {
-        refuse_with_reason(opened);
+        refuse_with_reason(
+            opened,
+            #[cfg(feature = "datagram-close-tag")]
+            core.engine.policy.datagram_close_tag(),
+        );
     }
 }
 
@@ -32870,31 +32927,47 @@ fn tell_taken_ended<
 /// in place of its answer. The link is closed behind it as any is, its stream ended and what came
 /// meanwhile read once: a socket let go of over unread bytes answers with a reset, which may take
 /// the Close from the peer. Nothing here waits for the peer, as the link was given no wait of a
-/// session's.
+/// session's. Where the session gives its datagram links a tag (`tagged`), the Close says the one the
+/// peer's InitSyn said (`wz_session_core::link_tag`), so no later try of that peer's reads it as its own.
 #[cfg(feature = "listen")]
 fn refuse_with_reason<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>(
     opened: &PlacedBody<B, N>,
+    #[cfg(feature = "datagram-close-tag")] tagged: bool,
 ) {
     use wz_runtime_coop::session_drive::SessionDatagramLink as _;
     use wz_session_core::link::BoxedLinkDriver as _;
     let sink = opened.sink();
+    #[cfg(feature = "datagram-close-tag")]
+    let mut tag = None;
     // SAFETY: the pump is read in this call alone, while `opened` holds the link.
     let pump = unsafe { opened.pump() };
     // A peer that dials writes its first message and waits: a few reads take what it sent, and
     // answer the opening of a framing that has one, behind which alone the Close leaves.
     const READS: usize = 4;
     for _ in 0..READS {
-        if !pump.recv_with(&mut |_| {}) {
+        #[cfg(not(feature = "datagram-close-tag"))]
+        let read = pump.recv_with(&mut |_| {});
+        #[cfg(feature = "datagram-close-tag")]
+        let read = pump.recv_with(&mut |unit| {
+            if tagged {
+                tag = wz_session_core::link_tag::said(unit).or(tag);
+            }
+        });
+        if !read {
             break;
         }
     }
+    #[cfg(not(feature = "datagram-close-tag"))]
     let mut storage = [0u8; 4];
+    #[cfg(feature = "datagram-close-tag")]
+    let mut storage = [0u8; wz_session_core::close_reason::CLOSE_BYTES
+        + wz_session_core::link_tag::LINK_TAG_MAX_BYTES];
     let written = wz_session_core::tx_buf::over_slice(&mut storage, |out| {
-        wz_session_core::handshake_encode::write_close(
-            out,
-            wz_session_core::close_reason::CloseReason::MaxLinks as u8,
-            false,
-        );
+        let reason = wz_session_core::close_reason::CloseReason::MaxLinks as u8;
+        #[cfg(not(feature = "datagram-close-tag"))]
+        wz_session_core::handshake_encode::write_close(out, reason, false);
+        #[cfg(feature = "datagram-close-tag")]
+        wz_session_core::handshake_encode::write_close_of_link(out, reason, false, tag);
         Ok(())
     });
     let Some(close) = written.ok().and_then(|len| storage.get(..len)) else {

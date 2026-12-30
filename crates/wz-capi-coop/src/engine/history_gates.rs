@@ -15,9 +15,10 @@ use wz_capi_port::{EntityRow, FilterId, Refusal, StatementNotHonoured};
 #[cfg(all(feature = "router", feature = "push"))]
 use wz_runtime_coop::faces::FacePlaces;
 pub(super) use wz_session_core::link_gate::publishers::GatedBy;
-use wz_session_core::link_gate::publishers::{self, GateRefused, HistoryHold};
+use wz_session_core::link_gate::publishers::{self, GateRefused, Gated, HistoryHold};
 use wz_session_core::session_tables::{DeclaredRow, DeclaredTable, WriteFilterHandle};
 
+use super::table_rows::{RowsHeld, UnmadeRows};
 use super::{
     row_of, tables, ClockSource, CoopLinks, EngineCallbacks, EngineState, FaceLocked, FaceRec,
     Session,
@@ -35,8 +36,14 @@ const CLOSED_LINKS: usize = if crate::arena::MAX_FACE_SETS < wz_session_core::ca
 
 /// The session's gated publishers, beside its table of write filters: `MAX_GATED_PUBLISHERS` rows,
 /// and one publisher more is refused as a full table.
-pub(super) type PublisherGates =
-    publishers::PublisherGates<{ wz_session_core::caps::MAX_GATED_PUBLISHERS }, CLOSED_LINKS>;
+pub(super) type PublisherGates = publishers::PublisherGates<
+    { wz_session_core::caps::MAX_GATED_PUBLISHERS },
+    CLOSED_LINKS,
+    RowsHeld,
+>;
+/// Their rows, which the open hands the table's maker.
+pub(super) type GateRows =
+    UnmadeRows<Gated<CLOSED_LINKS>, { wz_session_core::caps::MAX_GATED_PUBLISHERS }>;
 
 /// The entity `row` names is going: where it is a queryable that opens a publisher's gates,
 /// they open by the wait alone from here.

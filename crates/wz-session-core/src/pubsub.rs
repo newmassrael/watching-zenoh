@@ -5492,7 +5492,7 @@ impl<P: Storage> InterestSide<P> {
         // where the row keeps its key.
         let text = pattern.unwrap_or("**");
         let keyexpr = if self.key_quota.admits_in::<P>(text.len()) {
-            keys.key(text).ok()
+            keys.peer_key(text).ok()
         } else {
             None
         };

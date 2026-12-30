@@ -1095,6 +1095,94 @@ mod watched {
         });
     }
 
+    /// A watch still told what the peer held as the peer ends its initial declarations is told that end
+    /// once, after all of what it held, every schedule of the two: another thread reads the final while
+    /// the watch's call of the first declaration is out, its catch-up standing before the second.
+    /// CONTROL: a watch caught up before is told it as it is heard. Turned red by a catch-up that reads
+    /// the peers' declarations alone (`next_held`), as the final is ahead of it when it is heard.
+    #[cfg(all(
+        wz_leaves_declares,
+        feature = "declarations-synced-event",
+        feature = "model"
+    ))]
+    #[test]
+    fn the_end_of_the_initial_declarations_read_beside_a_catch_up_is_told_after_it() {
+        use super::super::sim::every_schedule;
+        use crate::EngineHold;
+
+        every_schedule(|sim| {
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let early = Log::new();
+            watch(&engine, DeclPlane::Subscribers, &early);
+            router.send(Command::DeclareSubscriber(1, "demo/w/a"));
+            router.send(Command::DeclareSubscriber(2, "demo/w/b"));
+            sim.rest(&engine);
+            router.send(Command::FinishInitial);
+            sim.turns_until("the final to wait in the link", || {
+                sim.waiting_for_the_session() > 0
+            });
+            let late = Log::new();
+            let (into, session) = (Arc::clone(&late.sink), EngineHold::downgrade(&engine));
+            let slow: SharedCall = Arc::new(move |event: DeclWatchEvent<'_>| {
+                into(event);
+                let engine = session.upgrade().expect("the session telling its watch");
+                // Beside the call, on a thread that is not in it: a step inside one is refused.
+                wz_host_sync::model::scope(|threads| {
+                    threads.spawn(|| {
+                        SessionDrive::step_once(&*engine, 0).expect("a read beside a call");
+                    });
+                });
+            });
+            engine
+                .declare_decl_watch(
+                    DeclPlane::Subscribers,
+                    DeclWatchKey::default(),
+                    DeclWatchSink::Shared(slow),
+                )
+                .expect("a watch of a kind this build hears");
+            sim.rest(&engine);
+            let told = [
+                Seen::Declared(1, "demo/w/a".to_owned()),
+                Seen::Declared(2, "demo/w/b".to_owned()),
+                Seen::Synced,
+            ];
+            assert_eq!(early.events(), told, "CONTROL: told as it is heard");
+            assert_eq!(late.events(), told);
+        });
+    }
+
+    /// A watch declared after the peer ended its initial declarations is told what the peer holds and
+    /// not that it ended them, though a watch declared before the end was told so. Turned red by a
+    /// catch-up that tells the end of every peer whose initial declarations are over.
+    #[cfg(feature = "declarations-synced-event")]
+    #[test]
+    fn a_watch_declared_after_the_end_of_the_initial_declarations_is_not_told_it() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let early = Log::new();
+            watch(&engine, DeclPlane::Subscribers, &early);
+            router.send(Command::DeclareSubscriber(1, "demo/w/a"));
+            router.send(Command::DeclareSubscriber(2, "demo/w/b"));
+            router.send(Command::FinishInitial);
+            sim.reads_until(&engine, "CONTROL: the end told", || {
+                early.has(&Seen::Synced)
+            });
+            let late = Log::new();
+            watch(&engine, DeclPlane::Subscribers, &late);
+            sim.rest(&engine);
+            assert_eq!(
+                late.events(),
+                [
+                    Seen::Declared(1, "demo/w/a".to_owned()),
+                    Seen::Declared(2, "demo/w/b".to_owned()),
+                ]
+            );
+        });
+    }
+
     /// A watch declared from inside another watch's call, while the watches' calls are handed out,
     /// is declared, not refused, and told what the peer held by a later hand-out.
     #[cfg(any(feature = "query", feature = "queryable"))]
