@@ -909,8 +909,12 @@ impl NodeDebt {
         self.set(self.at(), self.why() & !Self::WHY_JOINED);
     }
 
-    /// Something the member declared is not held whole.
+    /// Something the member declared is not held whole. Of one that returned and has yet to answer it may
+    /// be the end of a token its return told again.
     fn unheard(&self) {
+        if self.owed() && self.returned() {
+            self.set(self.at(), self.why() | Self::WHY_GAPPED);
+        }
         match self.at() {
             Self::OWED => self.step(Self::OWED, Self::HOLED),
             // Lost of a member that stands, whatever it was owed for before.
@@ -8821,6 +8825,13 @@ mod tests {
             assert!(d.note_answered(row));
             assert!(!d.owes_tokens(), "answered, {case}");
         }
+        let mut d = running_dispatcher::<2>(5_000);
+        let _ = d.ingest_join(ZID_A, SRC_A, sn0(), 0);
+        assert_eq!(d.sweep(100_000), 1);
+        let _ = d.ingest_join(ZID_A, SRC_A, sn0(), 100_000);
+        assert!(!d.owes_tokens(), "CONTROL: nothing of it was lost");
+        d.note_unread(0);
+        assert!(d.owes_tokens(), "lost before it answered");
     }
 
     /// A JOIN that states its next numbers by priority, as a node of zenoh's rules with QoS does over a
