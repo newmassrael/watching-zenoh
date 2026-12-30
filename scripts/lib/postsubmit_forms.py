@@ -387,6 +387,12 @@ def known_units(text: str) -> dict[str, Last]:
     return out
 
 
+def said_with(stamp: str, last: Last) -> str:
+    """The stamp a unit is asked for again with: its own, and what its last answer was red for, which bx hands back with the next one:
+    once it passed, that is all that says what the unit was red for."""
+    return f"{stamp}{RED_MARK}{last.cause}" if last.red and last.cause else stamp
+
+
 def one_a_cause(units: Iterable[str], known: dict[str, Last]) -> list[str]:
     """`units` without those red for the cause of one before them, where nothing red for it passed at another landing since they
     were answered."""
@@ -790,7 +796,7 @@ def plan(root: Path, base: str, tip: str, known: dict[str, Last], lanes: Callabl
         left = sorted((set(own) & set(owed)) - {u for u, _ in judged})
         tell(f"of {len(own)} build(s) of legs of the packages that changed {sum(u in own for u, _ in judged)} are asked for; {len(left)} asked for "
              f"neither now nor since their package changed" + (f": {', '.join(leg.name for u in left for leg in legs[u])}" if left else ""))
-    said = {u: stamp + (RED_MARK + causes[u] if u in causes else "") for u, stamp in judged}
+    said = {u: said_with(stamp, known.get(u, Last())) for u, stamp in judged}
     return [{**form_line(forms[u], tree), "stamp": said[u]} if u in forms else lane_line(lines[u], said[u]) for u, _ in judged]
 
 
@@ -1074,7 +1080,8 @@ def plan_compiles(root: Path, tip: str, known: dict[str, Last], tell: Callable[[
         if unit in judged and last.at and not last.red and now - last.at < WIDE_SECS:
             judged.remove(unit)
             tell(f"{unit} was answered {_span(now - last.at)} ago and is asked for once {_span(WIDE_SECS)} are over")
-    return [asked.line(builds[unit]) for unit in judged]
+    lines = [asked.line(builds[unit]) for unit in judged]
+    return [{**line, "stamp": said_with(line["stamp"], known.get(line["name"], Last()))} for line in lines]
 
 
 def print_compiles(root: Path, env: dict[str, str], names: Iterable[str] = (), now: float = 0.0) -> int:
@@ -1494,18 +1501,25 @@ def waits(root: Path, account: dict, main: str, now: float) -> str:
 
 
 def lately(turns: list[dict], now: float) -> str:
-    """What the set of builds asked of main's landings in the last day: the builds, how many of their answers were red and
-    how long after a landing they came. bx keeps the turns of its last landings alone, so a line of fewer hours says so."""
+    """What the set of builds asked of main's landings in the last day: the builds, which of their answers were red and at which
+    landings, whether they passed since or not, and how long after a landing they came. bx keeps the turns of its last landings alone, so a
+    line of fewer hours says so."""
     begun = [t["at"] for t in turns if "at" in t]
     if not begun:
         return f"{COMPILES_SET}: no turn is kept"
     held = now - min(begun)
     mine = [t for t in turns if t["set"] == COMPILES_SET and now - t.get("at", 0) <= DAY_SECS]
     ends = [(t, t["end"]) for t in mine if t.get("end") and t["end"].get("asked")]
-    asked, red = sum(end["asked"] for _, end in ends), sum(len(end.get("failed", [])) for _, end in ends)
+    asked = sum(end["asked"] for _, end in ends)
+    red: dict[str, list[str]] = {}
+    for turn, end in ends:
+        for unit in end.get("failed", []):
+            red.setdefault(unit, []).append(turn["landing"][:12])
     took = sorted(end["at"] - min(over["at"] for over in [*t.get("over", []), {"at": t["landed_at"]}]) for t, end in ends)
     span = "the last day" if held >= DAY_SECS else f"the last {_span(held)}, which is what bx keeps"
-    said = f"{COMPILES_SET}, {span}: {len(mine)} turn(s) asked {asked} build(s), {red} red"
+    said = f"{COMPILES_SET}, {span}: {len(mine)} turn(s) asked {asked} build(s), {sum(map(len, red.values()))} red"
+    if red:
+        said += " (" + "; ".join(f"{unit} at {','.join(landings)}" for unit, landings in sorted(red.items())) + ")"
     if took:
         said += f"; from a landing to its answer {took[len(took) // 2]:.0f} s in the middle and {took[-1]:.0f} s at most"
     return said
@@ -1832,18 +1846,22 @@ def selftest() -> int:
             expect(f"the queue's answer {want!r} is said", code == EXIT_OK and want in out.getvalue()
                    and ("RED" in out.getvalue()) == (want != "is red;"), out.getvalue())
 
-        # What the set of builds asked. Red if a turn older than the day counts, or the wait is counted from the newest of the
-        # landings a turn answers.
+        # What the set of builds asked. Red if a turn older than the day counts, the wait is counted from the newest of the
+        # landings a turn answers, or a red a later turn passed is a number without its name.
         def built(at: float, asked: int, over: list[float] | None = None, **end: object) -> dict:
-            return {"set": COMPILES_SET, "at": at, "landed_at": at - 50, "over": [{"at": since} for since in over or []],
+            return {"set": COMPILES_SET, "landing": f"{int(at):040d}", "at": at, "landed_at": at - 50, "over": [{"at": since} for since in over or []],
                     "end": {"at": at + 60, "asked": asked, **end}}
 
         day = 10 * DAY_SECS
         some = [built(day - 2 * DAY_SECS, 99), built(day - 300, 1, failed=["compile:app"]), built(day - 200, 2, [day - 400]),
                 {**built(day - 100, 0), "end": None}, {**built(day - 100, 50), "set": SET}]
         expect("the builds of the last day are said with their reds and their wait", lately(some, day)
-               == f"{COMPILES_SET}, the last day: 3 turn(s) asked 3 build(s), 1 red; from a landing to its answer 260 s in the middle and 260 s at most",
-               lately(some, day))
+               == f"{COMPILES_SET}, the last day: 3 turn(s) asked 3 build(s), 1 red (compile:app at {'0' * 12}); from a landing to its answer 260 s "
+                  "in the middle and 260 s at most", lately(some, day))
+        two = [{**built(day - 90, 1, failed=["compile:app", "compile:a"]), "landing": "a" * 40}, {**built(day - 50, 1, failed=["compile:app"]), "landing": "b" * 40},
+               {**built(day - 9, 1, passed=1), "landing": "c" * 40}]
+        expect("each red is named with its landings, though the unit passed since",
+               f", 3 red (compile:a at {'a' * 12}; compile:app at {'a' * 12},{'b' * 12});" in lately(two, day), lately(two, day))
         expect("hours that are all bx keeps are no day", lately(some[1:2], day).startswith(f"{COMPILES_SET}, the last 5 min, which is what bx keeps: "),
                lately(some[1:2], day))
         with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -2602,6 +2620,10 @@ def selftest() -> int:
         expect("a red one is asked for once what it is built of moved",
                planned(repaired, {"compile:app": Last(stamp, 5.0, red=True), "compile:tool": Last("s", 5.0)}) == ["compile:app"])
         expect("and while it did not move the red stands", planned(tip, {"compile:app": Last(stamp, 5.0, red=True)}) == [])
+        # Red if a build that passes after a red leaves nothing that says what it was red for.
+        for last, mark in ((Last(stamp, 5.0, red=True, cause="k"), f"{RED_MARK}k"), (Last("s", 5.0, asked="unanswered", cause="k"), "")):
+            again = {line["name"]: line["stamp"] for line in plan_compiles(fx.root, repaired, {"compile:app": last})}["compile:app"]
+            expect(f"one asked for again after {'a red' if last.red else 'a pass'} says {'its cause' if mark else 'no cause'}", again.endswith(mark) and (RED_MARK in again) == bool(mark), again)
         (fx.root / "known").write_text(json.dumps({"unit": "compile:gone", "last": {"verdict": "pass", "commit": base, "at": 9, "stamp": "s"}}) + "\n",
                                        encoding="utf-8")
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
