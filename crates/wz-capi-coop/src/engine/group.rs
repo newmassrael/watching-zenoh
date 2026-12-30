@@ -510,8 +510,9 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
                 turn_ms: Cell::new(0),
                 #[cfg(feature = "interest-answer")]
                 answers_ms: Cell::new(0),
-                #[cfg(any(wz_peer_progress, wz_owes_answers))]
-                taken: Cell::new(1),
+                // No count is zero then before it wrapped, which `stood` reads as no put that waits.
+                #[cfg(all(wz_peer_progress, wz_face_places, wz_send_waits))]
+                aside: Cell::new(u32::MAX),
                 #[cfg(all(wz_peer_progress, wz_face_places, wz_send_waits))]
                 stood: Cell::new(0),
                 #[cfg(wz_group_beside)]
@@ -3699,13 +3700,13 @@ struct RowSteps {
     /// this word: under the row's send place.
     #[cfg(feature = "interest-answer")]
     answers_ms: Cell<u16>,
-    /// How often the group's link took something of a message, a count that wraps: what says to a
-    /// send that waits for the group's room that the link goes on. The numbers of its frames do not
-    /// say it, as one the link drops takes a number too.
-    #[cfg(any(wz_peer_progress, wz_owes_answers))]
-    taken: Cell<u32>,
-    /// That count as the put that waits for the group's room left it, zero while none does
-    /// ([`GroupTx::put_waits`]).
+    /// How many of the frames the group's link took are not told a send that waits for the group's
+    /// room as the link's going on ([`GroupTx::taken`]), a count that wraps: what the session said to
+    /// the group while a put waited that found no room ([`GroupTx::put_waits`]).
+    #[cfg(all(wz_peer_progress, wz_face_places, wz_send_waits))]
+    aside: Cell<u32>,
+    /// The count of [`GroupTx::taken`] as the put that waits for the group's room left it, zero while
+    /// none does ([`GroupTx::put_waits`]).
     #[cfg(all(wz_peer_progress, wz_face_places, wz_send_waits))]
     stood: Cell<u32>,
     /// When the group's own sends are due next, as the last of them left it: whichever makes them,
@@ -3868,8 +3869,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         #[cfg(not(wz_owes_answers))]
         let room = true;
         let numbered = self.actions.frames_numbered();
-        #[cfg(any(wz_peer_progress, wz_owes_answers))]
-        let taken = self.steps.taken.get();
         self.actions.begin_told_window(room);
         let said = say();
         let all = self.actions.end_told_window();
@@ -3879,9 +3878,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         } else if self.actions.frames_numbered() != numbered {
             Left::Part
         } else {
-            // A frame numbered and given back is none the link took.
-            #[cfg(any(wz_peer_progress, wz_owes_answers))]
-            self.steps.taken.set(taken);
             Left::None
         };
         (said, left)
@@ -4063,14 +4059,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         #[cfg(wz_group_beside)]
         self.join_if_let_go();
         self.join_if_awaited();
-        #[cfg(any(wz_peer_progress, wz_owes_answers))]
-        let numbered = self.actions.frames_numbered();
         let sent = self.actions.send_message(message, ask);
-        // A frame refused numbers nothing under `Tries`, and one dropped as its wait ends does.
-        #[cfg(any(wz_peer_progress, wz_owes_answers))]
-        if ask == RoomAsk::Tries || matches!(sent, PushOutcome::Pushed) {
-            self.note_taken(numbered);
-        }
         self.arm_if_lost();
         #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
         if self.actions.link_pace_due_ms().is_some() {
@@ -4079,48 +4068,43 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         sent
     }
 
-    /// The link's frames were `numbered` before a send that numbers none its link did not take: count
-    /// it where the link took one since (`Self::taken`).
-    #[cfg(any(wz_peer_progress, wz_owes_answers))]
-    fn note_taken(&self, numbered: u32) {
-        if self.actions.frames_numbered() != numbered {
-            let taken = &self.steps.taken;
-            taken.set(taken.get().wrapping_add(1));
-        }
-    }
-
-    /// How often the group's link took something of a message, a count that wraps and is no other
-    /// while it takes nothing. While a put waits for the group's room it is what the puts' own passes
-    /// made of it (`Self::put_waits`).
+    /// How many frames the group's link took, a count that wraps and is no other while it takes
+    /// nothing: a frame takes its number as the link takes it, so the numbers are the count
+    /// (`SessionLinkActions::frames_numbered`). While a put waits for the group's room it is what
+    /// the puts' own passes made of it (`Self::put_waits`).
     #[cfg(any(wz_peer_progress, wz_owes_answers))]
     pub(super) fn taken(&self) -> u32 {
         #[cfg(all(wz_peer_progress, wz_face_places, wz_send_waits))]
         if self.steps.stood.get() != 0 {
             return self.steps.stood.get();
         }
-        self.steps.taken.get()
+        #[cfg(all(wz_peer_progress, wz_face_places, wz_send_waits))]
+        return self.counted();
+        #[cfg(not(all(wz_peer_progress, wz_face_places, wz_send_waits)))]
+        self.actions.frames_numbered()
     }
 
     /// The count (`Self::taken`) before a pass after the first of a put that waits for the group's
     /// room, for `Self::put_waits` to read what the pass made of it.
     #[cfg(all(wz_peer_progress, wz_face_places, wz_send_waits))]
     pub(super) fn counted(&self) -> u32 {
-        self.steps.taken.get()
+        let aside = self.steps.aside.get();
+        self.actions.frames_numbered().wrapping_sub(aside)
     }
 
     /// A pass of a put asked the group for room, `before` its count ahead of a pass after the first,
     /// and the put `waits` for it still. What the session itself says to the group meanwhile is no
-    /// room of the put's: it is numbered as it is laid in a frame that is still to leave, and one short
-    /// enough may leave where the put does not. Counted, it would have the put wait as long as the
-    /// session talks. So the count stands from the put's first pass but for what the passes of the
-    /// puts in the group's line take, whose number is finite, and is that again once the wait is over.
+    /// room of the put's: a message short enough may leave where the put does not. Counted, it would
+    /// have the put wait as long as the session talks. So the count stands from the put's first pass
+    /// but for what the passes of the puts in the group's line take, whose number is finite, and is
+    /// that again once the wait is over.
     // The first pass stands ahead of every other put, or was passed over behind one.
     #[cfg(all(wz_peer_progress, wz_face_places, wz_send_waits))]
     #[cold]
     #[inline(never)]
     pub(super) fn put_waits(&self, before: Option<u32>, waits: bool) {
         let steps = &self.steps;
-        let (now, stood) = (steps.taken.get(), steps.stood.get());
+        let (now, stood) = (self.counted(), steps.stood.get());
         let took = before != Some(now);
         if waits {
             if took || stood == 0 {
@@ -4128,7 +4112,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             }
         } else {
             if !took && stood != 0 {
-                steps.taken.set(stood);
+                let said = now.wrapping_sub(stood);
+                steps.aside.set(steps.aside.get().wrapping_add(said));
             }
             steps.stood.set(0);
         }
