@@ -4588,10 +4588,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
         // One said by its key is found by it among those of its own address, and a token taken back by
         // an id of none may be one no word of it said.
-        let another = (taken_back && !by_key && kind == DeclKind::Token)
-            || (!by_key && names(wz_session_core::declare::remote::nameless(id)))
-            || group.notes.stands_beside(sender);
-        if !another {
+        let numbered = !by_key
+            && (names(wz_session_core::declare::remote::nameless(id))
+                || (taken_back && kind == DeclKind::Token));
+        if !numbered && !group.notes.stands_beside(sender) {
             return false;
         }
         #[cfg(feature = "liveliness")]
