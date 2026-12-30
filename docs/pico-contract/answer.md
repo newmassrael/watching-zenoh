@@ -77,6 +77,18 @@ the query takes replies of any key.
   `if (!query->_anyke && !_z_declared_keyexpr_intersects(&query->_key, keyexpr)) {`
 - cells: `z_query_reply 0 scene-key-the-query-does-not-meet`
 
+## answer.passes-no-part-for-the-whole
+
+The end of a query says to the node that asked that its answer is complete, so an answer that lacks a
+reply the call refused to send does not end as a whole one does.
+
+- protocol: silent
+- documents: `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @
+  `be called multiple times to send multiple replies to a query. The reply will be considered complete when the callback`
+- source: `vendor/zenoh-pico/src/net/primitives.c` @
+  `if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`
+- cells: `z_query_reply 0 scene-answer-short-of-a-reply`
+
 ## answer.ends-a-query-at-its-last-hold
 
 A query is over when the last hold of it goes, in its callback or after it, and the node that asked
