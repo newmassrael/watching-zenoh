@@ -342,6 +342,54 @@ fn a_put_dropped_behind_those_kept_is_named_dropped_in_its_report() {
     });
 }
 
+/// The report of a put that may not be dropped, made once the store is full to a peer that takes no
+/// more of the declarations, names the link as one that dropped it past its wait, and each put kept
+/// before it as one the link took, whether the session keeps a link that took nothing for that long
+/// (the CONTROL) or ends it. Turned red by an expiry behind those kept that is noted as a send its
+/// link's end cut off (`Session::spent_behind_kept`).
+#[cfg(wz_write_reports)]
+#[test]
+fn a_blocking_put_spent_behind_those_kept_is_named_dropped_in_its_report() {
+    use wz_session_core::link_report::LinkOutcome;
+    /// More puts of [`BIG`] bytes than any store of the build holds.
+    const MOST: usize = 65_535 / BIG + 2;
+    each_seed(|seed| {
+        for expiry_keeps in [true, false] {
+            let case = format!("seed {seed:#x}: keeps {expiry_keeps}");
+            let full = Scene {
+                alone: true,
+                expiry_keeps,
+                ..scene(100)
+            };
+            let world = world(seed, "tcp", false, full);
+            world.sim.withhold_room(LATE_AT);
+            let mut over = None;
+            for n in 0..MOST {
+                let report = crate::tests::Reported::with_room(2);
+                let started = world.sim.clock().now_us();
+                world.sim.spend_idle_waits();
+                let answer = world.engine.publish_on_wire_all(
+                    LIVE,
+                    &WireKey::literal(),
+                    &numbered(n, BIG),
+                    &PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(CongestionControl::Block)
+                        .with_link_report(&report),
+                );
+                let noted: Vec<_> = report.entries().iter().map(|entry| entry.2).collect();
+                if world.sim.clock().now_us() != started {
+                    over = Some(noted);
+                    break;
+                }
+                assert_eq!((answer, noted), (Ok(0), vec![LinkOutcome::Sent]), "{case}");
+            }
+            assert_eq!(over, Some(vec![LinkOutcome::Dropped]), "{case}");
+            assert!(!world.ended(), "CONTROL: {case}: the end did not leave");
+        }
+    });
+}
+
 /// A put longer than any store waits for the end in a session the library drives, and in one its
 /// program steps it is refused at once with nothing of it sent; the same put after the end leaves.
 /// Turned red by a part of it kept.

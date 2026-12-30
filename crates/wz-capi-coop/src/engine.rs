@@ -12347,7 +12347,7 @@ struct GetSend<'a> {
     /// session makes of such a face: where the link had its sends closed once the send returned,
     /// whether it took the request or not (`link_report::of_closed`), or held no link by a plan's
     /// write; and dropped where the request's own wait for room was spent, though the link ends for
-    /// it.
+    /// it or its queue profile tells no caller of the drop (`SessionLinkActions::take_untold_drop`).
     #[cfg(feature = "link-report")]
     cut_now: core::cell::Cell<Option<link_report::LinkOutcome>>,
     /// The caller's report of the get's sends, where it states one, which `Self::told` settles the
@@ -12365,7 +12365,13 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
     #[cfg_attr(wz_request_after_take, inline)]
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
         #[cfg(feature = "link-report")]
-        self.cut_now.set(None);
+        {
+            self.cut_now.set(None);
+            // A drop before this send was another send's.
+            if self.report.is_some() {
+                let _ = actions.take_untold_drop();
+            }
+        }
         #[cfg(all(wz_one_link, not(wz_in_place)))]
         let before = actions.set_room_ask(if self.waits {
             wz_session_core::session_actions::RoomAsk::Waits
@@ -12393,6 +12399,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
         self.ended_now.set(passed || took == FaceTook::Ended);
         if took != FaceTook::Sent && !passed && !actions.sends_open() {
             self.cut_by(GetFate::Lost);
+        }
+        // One dropped untold is answered as one its link took.
+        #[cfg(feature = "link-report")]
+        if self.report.is_some() && actions.take_untold_drop() {
+            self.cut_now.set(Some(link_report::LinkOutcome::Dropped));
         }
         #[cfg(feature = "link-report")]
         if self.cut_now.get().is_none() && !actions.sends_open() {
