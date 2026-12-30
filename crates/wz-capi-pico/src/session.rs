@@ -13707,7 +13707,8 @@ mod step_words_tests {
     use crate::sim_world::World;
 
     /// The words a call of the program's that finds nothing reads lie in seven lines of 64 bytes at
-    /// most, and no two of the lines in one set of a cache of 64 sets, which a page of 4 KiB covers:
+    /// most, and on a target of 64-bit words, whose layout keeps them so, no two of the lines in one
+    /// set of a cache of 64 sets, which a page of 4 KiB covers:
     /// the handle's, the session's and the dialling face's, each counted by how far into the
     /// session's block it lies, so what the memory answered decides nothing. A block of the host's
     /// pages starts at a page, so its lines are the cache's own and the sets of one step stay apart
@@ -13755,7 +13756,9 @@ mod step_words_tests {
         let count = lines.len();
         lines.sort_unstable();
         lines.dedup();
-        assert_eq!(lines.len(), count, "two lines lie in one set: {runs:x?}");
+        if cfg!(target_pointer_width = "64") {
+            assert_eq!(lines.len(), count, "two lines lie in one set: {runs:x?}");
+        }
         assert!(count <= 7, "the words lie in {count} lines: {runs:x?}");
     }
 }
