@@ -7444,9 +7444,8 @@ fn a_restarted_publisher_is_heard_on_an_engine() {
     assert_eq!(*misses.lock().unwrap(), [1]);
 }
 
-/// The gate of each link a subscriber's live samples come over: a link that comes up asks the
-/// history of its node alone, and its live samples are DROPPED until that get ends, where upstream
-/// holds a new source's samples while a history get is out and hands them on after it.
+/// The history of each new link a subscriber's live samples come over: a link that comes up has that of
+/// its node asked of it alone, and its live samples are held until that is in.
 #[cfg(feature = "link-history-gate")]
 mod link_gates {
     use super::*;
