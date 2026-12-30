@@ -496,7 +496,7 @@ mod of_a_group {
     /// Each frame and each fragment of a node the session let go of as its lease ran out is counted
     /// until its next JOIN, whichever node came meanwhile. The CONTROL is the frame of a node never
     /// met. Turned red by frames counted of a node the table turned away alone
-    /// (`MulticastDispatcher::lost_by`).
+    /// (`MulticastDispatcher::turned_away_head`).
     #[test]
     fn each_frame_of_a_node_let_go_of_by_its_lease_is_counted_until_its_join() {
         each_seed(|seed| {

@@ -3165,11 +3165,19 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Whether `judged` is of the head of a frame lost to this node because its table turned the
-    /// sender away ([`Self::turns_away`]), and not one of a member or of a session that does not run.
+    /// sender away ([`Self::turns_away`]) or let go of the member that sent it from `src` with no
+    /// Close said ([`Self::depart`]), and not one of a member or of a session that does not run. Any
+    /// address may be that of a member no row remembers any more ([`Self::forgotten`]).
     #[cfg(wz_group_counts_loss)]
     #[cold]
-    pub(crate) fn turned_away_head(&self, judged: HeadIngest) -> bool {
-        judged == HeadIngest::UnknownPeer && self.turns_away()
+    pub(crate) fn turned_away_head(&self, judged: HeadIngest, src: SocketAddr) -> bool {
+        let let_go = |row: &PeerSlot<W>| {
+            !row.stands()
+                && row.rx.zid().is_some()
+                && row.rx.remembered_at() == u64::from(source_hash(src))
+        };
+        judged == HeadIngest::UnknownPeer
+            && (self.turns_away() || self.forgotten != 0 || self.peers.iter().any(let_go))
     }
 
     /// §5.21 routing-namespace — install this session's per-participant keyexpr
@@ -5397,7 +5405,10 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         ),
         HeadIngest::UnknownPeer | HeadIngest::SessionNotRunning => {
             #[cfg(wz_group_counts_loss)]
-            if dispatcher.get(on_event.hold()).turned_away_head(judged) {
+            if dispatcher
+                .get(on_event.hold())
+                .turned_away_head(judged, src)
+            {
                 on_event.event(crate::driver_loop::IterationEvent::FrameTurnedAway);
             }
             return;

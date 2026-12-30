@@ -1971,6 +1971,7 @@ fn a_member_that_was_silent_for_its_lease_joins_ahead_of_its_first_value() {
         ] {
             let case = format!("a JOIN each {join_ms} ms, puts all the while {puts_on}");
             let turns = Turns::new(seed);
+            turns.spend_idle_waits();
             let network = Arc::new(Network::default());
             let opened = [1, 2].map(|member| {
                 let mut config = member_config(member, GROUP);
