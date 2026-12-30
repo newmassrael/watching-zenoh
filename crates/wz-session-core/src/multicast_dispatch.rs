@@ -1035,7 +1035,10 @@ impl NodeDebt {
             self.has(!Self::DOUBTED, false);
             self.has(left, true);
             #[cfg(feature = "liveliness-subscriber")]
-            self.histories.fetch_and(!Self::IN_VAIN, Ordering::Relaxed);
+            self.histories.store(
+                self.histories.load(Ordering::Relaxed) & !Self::IN_VAIN,
+                Ordering::Relaxed,
+            );
             if !self.is_doubted() {
                 self.former.store(0, Ordering::Relaxed);
             }
