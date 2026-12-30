@@ -9,7 +9,9 @@ page states the calls it makes, in the order it makes them, and what each answer
 zenoh-pico's two threading arms. The example that runs it in the multi-threaded arm is
 `crates/wz-capi-pico/examples/c/periodic.c`, beside the read task; a session opened without it
 and stepped by the program, on a time base the program moves one period per cycle, is
-`crates/wz-capi-pico/examples/c/periodic_step.c`. The same order is written as a comment section
+`crates/wz-capi-pico/examples/c/periodic_step.c`. A member of a group that sends at set times and
+steps its session between them, with a library of either arm, is
+`crates/wz-capi-pico/examples/c/group_cycle.c`. The same order is written as a comment section
 of `crates/wz-capi-port/include/zext/session.h` ("the periodic run API").
 
 ## 1. The two arms are two builds
@@ -27,8 +29,9 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
   and step it itself, once a cycle, with wz's door `zext_session_step` (`zext.h`): one
   library carries both ways, and each open picks one.
 - **Single-threaded.** There is no task. The program steps the session from its own loop with
-  `zp_spin_once` (or the older `zp_read`, `zp_send_keep_alive` and `zp_send_join`), and the
-  work happens in those calls.
+  `zp_spin_once` (or the older `zp_read`, `zp_send_keep_alive` and `zp_send_join`), or with
+  `zext_session_step`, the same function as in the other arm, and the work happens in those calls.
+  No read task ever runs, so no step answers `ZEXT_ERR_READ_TASK_RUNS`.
 
 ## 2. The call order
 
@@ -54,9 +57,9 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
       the session's batches and leave together at the flush, and the window stays open for the
       next cycle. A batch also leaves when it is full, when a message must leave at once, and
       when the session sends a keep-alive.
-   2. *Step* (single-threaded arm, or a session opened without its read task). `zp_spin_once`
-      on the session; in the multi-threaded arm `zext_session_step`, whose bound says how
-      long it may wait for input (0: only what is ready). Steps bounded by what is left of the
+   2. *Step* (single-threaded arm, or a session opened without its read task). `zext_session_step`,
+      whose bound says how long it may wait for input (0: only what is ready), or, in the
+      single-threaded arm, `zp_spin_once`, which is told no bound and waits the config's read wait. Steps bounded by what is left of the
       cycle, made until its deadline passes, are then the cycle's wait as well (4.4), and what
       arrives during them is handed out at once. A session the application drives (section 4)
       waits for nothing in a step, so its program sleeps for the cycle's wait itself.
@@ -79,7 +82,7 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
 | `zp_send_keep_alive` (single-threaded) | sends a keep-alive on every link that is up |
 | `zp_send_join` (single-threaded) | `Z_OK` for a live session; nothing to send (no group) |
 | `zp_spin_once` (single-threaded) | one step, as `zp_read`; `false` once the session is closed |
-| `zext_session_step` (multi-threaded) | one step on the caller's thread, waiting for input no longer than its bound (not at all in a session the application drives), and, given a report, the report written: the next due, the links up, the datagrams and writes not sent; `ZEXT_ERR_READ_TASK_RUNS` while the read task runs; `_Z_ERR_SESSION_CLOSED` once the session is closed |
+| `zext_session_step` | one step on the caller's thread, waiting for input no longer than its bound (not at all in a session the application drives), and, given a report, the report written: the next due, the links up, the datagrams and writes not sent; `ZEXT_ERR_READ_TASK_RUNS` while the read task runs (multi-threaded); `_Z_ERR_SESSION_CLOSED` once the session is closed |
 | `zext_config_set_drive` (multi-threaded) | the session the config opens is driven by the application on the opening thread |
 | `zp_batch_start`, `_flush`, `_stop` | opens, flushes or closes the window on the session's link |
 | `zp_read`, `zp_send_keep_alive`, `zp_send_join` on a closed or NULL session | `_Z_ERR_SESSION_CLOSED` |
@@ -91,6 +94,14 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
 - **Callbacks run only inside the program's own calls in the single-threaded arm**, as
   zenoh-pico promises: the cooperative engine runs every session of the C library, on every
   host, Windows included.
+- **A program that sends often in a group gives each step the milliseconds until its next value.**
+  A step told no time, `zp_spin_once`, waits the config's read wait (100 ms unless stated) while
+  values fall due; the first value of one member then wakes the others, and all send at once what
+  each owes, more than a receive buffer may hold. In the engine's simulated world, at a value each
+  millisecond and a buffer of 221 datagrams, a member of a group of 3, 4, 5, 6 and 8 that spins hears
+  75, 57, 46, 38 and 29 % of the others' values and puts its own 50 ms late on average; one that
+  steps until its next value hears all of them and puts none late
+  (`crates/wz-capi-coop/src/tests/world_group/told_step.rs`).
 - **zenoh-pico's multi-threaded arm has no call that steps the session on the program's
   thread.** wz has `zext_session_step`, whose report
   also says when the session is next due, so a program sleeps until then and steps again.

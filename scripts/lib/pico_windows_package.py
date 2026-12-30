@@ -358,9 +358,10 @@ import library with MSVC's `cl` of the package's width (its manifest's `target`)
 configuration of Visual Studio a program is built in (`PROGRAM_CONFIGURATIONS`: Release and Debug),
 and runs each with the package's `bin/` on the path; a run passes when it exits 0
 and prints every line its source states it prints (`expect-line:`, `expected_lines`, as
-`scripts/pico-c-program.sh` reads them). A package of the single-threaded arm carries the one example of
-that arm (`package_examples`), a program of one session per process, which it runs as two processes
-on one port (`PAIRED_EXAMPLES`); the examples of the multi-threaded arm pair two sessions in one
+`scripts/pico-c-program.sh` reads them). A package of the single-threaded arm carries the examples of
+that arm (`package_examples`): a program of one session per process, which it runs as two processes
+on one port (`PAIRED_EXAMPLES`), and the examples that step their sessions themselves in either arm
+(`BOTH_ARMS_EXAMPLES`); the others pair two sessions in one
 process, which a session of one thread that dials cannot answer. It holds every DLL of the package
 to the imports and exports `--build` holds it to (`library_findings`) and to Control Flow Guard
 (`guard_findings`), and the DLLs of each build to
@@ -798,10 +799,11 @@ THREAD_ARMS = {
 # one file name, and a DLL of a Windows target carries no ABI stamp (wz-abi-stamp writes its note on
 # ELF targets alone), so its exports are what its bytes say of its arm.
 THREAD_SWITCH = "multi-thread"
-# The doors that step a session on the program's thread, which either arm carries
+# The door that keeps a session on the thread that opened it, which either arm carries
 # (deploy/wz-config.toml) and the single-threaded profiles leave out: their program steps every
-# session with zenoh-pico's own calls.
-THREAD_ARM_DOORS = frozenset({"session-step", "config-drive"})
+# session itself, with zenoh-pico's own calls or with the step of `session-step`, which both arms'
+# libraries have.
+THREAD_ARM_DOORS = frozenset({"config-drive"})
 THREAD_MACRO = capi_headers.THREAD_MACRO
 THREAD_EXPORTS = {True: "zp_start_read_task", False: "zp_spin_once"}
 THREAD_WORDS = {True: capi_headers.MULTI_THREADED, False: capi_headers.SINGLE_THREADED}
@@ -1153,12 +1155,16 @@ PROGRAM_CONFIGURATIONS = (("release", "/MD /O2"), ("debug", "/MDd /Od"))
 # (`example_switches`): every warning of level 4, each an error, as the strictest build of a program
 # does, so an example that compiles with a warning fails here rather than in a program's build.
 EXAMPLE_WARNINGS = "/W4 /WX"
-# The example a package of the single-threaded arm carries in place of the others, which pair two
+# The example a package of the single-threaded arm carries in place of those which pair two
 # sessions in one process: a session of that arm that dials waits in `z_open` for an answer the other
 # session of the same thread could never give, so it is one program run as two processes, in the
 # roles `PAIRED_EXAMPLES` names.
 SINGLE_THREAD_EXAMPLE = CRATES / CRATE / "tests" / "c" / "pico_single_thread.c"
 PAIRED_EXAMPLES = {SINGLE_THREAD_EXAMPLE.name: ("listen", "dial")}
+# The examples a package of either arm carries, whose program steps its own sessions, each a member of
+# a group, whose open waits for no other end; and the files they include.
+BOTH_ARMS_EXAMPLES = (EXAMPLES_DIR / "group_cycle.c", EXAMPLES_DIR / "example_common.h",
+                      EXAMPLES_DIR / "example_number.h")
 # The static assertions that hold the Rust layer's word counts to the program's header.
 LAYOUT_PINS = CRATES / CRATE / "csrc" / "pico_layout_pins.c"
 # The program that counts what the library allocates after a session opens, run as two processes
@@ -3264,7 +3270,8 @@ def lacked_requirements(path: pathlib.Path, statement: dict) -> list[str]:
 def build_examples(multi: bool, statement: dict) -> tuple[list[pathlib.Path], dict[str, list[str]]]:
     """The examples of the threading arm `multi` (`package_examples`) a package of the build of
     `statement` carries, and those it leaves out by name, each with the capabilities it states and
-    the build lacks (`lacked_requirements`)."""
+    the build lacks (`lacked_requirements`); a header no example carried includes goes with those left
+    out, and is named by none of them."""
     shipped: list[pathlib.Path] = []
     left: dict[str, list[str]] = {}
     for path in package_examples(multi):
@@ -3273,7 +3280,14 @@ def build_examples(multi: bool, statement: dict) -> tuple[list[pathlib.Path], di
             left[path.name] = lacked
         else:
             shipped.append(path)
-    return shipped, left
+    included: set[str] = set()
+    reading = [path for path in shipped if path.suffix == ".c"]
+    while reading:
+        path = reading.pop()
+        names = set(LOCAL_INCLUDE_RE.findall(path.read_text(encoding="utf-8"))) - included
+        included |= names
+        reading += [other for other in shipped if other.name in names]
+    return [path for path in shipped if path.suffix != ".h" or path.name in included], left
 
 
 def example_lines(statement: dict) -> list[str]:
@@ -3438,11 +3452,11 @@ def example_requirement_findings(decl: dict) -> list[str]:
 def package_examples(multi: bool) -> list[pathlib.Path]:
     """The programs a package of the threading arm `multi` has as its examples: the C examples and
     the program-supplied transport, each a pair of sessions in one process, in the multi-threaded
-    arm; the program of one session per process (`SINGLE_THREAD_EXAMPLE`) in the single-threaded
-    one, whose header declares neither the host mutex the examples share nor a read task to step
-    their second session."""
+    arm; the program of one session per process (`SINGLE_THREAD_EXAMPLE`) and those of both arms
+    (`BOTH_ARMS_EXAMPLES`) in the single-threaded one, whose header declares neither the host mutex the
+    others share nor a read task to step their second session."""
     if not multi:
-        return [SINGLE_THREAD_EXAMPLE]
+        return [*sorted(BOTH_ARMS_EXAMPLES), SINGLE_THREAD_EXAMPLE]
     return sorted(p for p in EXAMPLES_DIR.iterdir() if p.is_file()) + [TRANSPORT_EXAMPLE]
 
 
@@ -11080,9 +11094,12 @@ def selftest() -> int:
                    for finding in judged))
     shipped_multi, shipped_single = package_examples(True), package_examples(False)
     expect("a package of the multi-threaded arm carries the examples and the program-supplied transport, "
-           "one of the single-threaded arm the program of one session per process, run in its two roles",
+           "one of the single-threaded arm the program of one session per process, run in its two roles, and "
+           "the examples of both arms",
            TRANSPORT_EXAMPLE in shipped_multi and EXAMPLES_DIR / "periodic.c" in shipped_multi
-           and SINGLE_THREAD_EXAMPLE not in shipped_multi and shipped_single == [SINGLE_THREAD_EXAMPLE]
+           and SINGLE_THREAD_EXAMPLE not in shipped_multi
+           and shipped_single == [*sorted(BOTH_ARMS_EXAMPLES), SINGLE_THREAD_EXAMPLE]
+           and set(BOTH_ARMS_EXAMPLES) <= set(shipped_multi)
            and all(path.is_file() for path in shipped_multi + shipped_single)
            and set(PAIRED_EXAMPLES) == {SINGLE_THREAD_EXAMPLE.name})
     # A package carries the examples its build compiles and no other. Each states the capabilities
@@ -11126,8 +11143,11 @@ def selftest() -> int:
                [THREAD_SWITCH, "time-base", "session-step", "app-transport", "config-document", "config-policy",
                 "query", "queryable", "e2e-sender", "e2e-receiver", "e2e-supervision", "instance-key",
                 "replay-cache"]))[1] == {})
-    expect("the single-threaded arm's example needs nothing a build of that arm may lack",
-           build_examples(False, built_statement([])) == ([SINGLE_THREAD_EXAMPLE], {}))
+    expect("one example of the single-threaded arm needs nothing a build of that arm may lack, and a build with "
+           "the step carries the group's beside it, with the headers it includes",
+           build_examples(False, built_statement([]))
+           == ([SINGLE_THREAD_EXAMPLE], {"group_cycle.c": ["session-step"]})
+           and build_examples(False, built_statement(["session-step"])) == (shipped_single, {}))
     trimmed_notes = release_notes(release_notes_template(True, licensing, maker_notes), {
         "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True,
         "toolchain": {"rustc": "rustc 1.0.0"}, "target": "x86_64-pc-windows-msvc", "profile": "release",
@@ -13956,11 +13976,12 @@ def selftest() -> int:
                    and not differ and arm_plan["env"] == multi_env)
         release_mt, release_st = (resolve_profile(twin_decl, profile)["features"] for profile in RELEASE_PROFILES)
         expect("the package's single-threaded library is the all-doors library's arm, its twin the twin's arm, "
-               "and it leaves out the doors that step a session in place of the read task",
+               "and it leaves out the door that keeps a session on the thread that opened it, not the step of one",
                THREAD_ARMS[RELEASE_PROFILES[1]] == RELEASE_PROFILES[0]
                and THREAD_ARMS.get(f"{LIKE_PROFILE}-st") == LIKE_PROFILE
                and THREAD_ARM_DOORS <= set(release_mt)
-               and not (THREAD_ARM_DOORS | {THREAD_SWITCH}) & set(release_st))
+               and not (THREAD_ARM_DOORS | {THREAD_SWITCH}) & set(release_st)
+               and "session-step" in set(release_mt) & set(release_st))
         release_plan = resolve_profile(twin_decl, wz_config.PACKAGE_PICO_PROFILE.stem)
         release_features = library_features(release_plan["features"], twin_table)
         # The config.h each width's package carries is rendered for that width's platform: a switch

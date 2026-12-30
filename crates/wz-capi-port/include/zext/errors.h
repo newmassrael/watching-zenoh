@@ -163,7 +163,9 @@
                                            builds */
 #define ZEXT_ERR_READ_TASK_RUNS (-18)   /* zext_session_step: the session's
                                            read task runs and steps it:
-                                           nothing was read */
+                                           nothing was read. A library that
+                                           starts no read task answers it
+                                           never */
 #define ZEXT_ERR_APP_DRIVEN (-19)       /* no read task drives this session */
 #define ZEXT_ERR_NOT_DRIVE_THREAD (-20) /* not the session's drive thread */
 #define ZEXT_ERR_STEP_REENTERED (-21)   /* a step inside a step or a transport
