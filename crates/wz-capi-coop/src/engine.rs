@@ -7599,11 +7599,15 @@ mod room_wait_tests {
 enum LegFate {
     /// The link took the leg: what was left of it left, or is queued on the link.
     Took,
+    /// The link took nothing of the leg: it is down, or it refused the send.
+    TookNothing,
     /// The link had no room for a send that may not wait, which its pass then waits for
     /// (`Session::until_room`).
     NoRoom,
-    /// The link took nothing of the leg: it is down, or it refused the send.
-    TookNothing,
+    /// The link refused a put that may not be dropped once its wait was spent, and counted nothing:
+    /// it is lost there only where another link took it (`Session::legs_until_room`).
+    #[cfg(feature = "push")]
+    Refused,
 }
 
 #[cfg(wz_send_legs)]
@@ -23569,6 +23573,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
                 Some(LegFate::Took | LegFate::TookNothing) => {}
+                #[cfg(feature = "push")]
+                Some(LegFate::Refused) => {}
                 None => leg.on_no_link(at),
             }
         }
@@ -23847,7 +23853,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`GetSend::refused`).
     #[cfg(all(wz_send_lock, feature = "query"))]
     fn own_after_take(&self, send: &GetSend<'_>, to: &DroppedOn) {
-        let wait = SendWait::of(false);
+        let wait = SendWait::of(false).of_an_ask();
         let leg = RequestLeg {
             send,
             #[cfg(wz_request_waits)]
@@ -23887,7 +23893,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_request_places)]
     #[inline(always)]
     fn own_after_take(&self, send: &GetSend<'_>, to: &DroppedOn) {
-        let wait = SendWait::of(false);
+        let wait = SendWait::of(false).of_an_ask();
         let leg = RequestLeg {
             send,
             #[cfg(wz_request_waits)]
@@ -24015,6 +24021,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         no_room.insert(at);
                     }
                     Some(LegFate::Took) => {}
+                    #[cfg(feature = "push")]
+                    Some(LegFate::Refused) => {}
                     Some(LegFate::TookNothing) => {
                         if leg.excludes(at) {
                             self.leg_refused(face, at, false);
@@ -25928,7 +25936,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_request_passes)]
             let now = RequestNow {
                 send: &send,
-                wait: SendWait::of(false),
+                wait: SendWait::of(false).of_an_ask(),
                 sender: self.chain_sender(),
                 no_room_now: core::cell::Cell::new(false),
                 no_room_at: core::cell::Cell::new(None),

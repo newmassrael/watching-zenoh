@@ -4080,7 +4080,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             put.priority,
             |message| {
                 droppable = message.outbound.droppable(&self.actions.params.tx_queue);
-                self.push_in_line(message, ask)
+                self.leaving_open(|| self.send(message, ask))
             },
         );
         if unwritable(sent) {
@@ -4132,7 +4132,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let mut droppable = false;
         match with_send(&send, self.actions.declare_form(), |message| {
             droppable = message.outbound.droppable(&self.actions.params.tx_queue);
-            self.push(&message, ask)
+            self.leaving_open(|| self.send(&message, ask))
         }) {
             // The frame the link lost may be one the message was not in: the reference stays the
             // members', as of one sent.
@@ -4156,6 +4156,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// loss only in a session that tells of one (`SessionLinkActions::fails_unsent`), and a group
     /// whose link went with it is answered so by the caller. `None` for one that tries and found no
     /// room, which is dropped by none (`Self::publish`).
+    ///
+    /// A dropped put is counted here, but for one that may not be dropped and is refused past its wait
+    /// where the pass that sends it counts it (`Session::count_groups_refused`): lost only where another
+    /// group or link took it.
     fn dropped_put(
         &self,
         sent: PushOutcome,
@@ -4175,20 +4179,25 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         if dropped && ask == RoomAsk::Tries {
             return None;
         }
-        Some(
-            if !dropped || !self.actions.params.tx_queue.held_drop.tells() {
-                Ok(0)
-            } else {
-                let failed = if droppable {
-                    FanoutError::HeldConduit
-                } else {
-                    FanoutError::Expired
-                };
-                #[cfg(feature = "call-cause")]
-                self.note_unsent(failed);
-                Err(failed)
-            },
-        )
+        let tells = dropped && self.actions.params.tx_queue.held_drop.tells();
+        let refused = cfg!(all(wz_face_places, wz_send_waits))
+            && tells
+            && !droppable
+            && ask == RoomAsk::Spent;
+        if !refused && matches!(sent, PushOutcome::Congested | PushOutcome::ChainExpired) {
+            self.cells().count_told_drop();
+        }
+        if !tells {
+            return Some(Ok(0));
+        }
+        let failed = if droppable {
+            FanoutError::HeldConduit
+        } else {
+            FanoutError::Expired
+        };
+        #[cfg(feature = "call-cause")]
+        self.note_unsent(failed);
+        Some(Err(failed))
     }
 
     /// The group's link did not take the calling thread's put, which came to `failed` on it.
@@ -4724,13 +4733,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// All of that holds where `ask` waits. A session whose sends wait with nothing held has each ask
     /// once: one that tries is its sender's to offer again, and counted by none.
     pub(super) fn push(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
-        self.push_in_line(message, ask)
-    }
-
-    /// [`Self::push`] in its caller's own frame: a put's, the one message a program sends under all
-    /// of its own call (`Self::publish`).
-    #[inline(always)]
-    fn push_in_line(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
         let sent = self.leaving_open(|| self.send(message, ask));
         if ask != RoomAsk::Tries
             && matches!(sent, PushOutcome::Congested | PushOutcome::ChainExpired)

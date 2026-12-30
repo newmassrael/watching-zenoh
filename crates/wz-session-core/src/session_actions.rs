@@ -2761,6 +2761,10 @@ impl DispatchStage {
     /// The mark of such a message and its priority, the three bits past it.
     #[cfg(wz_first_waits)]
     const FIRST_PLACE: u16 = Self::FIRST | 0b111 << 12;
+    /// A blocking message refused past its wait is its sender's to count lost
+    /// ([`PushAsk::SpentUncounted`]).
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    const SENDER_COUNTS: u16 = 1 << 15;
 
     /// The caller's own send: observed, and scheduled if it is block-first.
     const FRESH: Self = Self(Self::OWN | Self::COUNTS | Self::SCHEDULES);
@@ -2787,6 +2791,9 @@ impl DispatchStage {
     /// expiry), as an ordinary send's is.
     #[cfg(feature = "alloc")]
     const SPENT: Self = Self(Self::COUNTS | Self::WAITED);
+    /// [`Self::SPENT`] of a sender that counts itself a blocking message refused.
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    const SPENT_UNCOUNTED: Self = Self(Self::SPENT.0 | Self::SENDER_COUNTS);
     /// A send made under room its sender already holds ([`crate::link::RoomPermit`]): the
     /// reservation IS the room, so the ask for room is skipped and the frame is never counted as
     /// a congestion drop for want of it.
@@ -2854,6 +2861,18 @@ impl DispatchStage {
     #[cfg(wz_group_promises)]
     const fn to_group(self) -> Self {
         Self(self.0 | Self::GROUP)
+    }
+
+    /// Whether the sender counts a blocking message this link refuses past its wait
+    /// ([`Self::SENDER_COUNTS`]).
+    #[cfg(feature = "link-loss-count")]
+    const fn sender_counts(self) -> bool {
+        #[cfg(all(feature = "codec-push", feature = "alloc"))]
+        {
+            self.has(Self::SENDER_COUNTS)
+        }
+        #[cfg(not(all(feature = "codec-push", feature = "alloc")))]
+        false
     }
 
     /// Whether every bit of `marks` holds of the send.
@@ -3040,7 +3059,7 @@ pub enum UnsentShared {
 /// (`$of_group`), told its sender where the queue profile tells a drop (`HeldDrop::tells`), and
 /// settled as the expiry of its wait where it is a blocking one. One whose sender is always told of
 /// its loss (`$told`) is refused as that expiry. It is `$messages` lost on its link, a group's
-/// left to its sender to count. The body of the send's own arm, written once for it and for a send
+/// left to its sender to count, and so is one refused a sender that counts it (`$sender_counts`). The body of the send's own arm, written once for it and for a send
 /// held back, and not a function: one inlined there grows the send of every build that holds none
 /// back.
 #[cfg(wz_data_send)]
@@ -3048,7 +3067,8 @@ macro_rules! answer_no_room {
     (
         $actions:ident, $route:expr, $reliability:expr, $priority:expr, $count:expr,
         asked: $asked:expr, lane_held: $lane_held:expr, of_group: $of_group:expr,
-        droppable: $droppable:expr, told: $told:expr, messages: $messages:expr $(,)?
+        droppable: $droppable:expr, told: $told:expr, messages: $messages:expr,
+        sender_counts: $sender_counts:expr $(,)?
     ) => {{
         #[cfg(feature = "transport-stats")]
         Self::count_congestion_drop($actions, &$route, $reliability, $priority, $count.class());
@@ -3062,7 +3082,11 @@ macro_rules! answer_no_room {
         {
             #[cfg(not(all(feature = "session-multicast", feature = "alloc")))]
             let of_group = false;
-            if !of_group {
+            let refused = $sender_counts
+                && !$droppable
+                && !$lane_held
+                && TxExpiry::of(&$actions.params.tx_queue) == TxExpiry::Kept;
+            if !of_group && !refused {
                 Self::count_lost($actions, $messages, &$route, $reliability, $priority);
             }
         }
@@ -3162,6 +3186,10 @@ pub enum PushAsk {
     /// The caller's own send after it spent the message's wait for room with nothing of the
     /// session held: no wait again, and the gate asked its QoS alone.
     Spent,
+    /// [`Self::Spent`] by a sender that sends the message on other links too, and so counts itself
+    /// one that may not be dropped and this link refuses it ([`SendWireError::Expired`]): it is lost
+    /// here only where another link took it, as a message no link took is its caller's still.
+    SpentUncounted,
 }
 
 /// How [`SessionLinkActions::send_put`]'s body is asked for a Push: as its caller asks
@@ -3182,6 +3210,7 @@ impl PutAsk {
             Self::Asked(PushAsk::Send(_)) => DispatchStage::FRESH,
             Self::Asked(PushAsk::Offer(_) | PushAsk::Pass | PushAsk::Try) => DispatchStage::PROBE,
             Self::Asked(PushAsk::Spent) => DispatchStage::SPENT,
+            Self::Asked(PushAsk::SpentUncounted) => DispatchStage::SPENT_UNCOUNTED,
             Self::Promised(stage) => stage,
         }
     }
@@ -13607,6 +13636,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     droppable: droppable,
                     told: told,
                     messages: u64::from(conduit.rides.messages()),
+                    sender_counts: stage.sender_counts(),
                 )
             }
             // A probe met a chain of fragments and sent nothing (see `Pushed::ChainPutDown`):
@@ -16843,7 +16873,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let gate = match ask {
             PutAsk::Asked(PushAsk::Send(ask) | PushAsk::Offer(ask)) => Some(ask),
             PutAsk::Asked(PushAsk::Pass | PushAsk::Try) => Some(EgressAsk::Admission),
-            PutAsk::Asked(PushAsk::Spent) => cfg!(wz_egress_qos).then_some(EgressAsk::Qos),
+            PutAsk::Asked(PushAsk::Spent | PushAsk::SpentUncounted) => {
+                cfg!(wz_egress_qos).then_some(EgressAsk::Qos)
+            }
             PutAsk::Promised(_) => None,
         };
         #[cfg(wz_egress_gate)]
@@ -19412,6 +19444,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             droppable: droppable,
             told: message.told,
             messages: messages,
+            sender_counts: stage.sender_counts(),
         )
     }
 
