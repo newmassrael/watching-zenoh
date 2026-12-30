@@ -375,15 +375,15 @@ fn a_dialled_socket_names_the_address_its_datagrams_leave_from() {
 
 /// A dialled socket is connected to its peer: it is handed the peer's datagram and not a
 /// stranger's, which the kernel drops. A port unreachable the peer's host answers once the
-/// peer takes no more is no failure: the receive that meets it reads nothing, and the send that
-/// meets it loses its datagram and succeeds. Turned red by a dial that leaves the socket
-/// unconnected (the stranger's datagram is read), by a send that reports the refusal
-/// (`host::UdpSocket::send_to`), or by a receive that reads it as the socket's failure
-/// (`host::UdpSocket::recv_waiting`).
+/// peer takes no more is the end of that datagram alone: the receive that meets it reads nothing,
+/// and the send that meets it, which the kernel took nothing of, is made again and reaches the peer
+/// that is back. Turned red by a dial that leaves the socket unconnected (the stranger's datagram is
+/// read), by a send that reports the refusal or answers it as sent (`host::UdpSocket::send_to`), or
+/// by a receive that reads it as the socket's failure (`host::UdpSocket::recv_waiting`).
 #[cfg(target_os = "linux")]
 #[test]
 fn a_dialled_socket_hears_its_peer_alone_and_reads_a_refusal_as_a_lost_datagram() {
-    let peer = host::UdpSocket::bind(LOOPBACK).expect("the peer");
+    let mut peer = host::UdpSocket::bind(LOOPBACK).expect("the peer");
     let stranger = host::UdpSocket::bind(LOOPBACK).expect("a stranger");
     let node = IpAddr::from([127, 0, 0, 1]);
     let to = peer.local();
@@ -420,6 +420,7 @@ fn a_dialled_socket_hears_its_peer_alone_and_reads_a_refusal_as_a_lost_datagram(
     );
     dialled.send_to(to, b"two").expect("the next send goes");
     dialled.wait_readable(-1);
+    peer.connect(dialled.local()).expect("the peer is back");
     dialled
         .send_to(to, b"three")
         .expect("a refusal the send meets is no failure");
@@ -427,6 +428,15 @@ fn a_dialled_socket_hears_its_peer_alone_and_reads_a_refusal_as_a_lost_datagram(
         dialled.try_recv(&mut buf).expect("a receive"),
         None,
         "the send took the refusal"
+    );
+    let heard = peer
+        .try_recv(&mut buf)
+        .expect("a receive")
+        .expect("the datagram whose send met the refusal is sent");
+    assert_eq!(
+        buf.get(..heard.len),
+        Some(&b"three"[..]),
+        "and the one before it is lost"
     );
 }
 

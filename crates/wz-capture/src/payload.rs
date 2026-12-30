@@ -4446,7 +4446,8 @@ pub mod formats {
                 }
             };
             let found = set.message(message).map_err(|why| {
-                FormatMapError::BadBodySchema(token.to_owned(), crate::e2e_rule::SchemaRefusal(why))
+                let why = crate::e2e_rule::SchemaRefusal(alloc::format!("{why}"));
+                FormatMapError::BadBodySchema(token.to_owned(), why)
             })?;
             Ok(Some(crate::payload_typed::LinkedBody {
                 set,

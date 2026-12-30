@@ -803,6 +803,7 @@ mod tests {
             ("tcp/:9000", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
             ("tcp/[]:9000", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
             ("tcp/[::zz]:9000", Z_ERR_GENERIC),
+            ("tcp/a/b:9000", Z_ERR_GENERIC),
             ("tcp/[h]:9000", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
             ("tcp/[h:1]:9000", Z_ERR_GENERIC),
             ("tcp/[::1:9000", Z_ERR_GENERIC),

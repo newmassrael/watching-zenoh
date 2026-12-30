@@ -9,6 +9,7 @@
 //! at stands until it lets go, wherever the memory came from.
 
 use core::alloc::Layout;
+use core::borrow::Borrow;
 use core::marker::PhantomData;
 use core::ops::Deref;
 use core::ptr::{self, NonNull};
@@ -415,6 +416,12 @@ impl<T> Clone for Shared<T> {
 impl<T: core::fmt::Debug> core::fmt::Debug for Shared<T> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         (**self).fmt(f)
+    }
+}
+
+impl<T> Borrow<T> for Shared<T> {
+    fn borrow(&self) -> &T {
+        self
     }
 }
 

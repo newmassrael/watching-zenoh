@@ -2585,7 +2585,7 @@ impl LinkKeys {
     }
 
     /// Whether an id the peer declared no key by is read in the dictionary in a message of any kind:
-    /// where the peer holds the same one ([`Self::holds`]), or is vouched for ([`Self::vouches`]) over
+    /// where the peer holds the same one (`Self::holds`), or is vouched for ([`Self::vouches`]) over
     /// a link that loses nothing. Any other peer numbers its own keys, from 1 as every dictionary may, so an id
     /// whose declaration was lost would be read as a key the peer did not name.
     #[cfg(feature = "shared-key-ids")]
@@ -2594,7 +2594,7 @@ impl LinkKeys {
     }
 
     /// Which ids of the peer's messages, that no declaration names, are read in the dictionary: every
-    /// one where the peer holds it ([`Self::holds`]) or is vouched for over a link that loses nothing,
+    /// one where the peer holds it (`Self::holds`) or is vouched for over a link that loses nothing,
     /// those of what it declares alone where it is vouched for over any other, and those of this node's own space
     /// whatever the peer numbers its keys: it answers by the ids it was declared
     /// ([`Self::owes_entry`]).
@@ -2612,7 +2612,7 @@ impl LinkKeys {
 
     /// Take the peer's declaration of a subscriber on `key`, named whole: whether the peer is known
     /// from this one on to number keys of its own, as it was taken to hold the dictionary on another's
-    /// word than its own ([`Self::is_taken_to_hold`]) over a link that may lose a declaration and the
+    /// word than its own (`Self::is_taken_to_hold`) over a link that may lose a declaration and the
     /// dictionary names the key. A node of the dictionary
     /// that never announces it names each of its keys by its id there, and a peer that numbers its own
     /// may have lost the declaration that would have said so ([`Self::hear_key_declared`]).
@@ -2655,7 +2655,7 @@ impl LinkKeys {
     /// holds the dictionary, which it was vouched for ([`Self::vouches`]) and names a key by `id`. A
     /// peer that holds none declares each number ahead of its first use, so one a link that loses
     /// nothing brings shows it; over any other, one on the channel of the declarations does while
-    /// nothing of that channel was missed ([`Self::miss`]).
+    /// nothing of that channel was missed (`Self::miss`).
     #[cfg(feature = "shared-key-ids")]
     pub fn hear_number(&mut self, id: ExprId, reliable: bool, bands: bool) -> bool {
         let names = self.ids.as_ref().is_some_and(|ids| ids.reserves(id));
@@ -2702,7 +2702,7 @@ impl LinkKeys {
 
     /// Take the peer's declaration of `key` under `id`: whether the peer is known from this one on
     /// to number keys of its own, as it was taken to hold the dictionary on another's word than its
-    /// own ([`Self::is_taken_to_hold`]) and the dictionary names another key by `id`.
+    /// own (`Self::is_taken_to_hold`) and the dictionary names another key by `id`.
     #[cfg(feature = "shared-key-ids")]
     pub fn hear_key_declared(&mut self, id: ExprId, key: &str) -> bool {
         let against = self.is_taken_to_hold()
@@ -2751,7 +2751,7 @@ impl LinkKeys {
     /// The link's key-wire form: the one it was stated, but for `shared` `declared` once the peer
     /// announced another dictionary, and `literal` where the link may lose the declarations it would
     /// stand on (`Self::goes_whole`). A peer known to number keys of its own
-    /// ([`Self::hear_key_declared`]) is named keys by the entries it was told ([`Self::owes_entry`]).
+    /// (`Self::hear_key_declared`) is named keys by the entries it was told (`Self::owes_entry`).
     pub fn form(&self) -> KeyWireForm {
         let stated = self.form.in_build();
         #[cfg(feature = "shared-key-ids")]
@@ -2767,9 +2767,9 @@ impl LinkKeys {
 
     /// Whether the link's peer, which `peer_is_router` says it announced itself as, is to be declared
     /// the dictionary's entry `id` before a message names a key by it: under `shared` a peer that
-    /// announced no dictionary and has not shown that it holds this one ([`Self::holds`]), which may
+    /// announced no dictionary and has not shown that it holds this one (`Self::holds`), which may
     /// hold none and refuses an id it was not declared, until it was told that entry on this link
-    /// ([`Self::told_entry`]).
+    /// (`Self::told_entry`).
     #[cfg(feature = "shared-key-ids")]
     pub fn owes_entry(&self, id: ExprId, peer_is_router: bool) -> bool {
         self.peer.said() == Said::Silent

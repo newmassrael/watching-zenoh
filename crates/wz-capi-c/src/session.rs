@@ -284,8 +284,19 @@ pub unsafe extern "C" fn wz_capi_c_config_device_requires(
             ),
         };
         // SAFETY: checked non-null above.
-        unsafe { *out_requirement = crate::string::owned_string_from(text.as_bytes()) };
-        code
+        let told = unsafe {
+            crate::string::copy_into(
+                out_requirement,
+                text.as_bytes(),
+                crate::result::WZ_CAPI_C_E_FULL,
+            )
+        };
+        // A refusal the heap has no room to tell is still that refusal.
+        if code == Z_OK {
+            told
+        } else {
+            code
+        }
     })
 }
 

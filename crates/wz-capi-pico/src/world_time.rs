@@ -60,14 +60,13 @@ impl WorldTime {
             },
             Z_OK
         );
-        let told = base as usize;
+        let to = AtomicPtr::new(base);
         clock.say_by(move || {
             // SAFETY: the program's reference, which stands until the word is silenced. A time
             // base takes the program's word from inside its read: the read holds it shared, and
             // the word takes no more.
-            let told = unsafe {
-                zext_time_base_advanced(zext_time_base_loan(told as *const zext_owned_time_base_t))
-            };
+            let told =
+                unsafe { zext_time_base_advanced(zext_time_base_loan(to.load(Ordering::SeqCst))) };
             assert_eq!(told, Z_OK, "the word to the time base");
         });
         Self {

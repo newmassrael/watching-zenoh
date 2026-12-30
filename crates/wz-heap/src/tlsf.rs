@@ -64,7 +64,7 @@
 //! # Spans joined
 //!
 //! An area may take on spans that lie below it, one after another, and give each up again
-//! ([`spans`]): the blocks are counted from below the lowest then, and where the first of them lies is
+//! (`spans`): the blocks are counted from below the lowest then, and where the first of them lies is
 //! the holder's to keep ([`Spans`]).
 
 use core::mem::size_of;

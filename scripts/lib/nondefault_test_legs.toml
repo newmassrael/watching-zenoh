@@ -5328,6 +5328,22 @@
 "wz-capi-coop:tests::reader_room:::00c7a85d push" = ""
 "wz-capi-coop:tests::reader_room:::00c7a85d reader-never-waits" = ""
 "wz-capi-coop:tests::reader_room:::00c7a85d std" = ""
+
+# Which faces a read of a listener takes, alone and beside another read of the program's
+# (`concurrent-reads`), the orders of the two searched (`model`): the build of a team's
+# `own_lease::` above, whose second reader is a thread of the search. Scope `lane`, as no run of it
+# was timed.
+"wz-capi-coop:tests::reads_at_once:::d8eb237e" = "wz-capi-coop|lane|tests::reads_at_once::|"
+"wz-capi-coop:tests::reads_at_once:::d8eb237e declare" = ""
+"wz-capi-coop:tests::reads_at_once:::d8eb237e keep-alive-after-send" = ""
+"wz-capi-coop:tests::reads_at_once:::d8eb237e lease-beside-read" = ""
+"wz-capi-coop:tests::reads_at_once:::d8eb237e listen" = ""
+"wz-capi-coop:tests::reads_at_once:::d8eb237e model" = ""
+"wz-capi-coop:tests::reads_at_once:::d8eb237e push" = ""
+"wz-capi-coop:tests::reads_at_once:::d8eb237e query" = ""
+"wz-capi-coop:tests::reads_at_once:::d8eb237e queryable" = ""
+"wz-capi-coop:tests::reads_at_once:::d8eb237e read-team" = ""
+"wz-capi-coop:tests::reads_at_once:::d8eb237e time-base" = ""
 "wz-capi-coop:tests::redial_heap:::277e4e1f" = "wz-capi-coop|hook|tests::redial_heap::|"
 "wz-capi-coop:tests::redial_heap:::277e4e1f host-pages" = ""
 
@@ -5395,6 +5411,15 @@
 "wz-capi-coop:tests::router_group::a_peer_in_a_group_routes_between_it_and_a_client:56c0ec8b interest-answer" = ""
 "wz-capi-coop:tests::router_group::a_peer_in_a_group_routes_between_it_and_a_client:56c0ec8b open-plan" = ""
 "wz-capi-coop:tests::router_group::a_peer_in_a_group_routes_between_it_and_a_client:56c0ec8b router" = ""
+
+# What a node's router hands a group whose send place another send holds: the form whose group's
+# read waits for no send (`interest-answer`), which the module's own leg does not build. NOT YET
+# MEASURED.
+"wz-capi-coop:tests::router_group::behind_a_send:::4dbdd031" = "wz-capi-coop|hook|tests::router_group::behind_a_send::|"
+"wz-capi-coop:tests::router_group::behind_a_send:::4dbdd031 app-transport" = ""
+"wz-capi-coop:tests::router_group::behind_a_send:::4dbdd031 group" = ""
+"wz-capi-coop:tests::router_group::behind_a_send:::4dbdd031 interest-answer" = ""
+"wz-capi-coop:tests::router_group::behind_a_send:::4dbdd031 router" = ""
 
 # A node's group under a member that names keys by the dictionary of key ids
 # (`tests::router_group::key_ids::`, `shared-key-ids`): the member names its put on the group

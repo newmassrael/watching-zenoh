@@ -297,9 +297,10 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  *                send the transport cannot take now is held in the link's
  *                send ring and refused past it, the ring holding one batch
  *                at the least. A put or a delete that may be dropped
- *                (Z_CONGESTION_CONTROL_DROP) answers as in a session the
- *                library drives: Z_OK where a link took it, and
- *                ZEXT_ERR_TRANSPORT_TX_FAILED where none did; each link
+ *                (Z_CONGESTION_CONTROL_DROP) answers Z_OK where a link
+ *                took it, and ZEXT_ERR_TRANSPORT_TX_FAILED where none did,
+ *                whatever the peer-drop-told policy says, since the
+ *                program is the one to make it again; each link
  *                that did not take it counts it in messages_lost_this_life
  *                (zext/links.h), one made again as another. One that may
  *                not be dropped (Z_CONGESTION_CONTROL_BLOCK) is refused

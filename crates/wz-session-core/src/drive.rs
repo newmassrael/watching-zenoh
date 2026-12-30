@@ -4543,7 +4543,7 @@ pub type SessionEngine<R, T> = SessionFsmUnicastMachine<SessionActionsBinding<R,
 /// here alone, as zenoh-pico's one send of a transport message takes its transmit lock
 /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
 /// `z_result_t _z_transport_tx_send_t_msg(_z_transport_common_t *ztc, const _z_transport_message_t *t_msg,`);
-/// the step that answers the peer's OpenSyn is handed to [`crate::driver_loop::EventSink::opens`].
+/// the step that answers the peer's OpenSyn is handed to `crate::driver_loop::EventSink::opens`.
 /// A caller that holds what its sends are made under, or has no other writer, hands
 /// [`crate::driver_loop::Unread`].
 // Out of line: each of the messages and ends that step a session inlined it whole.

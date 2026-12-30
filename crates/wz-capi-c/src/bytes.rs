@@ -17,7 +17,6 @@ use crate::ffi::guarded;
 #[cfg(feature = "serialize-quota")]
 use crate::result::Z_EIO;
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
-use crate::string::owned_string_from;
 use wz_session_core::bounded::heap_copy;
 use wz_session_core::serde_format::{Quota, QuotaExceeded, Sink};
 
@@ -1002,8 +1001,9 @@ pub unsafe extern "C" fn z_bytes_to_string(
         if std::str::from_utf8(bytes).is_err() {
             return Z_EINVAL;
         }
-        unsafe { *dst = owned_string_from(bytes) };
-        Z_OK
+        // SAFETY: the caller's contract. A heap with no room for the copy is this door's code for a
+        // payload it makes no string of.
+        unsafe { crate::string::copy_into(dst, bytes, Z_EINVAL) }
     })
 }
 

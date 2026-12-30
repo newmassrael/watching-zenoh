@@ -267,7 +267,8 @@ choice WZ_POLICY_SEND_WITHOUT_LINK
 	  made before the first link is kept under either. A peer answers a put, a delete and a step
 	  of a window as a client does where a link it waited on failed and no other
 	  took the message; one made as its last link had ended, or with none, answers
-	  it sent under either value. A peer's get is answered as sent whatever
+	  it sent under either value. A put that may be dropped and that no link of a peer
+	  had room for is the peer-drop-told policy's. A peer's get is answered as sent whatever
 	  one link's write came to, as zenoh-pico's peer answers it.
 	  Upstream: Answers a put or a get its transport did not send as sent: the
 	  session hands the message to its primitives, a call that answers nothing
@@ -2719,6 +2720,44 @@ config WZ_POLICY_TX_FRAGMENT_CREDIT_ALLOWS_ON
 	bool "tx-fragment-credit allows on" if !WZ_POLICY_TX_FRAGMENT_CREDIT
 	default y
 	depends on WZ_CAP_TX_FRAGMENT_CREDIT
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_PEER_DROP_TOLD
+	bool "peer-drop-told"
+	default n
+	help
+	  What a peer's put or delete that may be dropped answers where links were there
+	  for it and none had room. Off, as zenoh-pico's peer, it is answered as sent and
+	  handed to the session's own subscribers, so a node that stopped reading silences
+	  no peer to itself. On, it is answered as a send that failed and handed to none,
+	  so its program learns of the drop from the call and may make the put again. Each
+	  of those links counts it lost under either value, and one that any link took is
+	  sent under either. A client, and a session its program drives by steps, are told
+	  of such a drop whatever this says. A session whose send-without-link policy is
+	  accept, one whose queue tells no drop, and a router's put that asks for no report
+	  of its sends, are told under neither value.
+	  Upstream: zenoh-pico's peer writes a put to each of its peers and reads none
+	  of those writes, so a put none of them took answers as sent
+	  (`vendor/zenoh-pico/src/transport/common/tx.c` @
+	  `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`) and is
+	  handed to the session's own subscribers
+	  (`vendor/zenoh-pico/src/net/primitives.c` @
+	  `if (ret == _Z_RES_OK && _z_locality_allows_local(allowed_destination)) {`).
+
+config WZ_POLICY_PEER_DROP_TOLD_ALLOWS_OFF
+	bool "peer-drop-told allows off" if WZ_POLICY_PEER_DROP_TOLD
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_PEER_DROP_TOLD_ALLOWS_ON
+	bool "peer-drop-told allows on" if !WZ_POLICY_PEER_DROP_TOLD
+	default y
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,

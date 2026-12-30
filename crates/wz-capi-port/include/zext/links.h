@@ -1039,8 +1039,9 @@ ZEXT_API bool ZEXT_CALL zext_internal_link_event_with_cause_check(
  * dropped for want of room or for another send that waits for that room first,
  * one sent in fragments once, and each piece of a message put in pieces, a
  * network message of its own. A put that may be dropped and that another link
- * took answers as sent: this count alone tells of the link that did not take
- * it. A put or a delete that may not be dropped, refused its caller for want of
+ * took answers as sent, and so does one of a peer that no link took, unless its
+ * peer-drop-told policy is on (ZEXT_SEND_DROPPED, zext/publication.h): this
+ * count, and the write's own report, tell of a link that did not take it. A put or a delete that may not be dropped, refused its caller for want of
  * room, is counted on each link that had none where another link or a group took
  * it, and on none where neither did: it is its caller's still. A reply refused
  * for want of room is counted as its answer ends, or its
@@ -1275,9 +1276,13 @@ typedef struct zext_session_counts_t {
   uint64_t frames_refused; /* the frames, and the fragments, received of a
                               group's nodes the session turned away, its table
                               of members full, or let go of as their lease ran
-                              out, until they are members; the frames of a node
-                              whose first JOIN has not come are none, unless
-                              one let go of is away still */
+                              out, until they are members. The frames of a node
+                              whose first JOIN has not come are none, but for
+                              two times when nothing tells them from the ones
+                              above, and they are counted too: while the table
+                              turns nodes away for want of room, and while a
+                              member let go of is away whose place in the table
+                              another node took */
 
   /* Of a history: what the caches of the session's advanced publishers, those
      undeclared since too, no longer have or never had for a subscriber that asks

@@ -756,9 +756,11 @@ pub trait StreamSocket: Sized {
 
     /// Whether what the calling thread writes waits for a step of the program's, which drives the
     /// stream's session on another thread and is called for the stream on that one alone: `None`,
-    /// the provided form, for a stream any thread writes.
+    /// the provided form, for a stream any thread writes. `stepped` says that the stream is known
+    /// to be one the program steps, so that it need not be looked up whether it is.
     #[cfg(feature = "app-link")]
-    fn left_to_step(&self) -> Option<bool> {
+    fn left_to_step(&self, stepped: bool) -> Option<bool> {
+        let _ = stepped;
         None
     }
 
@@ -7129,23 +7131,24 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     /// The socket's answer of a step of the program's (`StreamSocket::left_to_step`).
     #[cfg(feature = "app-link")]
-    fn steps_elsewhere(&self) -> Option<bool> {
+    fn steps_elsewhere(&self, stepped: bool) -> Option<bool> {
         match self.datagram() {
-            Some(_) => self.datagram_socket().left_to_step(),
-            None => self.stream_socket().left_to_step(),
+            Some(_) => self.datagram_socket().left_to_step(stepped),
+            None => self.stream_socket().left_to_step(stepped),
         }
     }
 
     #[cfg(feature = "app-link")]
     pub(crate) fn is_stepped(&self) -> bool {
-        self.steps_elsewhere().is_some()
+        self.steps_elsewhere(false).is_some()
     }
 
+    // Asked of a link that is stepped alone (`BoxedLinkDriver::left_to_step`).
     // Noted before the message is written: its sender holds the place its step sends under, so the
     // note stands beside the message before any step reads either.
     #[cfg(feature = "app-link")]
     pub(crate) fn left_to_step(&self) -> bool {
-        let left = self.steps_elsewhere() == Some(true);
+        let left = self.steps_elsewhere(true) == Some(true);
         if left {
             self.tx.hold().note_for_step(true);
         }

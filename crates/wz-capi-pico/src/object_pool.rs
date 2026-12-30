@@ -308,7 +308,7 @@ pub struct zext_object_pool_class_t {
     /// The bytes its slots take, each slot its object's own size; zero while no pool is reserved.
     pub bytes: usize,
     /// The bytes of them committed: less than `bytes` only in a library that commits a pool's slots
-    /// as they are first taken (`commit-rows`).
+    /// as they are first taken (`commit-rows`, and every library on Windows).
     pub committed_bytes: usize,
 }
 
@@ -357,7 +357,7 @@ pub struct zext_object_pool_kind_t {
     /// The bytes its slots take; zero while no pool is reserved.
     pub bytes: usize,
     /// The bytes of them committed: less than `bytes` only in a library that commits a pool's slots
-    /// as they are first taken (`commit-rows`).
+    /// as they are first taken (`commit-rows`, and every library on Windows).
     pub committed_bytes: usize,
     /// The bytes of the payload arena's largest free block, which a payload of no more is handed;
     /// zero for every other kind. Written only when `struct_size` holds it.

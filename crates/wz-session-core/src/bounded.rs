@@ -2062,6 +2062,16 @@ pub fn push_heap_row<T>(rows: &mut Vec<T>, value: T) -> Result<(), CapacityFull<
     Ok(())
 }
 
+/// `text` as a C string on the heap, its NUL laid in the one block it takes: `None` where the heap
+/// has no room for it, or where `text` holds a NUL, which ends a C string.
+#[cfg(feature = "alloc")]
+pub fn heap_c_string(text: &[u8]) -> Option<alloc::ffi::CString> {
+    let mut held = heap_rows(text.len().saturating_add(1)).ok()?;
+    push_heap_bytes(&mut held, text).ok()?;
+    push_heap_bytes(&mut held, &[0]).ok()?;
+    alloc::ffi::CString::from_vec_with_nul(held).ok()
+}
+
 /// Place `value` at `at` in `rows` on the heap, the rows from `at` moved one down, or hand it
 /// back when the heap has no room for one more row or `at` is past the last row. A sorted heap
 /// sequence takes a row in its place through this, where `Vec::insert` would end the program on

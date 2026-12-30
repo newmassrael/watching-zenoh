@@ -161,6 +161,19 @@ impl World {
         drop_us: u64,
         policy: impl FnOnce(&super::Stated) -> wz_session_core::policy::SessionPolicy,
     ) -> Self {
+        Self::queued(seed, peers, policy, |queue| TxQueueConf {
+            wait_before_drop_us: drop_us,
+            ..queue
+        })
+    }
+
+    /// [`Self::between`], each link's queue as `queue` makes it of the scene's.
+    fn queued(
+        seed: u64,
+        peers: WhatAmI,
+        policy: impl FnOnce(&super::Stated) -> wz_session_core::policy::SessionPolicy,
+        queue: impl FnOnce(TxQueueConf) -> TxQueueConf,
+    ) -> Self {
         let sim = Sim::new(seed);
         let to = SocketAddr::new(SESSION_HOST, 7447);
         let config = client_config()
@@ -168,13 +181,13 @@ impl World {
                 whatami: WhatAmI::Peer,
                 zid: config_zid(0xa1),
                 max_faces: 2,
-                tx_queue: TxQueueConf {
+                tx_queue: queue(TxQueueConf {
                     wait_before_close_us: WAIT_US,
-                    wait_before_drop_us: drop_us,
+                    wait_before_drop_us: WAIT_US,
                     no_progress_us: None,
                     expiry_keeps_session: true,
                     ..config.tx_queue
-                },
+                }),
                 ..config
             })
             .listen(vec![format!("tcp/{to}")]);
@@ -987,6 +1000,50 @@ fn a_waiting_gets_report_names_the_full_link_by_what_ended_the_wait() {
                 (of(0xc1), of(0xc2), noted.len()),
                 (Some(full), Some(LinkOutcome::Sent), 2),
                 "seed {seed:#x}, {ends:?}"
+            );
+        });
+    }
+}
+
+/// The report of a get that may be dropped, whose request found one peer's link full to the end of
+/// its wait, names that link as one that dropped it, whether or not the session's queue tells its
+/// caller of a drop, and the other peer's as one that took it. The CONTROL is a queue that tells it.
+/// Turned red by a request dropped untold that is noted as one its link took
+/// (`GetSend::send_to`).
+#[cfg(all(feature = "link-report", not(wz_in_place)))]
+#[test]
+fn a_dropped_gets_report_names_the_full_link_whether_or_not_its_drop_is_told() {
+    use wz_session_core::link_report::LinkOutcome;
+    use wz_session_core::session_init_params::HeldDrop;
+    for held_drop in [HeldDrop::WaitThenTell, HeldDrop::WaitForRoom] {
+        each_seed(|seed| {
+            let world = World::queued(
+                seed,
+                WhatAmI::Peer,
+                |config| crate::engine::resolve_policy(config),
+                |queue| TxQueueConf { held_drop, ..queue },
+            );
+            world.sim.withhold_room(world.peers[0].1);
+            let waited = Rc::new(Cell::new(false));
+            let waits = Rc::clone(&waited);
+            world.sim.beside_withheld_room(move || waits.set(true));
+            let noted = (0..FILLS).find_map(|_| {
+                let report = crate::tests::Reported::with_room(3);
+                let options = remote_get()
+                    .with_congestion_control(CongestionControl::Drop)
+                    .with_link_report(&report);
+                let _ = super::get::ask(&world.engine, KEY, &options, None);
+                waited.get().then(|| report.entries())
+            });
+            let noted = noted.expect("CONTROL: a request waits for the full link");
+            let of = |byte| {
+                let of_it = noted.iter().find(|entry| entry.1 == config_zid(byte));
+                of_it.map(|entry| entry.2)
+            };
+            assert_eq!(
+                (of(0xc1), of(0xc2), noted.len()),
+                (Some(LinkOutcome::Dropped), Some(LinkOutcome::Sent), 2),
+                "seed {seed:#x}, {held_drop:?}"
             );
         });
     }

@@ -366,7 +366,9 @@ impl MembersOver {
         }
     }
 
-    /// Whether the member tagged `sender` was noted.
+    /// Whether the member tagged `sender` was noted. Gated as its reader
+    /// ([`GetRow::owes_from`]) is.
+    #[cfg(any(feature = "storage-profile", all(test, feature = "group-key-form")))]
     pub(super) fn has(self, sender: u64) -> bool {
         let (byte, bit) = Self::at(sender);
         self.0.get(byte).is_some_and(|rows| rows & bit != 0)
@@ -666,7 +668,7 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         let _ = after;
     }
 
-    /// Whether the reply the call that runs hands came after such a loss ([`Self::hands_after_loss`]).
+    /// Whether the reply the call that runs hands came after such a loss (`Self::hands_after_loss`).
     #[cfg(feature = "reply-loss-marks")]
     pub fn after_loss(&self) -> bool {
         self.replies.has(HANDS_AFTER)

@@ -296,7 +296,14 @@ typedef uint8_t zext_send_outcome_t;
  * refuses such a write instead (send-without-link = refuse; zext/session.h,
  * "before the transport"). */
 #define ZEXT_SEND_NO_ROUTE ((zext_send_outcome_t)2)
-/* Dropped for congestion, as the code says. */
+/* Dropped for congestion: no link that was there had room for it, nor any
+ * group. The code is ZEXT_ERR_TRANSPORT_TX_FAILED in a client, in a session the
+ * program drives (zext_session_step), and in a peer whose peer-drop-told policy
+ * is on. In any other peer it is Z_OK, and the session's own subscribers are
+ * handed the write: this report, in a build with publication-fallback, and
+ * messages_lost_this_life (zext/links.h) on each link tell of the drop there.
+ * Before revision @abi-revision(peer-put-past-full-links) every peer's write
+ * was answered as under that policy. */
 #define ZEXT_SEND_DROPPED ((zext_send_outcome_t)3)
 /* Refused, as the code says; nothing sent. Where the code says the links took
  * none, link_report tells a lack of room (an entry reads ZEXT_SEND_DROPPED)
@@ -392,7 +399,8 @@ typedef uint8_t zext_send_reason_t;
  * result: the code of a send that came to outcome, as its function answers it
  * for an operation refused for it: Z_OK for _SENT;
  * ZEXT_ERR_TRANSPORT_TX_FAILED for a send no link took, _NO_ROUTE and
- * _DROPPED; for _REFUSED, ZEXT_ERR_UNSUPPORTED where the link cannot carry
+ * _DROPPED, though a peer's write whose every link had no room answers Z_OK
+ * (ZEXT_SEND_DROPPED, above); for _REFUSED, ZEXT_ERR_UNSUPPORTED where the link cannot carry
  * the send out as stated and ZEXT_ERR_GENERIC otherwise (a message too large,
  * the egress gate's, a cause not kept). A peer's get is taken though its link
  * ended under it, _NO_ROUTE: it answers Z_OK, and its closure is told by one

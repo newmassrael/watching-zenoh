@@ -238,7 +238,9 @@ pub struct SessionCounts {
     /// member's JOIN, went past, but for those their sender says it left out.
     pub frames_missed: u64,
     /// The `Frame`s and `Fragment`s received of a group's nodes the session turned away for want of
-    /// room, or let go of as their lease ran out, until they are members.
+    /// room, or let go of as their lease ran out, until they are members. Those of a node never met
+    /// are counted too while the table turns nodes away, and while a member let go of is away whose
+    /// row another node took.
     pub frames_refused: u64,
     /// The samples the caches of the session's publishers kept and let go of for want of room, below
     /// their depth, so a subscriber that asks later does not hear them. Of what the session sent, so
@@ -403,9 +405,11 @@ mod tests {
                 accepted_synced: 1,
                 frames_lost_this_life: 5,
                 messages_lost_this_life: 10,
-                #[cfg(feature = "link-loss-detail")]
-                framed_data_lost_this_life: 15,
-                ..SessionLinkCounts::default()
+                framed_data_lost_this_life: if cfg!(feature = "link-loss-detail") {
+                    15
+                } else {
+                    SessionLinkCounts::UNREAD
+                },
             }
         );
     }

@@ -182,6 +182,11 @@ pub mod router_forward;
 #[cfg(feature = "router")]
 pub mod local_face;
 
+// What the router holds for a group that another send has, for the engine's next holder of the group
+// to send.
+#[cfg(all(feature = "router", feature = "router-multicast-faces"))]
+pub mod group_held;
+
 // The route memo of a routing node: a route per (source, keyexpr), computed once and served until
 // a table it was read from changes, upstream's `Routes<T>` on the routing `Resource`. Its locks
 // are the engine's (`plane_lock::RwLockFamily`).

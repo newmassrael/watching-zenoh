@@ -10,7 +10,7 @@
 //!
 //! A Push extension of the wire, id `0x0b` with a `Z64` body: the id is one no network message of
 //! zenoh states, and next to the hop limit wz puts on the same chain
-//! ([`crate::push_routing_context::HOPLIMIT_EXT_ID`]). It is not mandatory, so a node that does not
+//! (`crate::push_routing_context::HOPLIMIT_EXT_ID`). It is not mandatory, so a node that does not
 //! know it passes it over and tells its program both copies, as it does of a Push with no number.
 //!
 //! # What a repeat is
@@ -34,7 +34,7 @@ use core::num::NonZeroU16;
 
 use wz_heap::Block;
 
-use crate::ext_nodeid::EXT_ENC_Z64;
+use crate::ext_header::EXT_ENC_Z64;
 
 /// The extension's header, with no other extension after it on its chain.
 pub const WAY_NUMBER_EXT_HEADER: u8 = 0x0b | EXT_ENC_Z64;

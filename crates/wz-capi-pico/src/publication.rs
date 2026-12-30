@@ -142,7 +142,9 @@ pub const ZEXT_SEND_HELD_BACK: zext_send_outcome_t = 1;
     feature = "switch-doors"
 ))]
 pub const ZEXT_SEND_NO_ROUTE: zext_send_outcome_t = 2;
-/// Dropped for congestion, as the code the door answers says.
+/// Dropped for congestion: no link that was there had room for it. The door answers `Z_OK` where the
+/// session is a peer the library drives and whose `peer-drop-told` policy is off, whose own
+/// subscribers are handed it, and the failed send's code otherwise.
 #[cfg(any(
     feature = "publication-options",
     feature = "publish-retry",
@@ -1620,6 +1622,11 @@ impl WriteStatements {
             #[cfg(feature = "publication-fallback")]
             Ok(0) if (self.link_report.as_ref()).is_some_and(|report| report.reached_none()) => {
                 ZEXT_SEND_NO_ROUTE
+            }
+            // Its links had no room for it, and a peer's put goes on: the code tells no drop of it.
+            #[cfg(feature = "publication-fallback")]
+            Ok(_) if (self.link_report.as_ref()).is_some_and(|report| report.found_no_room()) => {
+                ZEXT_SEND_DROPPED
             }
             Ok(_) => ZEXT_SEND_SENT,
             Err(FanoutError::HeldConduit) => ZEXT_SEND_DROPPED,
@@ -3847,9 +3854,12 @@ mod tests {
     /// The report is written last with what the body found of the write, or, for a write answered
     /// before the engine took it, sent for `Z_OK` and refused for any other code; a short report
     /// refuses the write with `Z_EINVAL` and is left as it was. Turned red by a report left
-    /// unwritten on a refusal, or one written short of its size.
+    /// unwritten on a refusal, or one written short of its size. A write answered sent though none of its
+    /// links had room is dropped, whether or not a subscriber of the session's own was handed it.
     #[test]
     fn the_report_says_what_became_of_the_write() {
+        #[cfg(feature = "publication-fallback")]
+        use wz_session_core::link_report::LinkOutcome;
         let fresh = || zext_send_report_t {
             struct_size: core::mem::size_of::<zext_send_report_t>(),
             outcome: 0xA5,
@@ -3862,6 +3872,23 @@ mod tests {
             };
             // SAFETY: a live struct of its size whose report is a live struct of its size.
             unsafe { WriteStatements::of(core::ptr::from_ref(&options)) }
+        };
+        // The engine noted a link for each of `links` and settled those that say how, and answered the
+        // write sent, `own` of the session's subscribers handed it.
+        #[cfg(feature = "publication-fallback")]
+        let links_made = |stated: &WriteStatements, links: &[Option<LinkOutcome>], own: usize| {
+            let mut opts = PublishOptions::default();
+            stated.apply(&mut opts);
+            let noted = opts
+                .link_report
+                .expect("a write with a report counts its links");
+            for link in links {
+                let entry = noted.note(None, None, LinkOutcome::Dropped);
+                if let Some(link) = link {
+                    noted.settle(entry.expect("an entry to settle"), *link);
+                }
+            }
+            stated.sent(&Ok(own));
         };
         // What the write does, what its door answers, and what the report then says.
         type Case<'a> = (&'a dyn Fn(&WriteStatements), ZResult, zext_send_outcome_t);
@@ -3886,6 +3913,24 @@ mod tests {
             (&|stated| stated.sent(&Ok(0)), Z_OK, ZEXT_SEND_NO_ROUTE),
             #[cfg(not(feature = "publication-fallback"))]
             (&|stated| stated.sent(&Ok(0)), Z_OK, ZEXT_SEND_SENT),
+            #[cfg(feature = "publication-fallback")]
+            (
+                &|stated| links_made(stated, &[None], 0),
+                Z_OK,
+                ZEXT_SEND_DROPPED,
+            ),
+            #[cfg(feature = "publication-fallback")]
+            (
+                &|stated| links_made(stated, &[None], 1),
+                Z_OK,
+                ZEXT_SEND_DROPPED,
+            ),
+            #[cfg(feature = "publication-fallback")]
+            (
+                &|stated| links_made(stated, &[None, Some(LinkOutcome::Sent)], 0),
+                Z_OK,
+                ZEXT_SEND_SENT,
+            ),
         ];
         for &(body, code, outcome) in cases {
             let mut report = fresh();

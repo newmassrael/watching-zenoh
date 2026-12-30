@@ -4,7 +4,7 @@
 //! What each peer has shown of the list of keys this node names keys by: the peer of a link
 //! (`shared-key-ids`), and each member of a group (`group-key-form`). What is sent to a peer and how
 //! what it sends is read both ask this one word of it ([`PeerList`]), and from the words of a group's
-//! members it follows whether the group is named keys by their numbers ([`GroupNaming`]).
+//! members it follows whether the group is named keys by their numbers (`GroupNaming`).
 //!
 //! A number of the list is read by a node that holds the list and by no other: a zenoh-pico that
 //! hears one it was not told leaves its group. So the group is named a key by its number only while
@@ -576,6 +576,7 @@ mod tests {
     /// How long a session names a group it joined in full: two intervals of its own JOIN, and never
     /// less than two of zenoh-pico's, which one that beacons more often than that leaves as they are.
     /// Turned red by an opening read off the session's own interval alone.
+    #[cfg(feature = "group-key-form")]
     #[test]
     fn an_opening_outlasts_the_beacon_of_a_node_that_stood_before() {
         assert_eq!(GroupNaming::opening_ms(2_500), 5_500);
@@ -588,6 +589,7 @@ mod tests {
     /// A group is named keys by number from the end of its opening on, while every member that
     /// stands holds the list, asked only where one moved. Turned red by a look made at each step, or by
     /// a window counted from anything but the first.
+    #[cfg(feature = "group-key-form")]
     #[test]
     fn a_group_is_named_by_number_past_its_opening_while_all_hold() {
         let mut naming = GroupNaming::new();
@@ -607,7 +609,7 @@ mod tests {
     /// The log is told how a group is named once its opening is over, and of a change at the first two
     /// there and back, the fourth and each doubling, both of each. Turned red by a line for each change,
     /// or by one while the group opens.
-    #[cfg(feature = "log")]
+    #[cfg(all(feature = "log", feature = "group-key-form"))]
     #[test]
     fn the_log_is_told_of_a_groups_naming_at_each_doubling() {
         let mut naming = GroupNaming::new();
@@ -675,7 +677,7 @@ mod tests {
 
 /// Every order in which the nodes of a group start, speak, are lost, answer, start again and go,
 /// walked state by state over the words themselves.
-#[cfg(all(test, feature = "alloc"))]
+#[cfg(all(test, feature = "alloc", feature = "group-key-form"))]
 mod walk {
     use super::*;
     use alloc::collections::BTreeSet;

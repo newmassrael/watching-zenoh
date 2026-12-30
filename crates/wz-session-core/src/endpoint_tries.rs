@@ -11,9 +11,9 @@
 //! ([`LinkSlot`]). It is part of the session's state, so it takes nothing of the heap after the
 //! open, and nothing is formatted into it.
 
-use crate::link::{LinkCause, LinkCauseKind};
 use crate::link_restriction::{LinkSlot, GROUP_SLOTS};
 use crate::transport_refusal::EndpointAt;
+use wz_link_cause::{LinkCause, LinkCauseKind};
 
 /// What a session tells of one of its endpoints.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

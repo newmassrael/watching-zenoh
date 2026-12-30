@@ -1055,6 +1055,129 @@ fn a_put_on_a_group_whose_link_was_lost_answers_the_loss() {
     });
 }
 
+/// A put on a session whose one group was lost is answered as its `send-without-link` says: sent
+/// under `accept`, and handed to the session's own subscriber, and the loss under `refuse`, handed
+/// to nobody. The put that meets the loss, before any step has read it, is answered as those once the
+/// steps let go of the group are. CONTROL: under either the put before the loss is sent on the group,
+/// and none after it is. Turned red by a group that tells its loss whatever the session states, on
+/// the link that was lost (`GroupTx::publish`) or on the row that keeps none
+/// (`Session::lost_group`). Run under each seed of `SEEDS`.
+#[test]
+fn a_put_on_a_lost_group_is_answered_as_the_session_states() {
+    use wz_session_core::policy::SendWithoutLink;
+
+    /// The puts after the loss, a turn after each.
+    const AFTER: usize = 4;
+
+    for (unsent, told) in [
+        (SendWithoutLink::Accept, Ok(())),
+        (SendWithoutLink::Refuse, Err(FanoutError::LinkLost)),
+    ] {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let config = member_config(1, GROUP);
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_send_without_link(unsent)
+                .expect("the test build's domain holds every value");
+            #[cfg(feature = "local-subscriber")]
+            policy
+                .select_local_subscriber(wz_session_core::policy::LocalSubscriber::On)
+                .expect("a build carrying local-subscriber admits it on");
+            let member = turns
+                .open_under(&network, 1, config, policy)
+                .expect("the member joins");
+            #[cfg(feature = "local-subscriber")]
+            let heard = subscribe(&member, "demo/group/**");
+            turns.until("the group to be up", || network.beacons_of(1) > 0);
+            let sent = || network.datagrams.lock().unwrap().len();
+            let put = || {
+                let put = PublishOptions::put();
+                member
+                    .publish_on_wire_all("demo/group/lost", &WireKey::literal(), b"v", &put)
+                    .map(|_| ())
+            };
+            let before = sent();
+            assert_eq!(put(), Ok(()), "CONTROL: {unsent:?}");
+            assert_eq!(sent(), before + 1, "CONTROL: the group took the put");
+            network.cut_off(1);
+            let at_the_cut = sent();
+            for turn in 0..AFTER {
+                assert_eq!(put(), told, "{unsent:?}, after {turn} turns");
+                turns.turn();
+            }
+            assert_eq!(sent(), at_the_cut, "CONTROL: nothing left");
+            #[cfg(feature = "local-subscriber")]
+            assert_eq!(
+                heard.lock().unwrap().len(),
+                1 + if told.is_ok() { AFTER } else { 0 },
+                "{unsent:?}: the session's own subscriber"
+            );
+            SessionDrive::close(&*member);
+        });
+    }
+}
+
+/// A put made once a lost group is joined again and before the new join's first JOIN leaves, which a
+/// full stack holds back, is answered as one on the lost group is: as sent under `accept` and as the
+/// loss under `refuse`. The put behind the JOIN is sent. CONTROL: nothing leaves until the stack has
+/// room. Turned red by a group joined again that answers as one never joined
+/// (`GroupTx::publish`), whose put is told as sent and counted nowhere. Run under each seed of
+/// `SEEDS`.
+#[test]
+fn a_put_before_the_first_join_of_a_group_joined_again_is_answered_as_a_lost_groups() {
+    use wz_session_core::policy::SendWithoutLink;
+
+    /// The puts of the join whose JOIN is held back, a turn after each.
+    const AFTER: usize = 4;
+
+    for (unsent, told) in [
+        (SendWithoutLink::Accept, Ok(())),
+        (SendWithoutLink::Refuse, Err(FanoutError::LinkLost)),
+    ] {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let config = member_config(1, GROUP).under(crate::tests::rejoined_after(100));
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_send_without_link(unsent)
+                .expect("the test build's domain holds every value");
+            let member = turns
+                .open_under(&network, 1, config, policy)
+                .expect("the member joins");
+            turns.until("the group to be up", || network.beacons_of(1) > 0);
+            let sent = || network.datagrams.lock().unwrap().len();
+            let put = || {
+                let put = PublishOptions::put().with_locality(Locality::Remote);
+                member
+                    .publish_on_wire_all("demo/group/again", &WireKey::literal(), b"v", &put)
+                    .map(|_| ())
+            };
+            assert_eq!(put(), Ok(()), "CONTROL: {unsent:?}");
+            network.full.lock().unwrap().push(1);
+            network.cut(1);
+            let at_the_cut = sent();
+            turns.until("the group to be joined again", || network.joins_of(1) > 1);
+            for turn in 0..AFTER {
+                assert_eq!(put(), told, "{unsent:?}, after {turn} turns");
+                turns.turn();
+            }
+            assert_eq!(network.joins_of(1), 2, "CONTROL: in the one join");
+            assert_eq!(sent(), at_the_cut, "CONTROL: nothing left");
+            let beacons = network.beacons_of(1);
+            network.full.lock().unwrap().clear();
+            network.writable(1);
+            turns.until("the JOIN to leave", || network.beacons_of(1) > beacons);
+            let before = sent();
+            assert_eq!(put(), Ok(()), "{unsent:?}: behind the JOIN");
+            assert!(sent() > before, "{unsent:?}: the group took the put");
+            SessionDrive::close(&*member);
+        });
+    }
+}
+
 /// A read that sleeps beside a group whose send socket has ended.
 #[cfg(all(
     feature = "push",
@@ -6537,8 +6660,12 @@ mod alive {
                 }
                 assert_eq!(taken(&heard), [], "a later frame: {later_frame}");
                 assert_eq!(asked().len(), 2, "heard whole, asked no more");
-                assert_eq!(token_asks_of(&network, 1), [], "nor for tokens");
-                assert_eq!(asks_of(&network, 1, false), [], "nor is any ended");
+                assert_eq!(token_asks_of(&network, 1), [] as [u64; 0], "nor for tokens");
+                assert_eq!(
+                    asks_of(&network, 1, false),
+                    [] as [u64; 0],
+                    "nor is any ended"
+                );
                 let says = fx::declare_envelope_decl_token(fx::decl_token(5, 0, Some(OF_TWO)));
                 let says = encode_frame_with_declare(after.into(), fx::stamped(says), true);
                 hand_in(&network, 1, MEMBER, &says);
@@ -6606,7 +6733,11 @@ mod alive {
                 turns.for_ms(PAST_LEASE_MS);
                 let told = [(Put, SHARED.to_owned()), (Delete, SHARED.to_owned())];
                 assert_eq!(taken(&heard), told, "CONTROL: {case}");
-                assert_eq!(token_asks_of(&network, 1), [], "CONTROL: {case}");
+                assert_eq!(
+                    token_asks_of(&network, 1),
+                    [] as [u64; 0],
+                    "CONTROL: {case}"
+                );
 
                 let mut next = match sent {
                     Sent::Nothing | Sent::BackBehindTheJoin => 1,
@@ -7005,7 +7136,7 @@ mod alive {
                             u8::try_from(answer(&network, MEMBER, ask, next.into(), &[])).unwrap();
                     }
                 }
-                assert_eq!(token_asks_of(&network, 1), [], "{case}");
+                assert_eq!(token_asks_of(&network, 1), [] as [u64; 0], "{case}");
                 assert_eq!(taken(&heard), [], "{case}");
                 SessionDrive::close(&*session);
             }
@@ -7158,7 +7289,11 @@ mod alive {
                 turns.for_ms(2_500);
             }
             assert_eq!(taken(&heard), [(Put, SHARED.to_owned())]);
-            assert_eq!(token_asks_of(&network, 1), [], "asked for none it says");
+            assert_eq!(
+                token_asks_of(&network, 1),
+                [] as [u64; 0],
+                "asked for none it says"
+            );
             opens_anew(&network, ANOTHER, 0, &[(4, SHARED)]);
             turns.for_ms(50);
             assert_eq!(taken(&heard), [(Put, SHARED.to_owned())], "CONTROL");
@@ -7215,7 +7350,7 @@ mod alive {
                     turns.for_ms(JOIN_MS);
                 }
                 assert_eq!(taken(&heard), [(Delete, OF_TWO.to_owned())], "{answers}");
-                assert_eq!(token_asks_of(&network, 1), [], "{answers}");
+                assert_eq!(token_asks_of(&network, 1), [] as [u64; 0], "{answers}");
                 turns.for_ms(8 * JOIN_MS);
                 let gone = [(Delete, SHARED.to_owned())];
                 assert_eq!(taken(&heard), gone, "CONTROL: {answers}");
@@ -7288,7 +7423,11 @@ mod alive {
             }
             let by_the_lease = [1, 3, 5, 7, 15, 23, 31, 39, 47, 55, 63, 71, 79];
             assert_eq!(asked_at, by_the_lease, "seed {seed:#x}");
-            assert_eq!(asks_of(&network, 1, false), [], "none is to be ended");
+            assert_eq!(
+                asks_of(&network, 1, false),
+                [] as [u64; 0],
+                "none is to be ended"
+            );
             turns.for_ms(8 * EIGHTH_MS as u64);
             let asks = asked().len();
             turns.for_ms(24 * EIGHTH_MS as u64);

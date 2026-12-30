@@ -296,7 +296,8 @@ fn a_declaration_refused_tells_its_limit_and_its_sessions_state() {
 
 /// A write to a peer that reads nothing, whose link has no more room, is told the want of room, the
 /// link's slot and that one link did not take it, whether it waits for room or is dropped at once,
-/// alone or beside a link that takes it, and whichever call makes it; the same peer reading again takes the next. The CONTROL is that writes
+/// alone or beside a link that takes it, and whichever call makes it; the same peer reading again takes the next. The
+/// session is a peer that asks to be told of its drops (`peer-drop-told`). The CONTROL is that writes
 /// left before it. Turned red by a refusal for want of room that notes no link
 /// (`wz_session_core::write_failure`), or a door whose answer leaves with no cause.
 #[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
@@ -356,6 +357,7 @@ fn a_write_a_full_link_refuses_tells_the_room_its_slot_and_its_count() {
                 crate::qos::Z_CONGESTION_CONTROL_DROP
             };
             let world = World::moving(STEP_MS);
+            crate::redial_world::policies_next_open(&world, &[(c"peer-drop-told", c"on")]);
             let sending = world.listening();
             let earlier = (beside == Beside::Before).then(|| world.dialling());
             let stopped = world.dialling();
@@ -482,6 +484,80 @@ fn a_write_a_full_link_refuses_tells_the_room_its_slot_and_its_count() {
                     .flatten(),
             );
         }
+    }
+}
+
+/// A put of a peer that may be dropped and that its one link has no room for, under each value of
+/// `peer-drop-told`: off, it answers `Z_OK` and the thread's last failure stays as it was; on, it
+/// answers the failed send and that failure is the want of room. Its report says dropped under
+/// either. The CONTROL is that puts were reported sent before it. Turned red by a put answered by the
+/// other value, or by a report that says sent of one no link took.
+#[cfg(all(
+    not(wz_additional_apart),
+    feature = "config-policy",
+    feature = "publication-fallback"
+))]
+#[test]
+fn a_peers_put_no_link_had_room_for_answers_as_its_policy_says() {
+    use crate::publication::{zext_send_report_t, ZEXT_SEND_DROPPED, ZEXT_SEND_SENT};
+    /// More writes than a link of any test build holds unsent.
+    const FILL_AT_MOST: usize = 5_000;
+    /// How far the world's time moves at each look.
+    const STEP_MS: u64 = 1;
+    for told in [false, true] {
+        let world = World::moving(STEP_MS);
+        if told {
+            crate::redial_world::policies_next_open(&world, &[(c"peer-drop-told", c"on")]);
+        }
+        let sending = world.listening();
+        let stopped = world.dialling();
+        world.turns_to_rest();
+        world.stop_reading(&stopped, 0);
+        // SAFETY: an open session of the world's; every value is this frame's until the call takes it.
+        let put = || unsafe {
+            let mut payload: z_owned_bytes_t = zeroed();
+            let bytes = [b'x'; 1000];
+            let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
+            assert_eq!(copied, Z_OK);
+            let mut options: z_put_options_t = zeroed();
+            z_put_options_default(&mut options);
+            options.congestion_control = crate::qos::Z_CONGESTION_CONTROL_DROP;
+            let mut report: zext_send_report_t = zeroed();
+            report.struct_size = size_of::<zext_send_report_t>();
+            let mut stated: zext_put_options_t = zeroed();
+            stated.struct_size = size_of::<zext_put_options_t>();
+            zext_put_options_default(&mut stated);
+            stated.report = &mut report;
+            let zs = z_session_loan(sending.place());
+            let payload = z_bytes_move(&mut payload);
+            let code = zext_put(zs, &key("demo/full"), payload, &options, &stated);
+            (code, report.outcome)
+        };
+        let before = fail_for_a_key();
+        let mut taken = 0;
+        let code = loop {
+            let (code, outcome) = put();
+            if outcome != ZEXT_SEND_SENT {
+                assert_eq!(
+                    outcome, ZEXT_SEND_DROPPED,
+                    "told {told}, after {taken} taken"
+                );
+                break code;
+            }
+            assert_eq!(code, Z_OK, "told {told}, after {taken} taken");
+            taken += 1;
+            assert!(taken < FILL_AT_MOST, "told {told}: the link fills");
+        };
+        assert_ne!(taken, 0, "CONTROL: told {told}: the link takes one");
+        if told {
+            assert_eq!(code, Z_ERR_TRANSPORT_TX_FAILED);
+            assert_eq!(last().why.kind, LinkCauseKind::SendRoom);
+        } else {
+            assert_eq!(code, Z_OK);
+            assert_eq!(last(), before, "a put that goes on leaves the record");
+        }
+        world.read_again();
+        world.end([stopped, sending]);
     }
 }
 

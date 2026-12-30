@@ -897,8 +897,8 @@ unsafe fn asked_on_a_full_link(asked: Asked) -> (usize, Vec<Vec<u8>>, bool) {
 }
 
 /// Run each of `runs` and have it hear the whole history of the node, in order and once, and behind it
-/// the sample put after, where its put said that went: one refused is in the node's cache alone, and
-/// comes with the history or not at all.
+/// the sample put after, where its put said that went, as a client's alone says: one its link had no
+/// room for is in the node's cache alone, and comes with the history or not at all.
 fn each_hears_the_whole(runs: impl IntoIterator<Item = Asked>) {
     let mut wrong = Vec::new();
     let (mut puts, mut gone) = (0, 0);
@@ -912,7 +912,9 @@ fn each_hears_the_whole(runs: impl IntoIterator<Item = Asked>) {
         let is_put = matches!(asked.then, Then::Puts(_));
         puts += usize::from(is_put);
         gone += usize::from(went);
-        let due = EACH + usize::from(went)..=EACH + usize::from(is_put);
+        // A peer's put goes on where its link had no room for it, so that it went is not said.
+        let sure = went && !asked.peer;
+        let due = EACH + usize::from(sure)..=EACH + usize::from(is_put);
         let is_whole = due.contains(&heard.len())
             && (heard.iter().enumerate()).all(|(at, sample)| *sample == sample_of(at, BYTES));
         if !is_whole {

@@ -4,20 +4,36 @@
 //! Droppable puts to two peers, one of which reads slowly, stops, or stops for a while: a put waits
 //! for that one once, within `wait_before_drop` in all, and loses its share alone; the puts behind it
 //! wait for it again only once it took a message more. The session listens and both
-//! peers dial it, in the simulated world, under each seed of its list.
+//! peers dial it, in the simulated world, under each seed of its list. Its puts go on where the peer
+//! that stopped is its one peer too, to its own subscribers.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+#[cfg(any(
+    feature = "local-subscriber",
+    all(wz_prepared_puts, wz_peer_puts_go_on)
+))]
+use std::sync::atomic::Ordering;
+#[cfg(feature = "local-subscriber")]
+use std::sync::{atomic::AtomicUsize, Arc};
 
 use wz_capi_port::WireKey;
+#[cfg(feature = "local-subscriber")]
+use wz_capi_port::{FanoutError, SubscriberSink};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::HeldPublishDrop;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::{HeldDrop, TxQueueConf};
+#[cfg(feature = "local-subscriber")]
+use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
+#[cfg(all(feature = "local-subscriber", wz_peer_puts_go_on))]
+use super::sim::STAND_IN_AT;
 use super::sim::{each_seed, IpEngine, Sim, StandIn, SESSION_HOST};
+#[cfg(all(feature = "local-subscriber", wz_peer_puts_go_on))]
+use super::ROUTER_ZID;
 use super::{client_config, config_zid, CatchAll};
 use crate::{CoopConfig, EngineHold, OpenKeyIds};
 
@@ -39,6 +55,75 @@ const MOST: usize = 4_096;
 /// The puts each test makes once the link of the peer is full, or beside it.
 const PUTS: usize = 40;
 
+/// Where the session listens.
+const TO: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
+
+/// A peer of the world that listens at [`TO`], whose put waits `wait_us` in all and, behind another
+/// send's wait, is answered as `held_drop`. It keeps its own subscribers where the build does.
+fn listening(sim: &Sim, wait_us: u64, held_drop: HeldDrop) -> EngineHold<IpEngine> {
+    listening_told(sim, wait_us, held_drop, false)
+}
+
+/// [`listening`] under `peer-drop-told = told`.
+fn listening_told(
+    sim: &Sim,
+    wait_us: u64,
+    held_drop: HeldDrop,
+    told: bool,
+) -> EngineHold<IpEngine> {
+    let config = client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa1),
+            max_faces: 2,
+            tx_queue: TxQueueConf {
+                held_drop,
+                wait_before_drop_us: wait_us,
+                ..config.tx_queue
+            },
+            ..config
+        })
+        .listen(vec![format!("tcp/{TO}")]);
+    // A put behind a wait on one peer is judged on that peer's link alone.
+    let mut policy = crate::engine::resolve_policy(&config);
+    policy
+        .select_held_publish_drop(HeldPublishDrop::HeldFaces)
+        .expect("the test build's domain holds every value");
+    policy
+        .select_peer_drop_told(told.into())
+        .expect("the test build's domain holds both values");
+    #[cfg(feature = "local-subscriber")]
+    policy
+        .select_local_subscriber(true.into())
+        .expect("the build keeps the session's own subscribers");
+    sim.open_ip_keyed(SESSION_HOST, config, policy, OpenKeyIds::none())
+        .expect("the session opens")
+}
+
+/// The peer `zid` of the host `last`, which dialled the session.
+fn dialling(sim: &Sim, engine: &EngineHold<IpEngine>, last: u8, zid: u8) -> StandIn {
+    let peer = sim.tcp_stand_in_dialling_with(host(last), TO, zid, WhatAmI::Peer, CatchAll::Held);
+    let faces = engine.faces_up();
+    sim.steps_until(engine, 0, "the peer's face", || {
+        engine.faces_up() == faces + 1
+    });
+    peer
+}
+
+/// The address the peer of the host `last` dialled from.
+fn dialled_from(sim: &Sim, last: u8) -> SocketAddr {
+    sim.dialled_from(host(last), TO).expect("the peer dialled")
+}
+
+fn host(last: u8) -> IpAddr {
+    IpAddr::V4(Ipv4Addr::new(10, 0, 0, last))
+}
+
+/// The messages the links of `engine` lost.
+fn lost_on(engine: &IpEngine) -> u64 {
+    wz_capi_port::SessionApi::session_link_counts(engine).messages_lost_this_life
+}
+
 struct World {
     sim: Sim,
     engine: EngineHold<IpEngine>,
@@ -56,39 +141,10 @@ impl World {
     /// [`Self::new`], a put behind another send's wait answered as `held_drop`.
     fn under(seed: u64, wait_us: u64, held_drop: HeldDrop) -> Self {
         let sim = Sim::new(seed);
-        let to = SocketAddr::new(SESSION_HOST, 7447);
-        let config = client_config()
-            .with(|config| CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(0xa1),
-                max_faces: 2,
-                tx_queue: TxQueueConf {
-                    held_drop,
-                    wait_before_drop_us: wait_us,
-                    ..config.tx_queue
-                },
-                ..config
-            })
-            .listen(vec![format!("tcp/{to}")]);
-        // A put behind a wait on one peer is judged on that peer's link alone.
-        let mut policy = crate::engine::resolve_policy(&config);
-        policy
-            .select_held_publish_drop(HeldPublishDrop::HeldFaces)
-            .expect("the test build's domain holds every value");
-        let engine = sim
-            .open_ip_keyed(SESSION_HOST, config, policy, OpenKeyIds::none())
-            .expect("the session opens");
-        let host = |last| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
-        let [slow, taking] = [(3, 0xc1), (4, 0xc2)].map(|(last, zid)| {
-            let peer =
-                sim.tcp_stand_in_dialling_with(host(last), to, zid, WhatAmI::Peer, CatchAll::Held);
-            let faces = engine.faces_up();
-            sim.steps_until(&engine, 0, "the peer's face", || {
-                engine.faces_up() == faces + 1
-            });
-            peer
-        });
-        let slow_at = sim.dialled_from(host(3), to).expect("the peer dialled");
+        let engine = listening(&sim, wait_us, held_drop);
+        let slow = dialling(&sim, &engine, 3, 0xc1);
+        let taking = dialling(&sim, &engine, 4, 0xc2);
+        let slow_at = dialled_from(&sim, 3);
         sim.rest(&engine);
         sim.spend_idle_waits();
         Self {
@@ -153,7 +209,7 @@ impl World {
     }
 
     fn lost(&self) -> u64 {
-        wz_capi_port::SessionApi::session_link_counts(&*self.engine).messages_lost_this_life
+        lost_on(&self.engine)
     }
 
     fn now_us(&self) -> u64 {
@@ -409,8 +465,9 @@ fn a_put_behind_a_wait_on_a_peer_that_stopped_is_lost_there_alone_and_counted() 
 /// A put behind another send's wait for the room of a peer that rests for a moment and reads on is
 /// sent where it waits behind it, within its one wait, and what is put after it too. CONTROL: where it
 /// is dropped there at once its caller is not held, and it is lost on that link, counted there, and
-/// reaches the other peer. Turned red by a put dropped behind a wait whatever its queue states, or by
-/// a drop there that no link counts.
+/// reaches the other peer. The two are the values of the `tx-held-wait` policy (cell `z_put 0
+/// scene-behind-a-send-that-waits`). Turned red by a put dropped behind a wait whatever its queue
+/// states, or by a drop there that no link counts.
 #[cfg(wz_behind_waiters)]
 #[test]
 fn a_put_behind_a_wait_on_a_peer_that_reads_on_is_lost_only_where_it_does_not_wait() {
@@ -467,4 +524,261 @@ fn a_put_beside_a_wait_on_a_link_that_has_room_is_sent_there() {
         world.heard(&world.slow, PUTS);
         world.heard(&world.taking, PUTS);
     });
+}
+
+/// What `engine`'s own subscriber of `demo/**` heard, counted from here on.
+#[cfg(feature = "local-subscriber")]
+fn own_subscriber(engine: &IpEngine) -> Arc<AtomicUsize> {
+    let heard = Arc::new(AtomicUsize::new(0));
+    let into = Arc::clone(&heard);
+    engine
+        .declare_entity_on_wire(
+            "demo/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    into.fetch_add(1, Ordering::SeqCst);
+                }),
+            ),
+        )
+        .expect("the session declares the subscriber");
+    heard
+}
+
+/// Put once, droppable, to every peer and to the session's own subscribers.
+#[cfg(feature = "local-subscriber")]
+fn put_to_all(engine: &IpEngine) -> Result<usize, FanoutError> {
+    engine.publish_on_wire_all(
+        "demo/rests",
+        &WireKey::literal(),
+        &[0x5a; PUT],
+        &PublishOptions::put()
+            .with_locality(Locality::Any)
+            .with_congestion_control(CongestionControl::Drop),
+    )
+}
+
+/// The puts of a session whose one peer stopped, under each value of `peer-drop-told`. Off, each goes
+/// on: answered as sent and heard by the session's own subscriber, as zenoh-pico's peer answers a put
+/// none of its peers took and hands it on (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `if (ret == _Z_RES_OK && _z_locality_allows_local(allowed_destination)) {`). On, each its link had
+/// no room for is told dropped and heard by nobody. Either way the caller is held for one put's wait in
+/// all, and the link, which stands, counts each it lost. CONTROL: a client is told of each its one link
+/// has no room for whatever the policy says, and its own subscriber hears none of those. Turned red by
+/// a peer's put answered by the other value (`Session::past_its_drop`), or by a client's that is not
+/// told.
+#[cfg(all(feature = "local-subscriber", wz_peer_puts_go_on))]
+#[test]
+fn the_puts_of_a_session_whose_one_peer_stopped_answer_as_its_policy_says() {
+    for told in [false, true] {
+        each_seed(|seed| {
+            let case = format!("told {told}, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let engine = listening_told(&sim, WAIT_US, HeldDrop::WaitThenTell, told);
+            let _stopped = dialling(&sim, &engine, 3, 0xc1);
+            let own = own_subscriber(&engine);
+            sim.rest(&engine);
+            sim.spend_idle_waits();
+            sim.fill_stack_of(dialled_from(&sim, 3), None);
+            let from_us = sim.clock().now_us();
+            // How many its own subscriber is to have heard.
+            let mut goes_on = 0;
+            // Put once: whether its link lost it.
+            let mut put = || {
+                let before = lost_on(&engine);
+                let answer = put_to_all(&engine);
+                let lost = lost_on(&engine) != before;
+                let due = if lost && told {
+                    Err(FanoutError::HeldConduit)
+                } else {
+                    goes_on += 1;
+                    Ok(1)
+                };
+                assert_eq!(answer, due, "{case}");
+                assert_eq!(own.load(Ordering::SeqCst), goes_on, "{case}");
+                #[cfg(feature = "call-cause")]
+                assert_eq!(
+                    wz_session_core::write_failure::take().is_some(),
+                    due.is_err(),
+                    "{case}"
+                );
+                lost
+            };
+            assert!(
+                (1..=MOST).any(|_| put()),
+                "CONTROL: the full link loses one"
+            );
+            assert!((0..PUTS).all(|_| put()), "{case}: the link took one more");
+            let held_us = sim.clock().now_us() - from_us;
+            assert!(
+                (WAIT_US..=WAIT_US + LOOK_US).contains(&held_us),
+                "{case}: held {held_us} us"
+            );
+            assert_eq!(lost_on(&engine), 1 + PUTS as u64, "{case}");
+            assert_eq!(engine.faces_up(), 1, "{case}");
+        });
+        each_seed(|seed| {
+            let case = format!("CONTROL: a client, told {told}, seed {seed:#x}");
+            let sim = Sim::new(seed);
+            let _stopped = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let config = sim
+                .config()
+                .with(|config| CoopConfig {
+                    tx_queue: TxQueueConf {
+                        held_drop: HeldDrop::WaitThenTell,
+                        wait_before_drop_us: WAIT_US,
+                        ..config.tx_queue
+                    },
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]);
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_local_subscriber(true.into())
+                .expect("the build keeps the session's own subscribers");
+            policy
+                .select_peer_drop_told(told.into())
+                .expect("the test build's domain holds both values");
+            // Under the other value a put a link failed is handed on.
+            policy
+                .select_send_without_link(wz_session_core::policy::SendWithoutLink::Refuse)
+                .expect("the test build's domain holds every value");
+            let engine = sim.open_ip_under(config, policy);
+            let own = own_subscriber(&engine);
+            sim.rest(&engine);
+            sim.withhold_room(STAND_IN_AT);
+            let sent = (0..MOST)
+                .position(|_| match put_to_all(&engine) {
+                    Ok(_) => false,
+                    Err(refused) => {
+                        assert_eq!(refused, FanoutError::HeldConduit, "{case}");
+                        true
+                    }
+                })
+                .expect("the client's full link refuses one");
+            assert_eq!(own.load(Ordering::SeqCst), sent, "{case}");
+            assert_eq!(lost_on(&engine), 1, "{case}");
+        });
+    }
+}
+
+/// The puts of a session one of whose two peers stopped reach the other and the session's own
+/// subscriber, every one, the caller held for one put's wait in all: the peer that stopped costs the
+/// others nothing. Its link counts what it lost. Turned red by a put dropped for all of them where one
+/// link had no room, or by a wait of each put's own.
+#[cfg(feature = "local-subscriber")]
+#[test]
+fn a_peer_that_stopped_costs_the_other_and_the_own_subscriber_no_put() {
+    each_seed(|seed| {
+        let world = World::new(seed, WAIT_US);
+        let own = own_subscriber(&world.engine);
+        world.sim.rest(&world.engine);
+        world.sim.fill_stack_of(world.slow_at, None);
+        let from_us = world.now_us();
+        let put = || assert_eq!(put_to_all(&world.engine), Ok(1), "seed {seed:#x}");
+        let first = (1..=MOST)
+            .find(|_| {
+                put();
+                world.lost() != 0
+            })
+            .expect("CONTROL: the full link loses one");
+        (0..PUTS).for_each(|_| put());
+        let held_us = world.now_us() - from_us;
+        assert!(
+            (WAIT_US..=WAIT_US + LOOK_US).contains(&held_us),
+            "seed {seed:#x}: held {held_us} us"
+        );
+        assert_eq!(world.lost(), 1 + PUTS as u64, "seed {seed:#x}");
+        assert_eq!(own.load(Ordering::SeqCst), first + PUTS, "seed {seed:#x}");
+        world.heard(&world.taking, first + PUTS);
+        assert_eq!(world.engine.faces_up(), 2, "seed {seed:#x}");
+    });
+}
+
+/// The bare puts of a declared publisher whose one peer stopped, sent as its plan prepared them or by a
+/// take, answer as any put does under each value of `peer-drop-told`: as sent, or dropped where the
+/// link lost it, which counts each. The CONTROL is that they were sent as prepared. Turned red by a
+/// prepared put answered by the other value (`Session::send_prepared`, `Session::put_prepared`).
+#[cfg(all(wz_prepared_puts, wz_peer_puts_go_on))]
+#[test]
+fn the_prepared_puts_of_a_session_whose_one_peer_stopped_answer_as_its_policy_says() {
+    use super::DoorPut;
+    use wz_capi_port::{FilterPlane, FilteredPut, FilteredWrite};
+    use wz_session_core::publish_options::{QosLevels, WriteOwn};
+
+    const KEY: &str = "demo/rests";
+    let under = |told: bool, seed: u64| {
+        let sim = Sim::new(seed);
+        let engine = listening_told(&sim, WAIT_US, HeldDrop::WaitThenTell, told);
+        let stopped = dialling(&sim, &engine, 3, 0xc1);
+        let hold = engine
+            .acquire_keyexpr(KEY)
+            .expect("a session with ids left declares");
+        let wire = WireKey::aliased(super::held_mapping(&hold), None).at_row(hold.row());
+        let filter = engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                KEY,
+                &wire,
+                Some(wz_session_core::declare_form::InterestAsk {
+                    mapping_id: 0,
+                    suffix: Some(KEY),
+                    aggregate: false,
+                }),
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        stopped.send(super::Command::DeclareSubscriber(1, "demo/**"));
+        sim.steps_until(
+            &engine,
+            0,
+            "the peer's subscriber to open the filter",
+            || !engine.write_filter_active(filter),
+        );
+        let params = PublishOptions::put()
+            .with_congestion_control(CongestionControl::Drop)
+            .plain_put_params()
+            .expect("a plain put");
+        let levels = QosLevels::of_plain(&params);
+        engine.keep_write_filter_plain(filter, Some((levels, wire.declared())));
+        sim.rest(&engine);
+        sim.spend_idle_waits();
+        sim.fill_stack_of(dialled_from(&sim, 3), None);
+        let bare = FilteredWrite::Bare(super::facts_of(levels), WriteOwn::NONE);
+        // Put once: whether its link lost it.
+        let put = || {
+            let before = lost_on(&engine);
+            let answer = engine.put_as_door(filter, &[0x5a; PUT], bare);
+            let lost = lost_on(&engine) != before;
+            let due = if lost && told {
+                Err(wz_capi_port::FanoutError::HeldConduit)
+            } else {
+                Ok(0)
+            };
+            assert_eq!(
+                answer,
+                FilteredPut::Sent(due),
+                "told {told}, seed {seed:#x}"
+            );
+            lost
+        };
+        assert!(
+            (1..=MOST).any(|_| put()),
+            "CONTROL: the full link loses one"
+        );
+        let ready = engine.takes.prepared.load(Ordering::SeqCst);
+        assert!((0..PUTS).all(|_| put()), "told {told}, seed {seed:#x}");
+        assert_eq!(
+            engine.takes.prepared.load(Ordering::SeqCst) - ready,
+            PUTS,
+            "CONTROL: told {told}, seed {seed:#x}: sent as prepared"
+        );
+        assert_eq!(engine.faces_up(), 1, "told {told}, seed {seed:#x}");
+    };
+    each_seed(|seed| under(false, seed));
+    each_seed(|seed| under(true, seed));
 }

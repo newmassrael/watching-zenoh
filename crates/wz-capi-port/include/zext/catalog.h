@@ -102,7 +102,9 @@ typedef struct zext_message_entry_t {
  * the JSON pointer to the place, and a sentence.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL this_ or text; Z_EINVAL (-75) for text that is
- * not UTF-8; ZEXT_ERR_CONFIG_INVALID_VALUE for a catalog refused. */
+ * not UTF-8; ZEXT_ERR_CONFIG_INVALID_VALUE for a catalog refused;
+ * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY (-78), refusal left null, when the heap has no
+ * room for the catalog or for the reason. */
 #if defined(ZEXT_FEATURE_MESSAGE_CATALOG) && ZEXT_FEATURE_MESSAGE_CATALOG == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_message_catalog_new(zext_owned_message_catalog_t *this_, const char *text,
@@ -151,7 +153,8 @@ ZEXT_API uint32_t ZEXT_CALL zext_message_catalog_get_supervision_start_delay(
  * Z_OK; Z_EINVAL for no such message or node; Z_EINVAL for an unknown
  * rollover; ZEXT_ERR_CONFIG_INVALID_VALUE when the node does not publish the
  * message, the message is not protected or an option is refused, refusal
- * saying why; ZEXT_ERR_NULL for a NULL catalog or this_. */
+ * saying why; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no room for the
+ * sender or for the reason; ZEXT_ERR_NULL for a NULL catalog or this_. */
 #if defined(ZEXT_FEATURE_E2E_SENDER) && ZEXT_FEATURE_E2E_SENDER == 1
 ZEXT_API z_result_t ZEXT_CALL zext_e2e_sender_from_catalog(
     zext_owned_e2e_sender_t *this_,
@@ -169,8 +172,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_e2e_sender_from_catalog(
  * Z_OK; Z_EINVAL for no such message or node; ZEXT_ERR_UNSUPPORTED for
  * a message that lists senders in a build without e2e-sender-demux;
  * ZEXT_ERR_CONFIG_INVALID_VALUE when the node does not subscribe to the message
- * or it is not protected, refusal saying why; ZEXT_ERR_NULL for a NULL catalog
- * or this_. */
+ * or it is not protected, refusal saying why; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY
+ * when the heap has no room for the receiver or for the reason; ZEXT_ERR_NULL
+ * for a NULL catalog or this_. */
 #if defined(ZEXT_FEATURE_E2E_RECEIVER) && ZEXT_FEATURE_E2E_RECEIVER == 1
 ZEXT_API z_result_t ZEXT_CALL zext_e2e_receiver_from_catalog(
     zext_owned_e2e_receiver_t *this_,
@@ -189,7 +193,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_e2e_receiver_from_catalog(
  * Z_OK; ZEXT_ERR_OVERFLOW (-74) when capacity is less than the rows, before any
  * is added; Z_EINVAL for no such message or node;
  * ZEXT_ERR_CONFIG_INVALID_VALUE when the node does not subscribe to the message
- * or its reception is not supervised; the code of
+ * or its reception is not supervised; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the
+ * heap has no room to list the rows, none added; the code of
  * zext_stream_supervisor_add when the supervisor refuses a row, the rows
  * before it added and counted in written; ZEXT_ERR_NULL for a NULL argument. */
 #if defined(ZEXT_FEATURE_E2E_SUPERVISION) && ZEXT_FEATURE_E2E_SUPERVISION == 1

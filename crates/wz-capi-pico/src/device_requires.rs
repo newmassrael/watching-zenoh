@@ -101,6 +101,11 @@ fn refused(why: OpenRefused) -> Refused {
             "the groups its rows join are more than the session admits, name one group \
              twice, or state what the session or its stack cannot carry out"
         }
+        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+        OpenRefused::Drive(_) => {
+            "the application drives its session, and it names no locator, whose scout would wait, \
+             or asks for a task of the library's"
+        }
         #[cfg(feature = "link-settings")]
         OpenRefused::LinkSettings(_) => {
             "what it states for one link names no endpoint of it, \
@@ -247,7 +252,7 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
 /// dials an address or a host name (by the reader `dial_reader` picks for the open's dial, over
 /// the same network and under the same `dial-address-reader` policy), listens on either
 /// (`read_listen_target`), and refuses a config or metadata part and a port it cannot use (a scheme the build has no link
-/// for that reading refused already); `z_open` answers that refusal as a link it could not open
+/// for that reading refused already); `z_open` answers that refusal by its table of them
 /// ([`refused_reading`]). A host name asks for the resolver where the build's network has one;
 /// whether the name names a host is the resolver's to answer, after the door. An address the
 /// dial hands the resolver too (under the policy off, as zenoh-pico hands every host to
@@ -303,8 +308,8 @@ fn resolves<L: wz_capi_coop::CoopLinks>() -> bool {
     L::RESOLVES
 }
 
-/// The open's refusal of an endpoint the engine's reading refused `why`: the code `z_open`
-/// answers a link it could not open with, and the reason, in the reading's terms.
+/// The open's refusal of an endpoint the engine's reading refused `why`: the code of the table
+/// `z_open` answers that refusal by, and the reason, in the reading's terms.
 fn refused_reading(why: wz_session_core::transport_refusal::DialRefused) -> Refused {
     use wz_session_core::transport_refusal::DialRefused;
     let reason = match why {
@@ -315,7 +320,8 @@ fn refused_reading(why: wz_session_core::transport_refusal::DialRefused) -> Refu
         DialRefused::BadValue => "an endpoint states a value its key does not take",
         _ => "an endpoint holds no address this library can open",
     };
-    (crate::result::Z_ERR_TRANSPORT_OPEN_FAILED, reason)
+    let code = crate::session::endpoint_code(&wz_capi_coop::Refusal::Locator(why));
+    (code, reason)
 }
 
 /// A group as the cooperative engine reads it before its host joiner is asked
@@ -606,15 +612,17 @@ mod tests {
 
     /// The door reads a dial with the function the open's dial reads it with (`dial_reader`),
     /// over the build's network and under the session's `dial-address-reader` policy: a host name
-    /// is a dial that asks for the resolver on a host, an address one that asks for none, and a
-    /// `tls/` host is refused with the code of a link the open could not open and the reason it is
-    /// refused for; each refusal of the reading answers that code with its own reason. Under the
+    /// is a dial that asks for the resolver on a host, and an address one that asks for none. Each
+    /// refusal of the reading answers the code of zenoh-pico's open for it with its own reason: a
+    /// host no resolver finds is generic, but for a `tls/` link, which looks its host up as it opens
+    /// and fails to, as every other does. Under the
     /// policy off `127.1` is the C library's resolver's to read, an address; under it on it is no
     /// address by zenoh's grammar and no name, and is refused. Turned red by a door that reads a
     /// name apart from the open, that reads by another policy than the session's, or that answers
-    /// a refusal of a name with the words of another.
+    /// a refusal of a name with the words or the code of another.
     #[test]
     fn the_door_reads_a_dial_as_the_open_reads_it() {
+        use crate::result::Z_ERR_TRANSPORT_OPEN_FAILED as OPEN_FAILED;
         use wz_session_core::facilities::Endpoint;
         use wz_session_core::locator::Proto;
         use wz_session_core::transport_refusal::DialRefused;
@@ -672,13 +680,19 @@ mod tests {
                 named: true,
             }))
         );
-        for (why, words) in [
-            (DialRefused::NoResolver, "no resolver"),
-            (DialRefused::BadAddress, "no address"),
-            (DialRefused::BadValue, "a value its key does not take"),
+        let no_host = |as_it_opens| DialRefused::NoHost { as_it_opens };
+        for (why, answered, words) in [
+            (DialRefused::NoResolver, OPEN_FAILED, "no resolver"),
+            (no_host(true), OPEN_FAILED, "no address"),
+            (no_host(false), crate::result::Z_ERR_GENERIC, "no address"),
+            (
+                DialRefused::BadValue,
+                OPEN_FAILED,
+                "a value its key does not take",
+            ),
         ] {
             let (code, reason) = refused_reading(why);
-            assert_eq!(code, crate::result::Z_ERR_TRANSPORT_OPEN_FAILED, "{why:?}");
+            assert_eq!(code, answered, "{why:?}");
             assert!(reason.contains(words), "{why:?}: {reason}");
         }
     }
@@ -808,6 +822,39 @@ mod against_the_open {
     fn open(entries: &[(u8, &str)]) -> ZResult {
         // SAFETY: the config is made here and handed to the open, which consumes it.
         unsafe { open_of(config(entries)) }
+    }
+
+    /// A session the application drives is refused by both a config that names no locator, whose
+    /// scout would wait for its answers. The CONTROLS are the same config of a session the library
+    /// drives, and an application's that names one. Turned red by a refusal the open answers past
+    /// its reading, which the door goes by.
+    #[cfg(all(
+        feature = "config-drive",
+        feature = "link-tcp",
+        any(feature = "scout", feature = "scout-mcu")
+    ))]
+    #[test]
+    fn a_scout_the_application_would_wait_for_is_refused_by_both() {
+        use crate::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
+        use crate::result::ZEXT_ERR_UNSUPPORTED;
+        /// A config of `entries` whose session the application drives.
+        ///
+        /// # Safety
+        /// The caller lets go of the config it is handed.
+        unsafe fn driven(entries: &[(u8, &str)]) -> z_owned_config_t {
+            let mut config = config(entries);
+            let stated = z_config_loan_mut(&mut config);
+            assert_eq!(zext_config_set_drive(stated, ZEXT_DRIVE_APPLICATION), Z_OK);
+            config
+        }
+        let dials = [(Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447")];
+        // SAFETY: each config is made here and handed to one door, which lets go of it.
+        unsafe {
+            assert_eq!(door_of(config(&[])), Z_OK, "CONTROL: the library drives");
+            assert_eq!(door_of(driven(&dials)), Z_OK, "CONTROL: a locator is named");
+            assert_eq!(open_of(driven(&[])), ZEXT_ERR_UNSUPPORTED);
+            assert_eq!(door_of(driven(&[])), ZEXT_ERR_UNSUPPORTED);
+        }
     }
 
     /// A dial the open refuses before any link: a scheme the engine has no link for, a port it

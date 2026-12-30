@@ -220,7 +220,7 @@ fn a_callbacks_put_goes_behind_the_one_kept() {
 
 /// What the store has no room for is as a put the link has none for: in a session its program steps
 /// it is refused at once; elsewhere a blocking one waits for the end and leaves behind those kept, and
-/// one that may be dropped is dropped past its own wait and counted lost, once. Those kept leave whole
+/// one that may be dropped is dropped past its own wait, counted lost, once, and answered as sent. Those kept leave whole
 /// and in order. The CONTROL is that the store filled. Turned red by a store that takes what it has no
 /// place for, by a refused put that leaves, or by a drop no link counts (`Session::leg_behind_kept`).
 #[test]
@@ -262,7 +262,11 @@ fn a_put_the_store_has_no_room_for_is_as_one_the_link_has_none_for() {
                 assert!(world.ended(), "{case}: behind the end");
                 puts.push(put);
             } else {
-                assert!(answer.is_err(), "{case}: {answer:?}");
+                assert_eq!(
+                    answer.is_ok(),
+                    cfg!(wz_peer_puts_go_on),
+                    "{case}: {answer:?}"
+                );
                 assert!(
                     (DROP_WAIT_US..=DROP_WAIT_US + LOOK_US).contains(&took_us),
                     "{case}: {took_us} us"
@@ -282,6 +286,106 @@ fn a_put_the_store_has_no_room_for_is_as_one_the_link_has_none_for() {
                 u64::from(!blocks),
                 "{case}: {kept} kept"
             );
+        }
+    });
+}
+
+/// The report of a put that may be dropped, made once the store is full, names the link as one that
+/// dropped it past its wait, whether or not the session's queue tells its caller, and each put kept
+/// before it as one the link took. The CONTROL is the answer, a drop told or not, and told to no peer
+/// whose puts go on past their drops (`Session::past_its_drop`). Turned red by a drop
+/// behind those kept that is noted as a send no link was there for (`Session::spent_behind_kept`).
+#[cfg(wz_write_reports)]
+#[test]
+fn a_put_dropped_behind_those_kept_is_named_dropped_in_its_report() {
+    use wz_session_core::link_report::LinkOutcome;
+    /// More puts of [`BIG`] bytes than any store of the build holds.
+    const MOST: usize = 65_535 / BIG + 2;
+    each_seed(|seed| {
+        for held_drop in [HeldDrop::WaitThenTell, HeldDrop::WaitForRoom] {
+            let case = format!("seed {seed:#x}: {held_drop:?}");
+            let full = Scene {
+                alone: true,
+                held_drop,
+                ..scene(25)
+            };
+            let world = world(seed, "tcp", false, full);
+            let mut over = None;
+            for n in 0..MOST {
+                let report = crate::tests::Reported::with_room(2);
+                let started = world.sim.clock().now_us();
+                world.sim.spend_idle_waits();
+                let answer = world.engine.publish_on_wire_all(
+                    LIVE,
+                    &WireKey::literal(),
+                    &numbered(n, BIG),
+                    &PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(CongestionControl::Drop)
+                        .with_link_report(&report),
+                );
+                let noted: Vec<_> = report.entries().iter().map(|entry| entry.2).collect();
+                if world.sim.clock().now_us() != started {
+                    over = Some((answer, noted));
+                    break;
+                }
+                assert_eq!((answer, noted), (Ok(0), vec![LinkOutcome::Sent]), "{case}");
+            }
+            let told = if held_drop.tells() && !cfg!(wz_peer_puts_go_on) {
+                Err(FanoutError::HeldConduit)
+            } else {
+                Ok(0)
+            };
+            assert_eq!(over, Some((told, vec![LinkOutcome::Dropped])), "{case}");
+            assert!(!world.ended(), "CONTROL: {case}");
+        }
+    });
+}
+
+/// The report of a put that may not be dropped, made once the store is full to a peer that takes no
+/// more of the declarations, names the link as one that dropped it past its wait, and each put kept
+/// before it as one the link took, whether the session keeps a link that took nothing for that long
+/// (the CONTROL) or ends it. Turned red by an expiry behind those kept that is noted as a send its
+/// link's end cut off (`Session::spent_behind_kept`).
+#[cfg(wz_write_reports)]
+#[test]
+fn a_blocking_put_spent_behind_those_kept_is_named_dropped_in_its_report() {
+    use wz_session_core::link_report::LinkOutcome;
+    /// More puts of [`BIG`] bytes than any store of the build holds.
+    const MOST: usize = 65_535 / BIG + 2;
+    each_seed(|seed| {
+        for expiry_keeps in [true, false] {
+            let case = format!("seed {seed:#x}: keeps {expiry_keeps}");
+            let full = Scene {
+                alone: true,
+                expiry_keeps,
+                ..scene(100)
+            };
+            let world = world(seed, "tcp", false, full);
+            world.sim.withhold_room(LATE_AT);
+            let mut over = None;
+            for n in 0..MOST {
+                let report = crate::tests::Reported::with_room(2);
+                let started = world.sim.clock().now_us();
+                world.sim.spend_idle_waits();
+                let answer = world.engine.publish_on_wire_all(
+                    LIVE,
+                    &WireKey::literal(),
+                    &numbered(n, BIG),
+                    &PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(CongestionControl::Block)
+                        .with_link_report(&report),
+                );
+                let noted: Vec<_> = report.entries().iter().map(|entry| entry.2).collect();
+                if world.sim.clock().now_us() != started {
+                    over = Some(noted);
+                    break;
+                }
+                assert_eq!((answer, noted), (Ok(0), vec![LinkOutcome::Sent]), "{case}");
+            }
+            assert_eq!(over, Some(vec![LinkOutcome::Dropped]), "{case}");
+            assert!(!world.ended(), "CONTROL: {case}: the end did not leave");
         }
     });
 }

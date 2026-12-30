@@ -200,8 +200,9 @@ typedef uint8_t zext_transfer_has_t;
  *
  * OWNERSHIP. The endpoint is the program's from _new_in until _drop, which
  * leaves the null state; the storage is the endpoint's until the drop
- * returns. A message sent is read until its ZEXT_TRANSFER_EVENT_OVER, or the
- * drop. A message received whole lies in the storage until it is given back
+ * returns. A message sent is the caller's and read where it lies, so it is
+ * kept unchanged until its ZEXT_TRANSFER_EVENT_OVER, or the drop. A message
+ * received whole lies in the storage until it is given back
  * (zext_transfer_endpoint_give_back). A put's bytes lie in the endpoint's own
  * area until the next put is asked for. Nothing is allocated per sample or
  * per message: what the endpoint holds is allocated once, when it is made.
@@ -512,9 +513,11 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_receive(
 
 /* Send the len bytes at message, the message the protocol knows by target,
  * to the count receivers at recipients; out_message (may be NULL) receives
- * the number its events name it by. The bytes are read until the message's
- * ZEXT_TRANSFER_EVENT_OVER, or the drop. refusal may be NULL. A protocol
- * whose messages state a key sends with zext_transfer_endpoint_send_keyed.
+ * the number its events name it by. refusal may be NULL. The bytes are not
+ * copied: once Z_OK is answered the caller keeps them where they are,
+ * unchanged, until the message's ZEXT_TRANSFER_EVENT_OVER, or the drop.
+ * A protocol whose messages state a key sends with
+ * zext_transfer_endpoint_send_keyed.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL or dropped endpoint, or a NULL message or
  * recipients with a length; Z_EINVAL for a message with no bytes or more than

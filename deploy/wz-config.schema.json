@@ -786,6 +786,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "peer-drop-told": {
+              "description": "What a peer's put or delete that may be dropped answers where links were there for it and none had room.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
             "tx-held-wait": {
               "description": "What a droppable message does when another send waits for room on its conduit.",
               "enum": [

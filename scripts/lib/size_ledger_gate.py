@@ -9063,6 +9063,22 @@ def cmd_selftest() -> int:
                and not any(pico_sites_.search(o) for o in (
                    "src/collections/atomic.c", "src/system/unix/system.c",
                    "include/zenoh-pico/utils/pointers.h")))
+        # The counts of a value's holders are zenoh-pico's `src/collections/refcount.c`, and where a
+        # datagram was sent is read by the sockets of the links.
+        committed_rules_ = side_rules(committed, "wz")
+        committed_rows_ = job_rows(committed, "wz")
+
+        def placed_(owner_label: str) -> tuple[str | None, str]:
+            rule = owner_rule(committed_rules_, owner_label)
+            return (committed_rules_.owners.get(rule) if rule is not None else None,
+                    job_of(committed_rows_, families_, owner_label, ["x"])[0])
+
+        expect("the committed ledger places the ownership kernel beside zenoh-pico's counts and the "
+               "read of a datagram's destination beside the sockets",
+               all(placed_(o) == ("language", "collections") for o in (
+                   "wz_own", "wz_own::count", "wz_own::owed", "wz_own::under", "wz_own::claim"))
+               and all(placed_(o) == ("driver", "links") for o in (
+                   "wz_dgram_dest", "wz_dgram_dest::posix", "wz_dgram_dest::windows")))
         expect("a declared job no wz row places, and a ledger with no jobs, are refused",
                jobs_refused(lambda t: t["jobs"]["ids"].append({"id": "lonely", "title": "l"}),
                             "no wz row places the job 'lonely'")

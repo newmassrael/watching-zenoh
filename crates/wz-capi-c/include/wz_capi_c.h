@@ -712,7 +712,8 @@ z_result_t wz_capi_c_e2e_sender_new(wz_capi_c_owned_e2e_sender_t *this_,
  * frame was built: read "ok" in the document. A frame that is not built
  * consumes no counter value. `out` holds a gravestone on every error
  * return. Z_ENULL for a null argument, Z_EINVAL for text that is not
- * UTF-8. */
+ * UTF-8, WZ_CAPI_C_E_FULL when the heap has no room for the document,
+ * whose frame then used its counter value. */
 z_result_t wz_capi_c_e2e_sender_wrap(
     const wz_capi_c_loaned_e2e_sender_t *this_, const char *values_json,
     const uint8_t *payload, size_t payload_len, z_owned_string_t *out);
@@ -815,7 +816,10 @@ typedef z_result_t (*wz_capi_c_segment_piece_fn)(void *context,
  * it is not, it is empty on success and on Z_EPARSE says why, beginning
  * "profile" or "values" and naming the place. Z_ENULL for a null
  * argument, Z_EINVAL for text that is not UTF-8 or an unknown
- * `rollover`, Z_EPARSE for a profile or values text that is refused. */
+ * `rollover`, Z_EPARSE for a profile or values text that is refused,
+ * WZ_CAPI_C_E_FULL when the heap has no room for the sender. A reason
+ * the heap has no room for is not told: `refusal` is then null, here
+ * and from the two functions that send. */
 z_result_t wz_capi_c_segment_sender_new(
     wz_capi_c_owned_segment_sender_t *this_, const char *profile_json,
     const char *values_json, uint64_t first_transfer,
@@ -827,9 +831,10 @@ void wz_capi_c_segment_put_options_default(
 /* Cut `message` into chunks of `chunk_bytes` and put each piece on
  * `publisher`, in order (`options` may be NULL). `result` and `refusal`
  * may be NULL. Z_OK when every piece was put; Z_EINVAL when the message
- * was refused before any piece (`refusal` says why, no number used); the
- * failing put's code, after `result->sent` pieces, when one failed (the
- * number is used); Z_ENULL for a null sender, publisher, or message with
+ * was refused before any piece (`refusal` says why, no number used), and
+ * WZ_CAPI_C_E_FULL when it was the heap that had no room for its pieces;
+ * the failing put's code, after `result->sent` pieces, when one failed
+ * (the number is used); Z_ENULL for a null sender, publisher, or message with
  * a length. A piece one peer took and another missed does not stop the
  * message, which the peers that took it join from every piece: the code
  * of the first such piece is answered once every piece was put, with
@@ -2237,9 +2242,9 @@ z_result_t wz_capi_c_session_step(const z_loaned_session_t *session,
  *
  * OWNERSHIP. The endpoint is the program's from _new_in until _drop,
  * which leaves the null state; the storage is the endpoint's until the
- * drop returns. A message sent is read until its
- * WZ_CAPI_C_TRANSFER_EVENT_OVER, or the drop. A message received whole
- * lies in the storage until it is given back
+ * drop returns. A message sent is the caller's and read where it lies, so
+ * it is kept unchanged until its WZ_CAPI_C_TRANSFER_EVENT_OVER, or the
+ * drop. A message received whole lies in the storage until it is given back
  * (wz_capi_c_transfer_endpoint_give_back). A put's bytes lie in the
  * endpoint's own area until the next put is asked for. Nothing is
  * allocated per sample or per message: what the endpoint holds is
@@ -2629,9 +2634,11 @@ z_result_t wz_capi_c_transfer_endpoint_receive(
 
 /* Send the len bytes at message, the message the protocol knows by target,
  * to the count receivers at recipients; out_message (may be NULL) receives
- * the number its events name it by. The bytes are read until the message's
- * WZ_CAPI_C_TRANSFER_EVENT_OVER, or the drop. refusal may be NULL. A protocol
- * whose messages state a key sends with wz_capi_c_transfer_endpoint_send_keyed.
+ * the number its events name it by. refusal may be NULL. The bytes are not
+ * copied: once Z_OK is answered the caller keeps them where they are,
+ * unchanged, until the message's WZ_CAPI_C_TRANSFER_EVENT_OVER, or the drop.
+ * A protocol whose messages state a key sends with
+ * wz_capi_c_transfer_endpoint_send_keyed.
  *
  * Z_OK; Z_ENULL for a NULL or dropped endpoint, or a NULL message or
  * recipients with a length; Z_EINVAL for a message with no bytes or more than

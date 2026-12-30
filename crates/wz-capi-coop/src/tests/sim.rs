@@ -390,10 +390,68 @@ impl SetClock {
             answer_inside_the_write();
         }
     }
+
+    /// Where the test has one read of the clock find its thread kept from running
+    /// (`Sim::stall_at_read`): the rest of the world went on before the time passed and after it.
+    #[cfg(all(
+        wz_keeps_between,
+        feature = "push",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "query-replies-with-final",
+        feature = "multicast-beside-unicast"
+    ))]
+    fn stall_as_read(&self) {
+        let stall = WORLD.with(|world| {
+            if world.turning.get() {
+                return None;
+            }
+            let mut held = world.stall.borrow_mut();
+            let stall = held.as_mut()?;
+            if stall.reads_before == 0 {
+                return held.take();
+            }
+            stall.reads_before -= 1;
+            None
+        });
+        if let Some(stall) = stall {
+            answer_inside_the_write();
+            self.advance_ms(stall.ms);
+            answer_inside_the_write();
+            (stall.after)();
+        }
+    }
+}
+
+/// A time a read of the clock finds gone (`Sim::stall_at_read`).
+#[cfg(all(
+    wz_keeps_between,
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "query-replies-with-final",
+    feature = "multicast-beside-unicast"
+))]
+struct Stall {
+    reads_before: usize,
+    ms: u64,
+    after: Box<dyn FnOnce()>,
 }
 
 impl ClockSource for SetClock {
     fn now_us(&self) -> u64 {
+        #[cfg(all(
+            wz_keeps_between,
+            feature = "push",
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "query-replies-with-final",
+            feature = "multicast-beside-unicast"
+        ))]
+        self.stall_as_read();
         #[cfg(all(feature = "push", feature = "listen"))]
         self.move_as_read();
         self.shown_us()
@@ -4946,6 +5004,17 @@ struct World {
     /// (`Sim::move_clock_as_read`).
     #[cfg(all(feature = "push", feature = "listen"))]
     clock_moved: Cell<Option<u64>>,
+    /// The time a read of the clock yet to come finds gone (`Sim::stall_at_read`).
+    #[cfg(all(
+        wz_keeps_between,
+        feature = "push",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "query-replies-with-final",
+        feature = "multicast-beside-unicast"
+    ))]
+    stall: RefCell<Option<Stall>>,
     /// Whether a wait the test's thread makes blocks as a host's does (`Sim::waits_block`).
     blocks: Cell<bool>,
     /// Whether such a wait sleeps its bound on the search's clock too (`Sim::waits_sleep`).
@@ -5524,6 +5593,33 @@ impl Sim {
         let engine =
             Session::open_stated_under(self.links(), self.clock(), self.entropy(), config, policy)
                 .expect("the session opens");
+        opened_on(&engine, SESSION_HOST);
+        engine
+    }
+
+    /// [`Self::open_under`], the session's block the host's fresh pages, as a host ABI reserves it:
+    /// the open writes the pages it uses and no other, where over the allocator it writes the whole
+    /// block zero first. For a test that opens a world for each of many cases.
+    #[cfg(feature = "replay-cache")]
+    pub(super) fn open_on_fresh_pages(
+        &self,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<SimEngine> {
+        opening(&config);
+        let engine = Session::open_made_in(
+            self.links(),
+            self.clock(),
+            self.entropy(),
+            config,
+            policy,
+            crate::OpenKeyIds::none(),
+            crate::arena::OpenStorage {
+                memory: crate::arena::AnyMemory::of(&crate::arena::HostPages),
+                plan: crate::arena::PlanFrom::config(),
+            },
+        )
+        .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
         engine
     }
@@ -8095,6 +8191,49 @@ impl Sim {
     #[cfg(all(feature = "push", feature = "listen"))]
     pub(super) fn clock_moved_us(&self) -> u64 {
         WORLD.with(|world| world.clock_moved.take()).unwrap_or(0)
+    }
+
+    /// Have one read the session under test makes of the clock, the one behind `reads_before` more,
+    /// find `ms` gone, the rest of the world having gone on meanwhile, and run `after` then: a thread
+    /// kept from running there, wherever it was, with whatever it holds.
+    #[cfg(all(
+        wz_keeps_between,
+        feature = "push",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "query-replies-with-final",
+        feature = "multicast-beside-unicast"
+    ))]
+    pub(super) fn stall_at_read(
+        &self,
+        reads_before: usize,
+        ms: u64,
+        after: impl FnOnce() + 'static,
+    ) {
+        WORLD.with(|world| {
+            *world.stall.borrow_mut() = Some(Stall {
+                reads_before,
+                ms,
+                after: Box::new(after),
+            });
+        });
+    }
+
+    /// Whether that read came; none finds the time gone from here on.
+    #[cfg(all(
+        wz_keeps_between,
+        feature = "push",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "query-replies-with-final",
+        feature = "multicast-beside-unicast"
+    ))]
+    pub(super) fn stalled(&self) -> bool {
+        WORLD
+            .with(|world| world.stall.borrow_mut().take())
+            .is_none()
     }
 
     /// From now on a dial of the world's streams returns with its connection still being made, which

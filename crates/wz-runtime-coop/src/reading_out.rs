@@ -31,7 +31,7 @@
 //! has none, its cells reached by one context at a time, is a library entered by one thread at a
 //! time, whose sessions are the process's; a host with `std` may run a program on each thread, as its
 //! tests do, and keeps each thread's apart. The open sessions alone are the process's there too, each
-//! with the thread that opened it ([`with_open`]): a program may close a session on a thread other
+//! with the thread that opened it (`with_open`): a program may close a session on a thread other
 //! than the one that opened it, which may have ended.
 
 use core::cell::Cell;

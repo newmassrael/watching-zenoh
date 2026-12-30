@@ -83,7 +83,7 @@ pub const LINK: u32 = 16;
 pub const ENDED: u32 = 32;
 
 /// The number of a node that waits for nothing: what names it makes one put of its publisher that
-/// passes over the links nodes stand for ([`WriteAsks::left_to_nodes`](crate::publish_options::WriteAsks::left_to_nodes)).
+/// passes over the links nodes stand for (`WriteAsks::left_to_nodes`).
 pub const LEFT: u32 = 64;
 
 /// The number of a struct that waits for nothing: the call that names it asks for one more run of the

@@ -185,8 +185,9 @@ import re
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 from collections import deque
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -322,18 +323,21 @@ class Image:
     data_symbols: list[int] = field(default_factory=list)
 
 
-def parse_disassembly(text: str) -> tuple[list[Function], str]:
-    """The functions of an `objdump -d -C -w --no-show-raw-insn` listing, in address order, and the
-    file format its header names."""
+def parse_disassembly(lines: Iterable[str]) -> tuple[list[Function], str]:
+    """The functions of the lines of an `objdump -d -C -w --no-show-raw-insn` listing, in address
+    order, and the file format its header names. The text of an instruction is held once however
+    many functions have it: the calls of one generic body name it whole at each of their sites."""
     fmt = ""
     section = ""
     functions: list[Function] = []
     current: Function | None = None
-    for line in text.splitlines():
+    held: dict[str, str] = {}
+    for line in lines:
         insn = _INSN.match(line)
         if insn is not None:
             if current is not None:
-                current.insns.append((int(insn.group(1), 16), insn.group(2)))
+                text = insn.group(2)
+                current.insns.append((int(insn.group(1), 16), held.setdefault(text, text)))
             continue
         label = _LABEL.match(line)
         if label is not None:
@@ -353,11 +357,12 @@ def parse_disassembly(text: str) -> tuple[list[Function], str]:
     return functions, fmt
 
 
-def parse_relocs(text: str, symbols: Mapping[str, int]) -> dict[int, int | str]:
-    """Each relocated word of an `objdump -R` listing and what it holds: an address of the library
-    (a relative relocation, or a symbol the library defines, `symbols`), or an imported name."""
+def parse_relocs(lines: Iterable[str], symbols: Mapping[str, int]) -> dict[int, int | str]:
+    """Each relocated word of the lines of an `objdump -R` listing and what it holds: an address of
+    the library (a relative relocation, or a symbol the library defines, `symbols`), or an imported
+    name."""
     out: dict[int, int | str] = {}
-    for line in text.splitlines():
+    for line in lines:
         found = _RELOC.match(line.strip())
         if found is None:
             continue
@@ -376,10 +381,10 @@ def parse_relocs(text: str, symbols: Mapping[str, int]) -> dict[int, int | str]:
     return out
 
 
-def parse_sections(text: str) -> list[Section]:
-    """The allocated sections of an `objdump -h -w` listing."""
+def parse_sections(lines: Iterable[str]) -> list[Section]:
+    """The allocated sections of the lines of an `objdump -h -w` listing."""
     out = []
-    for line in text.splitlines():
+    for line in lines:
         found = _HEADER.match(line)
         if found is None:
             continue
@@ -396,37 +401,52 @@ def parse_sections(text: str) -> list[Section]:
     return sorted(out, key=lambda s: s.start)
 
 
-def parse_doors(text: str) -> dict[str, int]:
-    """The exported functions of an `nm -D --defined-only` listing, their version suffix left off."""
+def parse_doors(lines: Iterable[str]) -> dict[str, int]:
+    """The exported functions of the lines of an `nm -D --defined-only` listing, their version suffix
+    left off."""
     out = {}
-    for line in text.splitlines():
+    for line in lines:
         parts = line.split()
         if len(parts) == 3 and parts[1] in ("T", "W", "i"):
             out[parts[2].split("@", 1)[0]] = int(parts[0], 16)
     return out
 
 
-def parse_data_symbols(text: str) -> list[int]:
-    """The start of each defined data symbol of an `nm --defined-only` listing."""
-    out = []
-    for line in text.splitlines():
+def parse_symtab(lines: Iterable[str]) -> tuple[dict[str, int], list[int]]:
+    """The first address of each symbol of the lines of an `nm --defined-only` listing, by name, and
+    the start of each data symbol."""
+    symbols: dict[str, int] = {}
+    data: set[int] = set()
+    for line in lines:
         parts = line.split(None, 2)
-        if len(parts) == 3 and parts[1] in "dDrRbBvVgGsS" and len(parts[1]) == 1:
-            try:
-                out.append(int(parts[0], 16))
-            except ValueError:
-                continue
-    return sorted(set(out))
+        if len(parts) != 3:
+            continue
+        try:
+            at = int(parts[0], 16)
+        except ValueError:
+            continue
+        symbols.setdefault(parts[2], at)
+        if parts[1] in "dDrRbBvVgGsS" and len(parts[1]) == 1:
+            data.add(at)
+    return symbols, sorted(data)
 
 
-def _tool(argv: list[str]) -> str:
-    try:
-        proc = subprocess.run(argv, capture_output=True, text=True, errors="replace")
-    except FileNotFoundError as e:
-        raise Unreadable(f"{argv[0]} is not on this host") from e
-    if proc.returncode != 0:
-        raise Unreadable(f"{' '.join(argv[:2])} failed ({proc.returncode}): {proc.stderr.strip()[-300:]}")
-    return proc.stdout
+def _tool(argv: list[str]) -> Iterator[str]:
+    """The lines `argv` prints, each handed on as it is read: the listing of a library is many times
+    its size, and no reader here needs more of it at once than a line. What it says on its standard
+    error goes to a file, so that it never waits for a reader. A run that fails is refused once its
+    lines are read, so a reader takes no result from part of a listing."""
+    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as said:
+        try:
+            proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=said, text=True, errors="replace")
+        except FileNotFoundError as e:
+            raise Unreadable(f"{argv[0]} is not on this host") from e
+        with proc:
+            for line in proc.stdout:
+                yield line.rstrip("\n")
+        if proc.returncode != 0:
+            said.seek(0)
+            raise Unreadable(f"{' '.join(argv[:2])} failed ({proc.returncode}): {said.read().strip()[-300:]}")
 
 
 def read_image(lib: pathlib.Path) -> Image:
@@ -441,19 +461,11 @@ def read_image(lib: pathlib.Path) -> Image:
     doors = parse_doors(_tool(["nm", "-D", "--defined-only", str(lib)]))
     if not doors:
         raise Unreadable(f"{lib} exports no function")
-    symtab = _tool(["nm", "--defined-only", str(lib)])
-    symbols = {}
-    for line in symtab.splitlines():
-        parts = line.split(None, 2)
-        if len(parts) == 3:
-            try:
-                symbols.setdefault(parts[2], int(parts[0], 16))
-            except ValueError:
-                continue
+    symbols, data_symbols = parse_symtab(_tool(["nm", "--defined-only", str(lib)]))
     symbols.update(doors)
     return Image(functions, parse_sections(_tool(["objdump", "-h", "-w", str(lib)])),
                  parse_relocs(_tool(["objdump", "-R", str(lib)]), symbols), doors,
-                 parse_data_symbols(symtab))
+                 data_symbols)
 
 
 # ── the graph ────────────────────────────────────────────────────────────────────────────────────
@@ -1448,9 +1460,9 @@ _SYNTH_DOORS = ["d_clean", "d_bounds", "d_got", "d_table", "d_indirect", "d_tail
 def _synthetic(dis: str = _SYNTH_DIS, relocs: str = _SYNTH_RELOCS, sections: str = _SYNTH_SECTIONS,
                door_names: Iterable[str] = _SYNTH_DOORS,
                data_symbols: Iterable[int] = (0x2000, 0x2010)) -> tuple[Graph, Reading]:
-    functions, _ = parse_disassembly(dis)
+    functions, _ = parse_disassembly(dis.splitlines())
     by_name = {f.name: f.start for f in functions}
-    image = Image(functions, parse_sections(sections), parse_relocs(relocs, {}),
+    image = Image(functions, parse_sections(sections.splitlines()), parse_relocs(relocs.splitlines(), {}),
                   {d: by_name[d] for d in door_names}, list(data_symbols))
     graph = build_graph(image)
     return graph, read(graph)
@@ -1855,6 +1867,35 @@ def cmd_selftest() -> int:
     expect(f"the committed table holds to its own rules: {committed}", committed == [])
 
     # The whole reader on two libraries the pinned toolchain compiles.
+    # A listing is read a line at a time. Red if `_tool` holds the whole of what a tool prints before
+    # it hands a line on, or `parse_disassembly` a text of its own for each instruction.
+    many, wide = 20_000, 1_000
+    tracemalloc.start()
+    count = sum(1 for _ in _tool([sys.executable, "-c", f"for _ in range({many}): print('x' * {wide})"]))
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    expect(f"a tool's lines are handed on as they are read: {count} lines, {peak} bytes held at the most",
+           count == many and peak < many * wide // 10)
+    twice, _ = parse_disassembly(["0000000000001000 <a>:", "    1000:\tcall 2000 <c>", "    1005:\tret",
+                                  "0000000000001010 <b>:", "    1010:\tcall 2000 <c>"])
+    expect("two instructions of one text hold it once",
+           [f.name for f in twice] == ["a", "b"] and twice[0].insns[0] == (0x1000, "call 2000 <c>")
+           and twice[0].insns[0][1] is twice[1].insns[0][1])
+    refusals = []
+    for argv in ([sys.executable, "-c", "import sys; print('part'); sys.exit('no such section')"],
+                 ["no-tool-of-this-name"]):
+        try:
+            refusals.append(f"read {list(_tool(argv))}")
+        except Unreadable as e:
+            refusals.append(str(e))
+    expect(f"a tool that fails after a part of its listing is refused by what it said, and so is one that "
+           f"is not there: {refusals}",
+           refusals[0].endswith("failed (1): no such section")
+           and refusals[1] == "no-tool-of-this-name is not on this host")
+    expect("a symbol listing gives each name its first address, and each data symbol's start once",
+           parse_symtab(["0000000000001000 t f", "0000000000002000 d v", "0000000000002000 R w",
+                         "0000000000003000 t f", "                 U ext"])
+           == ({"f": 0x1000, "v": 0x2000, "w": 0x2000}, [0x2000]))
     try:
         with tempfile.TemporaryDirectory(prefix="no-panic-") as tmp:
             work = pathlib.Path(tmp)

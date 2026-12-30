@@ -49,8 +49,7 @@ use crate::abi::{
 };
 use crate::bytes::{bytes_slice, refusal_code, writer_state, HeldWriter, WriterState};
 use crate::ffi::{guard_val, guarded};
-use crate::result::{ZResult, Z_EDESERIALIZE, Z_ENULL, Z_EPARSE, Z_OK};
-use crate::string::owned_string_from;
+use crate::result::{ZResult, Z_EDESERIALIZE, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
 
 /// A cursor over a serialized payload (zenoh-c `ze_deserializer_t`, 24 bytes).
 ///
@@ -420,7 +419,8 @@ pub unsafe extern "C" fn ze_deserializer_deserialize_sequence_length(
 }
 
 /// Deserialize a string into an owned one (zenoh-c
-/// `ze_deserializer_deserialize_string`).
+/// `ze_deserializer_deserialize_string`). A heap with no room for the string is `Z_EINVAL`, with the
+/// null string and the cursor where the string begins.
 ///
 /// # Safety
 /// `this_` must be null or a valid deserializer; `str_` must be null or valid
@@ -456,10 +456,13 @@ pub unsafe extern "C" fn ze_deserializer_deserialize_string(
         let Some(bytes) = probe.take(n) else {
             return Z_EDESERIALIZE;
         };
-        // SAFETY: the caller's contract.
-        unsafe { *str_ = owned_string_from(bytes) };
-        de.pos = probe.pos;
-        Z_OK
+        // SAFETY: the caller's contract. The cursor stands where a string the heap has no room for
+        // begins, so the call can be made again.
+        let code = unsafe { crate::string::copy_into(str_, bytes, Z_EINVAL) };
+        if code == Z_OK {
+            de.pos = probe.pos;
+        }
+        code
     })
 }
 

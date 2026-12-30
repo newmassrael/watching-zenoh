@@ -98,8 +98,19 @@ fn relinked(
     policy: SessionPolicy,
     limits: SessionLimits,
 ) -> (StandIn, EngineHold<SimEngine>, Vec<u64>, Vec<EntityRow>) {
+    relinked_by(sim, policy, limits, Sim::open_under)
+}
+
+/// [`relinked`], the session opened by `open`.
+fn relinked_by(
+    sim: &Sim,
+    policy: SessionPolicy,
+    limits: SessionLimits,
+    open: impl FnOnce(&Sim, super::Stated, SessionPolicy) -> EngineHold<SimEngine>,
+) -> (StandIn, EngineHold<SimEngine>, Vec<u64>, Vec<EntityRow>) {
     let first = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None);
-    let engine = sim.open_under(
+    let engine = open(
+        sim,
         sim.config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
@@ -460,30 +471,63 @@ fn told_whole(peer: &StandIn, live: &[u64], when: &str) {
     assert_eq!(finals, final_at(told.len() + 1), "{when}: the Final last");
 }
 
-/// On, a declaration told ahead at any millisecond of the replay, whichever it is, once or twice,
-/// with the session's step at that instant before it or after it, and the Final counted in a burst
-/// or not, leaves the peer told every subscriber and then the Final, once each. The CONTROL is
-/// that the writes at the first instant and at the last find the replay under way and over. Turned
+/// How far into an interval of the pace the instants lie that a write of
+/// [`an_entity_told_ahead_at_any_instant_leaves_every_subscriber_told_and_the_final_last`] is made at:
+/// as a turn falls due, a millisecond past it and a millisecond before the next. A turn reads the
+/// clock against its due time alone (`Replay::budget`) and a write ahead of it leaves that time as it
+/// was, so every millisecond between the last two finds the replay as they do.
+#[cfg(feature = "replay-cache")]
+const OFFSETS_MS: [u64; 3] = [0, 1, INTERVAL_MS - 1];
+
+/// Assert that the replay moves at the instants of [`OFFSETS_MS`] alone: a session stepped at every
+/// millisecond up to `last` tells its new peer something at no other, and tells it every subscriber.
+#[cfg(feature = "replay-cache")]
+fn moves_at_the_offsets_alone(seed: u64, policy: SessionPolicy, limits: SessionLimits, last: u64) {
+    let sim = Sim::new(seed);
+    let (peer, engine, live, _) = relinked_by(&sim, policy, limits, Sim::open_on_fresh_pages);
+    sim.rest(&engine);
+    let mut told = read(&peer);
+    for at in 1..=last {
+        sim.advance_ms(1);
+        sim.rest(&engine);
+        let now = read(&peer);
+        assert!(
+            now == told || OFFSETS_MS.contains(&(at % INTERVAL_MS)),
+            "CONTROL: seed {seed:#x}: {at} ms, which no write is made at, moved the replay from \
+             {told:?} to {now:?}"
+        );
+        told = now;
+    }
+    told_whole(&peer, &live, "CONTROL: stepped at every millisecond");
+}
+
+/// On, a declaration told ahead at any instant of the replay ([`OFFSETS_MS`]), whichever it is, once
+/// or twice, with the session's step at that instant before it or after it, and the Final counted in
+/// a burst or not, leaves the peer told every subscriber and then the Final, once each. The CONTROLs
+/// are that the writes at the first instant and at the last find the replay under way and over, and
+/// that nothing moves the replay at an instant left out ([`moves_at_the_offsets_alone`]). Turned
 /// red by a write that takes a turn and arms none after it (`Session::look`), one told again in its
 /// turn, or a Final that goes ahead of a declaration left.
 #[cfg(feature = "replay-cache")]
 #[test]
 fn an_entity_told_ahead_at_any_instant_leaves_every_subscriber_told_and_the_final_last() {
     let last = INTERVAL_MS * (KEYS.len() as u64 + 1);
+    let instants = (0..=last).filter(|at| OFFSETS_MS.contains(&(at % INTERVAL_MS)));
     for final_in_burst in [
         DeclarationSyncFinalInBurst::Off,
         DeclarationSyncFinalInBurst::On,
     ] {
         let (policy, limits) = snapshots(DeclarationSyncPacing::On, final_in_burst);
         each_seed(|seed| {
-            for case in 0..(last + 1) * KEYS.len() as u64 * 4 {
-                let (at, rest) = (
-                    case / (KEYS.len() as u64 * 4),
-                    case % (KEYS.len() as u64 * 4),
-                );
-                let (target, stepped, twice) = (rest as usize / 4, rest & 1 != 0, rest & 2 != 0);
+            moves_at_the_offsets_alone(seed, policy, limits, last);
+            for (at, case) in instants
+                .clone()
+                .flat_map(|at| (0..KEYS.len() * 4).map(move |case| (at, case)))
+            {
+                let (target, stepped, twice) = (case / 4, case & 1 != 0, case & 2 != 0);
                 let sim = Sim::new(seed);
-                let (peer, engine, live, rows) = relinked(&sim, policy, limits);
+                let (peer, engine, live, rows) =
+                    relinked_by(&sim, policy, limits, Sim::open_on_fresh_pages);
                 // Each turn due before the instant is taken when it falls due.
                 let mut now = 0;
                 while now < at {

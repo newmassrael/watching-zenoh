@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
     compile_pico_program, zenoh_pico_library_dir, zenoh_pico_shared_library, PicoHeaderArm,
 };
@@ -116,7 +117,7 @@ fn undialled(driver: &Path, value: &str) -> String {
     let dead = wz_host_test_support::refusing_port();
     let run = Command::new(driver)
         .args([&format!("tcp/{}#tout={value}", dead.addr()), "open"])
-        .output()
+        .output_bounded()
         .expect("the driver runs");
     assert!(run.status.success(), "{value:?}: {run:?}");
     String::from_utf8(run.stdout).expect("its output is text")

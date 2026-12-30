@@ -454,6 +454,51 @@ compile_error!(
     "Plugin support is internal and unstable. The `unstable` and `internal` features must be enabled to use `plugins`."
 );
 
+// The features that open a door of the engine and do not select it: a build that names one and no
+// engine has nowhere to open it. Refused here and not by the build script, and one guard a feature,
+// for a guard written out is what the plan of the builds without a feature reads
+// (`scripts/lib/doc_feature_sets.py`), which gives the doors up with the engine.
+#[cfg(all(feature = "admission-retry", not(feature = "engine-coop")))]
+compile_error!(
+    "the feature `admission-retry` is a door of an engine, and this build has none: turn on `engine-coop` with it"
+);
+#[cfg(all(feature = "advanced-host", not(feature = "engine-coop")))]
+compile_error!(
+    "the feature `advanced-host` is a door of an engine, and this build has none: turn on `engine-coop` with it"
+);
+#[cfg(all(feature = "atomic-publish", not(feature = "engine-coop")))]
+compile_error!(
+    "the feature `atomic-publish` is a door of an engine, and this build has none: turn on `engine-coop` with it"
+);
+#[cfg(all(feature = "declaration-watch", not(feature = "engine-coop")))]
+compile_error!(
+    "the feature `declaration-watch` is a door of an engine, and this build has none: turn on `engine-coop` with it"
+);
+#[cfg(all(feature = "govern-multicast", not(feature = "engine-coop")))]
+compile_error!(
+    "the feature `govern-multicast` is a door of an engine, and this build has none: turn on `engine-coop` with it"
+);
+#[cfg(all(feature = "link-restriction", not(feature = "engine-coop")))]
+compile_error!(
+    "the feature `link-restriction` is a door of an engine, and this build has none: turn on `engine-coop` with it"
+);
+#[cfg(all(feature = "open-policies", not(feature = "engine-coop")))]
+compile_error!(
+    "the feature `open-policies` is a door of an engine, and this build has none: turn on `engine-coop` with it"
+);
+#[cfg(all(feature = "session-lifecycle", not(feature = "engine-coop")))]
+compile_error!(
+    "the feature `session-lifecycle` is a door of an engine, and this build has none: turn on `engine-coop` with it"
+);
+#[cfg(all(feature = "shared-key-ids", not(feature = "engine-coop")))]
+compile_error!(
+    "the feature `shared-key-ids` is a door of an engine, and this build has none: turn on `engine-coop` with it"
+);
+#[cfg(all(feature = "targeted-query", not(feature = "engine-coop")))]
+compile_error!(
+    "the feature `targeted-query` is a door of an engine, and this build has none: turn on `engine-coop` with it"
+);
+
 /// What zenoh's own crates and the language bindings reach into: the traits of the builders, which
 /// the builders of a sample implement, the node sessions share, the task controller of
 /// `zenoh-task`, which the ecosystem's crates spawn and stop their tasks through, the helpers of

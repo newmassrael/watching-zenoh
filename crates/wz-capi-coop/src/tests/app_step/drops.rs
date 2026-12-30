@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What a put of a session its program drives answers, and what its links count, where the
-//! program's stack of a link is full: a put that may be dropped answers as it does in a session the
-//! library drives, sent where a link took it and dropped where none did, and each link that did not
-//! take it counts it. The clock stands still under a session its program drives, so a put that waited
+//! program's stack of a link is full: a put that may be dropped is sent where a link took it and told
+//! dropped where none did, whatever the session's mode, as the program is the one to make it again,
+//! and each link that did not take it counts it. The clock stands still under a session its program drives, so a put that waited
 //! would end no test here.
 
 use wz_capi_port::FanoutError;
@@ -177,9 +177,10 @@ fn a_droppable_put_a_peer_took_is_sent_and_lost_on_the_full_link_alone() {
     }
 }
 
-/// A droppable put no link took is told dropped at once and heard by no peer, and each link counts
-/// it, one link or two. Turned red by a refusal no link counts, by one answered as sent, or by one a
-/// peer hears.
+/// A droppable put no link took is told dropped at once to the program, a peer as this one is or not,
+/// and heard by no peer, and each link counts it, one link or two. Turned red by a refusal no link
+/// counts, by one answered as sent as a peer's the library drives is
+/// (`Session::goes_on_past_a_drop`), or by one a peer hears.
 #[test]
 fn a_droppable_put_no_link_took_is_told_and_counted_on_each() {
     for (value, peers) in [

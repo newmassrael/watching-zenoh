@@ -210,7 +210,9 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * While another thread's put waits for a peer's room,
  * one that may be dropped may be dropped there at once, and is then counted,
  * whatever wait is stated: only a build with tx-held-wait, under that policy,
- * has it wait out of its own wait_before_drop. At a wait_before_drop of 0 such a
+ * has it wait out of its own wait_before_drop. A put so dropped on every link of
+ * a session is told to its caller in a client, and in a peer whose peer-drop-told
+ * policy is on (ZEXT_SEND_DROPPED, zext/publication.h). At a wait_before_drop of 0 such a
  * message waits for nothing, not for another thread's put that is writing to
  * the same peer either, and may be dropped behind it though the peer has room,
  * as zenoh-pico's is in a client and on a group; a zenoh-pico peer's waits
@@ -267,6 +269,8 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * member, and so does a runtime document.
  * ZEXT_ERR_CONFIG_INVALID_VALUE: a member of zext/e2e of a refused form, a
  * catalog the catalog function refuses, a node it does not name.
+ * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY, here and from z_open: the heap has no room
+ * for the member or for the protection it states.
  * ZEXT_ERR_UNSUPPORTED: a catalog of a shape this form does not take yet (an
  * instance key, a segment profile, senders named for a message the node
  * receives in a build without e2e-sender-demux, a protection with no frame

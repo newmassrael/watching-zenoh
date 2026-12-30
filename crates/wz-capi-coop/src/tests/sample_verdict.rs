@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{SubscriberSink, WireKey};
 use wz_session_core::frame_verdict::{ProtectRefused, Status, Verdict};
+use wz_session_core::kept::Shared;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::{SampleJudge, SampleRef};
@@ -105,10 +106,13 @@ fn counters(seen: &Seen) -> Vec<Option<u64>> {
 fn every_subscriber_of_a_sample_reads_the_one_verdict() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let judge = Arc::new(Numbering::default());
+        let Ok(judge) = Shared::try_boxed(Numbering::default()) else {
+            panic!("the heap has room for the judge");
+        };
         let held = judge.clone();
         let (listener, at) = world_listening(&sim, move |config| {
-            config.sample_judge = Some(SessionSampleJudge(held));
+            let judge = SessionSampleJudge::of(held).expect("room for the session's share of it");
+            config.sample_judge = Some(judge);
         });
         let client = world_client(&sim, &at, 3, 0xc1);
         sim.turns_until("the node to hold the face", || listener.faces_up() == 1);

@@ -1125,6 +1125,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "peer-drop-told",
+        "WZ_POLICY_PEER_DROP_TOLD",
+        &["off", "on"],
+        "off",
+    ),
+    (
         "tx-held-wait",
         "WZ_POLICY_TX_HELD_WAIT",
         &["off", "on"],

@@ -20,13 +20,14 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use wz_session_core::bounded::{heap_box, push_heap_row, CapacityFull};
 use wz_session_core::json5::Json5Value;
 use wz_session_core::keyexpr_canon::validate_keyexpr;
-use wz_session_core::sentence;
-use wz_session_core::text_out::{show, text_of, Piece, PieceOut, Pieces};
+use wz_session_core::text_out::{show, try_text_of, Piece, PieceOut, Pieces};
+use wz_session_core::try_sentence;
 
 use crate::json_doc::{
-    key_names, read_tree, uint_of, DocError, Entries, NotUint, Pointer, MAX_JSON_DEPTH,
+    kept_text, key_names, read_tree, uint_of, DocError, Entries, NotUint, Pointer, MAX_JSON_DEPTH,
 };
 use crate::message_catalog_table::Limits;
 
@@ -113,10 +114,13 @@ pub enum RefusalKind {
     /// Senders under a profile whose message cell names no sender, or an identity its sender part
     /// cannot hold.
     SendersUnsupportedByProfile,
+    /// The heap has no room for what the catalog says, or for why it is refused. It says nothing of
+    /// the catalog, so it is none of the schema's refusals and not one of [`Self::ALL`].
+    NoRoom,
 }
 
 impl RefusalKind {
-    /// Every refusal, in the order of the schema's `x-zext-refusals`.
+    /// Every rule a catalog is refused by, in the order of the schema's `x-zext-refusals`.
     pub const ALL: [Self; 32] = [
         Self::Syntax,
         Self::UnknownField,
@@ -187,6 +191,7 @@ impl RefusalKind {
             Self::SegmentProfileInvalid => "segment_profile_invalid",
             Self::ValuesInvalid => "values_invalid",
             Self::SendersUnsupportedByProfile => "senders_unsupported_by_profile",
+            Self::NoRoom => "no_room",
         }
     }
 }
@@ -206,6 +211,9 @@ wz_session_core::nested_pieces!(Refusal);
 
 impl Pieces for Refusal {
     fn put_to(&self, out: &mut dyn PieceOut) {
+        if self.is_no_room() {
+            return out.put("no memory is left for what the catalog says");
+        }
         out.put(self.kind.word());
         if !self.path.is_empty() {
             out.put(" at ");
@@ -223,19 +231,60 @@ impl core::fmt::Display for Refusal {
 }
 
 impl Refusal {
-    /// The refusal of the rule `kind` at `at`, for `reason`.
-    pub fn new(kind: RefusalKind, at: &Pointer<'_>, reason: String) -> Self {
-        Self {
-            kind,
-            path: at.render(),
-            reason,
+    /// The heap's refusal, which takes no memory to say.
+    const NO_ROOM: Self = Self {
+        kind: RefusalKind::NoRoom,
+        path: String::new(),
+        reason: String::new(),
+    };
+
+    /// The refusal of the rule `kind` at `at`, for `reason`; the heap's where it has no room for
+    /// the reason or for the place.
+    pub fn new(
+        kind: RefusalKind,
+        at: &Pointer<'_>,
+        reason: Result<String, CapacityFull<()>>,
+    ) -> Self {
+        match (reason, at.try_render()) {
+            (Ok(reason), Ok(path)) => Self { kind, path, reason },
+            _ => Self::NO_ROOM,
         }
+    }
+
+    /// Whether it is the heap's refusal, which says nothing of the catalog.
+    pub fn is_no_room(&self) -> bool {
+        self.kind == RefusalKind::NoRoom
+    }
+}
+
+impl<T> From<CapacityFull<T>> for Refusal {
+    fn from(_: CapacityFull<T>) -> Self {
+        Self::NO_ROOM
     }
 }
 
 /// A refusal on its way out of the reader: one word, where [`Refusal`] is the several its place and its
-/// reason take. [`CatalogPlan::read`] and [`read_catalog`] give the refusal itself.
-type Refused = Box<Refusal>;
+/// reason take. [`CatalogPlan::read`] and [`read_catalog`] give the refusal itself. It has none
+/// where the heap had no room for it, which is then the refusal ([`RefusalKind::NoRoom`]).
+struct Refused(Option<Box<Refusal>>);
+
+impl From<Refusal> for Refused {
+    fn from(why: Refusal) -> Self {
+        Self(heap_box(|| why).ok())
+    }
+}
+
+impl From<Refused> for Refusal {
+    fn from(refused: Refused) -> Self {
+        refused.0.map_or(Self::NO_ROOM, |why| *why)
+    }
+}
+
+impl<T> From<CapacityFull<T>> for Refused {
+    fn from(_: CapacityFull<T>) -> Self {
+        Self(None)
+    }
+}
 
 /// The refusal of the rule `$kind` at `$at`, its reason the sentence the pieces after them make. One
 /// call, whatever the sentence is made of.
@@ -247,13 +296,7 @@ macro_rules! refused {
 
 #[inline(never)]
 fn refuse(kind: RefusalKind, at: &Pointer<'_>, text: &str, stated: &[Piece<'_>]) -> Refused {
-    refuse_for(kind, at, text_of(text, stated))
-}
-
-/// The refusal of the rule `kind` at `at`, for a `reason` already written.
-#[inline(never)]
-fn refuse_for(kind: RefusalKind, at: &Pointer<'_>, reason: String) -> Refused {
-    Box::new(Refusal::new(kind, at, reason))
+    Refusal::new(kind, at, try_text_of(text, stated)).into()
 }
 
 /// A refusal for something `name` is, between what the sentence says `before` it and `after`. One
@@ -274,15 +317,12 @@ impl From<crate::json_doc::Refused> for Refused {
     /// member's.
     #[inline(never)]
     fn from(refused: crate::json_doc::Refused) -> Self {
-        let (path, reason) = match DocError::from(refused) {
-            DocError::Invalid { path, reason } => (path, reason),
-            other => (String::new(), sentence![other]),
-        };
-        Self::new(Refusal {
-            kind: RefusalKind::WrongType,
-            path,
-            reason,
-        })
+        let kind = RefusalKind::WrongType;
+        match DocError::from(refused) {
+            DocError::Invalid { path, reason } => Refusal { kind, path, reason }.into(),
+            DocError::NoRoom => Self(None),
+            syntax => refused![kind, Pointer::text(""), syntax],
+        }
     }
 }
 
@@ -507,12 +547,13 @@ fn check_key_expr(text: &str, at: &Pointer<'_>) -> Result<(), Refused> {
 /// A catalog's text read by the workspace's JSON reader, bounded as a profile's is: a text that is
 /// not JSON5, or nests deeper than [`MAX_CATALOG_JSON_DEPTH`], is [`RefusalKind::Syntax`].
 pub fn read_catalog(text: &str) -> Result<Json5Value, Refusal> {
-    read_tree(text, MAX_CATALOG_JSON_DEPTH).map_err(|e| {
-        Refusal::new(
+    read_tree(text, MAX_CATALOG_JSON_DEPTH).map_err(|e| match e.is_no_room() {
+        true => Refusal::NO_ROOM,
+        false => Refusal::new(
             RefusalKind::Syntax,
             &Pointer::text(""),
-            sentence!["not JSON5 at byte ", e.offset, ": expected ", e.expected],
-        )
+            try_sentence!["not JSON5 at byte ", e.offset, ": expected ", e.expected],
+        ),
     })
 }
 
@@ -696,14 +737,14 @@ pub struct Message {
 }
 
 /// The rules of a catalog that depend on what a profile says, asked by [`CatalogPlan::read`] at
-/// the place in the reading where each is reported. Each answer is the reason of a refusal, as a
-/// sentence; the reader names the rule and the place.
+/// the place in the reading where each is reported. Each answer is the reason of a refusal, or that
+/// the heap had no room to judge; the reader names the rule and the place.
 pub trait CatalogJudge {
     /// Whether the e2e profile document `tree` is one the profile reader accepts.
-    fn e2e_profile(&self, tree: &Json5Value) -> Result<(), String>;
+    fn e2e_profile(&self, tree: &Json5Value) -> Result<(), DocError>;
 
     /// Whether the segment profile document `tree` is one the segment profile reader accepts.
-    fn segment_profile(&self, tree: &Json5Value) -> Result<(), String>;
+    fn segment_profile(&self, tree: &Json5Value) -> Result<(), DocError>;
 
     /// Whether `message`, which is protected, can be sent and received under `profile`, its
     /// e2e profile document: its header values build a frame for every node that publishes it and
@@ -723,9 +764,11 @@ pub trait CatalogJudge {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProtectionRefusal {
     /// The profile reader refuses the profile, for this reason.
-    Profile(String),
+    Profile(DocError),
     /// The header values are refused for a node, for this reason.
     Values(String),
+    /// The heap has no room for what judging the protection makes, or for why it is refused.
+    NoRoom,
     /// The profile's message cell names no sender part, or the part cannot hold every identity.
     SendersUnsupported,
 }
@@ -774,7 +817,7 @@ fn read_documents(
     body: &Body<'_>,
     key: &str,
     invalid: RefusalKind,
-    judge: &dyn Fn(&Json5Value) -> Result<(), String>,
+    judge: &dyn Fn(&Json5Value) -> Result<(), DocError>,
     out: &mut Vec<Document>,
 ) -> Result<(), Refused> {
     let Some(value) = body.get(key) else {
@@ -796,13 +839,24 @@ fn read_documents(
         let here = at.key(key);
         check_name(key, &here)?;
         here.object(tree)?;
-        judge(tree).map_err(|reason| refuse_for(invalid, &here, reason))?;
-        out.push(Document {
-            name: key.clone(),
-            tree: tree.clone(),
-        });
+        judge(tree).map_err(|why| refused_document(invalid, &here, &why))?;
+        let document = Document {
+            name: kept_text(key)?,
+            tree: tree.try_clone()?,
+        };
+        push_heap_row(out, document)?;
     }
     Ok(())
+}
+
+/// The refusal by the rule `invalid` of the profile document at `at`, which its reader refused for
+/// `why`.
+#[inline(never)]
+fn refused_document(invalid: RefusalKind, at: &Pointer<'_>, why: &DocError) -> Refused {
+    match why.is_no_room() {
+        true => Refused(None),
+        false => refused![invalid, at, why],
+    }
 }
 
 #[inline(never)]
@@ -837,10 +891,11 @@ fn read_nodes(body: &Body<'_>, out: &mut Vec<Node>) -> Result<(), Refused> {
                 "`",
             ));
         }
-        out.push(Node {
-            name: String::from(name),
+        let node = Node {
+            name: kept_text(name)?,
             address: body.get("address").map(|_| address),
-        });
+        };
+        push_heap_row(out, node)?;
     }
     Ok(())
 }
@@ -866,7 +921,7 @@ fn read_node_list(
                 let kind = RefusalKind::DuplicateNode;
                 return Err(refuse_named(kind, &here, "`", wanted, "` is named twice"));
             }
-            out.push(index);
+            push_heap_row(out, index)?;
         }
     }
     Ok(())
@@ -913,7 +968,7 @@ fn read_senders(
                     " is stated twice"
                 ]);
             }
-            out.push(Sender { node, id });
+            push_heap_row(out, Sender { node, id })?;
         }
     }
     Ok(())
@@ -951,10 +1006,11 @@ fn read_instance_key(
             return Err(refused![RefusalKind::Empty, field_at, why]);
         }
         let known = out.iter().any(|f| f.field == name);
-        out.push(KeyField {
-            field: String::from(name),
+        let field = KeyField {
+            field: kept_text(name)?,
             values: Vec::new(),
-        });
+        };
+        push_heap_row(out, field)?;
         let Some(field) = out.last_mut() else {
             continue;
         };
@@ -967,14 +1023,14 @@ fn read_instance_key(
         for (k, item) in values.iter().enumerate() {
             let value_at = values_at.index(k);
             let value = match item {
-                Json5Value::String(text) => KeyValue::Text(text.clone()),
+                Json5Value::String(text) => KeyValue::Text(kept_text(text)?),
                 other => KeyValue::Number(uint(other, &value_at)?),
             };
             if field.values.contains(&value) {
                 let why = "the value is listed twice";
                 return Err(refused![RefusalKind::DuplicateInstanceKey, value_at, why]);
             }
-            field.values.push(value);
+            push_heap_row(&mut field.values, value)?;
         }
         if known {
             return Err(refuse_named(
@@ -1086,26 +1142,29 @@ fn read_protection(
     let none = (RefusalKind::UnknownE2eProfile, "no e2e profile is named `");
     Ok(Protection {
         profile: document_called(profiles, &body, "profile", none)?,
-        values: values.clone(),
+        values: values.try_clone()?,
     })
 }
 
 /// The `refusal` of the protection of the message `body`, at its place.
 fn refused_protection(body: &Body<'_>, refusal: ProtectionRefusal) -> Refused {
     let at = body.key("protection");
-    let (kind, reason) = match refusal {
-        ProtectionRefusal::Profile(reason) => (RefusalKind::E2eProfileInvalid, reason),
-        ProtectionRefusal::Values(reason) => (RefusalKind::ValuesInvalid, reason),
-        ProtectionRefusal::SendersUnsupported => {
-            return refused![
-                RefusalKind::SendersUnsupportedByProfile,
-                body.key("senders"),
-                "the profile's message cell names no sender part, or the part cannot hold every \
-                 identity"
-            ]
+    let at = at.key("values");
+    match refusal {
+        ProtectionRefusal::Profile(why) => {
+            refused_document(RefusalKind::E2eProfileInvalid, &at, &why)
         }
-    };
-    refuse_for(kind, &at.key("values"), reason)
+        ProtectionRefusal::Values(reason) => {
+            Refusal::new(RefusalKind::ValuesInvalid, &at, Ok(reason)).into()
+        }
+        ProtectionRefusal::NoRoom => Refused(None),
+        ProtectionRefusal::SendersUnsupported => refused![
+            RefusalKind::SendersUnsupportedByProfile,
+            body.key("senders"),
+            "the profile's message cell names no sender part, or the part cannot hold every \
+             identity"
+        ],
+    }
 }
 
 impl CatalogPlan {
@@ -1124,7 +1183,7 @@ impl CatalogPlan {
         };
         match plan.read_in(root, &limits, judge) {
             Ok(()) => Ok(plan),
-            Err(refused) => Err(*refused),
+            Err(refused) => Err(refused.into()),
         }
     }
 
@@ -1186,7 +1245,7 @@ impl CatalogPlan {
         judge: &dyn CatalogJudge,
     ) -> Result<(), Refused> {
         let body = Body::read(value, at, Shape::Message)?;
-        self.messages.push(Message {
+        let none = Message {
             key_expr: String::new(),
             id: 0,
             publishers: Vec::new(),
@@ -1198,12 +1257,13 @@ impl CatalogPlan {
             replay_depth: None,
             supervision: None,
             segment_profile: None,
-        });
+        };
+        push_heap_row(&mut self.messages, none)?;
         let Some((message, earlier)) = self.messages.split_last_mut() else {
             return Ok(());
         };
         let nodes = self.nodes.as_slice();
-        message.key_expr = String::from(body.string("key_expr")?);
+        message.key_expr = kept_text(body.string("key_expr")?)?;
         check_key_expr(&message.key_expr, &body.key("key_expr"))?;
         message.id = body.bounded("id", 0, u32::MAX.into(), PLAIN)? as u32;
         let at = body.key("publishers");
@@ -1294,6 +1354,7 @@ mod tests {
         read_catalog, CatalogJudge, CatalogPlan, Message, Node, ProtectionRefusal, Refusal,
         RefusalKind,
     };
+    use crate::json_doc::DocError;
     use crate::message_catalog_table::Limits;
 
     const LIMITS: Limits = Limits {
@@ -1317,12 +1378,12 @@ mod tests {
     };
 
     impl CatalogJudge for Stub {
-        fn e2e_profile(&self, _tree: &Json5Value) -> Result<(), String> {
+        fn e2e_profile(&self, _tree: &Json5Value) -> Result<(), DocError> {
             self.profile
-                .map_or(Ok(()), |reason| Err(String::from(reason)))
+                .map_or(Ok(()), |reason| Err(DocError::invalid("", reason)))
         }
 
-        fn segment_profile(&self, _tree: &Json5Value) -> Result<(), String> {
+        fn segment_profile(&self, _tree: &Json5Value) -> Result<(), DocError> {
             Ok(())
         }
 
@@ -1379,7 +1440,7 @@ mod tests {
     fn each_protection_refusal_is_named_at_its_place() {
         let cases = [
             (
-                ProtectionRefusal::Profile(String::from("profile")),
+                ProtectionRefusal::Profile(DocError::invalid("", "profile")),
                 RefusalKind::E2eProfileInvalid,
                 "/messages/0/protection/values",
                 "profile",
@@ -1396,6 +1457,14 @@ mod tests {
                 "/messages/0/senders",
                 "the profile's message cell names no sender part, or the part cannot hold every \
                  identity",
+            ),
+            // The heap's refusal is none of the catalog's: it has no place and no reason.
+            (ProtectionRefusal::NoRoom, RefusalKind::NoRoom, "", ""),
+            (
+                ProtectionRefusal::Profile(DocError::NoRoom),
+                RefusalKind::NoRoom,
+                "",
+                "",
             ),
         ];
         for (answer, kind, path, reason) in cases {

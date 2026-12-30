@@ -554,7 +554,7 @@ impl CacheTable {
     }
 
     /// Have the arena reach further for a block of `bytes`: whether it does. For one that lies across
-    /// places ([`Self::spans_places`]) those it has that touch are made one run; past that a place nobody
+    /// places (`Self::spans_places`) those it has that touch are made one run; past that a place nobody
     /// holds is joined, but for a block as long as no run of them all could be.
     pub fn borrow(&mut self, bytes: usize) -> bool {
         let Some(spare) = self.spare else {

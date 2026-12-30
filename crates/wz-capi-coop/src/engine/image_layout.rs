@@ -272,6 +272,8 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("idle_wait_ms", offset_of!(Engine, idle_wait_ms)));
     #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
     engine.push(("waits_written", offset_of!(Engine, waits_written)));
+    #[cfg(wz_peer_puts_go_on)]
+    engine.push(("drops_told", offset_of!(Engine, drops_told)));
     #[cfg(wz_answers_unsent)]
     engine.push(("refuses_unlinked", offset_of!(Engine, refuses_unlinked)));
     #[cfg(feature = "group")]

@@ -745,7 +745,7 @@ pub unsafe extern "C" fn z_scout_options_default(options: *mut z_scout_options_t
 /// `z_scout` with NULL options and `z_open`'s lookup read the same four keys
 /// (`vendor/zenoh-pico/src/net/session.c` @ `static z_result_t _z_locators_by_scout(`), so
 /// they read them here, once.
-struct ScoutConfig<'a> {
+pub(crate) struct ScoutConfig<'a> {
     what: u8,
     budget_ms: u64,
     locator: &'a str,
@@ -895,6 +895,14 @@ fn scouted_address(locator: &UdpEndpoint<'_>) -> (core::net::IpAddr, u16) {
     (locator.address.ip(), locator.address.port())
 }
 
+/// What the lookup of an open of `cfg` asks its scout for, or the code of a number that is none.
+// Out of line: only a config that names no locator is opened on a lookup.
+#[cold]
+#[inline(never)]
+pub(crate) fn look_stated(cfg: &ConfigState) -> Result<ScoutConfig<'_>, ZResult> {
+    ScoutConfig::read(Some(cfg), None)
+}
+
 /// The lookup a `z_open` whose config names no locator runs as the first dial of its walk:
 /// pico's `_z_locators_by_scout`, which scouts with the config's `what`, group and budget in one
 /// window, stops at the first Hello, and dials that node's locators
@@ -907,17 +915,17 @@ fn scouted_address(locator: &UdpEndpoint<'_>) -> (core::net::IpAddr, u16) {
 /// open answers a lookup that returned no Hello (`vendor/zenoh-pico/src/net/session.c` @
 /// `ret = _Z_ERR_SCOUT_NO_RESULTS;`).
 ///
-/// The walk's source of endpoints is written at `at`, the engine's config's own place of it.
+/// `read` is what the open's config states of its scout ([`look_stated`]). The walk's source of
+/// endpoints is written at `at`, the engine's config's own place of it.
 // Out of line: only a config that names no locator is opened on a lookup, and the place its group's
 // locator is read into would stand in the open's frame of every other, as its answer would.
 #[cold]
 #[inline(never)]
 pub(crate) fn look_ask<'p>(
-    cfg: &ConfigState,
+    read: &ScoutConfig<'_>,
     policy: &SessionPolicy,
     at: ValuePlace<'p, wz_capi_coop::DialFrom>,
 ) -> Result<ValueWritten<'p, wz_capi_coop::DialFrom>, ZResult> {
-    let read = ScoutConfig::read(Some(cfg), None)?;
     let locator =
         scouting_locator(read.locator).map_err(|_| crate::result::Z_ERR_SCOUT_NO_RESULTS)?;
     // A test that stands up a scouting group of its own looks there.
@@ -1326,26 +1334,28 @@ mod tests {
             let mut cfg = ConfigState::default();
             cfg.insert(Z_CONFIG_MULTICAST_LOCATOR_KEY, locator);
             assert_eq!(
-                look_ask(
-                    &cfg,
-                    &SessionPolicy::defaults(),
-                    ValuePlace::new(&mut core::mem::MaybeUninit::uninit())
-                )
-                .err(),
-                Some(crate::result::Z_ERR_SCOUT_NO_RESULTS),
+                looks_up(&cfg),
+                Err(crate::result::Z_ERR_SCOUT_NO_RESULTS),
                 "{locator}"
             );
         }
-        let cfg = ConfigState::default();
-        assert!(
-            look_ask(
-                &cfg,
-                &SessionPolicy::defaults(),
-                ValuePlace::new(&mut core::mem::MaybeUninit::uninit())
-            )
-            .is_ok(),
+        assert_eq!(
+            looks_up(&ConfigState::default()),
+            Ok(()),
             "the control: the default group is looked up on"
         );
+    }
+
+    /// Whether the open of `cfg` has a group to look its node up on, or the code it is refused with.
+    fn looks_up(cfg: &ConfigState) -> Result<(), ZResult> {
+        let mut place = core::mem::MaybeUninit::uninit();
+        let read = look_stated(cfg)?;
+        drop(look_ask(
+            &read,
+            &SessionPolicy::defaults(),
+            ValuePlace::new(&mut place),
+        )?);
+        Ok(())
     }
 
     /// The scout's default is written by its own row through the one writer: the configuration's
@@ -1518,15 +1528,7 @@ mod tests {
     fn a_lookup_for_a_budget_that_is_no_number_is_refused() {
         let mut cfg = ConfigState::default();
         cfg.insert(Z_CONFIG_SCOUTING_TIMEOUT_KEY, "250ms");
-        assert_eq!(
-            look_ask(
-                &cfg,
-                &SessionPolicy::defaults(),
-                ValuePlace::new(&mut core::mem::MaybeUninit::uninit())
-            )
-            .err(),
-            Some(crate::result::Z_EINVAL)
-        );
+        assert_eq!(looks_up(&cfg), Err(crate::result::Z_EINVAL));
     }
 
     /// A scout reads the scouting group's own socket only under the session's

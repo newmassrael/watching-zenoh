@@ -878,7 +878,7 @@ pub(crate) const fn key_ask_body() -> u8 {
     KEY_ASK_BODY
 }
 
-/// The number whose key `interest` asks its receiver for ([`build_interest_in_key`]), `None` for any
+/// The number whose key `interest` asks its receiver for (`build_interest_in_key`), `None` for any
 /// other Interest.
 pub fn key_asked(
     interest: &wz_codecs::interest::InterestView<'_>,

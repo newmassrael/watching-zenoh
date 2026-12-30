@@ -35,8 +35,6 @@ use crate::chain_staging::ChainBytes;
 use crate::chain_staging::ChainClaims;
 use crate::chain_staging::ChainStaging;
 use crate::chain_staging::ReclaimsChains;
-#[cfg(any(feature = "session-unicast", test))]
-use crate::driver_loop::IterationEvent;
 use crate::driver_loop::ReassemblyDropReason;
 use crate::extfragment::FragmentMarkers;
 use crate::member_row::MemberColumn;
@@ -108,7 +106,7 @@ pub struct Rejoined {
     /// The drop to report, where one was made.
     pub dropped: Option<ReassemblyDropReason>,
     /// What the message answers, where its first bytes say so, of one that waits for its next fragment
-    /// or was dropped past the bound: told whoever asked ([`Self::told`]).
+    /// or was dropped past the bound: told whoever asked (`Self::told`).
     pub answers: Option<Answered>,
 }
 
@@ -122,9 +120,20 @@ impl Rejoined {
     }
 
     /// What whoever asked is told of the message, before its drop: that a part of the answer came, or
-    /// that it was lost past the bound. Asked by the read of a link alone (`crate::drive`).
-    #[cfg(any(feature = "session-unicast", test))]
-    pub(crate) fn told(&self) -> Option<IterationEvent<'static, 'static>> {
+    /// that it was lost past the bound. Asked by the read of a link (`crate::drive`) and by a group's
+    /// of its members' chains (`crate::multicast_dispatch`).
+    #[cfg(any(
+        feature = "session-unicast",
+        all(
+            feature = "session-multicast",
+            feature = "codec-frame",
+            feature = "codec-join",
+            feature = "codec-close"
+        ),
+        all(test, feature = "codec-response", feature = "codec-push")
+    ))]
+    pub(crate) fn told(&self) -> Option<crate::driver_loop::IterationEvent<'static, 'static>> {
+        use crate::driver_loop::IterationEvent;
         self.answers.map(|answered| match self.rejoin {
             Rejoin::Staged => IterationEvent::AnswerComes(answered),
             _ => IterationEvent::AnswerOverlong(answered),
@@ -1326,6 +1335,7 @@ mod tests {
     #[cfg(all(feature = "codec-response", feature = "codec-push"))]
     #[test]
     fn a_reply_in_parts_names_its_request() {
+        use crate::driver_loop::IterationEvent;
         use wz_codecs::wire_const::{N_MID_PUSH, N_MID_RESPONSE};
         let mut table = Table::<2>::new();
         let cells = table.cells();
@@ -1858,5 +1868,35 @@ mod tests {
                     + core::mem::size_of::<usize>()
                     + unmet
         );
+    }
+
+    /// The handle of the buffer borrowed for what waits for a JOIN costs a group less than its
+    /// members' chains give back by lengths of half a word: a group of three rows is smaller than one
+    /// that borrows none and whose chains hold their lengths in whole words, and one of two no
+    /// larger. Turned red by a chain whose lengths take a word each (`ChainLen`), or by a room of the
+    /// group's own (`MemberRejoin::unmet`).
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_group_is_smaller_than_one_of_whole_lengths_that_borrows_none() {
+        use crate::byte_cells::ByteBuf;
+        use crate::chain_staging::LentChain;
+        use core::mem::size_of;
+
+        type Staging = LentStaging<4, CAP>;
+        /// A chain's buffer, its length and what it reserved, in a word each.
+        type Whole = (ByteBuf, usize, usize);
+
+        const fn whole<const ROWS: usize>() -> usize {
+            size_of::<[PeerRejoin<Whole>; ROWS]>() + size_of::<Staging>() + size_of::<usize>()
+        }
+        const fn now<const ROWS: usize>() -> usize {
+            size_of::<[PeerRejoin<LentChain>; ROWS]>() + size_of::<MemberRejoin<4, CAP, Staging>>()
+        }
+        assert_eq!(
+            size_of::<LentChain>() + size_of::<usize>(),
+            size_of::<Whole>()
+        );
+        assert!(now::<3>() < whole::<3>());
+        assert!(now::<2>() <= whole::<2>());
     }
 }

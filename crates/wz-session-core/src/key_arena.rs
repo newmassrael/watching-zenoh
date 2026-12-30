@@ -1687,11 +1687,11 @@ mod interned {
 
         /// The key of the arena whose text is `text`, one holder more of its block, when a block holds
         /// it now, or `None`: one walk of the near blocks in address order, the free ones known by the
-        /// free list, which is in the same order, and then what the far ones answer ([`super::far`]).
+        /// free list, which is in the same order, and then what the far ones answer (`super::far`).
         /// A key a row or an object outside the owner's lock asks for then takes no second block for a
         /// text the arena keeps already, whoever holds it. A block of bytes no one reads as text is
         /// passed over, whatever bytes it holds. A text of a class the blocks keep none of is in none,
-        /// and no block is read for it ([`class_of`]).
+        /// and no block is read for it (`class_of`).
         // Out of line: the one search of the blocks, which a key's making and a find of a row by its
         // key both call.
         #[inline(never)]
@@ -1809,7 +1809,7 @@ mod interned {
         /// How many rows of liveliness tokens hold the key's block, which every key of its text in the
         /// arena shares: `None` past what the block counts, and for the empty key. Read under the
         /// arena owner's lock.
-        #[cfg(any(test, feature = "storage-profile", feature = "session-multicast"))]
+        #[cfg(any(test, feature = "storage-profile"))]
         pub(crate) fn tokens(&self) -> Option<u32> {
             Some(self.0.tokens()).filter(|tokens| *tokens != super::TOKENS)
         }

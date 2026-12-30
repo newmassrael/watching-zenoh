@@ -23,7 +23,7 @@ use wz_session_core::session_actions::{SessionLinkActions, Unsent, UnsentShared}
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::tx_deadline::TxExpiry;
 
-use crate::face_io::FaceIo;
+use crate::face_io::{FaceIo, Offer};
 
 /// A session's link actions, shared with the engine's loops that drive the session.
 pub struct SessionFace<R: SessionRuntime, T: TimeSource>(Arc<SessionLinkActions<R, T>>);
@@ -113,12 +113,14 @@ where
             .send_network_message_qos(msg, reliable, express, priority)
     }
 
+    // Named by no lane: two threads send on this handle at once, and the name is the session's.
     fn try_send_network_message_qos(
         &self,
         msg: &NetworkMessage,
         reliable: bool,
         express: bool,
         priority: Priority,
+        _offer: Offer,
     ) -> Result<(), Unsent> {
         self.0
             .try_send_network_message_qos(msg, reliable, express, priority)
@@ -130,6 +132,7 @@ where
         reliable: bool,
         express: bool,
         priority: Priority,
+        _offer: Offer,
     ) -> Result<(), UnsentShared> {
         self.0
             .try_send_encoded_push_qos(push, reliable, express, priority)
@@ -218,6 +221,16 @@ where
     ) -> Result<bool, SendWireError> {
         self.0
             .send_network_message_relayed(msg, reliable, express, priority, holds)
+    }
+
+    #[cfg(feature = "transport-shm")]
+    fn map_relayed(
+        &self,
+        msg: &mut NetworkMessage,
+        holds: &dyn wz_session_core::extshm::ShmRelayHolds,
+    ) -> Option<alloc::vec::Vec<alloc::boxed::Box<dyn wz_session_core::extshm::ShmReservation>>>
+    {
+        self.0.map_relayed(msg, holds)
     }
 
     #[cfg(feature = "session-extshm")]
