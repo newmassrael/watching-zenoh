@@ -2712,6 +2712,88 @@ fn an_answer_to_a_group_goes_on_in_the_turns_of_a_paced_session() {
     });
 }
 
+/// What the members of a group ask one whose socket is full is answered once the socket takes datagrams
+/// again: each history hears each token once, those of one datagram and of more alike, and a node that
+/// joined meanwhile hears them and is heard. Nothing of it is counted lost, as nothing answered was let
+/// go of. The CONTROL is that the full socket had none of it answered. Turned red by answers that share
+/// a datagram told as sent before it left (`GroupTx::together`), by asks let go of with the datagram
+/// refused (`answer_awaited`), or by an ask of the group's own noted with it (`Core::ask_returned`). Run
+/// under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "link-facts",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    wz_owes_answers
+))]
+#[test]
+fn what_a_full_group_was_asked_is_answered_once_it_has_room() {
+    const HISTORIES: usize = 4;
+    const FULL_MS: u64 = 400;
+    let lost = |of: &WorldMember| {
+        wz_capi_port::SessionApi::session_link_counts(of).messages_lost_this_life
+    };
+    each_seed(|seed| {
+        for (tokens, joins) in [(1, false), (1, true), (90, false), (90, true)] {
+            let case = format!("{tokens} tokens, a node joins {joins}");
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            network.keeps.store(true, Ordering::SeqCst);
+            let mut members = open_members(&turns, &network, 2, 0, 1_000);
+            let key = |nth| format!("demo/alive/of/the/first/a/key/of/some/length/{nth:04}");
+            for nth in 0..tokens {
+                says(&members[0], &key(nth));
+            }
+            let (_, first_heard) = watch(&members[0]);
+            turns.for_ms(3_300);
+            let before = lost(&members[0]);
+            network.full.lock().unwrap().push(1);
+            if joins {
+                let mut config = member_config(3, GROUP);
+                config.groups[0].profile.join_interval_ms = 1_000;
+                config.groups[0].profile.lease_ms = 4_000;
+                members.push(turns.open(&network, 3, config).expect("the node joins"));
+                says(&members[2], &key_of(3));
+            }
+            let asks = members.last().expect("a member asks");
+            let histories: Vec<_> = (0..HISTORIES)
+                .map(|_| {
+                    let (_, heard) = watch(asks);
+                    turns.for_ms(FULL_MS / HISTORIES as u64);
+                    heard
+                })
+                .collect();
+            let of_first = |heard: &Arc<Mutex<Vec<String>>>| {
+                let heard = heard.lock().unwrap();
+                let mut nths: Vec<_> = (0..tokens)
+                    .map(|nth| heard.iter().filter(|told| **told == key(nth)).count())
+                    .collect();
+                nths.dedup();
+                nths
+            };
+            if joins {
+                assert_eq!(of_first(&histories[0]), [0], "CONTROL: {case}");
+            }
+            network.full.lock().unwrap().clear();
+            network.writable(1);
+            turns.for_ms(6_000);
+            for (nth, heard) in histories.iter().enumerate() {
+                assert_eq!(of_first(heard), [1], "history {nth}, {case}");
+            }
+            if joins {
+                let told = first_heard.lock().unwrap();
+                let third = told.iter().filter(|key| **key == key_of(3)).count();
+                assert_eq!(third, 1, "the node is heard, {case}");
+            }
+            assert_eq!(lost(&members[0]) - before, 0, "counted lost, {case}");
+            for session in &members {
+                SessionDrive::close(&**session);
+            }
+        }
+    });
+}
+
 /// The ends a group owes leave before what its program puts as the socket takes datagrams again, so a
 /// program that puts without a pause takes none of the room they wait for. The CONTROL is the put, which
 /// leaves behind them. Turned red by a put sent before the ends owed (`GroupTx::send`).
