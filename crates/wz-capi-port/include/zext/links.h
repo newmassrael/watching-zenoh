@@ -1058,7 +1058,8 @@ typedef struct zext_link_facts_t {
   zext_link_role_t role;    /* ZEXT_LINK_ROLE_* */
   bool declarations_synced; /* true once both ends told each other */
   uint8_t reserved[6];      /* zero */
-  uint64_t frames_lost_this_life; /* frames handed to the link that it did not
+  uint64_t frames_lost_this_life; /* frames of messages, or of parts of one,
+                                     handed to the link that it did not
                                      write; ZEXT_COUNT_UNREAD for a group's
                                      member, whose frames the group's link
                                      sends */

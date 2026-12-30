@@ -416,11 +416,7 @@ impl<R: SessionRuntime> TransportTx<R> {
         if link.compresses_batches() {
             // Encoded for the link and not written: lost to it, as well as refused.
             #[cfg(feature = "link-loss-count")]
-            crate::runtime_cell::WordCell::fetch_add(
-                &link.lost,
-                1,
-                core::sync::atomic::Ordering::Relaxed,
-            );
+            link.count_lost_frame();
             let _ = self.refuse(crate::link::LinkDropCause::NoTxSlot);
             return Some(Took::Lost);
         }
@@ -441,7 +437,8 @@ impl<R: SessionRuntime> TransportTx<R> {
                     crate::link::LinkSendOutcome::Dropped(crate::link::LinkDropCause::WriterGone)
                 }
             };
-            return Some(self.told(link, wrapped.len(), outcome, reliability, priority, group));
+            let took = self.told(link, wrapped.len(), outcome, reliability, priority, group);
+            return Some(link.lost_unless(took, hand.is_unframed()));
         }
         let wire_len = lent.as_ref().map_or(bytes.len(), |slot| slot.wire_len());
         let outcome = match lent {
@@ -461,7 +458,8 @@ impl<R: SessionRuntime> TransportTx<R> {
                 }
             },
         };
-        Some(self.told(link, wire_len, outcome, reliability, priority, group))
+        let took = self.told(link, wire_len, outcome, reliability, priority, group);
+        Some(link.lost_unless(took, hand.is_unframed()))
     }
 
     /// What the link made of a frame of `wire_len` bytes handed to it: charged on the side the
@@ -537,13 +535,6 @@ impl<R: SessionRuntime> TransportTx<R> {
             let crate::link::LinkSendOutcome::Dropped(cause) = outcome else {
                 return Took::Sent;
             };
-            // Every cause is a frame the link did not write, whatever it means for the link.
-            #[cfg(feature = "link-loss-count")]
-            crate::runtime_cell::WordCell::fetch_add(
-                &link.lost,
-                1,
-                core::sync::atomic::Ordering::Relaxed,
-            );
             match cause {
                 // TERMINAL for this link: the writer task is gone, so every
                 // later write drops identically. Closing the per-link F2 gate is
@@ -1224,7 +1215,8 @@ impl<R: SessionRuntime> LinkTx<R> {
         .is_ok()
     }
 
-    /// The frames the session handed this link that it did not write: each write the driver
+    /// The frames the session handed this link that it did not write, its KeepAlives and its Close,
+    /// which carry no message, apart: each write the driver
     /// answered dropped, whatever the cause (a writer gone, a frame past what one write holds, no
     /// buffer to write it in), and each frame a lend-only send gave up after it was encoded for
     /// the link; and each it answered sent and dropped unwritten, as a link that ends holding what
@@ -1275,6 +1267,31 @@ impl<R: SessionRuntime> LinkTx<R> {
             messages,
             core::sync::atomic::Ordering::Relaxed,
         );
+    }
+
+    /// Count one frame more that this link did not write ([`Self::lost_frames`]).
+    #[cfg(feature = "link-loss-count")]
+    pub(crate) fn count_lost_frame(&self) {
+        crate::runtime_cell::WordCell::fetch_add(
+            &self.lost,
+            1,
+            core::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    /// `took`, what became of a frame handed to this link, counted lost where the link did not take
+    /// it, whatever that means for the link, unless the frame is `unframed`
+    /// ([`Handover::is_unframed`]).
+    #[cfg(any(wz_emits_bytes, wz_ring_place))]
+    #[inline]
+    fn lost_unless(&self, took: Took, unframed: bool) -> Took {
+        #[cfg(feature = "link-loss-count")]
+        if took != Took::Sent && !unframed {
+            self.count_lost_frame();
+        }
+        #[cfg(not(feature = "link-loss-count"))]
+        let _ = unframed;
+        took
     }
 
     /// Count `messages` more lost in this link's life ([`Self::messages_lost_this_life`]): what
@@ -2865,11 +2882,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             };
             crate::link::BoxedLinkDriver::ring_abort(driver, record);
             #[cfg(feature = "link-loss-count")]
-            crate::runtime_cell::WordCell::fetch_add(
-                &link.lost,
-                1,
-                core::sync::atomic::Ordering::Relaxed,
-            );
+            link.count_lost_frame();
             let _ = self.tx.refuse(crate::link::LinkDropCause::NoTxSlot);
             return Took::Lost;
         }
@@ -2889,14 +2902,13 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         if parks {
             let outcome =
                 crate::link::BoxedLinkDriver::ring_park(driver, record, len, reliability, priority);
-            return self
-                .tx
-                .told(link, len, outcome, reliability, priority, self.group);
+            let took = (self.tx).told(link, len, outcome, reliability, priority, self.group);
+            return link.lost_unless(took, false);
         }
         let outcome =
             crate::link::BoxedLinkDriver::ring_commit(driver, record, len, reliability, priority);
-        self.tx
-            .told(link, len, outcome, reliability, priority, self.group)
+        let took = (self.tx).told(link, len, outcome, reliability, priority, self.group);
+        link.lost_unless(took, false)
     }
 
     /// Whether the link a frame of this route leaves by waits for its room in place: as the
@@ -5647,6 +5659,27 @@ pub(crate) enum Handover {
 
 #[cfg(wz_emits_bytes)]
 impl Handover {
+    /// Whether the frame is the transport's own, a KeepAlive or a Close: it carries no message, so
+    /// one its link did not write is no loss of the session's.
+    const fn is_unframed(self) -> bool {
+        match self {
+            #[cfg(any(wz_hands_queued, all(test, wz_tests_hand_queued)))]
+            Self::Queued => false,
+            #[cfg(wz_link_keeps)]
+            Self::Offered(_) => false,
+            #[cfg(all(feature = "session-unicast", feature = "transport-keepalive"))]
+            Self::Urgent => true,
+            #[cfg(all(feature = "session-unicast", feature = "codec-close"))]
+            Self::Last => true,
+            #[cfg(all(
+                feature = "session-unicast",
+                feature = "codec-close",
+                feature = "transport-keepalive"
+            ))]
+            Self::LastAtOnce => true,
+        }
+    }
+
     /// Hand `bytes` to `driver` as this says: what the link made of them, or `None` where an
     /// offered frame was not begun, or the link had no room for one that goes ahead of its queue: a
     /// KeepAlive, which its session owes still (`SessionLinkActions::send_owed_keep_alive`) and so

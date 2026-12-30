@@ -2199,8 +2199,8 @@ impl Carried {
         Self { counts }
     }
 
-    /// No message: a KeepAlive's, a handshake message's, a fragment's behind which its chain's last
-    /// is yet to come.
+    /// Nothing of a message: a KeepAlive's, a Close's, a handshake message's, which no count of what
+    /// the session lost holds.
     pub const NONE: Self = Self {
         #[cfg(feature = "link-loss-count")]
         counts: [0; Self::COUNTS],
@@ -2211,11 +2211,20 @@ impl Carried {
     #[cfg(feature = "link-loss-count")]
     pub const ANSWERED: Self = Self::counted(u16::MAX);
 
-    /// `messages` network messages: no batch holds as many as bound the count.
+    /// A part of a message alone: a fragment's behind which its chain's last is yet to come.
+    #[cfg(feature = "link-loss-count")]
+    const PART: u16 = u16::MAX - 1;
+
+    /// `messages` network messages, or, of none, a part of one (`Self::PART`): no batch holds as
+    /// many as bound the count.
     #[cfg(feature = "link-loss-count")]
     pub const fn messages(messages: u32) -> Self {
-        const MOST: u32 = u16::MAX as u32 - 1;
-        Self::counted(if messages < MOST { messages } else { MOST } as u16)
+        const MOST: u32 = Carried::PART as u32 - 1;
+        Self::counted(match messages {
+            0 => Self::PART,
+            1..MOST => messages as u16,
+            _ => MOST as u16,
+        })
     }
 
     /// The same, `framed_data` of its messages data ([`LostFrames::framed_data`]).
@@ -2235,7 +2244,7 @@ impl Carried {
 #[cfg(feature = "link-loss-count")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LostFrames {
-    /// The frames, each whatever it carried, and one the wire took part of among them.
+    /// The frames that carried messages or a part of one, one the wire took part of among them.
     pub frames: u32,
     /// The network messages they carried.
     pub messages: u32,
@@ -2258,13 +2267,17 @@ impl LostFrames {
     };
 
     /// One frame more, which carried `carried` and of which `left` bytes were not written, unless its
-    /// sender answers for it.
+    /// sender answers for it or it carried nothing of a message.
     pub(crate) fn add(&mut self, carried: Carried, left: usize) {
-        if carried == Carried::ANSWERED {
+        if carried == Carried::ANSWERED || carried == Carried::NONE {
             return;
         }
+        let messages = match carried.counts[0] {
+            Carried::PART => 0,
+            messages => u32::from(messages),
+        };
         self.frames = self.frames.saturating_add(1);
-        self.messages = self.messages.saturating_add(u32::from(carried.counts[0]));
+        self.messages = self.messages.saturating_add(messages);
         self.bytes = self.bytes.saturating_add(left as u64);
         #[cfg(feature = "link-loss-detail")]
         {

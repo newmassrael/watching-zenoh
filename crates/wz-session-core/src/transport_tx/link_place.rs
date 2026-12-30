@@ -1110,11 +1110,7 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
             {
                 lease.give_back();
                 #[cfg(feature = "link-loss-count")]
-                crate::runtime_cell::WordCell::fetch_add(
-                    &link.lost,
-                    1,
-                    core::sync::atomic::Ordering::Relaxed,
-                );
+                link.count_lost_frame();
                 let _ = self.route.tx.refuse(crate::link::LinkDropCause::NoTxSlot);
                 Ok((PlaceOffer::Failed, Led::Lost))
             }
