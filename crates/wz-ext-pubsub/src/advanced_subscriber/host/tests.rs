@@ -231,6 +231,9 @@ pub(crate) struct Script {
     /// The peers the session holds, which [`SessionApi::next_peer`] lists.
     #[cfg(feature = "link-history-gate")]
     peers: Mutex<Vec<SessionZid>>,
+    /// A node a link comes to as the faces are watched, told no earlier than the test tells it.
+    #[cfg(feature = "link-history-gate")]
+    comes_at_watch: Mutex<Option<SessionZid>>,
 }
 
 /// A column the script holds: the machine, the lock its walks are made under, its turn, and the
@@ -1072,6 +1075,8 @@ impl wz_capi_port::SessionApi for Script {
             return Err(Refusal::NotBuilt);
         }
         self.event("watch faces");
+        let comes = self.comes_at_watch.lock().unwrap().take();
+        self.peers.lock().unwrap().extend(comes);
         *self.faces.lock().unwrap() = Some(sink);
         Ok(self.take_id())
     }
@@ -6777,6 +6782,19 @@ fn asking_history_in(
     EngineSubscriber<Arc<wz_capi_port::PortEngine>>,
     Arc<Mutex<Vec<u8>>>,
 ) {
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    asking_in(script, lent, &options)
+}
+
+/// A subscriber of `options` on `script` in the lent `lent`, and what it is handed.
+fn asking_in(
+    script: &Arc<Script>,
+    lent: LentCore<Arc<wz_capi_port::PortEngine>>,
+    options: &AdvancedSubscriberOptions,
+) -> (
+    EngineSubscriber<Arc<wz_capi_port::PortEngine>>,
+    Arc<Mutex<Vec<u8>>>,
+) {
     let delivered: Arc<Mutex<Vec<u8>>> = Arc::default();
     let into = Arc::clone(&delivered);
     let mut place = core::mem::MaybeUninit::uninit();
@@ -6784,7 +6802,7 @@ fn asking_history_in(
         &mut place,
         &engine(script),
         "demo/data",
-        &AdvancedSubscriberOptions::new().with_history(HistoryConfig::new()),
+        options,
         &Literal,
         Callbacks {
             on_sample: OnSample::boxed(Box::new(move |s: Delivery<'_>| {
@@ -7426,9 +7444,8 @@ fn a_restarted_publisher_is_heard_on_an_engine() {
     assert_eq!(*misses.lock().unwrap(), [1]);
 }
 
-/// The gate of each link a subscriber's live samples come over: a link that comes up asks the
-/// history of its node alone, and its live samples are DROPPED until that get ends, where upstream
-/// holds a new source's samples while a history get is out and hands them on after it.
+/// The history of each new link a subscriber's live samples come over: a link that comes up has that of
+/// its node asked of it alone, and its live samples are held until that is in.
 #[cfg(feature = "link-history-gate")]
 mod link_gates {
     use super::*;
@@ -7487,7 +7504,7 @@ mod link_gates {
         live(&record);
     }
 
-    /// A subscriber of the history that gates its links, on an engine that tells its faces, with
+    /// A subscriber that asks the history of each new link, on an engine that tells its faces, with
     /// the startup get ended so nothing is held for it.
     fn gating(script: &Arc<Script>) -> Recorded {
         script.tells_faces.store(true, Ordering::SeqCst);
@@ -7505,11 +7522,31 @@ mod link_gates {
         recorded
     }
 
-    /// Turned red by a gate that holds rather than drops (`Admission::Closed => true` in
-    /// `links::stops` handed on) or by a link's get asked of every node (`links::addressed`
-    /// not applied in `ask`).
+    /// A sample ordered by its time, at the second `secs` of the clock of the node of the byte `by`.
+    fn timed(by: u8, secs: u64, v: u8) -> Sample {
+        let mut sample = Sample::new_put("demo/data", vec![v]);
+        sample.timestamp = TimestampHint::new(secs << 32, &[by]);
+        sample
+    }
+
+    /// The reply that carries [`timed`]'s sample.
+    fn timed_reply(by: u8, secs: u64, v: u8) -> InboundReply {
+        let mut answered = reply(0, v);
+        if let InboundReplyBody::Put {
+            timestamp,
+            source_info,
+            ..
+        } = &mut answered.body
+        {
+            (*timestamp, *source_info) = (TimestampHint::new(secs << 32, &[by]), None);
+        }
+        answered
+    }
+
+    /// Turned red by a live sample of a new link that goes on, or is let go of, while its node's
+    /// history is out (`links::reads`), or by a link's get asked of every node.
     #[test]
-    fn a_link_that_comes_up_drops_its_live_samples_until_its_nodes_history_is_in() {
+    fn a_link_that_comes_up_holds_its_live_samples_until_its_nodes_history_is_in() {
         let script = Script::new(1);
         let (_subscriber, delivered, misses) = gating(&script);
         assert!(script.events().contains(&"watch faces".to_owned()));
@@ -7524,38 +7561,265 @@ mod link_gates {
 
         let mut live = script.callback(0);
         over(&mut live, &sample(5, 15), node(0x0B));
+        script.reply(1, 0, &reply(4, 14));
         assert!(
             delivered.lock().unwrap().is_empty(),
-            "dropped while the history is out"
+            "held while the history is out"
         );
-        live(&Sample::new_put("demo/data", vec![99]).record());
-        assert_eq!(
-            *delivered.lock().unwrap(),
-            [99],
-            "a sample no link names passes"
-        );
-
-        script.reply(1, 0, &reply(4, 14));
-        assert_eq!(*delivered.lock().unwrap(), [99, 14]);
-        script.end_leg(1, 0);
-        assert_eq!(
-            *delivered.lock().unwrap(),
-            [99, 14],
-            "the dropped sample is not handed on as the history ends, as a held one would be"
-        );
+        script.answer_leg(1, 0);
+        assert_eq!(*delivered.lock().unwrap(), [14, 15]);
         over(&mut live, &sample(6, 16), node(0x0B));
-        assert_eq!(*delivered.lock().unwrap(), [99, 14, 16]);
-        assert_eq!(*misses.lock().unwrap(), [1], "the sample dropped is a hole");
+        assert_eq!(*delivered.lock().unwrap(), [14, 15, 16]);
+        assert!(misses.lock().unwrap().is_empty(), "nothing was lost");
     }
 
-    /// A link that had no room for its node's history get keeps its gate closed and asks it again as
-    /// that get ends, so the history still goes before what is live. Turned red by a gate that end
-    /// opens (`links::stops`).
+    /// A publisher heard before its link went is heard on from where it was: what it put while no
+    /// link stood is in the history, which goes before what is live over the new link, with no hole
+    /// told. Turned red by a live sample past a hole that goes on over a link whose history is out
+    /// (`over_new_link` in `State::admit`).
     #[test]
-    fn a_link_with_no_room_for_its_history_get_asks_again_behind_its_gate() {
+    fn a_link_that_comes_again_brings_what_was_put_between_before_what_is_live() {
         let script = Script::new(1);
+        let (_subscriber, delivered, misses) = gating(&script);
+        let mut live = script.callback(0);
+        // The publisher lies behind the node the link reaches.
+        script.face(FaceEventKind::Up, node(0x0B), false);
+        script.answer_leg(1, 0);
+        over(&mut live, &sample(3, 13), node(0x0B));
+        script.face(FaceEventKind::Down, node(0x0B), false);
+        script.face(FaceEventKind::Up, node(0x0B), false);
+        over(&mut live, &sample(5, 15), node(0x0B));
+        assert_eq!(*delivered.lock().unwrap(), [13]);
+        for (sn, v) in [(3, 13), (4, 14), (5, 15)] {
+            script.reply(2, 0, &reply(sn, v));
+        }
+        script.answer_leg(2, 0);
+        over(&mut live, &sample(6, 16), node(0x0B));
+        assert_eq!(*delivered.lock().unwrap(), [13, 14, 15, 16]);
+        assert!(misses.lock().unwrap().is_empty(), "nothing was lost");
+    }
+
+    /// What several publishers of one node put, ordered by time alone, is handed on in its order,
+    /// each once, though their caches answer one after another. One get cut while a link reaches the
+    /// node still is asked once more. Turned red by an answer of a link's get handed on as it comes,
+    /// or a cut one taken for whole (`links::reads`).
+    #[test]
+    fn the_history_of_several_publishers_of_a_new_links_node_is_whole_and_in_order() {
+        let script = Script::new(1);
+        let (_subscriber, delivered, misses) = gating(&script);
+        script.face(FaceEventKind::Up, node(0x0B), false);
+        let mut live = script.callback(0);
+        over(&mut live, &timed(0x0B, 50, 5), node(0x0B));
+        for (secs, v) in [(10, 1), (30, 3)] {
+            script.reply(1, 0, &timed_reply(0x0B, secs, v));
+        }
+        script.cut_leg(1, 0);
+        assert_eq!(script.get_count(), 3, "asked once more");
+        assert_eq!(script.addressed(2).0, Some(node(0x0B).to_padded()));
+        assert!(delivered.lock().unwrap().is_empty());
+        for (secs, v) in [(10, 1), (30, 3), (20, 2), (40, 4)] {
+            script.reply(2, 0, &timed_reply(0x0B, secs, v));
+        }
+        script.answer_leg(2, 0);
+        assert_eq!(*delivered.lock().unwrap(), [1, 2, 3, 4, 5]);
+        assert!(misses.lock().unwrap().is_empty());
+        assert_eq!(script.get_count(), 3);
+    }
+
+    /// Where no link reaches the node any more, what a cut history brought waits for the next that
+    /// comes. Turned red by a cut that waits for none (`links::await_link`), or a link whose history
+    /// ends no wait (`State::node_asked_by_link`).
+    #[test]
+    fn a_history_cut_with_its_nodes_last_link_waits_for_the_next() {
+        let script = Script::new(1);
+        script.tells_room.store(true, Ordering::SeqCst);
         let (_subscriber, delivered, _misses) = gating(&script);
         script.face(FaceEventKind::Up, node(0x0B), false);
+        for (secs, v) in [(10, 1), (30, 3)] {
+            script.reply(1, 0, &timed_reply(0x0B, secs, v));
+        }
+        script.behind.lock().unwrap().push(node(0x0B));
+        script.face(FaceEventKind::Down, node(0x0B), false);
+        script.cut_leg(1, 0);
+        assert!(delivered.lock().unwrap().is_empty());
+        script.behind.lock().unwrap().clear();
+        let from = script.get_count();
+        script.face(FaceEventKind::Up, node(0x0B), false);
+        assert_eq!(script.get_count(), from + 1);
+        for (secs, v) in [(10, 1), (30, 3), (20, 2), (40, 4)] {
+            script.reply(from, 0, &timed_reply(0x0B, secs, v));
+        }
+        script.answer_leg(from, 0);
+        assert_eq!(*delivered.lock().unwrap(), [1, 2, 3, 4]);
+    }
+
+    /// A new link's history whose answer may have a hole is asked of its node again, before what is live
+    /// over it: a whole answer ends it with nothing lost, and one that brings nothing new gives it up,
+    /// counted once. Turned red by such an answer taken for a whole one, asked again of every node, asked
+    /// for on and on, or given up with nobody told (`links::ask_holed`, `State::asks_link_holed`).
+    #[test]
+    fn a_new_links_history_with_a_hole_is_asked_of_its_node_again() {
+        for whole in [true, false] {
+            let losses = AtomicU64::new(0);
+            let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+            let mut words = Vec::new();
+            let given = AtomicU64::new(0);
+            let script = Script::new(1);
+            script.tells_faces.store(true, Ordering::SeqCst);
+            script.tells_room.store(true, Ordering::SeqCst);
+            let lent = lent_core_over(
+                &mut core,
+                &mut words,
+                bytes_of_records(16, &sample(0, 0).record()),
+                crate::advanced_cache::Overflow::EvictOldest,
+                &given,
+            );
+            // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after both.
+            let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
+            let options = AdvancedSubscriberOptions::new()
+                .with_history(HistoryConfig::new())
+                .with_link_history();
+            let (subscriber, delivered) = asking_in(&script, lent, &options);
+            script.answer_leg(0, 0);
+            script.face(FaceEventKind::Up, node(0x0B), false);
+            over(&mut script.callback(0), &timed(0x0B, 50, 5), node(0x0B));
+            let answers: [&[u8]; 3] = if whole {
+                [&[], &[1, 4], &[1, 2, 3, 4]]
+            } else {
+                [&[], &[1, 4], &[1, 4]]
+            };
+            for (at, values) in answers.into_iter().enumerate() {
+                let get = at + 1;
+                assert_eq!(script.get_count(), get + 1);
+                assert_eq!(script.addressed(get).0, Some(node(0x0B).to_padded()));
+                assert!(delivered.lock().unwrap().is_empty(), "held, get {get}");
+                for &v in values {
+                    script.reply(get, 0, &timed_reply(0x0B, 10 * u64::from(v), v));
+                }
+                if whole && at == 2 {
+                    script.answer_leg(get, 0);
+                } else {
+                    script.hole_leg(get, 0);
+                }
+                if at == 0 {
+                    // Asked again though nothing came, and again only for what the next brings.
+                    assert_eq!(losses.load(Ordering::SeqCst), 0);
+                }
+            }
+            assert_eq!(script.get_count(), 4, "and no more");
+            let on: &[u8] = if whole { &[1, 2, 3, 4, 5] } else { &[1, 4, 5] };
+            assert_eq!(*delivered.lock().unwrap(), on);
+            assert_eq!(losses.load(Ordering::SeqCst), u64::from(!whole));
+            drop(subscriber);
+            drop(script);
+        }
+    }
+
+    /// A link that comes up as the subscriber is declared, between the links it read and its first get,
+    /// is asked by that get alone, however late its coming up is told: what is live over it waits for that
+    /// history, and no other is asked. One that takes its place is asked as after any departure,
+    /// whichever of the two is told first. Turned red by a link the startup get asked that is not known
+    /// (`links::every_link_asked`), or by a departure that leaves it known (`links::tell_face`).
+    #[test]
+    fn a_link_that_comes_up_during_the_declaration_is_asked_once() {
+        for up_first in [true, false] {
+            let script = Script::new(1);
+            script.tells_faces.store(true, Ordering::SeqCst);
+            *script.comes_at_watch.lock().unwrap() = Some(node(0x0B));
+            let options = AdvancedSubscriberOptions::new()
+                .with_history(HistoryConfig::new())
+                .with_link_history();
+            let (_subscriber, delivered, _misses) = recording(&script, options);
+            let mut live = script.callback(0);
+            over(&mut live, &sample(5, 15), node(0x0B));
+            script.face(FaceEventKind::Up, node(0x0B), false);
+            assert!(delivered.lock().unwrap().is_empty());
+            script.answer_leg(0, 0);
+            assert_eq!(*delivered.lock().unwrap(), [15]);
+            assert_eq!(script.get_count(), 1, "the startup get alone");
+            // The peer that stands is the new link's from here.
+            let mut told = [FaceEventKind::Up, FaceEventKind::Down];
+            if !up_first {
+                told.reverse();
+            }
+            for kind in told {
+                script.face(kind, node(0x0B), false);
+            }
+            assert_eq!(
+                script.get_count(),
+                2,
+                "the new link's, Up first: {up_first}"
+            );
+            assert_eq!(script.addressed(1).0, Some(node(0x0B).to_padded()));
+        }
+    }
+
+    /// A new link with no room for the request is asked once it has some, which the engine tells, and
+    /// asked no more until then: what its history holds goes before what is live once it is out. Another
+    /// link's history meanwhile is its own. Turned red by a request that is asked over and over while
+    /// there is no room, one that is given up, or a wait that another link's asking ends
+    /// (`links::ask_lapsed`, `links::note_room`).
+    #[test]
+    fn a_new_link_with_no_room_for_the_request_is_asked_once_it_has_some() {
+        for beside in [false, true] {
+            let script = Script::new(1);
+            script.tells_room.store(true, Ordering::SeqCst);
+            let (_subscriber, delivered, _misses) = gating(&script);
+            script.face(FaceEventKind::Up, node(0x0B), false);
+            script.leave_unasked(1, 0);
+            assert_eq!(script.get_count(), 2, "no room yet");
+            tell_room(&script, false);
+            assert_eq!(script.get_count(), 2, "nor told of any");
+            if beside {
+                script.face(FaceEventKind::Up, node(0x0C), false);
+                assert_eq!(script.addressed(2).0, Some(node(0x0C).to_padded()));
+                script.answer_leg(2, 0);
+            }
+            let from = script.get_count();
+            let count = script.came.fetch_add(1, Ordering::SeqCst) + 2;
+            (script.after_opening.lock().unwrap()).push((count, Some(node(0x0B))));
+            tell_room(&script, false);
+            assert_eq!(script.get_count(), from + 1, "beside {beside}");
+            assert_eq!(script.addressed(from).0, Some(node(0x0B).to_padded()));
+            let mut live = script.callback(0);
+            over(&mut live, &sample(5, 15), node(0x0B));
+            script.reply(from, 0, &reply(4, 14));
+            assert!(delivered.lock().unwrap().is_empty());
+            script.answer_leg(from, 0);
+            assert_eq!(*delivered.lock().unwrap(), [14, 15]);
+            tell_room(&script, false);
+            assert_eq!(script.get_count(), from + 1, "asked once");
+        }
+    }
+
+    /// What is live over a link whose node's history is in does not wait for another link's. Turned
+    /// red by a live sample held for any history that is out (`Came::Beside` in `State::admit`).
+    #[test]
+    fn a_new_links_history_holds_back_no_other_links_samples() {
+        let script = Script::new(1);
+        let (_subscriber, delivered, _misses) = gating(&script);
+        script.face(FaceEventKind::Up, node(0x0C), false);
+        script.answer_leg(1, 0);
+        script.face(FaceEventKind::Up, node(0x0B), false);
+        let mut live = script.callback(0);
+        over(&mut live, &timed(0x0C, 50, 5), node(0x0C));
+        over(&mut live, &timed(0x0B, 50, 6), node(0x0B));
+        assert_eq!(*delivered.lock().unwrap(), [5]);
+        script.answer_leg(2, 0);
+        assert_eq!(*delivered.lock().unwrap(), [5, 6]);
+    }
+
+    /// A link that had no room for its node's history get, and has some as that get ends, asks it again
+    /// then, so the history still goes before what is live. Turned red by a history taken for in at that end
+    /// (`links::reads`).
+    #[test]
+    fn a_link_with_no_room_for_its_history_get_asks_it_again() {
+        let script = Script::new(1);
+        let (_subscriber, delivered, _misses) = gating(&script);
+        script.tells_room.store(true, Ordering::SeqCst);
+        script.face(FaceEventKind::Up, node(0x0B), false);
+        let count = script.came.fetch_add(1, Ordering::SeqCst) + 2;
+        (script.after_opening.lock().unwrap()).push((count, Some(node(0x0B))));
         script.leave_unasked(1, 0);
         assert_eq!(script.get_count(), 3);
         assert_eq!(
@@ -7564,7 +7828,7 @@ mod link_gates {
         );
         let mut live = script.callback(0);
         over(&mut live, &sample(5, 15), node(0x0B));
-        assert!(delivered.lock().unwrap().is_empty(), "its gate is closed");
+        assert!(delivered.lock().unwrap().is_empty(), "held");
         script.reply(2, 0, &reply(5, 15));
         script.end_leg(2, 0);
         over(&mut live, &sample(6, 16), node(0x0B));
@@ -7611,13 +7875,15 @@ mod link_gates {
         );
     }
 
-    /// A node that went and came again has its history asked by its link's gate, and where its
-    /// publisher started again the answer is handed on, with no token and no live sample; where it is
-    /// the same publisher, the CONTROL, nothing is handed on twice. Turned red by a gate that closes
-    /// and does not say that its node's sources came anew (`State::node_came_anew`).
+    /// A node that went and came again has its history asked over its link, and where its publisher
+    /// started again the answer is handed on, though what is live before it goes on from the numbers of
+    /// the life before; where it is the same publisher, the CONTROL, nothing is handed on twice.
+    /// Turned red by a link that does not say that its node's sources came anew
+    /// (`State::node_came_anew`), by a live sample that goes on as the next of the life before, or by an
+    /// answer that hands it on as one of that life (`State::admit`).
     #[test]
-    fn a_restarted_publishers_history_passes_its_links_gate() {
-        for (secs, expected) in [(200, &[1, 2, 3, 4][..]), (100, &[1, 2])] {
+    fn a_restarted_publishers_history_goes_before_what_is_live_over_its_link() {
+        for (secs, expected) in [(200, &[1, 2, 3, 4, 5][..]), (100, &[1, 2, 5])] {
             let script = Script::new(1);
             let (_subscriber, delivered, misses) = gating(&script);
             script.face(FaceEventKind::Up, node(0x02), false);
@@ -7629,6 +7895,8 @@ mod link_gates {
             script.face(FaceEventKind::Down, node(0x02), false);
             script.face(FaceEventKind::Up, node(0x02), false);
             assert_eq!(script.get_count(), 3);
+            over(&mut live, &put_at(2, secs + 2, 5), node(0x02));
+            assert_eq!(*delivered.lock().unwrap(), [1, 2]);
             for (sn, v) in [(0, 3), (1, 4)] {
                 script.reply(2, 0, &reply_at(sn, secs + u64::from(sn), v));
             }
@@ -7638,10 +7906,10 @@ mod link_gates {
         }
     }
 
-    /// Turned red by a sample of an unknown link that passes (`Admission::Unknown` answered
-    /// `false` in `links::stops`).
+    /// Turned red by a sample of an unknown link that has no history asked for it
+    /// (`Admission::Unknown` in `links::reads`).
     #[test]
-    fn a_sample_of_a_link_met_before_its_face_closes_its_gate_and_is_dropped() {
+    fn a_sample_of_a_link_met_before_its_face_asks_its_nodes_history_and_waits_for_it() {
         let script = Script::new(1);
         let (_subscriber, delivered, _misses) = gating(&script);
         let mut live = script.callback(0);
@@ -7652,17 +7920,17 @@ mod link_gates {
         assert_eq!(
             script.get_count(),
             2,
-            "a gate already closed asks no second get"
+            "a node asked already is asked no second get"
         );
         script.end_leg(1, 0);
         over(&mut live, &sample(6, 16), node(0x0C));
-        assert_eq!(*delivered.lock().unwrap(), [16]);
+        assert_eq!(*delivered.lock().unwrap(), [15, 16]);
     }
 
     /// Turned red by the links read at the declaration left unknown (`links::meet_links` not
     /// called).
     #[test]
-    fn the_links_that_stand_at_the_declaration_are_not_gated() {
+    fn the_links_that_stand_at_the_declaration_are_asked_nothing_more() {
         let script = Script::new(1);
         script.peers.lock().unwrap().push(node(0x0B));
         let (_subscriber, delivered, _misses) = gating(&script);
@@ -7672,10 +7940,10 @@ mod link_gates {
         assert_eq!(script.get_count(), 1, "the startup get asked their history");
     }
 
-    /// Turned red by a gate a face's going leaves standing (`forget` not called on
+    /// Turned red by a node's row a face's going leaves standing (`forget` not called on
     /// `FaceEventKind::Down`) or by a ticket that opens a later closing.
     #[test]
-    fn the_end_of_a_gone_links_get_opens_no_gate_of_the_link_after_it() {
+    fn the_end_of_a_gone_links_get_is_not_that_of_the_link_after_it() {
         let script = Script::new(1);
         let (_subscriber, delivered, _misses) = gating(&script);
         script.face(FaceEventKind::Up, node(0x0B), false);
@@ -7691,38 +7959,37 @@ mod link_gates {
         over(&mut live, &sample(5, 15), node(0x0B));
         assert!(
             delivered.lock().unwrap().is_empty(),
-            "the later link's gate stays closed"
+            "the later link's history is out"
         );
         script.end_leg(2, 0);
         over(&mut live, &sample(6, 16), node(0x0B));
-        assert_eq!(*delivered.lock().unwrap(), [16]);
+        assert_eq!(*delivered.lock().unwrap(), [15, 16]);
     }
 
-    /// Turned red by a gate with no deadline (`until` of `links::close` well past the get's timeout),
-    /// or one counted from the reading itself, which opens inside the timeout.
+    /// Turned red by a get whose time ran out that leaves its link's samples held (`links::reads`).
     #[test]
-    fn a_gate_opens_at_its_gets_timeout() {
+    fn what_a_new_link_holds_back_goes_on_at_its_gets_timeout() {
         let script = Script::new(1);
         let (_subscriber, delivered, _misses) = gating(&script);
         script.face(FaceEventKind::Up, node(0x0B), false);
         let mut live = script.callback(0);
-        // The link came up somewhere in the millisecond 0, so ten seconds may not have passed yet.
-        script.now.store(10_000, Ordering::SeqCst);
+        script.time_comes(9_999);
         over(&mut live, &sample(5, 15), node(0x0B));
         assert!(delivered.lock().unwrap().is_empty());
-        script.now.store(10_001, Ordering::SeqCst);
-        over(&mut live, &sample(6, 16), node(0x0B));
+        script.time_comes(10_000);
         assert_eq!(
             *delivered.lock().unwrap(),
-            [16],
+            [15],
             "the default timeout is ten seconds"
         );
+        over(&mut live, &sample(6, 16), node(0x0B));
+        assert_eq!(*delivered.lock().unwrap(), [15, 16]);
     }
 
-    /// Turned red by a group's member gated (`face.is_multicast` not read in
+    /// Turned red by a group's member asked as a link's node (`face.is_multicast` not read in
     /// `links::tell_face`).
     #[test]
-    fn a_groups_member_closes_no_gate() {
+    fn a_groups_member_is_asked_nothing_as_it_comes() {
         let script = Script::new(1);
         let (_subscriber, _delivered, _misses) = gating(&script);
         script.face(FaceEventKind::Up, node(0x0D), true);
@@ -7754,15 +8021,13 @@ mod link_gates {
         assert_eq!(script.get_count(), 3, "the link is unknown again");
     }
 
-    /// A second link to a node whose history is in asks it once more and stops nothing: the first
-    /// link's samples pass while that get is out, so nothing the first link carries is lost for the
-    /// second's coming up, and a reply they passed already is handed on no second time. The gate
-    /// stands for as long as any link reaches the node, and goes with the last. Turned red by a
-    /// gate an arrival closes whatever stands (`links > 1` not read in `links::came`), one a
-    /// departure lets go of while another link stands, or a second link that asks nothing, whose
-    /// publisher then holds its puts back for the whole of its wait.
+    /// A second link to a node whose history is in has it asked once more: the next number of a
+    /// publisher heard goes on meanwhile, and a reply handed on already is not again. What is known
+    /// of the node stands for as long as any link reaches it, and goes with the last. Turned red by a
+    /// departure that lets go of it while another link stands, or a second link that asks nothing,
+    /// whose publisher then holds its puts back for the whole of its wait.
     #[test]
-    fn a_second_link_to_a_node_asks_its_history_again_and_stops_nothing() {
+    fn a_second_link_to_a_node_asks_its_history_again() {
         let script = Script::new(1);
         let (_subscriber, delivered, misses) = gating(&script);
         let reached = |links: usize| *script.peers.lock().unwrap() = vec![node(0x0B); links];
@@ -7810,20 +8075,44 @@ mod link_gates {
         reached(0);
         script.face(FaceEventKind::Down, node(0x0B), false);
         over(&mut live, &sample(9, 19), node(0x0B));
+        assert_eq!(script.get_count(), 4, "the last link took the node's row");
         assert_eq!(
             *delivered.lock().unwrap(),
-            [14, 15, 16, 17, 18],
-            "the last link took the gate with it"
+            [14, 15, 16, 17, 18, 19],
+            "the next number waits for nothing"
         );
-        assert_eq!(script.get_count(), 4);
     }
 
-    /// A second link that comes up while the first's history is out asks it again, and leaves the
-    /// gate closed until the first of the two gets ends. Turned red by a second link that opens
-    /// the gate, closes it anew so the first get's end opens nothing, or asks nothing.
+    /// What the first link of a node lost as it died unseen is in the history the second asks, so
+    /// what is live meanwhile and ordered by time alone waits for that. Turned red by a second link
+    /// that leaves the node's history taken for in (`links::ask`).
     #[test]
-    fn a_second_link_leaves_a_closed_gate_to_the_first_history_that_ends() {
-        for ends in [1, 2] {
+    fn a_second_link_holds_back_what_no_number_orders() {
+        let script = Script::new(1);
+        let (_subscriber, delivered, _misses) = gating(&script);
+        let mut live = script.callback(0);
+        for links in 1..=2 {
+            script.peers.lock().unwrap().push(node(0x0B));
+            script.face(FaceEventKind::Up, node(0x0B), false);
+            assert_eq!(script.get_count(), 1 + links);
+            if links == 1 {
+                script.answer_leg(1, 0);
+                over(&mut live, &timed(0x0B, 10, 1), node(0x0B));
+            }
+        }
+        over(&mut live, &timed(0x0B, 30, 3), node(0x0B));
+        assert_eq!(*delivered.lock().unwrap(), [1]);
+        script.reply(2, 0, &timed_reply(0x0B, 20, 2));
+        script.answer_leg(2, 0);
+        assert_eq!(*delivered.lock().unwrap(), [1, 2, 3]);
+    }
+
+    /// A second link that comes up while the first's history is out asks it again, and what is live
+    /// waits for both. Turned red by a second link that asks nothing, or a first end that hands on
+    /// what the second's history goes before.
+    #[test]
+    fn a_second_link_while_the_first_ones_history_is_out_waits_for_both() {
+        for (first, last) in [(1, 2), (2, 1)] {
             let script = Script::new(1);
             let (_subscriber, delivered, _misses) = gating(&script);
             let mut live = script.callback(0);
@@ -7833,19 +8122,20 @@ mod link_gates {
                 assert_eq!(script.get_count(), 1 + links);
             }
             over(&mut live, &sample(5, 15), node(0x0B));
-            assert!(delivered.lock().unwrap().is_empty(), "both gets are out");
-            script.end_leg(ends, 0);
+            script.end_leg(first, 0);
+            assert!(delivered.lock().unwrap().is_empty(), "get {last} is out");
+            script.end_leg(last, 0);
             over(&mut live, &sample(6, 16), node(0x0B));
-            assert_eq!(*delivered.lock().unwrap(), [16], "get {ends} ended first");
+            assert_eq!(*delivered.lock().unwrap(), [15, 16]);
         }
     }
 
     /// A link that takes the place of one that went, both changes told only once the new one is up:
     /// the departure finds the node still reached and the arrival finds one link to it, the new
-    /// one, so its gate is closed and its history asked as after any departure. Turned red by an
-    /// arrival that reads the gate and not how many links reach the node.
+    /// one, so its history is asked as after any departure. Turned red by an arrival that reads what is
+    /// known of the node and not how many links reach it.
     #[test]
-    fn a_link_in_place_of_one_that_went_is_closed_however_late_both_are_told() {
+    fn a_link_in_place_of_one_that_went_is_asked_however_late_both_are_told() {
         let script = Script::new(1);
         let (_subscriber, delivered, _misses) = gating(&script);
         let mut live = script.callback(0);
@@ -7856,10 +8146,10 @@ mod link_gates {
         script.face(FaceEventKind::Up, node(0x0B), false);
         assert_eq!(script.get_count(), 3);
         over(&mut live, &sample(5, 15), node(0x0B));
-        assert!(delivered.lock().unwrap().is_empty(), "the new link's gate");
+        assert!(delivered.lock().unwrap().is_empty(), "the new link's");
         script.end_leg(2, 0);
         over(&mut live, &sample(6, 16), node(0x0B));
-        assert_eq!(*delivered.lock().unwrap(), [16]);
+        assert_eq!(*delivered.lock().unwrap(), [15, 16]);
     }
 
     /// Turned red by the watch stopped after the subscription, or not at all (`face_watch` not
@@ -7880,7 +8170,7 @@ mod link_gates {
     /// engine that tells no faces refused with what stood retracted. Turned red by either check
     /// dropped (`admitted`, `links::watch`'s refusal not answered).
     #[test]
-    fn a_link_gate_is_refused_without_the_history_and_on_an_engine_that_tells_no_faces() {
+    fn a_links_history_is_refused_without_the_history_and_on_an_engine_that_tells_no_faces() {
         let script = Script::new(1);
         script.tells_faces.store(true, Ordering::SeqCst);
         let refused = EngineSubscriber::declare_with_miss_listener(
