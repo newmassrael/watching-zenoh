@@ -33,7 +33,7 @@ fn undeclare_sub(keyexpr: &str) -> NetworkMessage {
     NetworkMessage::Declare(Box::new(
         wz_session_core::lent_control::LentDeclaration::UndeclareSubscriber {
             id: 0,
-            key: Some(wz_session_core::lent_control::LiteralKeyexpr::new(keyexpr).ext()),
+            key: Some(wz_session_core::lent_control::KeyexprExt::literal(keyexpr)),
         }
         .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
         .read_back()

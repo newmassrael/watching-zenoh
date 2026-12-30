@@ -378,9 +378,7 @@ impl Node {
                 let undeclare =
                     wz_session_core::lent_control::LentDeclaration::UndeclareSubscriber {
                         id: declared,
-                        key: Some(
-                            wz_session_core::lent_control::LiteralKeyexpr::new(keyexpr).ext(),
-                        ),
+                        key: Some(wz_session_core::lent_control::KeyexprExt::literal(keyexpr)),
                     }
                     .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
                     .read_back()
@@ -427,7 +425,7 @@ impl Node {
                 let declared = self.declared_id(*id, keyexpr, "token");
                 let undeclare = wz_session_core::lent_control::LentDeclaration::UndeclareToken {
                     id: declared,
-                    key: Some(wz_session_core::lent_control::LiteralKeyexpr::new(keyexpr).ext()),
+                    key: Some(wz_session_core::lent_control::KeyexprExt::literal(keyexpr)),
                 }
                 .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
                 .read_back()

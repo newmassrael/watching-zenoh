@@ -53,7 +53,7 @@ use wz_session_core::group_step::ChosenChains;
 use wz_session_core::group_step::OwnDues;
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{
-    interest_exact, interest_final, LentDeclaration, NamedKeyexpr, WrittenDeclaration,
+    interest_exact, interest_final, KeyexprExt, LentDeclaration, WrittenDeclaration,
 };
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::multicast_dispatch::MulticastConfig;
@@ -8144,8 +8144,6 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
     change: &Delta<'_>,
     send: &dyn Fn(&OutboundMessage<'_>) -> PushOutcome,
 ) -> bool {
-    // The body a retraction names its key by, lent by the declaration until it is sent.
-    let mut named = NamedKeyexpr::empty();
     // The declaration a member must hold to be told `declaration`, and the bytes of both's texts.
     let mut ahead = None;
     let declaration = match *change {
@@ -8305,16 +8303,16 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
             // A group holds no limits snapshot of its own: its key is bounded by the build's longest.
             let bound = wz_session_core::limits::MaxKeyexprBytesHeld::default();
             let suffix = key.suffix.unwrap_or("");
-            if named.name(key.mapping_id, suffix, bound).is_err() {
+            let Some(named) = KeyexprExt::held(key.mapping_id, suffix, bound) else {
                 return true;
-            }
+            };
             #[cfg(feature = "group-key-form")]
             let known = push.names(GroupDeclarations::Entities, gone.key, (0, Some(gone.key)));
             #[cfg(not(feature = "group-key-form"))]
             let known = wz_session_core::declare_form::GroupKey::literal(gone.key);
             let whole = kind.declared(announced, known.mapping_id, known.suffix, gone.complete);
             ahead = Some((whole, gone.key.len().saturating_add(suffix.len())));
-            kind.retracted(announced, Some(named.ext()))
+            kind.retracted(announced, Some(named))
         }
         _ => return true,
     };

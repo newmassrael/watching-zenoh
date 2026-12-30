@@ -18181,8 +18181,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The retraction of the entity `id` of `kind`, naming `names` beside its id as the
     /// session's `retraction-naming` settled it ([`Self::retraction_names`]), written from its
     /// parts and sent: the one write of a live retraction and of one the session owes.
-    // Out of line: the key it names lies in this frame whole, which the sends of the declarations,
-    // told by the same body as the retractions, would stand on.
     #[cfg(all(
         feature = "declare-undeclare",
         any(
@@ -18199,13 +18197,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         names: Option<(crate::wire_id::ExprId, &str)>,
         beside: Option<&KeyBeside<'_>>,
     ) -> Result<(), SendWireError> {
-        // A key that cannot be named goes by the id alone. The key a queryable's retraction names
+        // A suffix past the session's `MAX_KEYEXPR_BYTES`, a key the session holds no text for, is
+        // not named, and the retraction goes by the id alone, which the peer retracts by as well. The key a queryable's retraction names
         // is written under the session's namespace (`Self::dispatch_written`); the retractions of
         // the other kinds go undecorated, as upstream's do.
-        let mut body = crate::lent_control::NamedKeyexpr::empty();
-        let key = self
-            .named_key_body(&mut body, names)
-            .map(crate::lent_control::NamedKeyexpr::ext);
+        let limit = self.params.limits.max_keyexpr_bytes_held();
+        let key = names.and_then(|(mapping_id, suffix)| {
+            crate::lent_control::KeyexprExt::held(mapping_id, suffix, limit)
+        });
         self.dispatch_written(
             kind.retracted(id, key).written_as(self.declare_form()),
             beside,
@@ -19779,34 +19778,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<(), SendWireError> {
         // Every entity is retracted in one body, which drops the matching replay entry with it.
         self.send_undeclare_entity(DeclaredKind::Subscriber, subscriber_id, key)
-    }
-
-    /// The `ext_keyexpr` body a retraction written from its parts names `key` by, named in
-    /// `body`, where the caller keeps it: the bytes of the owned retraction's extension
-    /// (`declare_ext_keyexpr::build_ext_wireexpr`). A suffix past the session's
-    /// `MAX_KEYEXPR_BYTES`, a key the session holds no text for, is not named, and the retraction
-    /// goes by the id alone, which the peer retracts by as well.
-    #[cfg(all(
-        feature = "declare-undeclare",
-        any(
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token"
-        )
-    ))]
-    fn named_key_body<'b>(
-        &self,
-        body: &'b mut crate::lent_control::NamedKeyexpr,
-        key: Option<(crate::wire_id::ExprId, &str)>,
-    ) -> Option<&'b crate::lent_control::NamedKeyexpr> {
-        let (mapping_id, suffix) = key?;
-        body.name(
-            mapping_id,
-            suffix,
-            self.params.limits.max_keyexpr_bytes_held(),
-        )
-        .ok()?;
-        Some(body)
     }
 
     /// What an entity's retraction names beside its id on this link: the one reading of the

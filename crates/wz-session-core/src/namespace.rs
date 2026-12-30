@@ -335,7 +335,7 @@ pub fn apply_egress_declare(
         // through a `_ => {}` whose comment said "Undeclares carry only an id
         // (no keyexpr)". That sentence is FALSE of this tree: a relay's retraction
         // puts a LITERAL keyexpr in exactly this extension
-        // (`lent_control::LiteralKeyexpr`).
+        // (`lent_control::KeyexprExt`).
         DV::CodecZenohUndeclQueryable(m) => {
             // Read then write: `read_ext_keyexpr` borrows out of the extension
             // it is about to be replaced in.

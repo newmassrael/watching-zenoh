@@ -1008,7 +1008,7 @@ walk and hook (section 11.3, K1 to K3), read in the bodies of 14.3.
 Send: the hand bodies stay in the shape codec-tx gave them until the generated writer writes a
 chain's known extensions from typed fields (SR30, step codec-tx-W), which replaces each body in
 its seam. Two groups are above zenoh-pico in api: push +452 and declare +225, each a body of one
-writer (`lay_push` and `write_publication`; `LentDeclaration::lay` and `NamedKeyexpr::name`).
+writer (`lay_push` and `write_publication`; `LentDeclaration::lay`).
 Receive: section 11.4's end state, one admission stated by the documents and judged once by the
 runtime, the readers reading the entries the view keeps, the record walk a generated variant read.
 
