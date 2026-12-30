@@ -2898,6 +2898,37 @@ unsafe fn ask_unasked<E: SubscriberHost>(shared: &Shared<E>, finish: Finish, now
     false
 }
 
+/// The get of `finish` ended with its answer whole but for a message of it that may be lost
+/// ([`GetOutcome::Holed`]): the history it asked for is asked for once more, before what is held back
+/// goes on ([`State::asks_holed`]), of every node where it was. One that asked a node again is its
+/// second already, and is counted as one that came short.
+///
+/// # Safety
+/// As [`decide`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn ask_holed<E: SubscriberHost>(shared: &Shared<E>, finish: Finish) {
+    if matches!(finish, Finish::Again(_)) {
+        // SAFETY: the caller's.
+        return unsafe { decide(shared, State::count_unheard) };
+    }
+    // SAFETY: the caller's.
+    if !unsafe { decide(shared, |state| state.asks_holed(finish.of())) } {
+        return;
+    }
+    let Some(tag) = finish.of() else {
+        // SAFETY: the caller's.
+        unsafe { ask_history(shared, GetOn::History, Finish::History, false) };
+        return;
+    };
+    // SAFETY: the caller's.
+    let asked = unsafe { decide(shared, |state| state.asked_more(tag)) };
+    if let Some(AskedMore::History(source)) = asked {
+        // SAFETY: the caller's.
+        unsafe { ask_begun(shared, &source, finish) };
+    }
+}
+
 /// A get of `finish` ended as `end` says: its step, what it hands on, and what is asked next.
 /// Whether it is owed to the next node, below where one came.
 ///
@@ -2926,6 +2957,10 @@ unsafe fn get_ended<E: SubscriberHost>(
     if matches!(end, GetOutcome::TimedOut) {
         // SAFETY: the caller's.
         unsafe { ask_again(shared, finish) };
+    }
+    if matches!(end, GetOutcome::Holed) {
+        // SAFETY: the caller's.
+        unsafe { ask_holed(shared, finish) };
     }
     // One whose node went before it answered is asked of the next, below where one came.
     let owed = match (finish, end) {
