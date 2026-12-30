@@ -1167,6 +1167,10 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # with `storage-profile` (`admit_reply_from`); the rest is the row's private
                 # `answerer` field.
                 "addressed-gets",
+                # `reply-loss-marks` has a get's replies say what was lost before them. What it gates in
+                # public under a simple cfg is the METHOD `GetRow::after_loss` and the field
+                # `ReplyRef::after_loss` of a type every build has.
+                "reply-loss-marks",
                 # `action-trace` keeps the session machine's action counters. Their type
                 # (`action_trace::ActionTrace`) is in every build; what the feature gates in
                 # public is the reader `SessionLinkActions::trace_snapshot`, a METHOD under a

@@ -305,7 +305,7 @@ enum Kept {
     /// The whole reply, let through to a get whose callback ran for another: for the end of that
     /// call. A chain has these before every other.
     Waiting,
-    /// As [`Self::Waiting`], and it came after a loss ([`ReplyRef::after_loss`]).
+    /// As [`Self::Waiting`], and it came after a loss (`ReplyRef::after_loss`).
     WaitingAfterLoss,
 }
 
@@ -680,6 +680,7 @@ impl<P: Storage> HeldReply<P> {
             source_info: self.source_info.as_ref().map(SourceInfo::view),
             timestamp: self.stamp(),
             qos: self.qos,
+            #[cfg(feature = "reply-loss-marks")]
             after_loss: self.kept == Kept::WaitingAfterLoss,
             responder: self.run(RESPONDER_ID).map(|id| (id, self.eid)),
             #[cfg(feature = "pubsub-ts-stack")]
@@ -1637,7 +1638,7 @@ impl<'h, P: Storage> HeldView<'h, P> {
 
     /// Keep `reply` whole in `chain` till the call of its get that runs has returned, after those
     /// that wait already ([`Self::lend_waiting`]), in `place` where one was taken for it, as one that came
-    /// after a loss where `after_loss` says so ([`ReplyRef::after_loss`]).
+    /// after a loss where `after_loss` says so (`ReplyRef::after_loss`).
     #[cold]
     #[inline(never)]
     pub(crate) fn queue(

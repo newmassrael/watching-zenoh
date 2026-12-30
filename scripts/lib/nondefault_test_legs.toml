@@ -13873,6 +13873,10 @@
 "wz-session-core:tests:::6836c700 transport-qos" = ""
 "wz-session-core:tests:::6836c700 tx-fragment-credit" = ""
 "wz-session-core:tests:::6836c700 tx-lend-only" = ""
+
+# What a loss says of the replies after it and of its get's end (`reply-loss-marks`).
+"wz-session-core:tests::a_loss_is_told_by_:b92d62fa" = "wz-session-core|hook|tests::a_loss_is_told_by_|"
+"wz-session-core:tests::a_loss_is_told_by_:b92d62fa reply-loss-marks" = ""
 "wz-session-core:text_out::tests:::912fb12d" = "wz-session-core|hook|text_out::tests::|"
 "wz-session-core:text_out::tests:::912fb12d host-address-text" = ""
 
