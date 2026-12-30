@@ -3599,7 +3599,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         } else if self.owes_join.again.joined(now_ms, due_ms) {
             self.asks_from_ms = pause_after(now_ms, &self.config);
             // The asks for tokens may be what was lost, so they are made again too.
-            for peer in &self.peers {
+            for peer in self.peers.iter() {
                 peer.debt.asked_in_vain();
             }
         }
