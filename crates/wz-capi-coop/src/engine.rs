@@ -376,6 +376,7 @@ use group::GroupFaces;
 pub(crate) use group::GROUP_CHAINS;
 #[cfg(all(
     test,
+    feature = "std",
     feature = "group",
     feature = "app-transport",
     any(
@@ -440,6 +441,7 @@ mod face_stats;
 mod direct;
 #[cfg(all(
     test,
+    feature = "std",
     feature = "listen",
     feature = "threads",
     any(
