@@ -273,6 +273,26 @@ impl<'a> KeyCatalogue<'a> {
         }
     }
 
+    /// The arrays the table is over, as [`Self::try_new`] takes them.
+    pub const fn arrays(
+        &self,
+    ) -> (
+        &'a str,
+        &'a [u16],
+        &'a [u16],
+        &'a [EntityId],
+        &'a [EntityRow],
+    ) {
+        let Self {
+            text,
+            ends,
+            offsets,
+            members,
+            entities,
+        } = *self;
+        (text, ends, offsets, members, entities)
+    }
+
     /// The table of no key, in which nothing is found. It holds no row of offsets either, which a
     /// table [`Self::try_new`] takes has and nothing reads past a key: with none the constant names
     /// no address, so a library lays it out in its read-only data.

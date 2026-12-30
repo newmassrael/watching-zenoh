@@ -695,6 +695,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/config_plan/record.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_policy.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_policy/kept.rs` | S7 | |
+| `crates/wz-capi-pico/src/config_policy/table.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_e2e.rs` | S12 | |
 | `crates/wz-capi-pico/src/conformance.rs` | S7 | |
 | `crates/wz-capi-pico/src/connectivity.rs` | S7 | |
@@ -768,6 +769,14 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/object_slot.rs` | S7 | |
 | `crates/wz-capi-pico/src/open_declared.rs` | S7 | |
 | `crates/wz-capi-pico/src/open_purpose.rs` | S7 | |
+| `crates/wz-capi-pico/src/open_table.rs` | S7 | |
+| `crates/wz-capi-pico/src/open_table/door.rs` | S7 | |
+| `crates/wz-capi-pico/src/open_table/frame.rs` | S7 | |
+| `crates/wz-capi-pico/src/open_table/revision_1.rs` | excluded: test | Bytes of a test, compiled in its tests alone. |
+| `crates/wz-capi-pico/src/open_table/state.rs` | S7 | |
+| `crates/wz-capi-pico/src/open_table/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-pico/src/open_table/values.rs` | S7 | |
+| `crates/wz-capi-pico/src/open_table/write.rs` | S7 | |
 | `crates/wz-capi-pico/src/option_defaults.rs` | S7 | |
 | `crates/wz-capi-pico/src/option_fields.rs` | S12 | |
 | `crates/wz-capi-pico/src/os/answers.rs` | S7 | |

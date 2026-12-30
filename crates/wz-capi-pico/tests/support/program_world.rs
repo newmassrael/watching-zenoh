@@ -274,6 +274,11 @@ impl World {
         panic!("STALL: {what}, {TURNS} turns on");
     }
 
+    /// The time base of the world, for a door that is handed one beside its config.
+    pub(crate) fn time_base(&self) -> *const wz_capi_pico::time_base::zext_loaned_time_base_t {
+        self.time.loan()
+    }
+
     /// The program's time, in milliseconds.
     pub(crate) fn now_ms(&self) -> u64 {
         self.time.now_ms()

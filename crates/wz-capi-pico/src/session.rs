@@ -2782,7 +2782,7 @@ fn judge_drive(cfg: &ConfigState, reading: &mut OpenReading<'_, '_>) -> Result<(
 }
 
 /// [`read_open_in`] for a caller that opens nothing of its answer.
-#[cfg(any(test, feature = "device-requires"))]
+#[cfg(any(test, feature = "device-requires", feature = "open-table-tool"))]
 pub(crate) fn read_open<'r, 'cfg>(
     cfg: &'cfg ConfigState,
     open: &'r Result<OpenConfig<'cfg>, ZResult>,
