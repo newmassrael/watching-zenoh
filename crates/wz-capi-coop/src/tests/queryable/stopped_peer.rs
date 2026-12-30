@@ -583,6 +583,41 @@ fn a_query_behind_ends_that_do_not_follow_one_another_still_ends() {
     });
 }
 
+/// While its peer takes nothing, the read goes on over queries whose answers were cut and queries whose
+/// answers are whole, asked one and one and many times the rows, their numbers one after another or a few
+/// apart: each is handed or refused, and ends once as the peer reads, no whole answer said to be cut and
+/// no cut one said to be whole. The CONTROL is that the peer hears no end while it takes nothing.
+/// Turned red by ends that share a row only where they are alike
+/// (`wz_session_core::query_rows::FinalHolds::join_ends`), or by a last row a query takes from the ends
+/// of those refused behind it (`FinalHolds::arrive_answering`).
+#[test]
+fn a_read_goes_on_over_ends_of_every_kind() {
+    each_seed(|seed| {
+        for apart in [1, 2, 3] {
+            let of = format!("{apart} apart, seed {seed:#x}");
+            let mut filled = Filled::open(seed, 0, false);
+            for nth in 0..12 * ROWS as u32 {
+                filled.silent.store(nth % 2 == 0, Ordering::Relaxed);
+                filled.ask(1 + nth * apart);
+                if nth == 1 {
+                    filled.pass(2 * WAIT_US);
+                }
+            }
+            filled.pass(2 * WAIT_US);
+            assert_eq!(filled.ends(), vec![0; 12 * ROWS], "CONTROL: {of}");
+            assert!(!filled.engine.reads_stopped_for_room(), "{of}");
+            assert_eq!(filled.sim.waiting_for_the_session(), 0, "all read, {of}");
+            filled.ends_each(&of);
+            let handed = filled.handed.lock().unwrap().clone();
+            for (nth, rid) in filled.asked.iter().enumerate() {
+                let (replies, errs, _) = heard_of(&filled.peer, *rid);
+                let whole = nth % 2 == 0 && handed.contains(rid);
+                assert_eq!(replies + errs == 0, whole, "query {rid}, {of}");
+            }
+        }
+    });
+}
+
 /// While its peer takes nothing and the program keeps the query of every row, a query is refused, and
 /// those behind it wait where the link holds them for as long as that stands, many leases of a peer
 /// that lives: the link stays up. Once the program lets two of its queries go the read goes on, though

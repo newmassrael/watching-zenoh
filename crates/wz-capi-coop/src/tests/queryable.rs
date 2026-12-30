@@ -3331,6 +3331,137 @@ fn two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_roo
     });
 }
 
+/// Two sessions that ask each other on, each answering one query with a reply and the next with none
+/// while the other's asks and puts keep the stream between them full, both read on once the answers they
+/// owe outnumber their rows, their wait for room spent and settled by a policy that keeps the session:
+/// every get either had sent ends, well inside the lease, and both links stay up. The CONTROL is that
+/// each had more gets out at once than the other has rows. Turned red by a read that stops for an end no
+/// row takes (`wz_session_core::query_rows::FinalHolds::keep_end`): each session then waits for room only
+/// the other's read makes, until the lease ends their link.
+#[cfg(all(
+    feature = "queryable",
+    feature = "listen",
+    feature = "query",
+    feature = "push"
+))]
+#[cfg(wz_owes_answers)]
+#[test]
+fn two_sessions_that_owe_each_other_more_ends_than_rows_read_on() {
+    use super::get::{ask, remote_get, Leg};
+    use std::net::{IpAddr, Ipv4Addr};
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::query_mode::ConsolidationMode;
+    use wz_session_core::session_init_params::TxQueueConf;
+    use wz_session_core::WhatAmI;
+    /// The most a stream end holds unread.
+    const WINDOW: usize = 4096;
+    /// The rows of each session, and the gets it asks of the other.
+    const ROWS: usize = 6;
+    const GETS: usize = 8 * ROWS;
+    /// The sessions' wait for room, and their lease, far past it.
+    const WAIT_MS: u64 = 20;
+    const LEASE_MS: u64 = 20_000;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.bound_streams(WINDOW);
+        let open = |last: u8, id: u8, dial: Option<String>, key: &str| {
+            let at = IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+            let engine = sim.open_ip_on(
+                at,
+                super::client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        zid: config_zid(id),
+                        lease_ms: LEASE_MS,
+                        tx_queue: TxQueueConf {
+                            wait_before_close_us: WAIT_MS * 1000,
+                            expiry_keeps_session: true,
+                            ..config.tx_queue
+                        },
+                        ..config
+                    })
+                    .under(lowered(|l| {
+                        l.select_max_pending_finals(Quota::at_most(ROWS))
+                    }))
+                    .dial(dial)
+                    .listen(vec![format!("tcp/{at}:0")]),
+            );
+            let nth = std::sync::atomic::AtomicUsize::new(0);
+            declare(&engine, key, move |engine, query, row| {
+                if nth.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 2 == 0 {
+                    // One past its wait is refused.
+                    let _ = reply_own(engine, query, row, &[0x5a; 700]);
+                }
+            });
+            let other = give_another_link(&sim, &engine, last);
+            (sim.hand(engine), other)
+        };
+        let (a, _beside_a) = open(2, 0xa5, None, "demo/on/a/**");
+        let a_at = crate::tests::listened(&a).pop().expect("one port is bound");
+        let (b, _beside_b) = open(3, 0xb6, Some(a_at), "demo/on/b/**");
+        sim.turns_until("each session to hold its faces", || {
+            a.faces_up() == 2 && b.faces_up() == 2
+        });
+        sim.turns_to_rest();
+        let opts = remote_get().with_consolidation(ConsolidationMode::None);
+        let mut legs: [Vec<Arc<Mutex<Leg>>>; 2] = Default::default();
+        let mut most_out = [0usize; 2];
+        sim.turns_with_time(1, "each session to ask its gets", || {
+            for (nth, (engine, key)) in [(&a, "demo/on/b/x"), (&b, "demo/on/a/x")]
+                .into_iter()
+                .enumerate()
+            {
+                for _ in 0..2 {
+                    if legs[nth].len() < GETS {
+                        let (asked, leg) = ask(&**engine, key, &opts, None);
+                        if asked.is_ok() {
+                            legs[nth].push(leg);
+                        }
+                    }
+                }
+                // What the stream has room for still.
+                for _ in 0..WINDOW / 512 {
+                    let _ = engine.publish_on_wire_all(
+                        "demo/on/beside",
+                        &WireKey::literal(),
+                        &[0x33; 512],
+                        &wz_session_core::publish_options::PublishOptions::put()
+                            .with_locality(Locality::Remote)
+                            .with_congestion_control(CongestionControl::Drop),
+                    );
+                }
+                let out = legs[nth].iter().filter(|leg| !leg.lock().unwrap().ended);
+                most_out[nth] = most_out[nth].max(out.count());
+            }
+            let stopped = a.reads_stopped_for_room() && b.reads_stopped_for_room();
+            stopped && most_out.iter().all(|&out| out > ROWS)
+                || legs.iter().all(|legs| legs.len() == GETS)
+        });
+        assert!(
+            most_out.iter().all(|&out| out > ROWS),
+            "CONTROL: {most_out:?} out at once, seed {seed:#x}"
+        );
+        let clock = sim.clock();
+        let from_us = clock.now_us();
+        let ended = || {
+            legs.iter()
+                .flatten()
+                .filter(|leg| leg.lock().unwrap().ended)
+                .count()
+        };
+        let asked = legs.iter().flatten().count();
+        sim.turns_with_time(5, "every get to end, or a tenth of the lease", || {
+            ended() == asked || clock.now_us() - from_us >= LEASE_MS * 100
+        });
+        assert_eq!(ended(), asked, "every get ends, seed {seed:#x}");
+        assert_eq!(
+            (a.faces_up(), b.faces_up()),
+            (2, 2),
+            "both links stay up, seed {seed:#x}"
+        );
+    });
+}
+
 /// A peer whose link takes no bytes keeps no reply to another peer from being held, where each link has
 /// a store of its own: of two peers that take nothing, asked one after the other, the callback of each
 /// makes as many replies before one is refused, and each hears all of its own once its link takes bytes
