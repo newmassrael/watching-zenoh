@@ -668,8 +668,6 @@ struct NodeDebt {
     /// session's clock cut to the word: what that life said ends then at the latest, wherever the asks
     /// stand. 0 of none, or once it was answered for. In a row that holds no debt, as its node stood at
     /// another address already, the last of when those lapsed as it was met here ([`Self::beside`]).
-    /// In the row of a member let go of, which has neither, how many frames of its reliable channel were
-    /// turned away since ([`Self::turns_away`]).
     former: AtomicU32,
 }
 
@@ -1035,13 +1033,6 @@ impl NodeDebt {
         let held = self.former.load(Ordering::Relaxed);
         let away = held.wrapping_sub(now_ms as u32) as i32;
         (held != 0).then(|| now_ms.saturating_add_signed(away.into()))
-    }
-
-    /// A frame of the reliable channel of the member the row remembers was turned away, and counted so.
-    #[cfg(wz_group_counts_loss)]
-    fn turns_away(&self) {
-        let held = self.former.load(Ordering::Relaxed);
-        self.former.store(held.saturating_add(1), Ordering::Relaxed);
     }
 
     /// The life the node was in before is over: the host lets go of what it said.
@@ -2139,17 +2130,17 @@ impl<W: MemberRow> PeerSlot<W> {
     /// and one in two in its half.
     const FRAMES_UNHEARD: u32 = 1 << 16;
 
-    /// How far past the number heard last of the member let go of in the row `sent` is, where a JOIN
+    /// Whether a number before `sent` was not heard, of the member let go of in the row, where a JOIN
     /// from `src` that states it next on the ring of `sn_res` is of the life it was let go of in: from
-    /// the address it stood at, and past that number by no more than [`Self::FRAMES_UNHEARD`]. 1 of
-    /// one that sent nothing since.
-    fn resumes(&self, src: SocketAddr, sn_res: u8, sent: sn::Sn) -> Option<u32> {
+    /// the address it stood at, and past the number heard last by no more than
+    /// [`Self::FRAMES_UNHEARD`]. Its gates say so, as of one that stands.
+    fn resumes(&self, src: SocketAddr, sn_res: u8, sent: sn::Sn) -> Option<bool> {
         let ring = sn::to_wire(sn::mask_from_res(sn_res)) as u32;
         let near = (ring >> 1).min(Self::FRAMES_UNHEARD);
         let heard = sn::to_wire(self.rx.gates().last_reliable()?) as u32;
         let ahead = (sn::to_wire(sent) as u32).wrapping_sub(heard) & ring;
         (self.rx.remembered_at() == u64::from(source_hash(src)) && (1..=near).contains(&ahead))
-            .then_some(ahead)
+            .then(|| self.rx.gates().lost_before(sent))
     }
 
     /// Whether a JOIN of the member that stands, which states `sent` next past what was heard of it, is
@@ -4227,7 +4218,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     None
                 };
                 let returned = back.is_some();
-                let (own, ahead) = back.flatten().unzip();
+                let (own, lost) = back.flatten().unzip();
                 let stood = self.stood_before(now_ms);
                 let asks = self.owes_join.next.asked.load(Ordering::Relaxed) != 0;
                 let opening = self.ask_step() == ASK_OPENING;
@@ -4244,7 +4235,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 let owes = match (returned, asks) {
                     (true, _) => Owes::Returned {
                         goes_on: own.is_some(),
-                        gapped: ahead.map_or(missed, |ahead| ahead != 1),
+                        gapped: lost.unwrap_or(missed),
                     },
                     (false, true) if stood => Owes::Stood { missed, opening },
                     (false, true) if missed => Owes::Missed,
@@ -4507,19 +4498,19 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// stood: one a row remembers, which remembers it no more, or, of those no row remembers any
     /// more ([`Self::forgotten`]), one in its place. At most one admission for each such loss. The
     /// row it was let go of in, of one that `resumes` the life it had there, where that row is free,
-    /// and how far on it is ([`PeerSlot::resumes`]).
+    /// and whether a number of it was not heard ([`PeerSlot::resumes`]).
     fn takes_back(
         &mut self,
         zid: &SessionZid,
-        resumes: impl Fn(&PeerSlot<W>) -> Option<u32>,
-    ) -> Option<Option<(usize, u32)>> {
+        resumes: impl Fn(&PeerSlot<W>) -> Option<bool>,
+    ) -> Option<Option<(usize, bool)>> {
         let mut back = None;
         for (at, row) in self.peers.iter_mut().enumerate() {
             if row.stands() || row.rx.zid() != Some(zid) {
                 continue;
             }
             let own = resumes(row).filter(|_| row.is_free());
-            let own = own.map(|ahead| (at, ahead));
+            let own = own.map(|lost| (at, lost));
             back = Some(back.flatten().or(own));
             row.rx.clear();
         }

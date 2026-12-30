@@ -379,7 +379,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub(super) fn hand_let_go_tokens(&self, at: usize, member: u64) -> bool {
         let mut news = TokenNews::default();
-        let mut any = false;
         let mut after = None;
         while let Some(mut held) = self.live() {
             let_go_news(&held, &mut news);
@@ -393,14 +392,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some((id, told)) = taken else {
                 break;
             };
-            any = true;
             after = Some(id);
             core.matching.wrote();
             if told {
                 self.hand_unsaid_token(held, &news, at);
             }
         }
-        any
+        after.is_some()
     }
 
     /// Hand `news` of a token that went, or is there again, under `held` with no word of its node
