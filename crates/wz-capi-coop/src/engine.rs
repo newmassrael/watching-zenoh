@@ -2464,6 +2464,38 @@ pub enum PathTaskRefused {
     TooMany,
 }
 
+/// The refusal as the log tells it.
+#[cfg(feature = "link-settings")]
+impl core::fmt::Display for PathTaskRefused {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Unsupported => "the build runs no such task",
+            Self::OneReader => "the session has one reader, and a receive task would be another",
+            Self::TooMany => "they are more than a session runs",
+        })
+    }
+}
+
+/// Say in the log that the open refuses the config's statement of a link, or of a node, for
+/// `refused`: the code answers for the whole config.
+#[cfg(feature = "link-settings")]
+#[cold]
+#[inline(never)]
+fn tell_statement_refused(
+    stated: wz_session_core::link_settings::StatedFor,
+    refused: &wz_session_core::link_settings::LinkSettingsRefused,
+) {
+    use wz_session_core::link_settings::StatedFor;
+    match stated {
+        StatedFor::Endpoint(at) => wz_session_core::diag_warn!(
+            "what the config states for the link of {at} is refused: {refused}"
+        ),
+        StatedFor::Node(_) => wz_session_core::diag_warn!(
+            "what the config states for the links to a node is refused: {refused}"
+        ),
+    }
+}
+
 /// Whether a session whose policy is `policy` runs every task the paths of `statements` ask.
 #[cfg(feature = "link-settings")]
 fn admit_path_tasks(
@@ -2842,7 +2874,10 @@ pub(crate) fn admit_config(
     #[cfg(feature = "link-settings")]
     link_settings
         .admit_under(|at| outer_layer_of(config, policy, groups, at))
-        .map_err(|(_, refused)| OpenError::LinkSettings(refused))?;
+        .map_err(|(stated, refused)| {
+            tell_statement_refused(stated, &refused);
+            OpenError::LinkSettings(refused)
+        })?;
     // A session that routes sends its own writes by its routing tables, which read no link's rule.
     #[cfg(all(feature = "link-write-filter", feature = "router"))]
     if config.whatami == WhatAmI::Router && link_settings.write_filters().next().is_some() {
@@ -2851,7 +2886,12 @@ pub(crate) fn admit_config(
         ));
     }
     #[cfg(feature = "link-settings")]
-    admit_path_tasks(link_settings, policy).map_err(OpenError::PathTasks)?;
+    admit_path_tasks(link_settings, policy).map_err(|refused| {
+        wz_session_core::diag_warn!(
+            "the tasks the config asks for its links are refused: {refused}"
+        );
+        OpenError::PathTasks(refused)
+    })?;
     #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
     if config.namespace.is_some() && key_ids.holds_dictionary() {
         return Err(OpenError::NamespaceKeyIds);
