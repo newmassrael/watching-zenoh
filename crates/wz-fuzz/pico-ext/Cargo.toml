@@ -105,6 +105,7 @@ default = [
     "multicast-loopback",
     "multicast-beside-unicast",
     "group-link-once",
+    "group-key-form",
     "connect-joins-group",
     "group-shared-port",
     "session-groups",
@@ -269,6 +270,7 @@ group-answer-resume = ["wz-capi-pico/group-answer-resume"]
 multicast-loopback = ["wz-capi-pico/multicast-loopback"]
 multicast-beside-unicast = ["wz-capi-pico/multicast-beside-unicast"]
 group-link-once = ["wz-capi-pico/group-link-once"]
+group-key-form = ["wz-capi-pico/group-key-form"]
 connect-joins-group = ["wz-capi-pico/connect-joins-group"]
 group-shared-port = ["wz-capi-pico/group-shared-port"]
 session-groups = ["wz-capi-pico/session-groups"]
@@ -363,6 +365,7 @@ listen-set = ["wz-capi-pico/listen-set"]
 keep-alive-after-send = "upstream: zenoh's link writer sends a KeepAlive an interval after the last batch it wrote (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`)"
 lease-beside-read = "upstream: zenoh sends a link's keep-alives from a task apart from the one that receives, which a slow callback does not hold (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message: TransportMessage = KeepAlive.into();`)"
 group-link-once = "use: A program that hears a node on a link and in a group gets each value that node sends both ways once."
+group-key-form = "use: Nodes that hold one list of keys name each key of a message to their group by its number, so a datagram of the group carries more messages."
 call-cause = "use: A program that is told a call failed learns which of its causes it was (a link that ended, no room to send, a table that is full, no thread) without reading a log, and answers each its own way."
 link-tls-psk = "use: Two nodes that hold one pre-shared key and no certificates open a TLS link that each knows the other on."
 link-tls-psk-legacy-suite = "use: A node with a pre-shared key meets a peer whose TLS stack has no TLS 1.3 on TLS 1.2, where its endpoint takes that version."
