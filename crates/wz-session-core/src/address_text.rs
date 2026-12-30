@@ -94,7 +94,7 @@ pub fn socket_addr_v6_at(inside: &[u8], port: u16) -> Option<SocketAddrV6> {
 
 /// Whether `host`, out of the brackets around it, may be found: whether `getaddrinfo`, which
 /// zenoh-pico hands it to, reads it as an address, or a name may be written so. A text with a `:`
-/// is an IPv6 address or nothing, no name holds a bracket, and digits with a `.` among them are an
+/// is an IPv6 address or nothing, no name holds a bracket or a `/`, and digits with a `.` among them are an
 /// IPv4 address in one of the forms of C's `inet_aton` (`is_aton_address`) or nothing, for the last
 /// label of a name is no number (RFC 3696 section 2). Any other text is left to the resolver, one
 /// of digits alone among them, which may be a host's name in its own domain.
@@ -104,11 +104,11 @@ pub fn socket_addr_v6_at(inside: &[u8], port: u16) -> Option<SocketAddrV6> {
 // Out of line: each reader of an endpoint's host judges it so.
 #[inline(never)]
 pub fn may_be_a_host(host: &[u8]) -> bool {
-    let (mut colon, mut bracket, mut dot, mut lettered) = (false, false, false, false);
+    let (mut colon, mut apart, mut dot, mut lettered) = (false, false, false, false);
     for byte in host {
         match byte {
             b':' => colon = true,
-            b'[' | b']' => bracket = true,
+            b'[' | b']' | b'/' => apart = true,
             b'.' => dot = true,
             b'0'..=b'9' => {}
             _ => lettered = true,
@@ -117,7 +117,7 @@ pub fn may_be_a_host(host: &[u8]) -> bool {
     if colon {
         return is_scoped_ipv6(host);
     }
-    !bracket && (lettered || !dot || is_aton_address(host))
+    !apart && (lettered || !dot || is_aton_address(host))
 }
 
 /// Whether an interface of a Unix host may be named `name`: one to 15 bytes, the kernel's `IFNAMSIZ`
