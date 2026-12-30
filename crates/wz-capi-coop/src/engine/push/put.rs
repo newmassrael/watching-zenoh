@@ -2023,7 +2023,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Its router sends the session's publishes to the faces by its own routes, noting no
             // face a report could name.
             #[cfg(all(feature = "link-report", feature = "router"))]
-            if opts.states_link_report() && router.is_some() {
+            if router.is_some() && opts.report_refused(false) {
                 return FilteredPut::Sent(Err(
                     wz_capi_port::StatementNotHonoured::LinkReport.into()
                 ));
@@ -2180,7 +2180,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(wz_one_link))]
             Answer::Dropped => return FilteredPut::Sent(sent),
             #[cfg(feature = "publish-targets")]
-            Answer::NodesUnreached => return Self::nodes_unreached(),
+            Answer::NodesUnreached => return self.nodes_unreached(put),
             Answer::Unlinked => return self.unlinked(),
             Answer::Closed => return FilteredPut::Sent(self.closed_put()),
             #[cfg(feature = "app-transport")]
@@ -2198,7 +2198,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(wz_one_link))]
             Answer::Dropped => return FilteredPut::Sent(sent),
             #[cfg(feature = "publish-targets")]
-            Answer::NodesUnreached => return Self::nodes_unreached(),
+            Answer::NodesUnreached => return self.nodes_unreached(put),
             Answer::Unlinked => return self.unlinked(),
             Answer::Closed => return FilteredPut::Sent(self.closed_put()),
             #[cfg(feature = "app-transport")]
@@ -2378,13 +2378,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wz_session_core::policy::SendWithoutLink::MAY_ACCEPT_UNLINKED && !self.answers_unsent()
     }
 
-    /// The answer to a publish to a set of nodes one of which its take found no face to reach, or
-    /// to a list of which it found none: sent to none.
+    /// The answer to `put`, addressed to a set of nodes one of which its take found no face to reach,
+    /// or to a list of which it found none: sent to none, and counted where it names a node.
     #[cfg(feature = "publish-targets")]
-    pub(in crate::engine) fn nodes_unreached() -> FilteredPut {
+    #[cold]
+    #[inline(never)]
+    fn nodes_unreached(&self, put: &PutOn<'_>) -> FilteredPut {
+        let named = match put.by {
+            PutBy::Options(opts) => opts.target_nodes(),
+            #[cfg(wz_kept_lists)]
+            PutBy::Bare(_, own) => own.asks.and_then(|asks| asks.nodes()),
+            _ => None,
+        };
+        if named.is_none_or(|nodes| !nodes.nodes().is_empty()) {
+            self.count_unreached();
+        }
         FilteredPut::Sent(Err(
             wz_capi_port::StatementNotHonoured::NodesUnreached.into()
         ))
+    }
+
+    /// Count a write addressed to a node no link reaches, which goes to nobody, and tell the log at the
+    /// first and at each doubling of the count: its caller is answered `Z_OK`, and only one that
+    /// hands a report is told more. A warning: the program named who was to have it.
+    /// Nothing in a build without `publish-target`, which addresses no write.
+    #[cold]
+    #[inline(never)]
+    pub fn count_unreached(&self) {
+        #[cfg(feature = "publish-target")]
+        if let Some(so_far) = self.unreached_puts.count() {
+            wz_session_core::diag_warn!(
+                "publish: a write addressed to a node no link reaches went to nobody; {so_far} so far"
+            );
+        }
     }
 
     /// The answer to a put refused for want of a transport (`Answer::Unlinked`): its link lost,
