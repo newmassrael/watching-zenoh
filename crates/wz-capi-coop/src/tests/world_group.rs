@@ -1701,9 +1701,7 @@ fn a_step_that_waited_in_a_groups_receive_reads_the_burst_it_found() {
             let heard: Arc<Mutex<Vec<u8>>> = Arc::default();
             let into = heard.clone();
             let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                into.lock()
-                    .unwrap()
-                    .extend_from_slice(&sample.payload.to_vec());
+                into.lock().unwrap().extend_from_slice(sample.payload);
             });
             own.declare_entity_on_wire(
                 KEY,
