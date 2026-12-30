@@ -21939,7 +21939,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // Why a query was refused, or that its answer was cut, leaves before its Final, asking
                 // for the room a reply does: in the share kept for a Final it could hold it with the
                 // Final behind it.
-                let err_ask = if in_row { asked } else { ask };
+                let err_ask = if in_row || on_link { asked } else { ask };
                 let told = match on {
                     Some(on) if untold => match ReplyParts::cut(of.rid(), of.qos()) {
                         Some(cut) => tell_err(on, &cut, err_ask),
