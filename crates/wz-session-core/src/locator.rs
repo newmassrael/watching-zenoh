@@ -56,10 +56,12 @@
 //! [`LocatorParseError::BadAddress`], but [`parse_any_locator`] then classifies
 //! a hostname-shaped address into [`AnyLocator::Named`]. Only the SHAPE is
 //! decided here — resolution stays an AP-side (`std`) concern, out of this
-//! no_std-compatible parse (the dial seam resolves a `Named` tcp endpoint).
+//! no_std-compatible parse (the dial seam resolves a `Named` tcp endpoint). A
+//! host that is neither an address nor a name is refused as the engines' doors
+//! refuse it ([`crate::address_text::may_be_a_host`]).
 //!
 //! R311y236 — the `#`-delimited config tail IS parsed on the IP leaf:
-//! [`parse_locator`] / `classify_named_ip` split it off before the addr parse
+//! `read_ip_locator` splits it off before the addr parse
 //! and extract `iface=<name>` (zenoh `BIND_INTERFACE`) into
 //! `ParsedLocator::iface` / [`AnyLocator::Named`], so
 //! `udp/1.2.3.4:7447#iface=eth0` parses (the runtime dial/listen seam binds
@@ -90,8 +92,9 @@
 use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use core::net::SocketAddr;
-use core::str::FromStr;
 
+use crate::address_text::{may_be_a_host, socket_addr_at};
+use crate::endpoint::address_parts;
 pub use crate::locator_grammar::parse_dscp_value;
 use crate::locator_grammar::{
     read_serial_locator, read_unixpipe_locator, split_locator_parts, unixpipe_file_mask,
@@ -692,6 +695,59 @@ pub enum LocatorParseError {
 /// [`AnyLocator::Named`] via [`parse_any_locator`], other transports are
 /// reported as errors, not silently accepted).
 pub fn parse_locator(locator: &str) -> Result<ParsedLocator, LocatorParseError> {
+    let IpLocator {
+        proto,
+        address,
+        host,
+        socket,
+        retry,
+        tls,
+        qos,
+        quic_streams,
+    } = read_ip_locator(locator)?;
+    let IpHost::At(addr) = host else {
+        return Err(LocatorParseError::BadAddress(address.to_string()));
+    };
+    Ok(ParsedLocator {
+        proto,
+        addr,
+        socket,
+        retry,
+        tls,
+        qos,
+        quic_streams,
+    })
+}
+
+/// The host and the port an IP locator's address names.
+enum IpHost<'a> {
+    /// The address itself, any numbered scope of an IPv6 one with it.
+    At(SocketAddr),
+    /// A host for the resolver to find at each dial: a name, or an address in a form only it reads,
+    /// an IPv6 one whose scope names an interface among them, which may have another index at the
+    /// next dial.
+    Named(&'a str, u16),
+}
+
+/// An IP locator read: its link, the host it names, and what its spans state of the link, as
+/// [`ParsedLocator`] and [`AnyLocator::Named`] hold it.
+struct IpLocator<'a> {
+    proto: Proto,
+    /// The address as written.
+    address: &'a str,
+    host: IpHost<'a>,
+    socket: Option<Box<LinkSocketOptions>>,
+    retry: Option<Box<LocatorRetry>>,
+    tls: Option<Box<LinkTlsMaterial>>,
+    qos: Option<Box<LocatorQosMetadata>>,
+    quic_streams: QuicStreams,
+}
+
+/// The one reading of an IP locator, a numeric one and a named one alike. Its address is cut and
+/// its host judged as every engine's door judges an endpoint's
+/// ([`crate::endpoint::address_parts`], [`may_be_a_host`]), so none of them takes a text another
+/// refuses.
+fn read_ip_locator(locator: &str) -> Result<IpLocator<'_>, LocatorParseError> {
     let (proto_str, addr_str) = locator
         .split_once('/')
         .ok_or(LocatorParseError::MissingProtoSeparator)?;
@@ -718,18 +774,15 @@ pub fn parse_locator(locator: &str) -> Result<ParsedLocator, LocatorParseError> 
     // `SocketAddr::from_str` as `BadAddress` with the tail still attached.
     let parts = split_locator_parts(addr_str);
     // R2810 — BEFORE the address parse, so an unreadable `rel` is reported as
-    // what it is on a DNS-named locator too: a `BadAddress` here is what routes
-    // a name to `classify_named_ip`, which would otherwise meet the bad value
-    // with no channel to report it on.
+    // what it is whatever the address reads as.
     let proto = reliability_adjusted_proto(proto, parts.metadata)?;
-    // Before the address parse for the same reason: a DNS-named locator is routed
-    // on by `BadAddress` and has no channel left to report a bad value on.
     let quic_streams = parse_quic_streams(proto, parts.metadata)?;
-    let addr = SocketAddr::from_str(parts.address)
-        .map_err(|_| LocatorParseError::BadAddress(parts.address.to_string()))?;
-    Ok(ParsedLocator {
+    let host = read_ip_host(parts.address)
+        .ok_or_else(|| LocatorParseError::BadAddress(parts.address.to_string()))?;
+    Ok(IpLocator {
         proto,
-        addr,
+        address: parts.address,
+        host,
         socket: parse_socket_options(parts.config)?,
         // R2496 — the CONFIG span, never metadata: this is where zenoh reads the
         // per-endpoint retry overrides.
@@ -743,6 +796,21 @@ pub fn parse_locator(locator: &str) -> Result<ParsedLocator, LocatorParseError> 
         qos: parse_qos_metadata(parts.metadata),
         quic_streams,
     })
+}
+
+/// The host `address` names, or `None` where it is no `host:port` or its host is neither an address
+/// nor a name.
+fn read_ip_host(address: &str) -> Option<IpHost<'_>> {
+    let (host, bracketed, port) = address_parts(address)?;
+    let names_an_interface = host
+        .split_once('%')
+        .is_some_and(|(_, scope)| !scope.bytes().all(|byte| byte.is_ascii_digit()));
+    if !names_an_interface {
+        if let Some(addr) = socket_addr_at(host.as_bytes(), bracketed, port) {
+            return Some(IpHost::At(addr));
+        }
+    }
+    may_be_a_host(host.as_bytes()).then_some(IpHost::Named(host, port))
 }
 
 /// zenoh `BIND_INTERFACE` config key (`io/zenoh-link-commons/src/lib.rs:52`).
@@ -2211,88 +2279,44 @@ pub fn parse_any_locator(locator: &str) -> Result<AnyLocator, AnyLocatorError> {
             .map(AnyLocator::Vsock)
             .map_err(AnyLocatorError::Vsock);
     }
-    match parse_locator(locator) {
-        Ok(ip) => Ok(AnyLocator::Ip(ip)),
-        // R311ps — a non-numeric IP-family address is either a DNS NAME
-        // (classified to [`AnyLocator::Named`]; resolution stays the std dial
-        // layer's job) or genuinely malformed (the error propagates). Splitting
-        // them here makes DNS-vs-numeric an address-token property the dial seam
-        // routes on, instead of a raw-string re-inspection at each caller.
-        Err(LocatorParseError::BadAddress(addr)) => match classify_named_ip(locator) {
-            Some((proto, host, port, metadata, config)) => Ok(AnyLocator::Named {
-                proto,
-                host,
-                port,
-                socket: parse_socket_options(config).map_err(AnyLocatorError::Ip)?,
-                // R2496 — a DNS-named endpoint carries the same `#`-config
-                // tail, so it carries the same retry overrides. Dropping them
-                // here would leave the silent-default defect standing for half
-                // the endpoint population.
-                retry: parse_retry(config).map_err(AnyLocatorError::Ip)?,
-                // R2599 — a DNS-named endpoint carries the same tail, so it
-                // carries the same certificate material. Upstream resolves the
-                // name and reads one config either way.
-                tls: parse_tls_material(config, &|_| true).map_err(AnyLocatorError::Ip)?,
-                // R2944 — and the same metadata span, so a DNS-named endpoint
-                // declares its link's QoS metadata as a numeric one does.
-                qos: parse_qos_metadata(metadata),
-                quic_streams: parse_quic_streams(proto, metadata).map_err(AnyLocatorError::Ip)?,
-            }),
-            None => Err(AnyLocatorError::Ip(LocatorParseError::BadAddress(addr))),
-        },
-        Err(e) => Err(AnyLocatorError::Ip(e)),
-    }
+    named_or_numbered(locator).map_err(AnyLocatorError::Ip)
 }
 
-/// Classify an IP-family locator whose address failed numeric [`SocketAddr`]
-/// parse: a `proto/HOST:PORT` with a known proto, a non-empty host bearing no
-/// `/` or extra `:`, and a valid `u16` port is a DNS NAME
-/// (`Some((proto, host, port))`); anything else — no port, bad port, empty
-/// host, a path-bearing host, or a bracketed (IPv6-literal) address that did
-/// not already parse numerically — is genuinely malformed (`None`). This only
-/// classifies the token SHAPE; it performs NO DNS resolution (that is the std
-/// dial layer's concern, per this module's deferral contract).
-fn classify_named_ip(locator: &str) -> Option<(Proto, String, u16, &str, &str)> {
-    let (proto_str, addr) = locator.split_once('/')?;
-    let proto = match proto_str {
-        "tcp" => Proto::Tcp,
-        "udp" => Proto::Udp,
-        "tls" => Proto::Tls,
-        "ws" => Proto::Ws,
-        "quic" => Proto::Quic,
-        "quic-datagram" => Proto::QuicDatagram,
-        _ => return None,
-    };
-    // R311y236 / R311y469 — strip the `?metadata` / `#config` spans before
-    // shape-classifying the host:port, so a DNS-named locator carries its
-    // `iface=` bind and its `rel=` link-kind choice exactly like the numeric
-    // leaf (else `example.org:7447#iface=eth0` would look malformed and
-    // reject). The shared `split_locator_parts` keeps the two agreeing.
-    let parts = split_locator_parts(addr);
-    // R2810 — `parse_locator` has already refused an unreadable `rel` before
-    // routing a name here, so the error arm is unreachable from
-    // `parse_any_locator`; mapping it to `None` keeps this a pure shape test.
-    let proto = reliability_adjusted_proto(proto, parts.metadata).ok()?;
-    let (addr, metadata, config) = (parts.address, parts.metadata, parts.config);
-    // A bracketed address is an IPv6 literal; if it did not parse as a
-    // SocketAddr above, it is malformed, not a name.
-    if addr.starts_with('[') {
-        return None;
-    }
-    let (host, port_str) = addr.rsplit_once(':')?;
-    let port: u16 = port_str.parse().ok()?;
-    if host.is_empty() || host.contains('/') || host.contains(':') {
-        return None;
-    }
-    // R2496 — the CONFIG span rides out with the rest so the caller can parse
-    // the per-endpoint retry overrides from it. Returned rather than parsed
-    // here because a malformed retry value is an ERROR, and this function's
-    // `None` already means "not a name" — two different answers that must not
-    // share a channel. R2590 — the socket options follow the same rule for the
-    // same reason (a malformed `dscp` is an error), so `iface` no longer rides out
-    // pre-parsed beside them. R2944 — the METADATA span rides out too, for the
-    // endpoint's QoS metadata.
-    Some((proto, host.to_string(), port, metadata, config))
+/// The IP leaf of [`parse_any_locator`]: a numeric address's link, or a host the dial seam finds
+/// ([`AnyLocator::Named`]), which carries what the endpoint states of its link as a numeric one
+/// does. No name is resolved here.
+fn named_or_numbered(locator: &str) -> Result<AnyLocator, LocatorParseError> {
+    let IpLocator {
+        proto,
+        host,
+        socket,
+        retry,
+        tls,
+        qos,
+        quic_streams,
+        ..
+    } = read_ip_locator(locator)?;
+    Ok(match host {
+        IpHost::At(addr) => AnyLocator::Ip(ParsedLocator {
+            proto,
+            addr,
+            socket,
+            retry,
+            tls,
+            qos,
+            quic_streams,
+        }),
+        IpHost::Named(host, port) => AnyLocator::Named {
+            proto,
+            host: host.to_string(),
+            port,
+            socket,
+            retry,
+            tls,
+            qos,
+            quic_streams,
+        },
+    })
 }
 
 #[cfg(test)]
@@ -3038,6 +3062,11 @@ mod tests {
             "tcp/:7447",             // empty host
             "tcp/a/b:7447",          // path-bearing host
             "tcp/[::1",              // malformed bracketed literal
+            // Neither an address nor a name.
+            "tcp/[::zz]:7447",
+            "tcp/a:b:7447",
+            "tcp/127.0.0.256:7447",
+            "udp/127.0.0.1:70000",
         ] {
             assert!(
                 matches!(
@@ -3045,6 +3074,42 @@ mod tests {
                     Err(AnyLocatorError::Ip(LocatorParseError::BadAddress(_)))
                 ),
                 "{s} should be BadAddress, not Named"
+            );
+        }
+    }
+
+    /// An address is read as the engines' doors read it: in brackets or out of them, and one whose
+    /// scope names an interface is found at each dial. Turned red by an address read by a rule of
+    /// this module's own.
+    #[test]
+    fn an_address_is_read_as_every_door_reads_it() {
+        let numbered = |text| match parse_any_locator(text) {
+            Ok(AnyLocator::Ip(ip)) => Some(ip.addr),
+            _ => None,
+        };
+        assert_eq!(
+            numbered("tcp/[127.0.0.1]:7447"),
+            Some("127.0.0.1:7447".parse().unwrap())
+        );
+        assert_eq!(
+            numbered("tcp/[fe80::1%3]:7447"),
+            Some("[fe80::1%3]:7447".parse().unwrap())
+        );
+        for (text, name) in [
+            ("tcp/[router]:7447", "router"),
+            ("tcp/127.1:7447", "127.1"),
+            ("tcp/[fe80::1%lo]:7447", "fe80::1%lo"),
+        ] {
+            assert!(
+                matches!(
+                    parse_any_locator(text),
+                    Ok(AnyLocator::Named { ref host, port: 7447, .. }) if host == name
+                ),
+                "{text}"
+            );
+            assert!(
+                matches!(parse_locator(text), Err(LocatorParseError::BadAddress(_))),
+                "{text}: no address"
             );
         }
     }
