@@ -196,13 +196,6 @@ pub trait GroupHost<L: GroupLink + ?Sized> {
     /// its send path for those sends lets go of it here, so a record's callback that sends finds
     /// it free.
     fn sent(&mut self) {}
-    /// When the step after one that ended at `now_ms` with a datagram its walk stopped in
-    /// ([`ReadOne::Kept`]) reads on: at once, or later under a holder whose own sends the rest of it
-    /// waits for.
-    fn kept_due_ms(&mut self, now_ms: u64) -> u64 {
-        let _ = now_ms;
-        DUE_READ_ANEW
-    }
     /// One pass of the holder's executor, after each service of the link.
     fn pass(&mut self) {}
     /// Spend one step of the holder's budget: whether it was spent already.
@@ -1257,15 +1250,14 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         }
         self.answer_due_ms = answer_due_ms::<L, H>(members.join_due_ms());
         // What the reads brought, a member's lapse or a chain's deadline, may come before what was
-        // held, as may the first of those the walk left. A datagram the socket keeps is read on when
-        // the holder says: no member is judged before it is (`StepReads::judge_owed`), so its lapse is
-        // no due till then.
+        // held, as may the first of those the walk left. A datagram the socket keeps is read on at
+        // once.
         // A session a member's JOIN ended in a read is stepped again at once, which releases its
         // link (`Self::over`).
-        let due_ms = if MISMATCH_ENDS_TRANSPORT && !table.get(events.hold()).is_running() {
+        let due_ms = if self.resume.is_some()
+            || (MISMATCH_ENDS_TRANSPORT && !table.get(events.hold()).is_running())
+        {
             DUE_READ_ANEW
-        } else if self.resume.is_some() {
-            (self.sends_due_ms()).min(parts.host.kept_due_ms(self.walk.now_ms))
         } else {
             let lapse_ms = table.exclusive(events.hold()).first_lapse_ms();
             self.sends_due_ms().min(lapse_ms).min(chains.due_ms())
