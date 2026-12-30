@@ -5309,8 +5309,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// made, answering no Interest: a member that let go of this one, or held it at another address, is
     /// told them by nothing else, as zenoh-pico tells what it declared again over a transport it opened
     /// anew (`vendor/zenoh-pico/src/net/session.c` @
-    /// `_z_network_message_slist_t *iter = s->_declaration_cache;`). One that holds a token holds it once. Under the row's send place and the
-    /// session's lock.
+    /// `_z_network_message_slist_t *iter = s->_declaration_cache;`). One that holds a token holds it
+    /// once. Under the row's send place and the session's lock.
     #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
     pub(super) fn owe_tokens(&self) {
         let untold = &self.cells().untold;

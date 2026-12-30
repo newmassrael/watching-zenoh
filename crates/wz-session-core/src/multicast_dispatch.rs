@@ -1223,8 +1223,6 @@ pub struct RowRead {
     pub next: Option<u64>,
     /// Whether the debt is one of a node that stands.
     pub taken: bool,
-    /// Whether an ask for the node's tokens is out or to come.
-    pub asks_tokens: bool,
     /// The asks for its tokens it has yet to answer, and what it showed of those it reads.
     #[cfg(feature = "liveliness-subscriber")]
     pub tokens: u8,
@@ -3596,7 +3594,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 stated: peer.stated.into(),
                 next: (0..=u8::MAX.into()).find(admits).filter(|_| peer.stands()),
                 taken: !debt.is_free(),
-                asks_tokens: debt.owes_tokens() || debt.may_have_said(),
                 #[cfg(feature = "liveliness-subscriber")]
                 tokens: debt.histories.load(Ordering::Relaxed),
                 waits: peer.stands() && (debt.owed() || debt.at() == NodeDebt::LOST),
@@ -9104,9 +9101,9 @@ mod tests {
     /// A member that begins again at its address, which its JOIN says by a number no higher than its
     /// JOIN before it stated and heard already, is asked for what it declares behind the JOIN it is
     /// owed, and not for its tokens, and at no JOIN of its own. The CONTROLs are JOINs that go on from
-    /// what was heard, over the end of the ring too, and one that arrives behind a frame it was sent ahead of, none of which owes anything. Turned
-    /// red by a JOIN read by what was heard alone (`PeerSlot::began_again`), or by an ask at the very
-    /// JOIN (`NodeDebt::began_again`).
+    /// what was heard, over the end of the ring too, and one that arrives behind a frame it was sent
+    /// ahead of, none of which owes anything. Turned red by a JOIN read by what was heard alone
+    /// (`PeerSlot::began_again`), or by an ask at the very JOIN (`NodeDebt::began_again`).
     #[test]
     fn a_member_that_begins_again_at_its_address_is_asked_what_it_declares() {
         const RING: u64 = 0x7F;
@@ -9323,10 +9320,10 @@ mod tests {
 
     /// The answer to the ask for a member's tokens is what its end says it is: of a member that ended it
     /// the answer to the ask behind it is one of its tokens too, and of one that ended none, as a member
-    /// that reads no such ask, it is not the whole, and the next is for the tokens that stand. One that ended such an
-    /// answer once reads the ask: where it ends none again, the ask or its answer was lost, and the whole
-    /// of what is owed is not said, to another member's ask either. What it declares is read as said
-    /// again from the ask on to the end of the answer behind it alone. The CONTROLs are the ends of asks
+    /// that reads no such ask, it is not the whole, and the next is for the tokens that stand. One that
+    /// ended such an answer once reads the ask: where it ends none again, the ask or its answer was
+    /// lost, and the whole of what is owed is not said, to another member's ask either. What it declares
+    /// is read as said again from the ask on to the end of the answer behind it alone. The CONTROLs are the ends of asks
     /// made without one for tokens. Turned red by a member that ends none read as one that lost it
     /// (`NodeDebt::lost_tokens`), by one that reads the ask forgotten with the next (`NodeDebt::asked`),
     /// or by an end of no ask noted (`NodeDebt::tokens_told`).
@@ -9405,14 +9402,14 @@ mod tests {
         let [first, second] = [SRC_A, SRC_B].map(|src| d.row_of(src).expect("it stands"));
         let shy = |d: &MulticastDispatcher<2>| {
             let next = |after: &usize| d.next_shy(after + 1);
-            core::iter::successors(d.next_shy(0), next).collect::<Vec<_>>()
+            core::iter::successors(d.next_shy(0), next).collect::<std::vec::Vec<_>>()
         };
         assert_eq!(shy(&d), [second]);
         let _ = d.ingest_join(ZID_A, SRC_A, at(5), 1_000);
         let _ = d.ingest_join(ZID_B, SRC_B, at(7), 1_000);
         assert_eq!(shy(&d), [second], "it counts on");
         assert_eq!(d.sweep(100_000), 2, "their leases ran out");
-        assert_eq!(shy(&d), [], "none stands");
+        assert!(shy(&d).is_empty(), "none stands");
         let _ = d.ingest_join(ZID_A, SRC_A, at(6), 100_000);
         let _ = d.ingest_join(ZID_B, SRC_B, at(8), 100_000);
         assert_eq!(
@@ -9423,7 +9420,7 @@ mod tests {
         d.note_asked(false);
         d.note_tokens_asked();
         d.note_tokens_told(second);
-        assert_eq!(shy(&d), [], "it reads the ask");
+        assert!(shy(&d).is_empty(), "it reads the ask");
         let _ = d.ingest_join(ZID_A, SRC_A, at(3), 101_000);
         assert!(d.began_anew(), "CONTROL: another life");
         assert_eq!(shy(&d), [first], "met at 3");
