@@ -24,7 +24,7 @@ use super::sim::{
     TeamSession, SESSION_HOST,
 };
 use super::{client_config, config_zid};
-use crate::CoopConfig;
+use crate::{CoopConfig, EngineHold};
 
 /// The key the subscribers hear and the peers put on.
 const KEY: &str = "demo/owned/x";
@@ -43,7 +43,13 @@ fn reading(config: &CoopConfig, reads: ConcurrentReads) -> SessionPolicy {
 /// A session listening on a stream port of the world, read by a team `width` owners wide under
 /// `reads`, no wait of it bounded within a test.
 fn listening_team(sim: &Sim, width: usize, reads: ConcurrentReads) -> (TeamSession, String) {
-    let (engine, endpoint) = world_listener_under(
+    let (engine, endpoint) = team_listener(sim, reads);
+    (sim.hand_team(engine, width), endpoint)
+}
+
+/// The session of [`listening_team`], not handed to its team yet.
+fn team_listener(sim: &Sim, reads: ConcurrentReads) -> (EngineHold<IpEngine>, String) {
+    world_listener_under(
         sim,
         SESSION_HOST,
         |config| {
@@ -52,8 +58,7 @@ fn listening_team(sim: &Sim, width: usize, reads: ConcurrentReads) -> (TeamSessi
             config.lease_ms = 4 * u64::from(BOUND_MS);
         },
         |config| reading(config, reads),
-    );
-    (sim.hand_team(engine, width), endpoint)
+    )
 }
 
 /// How many faces of `session` the owners of its team own now.
@@ -827,9 +832,20 @@ fn an_owner_woken_for_a_given_face_takes_it_in_that_turn() {
     /// The one listened row a link is taken into first.
     const AT: usize = 0;
 
-    each_seed(|seed| {
+    // Given in the turn its link came up in, and by the first pass of a read armed once it was up.
+    let scene = |seed: u64, up_before: bool| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = listening_team(&sim, 1, ConcurrentReads::On);
+        let (engine, endpoint) = team_listener(&sim, ConcurrentReads::On);
+        let peer = || world_client(&sim, &endpoint, 3, 0xc1);
+        let before = up_before.then(|| {
+            let driven = sim.beside(&engine);
+            let peer = peer();
+            sim.turns_until("CONTROL: the face up", || engine.faces_up() == 1);
+            sim.turns_to_rest();
+            drop(driven);
+            peer
+        });
+        let listener = sim.hand_team(engine, 1);
         // At each wake that finds the face an owner's: the turns until one leaves the owner a wait,
         // and whether the face was stepped in them.
         let seen: Rc<RefCell<Vec<(usize, bool)>>> = Rc::default();
@@ -850,13 +866,18 @@ fn an_owner_woken_for_a_given_face_takes_it_in_that_turn() {
                 note.borrow_mut().push((turns, steps() > before));
             }
         });
-        let _peer = world_client(&sim, &endpoint, 3, 0xc1);
+        let _peer = before.unwrap_or_else(peer);
         sim.turns_until("CONTROL: the face owned", || owned(&listener) == 1);
         assert_eq!(
             seen.borrow().first(),
             Some(&(1, true)),
-            "the wake of the give (seed {seed:#x})"
+            "the wake of the give (up before: {up_before}, seed {seed:#x})"
         );
+    };
+    each_seed(|seed| {
+        for up_before in [false, true] {
+            scene(seed, up_before);
+        }
     });
 }
 

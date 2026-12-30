@@ -8914,14 +8914,8 @@ pub(super) struct TeamSession {
 #[cfg(all(wz_owners, feature = "driven-reader"))]
 fn turn_owners(turned: &RefCell<Vec<TurnedOwner>>, pool: PoolKey, clock: &SetClock, net: &Net) {
     let mut waits = Vec::new();
-    let made = owners_made_by(pool);
     let mut owners = turned.borrow_mut();
-    owners.extend(made.into_iter().map(|owner| TurnedOwner {
-        owner,
-        set: None,
-        due_us: 0,
-        ended: false,
-    }));
+    take_owners_made(&mut owners, pool);
     let now_us = clock.now_us();
     for at in owners.iter_mut().filter(|at| !at.ended) {
         let ends = at.set.is_none_or(|set| net.state().set_ready(set));
@@ -8929,6 +8923,17 @@ fn turn_owners(turned: &RefCell<Vec<TurnedOwner>>, pool: PoolKey, clock: &SetClo
             at.turn(now_us, &mut waits);
         }
     }
+}
+
+/// Take the owners the pool `pool` made since into `owners`, in the order it made them.
+#[cfg(all(wz_owners, feature = "driven-reader"))]
+fn take_owners_made(owners: &mut Vec<TurnedOwner>, pool: PoolKey) {
+    owners.extend(owners_made_by(pool).into_iter().map(|owner| TurnedOwner {
+        owner,
+        set: None,
+        due_us: 0,
+        ended: false,
+    }));
 }
 
 /// An owner of a team the world turns (`Sim::hand_team`): the set its last turn named and the
@@ -9007,9 +9012,10 @@ impl TeamSession {
         feature = "std"
     ))]
     pub(super) fn owner_beside(&self, sim: &Sim) -> impl FnMut() -> Option<bool> + 'static {
-        let (owners, clock) = (Rc::clone(&self.owners), sim.clock());
+        let (owners, pool, clock) = (Rc::clone(&self.owners), self.pool, sim.clock());
         move || {
             let mut owners = owners.try_borrow_mut().ok()?;
+            take_owners_made(&mut owners, pool);
             let owner = owners.first_mut()?;
             let now_us = clock.now_us();
             let turn = || owner.turn(now_us, &mut Vec::new());

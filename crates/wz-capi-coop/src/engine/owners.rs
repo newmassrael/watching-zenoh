@@ -5284,9 +5284,8 @@ mod tests {
         /// A row given under its read slot, its owner woken once the slot is let go of, as the seat
         /// gives it (`Session::give_owner`), beside an owner that turned before the wake and one that
         /// took the wake for its turn: the owner holds the row, or a wake is left that ends its next
-        /// wait, whose turn holds it. Turned red by a give that wakes the owner under the slot
-        /// (`OwnerPool::give`): in some schedule the turn the wake asked for finds the slot held and
-        /// none is left.
+        /// wait, whose turn holds it. Turned red by a wake made before the slot is let
+        /// go of: in some schedule the turn the wake asked for finds the slot held and none is left.
         #[test]
         fn an_owner_given_a_row_under_its_slot_holds_it_or_is_yet_to_be_woken() {
             check_with(search(), || {
