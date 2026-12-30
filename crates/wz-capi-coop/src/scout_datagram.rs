@@ -134,6 +134,7 @@ pub fn scout_window<U: DatagramSocket<Net = ()> + Send + 'static, C: ClockSource
     // zenoh-pico's unbound socket.
     let sockets = AskSockets {
         interface: None,
+        of_locator: false,
         ttl: None,
         loopback: MulticastLoopback::OsDefault,
     };

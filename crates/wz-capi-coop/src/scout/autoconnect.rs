@@ -101,6 +101,7 @@ impl Connecting {
                     ask,
                     AskSockets {
                         interface: sockets.interface.as_deref(),
+                        of_locator: false,
                         ttl: sockets.ttl,
                         loopback: sockets.loopback,
                     },
