@@ -2576,7 +2576,8 @@ mod lent_tests {
         feature = "alloc",
         feature = "codec-declare",
         feature = "declare-subscriber",
-        feature = "peer-row-pools"
+        feature = "peer-row-pools",
+        feature = "session-multicast"
     ))]
     #[test]
     fn a_member_that_declares_all_it_can_leaves_shared_rows_to_the_next() {

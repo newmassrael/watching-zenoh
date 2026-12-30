@@ -34,7 +34,7 @@ use crate::wire_id::MEMBER_IDS_END;
 /// The tag bit an id of a member's rows has its tag from.
 const TAG_SHIFT: u32 = 32;
 
-/// Read `declare` as the member tagged `sender` declared it: the subscriber, queryable or token id
+/// Read `declare` as the member tagged `sender`, or a link's one peer (0), declared it: the subscriber, queryable or token id
 /// it names put under the tag where the walk that read it holds it, and one that names no id to
 /// scope (a keyexpr's, which its readers scope; an entity said by its key, whose id is 0, held under
 /// the tag by `MappingSpaces::sourced`) left as it is.
@@ -49,11 +49,14 @@ pub(crate) fn scope(sender: u64, declare: &mut wz_codecs::declare::DeclareView<'
         V::CodecZenohUndeclToken(u) => &mut u.id,
         _ => return,
     };
-    // Narrowed as upstream narrows it, so no id a member sends reaches another's rows.
+    // Narrowed as upstream narrows it, so no id a sender names reaches another's rows, nor reads as
+    // one a member of a group is held under.
     let raw = *id & u64::from(u32::MAX);
-    if raw != 0 {
-        *id = crate::wire_id::sender_entity_id(sender, raw);
-    }
+    *id = if raw == 0 {
+        0
+    } else {
+        crate::wire_id::sender_entity_id(sender, raw)
+    };
 }
 
 /// Whether a keyexpr `key` declared by the member whose tag is in it is one more than the member
@@ -454,6 +457,52 @@ mod tests {
             [(tag, Some((tag << 32) | 2)), (0, Some(2))],
             "the member's record scoped and tagged, the record of none as it lies"
         );
+    }
+
+    /// An id wider than an entity's 32 bits is read narrowed, as upstream reads it, from a member and
+    /// from a link's one peer alike: past them lies the tag of a group's member, under which a table
+    /// counts what one peer holds and finds what it declared. The CONTROL is the id that is no wider.
+    /// Turned red by a link's ids handed as they lie (`EachRecord::sender` of a `LentWalk`), or a
+    /// width kept where the id under it is 0 (`scope`).
+    #[cfg(feature = "rx-control")]
+    #[test]
+    fn an_id_past_the_width_of_one_names_no_other_sender() {
+        use crate::driver_loop::{EventSink, IterationEvent, LentWalk};
+        const TAG: u64 = 5;
+        let read = |member: Option<u64>, id: u64| {
+            let payload = lent_wire(&fx::stamped(fx::declare(fx::decl_token(
+                id,
+                0,
+                Some("demo/mc/alive"),
+            ))));
+            let mut seen = None;
+            let mut sink = |event: IterationEvent<'_, '_>| {
+                if let IterationEvent::InPlace(record) = event {
+                    seen = record
+                        .declare()
+                        .and_then(crate::declare::remote::declared_id);
+                }
+            };
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            let mut count = |_: &crate::network_message::RecordClass<'_>| {};
+            let mut walk = LentWalk::new(
+                crate::ext_admit::ChainRules::BUILD,
+                &payload,
+                true,
+                1,
+                crate::qos::Priority::DEFAULT,
+                false,
+                #[cfg(feature = "transport-stats")]
+                &mut count,
+            )
+            .with_member(member);
+            sink.walk_lent(&mut walk).expect("the payload walks");
+            seen
+        };
+        let held = [Some(TAG), None]
+            .map(|member| [2, (9 << 32) | 2, 9 << 32].map(|id| read(member, id).expect("a token")));
+        let of = crate::wire_id::sender_entity_id(TAG, 2);
+        assert_eq!(held, [[of, of, 0], [2, 2, 0]]);
     }
 
     /// A walk that may stop ends before the next record once the session's sink takes no other,

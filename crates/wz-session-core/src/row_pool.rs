@@ -4377,6 +4377,7 @@ mod tests {
     /// one to the other, beside rows of ids a table numbers itself. Turned red by a row hung or taken
     /// out uncounted (`RawRows::recount`), by a count left with a row that is none of the two least, or
     /// by a run read past another member's first id (`RawRows::held_of`).
+    #[cfg(feature = "session-multicast")]
     #[test]
     fn a_members_rows_are_counted_whatever_comes_and_goes() {
         use std::collections::BTreeSet;
@@ -4469,7 +4470,7 @@ mod tests {
     /// alone there or not, so that the next finds some; and a link's peer the same by whichever ids its
     /// table holds what it declares, or every row where no other comes beside it. Turned red by a table
     /// whose members are counted as one (`RawRows::past_of_one`), or by a lone peer held back.
-    #[cfg(feature = "peer-row-pools")]
+    #[cfg(all(feature = "peer-row-pools", feature = "session-multicast"))]
     #[test]
     fn each_member_of_a_group_is_a_peer_by_the_rule_of_the_shared_rows() {
         const SHARED: usize = 90;
