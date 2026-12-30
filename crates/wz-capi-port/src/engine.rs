@@ -619,6 +619,14 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// session does: nothing is sent and nothing is declared.
     fn is_closed(&self) -> bool;
 
+    /// Whether the program's close closed the session, which lets go of what it holds. One its links
+    /// ended is closed too ([`Self::is_closed`]) and holds it until that close: what a child of the
+    /// session holds back for an answer goes on past that end. The provided answer is of an engine
+    /// whose links end no session.
+    fn is_let_go(&self) -> bool {
+        self.is_closed()
+    }
+
     /// A fresh entity id, for the source info and the global id of what the C program declares,
     /// from the one space every declaration of the session is numbered from; `None` once the
     /// session has handed out every `u32` id, rather than an id a live entity may still hold
@@ -1714,10 +1722,11 @@ impl<E: SessionApi> EngineHolder for wz_own::Under<E> {
         *this
     }
 
-    /// A holder while the session is open, as a count's reach is one: by I12 the engine stands
-    /// while any child that holds a reach of it does, so the question is the session's alone.
+    /// A holder until the program's close, as a count's reach is one, past an end its links brought
+    /// the session to as well: by I12 the engine stands while any child that holds a reach of it
+    /// does, so the question is the session's alone.
     fn upgrade(handle: &Self) -> Option<Self> {
-        (!SessionApi::is_closed(&**handle)).then_some(*handle)
+        (!SessionApi::is_let_go(&**handle)).then_some(*handle)
     }
 
     fn ptr_eq(this: &Self, other: &Self) -> bool {
