@@ -962,7 +962,7 @@ fn a_required_endpoint_the_steps_do_not_reach_is_partial_connectivity() {
 #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
 #[test]
 fn a_node_that_comes_while_an_endpoint_is_dialled_is_of_the_opening() {
-    use wz_capi_port::NextNode;
+    use wz_capi_port::{Comers, NextNode};
     each_seed(|seed| {
         for by_steps in [false, true] {
             let sim = Sim::new(seed);
@@ -988,11 +988,11 @@ fn a_node_that_comes_while_an_endpoint_is_dialled_is_of_the_opening() {
             } else {
                 sim.open_begun(config)
             };
-            let come = |after: u32| match SessionApi::node_after(&*engine, after, false) {
+            let come = |after: u32| match SessionApi::node_after(&*engine, after, Comers::Opening) {
                 NextNode::Came { count, .. } => Some(count),
                 _ => None,
             };
-            let told = |after: u32| SessionApi::node_after(&*engine, after, false);
+            let told = |after: u32| SessionApi::node_after(&*engine, after, Comers::Opening);
             assert_eq!(told(0), NextNode::Awaited, "seed {seed:#x}: {by_steps}");
             sim.reads_until(&engine, "the first link", || {
                 !engine.peer_identities().is_empty()
@@ -1007,7 +1007,7 @@ fn a_node_that_comes_while_an_endpoint_is_dialled_is_of_the_opening() {
             assert_eq!(told(1), NextNode::Over, "seed {seed:#x}: {by_steps}");
             assert_eq!(come(0), Some(1), "seed {seed:#x}: {by_steps}");
             // One that comes later is waited for whether or not the opening is over.
-            let later = SessionApi::node_after(&*engine, 1, true);
+            let later = SessionApi::node_after(&*engine, 1, Comers::Later);
             assert_eq!(later, NextNode::Awaited, "seed {seed:#x}: {by_steps}");
             SessionDrive::close(&*engine);
             assert_eq!(told(0), NextNode::Over, "seed {seed:#x}: closed");

@@ -64,6 +64,18 @@ pub enum NextNode {
     Over,
 }
 
+/// Which of the nodes its links come to a session is asked of ([`SessionApi::node_after`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Comers {
+    /// Those the links of the session's opening come to.
+    Opening,
+    /// Those, and one that comes once the opening is over.
+    Later,
+    /// Those reached already whose link had no room for a machine's get and has some since, each
+    /// counted as one more node as it has: none of the two others is one.
+    Roomed,
+}
+
 /// Why [`SessionApi::redeclare`] told no peer anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RedeclareRefusal {
@@ -1142,12 +1154,13 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// `since`. The opening is what an open that waits for its links waits for, so for a session
     /// whose open returned before them these are the nodes a declaration made at its return would
     /// have found: a machine that asked the nodes reached as it was declared asks each of these
-    /// too, once, and none that comes later. With `later` a node that comes once the opening is over
-    /// is one of them, for a machine whose get ran out of its time: one may always come. Read and
-    /// noted at one instant. The provided answer is that none comes, for an engine that holds no
-    /// machine.
-    fn node_after(&self, since: u32, later: bool) -> NextNode {
-        let _ = (since, later);
+    /// too, once, and none that comes later. With [`Comers::Later`] a node that comes once the opening
+    /// is over is one of them, for a machine whose get ran out of its time: one may always come. A
+    /// machine whose get a node was not asked by ([`crate::GetOutcome::Unasked`]) asks of
+    /// [`Comers::Roomed`]. Read and noted at one instant. The provided answer is that none comes, for an
+    /// engine that holds no machine.
+    fn node_after(&self, since: u32, of: Comers) -> NextNode {
+        let _ = (since, of);
         NextNode::Over
     }
 
