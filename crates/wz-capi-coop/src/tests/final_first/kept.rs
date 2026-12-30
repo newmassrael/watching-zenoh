@@ -292,7 +292,8 @@ fn a_put_the_store_has_no_room_for_is_as_one_the_link_has_none_for() {
 
 /// The report of a put that may be dropped, made once the store is full, names the link as one that
 /// dropped it past its wait, whether or not the session's queue tells its caller, and each put kept
-/// before it as one the link took. The CONTROL is the answer, a drop told or not. Turned red by a drop
+/// before it as one the link took. The CONTROL is the answer, a drop told or not, and told to no peer
+/// whose puts go on past their drops (`Session::past_its_drop`). Turned red by a drop
 /// behind those kept that is noted as a send no link was there for (`Session::spent_behind_kept`).
 #[cfg(wz_write_reports)]
 #[test]
@@ -330,7 +331,7 @@ fn a_put_dropped_behind_those_kept_is_named_dropped_in_its_report() {
                 }
                 assert_eq!((answer, noted), (Ok(0), vec![LinkOutcome::Sent]), "{case}");
             }
-            let told = if held_drop.tells() {
+            let told = if held_drop.tells() && !cfg!(wz_peer_puts_go_on) {
                 Err(FanoutError::HeldConduit)
             } else {
                 Ok(0)
