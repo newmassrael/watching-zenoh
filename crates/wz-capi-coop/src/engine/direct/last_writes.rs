@@ -231,9 +231,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Count lost what no link takes any more of the replies held for it, whose callers were told that
-    /// they went, and say in the log that the close left something. What the links' own batches hold
+    /// they went, and what each group was never told of the declarations, and say in the log that the close left something. What the links' own batches hold
     /// still is counted as they end.
     fn leave_unwritten(&self, ended: LastWrites) {
+        #[cfg(all(feature = "group", feature = "link-facts"))]
+        if self.joins_groups {
+            let mut held = self.lock_called();
+            let core = &mut held.0;
+            let tables = tables_mut(&mut core.app);
+            for group in crate::engine::groups_of(&core.faces).joins() {
+                group.count_untold(tables);
+            }
+        }
         let mut links = 0_usize;
         let mut replies = 0_u32;
         for (at, face) in self.direct.slots().enumerate() {
