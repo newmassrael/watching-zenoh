@@ -10,10 +10,13 @@
 use std::sync::Arc;
 
 use super::test_session::TestRouter as RouterForwarder;
-use super::test_session::{recording_actions, RecordingLinkDriver, SessionLinkActions};
+use super::test_session::{
+    established_actions, fixture_session_init_params, RecordingLinkDriver, SessionLinkActions,
+};
 use super::*;
 use wz_session_core::driver_loop::DictionaryRead;
 use wz_session_core::inbound::{parse_inbound, InboundFrame};
+use wz_session_core::link::LinkKind;
 use wz_session_core::network_message::parse_frame_payload;
 use wz_session_core::policy::KeyWireForm;
 use wz_session_core::push_build::{build_push_aliased, build_push_literal};
@@ -26,11 +29,13 @@ fn zid(b: u8) -> Zid {
     Zid::from_slice(&[b, b, b, b])
 }
 
-/// A client face whose remote is `peer`, whose link holds the dictionary when `keyed`, as the
-/// engine that made the link installs it, and whose handshake announced the same one, and what its
-/// link was given.
-fn face(peer: u8, keyed: bool) -> (Arc<SessionLinkActions>, Arc<RecordingLinkDriver>) {
-    let (actions, sink) = recording_actions();
+/// A client face whose remote is `peer` over `driver`, and what its link was given.
+fn client_over(
+    driver: RecordingLinkDriver,
+    peer: u8,
+) -> (Arc<SessionLinkActions>, Arc<RecordingLinkDriver>) {
+    let sink = Arc::new(driver);
+    let actions = established_actions(sink.clone(), fixture_session_init_params());
     actions.fact_remote_peer_zid(|s| {
         *s = Some(
             wz_session_core::session_zid::SessionZid::new(zid(peer).as_slice())
@@ -38,6 +43,14 @@ fn face(peer: u8, keyed: bool) -> (Arc<SessionLinkActions>, Arc<RecordingLinkDri
         )
     });
     actions.fact_peer_whatami(|s| *s = Some(WIRE_CLIENT));
+    (actions, sink)
+}
+
+/// A client face whose remote is `peer`, whose link holds the dictionary when `keyed`, as the
+/// engine that made the link installs it, and whose handshake announced the same one, and what its
+/// link was given.
+fn face(peer: u8, keyed: bool) -> (Arc<SessionLinkActions>, Arc<RecordingLinkDriver>) {
+    let (actions, sink) = client_over(RecordingLinkDriver::default(), peer);
     if keyed {
         let ids =
             KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("a valid dictionary");
@@ -779,23 +792,35 @@ fn only_a_face_under_shared_to_a_peer_no_router_names_keys_by_the_dictionary() {
 
 /// A face under `shared` whose peer announced no dictionary is read by it until the peer declares
 /// another key under an id of it: from there on its undeclared ids name no key, but for those of the
-/// router's own space. It is sent every key
-/// whole throughout. The CONTROLs are the dictionary's own key declared under its id, a key
-/// declared under an id outside it, and a peer that announced the same dictionary. Turned red by a
-/// face that does not weigh its peer's declarations (`FaceKeyForm::hear_key_declared`), or by one
-/// that reads by the dictionary past them (`FaceRuntime::key_table_reading`).
+/// router's own space. Over a link that may lose a declaration it is read so for what the peer
+/// declares alone. It is sent every key whole throughout. The CONTROLs are the dictionary's own key
+/// declared under its id, a key declared under an id outside it, and a peer that announced the same
+/// dictionary. Turned red by a face that does not weigh its peer's declarations
+/// (`FaceKeyForm::hear_key_declared`), or by one that reads by the dictionary past them
+/// (`FaceRuntime::key_table_reading`).
 #[test]
 fn a_vouched_face_is_read_by_the_dictionary_until_it_declares_another_key() {
     let ids = dictionary();
-    for (announced, declared, held) in [
-        (None, None, true),
-        (None, Some((40, "lab/rig")), true),
-        (None, Some((7, "lab/own")), true),
-        (None, Some((40, "lab/own")), false),
-        (ids.digest(), Some((40, "lab/own")), true),
-    ] {
-        let what = format!("announced {announced:?}, declared {declared:?}");
-        let (peer, _sink) = keyed_face(0xAA, &ids, KeyWireForm::Shared);
+    let held = DictionaryRead::Every;
+    let scenes = [
+        (LinkKind::Tcp, DictionaryRead::Vouched),
+        (LinkKind::Udp, DictionaryRead::Said),
+    ]
+    .into_iter()
+    .flat_map(|(kind, vouched)| {
+        [
+            (None, None, vouched),
+            (None, Some((40, "lab/rig")), vouched),
+            (None, Some((7, "lab/own")), vouched),
+            (None, Some((40, "lab/own")), DictionaryRead::Ours),
+            (ids.digest(), Some((40, "lab/own")), held),
+        ]
+        .map(|(announced, declared, read)| (kind, announced, declared, read))
+    });
+    for (kind, announced, declared, read) in scenes {
+        let what = format!("{kind:?}, announced {announced:?}, declared {declared:?}");
+        let (peer, _sink) = client_over(RecordingLinkDriver::of_kind(kind), 0xAA);
+        peer.install_link_keys(LinkKeys::new(Some(ids.clone()), KeyWireForm::Shared, 8));
         peer.admit_peer_dictionary(announced);
         let fwd = router_of(&[&peer]);
         if let Some((id, key)) = declared {
@@ -816,10 +841,6 @@ fn a_vouched_face_is_read_by_the_dictionary_until_it_declares_another_key() {
         let on = fwd.on_tables();
         let face = &on.tables.faces.held(FaceId(0)).runtime;
         assert_eq!(face.key_form.names_by_ids(), announced.is_some(), "{what}");
-        let read = match held {
-            true => DictionaryRead::Every,
-            false => DictionaryRead::Ours,
-        };
         assert_eq!(face.key_table_reading().dictionary(), read, "{what}");
     }
 }
