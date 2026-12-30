@@ -2013,6 +2013,7 @@ impl RecordQueue {
         // SAFETY: the block taken for this sample, reached by nothing until it is linked.
         let kept = unsafe { write_body(at(area, reserved.record), reserved.bytes, body, &sample) };
         if !kept {
+            tell_unkept(table, self, body, false);
             return self.withdraw(table, reserved);
         }
         self.settle(table);

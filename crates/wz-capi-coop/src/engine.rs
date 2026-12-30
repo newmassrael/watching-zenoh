@@ -32595,7 +32595,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`LinkSupervisor::link_totals`), and its groups', those joined and those whose joins
     /// ended (`EngineHalf::retired_group_totals`), are read under the session's lock, the one a
     /// link or a join is let go of under, so one that goes meanwhile is counted once. What the
-    /// dispatch lanes let go of is read past that lock, as every task of a path is. What the build
+    /// dispatch lanes let go of is read past that lock, as every task of a path is. What the caches of
+    /// a history lost is the ABI's to write (`AbiPlaces::write_counts`). What the build
     /// keeps no count of is said so (`SessionCounts::NONE_KEPT`): the transport counters without
     /// `transport-stats`, the links told the declarations without `link-loss-detail`.
     #[cfg(feature = "session-counts")]
@@ -32630,6 +32631,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             write_transport_counts(&mut counts, &totals.stats);
             counts
         };
+        let mut counts = counts;
+        wz_capi_port::AbiPlaces::write_counts(&core.0.holds.places, &mut counts);
         drop(core);
         Some(wz_capi_port::SessionCounts {
             #[cfg(feature = "link-dispatch")]
