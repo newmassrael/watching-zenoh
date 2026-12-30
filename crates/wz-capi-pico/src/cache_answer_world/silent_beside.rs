@@ -16,6 +16,8 @@ const KEYS: [&CStr; 3] = [
     c"demo/beside/silent",
 ];
 const OLD: usize = 20;
+/// The samples each one's cache keeps.
+const KEPT_OF: [usize; 3] = [2 * OLD, 2 * OLD, 0];
 const SHORT: usize = 200;
 const TIMEOUT_MS: u64 = 2_000;
 /// Far more than an answer takes in the world's time, and far less than the get's limit and a lease.
@@ -39,19 +41,19 @@ fn faces_up(node: &Node) -> usize {
         .map_or(0, |handle| engine_held(handle).faces_up())
 }
 
-/// An advanced publisher of `node` on `key`, with a cache or none, its samples numbered or stamped
-/// alone.
+/// An advanced publisher of `node` on `key`, with a cache of `kept` samples or none, its samples numbered
+/// or stamped alone.
 unsafe fn publisher_on(
     node: &Node,
     key: &CStr,
-    cache: bool,
+    kept: usize,
     numbered: bool,
 ) -> ze_owned_advanced_publisher_t {
     let key = view(key);
     let mut options: ze_advanced_publisher_options_t = core::mem::zeroed();
     ze_advanced_publisher_options_default(&mut options);
-    options.cache.is_enabled = cache;
-    options.cache.max_samples = 2 * OLD;
+    options.cache.is_enabled = kept != 0;
+    options.cache.max_samples = kept;
     options.publisher_detection = true;
     options.sample_miss_detection.is_enabled = numbered;
     let mut publisher: ze_owned_advanced_publisher_t = core::mem::zeroed();
@@ -77,7 +79,7 @@ unsafe fn heard_beside_a_silent(numbered: bool, silent: Silent) -> [[Vec<usize>;
     });
     let queries = Queries::default();
     let publishers =
-        [0, 1, 2].map(|at: usize| publisher_on(&nodes[at], KEYS[at], at != 2, numbered || at == 2));
+        [0, 1, 2].map(|at| publisher_on(&nodes[at], KEYS[at], KEPT_OF[at], numbered || at == 2));
     // Each payload says whose it is by its number.
     let put = |at: usize, nth: usize| {
         assert_eq!(put_on(&publishers[at], 1_000 * at + nth, SHORT), Z_OK);
@@ -218,4 +220,251 @@ fn a_node_that_stopped_holds_back_nothing_of_another() {
         let each = [kept.clone(), vec![0], vec![]];
         assert_eq!(heard, [each.clone(), each], "numbered {numbered}");
     }
+}
+
+/// What [`on_dated`] is told by: the world whose time it reads, and what each publisher's values were
+/// heard as, by their number, and when.
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
+struct Dated {
+    world: Arc<World>,
+    heard: Mutex<[Vec<(usize, u64)>; 2]>,
+}
+
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
+unsafe extern "C" fn on_dated(sample: *const z_loaned_sample_t, context: *mut c_void) {
+    let dated = &*context.cast_const().cast::<Dated>();
+    let bytes = bytes_of(sample);
+    let number = u64::from_le_bytes(bytes[..8].try_into().expect("eight bytes")) as usize;
+    let mut heard = dated.heard.lock().expect("no test failed in it");
+    heard[number / 10_000].push((number % 10_000, dated.world.now_ms()));
+}
+
+/// What the other node does with the query of the history it is asked.
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asked {
+    /// Its program keeps the query to the end.
+    Keeps,
+    /// Its program lets go of the query so long after it came.
+    EndsAfter(u64),
+    /// Its session is not stepped for so long, as one whose callback stands, and its own publisher's
+    /// cache answers after.
+    StandsFor(u64),
+}
+
+/// Whose the two publishers are, and what they put before the subscriber came.
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Puts {
+    /// The subscriber's session's, their caches full.
+    OwnKept,
+    /// The subscriber's session's, their caches empty.
+    OwnEmpty,
+    /// The subscriber's session's, declared after it.
+    OwnLater,
+    /// A third node's, their caches full.
+    Elsewhere,
+}
+
+/// What a subscriber heard of two publishers, as `whose` says, each of values of `bytes` bytes one every
+/// `every_ms`, while another node does as `asked` says: what went wrong of it, where a value is not heard
+/// once and in order or waits `within_ms` or more.
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
+unsafe fn wrong_beside(
+    (asked, whose, bytes, every_ms, within_ms): (Asked, Puts, usize, u64, u64),
+) -> Vec<String> {
+    const CACHED: usize = 10;
+    /// Longer than two limits of the subscriber's gets.
+    const PLAY_MS: u64 = 7_000;
+    const LIMIT_MS: u64 = 3_000;
+    let kept = matches!(whose, Puts::OwnKept | Puts::Elsewhere);
+    // The first value put once the subscriber came.
+    let first = if kept { 3 * CACHED } else { 1 };
+    let puts = first + (PLAY_MS / every_ms) as usize;
+    let world = World::moving(STEP_MS);
+    crate::redial_world::policies_next_open(
+        &world,
+        &[(c"local-subscriber", c"on"), (c"local-queryable", c"on")],
+    );
+    let own = world.listening();
+    world.peer_next_open();
+    let other = world.dialling();
+    let queries = Queries::default();
+    let dated = Box::new(Dated {
+        world: Arc::clone(&world),
+        heard: Mutex::default(),
+    });
+    let third = (whose == Puts::Elsewhere).then(|| {
+        world.peer_next_open();
+        world.dialling()
+    });
+    let of = third.as_ref().unwrap_or(&own);
+    let declares = || [c"mix/a/0", c"mix/a/1"].map(|key| publisher_on(of, key, CACHED, true));
+    let mut publishers = Vec::new();
+    if whose != Puts::OwnLater {
+        publishers.extend(declares());
+    }
+    let mut others = Vec::new();
+    if let Asked::StandsFor(_) = asked {
+        others.push(publisher_on(&other, c"mix/a/9", CACHED, true));
+    } else {
+        let on = view(c"mix/a/*/@adv/**");
+        let mut closure: z_owned_closure_query_t = core::mem::zeroed();
+        let context = core::ptr::from_ref(&queries).cast_mut().cast();
+        assert_eq!(
+            z_closure_query(&mut closure, Some(keeps), None, context),
+            Z_OK
+        );
+        let declared = z_declare_background_queryable(
+            z_session_loan(other.place()),
+            z_view_keyexpr_loan(&on),
+            z_closure_query_move(&mut closure),
+            core::ptr::null(),
+        );
+        assert_eq!(declared, Z_OK);
+    }
+    world.turns_to_rest();
+    let let_go = || {
+        for mut query in core::mem::take(&mut *queries.lock().expect("no test failed in it")) {
+            z_query_drop(z_query_move(&mut query));
+        }
+    };
+    let (mut asks, mut from_ms, mut stands) = (0, u64::MAX, false);
+    let mut put_at = [const { Vec::new() }; 2];
+    let mut refused = [const { Vec::new() }; 2];
+    let mut goes_on = |from_ms: u64, by_ms: u64| {
+        asks = asks.max(queries.lock().expect("no test failed in it").len());
+        let since = world.now_ms().saturating_sub(from_ms);
+        match asked {
+            Asked::EndsAfter(ms) if since >= ms => let_go(),
+            Asked::StandsFor(ms) if from_ms != u64::MAX && since < ms => {
+                if !core::mem::replace(&mut stands, true) {
+                    world.stops(&other);
+                }
+            }
+            _ if core::mem::take(&mut stands) => world.steps_again(&other),
+            _ => {}
+        }
+        // What a program that stands was sent stays with its stack, so the world owes it still.
+        if stands {
+            (0..4).for_each(|_| world.turn());
+        } else {
+            world.turns_to_rest();
+        }
+        world.advance_ms(by_ms.saturating_sub(world.now_ms()));
+    };
+    for nth in 1..=puts {
+        let by_ms = world.now_ms() + every_ms;
+        if nth == first {
+            from_ms = world.now_ms();
+            if let Asked::StandsFor(_) = asked {
+                goes_on(from_ms, from_ms);
+            }
+            let mut options: ze_advanced_subscriber_options_t = core::mem::zeroed();
+            ze_advanced_subscriber_options_default(&mut options);
+            options.history.is_enabled = true;
+            options.history.detect_late_publishers = true;
+            options.history.max_samples = 2 * CACHED;
+            options.recovery.is_enabled = true;
+            options.query_timeout_ms = LIMIT_MS;
+            let mut closure = z_moved_closure_sample_t {
+                _this: z_owned_closure_sample_t {
+                    context: core::ptr::from_ref(&*dated).cast_mut().cast(),
+                    call: Some(on_dated),
+                    drop: None,
+                },
+            };
+            let every = view(c"mix/a/*");
+            let declared = ze_declare_background_advanced_subscriber(
+                z_session_loan(own.place()),
+                z_view_keyexpr_loan(&every),
+                &mut closure,
+                &mut options,
+            );
+            assert_eq!(declared, Z_OK);
+            if whose == Puts::OwnLater {
+                publishers.extend(declares());
+            }
+        }
+        for (at, put_at) in put_at.iter_mut().enumerate() {
+            put_at.push(world.now_ms());
+            // One the other node's link has no room for is told so, and is no value to hear.
+            if put_on(&publishers[at], 10_000 * at + nth, bytes) != Z_OK {
+                refused[at].push(nth);
+            }
+        }
+        goes_on(from_ms, by_ms);
+    }
+    let rests_ms = world.now_ms();
+    while world.now_ms() - rests_ms <= LIMIT_MS {
+        goes_on(from_ms, world.now_ms() + every_ms);
+    }
+    let keeps = !matches!(asked, Asked::StandsFor(_));
+    assert_eq!(asks != 0, keeps, "CONTROL: the other node was asked");
+    let heard = dated.heard.lock().expect("no test failed in it").clone();
+    let_go();
+    world.turns_to_rest();
+    for mut publisher in publishers.into_iter().chain(others) {
+        let moved = ze_advanced_publisher_move(&mut publisher);
+        assert_eq!(ze_undeclare_advanced_publisher(moved), Z_OK);
+    }
+    world.end(third.into_iter().chain([other, own]));
+    let mut wrong = Vec::new();
+    for (at, heard) in heard.iter().enumerate() {
+        let numbers: Vec<usize> = heard.iter().map(|(nth, _)| *nth).collect();
+        // One elsewhere is asked once it put the first after the subscriber came.
+        let asked_at = first + usize::from(whose == Puts::Elsewhere);
+        let lost = (asked_at.saturating_sub(CACHED).max(1)..=puts)
+            .filter(|nth| !numbers.contains(nth) && !refused[at].contains(nth));
+        let lost: Vec<usize> = lost.collect();
+        // What the caches kept is waited for from the subscriber's coming on.
+        let waited =
+            |(nth, at_ms): &(usize, u64)| at_ms.saturating_sub(put_at[at][(*nth).max(first) - 1]);
+        let longest = heard.iter().map(waited).max().unwrap_or(0);
+        let in_order = numbers.is_sorted_by(|one, next| one < next);
+        if !lost.is_empty() || !in_order || longest >= within_ms {
+            let (refused, first, last) = (refused[at].len(), lost.first(), lost.last());
+            wrong.push(format!(
+                "{asked:?}, {whose:?}, {bytes} bytes every {every_ms} ms, publisher {at}: \
+                 {asks} asked, {refused} refused, one waited {longest} ms, in order {in_order}, \
+                 {} of {puts} lost, {first:?} to {last:?}",
+                lost.len()
+            ));
+        }
+    }
+    wrong
+}
+
+/// A session's own caches answer its subscriber as they are asked, so what its publishers put waits for
+/// no other node's answer: every value from the caches' first on is heard once, in order, and soon,
+/// whether another node answers at once, late or never, however many values a wait would hold back, and
+/// the last ones too, which no later value follows. What a get of a publisher's own may bring still is
+/// waited for within one limit of the value that waits, a third node's publishers as the session's own.
+/// Turned red by a token of a publisher whose node answered whole that waits for the others, or by a
+/// get asked as another's limit passed that holds back for a limit of its own.
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
+#[test]
+fn no_value_waits_for_two_limits_nor_an_own_one_for_another_node() {
+    /// Far more than the caches take to answer, and far less than any wait of the other node's.
+    const SOON_MS: u64 = 500;
+    /// The gets' limit, and as much.
+    const ONE_LIMIT_MS: u64 = 3_000 + SOON_MS;
+    use self::Asked::{EndsAfter, Keeps, StandsFor};
+    use self::Puts::{Elsewhere, OwnEmpty, OwnKept, OwnLater};
+    let wrong: Vec<String> = [
+        (Keeps, OwnKept, 8, 100, SOON_MS),
+        (Keeps, OwnKept, 1_000, 10, SOON_MS),
+        (EndsAfter(1_000), OwnKept, 1_000, 5, SOON_MS),
+        (StandsFor(5_000), OwnKept, 1_000, 5, SOON_MS),
+        (EndsAfter(0), OwnKept, 1_000, 5, SOON_MS),
+        (Keeps, OwnEmpty, 1_000, 5, ONE_LIMIT_MS),
+        (Keeps, OwnLater, 1_000, 5, ONE_LIMIT_MS),
+        (Keeps, Elsewhere, 8, 100, ONE_LIMIT_MS),
+        (Keeps, Elsewhere, 1_000, 5, ONE_LIMIT_MS),
+    ]
+    .into_iter()
+    // SAFETY: the handles are of that frame, over sessions of its world's.
+    .flat_map(|scene| unsafe { wrong_beside(scene) })
+    .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
