@@ -7168,20 +7168,21 @@
 "wz-capi-pico:cache_answer_world:::3019149d unstable-api" = ""
 
 # The same on a session of threads, whose program steps it.
-"wz-capi-pico:cache_answer_world:::5bf86a24" = "wz-capi-pico|hook|cache_answer_world::|"
-"wz-capi-pico:cache_answer_world:::5bf86a24 advanced" = ""
-"wz-capi-pico:cache_answer_world:::5bf86a24 app-transport" = ""
-"wz-capi-pico:cache_answer_world:::5bf86a24 config-drive" = ""
-"wz-capi-pico:cache_answer_world:::5bf86a24 config-limits" = ""
-"wz-capi-pico:cache_answer_world:::5bf86a24 config-policy" = ""
-"wz-capi-pico:cache_answer_world:::5bf86a24 connectivity" = ""
-"wz-capi-pico:cache_answer_world:::5bf86a24 replay-cache" = ""
-"wz-capi-pico:cache_answer_world:::5bf86a24 session-step" = ""
-"wz-capi-pico:cache_answer_world:::5bf86a24 time-base" = ""
+"wz-capi-pico:cache_answer_world:::9acc0f11" = "wz-capi-pico|hook|cache_answer_world::|"
+"wz-capi-pico:cache_answer_world:::9acc0f11 advanced" = ""
+"wz-capi-pico:cache_answer_world:::9acc0f11 app-transport" = ""
+"wz-capi-pico:cache_answer_world:::9acc0f11 config-drive" = ""
+"wz-capi-pico:cache_answer_world:::9acc0f11 config-limits" = ""
+"wz-capi-pico:cache_answer_world:::9acc0f11 config-policy" = ""
+"wz-capi-pico:cache_answer_world:::9acc0f11 connectivity" = ""
+"wz-capi-pico:cache_answer_world:::9acc0f11 local-queryable" = ""
+"wz-capi-pico:cache_answer_world:::9acc0f11 local-subscriber" = ""
+"wz-capi-pico:cache_answer_world:::9acc0f11 replay-cache" = ""
+"wz-capi-pico:cache_answer_world:::9acc0f11 session-step" = ""
+"wz-capi-pico:cache_answer_world:::9acc0f11 time-base" = ""
 
-# What a session's own publishers put beside another node's slow, silent or standing cache, where the
-# session's own entities answer it: a leg of its own, as the leg above is read with one send place
-# for every link.
+# What a session's own publishers put beside another node's slow, silent or standing cache once more,
+# each link with a send place of its own, where the leg above has one for them all.
 "wz-capi-pico:cache_answer_world::silent_beside::no_:36ef0174" = "wz-capi-pico|hook|cache_answer_world::silent_beside::no_|"
 "wz-capi-pico:cache_answer_world::silent_beside::no_:36ef0174 advanced" = ""
 "wz-capi-pico:cache_answer_world::silent_beside::no_:36ef0174 app-transport" = ""

@@ -1074,6 +1074,20 @@ impl World {
         self.state().loses = Some(before);
     }
 
+    /// Lose no batch: what [`Self::lose_batch`] was to lose was never sent.
+    #[cfg(all(
+        not(wz_additional_apart),
+        feature = "config-policy",
+        feature = "advanced",
+        feature = "query",
+        feature = "replay-cache",
+        feature = "local-queryable",
+        feature = "local-subscriber"
+    ))]
+    pub(crate) fn loses_none(&self) {
+        self.state().loses = None;
+    }
+
     /// Lose the next `count` `OpenAck`s sent, as [`Self::lose_batch`] loses a batch.
     #[cfg(feature = "config-policy")]
     pub(crate) fn lose_open_acks(&self, count: usize) {
@@ -1836,10 +1850,7 @@ impl World {
         feature = "query",
         feature = "replay-cache",
         feature = "local-queryable",
-        feature = "local-subscriber",
-        feature = "keep-alive-after-send",
-        feature = "face-send-places",
-        feature = "publication-targets"
+        feature = "local-subscriber"
     ))]
     pub(crate) fn steps_again(&self, node: &Node) {
         self.state().stepped.push(Stepped {

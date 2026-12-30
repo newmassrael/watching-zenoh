@@ -5,21 +5,9 @@
 //! nothing to the same get of the history, over the simulated world.
 
 use super::*;
-#[cfg(all(
-    feature = "local-queryable",
-    feature = "local-subscriber",
-    feature = "keep-alive-after-send",
-    feature = "face-send-places",
-    feature = "publication-targets"
-))]
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
 use crate::pubsub::{z_timestamp_new, z_timestamp_t};
-#[cfg(all(
-    feature = "local-queryable",
-    feature = "local-subscriber",
-    feature = "keep-alive-after-send",
-    feature = "face-send-places",
-    feature = "publication-targets"
-))]
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
 use crate::query::{z_query_reply, z_query_reply_options_default, z_query_reply_options_t};
 use crate::session::{engine_held, session_handle};
 
@@ -240,25 +228,13 @@ fn a_node_that_stopped_holds_back_nothing_of_another() {
 
 /// What [`on_dated`] is told by: the world whose time it reads, and what each publisher's values were
 /// heard as, by their number, and when, a slow cache's last.
-#[cfg(all(
-    feature = "local-queryable",
-    feature = "local-subscriber",
-    feature = "keep-alive-after-send",
-    feature = "face-send-places",
-    feature = "publication-targets"
-))]
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
 struct Dated {
     world: Arc<World>,
     heard: Mutex<[Vec<(usize, u64)>; 3]>,
 }
 
-#[cfg(all(
-    feature = "local-queryable",
-    feature = "local-subscriber",
-    feature = "keep-alive-after-send",
-    feature = "face-send-places",
-    feature = "publication-targets"
-))]
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
 unsafe extern "C" fn on_dated(sample: *const z_loaned_sample_t, context: *mut c_void) {
     let dated = &*context.cast_const().cast::<Dated>();
     let bytes = bytes_of(sample);
@@ -268,13 +244,7 @@ unsafe extern "C" fn on_dated(sample: *const z_loaned_sample_t, context: *mut c_
 }
 
 /// What the other node does with the query of the history it is asked.
-#[cfg(all(
-    feature = "local-queryable",
-    feature = "local-subscriber",
-    feature = "keep-alive-after-send",
-    feature = "face-send-places",
-    feature = "publication-targets"
-))]
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Asked {
     /// Its program keeps the query to the end.
@@ -292,23 +262,11 @@ enum Asked {
 }
 
 /// How often a slow cache gives a value: well within a get's limit.
-#[cfg(all(
-    feature = "local-queryable",
-    feature = "local-subscriber",
-    feature = "keep-alive-after-send",
-    feature = "face-send-places",
-    feature = "publication-targets"
-))]
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
 const DRIP_MS: u64 = 500;
 
 /// Answer `query` with the slow cache's value `nth`, put long before.
-#[cfg(all(
-    feature = "local-queryable",
-    feature = "local-subscriber",
-    feature = "keep-alive-after-send",
-    feature = "face-send-places",
-    feature = "publication-targets"
-))]
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
 unsafe fn drips(query: &z_owned_query_t, nth: usize, before: &z_timestamp_t) {
     let mut stamp = z_timestamp_t {
         time: before.time + ((nth as u64) << 32),
@@ -332,13 +290,7 @@ unsafe fn drips(query: &z_owned_query_t, nth: usize, before: &z_timestamp_t) {
 }
 
 /// Whose the two publishers are, and what they put before the subscriber came.
-#[cfg(all(
-    feature = "local-queryable",
-    feature = "local-subscriber",
-    feature = "keep-alive-after-send",
-    feature = "face-send-places",
-    feature = "publication-targets"
-))]
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Puts {
     /// The subscriber's session's, their caches full.
@@ -358,13 +310,7 @@ enum Puts {
 /// What a subscriber heard of two publishers, as `whose` says, each of values of `bytes` bytes one every
 /// `every_ms`, while another node does as `asked` says: what went wrong of it, where a value is not heard
 /// once and in order or waits `within_ms` or more.
-#[cfg(all(
-    feature = "local-queryable",
-    feature = "local-subscriber",
-    feature = "keep-alive-after-send",
-    feature = "face-send-places",
-    feature = "publication-targets"
-))]
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
 unsafe fn wrong_beside(
     (asked, whose, bytes, every_ms, within_ms): (Asked, Puts, usize, u64, u64),
     numbered: bool,
@@ -377,12 +323,14 @@ unsafe fn wrong_beside(
         _ => PLAY_MS,
     };
     const LIMIT_MS: u64 = 3_000;
+    /// More than the looks of a put that waits for no room, and less than one that does waits.
+    const WAITED_MS: u64 = 50;
     let loses = whose == Puts::ElsewhereLosing;
     let kept = matches!(whose, Puts::OwnKept | Puts::Elsewhere) || loses;
     // The first value put once the subscriber came.
     let first = if kept { 3 * CACHED } else { 1 };
     let puts = first + (play_ms / every_ms) as usize;
-    let lost_on_the_way = loses.then_some(first + CACHED);
+    let mut lost_on_the_way = None;
     let world = World::moving(STEP_MS);
     crate::redial_world::policies_next_open(
         &world,
@@ -526,13 +474,24 @@ unsafe fn wrong_beside(
             }
         }
         for (at, put_at) in put_at.iter_mut().enumerate() {
-            put_at.push(world.now_ms());
-            if at == 0 && lost_on_the_way == Some(nth) {
+            let from_ms = world.now_ms();
+            put_at.push(from_ms);
+            let loses = loses && at == 0 && nth >= first + CACHED && lost_on_the_way.is_none();
+            if loses {
                 world.lose_batch(0);
             }
             // One the other node's link has no room for is told so, and is no value to hear.
             if put_on(&publishers[at], 10_000 * at + nth, bytes) != Z_OK {
                 refused[at].push(nth);
+                if loses {
+                    world.loses_none();
+                }
+            } else if loses {
+                lost_on_the_way = Some(nth);
+            }
+            // The sessions' own threads run while a call waits for room.
+            if world.now_ms() - from_ms >= WAITED_MS {
+                world.turn();
             }
         }
         goes_on(from_ms, by_ms);
@@ -571,6 +530,7 @@ unsafe fn wrong_beside(
             "{asked:?}, {whose:?}, numbered {numbered}: {asks} asked, the slow cache's {slow:?}"
         ));
     }
+    assert_eq!(loses, lost_on_the_way.is_some(), "CONTROL: one was lost");
     if let Some(lost) = lost_on_the_way {
         let brought = heard[0].iter().find(|(nth, _)| *nth == lost);
         let next_ms = put_at[0][lost];
@@ -589,7 +549,9 @@ unsafe fn wrong_beside(
         // What the caches kept is waited for from the subscriber's coming on.
         let waited =
             |(nth, at_ms): &(usize, u64)| at_ms.saturating_sub(put_at[at][(*nth).max(first) - 1]);
-        let longest = heard.iter().map(waited).max().unwrap_or(0);
+        // One refused is in its publisher's cache alone, for a get to bring whenever it is asked.
+        let taken = (heard.iter()).filter(|(nth, _)| !refused[at].contains(nth));
+        let longest = taken.map(waited).max().unwrap_or(0);
         let in_order = numbers.is_sorted_by(|one, next| one < next);
         if !lost.is_empty() || !in_order || longest >= within_ms {
             let (refused, first, last) = (refused[at].len(), lost.first(), lost.last());
@@ -610,15 +572,8 @@ unsafe fn wrong_beside(
 /// the last ones too, which no later value follows. What a get of a publisher's own may bring still is
 /// waited for within one limit of the value that waits, a third node's publishers as the session's own.
 /// Turned red by a token of a publisher whose node answered whole that waits for the others, or by a
-/// get asked as another's limit passed that holds back for a limit of its own. A build without
-/// `face-send-places` and `publication-targets` holds one longer beside a node that stands, still open.
-#[cfg(all(
-    feature = "local-queryable",
-    feature = "local-subscriber",
-    feature = "keep-alive-after-send",
-    feature = "face-send-places",
-    feature = "publication-targets"
-))]
+/// get asked as another's limit passed that holds back for a limit of its own.
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
 #[test]
 fn no_value_waits_for_two_limits_nor_an_own_one_for_another_node() {
     /// Far more than the caches take to answer, and far less than any wait of the other node's.
@@ -646,20 +601,13 @@ fn no_value_waits_for_two_limits_nor_an_own_one_for_another_node() {
 }
 
 /// Nor for a slow cache of another node, whose answer lasts for as long as it gives values: what the
-/// session's publishers put, or a third node's, is heard soon, numbered or not, and what that cache gives is heard whole and
-/// once. One that falls silent with no end is asked once more, and one that gives on and on is asked
+/// session's publishers put, or a third node's, is heard soon, numbered or not, and what that cache
+/// gives is heard whole and once. One that falls silent with no end is asked once more, and one that gives on and on is asked
 /// once: its own values alone wait. Turned red by a get of the session's own publisher that asks another
 /// node too (`is_of_own`), or of a late one of a third node's (`walk_late_publisher`), by the second
 /// publisher of a node heard already that waits for the others (`State::next_unheard`), or by a history
-/// asked for again without end. A build without `keep-alive-after-send` asks the one that falls silent a
-/// third time, still open.
-#[cfg(all(
-    feature = "local-queryable",
-    feature = "local-subscriber",
-    feature = "keep-alive-after-send",
-    feature = "face-send-places",
-    feature = "publication-targets"
-))]
+/// asked for again without end.
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
 #[test]
 fn no_other_value_waits_for_a_slow_cache_nor_is_an_endless_one_asked_on_and_on() {
     const SOON_MS: u64 = 500;
@@ -690,13 +638,7 @@ fn no_other_value_waits_for_a_slow_cache_nor_is_an_endless_one_asked_on_and_on()
 /// Nor does what a lost value of a third node's publisher holds back, which that node's cache brings: the
 /// value after it shows it lost, and no other node is asked for it, be it one that is slow, silent or
 /// stands. Turned red by a hole asked for of every node (`ask_recovery`).
-#[cfg(all(
-    feature = "local-queryable",
-    feature = "local-subscriber",
-    feature = "keep-alive-after-send",
-    feature = "face-send-places",
-    feature = "publication-targets"
-))]
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
 #[test]
 fn no_lost_value_is_waited_for_from_another_node_than_its_publishers() {
     const SOON_MS: u64 = 500;
