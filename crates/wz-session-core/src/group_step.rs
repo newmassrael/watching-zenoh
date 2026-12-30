@@ -668,6 +668,9 @@ fn answer_due_ms<L: GroupLink + ?Sized, H: GroupHost<L>>(due_ms: u64) -> u64 {
 enum StepRun {
     /// Over what the socket holds, at the step's one reading, with no wait.
     Held,
+    /// The run's one wait in the socket's receive comes next ([`GroupStep::waits_once`]): what the
+    /// socket holds after it is read as [`Self::Held`].
+    Wait,
     /// A wait in the socket's receive comes next.
     Waits,
     /// Over what the last wait kept, up to the step's bound.
@@ -773,7 +776,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         let walk = &self.walk;
         match walk.run {
             StepRun::Held => walk.reads_on(),
-            StepRun::Waits | StepRun::Reads => walk.ended.is_none() && !walk.kept,
+            StepRun::Wait | StepRun::Waits | StepRun::Reads => walk.ended.is_none() && !walk.kept,
             StepRun::Over => false,
         }
     }
@@ -948,6 +951,16 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         } else {
             StepRun::Held
         };
+    }
+
+    /// Have the run [`Self::waits_until`] began make its first wait alone, for a reader that has
+    /// something else to do once it read (a program's step of its session), where the run goes on
+    /// for one that would only read again: up to the step's bound of datagrams is read of what the
+    /// socket holds after the wait, and the run ends. A run of no wait is as it was.
+    pub fn waits_once(&mut self) {
+        if self.walk.run == StepRun::Waits {
+            self.walk.run = StepRun::Wait;
+        }
     }
 
     /// Have the step [`Self::reading`] began read none of the socket's datagrams, its reads ended on
@@ -1498,7 +1511,7 @@ where
                         StepRun::Waits
                     };
                 }
-                StepRun::Waits => {
+                StepRun::Wait | StepRun::Waits => {
                     let Some(clock) = self.clock.filter(|_| self.step.walk.ended.is_none()) else {
                         self.step.walk.run = StepRun::Over;
                         return false;
@@ -1524,7 +1537,11 @@ where
                     walk.now_us = now_us;
                     walk.now_ms = clock.call(ClockAsk::MsAt(now_us));
                     walk.read = 0;
-                    walk.run = if kept { StepRun::Reads } else { StepRun::Over };
+                    walk.run = match walk.run {
+                        _ if !kept => StepRun::Over,
+                        StepRun::Wait => StepRun::Held,
+                        _ => StepRun::Reads,
+                    };
                     // The callbacks of the datagram before the wait may have run for long, and the
                     // step's own sends were made as it began.
                     if kept {
@@ -2166,6 +2183,8 @@ mod tests {
         owed_at: u64,
         waits: Vec<usize>,
         goes_on: Vec<(usize, Option<u64>)>,
+        /// Whether the run it is handed is of one wait ([`GroupStep::waits_once`]).
+        once: bool,
     }
 
     #[cfg(feature = "session-unicast")]
@@ -2176,6 +2195,7 @@ mod tests {
                 owed_at: u64::MAX,
                 waits: Vec::new(),
                 goes_on: Vec::new(),
+                once: false,
             }
         }
     }
@@ -2273,6 +2293,9 @@ mod tests {
         let now_ms = clock.ask(ClockAsk::MsAt(since_us));
         step.reading(now_ms, most, &*parts.link, false);
         step.waits_until(since_us, deadline_us);
+        if hand.once {
+            step.waits_once();
+        }
         let mut reads = step.reads(
             &mine,
             &mut parts,
@@ -2280,9 +2303,15 @@ mod tests {
             Some(StepClock::over(clock, Readings::ask)),
         );
         let mut read = FaceRead::over(&mut reads);
-        assert_eq!(
-            read.walk(ReadInput::Due, now_ms, hand),
+        let walked = read.walk(ReadInput::Due, now_ms, hand);
+        // A run of one wait ends on reads of what the socket holds, as a run of none does: below their
+        // bound the socket is asked no more, and the next read is told it may hold some.
+        let ends = [
             crate::face_read::Walked::Done,
+            crate::face_read::Walked::Held,
+        ];
+        assert!(
+            ends[..1 + usize::from(hand.once)].contains(&walked),
             "the step begins"
         );
         read.taken()
@@ -2423,6 +2452,49 @@ mod tests {
             [(first, Some(100)), (second, Some(1_000))],
             "told at the reading after its wait, before the datagram is walked"
         );
+    }
+
+    /// A run of one wait reads what the socket holds after it, up to the step's bound, and ends with
+    /// time left: at its bound, which it says so the next step does not wait for what the socket
+    /// still holds, and where the socket ran dry, with no second wait. Turned red by a run that goes
+    /// on to another wait (`StepReads::take_run` leaving `StepRun::Wait` for `StepRun::Reads`),
+    /// by one that reads past its bound, or by one that reads one datagram alone.
+    #[cfg(feature = "session-unicast")]
+    #[test]
+    fn a_run_of_one_wait_reads_what_the_socket_holds_and_ends() {
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let mut wire = Wire::default();
+        let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+            GroupStep::opened(&mut dispatcher, &mut wire, None);
+        let from = |id: u8| (join_of([id; 4]), at(7_440 + u16::from(id)));
+        wire.inbound = [from(1), from(2)].into_iter().collect();
+        wire.waiting = [from(3), from(4)].into_iter().collect();
+        for (most, since_us, reads, bound) in [(2, 0, 2, true), (4, 200_000, 2, false)] {
+            let mut hand = RunHand {
+                once: true,
+                ..RunHand::default()
+            };
+            wire.waits.clear();
+            let read = run_at(
+                &mut dispatcher,
+                &mut wire,
+                &mut step,
+                NonZeroUsize::new(most).expect("a bound"),
+                since_us,
+                4_000_000,
+                // One reading after the wait and one for each datagram behind the first.
+                &Readings::of(&[since_us + 1_000, since_us + 2_000]),
+                &mut hand,
+            );
+            assert_eq!(read, reads, "of a bound of {most}");
+            assert_eq!(
+                wire.waits,
+                [(4_000_000 - since_us, since_us)],
+                "one wait, of the whole time, though time is left"
+            );
+            assert_eq!(step.read_to_bound(), bound, "of a bound of {most}");
+        }
+        assert_eq!(dispatcher.active_peers(), 4, "CONTROL: each was heard");
     }
 
     /// A run that waits judges the members at the step's reading, before its first wait: a member

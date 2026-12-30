@@ -160,9 +160,14 @@ socket's buffer drops what every member sends past it, the members' JOINs (their
 their reliable data among it. A stop for one Final's room would turn the group's send congestion
 into loss on every member's receive. A group therefore answers as its congestion does every other
 reply (`GroupTx::count_reply_drop`, and upstream's multicast, which drops on congestion and
-closes nothing): its read goes on, the refused Request's Final waits in the group's row while the
-socket has no room, and one refused while those places are taken is dropped and counted among the
-group's dropped replies (`CoopEngine::keep_refused_final`). A link whose read cannot stop
+closes nothing): its read goes on, and what waits is the end of the query, kept as the numbers it is
+written from and never as a message. The group's row has a place for the request id and the QoS of
+each refused Request's Final, with whether an Err leaves before it (`OwedFinals` in
+`crates/wz-capi-coop/src/engine/owed_finals.rs`, `OWED_FINALS` places of five bytes made with the
+row), which the read fills with no lock. A Final past them is dropped and counted among the group's
+dropped replies (`GroupNotes::owes_end`). Whoever holds the group's send place next sends what is
+owed before its own message, as many ends in one datagram as its batch takes
+(`GroupTx::send_finals`), so a program that puts without a pause cannot take the room they wait for. A link whose read cannot stop
 inside a unit counts such a Final with the replies the store had no place for
 (`OwedAnswers::unheld`).
 
@@ -373,7 +378,7 @@ stopped read's is (section 4, "The expiry"): a peer that lives keeps it. The tes
 `tests::queryable::stopped_peer::queries_behind_more_ends_than_the_rows_hold_are_handed_and_each_ends`,
 `a_query_behind_ends_that_do_not_follow_one_another_still_ends` and
 `queries_wait_unread_only_while_the_program_keeps_every_row`. A group's read
-never stops for room: its place keeps `REFUSED_FINALS` and its congestion drops past them, as it
+never stops for room: it keeps `OWED_FINALS` of them and its congestion drops past them, as it
 drops a reply.
 
 ### Why the frame of queries is still answered whole
@@ -532,7 +537,7 @@ made. The tests are `a_reply_past_the_replies_held_for_a_link_with_no_room_is_re
 | A put past one frame, or behind one kept, made before its link was told the end of its declarations | the same store, in a form with one for each place and a send place for each face | `PUT_ROWS` puts and `PUT_BYTES` bytes a link, beside the replies' | as a put the link has no room for: refused to a program that drives the session, waited with or dropped past its wait elsewhere; one of more than `PUT_BYTES` waits for the end itself, its wait counted from there |
 | A Request read while its link owes | `KeptRequests` (`engine/parked.rs`), one per session that may open a stream; none of datagram links alone | one receive batch (`caps::PICO_UNICAST_BATCH_BYTES`), and room for one Request of the most bytes past it | not reached: the read stops past the batch and the next Request stays in the stream, or in its datagram where none is kept (section 5) |
 | What a link brings while a reply waits in a callback, past the link's own buffer | `KeptRequests`, beside the Requests | of a stream, what the batch of the row above leaves; a datagram, or a group's, is let in as a Request is, while no more than that batch is kept | the link alone is left to its stack: a stream's peer waits, a datagram socket's queue goes on taking until it is full |
-| A refused Request's Final | a link's in the rows, as above, and with no place there in its face's send place (`RowSend::refused`), as a group's | of the send place, a link's one (`LINK_REFUSED_FINALS`), a group's `REFUSED_FINALS` (four) | a link's: not reached, its read stops while its one Final waits; a group's: dropped and counted among its dropped replies; the session stays |
+| A refused Request's Final | a link's in the rows, as above, and with no place there in its face's send place (`RowSend::refused`); a group's in the group's row (`engine/owed_finals.rs`) | of the send place, a link's one (`LINK_REFUSED_FINALS`); a group's `OWED_FINALS` (256 on a host, 32 elsewhere) | a link's: not reached, its read stops while its one Final waits; a group's: dropped and counted among its dropped replies; the session stays |
 
 What the store holds is sent once the link has room, in the order held. Its wait is the one wait
 in all of this: a link that stays full for `wait_before_close` (`owed_wait_us`), its peer reading

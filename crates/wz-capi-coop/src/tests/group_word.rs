@@ -47,8 +47,8 @@ const KEYS: [&str; 2] = ["demo/alive/a", "demo/alive/b"];
 /// The lease the nodes state: nothing lapses but by [`Does::Lapse`].
 const LEASE_MS: u64 = 1_000_000;
 
-/// The lease of the session, in which a node answers what it is asked: what one that did not said in a
-/// life that is over ends then.
+/// The lease of the session, in which a node answers what it is asked: what one that did not said by a
+/// transport it opened anew since ends then.
 const ANSWERS_IN_MS: u64 = 10_000;
 /// How long an event but [`Does::Lapse`] takes at the least.
 const EVENT_MS: u64 = 1_400;
@@ -112,6 +112,10 @@ struct Node {
     /// The ids of the tokens it holds the session heard, and those it heard in this event.
     heard: Vec<u64>,
     fresh: Vec<u64>,
+    /// The ids of those it said by a transport it opened anew since, and was not heard to say again:
+    /// where it answers nothing, the session hears of it what it would of a node that holds them no
+    /// more.
+    before: Vec<u64>,
     /// Whether it opened where it stood, by a JOIN the session did not hear, and none was since: the
     /// session reads each number it says again as one more copy of the datagram that bore it.
     hidden: bool,
@@ -132,6 +136,8 @@ struct Group {
     puts: [usize; 2],
     alive: [bool; 2],
     now_ms: u64,
+    /// When the event that goes on began.
+    from_ms: u64,
     /// Since when a token on each key is held of a node under no name it gave.
     unnamed: [Option<u64>; 2],
     trace: Vec<String>,
@@ -176,6 +182,7 @@ impl Group {
             puts: [0; 2],
             alive: [false; 2],
             now_ms: 0,
+            from_ms: 0,
             unnamed: [None; 2],
             trace: Vec::new(),
             verbose: false,
@@ -218,6 +225,7 @@ impl Group {
             && u64::from(self.nodes[node].next) >= self.waits_for(at);
         if heard {
             self.nodes[node].fresh.push(id);
+            self.nodes[node].before.retain(|said| *said != id);
         }
         self.declares(node, token(id, key, asked));
     }
@@ -308,6 +316,7 @@ impl Group {
     fn does(&mut self, does: Does) -> Result<(), String> {
         self.trace.push(format!("{does:?}"));
         self.turns.passes(1_300);
+        self.from_ms = self.now_ms;
         self.now_ms += EVENT_MS;
         let mut own = [0; 2];
         match does {
@@ -324,6 +333,7 @@ impl Group {
                     opened.heard.clear();
                     opened.ids = 0;
                 }
+                opened.before = opened.heard.clone();
                 self.joins(node, 0);
                 if self.replays {
                     for (id, key) in self.nodes[node].tokens.clone() {
@@ -374,11 +384,11 @@ impl Group {
                         }
                     }
                     self.turns.for_ms(10);
-                    // One that stands so long answers.
-                    self.hears();
-                    for node in (0..NODES).filter(|node| deaf != Some(*node)) {
-                        if self.can(Does::Answers(node)) {
-                            self.answers(node);
+                    // As it is so long, each ask the session makes in it.
+                    for _ in 0..10 {
+                        if self.owes() {
+                            self.turns.passes(ANSWERS_IN_MS / 8 + 5);
+                            self.turns.for_ms(10);
                         }
                     }
                 }
@@ -452,7 +462,8 @@ impl Group {
             }
             let key = KEYS.iter().position(|key| *key == held.key).unwrap();
             let since = self.unnamed[key].unwrap_or(self.now_ms);
-            if self.now_ms - since > 2 * ANSWERS_IN_MS {
+            let row = &read.rows[(held.id >> 32) as usize - 1];
+            if self.now_ms - since > 2 * ANSWERS_IN_MS && !row.doubted {
                 return Err("held under no name past the time to answer".to_owned());
             }
             unnamed[key] = Some(since);
@@ -534,9 +545,14 @@ impl Group {
                 let holds = |node: &Node| {
                     node.at.is_some() && !node.unheard && node.tokens.iter().any(|t| t.1 == key)
                 };
+                // One the event itself left without a name had all of it to be named in.
+                let since = self.unnamed[key].unwrap_or(self.from_ms);
+                let over = self.now_ms - since >= ANSWERS_IN_MS - EVENT_MS;
                 let heard = |at: usize| {
                     let node = &self.nodes[at];
-                    let heard = |t: &(u64, usize)| t.1 == key && node.heard.contains(&t.0);
+                    let ends = |id: &u64| over && node.before.contains(id);
+                    let heard =
+                        |t: &(u64, usize)| t.1 == key && node.heard.contains(&t.0) && !ends(&t.0);
                     node.at.is_some_and(|here| self.whose[here] == Some(at))
                         && holds(node)
                         && node.tokens.iter().any(heard)
@@ -545,10 +561,7 @@ impl Group {
                     // A token its node takes back is told gone whoever else says its key.
                     own[key] -= 1;
                     self.alive[key] = self.rows_of(key) != 0;
-                } else if self.unnamed[key]
-                    .is_none_or(|since| self.now_ms - since < ANSWERS_IN_MS - EVENT_MS)
-                    && (0..NODES).any(heard)
-                {
+                } else if (0..NODES).any(heard) {
                     return Err("gone while a node that stands holds it".to_owned());
                 } else {
                     // Of a node whose address ended: what it says from here on is news.
@@ -654,6 +667,7 @@ impl Group {
                 };
                 let whose = whose.map(|node| nodes[node]);
                 let debt = (row.taken, row.step, row.why, row.joins, row.tokens);
+                let debt = (debt, row.doubted);
                 (at.map(|at| ats[at]), whose, debt, ahead)
             })
             .collect();
@@ -691,7 +705,10 @@ impl Group {
                 let asked: Vec<_> = asked.map(|a| (latest.unwrap() - a.id, a.tokens)).collect();
                 let tokens = node.tokens.iter();
                 let tokens: Vec<_> = tokens
-                    .map(|t| (t.0, keys[t.1], node.heard.contains(&t.0)))
+                    .map(|t| {
+                        let (heard, before) = (&node.heard, &node.before);
+                        (t.0, keys[t.1], heard.contains(&t.0), before.contains(&t.0))
+                    })
                     .collect();
                 let words = (node.knows, node.loses, node.unheard, node.hidden);
                 (

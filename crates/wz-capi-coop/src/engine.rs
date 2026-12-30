@@ -352,6 +352,8 @@ mod table_rows;
 #[cfg(feature = "replay-cache")]
 mod answered;
 mod owed;
+#[cfg(all(feature = "group", wz_owes_answers))]
+pub(crate) mod owed_finals;
 #[cfg(wz_replies_by_link)]
 pub(crate) use owed::STORE_BYTES as REPLY_STORE_BYTES;
 #[cfg(wz_owes_answers)]
@@ -10763,6 +10765,16 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
         self.actions.begins_to_owe();
     }
 
+    #[cfg(feature = "app-transport")]
+    fn left_to_step(&self) -> bool {
+        self.actions.left_to_step()
+    }
+
+    #[cfg(feature = "app-transport")]
+    fn step_writes(&self) {
+        self.actions.step_writes();
+    }
+
     fn close_reason(&self) -> Option<CloseReason> {
         self.actions.close_reason()
     }
@@ -11896,6 +11908,23 @@ fn next_get_due<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
         (get, room) => get.or(room),
     };
     deadline_us
+}
+
+/// Whether a node may come to the session of `core` by what the session does itself: a face stands,
+/// its link or its group up, being made or to be made again, or a port does. One the program would
+/// add is not known of here, nor what a build's autoconnect finds, a thread's beside the session: a
+/// session that is no client's may be given one by it.
+#[cfg(all(feature = "advanced", feature = "query"))]
+#[cold]
+fn may_reach_a_node<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    core: &EngineState<L, C, Abi>,
+) -> bool {
+    use wz_session_core::link_life::LinkPhase;
+    let finds =
+        cfg!(feature = "scout-autoconnect") && core.engine.config.whatami != WhatAmI::Client;
+    finds
+        || core.engine.transport.links.listens()
+        || (core.faces.placed()).any(|(_, place)| place.life.phase() != LinkPhase::Closed)
 }
 
 #[cfg(all(feature = "advanced", feature = "query"))]
@@ -31849,10 +31878,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub(crate) fn awaits_node_after(&self, since: u32, by_ms: Option<u64>) -> bool {
         self.live().is_some_and(|mut held| {
-            let engine = &mut held.0.engine;
-            let waits = engine.get_room.awaits_node_after(since);
+            let core = &mut held.0;
+            let waits = core.engine.get_room.awaits_node_after(since);
             if let Some(by_ms) = by_ms.filter(|_| waits) {
-                engine.get_refused(Some(by_ms.saturating_mul(1000)));
+                // Told at the next bookkeeping where nothing brings a node to wait for.
+                let by_ms = if may_reach_a_node(core) { by_ms } else { 0 };
+                core.engine.get_refused(Some(by_ms.saturating_mul(1000)));
             }
             waits
         })
