@@ -133,9 +133,9 @@ pub const ZEXT_SEND_SENT: zext_send_outcome_t = 0;
     feature = "switch-doors"
 ))]
 pub const ZEXT_SEND_HELD_BACK: zext_send_outcome_t = 1;
-/// Addressed to a node no established link reached when the write was made, or, of a write that asks
-/// for its links' report, made with no link up and no subscriber of the session's own to take it:
-/// nothing was sent, and the door answers `Z_OK`.
+/// Addressed to a node no established link reached when the write was made, or made with no link up
+/// and no subscriber of the session's own to take it: nothing was sent, and the door answers
+/// `Z_OK`.
 #[cfg(any(
     feature = "publication-options",
     feature = "publish-retry",
@@ -1284,11 +1284,18 @@ impl WriteStatements {
             self.link_report =
                 Some(unsafe { crate::link_report::ReportOut::of(members.link_report) }?);
         }
-        // A list is answered by what each of its links made of the write, which its report counts
-        // whether or not the program handed one.
-        #[cfg(feature = "publication-reached-targets")]
-        if self.link_report.is_none() && members.targets_mode == ZEXT_TARGETS_REACHED {
-            self.link_report = Some(crate::link_report::ReportOut::unread());
+        // A list is answered by what each of its links made of the write, and the write's own report
+        // says whether a link was there for it: its links are counted for either, whether or not the
+        // program handed a report of them.
+        #[cfg(feature = "publication-fallback")]
+        {
+            #[cfg(feature = "publication-reached-targets")]
+            let to_a_list = members.targets_mode == ZEXT_TARGETS_REACHED;
+            #[cfg(not(feature = "publication-reached-targets"))]
+            let to_a_list = false;
+            if self.link_report.is_none() && (to_a_list || self.report.is_some()) {
+                self.link_report = Some(crate::link_report::ReportOut::unread());
+            }
         }
         Ok(())
     }
@@ -3440,10 +3447,10 @@ mod tests {
         assert_eq!(answer(&reserved, policy), ZEXT_ERR_UNSUPPORTED);
     }
 
-    /// A write with a report of its links reads no route where no link was there to take it, none
-    /// noted or each gone before it took it, and no subscriber of the session's own did. The
-    /// CONTROLS: a link that took it, one with no room, the session's own subscriber, and a write
-    /// that hands no report of its links. Turned red by such a write read as sent.
+    /// A write reads no route where no link was there to take it, none noted or each gone before it
+    /// took it, and no subscriber of the session's own did, whether or not it hands a report of its
+    /// links beside its own. The CONTROLS: a link that took it, one with no room and the session's own
+    /// subscriber. Turned red by such a write read as sent.
     #[cfg(feature = "publication-fallback")]
     #[test]
     fn a_write_no_link_was_there_for_reads_no_route() {
@@ -3491,12 +3498,14 @@ mod tests {
             ZEXT_SEND_PARTIAL,
             "owed to each and taken by one"
         );
-        assert_eq!(outcome(true, &[], Ok(0)), ZEXT_SEND_NO_ROUTE);
-        assert_eq!(outcome(true, &[NoRoute], Ok(0)), ZEXT_SEND_NO_ROUTE);
-        assert_eq!(outcome(true, &[NoRoute, Sent], Ok(0)), ZEXT_SEND_SENT);
-        assert_eq!(outcome(true, &[Dropped], Ok(0)), ZEXT_SEND_SENT);
-        assert_eq!(outcome(true, &[], Ok(1)), ZEXT_SEND_SENT, "its own took it");
-        assert_eq!(outcome(false, &[], Ok(0)), ZEXT_SEND_SENT, "no report");
+        for reported in [true, false] {
+            let outcome = |noted, sent| outcome(reported, noted, sent);
+            assert_eq!(outcome(&[], Ok(0)), ZEXT_SEND_NO_ROUTE);
+            assert_eq!(outcome(&[NoRoute], Ok(0)), ZEXT_SEND_NO_ROUTE);
+            assert_eq!(outcome(&[NoRoute, Sent], Ok(0)), ZEXT_SEND_SENT);
+            assert_eq!(outcome(&[Dropped], Ok(0)), ZEXT_SEND_SENT);
+            assert_eq!(outcome(&[], Ok(1)), ZEXT_SEND_SENT, "its own took it");
+        }
     }
 
     /// A write to a list reads by what each of its links made of it: every link's send taken is
