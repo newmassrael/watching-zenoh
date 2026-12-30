@@ -17907,11 +17907,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             placing.carry_left();
         }
         if core.engine.released {
-            // Before the look, past which the face is owed nothing.
-            #[cfg(feature = "link-facts")]
-            if let Some(records) = records_of(slot) {
-                self.count_what_stays(core, face, &records.actions, true);
-            }
             // A close asks no dial and no handshake and ends no session: nothing to read of it.
             let _ = core.look(
                 face.at(),
