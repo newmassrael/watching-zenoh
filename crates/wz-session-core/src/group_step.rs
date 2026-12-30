@@ -1084,8 +1084,8 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     /// The sends of the step the walk reads at that runs on (`Self::begin`): the carrier, the
     /// holder's budget, what the socket refused, the beacon and what the holder sends of its own.
     /// The session's end where the carrier went or the budget was spent, when nothing is sent.
-    // Inlined whole: the begin is its one caller.
-    #[inline(always)]
+    // Out of line: a stop, whose Close leaves under the begin, holds none of its frame.
+    #[inline(never)]
     fn own_sends<L, H, R, const MAX_PEERS: usize, G, W2>(
         &mut self,
         params: &MulticastParams,
