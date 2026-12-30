@@ -3310,6 +3310,51 @@ pub(super) fn ask_declarations<C: ClockSource + 'static, D: ?Sized + DynSink>(
     tried(actions, Some(RoomAsk::Tries), &mut false, ask)
 }
 
+/// Ask the peer of `actions` for the key it declared under `number`, under the Interest `id`
+/// (`SessionLinkActions::ask_key`), with room asked for once: what the link did with it.
+#[cold]
+#[inline(never)]
+pub(super) fn ask_key<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    id: u64,
+    number: wz_session_core::wire_id::ExprId,
+) -> Wrote {
+    let ask = || actions.ask_key(id, number).is_ok();
+    tried(actions, Some(RoomAsk::Tries), &mut false, ask)
+}
+
+/// Answer the peer of `actions`, which asked for the key it was told under `number` by the
+/// Interest `id`: that key and those it was told next after it, as `keys` says them
+/// (`SessionTables::say_keys_from`), or that the number stands for none, then the end of the answer,
+/// in one frame where the link holds them. Room is asked for once for each, and what the link had
+/// none for is dropped with the rest: its peer asks again.
+#[cold]
+#[inline(never)]
+pub(super) fn answer_key<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    id: u64,
+    number: wz_session_core::wire_id::ExprId,
+    keys: impl FnOnce(&mut dyn FnMut(wz_session_core::wire_id::ExprId, &str) -> bool) -> bool,
+) {
+    use wz_session_core::response_sink::ResponseSink;
+    let took = |send: &dyn Fn() -> bool| {
+        tried(actions, Some(RoomAsk::Tries), &mut false, send) == Wrote::Took
+    };
+    let burst = actions.begin_burst();
+    let mut all = true;
+    let told = keys(&mut |number, key| {
+        all = took(&|| actions.resend_declare_keyexpr(number, key).is_ok());
+        all
+    });
+    if !told {
+        all = took(&|| actions.say_no_key(number).is_ok());
+    }
+    if all {
+        let _ = took(&|| actions.end_answer(id).is_ok());
+    }
+    actions.end_burst(burst);
+}
+
 /// Send `change` over `actions`, or the end of the link's transfer where there is none, the
 /// `DeclareFinal` of the initial interest: what the link did with it. `key` is the key expression's
 /// message to go in the change's frame, [`Wrote::Apart`] with neither sent where the link holds the

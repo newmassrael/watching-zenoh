@@ -19458,6 +19458,55 @@ fn said_as_read<F: RowCallbacks, P: Storage>(
 /// A face told every row that states no link.
 const FACE: told::ToldFace = told::ToldFace::of(crate::link_restriction::FaceLink::UNNAMED);
 
+/// A peer that asks for the key of a number it was told is said it, and those of the numbers next
+/// after it up to one it takes no more of; one asking for a number that stands for no key it was told
+/// is said nothing. Turned red by a key said that its peer was not told, and by an ask answered with
+/// every key declared (`SessionTables::say_keys_from`).
+#[cfg(feature = "session-unicast")]
+#[test]
+fn a_number_asked_for_is_said_with_those_next_after_it() {
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
+    use alloc::{format, string::String};
+    const HELD: usize = 40;
+    let of = |announce| {
+        let mut tables = of_build::<Calls>();
+        tables.rule(&keys_policy(
+            announce,
+            DeclaredKeyRetire::AtUndeclare,
+            RedeclaredKeyAnnounce::Once,
+        ));
+        let ids: Vec<ExprId> = (0..HELD)
+            .map(|nth| {
+                tables
+                    .declare_keyexpr(&format!("demo/{nth}"))
+                    .expect("a key")
+                    .id
+            })
+            .collect();
+        (tables, ids)
+    };
+    let (tables, ids) = of(DeclaredKeyAnnounce::AtDeclare);
+    for (asked, takes, says) in [(0, HELD, 32), (0, 3, 3), (30, HELD, 10), (39, HELD, 1)] {
+        let mut said = Vec::new();
+        let known = tables.say_keys_from(ids[asked], FACE, &mut |number, key| {
+            said.push((number, String::from(key)));
+            said.len() < takes
+        });
+        said.sort();
+        let expected: Vec<_> = (asked..asked + says)
+            .map(|nth| (ids[nth], format!("demo/{nth}")))
+            .collect();
+        assert!(known, "{asked}");
+        assert_eq!(said, expected, "{asked}, {takes} taken");
+    }
+    let (untold, unsaid) = of(DeclaredKeyAnnounce::AtFirstEntity);
+    let past = ids[HELD - 1] + 1;
+    for (tables, number) in [(&tables, 0), (&tables, past), (&untold, unsaid[0])] {
+        let mut says = |_: ExprId, key: &str| -> bool { panic!("said {key}") };
+        assert!(!tables.say_keys_from(number, FACE, &mut says), "{number}");
+    }
+}
+
 /// What a declaration answers its rows are told as is what their one reader says of them, for each
 /// kind, each cut of the key and each way it is named: by the entity's own declaration, whole, by the
 /// caller's, one that covers the cut and one that begins the key. An entity told to no peer and a

@@ -22,8 +22,6 @@
 //! A member leaves the group by closing its receiver: the system drops the membership with the
 //! socket on this host, where Zephyr's interface holds it.
 
-#[cfg(feature = "host-multicast")]
-wz_runtime_coop::with_heap_link_seams! { use core::ffi::c_int; }
 use core::fmt;
 use core::net::{IpAddr, SocketAddr};
 
@@ -40,6 +38,15 @@ use crate::net::{PosixNetError, PosixUdpSocket};
 /// (`wz_dgram_dest`, the one reading both engines' group sockets take).
 #[cfg(feature = "host-multicast")]
 pub(crate) use wz_dgram_dest::Arrival;
+
+wz_runtime_coop::with_heap_link_seams! {
+    /// The number a host knows a socket by ([`MulticastSocket::number`]): a descriptor.
+    #[cfg(all(feature = "host-multicast", not(windows)))]
+    pub type SocketNumber = core::ffi::c_int;
+    /// The number a host knows a socket by ([`MulticastSocket::number`]): Winsock's handle.
+    #[cfg(all(feature = "host-multicast", windows))]
+    pub type SocketNumber = windows_sys::Win32::Networking::WinSock::SOCKET;
+}
 
 /// A failed socket call as a log tells it: the call by its name and the code the system left, both
 /// read from the error and none of it formatted until [`CallText`] writes it, so a build that logs
@@ -242,12 +249,34 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
     }
 
     wz_runtime_coop::with_heap_link_seams! {
-        /// The number the host knows this socket by, which another may be put under
-        /// ([`Self::take_number`]). `None`, the provided answer, on a host that puts no socket under
-        /// the number of another.
+        /// The number the host knows this socket by, by which a group's receive half reaches the
+        /// socket its link sends from. `None`, the provided answer, for a socket of no host.
         #[cfg(feature = "host-multicast")]
-        fn number(&self) -> Option<c_int> {
+        fn number(&self) -> Option<SocketNumber> {
             None
+        }
+
+        /// Whether the host puts a socket under the number of another ([`Self::take_number`]).
+        #[cfg(feature = "host-multicast")]
+        const TAKES_NUMBERS: bool = false;
+
+        /// Whether `error`, from a join of a group, says that the socket is a member of it on that
+        /// interface already.
+        #[cfg(all(feature = "host-multicast", any(windows, test)))]
+        fn is_member_already(error: &Self::Error) -> bool {
+            let _ = error;
+            false
+        }
+
+        /// [`Self::set_multicast_interface`] of the socket the host knows by `number`.
+        ///
+        /// # Safety
+        ///
+        /// `number` is of a socket of this type that is open and stays so for the call.
+        #[cfg(all(feature = "host-multicast", any(windows, test)))]
+        unsafe fn leave_by(number: SocketNumber, interface: GroupInterface) -> Result<(), Self::Error> {
+            let _ = (number, interface);
+            Err(Self::interface_family())
         }
 
         /// Put this socket under `number`, in the place of the one there, which is closed, its mode
@@ -259,7 +288,7 @@ pub trait MulticastSocket: DatagramSocket<Net = (), Error: CallFailure> {
         ///
         /// `number` is of a socket of this type that is open and stays so for the call.
         #[cfg(feature = "host-multicast")]
-        unsafe fn take_number(self, number: c_int) -> bool {
+        unsafe fn take_number(self, number: SocketNumber) -> bool {
             let _ = number;
             false
         }
@@ -578,12 +607,15 @@ impl MulticastSocket for PosixUdpSocket {
 
     wz_runtime_coop::with_heap_link_seams! {
         #[cfg(feature = "host-multicast")]
-        fn number(&self) -> Option<c_int> {
+        fn number(&self) -> Option<SocketNumber> {
             Some(PosixUdpSocket::number(self))
         }
 
         #[cfg(feature = "host-multicast")]
-        unsafe fn take_number(self, number: c_int) -> bool {
+        const TAKES_NUMBERS: bool = true;
+
+        #[cfg(feature = "host-multicast")]
+        unsafe fn take_number(self, number: SocketNumber) -> bool {
             // SAFETY: the caller's.
             unsafe { PosixUdpSocket::take_number(self, number) }
         }
