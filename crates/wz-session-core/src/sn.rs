@@ -472,6 +472,22 @@ impl<T: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized> PlaceSn<T> {
         self.mint_on(priority, reliable, ring)
     }
 
+    /// Give back the number the last frame of `(priority, reliable)` took, which left on no link: the
+    /// next frame there takes it.
+    #[cfg(wz_told_window)]
+    pub fn give_back(&mut self, priority: crate::qos::Priority, reliable: bool) {
+        let counts = self.counts.as_mut();
+        let row = Self::row(counts.len(), priority);
+        if let Some([best_effort, reliable_count]) = counts.get_mut(row) {
+            let count = if reliable {
+                reliable_count
+            } else {
+                best_effort
+            };
+            *count = count.wrapping_sub(1);
+        }
+    }
+
     /// Take `sn`, read on the ring, for a frame of `(priority, reliable)`: the one after it is the
     /// channel's next, and any between the channel's next and it is left out.
     #[cfg(any(test, all(feature = "transport-fragmentation", wz_data_send)))]

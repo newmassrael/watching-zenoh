@@ -2649,6 +2649,29 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         }
     }
 
+    /// Send the frames the window answered as one left open in the conduits, in ascending band, and
+    /// close it: whether the link failed one, and whether every message of the window left, none of its
+    /// batches given up for want of room.
+    #[cfg(wz_told_window)]
+    #[inline(never)]
+    pub(crate) fn end_told(&self) -> (bool, bool) {
+        use crate::tx_deadline::PushOutcome;
+        let conduits = &self.tx.conduits;
+        let mut lost = false;
+        let mut left = !conduits.told_refused();
+        for idx in 0..TX_CONDUITS {
+            let priority = TxConduits::<R>::conduit_priority(idx);
+            let sent = conduits.with_conduit(priority, |batch| {
+                batch.place.flush_told(&LinkWire::new(self))
+            });
+            lost |= sent == PushOutcome::Lost;
+            left &= sent != PushOutcome::Congested;
+        }
+        conduits.set_window(TOLD_REFUSED, false);
+        conduits.set_window(WINDOW_TOLD, false);
+        (lost, left)
+    }
+
     /// Send the batches open in slots `link` lent, each as its conduit's flush sends it
     /// ([`Self::flush_conduit`]), under that conduit's lock taken only if free: the caller holds
     /// its own conduit's, and a conduit a sender holds is that sender's to send. Whether any
@@ -3072,7 +3095,13 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let _sender = (!R::SENDS_END_IN_CALL)
                 .then(|| SenderInside::mark(self.tx.conduits.sender_flag(priority)));
             #[cfg(feature = "transport-batching")]
-            let in_window = window_joins(self.tx.conduits.windows(), rides);
+            let windows = self.tx.conduits.windows();
+            #[cfg(feature = "transport-batching")]
+            let in_window = window_joins(windows, rides);
+            #[cfg(wz_told_window)]
+            if windows & WINDOW_TOLD != 0 {
+                deadline.made().rides_told();
+            }
             // A build without batching opens no window and holds no reply.
             #[cfg(not(feature = "transport-batching"))]
             let in_window = false;
@@ -4473,18 +4502,33 @@ pub(crate) const REPLIES_HOLD: bool = cfg!(feature = "query-replies-with-final")
 /// send that learns it and taken by the hold's end (`SessionLinkActions::release_replies`).
 #[cfg(all(feature = "transport-batching", feature = "session-unicast"))]
 pub(crate) const REPLIES_LOST: u64 = 1 << 3;
+/// A window of messages all of one sender, who says them again where one of their batches finds no
+/// room (`SessionLinkActions::begin_told_window`), and its mark that one did, which every message
+/// after it is refused by.
+#[cfg(wz_told_window)]
+const WINDOW_TOLD: u64 = 1 << 4;
+#[cfg(wz_told_window)]
+const TOLD_REFUSED: u64 = 1 << 5;
+/// The windows every message joins.
+#[cfg(all(feature = "transport-batching", wz_data_send))]
+const WINDOWS_OF_ALL: u64 = {
+    #[cfg(wz_told_window)]
+    let told = WINDOW_TOLD;
+    #[cfg(not(wz_told_window))]
+    let told = 0;
+    WINDOW_CALLER | WINDOW_LINK | told
+};
 /// One drain under way of a window just closed, counted above the window bits: while one is, a
 /// frame the window left open may still stand in a conduit the drain has not reached.
 #[cfg(feature = "transport-batching")]
-const WINDOW_DRAINING: u64 = 1 << 4;
+const WINDOW_DRAINING: u64 = 1 << 6;
 
 /// Whether a message joins its conduit's open frame under `windows` (one read of the word):
-/// inside the caller's or the link's window, or, for a reply, as `rides` says, inside the hold of
+/// inside a window every message joins, or, for a reply, as `rides` says, inside the hold of
 /// the replies. Gated as the emit chokepoint that reads it.
 #[cfg(all(feature = "transport-batching", wz_data_send))]
 fn window_joins(windows: u64, rides: crate::send_place::Rides) -> bool {
-    windows & (WINDOW_CALLER | WINDOW_LINK) != 0
-        || (rides.is_held() && windows & WINDOW_REPLIES != 0)
+    windows & WINDOWS_OF_ALL != 0 || (rides.is_held() && windows & WINDOW_REPLIES != 0)
 }
 
 // What a message's conduit and the push on it have in common lies at the same bytes of both.
@@ -5124,6 +5168,27 @@ impl<R: SessionRuntime> TxConduits<R> {
     #[cfg(all(feature = "transport-batching", feature = "link-settings"))]
     pub(crate) fn unbatched(&self) -> bool {
         crate::runtime_cell::FlagCell::load(&self.unbatched, core::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Open the window answered as one ([`WINDOW_TOLD`]).
+    #[cfg(wz_told_window)]
+    pub(crate) fn begin_told(&self) {
+        self.set_window(WINDOW_TOLD, true);
+    }
+
+    /// Whether a message of that window found no room, so that none after it leaves.
+    #[cfg(wz_told_window)]
+    pub(crate) fn told_refused(&self) -> bool {
+        self.windows() & TOLD_REFUSED != 0
+    }
+
+    /// A message found no room, which refuses the rest of that window where it is open.
+    #[cfg(wz_told_window)]
+    #[cold]
+    pub(crate) fn refuse_told(&self) {
+        if self.windows() & WINDOW_TOLD != 0 {
+            self.set_window(TOLD_REFUSED, true);
+        }
     }
 
     /// Close the window `bit` and run `drain`, which sends what it left open, counted as a drain
@@ -5875,7 +5940,12 @@ mod window_join_tests {
             Rides::Pair,
         ];
         let reply = Rides::HeldReply;
-        for open in [WINDOW_CALLER, WINDOW_LINK] {
+        for open in [
+            WINDOW_CALLER,
+            WINDOW_LINK,
+            #[cfg(wz_told_window)]
+            super::WINDOW_TOLD,
+        ] {
             for rides in others {
                 assert!(window_joins(open, rides), "{rides:?} joins {open}");
             }

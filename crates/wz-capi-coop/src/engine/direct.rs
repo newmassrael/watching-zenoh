@@ -1226,24 +1226,38 @@ fn answer_awaited<
     #[cfg(feature = "interest-answer")]
     {
         if awaited & super::group::AWAITS_ASKS != 0 {
-            // What stands is told once, whichever of them it answers: a member hears an answer to
-            // another's as one to its own, and each ends by its own id.
-            let mut told = 0;
-            let mut answer = |tables: &super::CoopTables<Abi>,
-                              ask: &super::replay::MemberAsk<'_>| {
-                let kinds = if ask.key.is_none() { ask.kinds() } else { 0 };
-                if kinds != 0 && kinds & !told == 0 {
-                    notes.answer_member(tx, tables, &ask.reaching_nothing());
-                } else {
-                    told |= kinds;
-                    notes.answer_member(tx, tables, ask);
-                }
-            };
-            tx.together(|| {
+            type Say<'s, Abi> = &'s dyn Fn(&super::CoopTables<Abi>, &super::replay::MemberAsk<'_>);
+            let mut answer = |say: Say<'_, Abi>| {
+                // What stands is told once, whichever of them it answers: a member hears an answer to
+                // another's as one to its own, and each ends by its own id.
+                let mut told = 0;
                 session
                     .hand()
-                    .answer_owed_members(notes.face(), &mut answer);
+                    .answer_owed_members(notes.face(), &mut |tables, ask| {
+                        let kinds = if ask.key.is_none() { ask.kinds() } else { 0 };
+                        if kinds != 0 && kinds & !told == 0 {
+                            say(tables, &ask.reaching_nothing());
+                        } else {
+                            told |= kinds;
+                            say(tables, ask);
+                        }
+                    });
+            };
+            let ((), left) = tx.together(|| {
+                answer(&|tables, ask| {
+                    let _ = notes.answer_part(tx, tables, ask);
+                });
             });
+            // One the socket takes a part of at a time would be begun again without end, so each is
+            // then answered apart, as far as there is room.
+            if left == super::group::Left::Part {
+                answer(&|tables, ask| notes.answer_member(tx, tables, ask));
+            }
+            if left == super::group::Left::None {
+                notes.keep_asked();
+            } else {
+                session.hand().let_go_owed_members(notes.face());
+            }
         }
         if awaited & super::group::AWAITS_TELLING != 0 {
             notes.owe_newcomers();
@@ -3469,7 +3483,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     }
                     if let Some(mut held) = session.live() {
                         held.0.hand().member_ask(face, record, |tables, ask| {
-                            tx.together(|| notes.answer_member(tx, tables, ask));
+                            let (_, left) = tx.together(|| notes.answer_part(tx, tables, ask));
+                            if left != super::group::Left::All {
+                                notes.answer_member(tx, tables, ask);
+                            }
                         });
                     }
                 }),

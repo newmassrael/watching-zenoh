@@ -15231,13 +15231,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             return false;
         }
         let app = &mut self.app;
-        let asked = push.together(|| {
+        let (asked, left) = push.together(|| {
             #[cfg(feature = "liveliness")]
             let (tokens, whole) = ask_tokens_of::<L, C, Abi>(app, group, push)?;
             #[cfg(not(feature = "liveliness"))]
             let (tokens, whole) = (group::TokenAsks::default(), false);
             let nth = tables_mut(app).take_entity_id()?;
-            if !group.ask_returned(push, group.ask_id(push, nth), tokens) {
+            let id = group.ask_id(push, nth);
+            if !group.ask_returned(push, id) {
                 return None;
             }
             // What this session declares is the answer of one member more to each.
@@ -15257,11 +15258,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                 }
             }
             group.answer_own(push, tables(app), &own(nth, None));
-            Some((tokens, whole))
+            Some((id, tokens, whole))
         });
-        let Some((tokens, whole)) = asked else {
+        if left != group::Left::All {
+            group.owe_ask();
+            return false;
+        }
+        let Some((id, tokens, whole)) = asked else {
             return false;
         };
+        group.note_asked(id, tokens);
         #[cfg(feature = "declare")]
         self.mark_asked(at, tokens, whole);
         #[cfg(not(feature = "declare"))]
