@@ -81,6 +81,9 @@ pub enum LinkCauseKind {
     /// The peer opened and its last answer to the handshake did not come: this side read a message of a
     /// session that stands where that answer was due, and ended the link.
     AnswerLost = 19,
+    /// The peer held a session of a node before this one at this node's address, and passed over what
+    /// opens a new one: this side read a message of that session, and its Close ended it.
+    OldSession = 20,
     /// A call's: the system or the memory provided had no room.
     NoMemory = 64,
     /// A call's: a link or a group that stands had no room to send within the wait.
@@ -106,7 +109,7 @@ pub enum LinkCauseKind {
 
 impl LinkCauseKind {
     /// Every kind, in the order of their numbers.
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 31] = [
         Self::Unstated,
         Self::Refused,
         Self::Reset,
@@ -127,6 +130,7 @@ impl LinkCauseKind {
         Self::NoSocket,
         Self::Protocol,
         Self::AnswerLost,
+        Self::OldSession,
         Self::NoMemory,
         Self::SendRoom,
         Self::PendingLimit,
@@ -167,6 +171,7 @@ impl LinkCauseKind {
             17 => Self::NoSocket,
             18 => Self::Protocol,
             19 => Self::AnswerLost,
+            20 => Self::OldSession,
             64 => Self::NoMemory,
             65 => Self::SendRoom,
             66 => Self::PendingLimit,
@@ -194,7 +199,8 @@ impl LinkCauseKind {
                 | Self::AnswerRefused
                 | Self::Endpoint
                 | Self::Protocol
-                | Self::AnswerLost,
+                | Self::AnswerLost
+                | Self::OldSession,
             ) => None,
             Some(kind) if code < 64 || code == Self::Other.code() => Some(kind),
             _ => None,
@@ -224,6 +230,7 @@ impl LinkCauseKind {
             Self::NoSocket => "no socket",
             Self::Protocol => "ended over what the peer sent",
             Self::AnswerLost => "the peer's last answer did not come",
+            Self::OldSession => "the peer held an earlier session of this address",
             Self::NoMemory => "no memory",
             Self::SendRoom => "no room to send",
             Self::PendingLimit => "too many gets waiting",
@@ -388,13 +395,13 @@ mod tests {
     /// Turned red by a kind renumbered.
     #[test]
     fn each_kind_keeps_the_abis_number() {
-        let codes = (0..=19).chain(64..=72).chain([255u8]);
+        let codes = (0..=20).chain(64..=72).chain([255u8]);
         assert_eq!(codes.clone().count(), LinkCauseKind::ALL.len());
         for (kind, code) in LinkCauseKind::ALL.into_iter().zip(codes) {
             assert_eq!(kind.code(), code);
             assert_eq!(LinkCauseKind::from_code(code), Some(kind));
         }
-        for none in [20, 63, 73, 127, 128, 254] {
+        for none in [21, 63, 73, 127, 128, 254] {
             assert_eq!(LinkCauseKind::from_code(none), None, "{none}");
         }
         assert!(!LinkCause::UNSTATED.is_stated());
