@@ -324,7 +324,8 @@ fn a_put_beside_a_full_group_is_counted_there_as_on_a_full_link() {
                     whatami: WhatAmI::Peer,
                     zid: config_zid(0xa0),
                     max_faces: 2,
-                    // Short beside a link's lease, which every put's whole wait passes under.
+                    // Every put's whole wait on a full link passes under the lease the peer reads.
+                    lease_ms: 600_000,
                     tx_queue: wz_session_core::session_init_params::TxQueueConf {
                         wait_before_drop_us: 100,
                         wait_before_close_us: 1_000,
