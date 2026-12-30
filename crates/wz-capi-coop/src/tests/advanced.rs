@@ -1846,7 +1846,7 @@ fn a_value_its_own_stack_refuses_is_brought_back_by_its_publishers_number() {
     use super::listen::{world_client, world_listening_on};
     use super::sim::{host, SESSION_HOST};
     use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
-    use wz_capi_port::{ListenerAsk, SessionApi, WireKey};
+    use wz_capi_port::{ListenerAsk, WireKey};
     use wz_ext_pubsub::advanced_cache::{CacheConfig, CacheStore, SampleBody};
     use wz_ext_pubsub::advanced_contract::AdvancedContract;
     use wz_ext_pubsub::advanced_ke::publisher_adv_ke;
