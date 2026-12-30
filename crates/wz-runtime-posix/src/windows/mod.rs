@@ -959,9 +959,9 @@ wz_runtime_coop::with_heap_link_seams! {
 /// threads wait on their links with the session's reader. A clone is the same port.
 #[derive(Clone)]
 pub struct WindowsWaits {
-    /// The session's port, or the system's code where it made none, whose session is refused at
-    /// its open (`LinkWaits::hold_links`).
-    port: Result<alloc::sync::Arc<posted::Port>, u32>,
+    /// The session's port, or why it has none (the system's code where it made none, the heap's
+    /// refusal of the port's memory), whose session is refused at its open (`LinkWaits::hold_links`).
+    port: Result<posted::HeldPort, wz_runtime_coop::session_drive::LinksRefused>,
 }
 
 #[cfg(not(feature = "alloc"))]
@@ -974,7 +974,7 @@ compile_error!(
 impl Default for WindowsWaits {
     fn default() -> Self {
         Self {
-            port: posted::Port::made(),
+            port: posted::HeldPort::made(),
         }
     }
 }
@@ -1032,7 +1032,7 @@ impl WindowsWaits {
         let port = self
             .port
             .as_ref()
-            .map_err(|code| LinksRefused::NoWait { code: *code })?;
+            .map_err(|refused| *refused)?;
         keep().map_err(|code| LinksRefused::NoWait { code })?;
         port.keep_slots(links)
     }
@@ -1046,7 +1046,7 @@ impl WindowsWaits {
         &self,
         on: &[wz_runtime_coop::session_drive::LinkWait],
         timeout_us: u64,
-    ) -> Option<&alloc::sync::Arc<posted::Port>> {
+    ) -> Option<&posted::HeldPort> {
         use wz_runtime_coop::session_drive::{WaitOn, LOOK_US};
         let port = self.port.as_ref().ok()?;
         let wake = port.wake_id();
@@ -1178,21 +1178,35 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
     // the session's waits.
     type Wake = wz_runtime_coop::session_drive::StackWake;
 
-    fn wake(&self) -> Option<wz_runtime_coop::session_drive::StackWake> {
-        let port = self.port.as_ref().ok()?;
-        Some(wz_runtime_coop::session_drive::StackWake {
-            on: wz_runtime_coop::session_drive::WaitOn::Wake(port.wake_id()),
-            waker: core::task::Waker::from(alloc::sync::Arc::clone(port)),
-        })
+    fn wake(
+        &self,
+    ) -> Result<
+        Option<wz_runtime_coop::session_drive::StackWake>,
+        wz_session_core::link::HeapRefused,
+    > {
+        Ok(self
+            .port
+            .as_ref()
+            .ok()
+            .map(|port| wz_runtime_coop::session_drive::StackWake {
+                on: wz_runtime_coop::session_drive::WaitOn::Wake(port.wake_id()),
+                waker: port.waker(),
+            }))
     }
 
     // A port of its own for each owner of the process's pool, where the system moves a socket
     // between ports (docs/size/win-budget/win-io-structure.md section 4.5). A session with no port of
     // its own associates no socket, so none of its links could be moved to one.
     #[cfg(feature = "owner-ports")]
-    fn ready_set(&self) -> Option<wz_runtime_coop::session_drive::AnySet> {
-        self.port.as_ref().ok()?;
-        posted::OwnerSet::made().map(wz_runtime_coop::session_drive::AnySet::new)
+    fn ready_set(
+        &self,
+    ) -> Result<Option<wz_runtime_coop::session_drive::AnySet>, wz_session_core::link::HeapRefused> {
+        if self.port.is_err() {
+            return Ok(None);
+        }
+        posted::OwnerSet::made()
+            .map(wz_runtime_coop::session_drive::AnySet::try_new)
+            .transpose()
     }
 
     // Told without taking a place of the owners' ports: a set asked for once every place is held
@@ -1345,7 +1359,7 @@ mod tests {
             }
             assert!(listener.accepted().expect("a sound listener").is_none());
             assert_eq!(socket.try_recv(&mut [0u8; 16]), Ok(None));
-            let wake = waits.wake().expect("the system makes a port");
+            let wake = waits.wake().ok().flatten().expect("the system makes a port");
             let wake_on = LinkWait::input(wake.on());
             let mut set = [socket_on, port_on, wake_on];
             assert_eq!(waits.wait_ready(&mut set, 0), 0, "CONTROL: quiet");
@@ -1374,6 +1388,7 @@ mod tests {
         /// read team with its seat.
         #[test]
         fn the_stack_makes_sets_where_it_tells_it_does() {
+            use wz_runtime_coop::session_drive::LinksRefused;
             let waits = WindowsWaits::holding(8);
             assert!(waits.port.is_ok(), "CONTROL: the system made a port");
             #[cfg(feature = "owner-ports")]
@@ -1381,10 +1396,12 @@ mod tests {
             #[cfg(not(feature = "owner-ports"))]
             let makes = false;
             assert_eq!(waits.makes_ready_sets(), makes);
-            assert_eq!(waits.ready_set().is_some(), makes);
-            let portless = WindowsWaits { port: Err(1) };
+            assert_eq!(matches!(waits.ready_set(), Ok(Some(_))), makes);
+            let portless = WindowsWaits {
+                port: Err(LinksRefused::NoWait { code: 1 }),
+            };
             assert!(!portless.makes_ready_sets());
-            assert!(portless.ready_set().is_none());
+            assert!(matches!(portless.ready_set(), Ok(None)));
         }
 
         /// Waits the system made no port for refuse the open they are kept at, with the system's
@@ -1394,7 +1411,9 @@ mod tests {
         fn waits_with_no_port_refuse_the_open() {
             use wz_runtime_coop::session_drive::LinksRefused;
             assert_eq!(WindowsWaits::default().hold_links(8), Ok(()), "CONTROL");
-            let portless = WindowsWaits { port: Err(1450) };
+            let portless = WindowsWaits {
+                port: Err(LinksRefused::NoWait { code: 1450 }),
+            };
             assert_eq!(
                 portless.hold_links(8),
                 Err(LinksRefused::NoWait { code: 1450 })

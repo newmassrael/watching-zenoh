@@ -95,7 +95,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A host that gives no owner at this start leaves the faces with the seat, the driven
         // read reading them alone.
         #[cfg(wz_owners)]
-        let pooled = team && self.makes_owner_sets() && self.open_owners();
+        let pooled = team && self.makes_owner_sets() && self.open_owners().is_ok();
         #[cfg(not(wz_owners))]
         let _ = team;
         *reader = Some(ReadTask::Driven {

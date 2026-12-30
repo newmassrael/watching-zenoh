@@ -148,7 +148,11 @@ fn a_wake_from_another_thread_ends_the_wait_and_is_taken() {
     let waits = waits(8);
     let (listener, port, port_on) = held_port(&waits);
     let (_face, _far, face_on) = quiet_face(&waits, &listener, port);
-    let wake = waits.wake().expect("the system makes a port");
+    let wake = waits
+        .wake()
+        .ok()
+        .flatten()
+        .expect("the system makes a port");
     let wake_on = LinkWait::input(wake.on());
     let mut set = [face_on, port_on, wake_on];
     assert!(set
