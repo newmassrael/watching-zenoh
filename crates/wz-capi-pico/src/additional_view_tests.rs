@@ -445,7 +445,6 @@ fn every_function_the_replay_doors_import_has_the_core_s_signature() {
     same_fn!(ext_interface::zext_interface_tell_subscriber_first(_));
     same_fn!(get::z_closure_reply(_, _, _, _));
     same_fn!(get::z_closure_reply_move(_));
-    same_fn!(get::z_get(_, _, _, _, _));
     same_fn!(get::z_get_options_default(_));
     same_fn!(get::z_reply_is_ok(_));
     same_fn!(get::z_reply_ok(_));
@@ -1105,6 +1104,10 @@ fn every_constant_the_replay_doors_read_is_the_core_s() {
     assert_eq!(
         view::get::Z_QUERY_TARGET_ALL,
         crate::get::Z_QUERY_TARGET_ALL
+    );
+    assert_eq!(
+        view::get_end::ZEXT_GET_TIMED_OUT,
+        crate::get_end::ZEXT_GET_TIMED_OUT
     );
     assert_eq!(
         view::decl_watch::ZEXT_DECLARATION_DECLARED,

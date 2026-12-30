@@ -389,7 +389,10 @@ typedef struct zext_replay_subscriber_counts_t {
                                       @abi-revision(replay-abandoned-by-cause),
                                       as the three after it */
   uint64_t abandoned_round_time;   /* the round lasted round_ms, replies coming
-                                      all the while */
+                                      all the while. Of two deadlines passed
+                                      the one that passed first is counted, and
+                                      so the same however late the program
+                                      polls */
   uint64_t abandoned_hold_full;    /* a live sample came that held had no room
                                       for */
   uint64_t abandoned_query_failed; /* every query ended, one of them answered
