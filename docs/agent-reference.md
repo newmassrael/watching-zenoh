@@ -122,7 +122,8 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   `tools/wz-verify` and each gate held to its reads; E, zenoh-pico's programs and the
   conformance suite's upper tester against wz's pico library; C1ut, the suite's upper testers
   above every library; Z8, upstream's own tests over the cooperative engine, whose report comes
-  back beside the answer; C1cap, the shard Layer C1 leaves out), each by what it
+  back beside the answer; C1cap, the shard Layer C1 leaves out; C1cm, the pico library's tests over
+  memory that faults until it is committed, as Windows gives it), each by what it
   reads, in the set
   `[checks.postsubmit-lanes]`, one turn at a time. `[checks.land-compiles]` asks first
   whether the C interface compiles with every feature a host holds at once, the engine under it
