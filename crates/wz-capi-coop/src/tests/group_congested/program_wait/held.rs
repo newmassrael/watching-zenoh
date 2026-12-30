@@ -535,9 +535,8 @@ fn a_close_sends_the_group_each_reply_it_took_and_the_end_of_its_answer() {
 }
 
 /// The declarations another thread makes, which a session never refuses, all leave as the session closes
-/// with no step after them: those the batch held, and behind them all that stand, told again for the ones
-/// past it. Turned red by a close that leaves what its group had no room for untold
-/// (`Session::write_rows_left`).
+/// with no step after them, each once: those the batch held, and behind them the ones past it. Turned
+/// red by a close that leaves what its group had no room for untold (`Session::write_rows_left`).
 #[test]
 fn a_close_tells_the_group_each_declaration_it_took() {
     closes_behind(
@@ -551,13 +550,9 @@ fn a_close_tells_the_group_each_declaration_it_took() {
         },
         |case, answered, left| {
             assert!(!answered.contains(&false), "{case}: {answered:?}");
-            let left = numbers_in(left);
-            let again = left.len().checked_sub(answered.len());
-            let again = again.unwrap_or_else(|| panic!("{case}: only {left:?} left"));
-            assert!(again < answered.len(), "{case}: {left:?}");
-            let whole: Vec<usize> = (0..again).chain(0..answered.len()).collect();
-            assert_eq!(left, whole, "{case}");
-            again == 0
+            let whole: Vec<usize> = (0..answered.len()).collect();
+            assert_eq!(numbers_in(left), whole, "{case}");
+            numbers_in(&left[..1]) == whole
         },
     );
 }
