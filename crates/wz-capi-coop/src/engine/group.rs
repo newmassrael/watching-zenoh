@@ -2109,6 +2109,10 @@ pub(super) struct GroupFace<
     /// What the link had lost and sent as it was let go of.
     #[cfg(feature = "link-facts")]
     lost: Cell<wz_runtime_coop::faces::LinkLoss>,
+    /// Of those, the messages answered as sent, until the session takes them to say so
+    /// ([`Self::take_never_left`]).
+    #[cfg(feature = "link-facts")]
+    never_left: Cell<wz_session_core::link::NeverLeft>,
     #[cfg(feature = "transport-stats")]
     sent: Cell<wz_session_core::stats::TransportStatsReport>,
 }
@@ -2576,6 +2580,8 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 link: core::cell::RefCell::new(Some(counted)),
                 #[cfg(feature = "link-facts")]
                 lost: Cell::default(),
+                #[cfg(feature = "link-facts")]
+                never_left: Cell::default(),
                 #[cfg(feature = "transport-stats")]
                 sent: Cell::default(),
             },
@@ -2730,6 +2736,16 @@ impl<
         })
     }
 
+    /// The messages the group's link answered as sent and never sent, since this was last asked.
+    #[cfg(feature = "link-facts")]
+    pub(super) fn take_never_left(&self) -> wz_session_core::link::NeverLeft {
+        let mut left = self.never_left.take();
+        if let Some(link) = self.link.borrow().as_ref() {
+            left.add(link.link.tx.take_never_left());
+        }
+        left
+    }
+
     /// What the group's link sent, as it counts it now or as it had when it was let go of.
     #[cfg(feature = "transport-stats")]
     fn sent_report(&self) -> wz_session_core::stats::TransportStatsReport {
@@ -2743,7 +2759,10 @@ impl<
     #[cfg(any(feature = "link-facts", feature = "transport-stats"))]
     pub(super) fn let_go_link(&self) {
         #[cfg(feature = "link-facts")]
-        self.lost.set(self.link_loss());
+        {
+            self.lost.set(self.link_loss());
+            self.never_left.set(self.take_never_left());
+        }
         #[cfg(feature = "transport-stats")]
         self.sent.set(self.sent_report());
         *self.link.borrow_mut() = None;
@@ -3291,30 +3310,54 @@ impl<
 
     /// Count lost what the group was never told as the session closes, one for each end and each
     /// declaration, which it is held as told from then on. Where nothing says what it was told
-    /// (`wz_told_at_once`), one for the declarations it is owed. Under the session's lock.
+    /// (`wz_told_at_once`), one for the declarations it is owed. How many, and their bytes, read off
+    /// the group's send part, whose place is tried under `key`. Under the session's lock.
     #[cfg(feature = "link-facts")]
-    pub(super) fn count_untold(&self, tables: &mut super::CoopTables<Abi>) {
+    pub(super) fn count_untold(
+        &self,
+        tables: &mut super::CoopTables<Abi>,
+        key: PlaceKey<'_>,
+    ) -> wz_session_core::link::NeverLeft {
+        let mut left = wz_session_core::link::NeverLeft::default();
         if self.has_ended() {
-            return;
+            return left;
         }
         #[cfg(not(wz_told_at_once))]
         if self.holds_back() {
-            let count = &mut |_: &Delta<'_>| {
-                self.cells().count_told_drop();
-                true
+            let bytes = Cell::new(0_u64);
+            let measure = |message: &OutboundMessage<'_>| {
+                let len = wz_session_core::tx_buf::encoded_len(message.body);
+                bytes.set(bytes.get().saturating_add(len as u64));
+                PushOutcome::Pushed
             };
-            let at = self.at();
-            super::replay::tell_group_ends(tables, at, count);
-            super::replay::tell_group_held(tables, (at, self.nth()), count);
+            let mut count = |push: Option<&GroupTx<K, C>>| {
+                let mut one = |change: &Delta<'_>| {
+                    self.cells().count_told_drop();
+                    left.messages = left.messages.saturating_add(1);
+                    if let Some(push) = push {
+                        tell_group(self.declarations(), push, change, &measure);
+                    }
+                    true
+                };
+                let at = self.at();
+                super::replay::tell_group_ends(tables, at, &mut one);
+                super::replay::tell_group_held(tables, (at, self.nth()), &mut one);
+            };
+            self.tell_now(key, |push| count(Some(push)));
+            // What another holder of the place kept from being measured.
+            count(None);
+            left.bytes = bytes.get();
         }
         #[cfg(wz_told_at_once)]
         {
-            let _ = tables;
+            let _ = (tables, key);
             let owed = self.cells().untold.load(Ordering::Relaxed);
             if owed & WALK_PLACE != 0 && owed & DECLARATIONS_ALONE == 0 {
                 self.cells().count_told_drop();
+                left.messages = 1;
             }
         }
+        left
     }
 
     /// Tell the group `change` in its own words ([`tell_group`]), through `push`, as its
@@ -6480,7 +6523,7 @@ impl<
             most: pace.map_or(usize::MAX, |pace| pace.burst()),
         };
         let stopped = super::replay::tell_group_again(tables, group, again, from, &mut |change| {
-            tell_group(told, tx, change, Telling::Again)
+            tell_group(told, tx, change, &|said| tx.tells(said, Telling::Again))
         });
         let behind = owed & NEWCOMERS;
         untold.store(
@@ -7550,7 +7593,9 @@ fn tell_group_as_made<K: ?Sized + DynSink, C: ClockSource + 'static>(
         change,
         Delta::KeyexprGone(_) | Delta::EntityGone { .. } | Delta::InterestEnds { .. }
     );
-    let found = tell_group(told, push, change, Telling::AsMade);
+    let found = tell_group(told, push, change, &|said| {
+        push.tells(said, Telling::AsMade)
+    });
     if ends && !found {
         push.cells().count_told_drop();
     }
@@ -7580,7 +7625,7 @@ fn tell_group_as_made<K: ?Sized + DynSink, C: ClockSource + 'static>(
 /// the end of an Interest it was not asked (one asked before this join of the group) has
 /// nothing to end.
 ///
-/// Whether the group had room for it, or is told nothing of it, as `telling` offers it
+/// Whether the group had room for it, or is told nothing of it, as `send` offers it
 /// (`GroupTx::tells`).
 // Out of line: a change told now, one a plan's leg writes and one told again run this one body.
 #[inline(never)]
@@ -7588,9 +7633,8 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
     told: GroupDeclarations,
     push: &GroupTx<K, C>,
     change: &Delta<'_>,
-    telling: Telling,
+    send: &dyn Fn(&OutboundMessage<'_>) -> PushOutcome,
 ) -> bool {
-    let send = |message: &OutboundMessage<'_>| push.tells(message, telling);
     // The body a retraction names its key by, lent by the declaration until it is sent.
     let mut named = NamedKeyexpr::empty();
     // The declaration a member must hold to be told `declaration`, and the bytes of both's texts.
@@ -7790,7 +7834,7 @@ fn tell_ends_of<K: ?Sized + DynSink, C: ClockSource + 'static, Abi: EngineCallba
     tx: &GroupTx<K, C>,
 ) -> bool {
     super::replay::tell_group_ends(tables, at, &mut |end| {
-        tell_group(told, tx, end, Telling::Again)
+        tell_group(told, tx, end, &|said| tx.tells(said, Telling::Again))
     })
 }
 
@@ -7808,7 +7852,7 @@ fn tell_held_of<K: ?Sized + DynSink, C: ClockSource + 'static, Abi: EngineCallba
 ) -> bool {
     tell_ends_of(tables, group.0, told, tx)
         && super::replay::tell_group_held(tables, group, &mut |change| {
-            tell_group(told, tx, change, Telling::Again)
+            tell_group(told, tx, change, &|said| tx.tells(said, Telling::Again))
         })
 }
 

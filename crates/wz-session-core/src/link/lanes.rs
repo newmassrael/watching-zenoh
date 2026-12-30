@@ -778,7 +778,7 @@ impl<F: CellFlag> TxLanes<F> {
         }
         #[cfg(feature = "link-loss-count")]
         if let Some(carried) = carried {
-            self.with_book(|book| book.unwritten.add(carried));
+            self.with_book(|book| book.unwritten.add(carried, left));
         }
         Some(left)
     }

@@ -13078,6 +13078,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // R2825 — no link can take it: upstream's `no-link` drop.
             #[cfg(feature = "transport-stats")]
             self.drop_for_no_link(priority, count.class());
+            #[cfg(feature = "link-loss-count")]
+            if self.link.tx.goes_nowhere() {
+                let bytes = crate::tx_buf::encoded_len(message.body);
+                self.link
+                    .tx
+                    .count_never_left(conduit.rides.messages(), bytes as u64);
+                return Ok(Dispatched::Sent);
+            }
             // A link whose writer ended under its session, or whose session ended under the sender:
             // the message is the link's loss, whatever its sender is told.
             #[cfg(feature = "link-loss-count")]

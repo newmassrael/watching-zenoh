@@ -16911,6 +16911,12 @@ trait FaceLinks<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     /// the link's session, else what the row says. Before the loss, which takes the face's facts.
     fn note_link_lost(&mut self, at: usize, told: wz_session_core::link::LinkCause);
 
+    /// Say in the log what the links and the groups that were let go of were answered as sent for and
+    /// never sent, since it was last said: nothing where there is none. The one line a close says of
+    /// it, and each link that ends under a session that stands. The record is kept, not handed on.
+    #[cfg(feature = "link-facts")]
+    fn say_never_left(&mut self);
+
     /// Count a link of the face at `at` lost, and, where the build tells the detail of a loss
     /// (`link-loss-detail`), among those whose peer the session had begun to tell its declarations
     /// where it had (`UpFacts::declared_to`): a link that joined the face is told none of its own,
@@ -17190,6 +17196,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "link-loss-detail"))]
         let _ = at;
         self.engine.links_lost = self.engine.links_lost.saturating_add(1);
+    }
+
+    #[cfg(feature = "link-facts")]
+    #[cold]
+    #[inline(never)]
+    fn say_never_left(&mut self) {
+        #[cfg_attr(not(feature = "group"), allow(unused_mut))]
+        let mut left = self.engine.transport.links.take_never_left();
+        #[cfg(feature = "group")]
+        for group in groups_of(&self.faces).joins() {
+            left.add(group.take_never_left());
+        }
+        let wz_session_core::link::NeverLeft { messages, bytes } = left;
+        if messages != 0 {
+            wz_session_core::diag_warn!(
+                target: wz_session_core::diag::LINK_TARGET,
+                "{messages} messages of {bytes} bytes, taken to be sent, never left: \
+                 their link ended first"
+            );
+        }
     }
 
     fn note_link_lost(&mut self, at: usize, told: wz_session_core::link::LinkCause) {

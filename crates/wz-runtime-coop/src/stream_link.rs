@@ -2400,7 +2400,9 @@ const CLOSE_BEGINS_AT: u64 = 1 << 31;
 
 /// Tell the library's log that a close let go of its link before the link's peer ended its stream,
 /// with what the stream never took. How much of the rest the peer's program had not read, this end
-/// cannot tell.
+/// cannot tell. In a build whose links count what they lose (`link-loss-count`) the link's owner says
+/// it instead, once for all its links and by the number of the messages.
+#[cfg(not(feature = "link-loss-count"))]
 fn tell_peer_unread(unwritten: Unwritten) {
     let Unwritten { frames, bytes } = unwritten;
     wz_session_core::diag_warn!(
@@ -6166,9 +6168,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             LostCause::ClosedHere
         });
         let unwritten = self.discard(&tx);
+        #[cfg(not(feature = "link-loss-count"))]
         if gave_up {
             tell_peer_unread(unwritten);
         }
+        #[cfg(feature = "link-loss-count")]
+        let _ = unwritten;
         state.set_close_due_us(&tx, CLOSE_ENDED);
         CloseTurn::Ended
     }
