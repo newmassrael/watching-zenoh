@@ -210,7 +210,8 @@ const MEMBER_DEFAULTS: Defaults = defaults!(
 ///
 /// `Z_EINVAL` for a member id with a wildcard, as upstream bails
 /// (`zenoh-ext/src/group.rs` @ `Member ID is not allowed to contain wildcards`),
-/// for an info that is not UTF-8, for an unknown liveliness value and for a priority outside 1 to 7.
+/// for an info that is not UTF-8 or that the heap has no room to copy, for an unknown liveliness
+/// value and for a priority outside 1 to 7.
 ///
 /// # Safety
 /// `this_` must be writable; `id` null or a valid loaned keyexpr; `options`
@@ -224,7 +225,7 @@ pub unsafe extern "C" fn wz_capi_c_member_new(
     guarded(|| {
         // Consume the moved info FIRST, so an error below cannot leak it.
         let info = if options.is_null() {
-            None
+            Ok(None)
         } else {
             // SAFETY: the caller's contract.
             unsafe { take_moved_string((*options).info) }
@@ -256,10 +257,10 @@ pub unsafe extern "C" fn wz_capi_c_member_new(
             // SAFETY: the caller's contract.
             unsafe { &*options }
         };
-        let info = match info.map(String::from_utf8) {
-            None => None,
-            Some(Ok(text)) => Some(text),
-            Some(Err(_)) => return Z_EINVAL,
+        let info = match info.map(|text| text.map(String::from_utf8)) {
+            Ok(None) => None,
+            Ok(Some(Ok(text))) => Some(text),
+            Ok(Some(Err(_))) | Err(_) => return Z_EINVAL,
         };
         let liveliness = match opts.liveliness {
             WZ_CAPI_C_MEMBER_LIVELINESS_AUTO => MemberLiveliness::Auto,
