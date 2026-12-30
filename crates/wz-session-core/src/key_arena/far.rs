@@ -228,7 +228,7 @@ impl KeyStore {
     pub(super) fn joined_went(&self, size: u32) {
         if let Some(far) = self.far() {
             // SAFETY: as in `Self::take_joined`, which counted the block.
-            unsafe { (*far.as_ptr()).joined -= size };
+            unsafe { (*far.as_ptr()).joined = (*far.as_ptr()).joined.wrapping_sub(size) };
         }
     }
 
