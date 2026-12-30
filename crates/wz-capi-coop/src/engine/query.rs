@@ -358,9 +358,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ([`FinalHolds::raise`]), the reply lets go of the hold itself. One made under a keep alone
     /// is a turn of its own, under the keep its caller holds for the call, as a kept query's owned
     /// copy holds it until the last of its clones is let go of, so it takes no keep and the Final
-    /// cannot leave before it. A session whose close began answers nothing
-    /// ([`ReplyError::SessionClosed`]), nor one its links ended: [`ReplyError::NoRoom`], as a link
-    /// that is gone; [`ReplyError::NoQuery`] for a row no query of the session holds: one whose Final left, or a
+    /// cannot leave before it. A session whose close began, or that its links ended, answers nothing
+    /// ([`ReplyError::SessionClosed`]); [`ReplyError::NoQuery`] for a row no query of the session holds: one whose Final left, or a
     /// link generation or request id it never answered; [`ReplyError::NoRoom`] for one the program
     /// makes from inside a call into its own transport ([`super::Shut::InCall`]).
     // In the body of the door that calls it, the one of an image: what the door was handed and what
@@ -379,13 +378,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // inside of. The refusal is marked in its query's row, which its digest is read for.
         let shut = self.shut();
         let in_transport = shut.is_some() && self.is_in_program_call();
-        if !in_transport {
-            if self.is_closing() {
-                return Err(ReplyError::SessionClosed);
-            }
-            if shut.is_some() {
-                return Err(ReplyError::NoRoom);
-            }
+        if !in_transport && (shut.is_some() || self.is_closing()) {
+            return Err(ReplyError::SessionClosed);
         }
         #[cfg(feature = "router")]
         if row.generation == super::router_role::ROUTED_QUERY {
@@ -453,11 +447,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// What a reply is answered that came to `refused` outside every call into the program's
-    /// transport: the session's close, where that began meanwhile and took the query's row or its
+    /// transport: the session's end, where that came meanwhile and took the query's row or its
     /// link's room.
     fn unless_closed(&self, refused: ReplyError) -> ReplyError {
         match refused {
-            ReplyError::NoRoom | ReplyError::NoQuery if self.is_closing() => {
+            ReplyError::NoRoom | ReplyError::NoQuery
+                if self.is_closing() || self.shut().is_some() =>
+            {
                 ReplyError::SessionClosed
             }
             refused => refused,
