@@ -2456,7 +2456,7 @@ impl<P: Storage> RemoteTokens<P> {
             .and_then(|row| crate::bounded::KeyBacking::held(&row.keyexpr));
         #[cfg(feature = "session-multicast")]
         if crate::wire_id::entity_sender(id) != 0
-            && !held.is_some_and(crate::key_arena::KeyRef::held_once)
+            && held.and_then(crate::key_arena::KeyRef::tokens) != Some(1)
         {
             if self.0.heard_as(keys, TOKEN, id, resolved) {
                 return DeclareCame::NOTHING;
