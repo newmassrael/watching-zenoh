@@ -3585,6 +3585,37 @@
 "wz-capi-coop:tests::group_congested::owed:::6a6e6738 push" = ""
 "wz-capi-coop:tests::group_congested::owed:::6a6e6738 std" = ""
 
+# What another thread than the one that steps a session sends on its group past a batch
+# (`tests::group_congested::program_wait::held::`), over a transport the program supplies, in a build
+# of one thread and in one of threads: 7 s of tests on one thread.
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d" = "wz-capi-coop|hook|tests::group_congested::program_wait::held::|"
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d -default" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d app-transport" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d face-send-places" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d group" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d link-facts" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d listen" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d liveliness" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d push" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d query" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d queryable" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d std" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::0c31b78d threads" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214" = "wz-capi-coop|hook|tests::group_congested::program_wait::held::|"
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 -default" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 app-transport" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 face-send-places" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 group" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 link-facts" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 listen" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 liveliness" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 push" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 query" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 queryable" = ""
+"wz-capi-coop:tests::group_congested::program_wait::held:::6f04c214 std" = ""
+
 # A droppable put behind one that waits for a full group's room with the group's place held, on two
 # threads, searched (`model`): 8 s.
 "wz-capi-coop:tests::group_congested::turns:::8b62d60a" = "wz-capi-coop|hook|tests::group_congested::turns::|"
@@ -5565,6 +5596,16 @@
 "wz-capi-coop:tests::snapshot::a_snapshot_read_by_owners_:9755d220 query" = ""
 "wz-capi-coop:tests::snapshot::a_snapshot_read_by_owners_:9755d220 queryable" = ""
 "wz-capi-coop:tests::snapshot::a_snapshot_read_by_owners_:9755d220 read-team" = ""
+
+# A snapshot the session's own tokens answer (`liveliness-to-self`) asked on one thread while another
+# reads the peer's answer, under the model checker (`model`): each key handed once.
+"wz-capi-coop:tests::snapshot::searches:::b894f16a" = "wz-capi-coop|lane|tests::snapshot::searches::|"
+"wz-capi-coop:tests::snapshot::searches:::b894f16a listen" = ""
+"wz-capi-coop:tests::snapshot::searches:::b894f16a liveliness-get" = ""
+"wz-capi-coop:tests::snapshot::searches:::b894f16a liveliness-to-self" = ""
+"wz-capi-coop:tests::snapshot::searches:::b894f16a model" = ""
+"wz-capi-coop:tests::snapshot::searches:::b894f16a query" = ""
+"wz-capi-coop:tests::snapshot::searches:::b894f16a queryable" = ""
 
 # A snapshot of a session opened from zenoh's document (`open-plan`), which the document's wait
 # for a current interest ends where no peer has.
