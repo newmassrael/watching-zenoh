@@ -5273,7 +5273,8 @@ mod tests {
         assert!(waits.wake_beside(&core::task::Waker::from(Arc::clone(&written))));
         let writes = || written.0.load(std::sync::atomic::Ordering::SeqCst);
         let links = waits.wake.waker().expect("the waits' wake").clone();
-        let stack = LinkWaits::wake(&waits).expect("the stack's wake").waker;
+        let stack = LinkWaits::wake(&waits).ok().flatten();
+        let stack = stack.expect("the stack's wake").waker;
         links.wake_by_ref();
         links.wake_by_ref();
         stack.wake_by_ref();
