@@ -351,3 +351,52 @@ fn the_admin_space_reports_the_managers_volumes_and_storages() {
         [(format!("{part}/volumes/memory"), volume)]
     );
 }
+
+/// The record of each volume the manager holds stands beside the manager's own, under the volume's
+/// id, with the name of its backend below the manager's, as upstream's node lists the sub-plugins
+/// of a plugin it runs; a volume the document lets go of is listed no more, and a query of one
+/// chunk below `plugins` reaches no sub-plugin, as upstream's does not. Turned red by a manager
+/// that states no volume (`plugins_status`), by a record under the manager's key, or by a name
+/// without the manager's before it.
+#[test]
+fn the_admin_space_lists_the_managers_volumes_beside_it() {
+    let world = world();
+    let session = admin_peer(&world, Some(r#"{ volumes: { v: { backend: "memory" } } }"#));
+    assert_eq!(start(&session), Vec::new());
+    let records = format!("@/{}/peer/plugins", session.zid());
+    let record = |name: &str, id: &str| {
+        (
+            format!("{records}/{id}"),
+            serde_json::json!({
+                "name": name,
+                "id": id,
+                "version": VERSION,
+                "long_version": LONG_VERSION,
+                "path": "__static_lib__",
+                "state": "Started",
+                "report": { "level": "Info" },
+            }),
+        )
+    };
+    let manager = record(STORAGE_MANAGER_PLUGIN, STORAGE_MANAGER_PLUGIN);
+    let memory = record("storage_manager/memory", "memory");
+    let every = format!("{records}/**");
+    assert_eq!(
+        admin(&world, &session, &every),
+        [
+            memory.clone(),
+            manager.clone(),
+            record("storage_manager/memory", "v"),
+        ]
+    );
+    assert_eq!(
+        admin(&world, &session, &format!("{records}/*")),
+        [manager.clone()]
+    );
+
+    session
+        .config()
+        .insert_json5("plugins/storage_manager/volumes", "{}")
+        .expect("the manager lets the volume go");
+    assert_eq!(admin(&world, &session, &every), [memory, manager]);
+}

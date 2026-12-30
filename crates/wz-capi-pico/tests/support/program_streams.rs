@@ -514,7 +514,7 @@ impl Streams {
     }
 
     /// The loan of transport `index`.
-    fn loan(&self, index: usize) -> *const zext_loaned_transport_t {
+    pub(crate) fn loan(&self, index: usize) -> *const zext_loaned_transport_t {
         let owned = self.carried().owned[index] as *const zext_owned_transport_t;
         // SAFETY: a transport the streams made and hold until they are let go of.
         unsafe { zext_transport_loan(owned) }

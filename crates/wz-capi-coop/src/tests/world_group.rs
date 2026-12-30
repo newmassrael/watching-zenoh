@@ -106,12 +106,8 @@ impl GroupTransport for Sender {
 }
 
 impl GroupSocket<SimUdpSocket> for Sender {
-    fn open_link<O: OverGroup<SimUdpSocket>>(
-        self,
-        holds: bool,
-        over: O,
-    ) -> Result<(), LinkOpenError> {
-        self.socket.send_to_group_of(self.group, holds);
+    fn open_link<O: OverGroup<SimUdpSocket>>(self, over: O) -> Result<(), LinkOpenError> {
+        self.socket.send_to_group_of(self.group);
         over.stack(self.socket, self.group)
     }
 }

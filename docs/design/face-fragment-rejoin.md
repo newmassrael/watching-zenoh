@@ -110,6 +110,10 @@ is named.
 - A group's member row holds its own `FaceRejoin`, as zenoh-pico's member entry holds its two
   buffers; the member's read stages through it.
 - No deadline: the pump's due names no chain, and nothing sweeps.
+- The MCU's session of one link (`run_session`, `session_drive::DefaultStage`) stages through it
+  too, over the heap or over the slots of its `reassembly_pool_mcu` table (`ReassemblyArena`). It
+  kept a Router of its own until 2026-12-31, which timed a reliable chain out after 500 ms with
+  nobody told.
 
 **What leaves the off form.** The Router and its lend (`LinkRx`'s `router`, `lend`, `place`;
 `RouterLend`; `DatagramPath::RouterHeld`), the wait for a chain buffer (`FragmentHeld`,

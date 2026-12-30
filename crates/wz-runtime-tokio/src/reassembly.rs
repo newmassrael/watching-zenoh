@@ -23,10 +23,7 @@ use wz_session_core::reassembly_dispatch::ReassemblyDispatcher;
 // Follows `reassembly_config`'s gate, not the module's — same G7 rule, and an
 // import is where that rule is easiest to forget.
 #[cfg(any(feature = "transport-unicast", feature = "transport-multicast"))]
-use wz_session_core::{
-    policy::SessionPolicy,
-    reassembly_dispatch::{FirstAfterGap, PoolOverflow, ReassemblyConfig},
-};
+use wz_session_core::{policy::SessionPolicy, reassembly_dispatch::ReassemblyConfig};
 
 /// Reassembly slot-pool dimensions for the AP tokio host. R311in — sourced
 /// from the SCE-codegen'd AP buffer-pool constants
@@ -107,17 +104,15 @@ pub type TokioReassembly = ReassemblyDispatcher<
 /// [`crate::multicast_glue`] (`transport-multicast`); `reassembly` alone
 /// compiles it with neither, which is dead code under `-D warnings`.
 ///
-/// What a full pool does is the `reassembly-pool-overflow` value of `policy`, the snapshot of the
-/// session whose loop owns the pool, and what a First after a gap does its
-/// `fragment-first-after-gap`.
+/// The rules are those of every participant's Router, read off `policy`, the snapshot of the
+/// session whose loop owns the pool ([`ReassemblyConfig::of_participant`]).
 #[cfg(any(feature = "transport-unicast", feature = "transport-multicast"))]
 pub(crate) fn reassembly_config(policy: &SessionPolicy) -> ReassemblyConfig {
-    ReassemblyConfig::new(
+    ReassemblyConfig::of_participant(
         crate::reassembly_pool_ap::PER_PEER_QUOTA as u16,
         crate::reassembly_pool_ap::REASSEMBLY_TIMEOUT_MS as u64,
+        policy,
     )
-    .with_pool_overflow(PoolOverflow::of_policy(policy.reassembly_pool_overflow()))
-    .with_first_after_gap(FirstAfterGap::of_policy(policy.fragment_first_after_gap()))
 }
 
 #[cfg(all(
@@ -127,11 +122,14 @@ pub(crate) fn reassembly_config(policy: &SessionPolicy) -> ReassemblyConfig {
 mod tests {
     use super::*;
     use wz_session_core::policy::ReassemblyPoolOverflow;
+    use wz_session_core::reassembly_dispatch::{FirstAfterGap, PoolOverflow};
 
     /// The AP config takes its quota from the AP buffer-pool constants and
     /// what a full pool does from the snapshot it is handed, not from the
     /// build's value nor from the constructor's default: every value the
-    /// build's domain allows is selected and comes back out.
+    /// build's domain allows is selected and comes back out. Under each, no
+    /// time ends a reliable chain. Turned red by a config made as a passive
+    /// reader's is (`ReassemblyConfig::new`).
     #[test]
     fn the_ap_pool_overflow_is_the_snapshots_policy() {
         for value in [
@@ -149,6 +147,7 @@ mod tests {
                 crate::reassembly_pool_ap::PER_PEER_QUOTA as u16
             );
             assert_eq!(cfg.pool_overflow, PoolOverflow::of_policy(value));
+            assert!(cfg.untimed_reliable, "{value:?}");
         }
     }
 

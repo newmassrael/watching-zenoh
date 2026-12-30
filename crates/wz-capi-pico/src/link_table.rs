@@ -190,7 +190,7 @@ impl LinkSets {
     }
 
     /// The sets the table numbers, set `n` at row `n - 1`.
-    fn rows(&self) -> &[zext_link_set_t] {
+    pub(crate) fn rows(&self) -> &[zext_link_set_t] {
         match self {
             Self::Lent { sets, count } => lent(*sets, *count),
             #[cfg(feature = "config-document")]

@@ -1101,6 +1101,93 @@ fn a_reply_made_inside_the_transports_own_send_is_refused() {
     }
 }
 
+/// A reply to the session's own get refused inside its transport's own send, and made again with its
+/// payload a buffer of shared memory its maker gives, leaves the answer whole: the get is handed it and
+/// told of no cut. CONTROL: another reply given in its place, behind which the get is told that its
+/// answer was cut. Turned red by a reply given whose row is not told that it went, or is told of one
+/// read once the buffer was gone (`Session::give_own_get`).
+#[cfg(all(feature = "local-queryable", feature = "transport-shm"))]
+#[test]
+fn a_reply_refused_inside_a_send_and_given_again_leaves_its_own_get_whole() {
+    use wz_capi_port::{GetOf, GetOrder, ListenerAsk, QueryRow, QueryableSink, ReplyCallback};
+    use wz_session_core::query_mode::ConsolidationMode;
+    use wz_session_core::query_options::QueryOptions;
+    use wz_session_core::query_sink::{AnswerParts, ReplyError, ReplyFrom};
+    use wz_session_core::reply_sink::ReplyRef;
+    use wz_shm_host::shm_buffer::IssuedBuffer;
+
+    // The reply given once the send returned, and the first bytes of what the get is handed, in the
+    // order of the alphabet: an Err's are "the answer was cut short".
+    let cases: [(&[u8], &[u8]); 2] = [(b"inside", b"i"), (b"after", b"at")];
+    for (given, heard) in cases {
+        let policy = super::delivering_locally(&client_config());
+        let world = World::new(1, client_config().limits, policy, true);
+        let engine = &world.subject.engine;
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+        let slot = Arc::clone(&kept);
+        let session = EngineHold::downgrade(engine);
+        engine
+            .declare_entity_on_wire(
+                KEY,
+                WireKey::literal(),
+                None,
+                ListenerAsk::queryable(
+                    Locality::SessionLocal,
+                    false,
+                    false,
+                    QueryableSink::shared(move |_, row, _| {
+                        let engine = session.upgrade().expect("the session answering its query");
+                        *slot.lock().unwrap() =
+                            engine.keep_query(row).expect("room to keep the query");
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        world.settles("the declaration to be told", |_| true);
+        let replies: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let handed = Arc::clone(&replies);
+        let opts = QueryOptions::get()
+            .with_consolidation(ConsolidationMode::None)
+            .with_allowed_destination(Locality::SessionLocal);
+        let issued = engine.issue_get(
+            &GetOrder::plain(KEY, &WireKey::literal(), GetOf::Query(opts.ask())),
+            None,
+            ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                let first = reply.payload.to_vec().first().copied();
+                handed.lock().unwrap().push(first.unwrap_or(0));
+            }),
+        );
+        assert_eq!(issued, Ok(1), "the get is asked of the session itself");
+        let row = kept.lock().unwrap().take().expect("the kept query");
+
+        let said: Arc<Mutex<Option<Result<(), ReplyError>>>> = Arc::default();
+        let into = Arc::clone(&said);
+        let session = EngineHold::downgrade(engine);
+        world.net.calls_inside(SUBJECT, move || {
+            let engine = session.upgrade().expect("the session that sends");
+            *into.lock().unwrap() = Some(answers(&engine, row, b"inside"));
+        });
+        world.subject.put(b"put");
+        let refused = said.lock().unwrap().take();
+        assert_eq!(refused, Some(Err(ReplyError::NoRoom)), "inside the send");
+
+        let mut buffer = IssuedBuffer::alloc(given.len()).expect("the host gives a buffer");
+        buffer.write(given);
+        let from = ReplyFrom {
+            buffer: Some(IssuedBuffer::into_send_handle(Arc::new(buffer))),
+            ..ReplyFrom::default()
+        };
+        let answer = AnswerParts::keyed(KEY, b"");
+        let told = engine.reply_query(row, KEY, &(&answer).into(), from);
+        assert_eq!(told, Ok(()));
+        engine.release_query(row);
+        world.settles("the get to end", |_| Arc::strong_count(&replies) == 1);
+        let mut told = replies.lock().unwrap().clone();
+        told.sort_unstable();
+        assert_eq!(told, heard, "{given:?}");
+    }
+}
+
 /// A reply of a session its program steps waits for no room, made in the callback of its query or outside
 /// every callback: only the program's own steps make the room, so it is refused at once and the program
 /// goes on. The CONTROL is that the link took no write. Turned red by a wait that does not ask who drives

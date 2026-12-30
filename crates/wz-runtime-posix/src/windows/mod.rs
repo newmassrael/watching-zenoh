@@ -439,11 +439,9 @@ pub(crate) fn set_flag(socket: winsock::SOCKET, level: i32, name: i32) -> Result
     set_option(socket, level, name, &1_i32)
 }
 
-/// Make `socket` non-blocking or blocking (`ioctlsocket(FIONBIO)`): the code when the system
-/// refuses. A connection a non-blocking listener hands over is non-blocking on Windows, and is
-/// made blocking here, as a dialled one is.
-pub(crate) fn set_nonblocking(socket: winsock::SOCKET, on: bool) -> Result<(), i32> {
-    let mut mode = u32::from(on);
+/// Make `socket` non-blocking (`ioctlsocket(FIONBIO)`): the code when the system refuses.
+pub(crate) fn set_nonblocking(socket: winsock::SOCKET) -> Result<(), i32> {
+    let mut mode = 1_u32;
     // SAFETY: `mode` is a live `u32` the call reads.
     if unsafe { winsock::ioctlsocket(socket, winsock::FIONBIO, &mut mode) } != 0 {
         return Err(last_error());

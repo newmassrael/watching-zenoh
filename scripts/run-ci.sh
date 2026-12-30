@@ -659,6 +659,15 @@ UNREAD_LAYERS=()
 DECLINE_READ_OFF=""
 _runci_ts() { date +'%Y-%m-%dT%H:%M:%S%z'; }
 
+# The tier a sharded lane's times are said on (`scripts/lib/lane_times.py`), on a hosted runner, whose jobs those
+# times count; nothing on any other machine, whose times no record takes.
+_runci_timed_tier() {
+    [[ "${GITHUB_ACTIONS:-}" == true ]] || return 0
+    # shellcheck source=scripts/lib/host-tier.sh
+    source scripts/lib/host-tier.sh
+    wz_host_tier
+}
+
 # ─── resume checkpoint (--resume) ──────────────────────────────────
 # A fingerprint-gated per-layer pass ledger so a killed/failed sweep can be
 # re-run with --resume and SKIP the layers that already passed on the IDENTICAL
@@ -6174,6 +6183,8 @@ layer_c0_test_discipline() {
     # The census shards' plan: a partition of the members dealt by measured cost.
     # The selftest holds the partition property and reads the committed weights.
     _runci_leg census_shard_plan.selftest -- bash scripts/wz-verify.sh census_shard_plan --selftest
+    # What a sharded lane says of its time, and the count of jobs that gives.
+    _runci_leg lane_times.selftest -- python3 scripts/lib/lane_times.py --selftest
     # A sharded job's matrix lists exactly the shards its count names: a shard dropped from the
     # list leaves every job green and its part of the work run by nobody.
     _runci_leg shard_matrix_binding.selftest -- bash scripts/wz-verify.sh shard_matrix_binding --selftest
@@ -15577,8 +15588,8 @@ layer_c1n_mcu_session_acceptor() {
     # separate binaries (lwIP's process-global NO_SYS single-init holds per
     # file) covering the three reassembly outcomes — host_acceptor_reassembly_e2e
     # drives a chain through ingest -> reassemble -> dispatch (completion);
-    # host_acceptor_reassembly_timeout_e2e stalls the chain + advances the
-    # OffsetClock past its deadline so the sweep evicts it (timeout); and
+    # host_acceptor_reassembly_timeout_e2e stalls the sender between the two
+    # fragments past the reassembly window and the message is rejoined; and
     # host_acceptor_reassembly_ooo_e2e sends a non-consecutive fragment so the
     # strict-in-order ingest aborts the chain (drop). The WholeFrame test still
     # passes with the pool linked in. clippy both configs so the reassembly
@@ -15847,20 +15858,23 @@ print(*(p["name"] for p in json.load(sys.stdin)["packages"] if any(t["test"] for
 # so that command is refused by design and is no gate.
 #
 # Hosted CI runs it in shards (`WZ_ALLFEAT_SHARD` of `WZ_ALLFEAT_SHARDS`),
-# balanced by the seconds `scripts/lib/allfeat_clippy_costs.txt` records
-# (`tools/wz-verify/wz-verify/src/gates/allfeat_clippy_plan.rs`); unsharded, a local run, it runs every
-# configuration. Every failing configuration is listed before the lane fails, so
-# one run names all of them, and each configuration's seconds are printed in the
-# cost table's row form.
+# dealt as the units of every sharded lane are (`census_shard_plan`), by the
+# seconds of the file `WZ_ALLFEAT_SECONDS` names (`test_sets.py --timed C1bf`:
+# read here from the tree, each filing of a time would run the lane again);
+# unsharded, a local run, it runs every configuration. Every failing
+# configuration is listed before the lane fails, so one run names all of them,
+# and each configuration's seconds are printed as it ends, on a hosted runner as
+# the line the lane's record of times is filed from (`lane_times.py`).
 #
 # On the leg ledger: the two selftests are independent gates (the feature-set
-# reader and the shard planner), so a red in the first must not hide the
-# second. The plan leans on the planner's selftest, and the clippy sweep on the
+# reader and the lister of configurations), so a red in the first must not hide the
+# second. The plan leans on the lister's selftest, and the clippy sweep on the
 # plan and on the reader's selftest, because the configurations it clippies are
 # the sets that reader returns.
 layer_c1bf_cargo_clippy_all_features() {
     local shards="${WZ_ALLFEAT_SHARDS:-1}" shard="${WZ_ALLFEAT_SHARD:-0}"
-    local plan=""
+    local plan="" tier seconds="${WZ_ALLFEAT_SECONDS:-/dev/null}"
+    tier="$(_runci_timed_tier)"
     _c1bf_plan() {
         local members
         members="$(_c1bz_members)"
@@ -15868,13 +15882,34 @@ layer_c1bf_cargo_clippy_all_features() {
             echo "  C1bf FAIL: cargo metadata listed no workspace member"
             return 1
         fi
-        plan="$(bash scripts/wz-verify.sh allfeat_clippy_plan plan --shard "$shard" --shards "$shards")" || {
-            echo "  C1bf FAIL: no plan for shard $shard of $shards (the line above says why)"
+        plan="$(bash scripts/wz-verify.sh allfeat_clippy_plan plan)" || {
+            echo "  C1bf FAIL: no plan of the configurations (the line above says why)"
             return 1
         }
+        [[ "$shards" != 1 ]] || return 0
+        local crate label args_line keys="" mine="" dealt
+        local -A held=()
+        while read -r crate label args_line; do
+            [[ -n "$crate" ]] && keys+="$crate/$label"$'\n'
+        done <<<"$plan"
+        dealt="$(bash scripts/wz-verify.sh census_shard_plan --weights "$seconds" --shards "$shards" \
+            --shard "$shard" <<<"$keys")" || {
+            echo "  C1bf FAIL: shard $shard of $shards was not dealt (the line above says why)"
+            return 1
+        }
+        while read -r label; do
+            [[ -n "$label" ]] && held["$label"]=1
+        done <<<"$dealt"
+        while read -r crate label args_line; do
+            [[ -n "$crate" && -n "${held["$crate/$label"]:-}" ]] && mine+="$crate $label $args_line"$'\n'
+        done <<<"$plan"
+        plan="$mine"
+        if [[ -n "$tier" ]]; then
+            python3 scripts/lib/lane_times.py --plan C1bf --tier "$tier" --seconds "$seconds" <<<"$keys" || return 1
+        fi
     }
     _c1bf_clippy() {
-        local crate label args_line started ran=0 standins
+        local crate label args_line started failed ran=0 standins
         local -a args failed_sets=() zephyr_values=()
         # A Zephyr image's configuration (`wz-capi-pico`'s `zephyr` set) reads values `west
         # build` passes from Kconfig, a tick rate among them, and is clippied with the stand-ins
@@ -15891,6 +15926,7 @@ layer_c1bf_cargo_clippy_all_features() {
             [[ -n "$crate" ]] || continue
             read -r -a args <<<"$args_line"
             started=$SECONDS
+            failed=${#failed_sets[@]}
             if [[ "$label" == consumer-* ]]; then
                 # A shape a consumer builds the crate in is built and linked as it builds it: its
                 # profile and features, alone. A clippy links nothing.
@@ -15905,7 +15941,11 @@ layer_c1bf_cargo_clippy_all_features() {
                     failed_sets+=("$crate ($label)")
                 fi
             fi
-            echo "  C1bf cost: $crate $label $((SECONDS - started))"
+            echo "  C1bf: $crate $label ran in $((SECONDS - started)) s"
+            # One that fails stops early, and its time says nothing of its weight.
+            if [[ -n "$tier" && ${#failed_sets[@]} -eq $failed ]]; then
+                echo "test-sets timed: C1bf $tier $crate/$label $(date -u +%Y-%m-%dT%H:%M:%SZ) $((SECONDS - started))"
+            fi
             ran=$((ran + 1))
         done <<<"$plan"
         if [[ $ran -eq 0 ]]; then
@@ -17073,8 +17113,8 @@ _c1bz_doc_errors() {
 # rising direction, and a job after them settles the shards' files together. `WZ_C1BZ_ONLY`
 # narrows it to those crates, as it narrows C1bz, and a narrowed run cannot settle either.
 layer_c1bzr_reduced_docs_resolve() {
-    local shards="${WZ_DOCS_SHARDS:-1}" shard="${WZ_DOCS_SHARD:-0}" part="${WZ_C1BZR_PART:-}" out
-    local -a only=()
+    local shards="${WZ_DOCS_SHARDS:-1}" shard="${WZ_DOCS_SHARD:-0}" part="${WZ_C1BZR_PART:-}" out tier
+    local -a only=() timed=()
     _c1bz_check_subset || return 1
     # A part (`runci_plan.py`, `<crate>.<feature>`) documents the crate's configurations that give
     # the feature up and judges the rising direction. Its key reads the crate's closure and only the
@@ -17092,6 +17132,12 @@ layer_c1bzr_reduced_docs_resolve() {
         return
     fi
     [[ -n "${WZ_C1BZ_ONLY:-}" ]] && only=(--only "$WZ_C1BZ_ONLY")
+    # The seconds the shards are cut by are the file `WZ_DOCS_SECONDS` names (`test_sets.py --timed
+    # C1bzr`): the record moves with every run that files a time, and read here from the tree each
+    # filing would run the lane again.
+    [[ -n "${WZ_DOCS_SECONDS:-}" ]] && timed+=(--seconds "$WZ_DOCS_SECONDS")
+    tier="$(_runci_timed_tier)"
+    [[ -n "$tier" ]] && timed+=(--timed-tier "$tier")
     mkdir -p "$WZ_ARTIFACTS/target/c1bzr" || return 1
     out="$WZ_ARTIFACTS/target/c1bzr/shard-$shard.json"
     # A leg ledger (open-debt item 938): the two selftests are independent, and
@@ -17104,7 +17150,7 @@ layer_c1bzr_reduced_docs_resolve() {
     # stays for it; the settling is the port's.
     _runci_leg reduced_docs_gate.measure --after doc_feature_sets.selftest,reduced_docs_gate.selftest -- \
         python3 scripts/lib/reduced_docs_gate.py measure --out "$out" \
-        --shard "$shard" --shards "$shards" "${only[@]}"
+        --shard "$shard" --shards "$shards" "${timed[@]}" "${only[@]}"
     if [[ "$shards" == 1 && ${#only[@]} -eq 0 ]]; then
         _runci_leg reduced_docs_gate.settle --after reduced_docs_gate.measure -- \
             bash scripts/wz-verify.sh reduced_docs_gate settle "$out"
@@ -20039,13 +20085,21 @@ layer_e_ap_demo_round_trip() {
         _pico_fixture_lacks "Layer E" || return 1
         return 0
     fi
-    # A LEG LEDGER. The lane has three halves that read nothing of each other: the tokio
-    # engine's builds and its sweep, the defconfig's resolution, and the cooperative engine's
-    # builds and its sweep. Each step used to stop the lane at its first red, so a defect in one
-    # half hid every defect after it: from 2026-11-26 to 11-30 four reds surfaced one at a time,
-    # each only once the one before it was repaid (the defconfig comparison, a second panic
-    # handler, a missing clang, a wildcard subscriber held to an extension). Each leg now runs
-    # whatever its siblings did, and skips only when a leg whose output it reads did not pass.
+    # TWO HALVES that read nothing of each other, each a hosted job (`WZ_E_PART`), so that a job
+    # builds what its own tests read: `demo`, the wz binaries and the tests that drive them against
+    # zenoh-pico's programs, and `library`, wz's builds of the pico C library, the programs linked
+    # to them and the defconfig they are configured by. Which test is whose is derived from what its
+    # module calls (`layer_e_oracle_scope_gate.py`, `LIBRARY_NAMES`), so a new test names no half.
+    local part="${WZ_E_PART:-all}"
+    case "$part" in
+        all | demo | library) ;;
+        *)
+            echo "  E FAIL: WZ_E_PART=$part is none of all, demo, library" >&2
+            return 1
+            ;;
+    esac
+    # A LEG LEDGER: each leg runs whatever its siblings did, and skips only when a leg whose output
+    # it reads did not pass, so a red of one half never hides one of the other.
     _runci_legs_open E || return 1
     _e_build_wz_binaries() {
         # The demo every test of the sweep that spawns one names (`wz_ap_demo_binary_with`), made
@@ -20318,9 +20372,17 @@ layer_e_ap_demo_round_trip() {
         # refuses a family it selects none of, and the sweep must pass exactly that many, so a
         # renamed form or a feature that compiles the forms out is a failure and not a smaller pass.
         # libtest names each test it runs only when it is not quiet, so the sweep is not.
-        local coop_legs out coop_ran
-        coop_legs="$(python3 scripts/lib/layer_e_oracle_scope_gate.py --selected coop_engine)" || return 1
-        out="$(_runci_guarded_test "E the cooperative sweep" cargo test -p wz-integration-tests --no-fail-fast -- --ignored \
+        # The one sweep of both halves: the library's runs the modules the gate names, the demo's
+        # every module but those, both under the one `--skip` list.
+        local half="$1" label="$2" modules module coop_legs out coop_ran
+        local -a of_half=()
+        modules="$(python3 scripts/lib/layer_e_oracle_scope_gate.py --library-modules)" || return 1
+        while read -r module; do
+            [[ "$half" == library ]] || of_half+=(--skip)
+            of_half+=("$module")
+        done <<<"$modules"
+        coop_legs="$(python3 scripts/lib/layer_e_oracle_scope_gate.py --selected coop_engine --half "$half")" || return 1
+        out="$(_runci_guarded_test "$label" cargo test -p wz-integration-tests --no-fail-fast -- --ignored "${of_half[@]}" \
             --skip wz_e2e_ --skip multicast --skip zenohd --skip wz_router --skip wz_peer \
             --skip wz_storage_host --skip zenoh_ext --skip inert --skip apfull \
             --skip wz_plugin --skip capi_c --skip analyzer --skip zenoh_zget \
@@ -20332,7 +20394,7 @@ layer_e_ap_demo_round_trip() {
             --skip every_library_ --skip one_call_builds_every_upper_tester 2>&1 | tee /dev/stderr)" || return 1
         coop_ran="$(awk '/^test [^ ]*coop_engine[^ ]* \.\.\. ok$/ { n++ } END { print n + 0 }' <<<"$out")"
         if [[ "$coop_ran" != "$coop_legs" ]]; then
-            echo "  E FAIL: the sweep passed ${coop_ran} cooperative form(s) of a leg, and the gate that reads its --skip list derives ${coop_legs}"
+            echo "  E FAIL: the sweep of the $half half passed ${coop_ran} cooperative form(s) of a leg, and the gate that reads its --skip list derives ${coop_legs}"
             return 1
         fi
     }
@@ -20393,13 +20455,18 @@ layer_e_ap_demo_round_trip() {
     # here, as Layer C1st does (the script is idempotent and hash-pinned): it lives in the
     # checkout's target/, so a checkout the lane runs in for the first time (a build machine's
     # slot) has none, and the lane failed there before it built anything.
-    _runci_leg kconfiglib -- bash scripts/provision-kconfiglib.sh >/dev/null
-    _runci_leg wz-binaries -- _e_build_wz_binaries
-    _runci_leg coop-reference --after kconfiglib -- pico_build_coop_reference
-    _runci_leg defconfig --after kconfiglib -- _e_defconfig_is_the_default_arm
-    _runci_leg coop-arms --after kconfiglib -- _e_build_coop_arms
-    _runci_leg sweep --after wz-binaries,coop-reference,coop-arms -- _e_sweep
-    _runci_leg coop-sweep --after coop-reference,coop-arms -- _e_coop_sweep
+    if [[ "$part" != library ]]; then
+        _runci_leg wz-binaries -- _e_build_wz_binaries
+        _runci_leg sweep --after wz-binaries -- _e_sweep demo "E the cooperative sweep"
+    fi
+    if [[ "$part" != demo ]]; then
+        _runci_leg kconfiglib -- bash scripts/provision-kconfiglib.sh >/dev/null
+        _runci_leg coop-reference --after kconfiglib -- pico_build_coop_reference
+        _runci_leg defconfig --after kconfiglib -- _e_defconfig_is_the_default_arm
+        _runci_leg coop-arms --after kconfiglib -- _e_build_coop_arms
+        _runci_leg library-sweep --after coop-reference,coop-arms -- _e_sweep library "E the pico library sweep"
+        _runci_leg coop-sweep --after coop-reference,coop-arms -- _e_coop_sweep
+    fi
     _runci_legs_close
 }
 
@@ -20818,7 +20885,7 @@ _layer_g_target() {
     # CoopReassembly + mcu_reassembly() over the SCE buffer-pool SSOT
     # reassembly_pool_mcu.scxml) cross-compiles no_std + no-alloc on
     # every Phase W target. The bottom-up MCU consumer of the
-    # ReassemblyDispatcher that G.8 only build-checked at the
+    # ReassemblyDispatcher, a group's, that G.8 only build-checked at the
     # session-core layer; the ~22 KiB no_std dispatcher (vendor/sce
     # 4ec1aa642 metadata elision + fragment.chunk payload-field
     # removal) is SRAM-resident. No alloc: the seam stages into inline
@@ -22306,12 +22373,9 @@ layer_msr_measurements() {
 # deterministic FSM + encode/decode logic is covered without a socket
 # by Layer C1i's `scouting_glue` unit tests, so disabling Layer M loses
 # no logic coverage, only the real-socket transport leg.
-# A1c adds the `multicast_pubsub_loopback` two-node pub/sub e2e (a
-# publisher node's JOIN + framed Push reach a group-joined subscriber
-# node's registry over a real socket); its deterministic logic twin is
-# the C1q `multicast_glue` unit suite. R311ko widens that invocation
-# with transport-fragmentation for the oversize-put e2e (publisher
-# fragments at the group batch budget, subscriber reassembles).
+# `multicast_pubsub_loopback` is a router's face on a group and the memberships the group's
+# driver installs; what a group's members say to each other is Layer C1ax's and the engine's
+# `tests::group::` legs'.
 layer_m_scouting_multicast() {
     _runci_fixture_unless_named zenohd WZ_ZENOHD_BIN || return 1
     _runci_fixture zenoh-pico || return 1
@@ -22468,15 +22532,6 @@ PY
     _runci_leg multicast-pubsub-loopback -- _runci_guarded_test "M multicast-pubsub-loopback" cargo test -p wz-runtime-tokio \
         --features transport-multicast,transport-fragmentation \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
-    # `transport/multicast/compression/enabled` — a group whose members both carry
-    # their datagrams as batches: the beacon admits, a compressible publish is read
-    # back whole. The case is `transport-compression`-gated, which the build above
-    # does not select, so it has a line of its own.
-    wz_test_args wz-runtime-tokio multicast_pubsub_loopback compressing_group
-    _runci_leg compressing-group -- _runci_guarded_test "M compressing group" \
-        cargo test -p wz-runtime-tokio \
-        --features transport-multicast,transport-compression \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     # R2850 (open-debt item 821) — a router's GROUP face is one member: its
     # beacons and forwarded frames leave from one source address, its send
     # socket, and the same face reads what a member publishes. The face is
@@ -22507,21 +22562,6 @@ PY
         cargo test -p wz-runtime-tokio \
         --features transport-multicast,transport-fragmentation,routing-accept,resource-snapshot \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
-    # R311y232/y234 — the transport-qos ARM of the multicast e2e (BOTH qos tests, the
-    # `qos` filter): the POSITIVE arm (both-is_qos group, a direct
-    # TokioMulticastSession::publish_qos prioritized publish delivers -- the composed
-    # real-socket path + live publish_qos driver) AND the y234 NEGATIVE DISCRIMINATOR
-    # (a qos publisher meets a non-qos subscriber, which REFUSES the qos JOIN -> no
-    # admit, no delivery -- the config that actually exercises the is_qos wire gate).
-    # Separate invocation because the default set omits transport-qos; runs in THIS
-    # isolated (opt-in) multicast lane so it never contends for the multicast route
-    # under load (the --ignored no-flaky discipline). The deterministic per-priority
-    # band-survival proof runs unconditionally in default CI via C1bc's group_tx band leg.
-    wz_test_args wz-runtime-tokio multicast_pubsub_loopback qos
-    _runci_leg multicast-pubsub-loopback.qos -- _runci_guarded_test "M multicast-pubsub-loopback.qos" cargo test -p wz-runtime-tokio \
-        --features transport-multicast,transport-qos \
-        "${WZ_TEST_ARGS[@]}" \
-        -- --ignored --quiet
     # R311y454 — the `locator-iface` MULTICAST honor arm (IP_MULTICAST_IF on the
     # sender + imr_interface on the join). Its own invocation because the multicast
     # honor needs the `locator-iface` feature, which the sets above omit: without it
@@ -30228,16 +30268,19 @@ layer_vmiri_interpreter() {
         ;;
     esac
     # A hosted matrix splits the lane by an index and a count (`WZ_VMIRI_SHARD` of
-    # `WZ_VMIRI_SHARDS`, held to the matrix by `shard_matrix_binding`): the parts at the positions
-    # `miri_units.py --shard` deals it, so the shards of one count run every part once.
+    # `WZ_VMIRI_SHARDS`, held to the matrix by `shard_matrix_binding`): the parts `miri_units.py
+    # --shard` deals it by the seconds of the file `WZ_VMIRI_SECONDS` names (`test_sets.py --timed
+    # Vmiri`), so the shards of one count run every part once.
     local -a shard_units=()
+    local tier=""
     if [[ -n "${WZ_VMIRI_SHARD:-}${WZ_VMIRI_SHARDS:-}" ]]; then
         if [[ -z "${WZ_VMIRI_SHARD:-}" || -z "${WZ_VMIRI_SHARDS:-}" ]]; then
             echo "  Layer Vmiri FAIL: WZ_VMIRI_SHARD and WZ_VMIRI_SHARDS name a shard together, and only one is set" >&2
             return 1
         fi
-        local dealt shard_part
-        if ! dealt="$(python3 scripts/lib/miri_units.py --parts miri --shard "$WZ_VMIRI_SHARD/$WZ_VMIRI_SHARDS")"; then
+        local dealt shard_part times="${WZ_VMIRI_SECONDS:-}"
+        if ! dealt="$(python3 scripts/lib/miri_units.py --parts miri --shard "$WZ_VMIRI_SHARD/$WZ_VMIRI_SHARDS" \
+            ${times:+--seconds "$times"})"; then
             echo "  Layer Vmiri FAIL: shard $WZ_VMIRI_SHARD of $WZ_VMIRI_SHARDS was not dealt (python3 scripts/lib/miri_units.py --parts miri --shard)" >&2
             return 1
         fi
@@ -30246,10 +30289,17 @@ layer_vmiri_interpreter() {
                 shard_units+=("${shard_part%%.*}/${shard_part#*.}")
             fi
         done <<<"$dealt"
+        tier="$(_runci_timed_tier)"
+        if [[ -n "$tier" && -n "$times" ]]; then
+            local parts
+            parts="$(python3 scripts/lib/miri_units.py --parts miri)" || return 1
+            python3 scripts/lib/lane_times.py --plan Vmiri --tier "$tier" --seconds "$times" <<<"$parts" || return 1
+        fi
     fi
     _runci_legs_open Vmiri || return 1
     _runci_leg miri_units.selftest -- python3 scripts/lib/miri_units.py --selftest
-    _runci_leg interpret --after miri_units.selftest -- bash scripts/verify-miri.sh ${shard_units[@]+"${shard_units[@]}"}
+    _runci_leg interpret --after miri_units.selftest -- env WZ_VERIFY_TIMED="${tier:+Vmiri $tier}" \
+        bash scripts/verify-miri.sh ${shard_units[@]+"${shard_units[@]}"}
     _runci_legs_close
 }
 

@@ -31,8 +31,9 @@ WHAT EACH ACTION WRITES, read here from the code that writes it and never typed 
       (capi_headers.py).
   python3 -I scripts/lib/test_sets.py --file-pending <dir>
       each layer's record and its timing rows (test_sets.RECORD_DIR, test_sets.TIMES_DIR), the
-      census's count of jobs those timings derive (test_sets.SHARDS_DIR) and the pending files it
-      folds in and deletes (<dir>, its GONE_DIR and its times).
+      pending files it folds in and deletes (<dir>, its GONE_DIR and its times).
+  python3 -I scripts/lib/test_sets.py --shards --write
+      the count of jobs of each lane those timings count (test_sets.COUNTED).
   python3 -I scripts/lib/size_register_gate.py --file-landed
       the rows of the size steps that landed (size_register_gate.LANDED), whole, and the pending
       records it files and deletes (size_register_gate.PENDING, `*.toml`).
@@ -180,7 +181,7 @@ SEGMENT = "ledger/segment-*.json"
 FILE_ROUND_RUN = "bash scripts/file-round.sh"
 ABI_FILE_RUN = "bash scripts/abi-file.sh"
 TEST_SETS_RUN = re.compile(r"python3 -I scripts/lib/test_sets\.py --file-pending (\S+)")
-CENSUS_COUNT_RUN = test_sets.COUNT_RUN
+LANE_SHARDS_RUN = test_sets.COUNT_RUN
 FEATURE_MODELS_RUN = sce_feature_model.WRITE_RUN
 SIZE_VIEW_RUN = size_register_gate.WRITE_VIEW_RUN
 SIZE_FILE_RUN = size_register_gate.FILE_LANDED_RUN
@@ -335,8 +336,8 @@ def writes_of(run: str, read: Read, generated: Generated | None = None, locks: L
         return abi_file_writes(read(Path("scripts/abi-file.sh")), read)
     if TEST_SETS_RUN.fullmatch(run.strip()):
         return test_sets_writes(run)
-    if run.strip() == CENSUS_COUNT_RUN:
-        return writes([(f"{rel(test_sets.SHARDS_DIR)}/{test_sets.CENSUS_LAYER}.txt", WHOLE)])
+    if run.strip() == LANE_SHARDS_RUN:
+        return writes([(lane.path, WHOLE) for lane in test_sets.COUNTED])
     if run.strip() == FEATURE_MODELS_RUN:
         return writes([(path, WHOLE) for path in sce_feature_model.MODELS.values()])
     if run.strip() == SIZE_VIEW_RUN:
@@ -829,8 +830,7 @@ def selftest() -> int:
            minimal(["d/*.json", "d/r.toml", "d/a.json"]) == ["d/*.json", "d/r.toml"])
 
     run = "python3 -I scripts/lib/test_sets.py --file-pending deploy/test-sets/pending"
-    expect("the test records' filing writes the records, their timings, the census's count and the "
-           "pending files",
+    expect("the test records' filing writes the records, their timings and the pending files",
            sorted(test_sets_writes(run)) == sorted(["deploy/test-sets/*.txt", "deploy/test-sets/times/*.txt",
                                             "deploy/test-sets/pending/*.txt",
                                             "deploy/test-sets/pending/gone/*.txt",
@@ -906,12 +906,14 @@ def selftest() -> int:
     built = sorted(name for name, action in tree_decl["actions"].items() if action.get("run") in CARGO_RUNS)
     expect("the tree's action that builds the xtask is read as such", len(built) == len(CARGO_RUNS), built)
     count = [tree_decl["actions"][name] for name in tree_decl["land"]["derive"]
-             if tree_decl["actions"][name].get("run", "").strip() == CENSUS_COUNT_RUN]
+             if tree_decl["actions"][name].get("run", "").strip() == LANE_SHARDS_RUN]
     # Red if a landing that adds a leg and nothing pending leaves the census's count behind: bx calls a
-    # derive for a candidate that moves one of its inputs, and `when` would leave it out again.
-    expect("the landing derives the census's count from the legs, a pending file or none",
+    # derive for a candidate that moves one of its inputs, and `when` would leave it out again. Red if a
+    # counted lane's record moves and its count is not derived.
+    expect("the landing derives each lane's count from the legs, the records, a pending file or none",
            len(count) == 1 and "when" not in count[0] and {test_sets.LEGS_TABLE, test_sets.CENSUS_WEIGHTS}
-           <= set(count[0]["inputs"]), count)
+           <= set(count[0]["inputs"]) and all(any(covers(pattern, lane.times) for pattern in count[0]["inputs"])
+                                              for lane in test_sets.COUNTED), count)
     modelled = [tree_decl["actions"][name] for name in tree_decl["land"]["derive"]
                 if tree_decl["actions"][name].get("run", "").strip() == FEATURE_MODELS_RUN]
     # Red if a crate joins MODELS and the action, which then ends for want of its manifest, is not told.

@@ -2664,7 +2664,7 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
         handed
     }
 
-    #[cfg(feature = "log")]
+    #[cfg(wz_tells_undecoded)]
     fn leave_undecoded(&mut self, undecoded: crate::dropped::Undecoded) {
         self.each.leave_undecoded(undecoded);
     }
@@ -2851,7 +2851,7 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
         self.each.read_alone(wire);
     }
 
-    #[cfg(feature = "log")]
+    #[cfg(wz_tells_undecoded)]
     fn leave_undecoded(&mut self, undecoded: crate::dropped::Undecoded) {
         self.each.leave_undecoded(undecoded);
     }
@@ -3061,9 +3061,10 @@ pub(crate) trait EachRecord<'f> {
     /// The Push just handed is `wire` ([`Self::asks_known`]).
     fn read_alone(&mut self, _wire: &[u8]) {}
 
-    /// The walk found `undecoded`, a message of a kind the build reads nothing of, and passed
-    /// over it and the rest of the payload, which it then hands as [`WalkedRecord::Skipped`].
-    #[cfg(feature = "log")]
+    /// The walk found `undecoded`, a message it does not read, and leaves it and the rest of the
+    /// payload: one of a kind the build reads nothing of, which it then hands as
+    /// [`WalkedRecord::Skipped`], or one that does not decode, which ends it with the error.
+    #[cfg(wz_tells_undecoded)]
     fn leave_undecoded(&mut self, _undecoded: crate::dropped::Undecoded) {}
 
     /// Whether the record is kept: what `ask` answers of the session's namespace, which strips the

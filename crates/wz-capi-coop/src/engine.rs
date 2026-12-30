@@ -27889,14 +27889,73 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(feature = "queryable", feature = "local-queryable"))]
     #[inline(never)]
     fn answer_own_get(&self, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
-        let Some(mut core) = self.live() else {
+        let Some(core) = self.live() else {
             return Err(ReplyError::NoRoom);
         };
         Self::reply_fits(&core.0, parts)?;
         // Handed as it lies: a requester that keeps the reply copies what it keeps, and keeps
         // a buffer of shared memory as its page, as it keeps the owned projection's.
         let reply = wz_session_core::reply::LocalReplyView::new(*parts);
-        let reply = reply.record();
+        self.hand_own_reply(core, &reply);
+        Ok(())
+    }
+
+    /// [`Self::answer_own_get`] of a reply whose payload is `buffer`, which its maker gave
+    /// (`ReplyOut::send_buffer`): the get is handed the page as its one holder. `None`, the buffer left
+    /// where it is, for a reply another place is written, or one this session refuses, which is lent the
+    /// buffer as any other is.
+    #[cfg(all(
+        feature = "queryable",
+        feature = "local-queryable",
+        feature = "transport-shm"
+    ))]
+    #[inline(never)]
+    fn give_own_get(
+        &self,
+        answer: &query::Answer,
+        parts: &ReplyParts<'_>,
+        buffer: &mut Option<wz_session_core::extshm::ShmSendHandle>,
+    ) -> Option<Result<(), ReplyError>> {
+        if answer.generation != query::LOCAL_QUERY || buffer.is_none() {
+            return None;
+        }
+        #[cfg(feature = "app-transport")]
+        if answer.in_transport {
+            return None;
+        }
+        #[cfg(feature = "replay-cache")]
+        if answer.short {
+            return None;
+        }
+        // What the row knows the reply by, read while the buffer is still here: its bytes are the
+        // getter's once it is given (`Self::judge_reply`).
+        let print =
+            (answer.refused).then(|| parts.over(buffer.as_ref(), |own| self.reply_print(own)));
+        let core = self.live()?;
+        parts
+            .over(buffer.as_ref(), |own| Self::reply_fits(&core.0, own))
+            .ok()?;
+        let reply = wz_session_core::reply::LocalReplyView::given(*parts, buffer.take()?);
+        self.hand_own_reply(core, &reply);
+        if let Some(print) = print {
+            self.plane
+                .with_holds(|holds| holds.reply_went(answer.generation, answer.rid, print));
+        }
+        Some(Ok(()))
+    }
+
+    /// Hand the reply `view` holds to the session's own get it answers, admitted under `core`, which is
+    /// let go of before the get's callback runs.
+    // In the frame of each way a reply reaches the session's own get.
+    #[cfg(all(feature = "queryable", feature = "local-queryable"))]
+    #[inline(always)]
+    fn hand_own_reply(
+        &self,
+        mut core: LiveCore<'_, L, C, Abi>,
+        view: &wz_session_core::reply::LocalReplyView<'_>,
+    ) {
+        // The view is read by no one after the call.
+        let reply = view.record().in_its_last_call();
         // Completed before the admission, as a peer's reply is (`Self::hand_reply`).
         #[cfg(feature = "pubsub-ts-stack")]
         let arrived = core.0.hand().arrived_stack(&reply);
@@ -27912,7 +27971,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // itself, as one inside a delivery does.
             self.call_get(pinned::GetHand::Reply(&reply, call));
         }
-        Ok(())
     }
 
     /// Hand the session's own get `rid`, whose answer fell short of a reply, the Err that says so, of

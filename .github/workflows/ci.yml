@@ -317,6 +317,10 @@ jobs:
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{}' }}
       traced: ${{ steps.plan.outputs.traced || '{}' }}
+      # The shards of each lane whose jobs are counted (scripts/lib/test_sets.py, "The jobs of a
+      # sharded lane"), read from the commit this run judges by a step of its own before the planner,
+      # so a planner that did not plan leaves them (lane_verdicts.py --check holds that).
+      allfeat_shards: ${{ steps.shards.outputs.allfeat }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -330,6 +334,11 @@ jobs:
           submodules: true
       - name: Fetch the commit this run judges
         run: git cat-file -e "$WZ_JUDGED_SHA^{commit}" 2>/dev/null || git fetch --refmap= --no-tags --depth=1 origin "$WZ_JUDGED_SHA"
+      - name: Read each counted lane's shards of the commit this run judges
+        id: shards
+        run: |
+          allfeat="$(python3 -I scripts/lib/test_sets.py --shards C1bf --list --rev "$WZ_JUDGED_SHA")"
+          echo "allfeat=$allfeat" >> "$GITHUB_OUTPUT"
 
       - name: Restore the manifest of hosted passes
         uses: actions/cache/restore@v4
@@ -7196,24 +7205,21 @@ jobs:
   # WHY A MATRIX. One `cargo clippy -p` per configuration, about a hundred, each its own feature
   # set and so its own set of checked dependencies. Layer C1bz documents the same configurations
   # and read 1,380 s alone in `analyzer-crates`, and a clippy of every target checks more than a
-  # doc of the library. The shards are balanced by `scripts/lib/allfeat_clippy_costs.txt`, which
-  # the lane's `C1bf cost:` lines refill. Each shard judges its own configurations and fails on
-  # its own, so no settle job is needed; `shard_matrix_binding.py` holds the list to the count.
+  # doc of the library. The shards are dealt by the seconds of the layer's record of times, and
+  # their count is derived from it (scripts/lib/test_sets.py, "The jobs of a sharded lane"):
+  # deploy/test-sets/shards/C1bf.txt holds it, the plan job reads it, and this file states none. Each
+  # shard judges its own configurations and fails on its own, so no settle job is needed;
+  # `shard_matrix_binding` holds the matrix to that form.
   #
   # Its own job and not a step of another, for its clock and for what it restores: it is a
   # reader of the `ci` job's entry, as `reduced-docs` is, and restores the RocksDB engine for
   # wz-runtime-tokio's `rocksdb` and the crates above it. wz-capi-coop's `tls-mbedtls` builds
   # Mbed TLS from the pinned submodules with cmake, which the job installs.
   #
-  # THE BUDGET is the six shards' clock, measured in run 43807729116: 247, 272, 305, 322, 417
-  # and 437 s. The floor (a fifth) holds the fastest to the budget and the alarm (nine tenths)
-  # the slowest, so 18 minutes: 247 s is 22% of 1080 s, and the alarm at 972 s is 2.2 times the
-  # slowest shard, room for a run whose cache missed. The two numbers below are one fact.
-  # Run 44434030103 measured 213, 283, 287, 298, 359 and 457 s: the fastest fell to 19% of
-  # 1080 s, under the floor, so 16 minutes: 213 s is 22% of 960 s, and the alarm at 864 s is
-  # 1.9 times the slowest shard.
+  # THE BUDGET is 16 minutes, the number the count is derived for, stated once more below for the
+  # margin step.
   allfeat-clippy:
-    name: every member at its largest feature sets, clippy (Layer C1bf, shard ${{ matrix.shard }}/6)
+    name: largest feature sets, clippy (Layer C1bf, shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'allfeat-clippy')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
@@ -7221,11 +7227,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5]
+        shard: ${{ fromJSON(needs.plan.outputs.allfeat_shards) }}
     env:
       WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
       WZ_TRACED_ROW: ${{ matrix.shard }}
-      WZ_ALLFEAT_SHARDS: "6"
+      WZ_ALLFEAT_SHARDS: ${{ strategy.job-total }}
       WZ_ALLFEAT_SHARD: ${{ matrix.shard }}
     steps:
       - name: Give the tools' pools the runner's CPUs
@@ -7309,6 +7315,10 @@ jobs:
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
 
+      - name: Weigh the configurations by the layer's time record
+        # By the tier a hosted runner's times are named by, as the census's units are weighed.
+        run: python3 -I scripts/lib/test_sets.py --timed C1bf --tier "hosted-$ImageOS" > "$RUNNER_TEMP/c1bf-times"
+
       - name: Prerequisites ready
         id: ready
         run: echo "every prerequisite of this job's lanes passed"
@@ -7321,6 +7331,8 @@ jobs:
 
       - name: Layer C1bf — every member clippied at its largest feature sets (this shard)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), format('allfeat-clippy/C1bf/{0}', matrix.shard)) }}
+        env:
+          WZ_ALLFEAT_SECONDS: ${{ runner.temp }}/c1bf-times
         run: bash scripts/run-ci.sh --layer C1bf
 
       - name: Budget margin — this job's own clock

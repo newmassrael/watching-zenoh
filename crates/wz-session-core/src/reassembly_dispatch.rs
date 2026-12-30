@@ -400,10 +400,22 @@ impl ReassemblyConfig {
         self
     }
 
-    /// Builder form of [`Self::untimed_reliable`].
-    pub const fn with_untimed_reliable(mut self, on: bool) -> Self {
-        self.untimed_reliable = on;
-        self
+    /// The config of a Router that takes part in the sessions whose snapshot is `policy`: no time
+    /// ends a reliable chain ([`Self::untimed_reliable`]) and a best-effort one ends at
+    /// `best_effort_window_ms`, and what a full pool and a First after a gap do is the
+    /// snapshot's `reassembly-pool-overflow` and `fragment-first-after-gap`. Every Router a link
+    /// or a group is read through is made of it; [`Self::new`] is a passive reader's.
+    pub fn of_participant(
+        per_peer_quota: u16,
+        best_effort_window_ms: u64,
+        policy: &crate::policy::SessionPolicy,
+    ) -> Self {
+        Self {
+            pool_overflow: PoolOverflow::of_policy(policy.reassembly_pool_overflow()),
+            first_after_gap: FirstAfterGap::of_policy(policy.fragment_first_after_gap()),
+            untimed_reliable: true,
+            ..Self::new(per_peer_quota, best_effort_window_ms)
+        }
     }
 
     /// Builder form of [`Self::pool_overflow`].
@@ -3654,13 +3666,15 @@ mod tests {
 
     /// A Router whose reliable chains are untimed sweeps none of them, however late, while a
     /// best-effort chain opened beside it ends at its deadline, and the reliable chain then
-    /// completes; a Router made by `new` times a reliable chain out. Turned red by a chain begin
-    /// that gives a reliable chain the window's deadline under `untimed_reliable`, or one that
-    /// leaves a best-effort chain, or any chain of `new`'s Router, untimed.
+    /// completes; a Router of `ReassemblyConfig::new` times a reliable chain out. Turned red by a
+    /// chain begin that gives a reliable chain the window's deadline under `untimed_reliable`, by a
+    /// participant's config that leaves it off, or by a begin that leaves a best-effort chain, or
+    /// any chain of `new`'s Router, untimed.
     #[test]
     fn an_untimed_reliable_chain_outlives_the_window_and_a_best_effort_one_does_not() {
+        let policy = crate::policy::SessionPolicy::defaults();
         let mut d: ReassemblyDispatcher<4, 64> =
-            ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000).with_untimed_reliable(true));
+            ReassemblyDispatcher::new(ReassemblyConfig::of_participant(2, 5_000, &policy));
         d.ingest(frag(PEER_A, true, 1, 1, b"rel-"), MASK, 0, |_| {});
         d.ingest(frag(PEER_A, false, 1, 1, b"be-"), MASK, 0, |_| {});
         assert_eq!(d.due_ms(), 5_001, "the best-effort chain's deadline");
