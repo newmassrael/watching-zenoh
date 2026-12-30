@@ -9158,12 +9158,11 @@ mod cut {
     }
 
     /// A group's Requests are never kept for room, so where its socket has no room for the Final of
-    /// a Request refused for want of a row, the Final waits in the group's row, and a Request
-    /// refused while the row's places are taken has its Final dropped and counted as a reply the
-    /// group's congestion drops. The CONTROL is the first refused Request,
-    /// whose Final the row keeps and nothing counts dropped. Turned red by a second Final that is
-    /// not counted (`GroupTx::count_reply_drop` left out of `Session::send_owed_at`),
-    /// or one kept in the place of the first.
+    /// a Request refused for want of a row, the group keeps the Final (`owed_finals::OwedFinals`), and
+    /// a Request refused while its places are taken has its Final dropped and counted as a reply the
+    /// group's congestion drops. The CONTROL is every refused Request before that one, whose Final is
+    /// kept and nothing counts dropped. Turned red by a Final past the places that is not counted
+    /// (`GroupNotes::owes_end`), or one kept in the place of the first.
     #[cfg(all(feature = "query", feature = "queryable"))]
     #[test]
     fn a_refused_final_the_groups_row_has_no_place_for_is_counted_a_reply_drop() {
@@ -9248,10 +9247,10 @@ mod cut {
             "CONTROL: the first refused Final is sent or waits in the group's row"
         );
         // The group's stage takes a Final while it has room of its own; once it holds what the
-        // socket refused, a refused Final waits in the row, and one after them finds the row's
-        // places taken.
+        // socket refused, a refused Final is kept, and one after as many as are finds no place.
+        let places = crate::engine::owed_finals::OWED_FINALS;
         let mut asked = 1;
-        while second.engine.group_drops() == before && asked < 8 {
+        while second.engine.group_drops() == before && asked < 2 * places {
             asked += 1;
             assert_eq!(
                 ask(&format!("demo/group/r{asked}")),
@@ -9268,9 +9267,9 @@ mod cut {
         assert_eq!(
             second.engine.group_drops(),
             before + 1,
-            "one refused Final the row had no place for, of {asked} refused"
+            "one refused Final the group had no place for, of {asked} refused"
         );
-        assert!(asked >= 2, "the first refused Final is never dropped");
+        assert!(asked > places, "a place for each before it");
 
         second.writable();
         let rows: Vec<QueryRow> = kept.lock().unwrap().drain(..).collect();

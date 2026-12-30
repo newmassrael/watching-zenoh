@@ -352,6 +352,8 @@ mod table_rows;
 #[cfg(feature = "replay-cache")]
 mod answered;
 mod owed;
+#[cfg(all(feature = "group", wz_owes_answers))]
+pub(crate) mod owed_finals;
 #[cfg(wz_replies_by_link)]
 pub(crate) use owed::STORE_BYTES as REPLY_STORE_BYTES;
 #[cfg(wz_owes_answers)]

@@ -292,7 +292,9 @@ impl<
             core::ptr::addr_of_mut!((*at).held).write(core::cell::UnsafeCell::new(None));
             core::ptr::addr_of_mut!((*at).place)
                 .write(core::cell::UnsafeCell::new(GroupPlace::empty()));
-            core::ptr::addr_of_mut!((*at).row).write(GroupRow::vacant());
+            GroupRow::init_in(
+                &mut *core::ptr::addr_of_mut!((*at).row).cast::<core::mem::MaybeUninit<GroupRow>>(),
+            );
             #[cfg(feature = "transport-stats")]
             core::ptr::addr_of_mut!((*at).stats)
                 .write(core::cell::UnsafeCell::new(GroupStats::default()));
@@ -1584,6 +1586,9 @@ pub(super) struct GroupRow {
     /// What the current join is; `None` before the first.
     facts: core::cell::UnsafeCell<Option<JoinFacts>>,
     cells: core::cell::UnsafeCell<RowCells>,
+    /// The ends of queries the current join owes its members for want of room.
+    #[cfg(wz_owes_answers)]
+    finals: super::owed_finals::OwedFinals,
 }
 
 /// What a join of the group is, written once in the group's row as the join's link is placed
@@ -1632,13 +1637,31 @@ struct JoinFacts {
 }
 
 impl GroupRow {
-    /// A row no join began in yet, its cells those of a join that has not begun.
-    fn vacant() -> Self {
-        Self {
-            params: core::cell::UnsafeCell::new(None),
-            facts: core::cell::UnsafeCell::new(None),
-            cells: core::cell::UnsafeCell::new(RowCells::new()),
+    /// A row no join began in yet, its cells those of a join that has not begun, made in `slot`,
+    /// where it stays.
+    fn init_in(slot: &mut core::mem::MaybeUninit<Self>) {
+        let at = slot.as_mut_ptr();
+        // SAFETY: `at` is storage for one row, each field written once here, the Finals where they
+        // lie, as a `MaybeUninit` of their own type.
+        unsafe {
+            core::ptr::addr_of_mut!((*at).params).write(core::cell::UnsafeCell::new(None));
+            core::ptr::addr_of_mut!((*at).facts).write(core::cell::UnsafeCell::new(None));
+            core::ptr::addr_of_mut!((*at).cells)
+                .write(core::cell::UnsafeCell::new(RowCells::new()));
+            #[cfg(wz_owes_answers)]
+            super::owed_finals::OwedFinals::init_in(
+                &mut *core::ptr::addr_of_mut!((*at).finals).cast(),
+            );
         }
+    }
+
+    /// [`Self::init_in`] of a row on a test's frame.
+    #[cfg(test)]
+    fn vacant() -> Self {
+        let mut row = core::mem::MaybeUninit::uninit();
+        Self::init_in(&mut row);
+        // SAFETY: written whole just above.
+        unsafe { row.assume_init() }
     }
 
     /// The parameters the group's joins run on, `write` writing them at the group's first join
@@ -1683,6 +1706,9 @@ impl GroupRow {
         // SAFETY: the cells lie whole in the row, and no reference to them is live (the caller's
         // contract).
         unsafe { (*self.cells.get()).renew() };
+        // The queries of the join before ended with it.
+        #[cfg(wz_owes_answers)]
+        self.finals.let_go_all();
         self.cells()
     }
 
@@ -3349,12 +3375,118 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// of (`zenoh/src/net/routing/namespace.rs` @ `impl Primitives for Namespace {`). The one door
     /// every message the group is sent whole leaves by; a put under a promise is decorated where it
     /// is made (`LinkLeg::promise_to`).
+    ///
+    /// The ends the group owes go first (`Self::send_finals`), whichever thread's send this is: where
+    /// they find no room a message that asks once finds none either, so its sender, which offers it
+    /// again, does not take the room they wait for.
     fn send(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
+        #[cfg(wz_owes_answers)]
+        if !self.ends_first() && ask == RoomAsk::Tries {
+            return PushOutcome::Congested;
+        }
+        self.write(message, ask)
+    }
+
+    /// Whether nothing the group owes its members stands before a message sent now: the ends it owes
+    /// left, or wait behind a chain the group's link keeps, which its sender goes on with first.
+    #[cfg(wz_owes_answers)]
+    #[inline(always)]
+    fn ends_first(&self) -> bool {
+        self.row.finals.is_empty()
+            || self.send_finals()
+            || self.actions.keeps_chain_of(&|sender| sender != 0)
+    }
+
+    /// [`Self::send`] of a message nothing the group owes goes before.
+    fn write(&self, message: &OutboundMessage<'_>, ask: RoomAsk) -> PushOutcome {
         #[cfg(feature = "routing-namespace")]
         if let Some(namespace) = self.actions.egress_namespace() {
             return self.send_under(namespace, message, ask);
         }
         self.send_on_link(message, ask)
+    }
+
+    /// Send the ends the group owes its members, the oldest first and as many in one datagram as it
+    /// holds, by the holder of the row's send place, asking for room once: whether none is left. Those
+    /// of a join that is over are let go of.
+    // Out of line and cold: a group whose socket takes what it is sent owes none as it sends.
+    #[cfg(wz_owes_answers)]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn send_finals(&self) -> bool {
+        let finals = &self.row.finals;
+        if self.cells().finished().unwrap_or(true) {
+            finals.let_go_all();
+            return true;
+        }
+        let form = wz_session_core::policy::ErrForm::of(&self.actions.params.policy);
+        while let Some(first) = finals.nth(0) {
+            let fit = if self.judges_each() {
+                super::owed_finals::Together::NONE
+            } else {
+                finals.together(form, |bytes| self.holds_together(bytes))
+            };
+            if fit.ends == 0 {
+                if !self.send_end(&first) {
+                    return false;
+                }
+                finals.let_go(1);
+                continue;
+            }
+            let write =
+                |out: &mut wz_session_core::tx_buf::Layout<'_>| finals.write(fit.ends, form, out);
+            let ends = OutboundMessage::response_final(
+                first.qos(),
+                true,
+                wz_session_core::transport_tx::size_hint(|| fit.bytes),
+                wz_session_core::tx_buf::WireWriter::new(&write),
+            );
+            if reply_offer(self.write(&ends, RoomAsk::Tries)) == ReplyOffer::Refused {
+                return false;
+            }
+            finals.let_go(fit.ends);
+        }
+        finals.is_empty()
+    }
+
+    /// Whether the egress rules of a governed group judge each message sent, so none shares another's.
+    #[cfg(wz_owes_answers)]
+    fn judges_each(&self) -> bool {
+        #[cfg(feature = "access-acl-multicast")]
+        return self.judges_egress();
+        #[cfg(not(feature = "access-acl-multicast"))]
+        false
+    }
+
+    /// Send `end`, the first the group owes, in datagrams of its own, its Err before it: whether it is
+    /// over, the socket's want of room alone leaving it, or its Final where its Err went, to be sent
+    /// again.
+    #[cfg(wz_owes_answers)]
+    fn send_end(&self, end: &wz_session_core::query_plane::UnsentFinal) -> bool {
+        let to = StageReplies::ends(self);
+        if let Some(err) = super::owed_finals::err_before(end) {
+            let err = err.with_err_form(wz_session_core::policy::ErrForm::of(
+                &self.actions.params.policy,
+            ));
+            if to.offer(MulticastReply::Parts(&err)) == ReplyOffer::Refused {
+                return false;
+            }
+            self.row.finals.err_told();
+        }
+        let last = MulticastReply::ResponseFinal {
+            request_id: end.rid(),
+            qos: end.qos(),
+        };
+        to.offer(last) != ReplyOffer::Refused
+    }
+
+    /// Keep `end`, the Final of an answer that is over, with the Err it leaves behind, among the ends
+    /// the group owes, by the holder of the row's send place, which sends them (`Self::send_finals`):
+    /// whether there was a place for it, made by sending them where there was none.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn owes_end(&self, end: &wz_session_core::query_plane::UnsentFinal) -> bool {
+        let finals = &self.row.finals;
+        finals.keep(end) || self.send_finals() && finals.keep(end)
     }
 
     /// [`Self::send`] under `namespace`: `message` read back as the owned message the decorator
@@ -3843,6 +3975,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         #[cfg(wz_group_beside)]
         self.join_if_let_go();
         self.join_if_awaited();
+        // As a message that asks once finds none (`Self::send`).
+        #[cfg(wz_owes_answers)]
+        if !self.ends_first() {
+            return Ok(LegRoom::NoRoom);
+        }
         let put = leg.put;
         let (meta, send) = (put.meta.clone(), put.send);
         #[cfg(feature = "access-acl-multicast")]
@@ -4116,8 +4253,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
 
     /// One reply dropped: a member's answer not kept to be written again
     /// (`GroupNotes::answer_member`), or a reply the group refused that nothing owes, a query's
-    /// answer among them (`StageReplies`), or a refused Request's Final the row's mark had no
-    /// slot for (`owed::OwesMark::take_drops`).
+    /// answer among them (`StageReplies`).
     pub(super) fn count_reply_drop(&self) {
         self.cells().count_reply_drop();
     }
@@ -4390,50 +4526,18 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         sink.queue().1.get()
     }
 
-    /// Offer the Err of a refused query (`ReplyParts::refusal`), as [`Self::final_taken`] offers its
-    /// Final: whether it is over, the socket's want of room alone leaving it to be offered again
-    /// where the build keeps what it owes, and dropping it, counted, where it keeps none.
-    #[cfg(feature = "queryable")]
-    #[cold]
-    pub(super) fn refusal_taken(&self, parts: &ReplyParts<'_>) -> bool {
-        #[cfg(wz_owes_answers)]
-        {
-            let form = wz_session_core::policy::ErrForm::of(&self.actions.params.policy);
-            let parts = parts.with_err_form(form);
-            StageReplies::of(self).offer(MulticastReply::Parts(&parts)) != ReplyOffer::Refused
-        }
-        #[cfg(not(wz_owes_answers))]
-        {
-            let _ = self.reply(parts);
-            true
-        }
-    }
-
-    /// Offer the Final of the query `rid`, of `qos`, at once: whether it is over, taken by the
-    /// group or refused by its codec, which an offer again would refuse the same. One the socket
-    /// had no room for stays in its query's row where the build keeps it there, as a link's Final
-    /// its link had no room for does (`Session::send_answers_owed`), and is counted nowhere; in a
-    /// build that keeps none it is dropped and counted as a reply is.
-    #[cfg(feature = "queryable")]
-    pub(super) fn final_taken(
+    /// Send the Final of the query `rid`, of `qos`, at once, as a reply is: dropped and counted where
+    /// the socket has no room for it, as nothing in this build keeps it.
+    #[cfg(all(feature = "queryable", not(wz_owes_answers)))]
+    pub(super) fn last_reply(
         &self,
         rid: wz_session_core::wire_id::RequestId,
         qos: wz_session_core::sample::QosLevel,
-    ) -> bool {
-        let last = MulticastReply::ResponseFinal {
+    ) {
+        let _ = StageReplies::of(self).enqueue_reply(MulticastReply::ResponseFinal {
             request_id: rid,
             qos,
-        };
-        #[cfg(wz_owes_answers)]
-        {
-            StageReplies::of(self).offer(last) != ReplyOffer::Refused
-        }
-        // No row keeps it: sent as a reply is, dropped and counted where one is.
-        #[cfg(not(wz_owes_answers))]
-        {
-            let _ = StageReplies::of(self).enqueue_reply(last);
-            true
-        }
+        });
     }
 }
 
@@ -4446,11 +4550,25 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
 struct StageReplies<'t, K: ?Sized + DynSink, C: ClockSource>(
     &'t GroupTx<K, C>,
     Cell<Result<(), ReplyError>>,
+    // Whether what is offered is itself what the group owes, which nothing goes before
+    // (`GroupTx::send_finals`).
+    #[cfg(wz_owes_answers)] bool,
 );
 
 impl<'t, K: ?Sized + DynSink, C: ClockSource> StageReplies<'t, K, C> {
     fn of(tx: &'t GroupTx<K, C>) -> Self {
-        Self(tx, Cell::new(Ok(())))
+        Self(
+            tx,
+            Cell::new(Ok(())),
+            #[cfg(wz_owes_answers)]
+            false,
+        )
+    }
+
+    /// The door of the ends the group owes.
+    #[cfg(wz_owes_answers)]
+    fn ends(tx: &'t GroupTx<K, C>) -> Self {
+        Self(tx, Cell::new(Ok(())), true)
     }
 }
 
@@ -4480,7 +4598,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> StageReplies<'_, K, C> {
             self.1.set(Ok(()));
             return ReplyOffer::Taken;
         }
-        let send = |message: &OutboundMessage<'_>| self.0.send(message, RoomAsk::Tries);
+        let send = |message: &OutboundMessage<'_>| {
+            #[cfg(wz_owes_answers)]
+            if self.2 {
+                return self.0.write(message, RoomAsk::Tries);
+            }
+            self.0.send(message, RoomAsk::Tries)
+        };
         #[cfg(feature = "group-key-form")]
         let sent = match list {
             Some(ids) => reply.encoded_by(ids, send),
@@ -5225,6 +5349,19 @@ impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks>
     /// The notes of the group whose row `slot` is a handle on.
     pub(super) fn of(slot: SlotRef<K, C, G, Abi>) -> Self {
         Self { slot }
+    }
+
+    /// Keep `end`, the Final of a Request the group's read refused, among the ends the group owes, with
+    /// no lock and no wait: whether there was a place for it. One there was none for is dropped and
+    /// counted as the group's congestion drops a reply.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn owes_end(&self, end: &wz_session_core::query_plane::UnsentFinal) -> bool {
+        let row = self.slot.row();
+        let kept = row.finals.keep(end);
+        if !kept {
+            row.cells().count_reply_drop();
+        }
+        kept
     }
 }
 

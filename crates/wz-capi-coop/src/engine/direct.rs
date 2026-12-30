@@ -1594,8 +1594,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// the rows owe where they have a place for it (`FinalHolds::keep_end`), and elsewhere in the mark
     /// of its face (`owed::OwedAnswers::keep_refused`), with no wait: sent with what else
     /// the reader owes the face's link (`Session::send_answers_owed`), and the link's read stopped
-    /// while its mark keeps one (`Session::reads_stop_for_room`). A group's is kept in its mark, and
-    /// one the mark has no slot for is dropped and counted as its congestion drops a reply.
+    /// while its mark keeps one (`Session::reads_stop_for_room`). A group's is kept in the group's row,
+    /// among the ends it owes (`GroupNotes::owes_end`), and its read goes on.
     #[cfg(wz_owes_answers)]
     fn keep_refused(&self, to: wz_session_core::query_plane::UnsentFinal) {
         debug_assert_eq!(
@@ -1604,15 +1604,18 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             "a refused Final is kept by the face it is owed to"
         );
         #[cfg(feature = "group")]
-        let dropped = self.group.is_some();
-        #[cfg(not(feature = "group"))]
-        let dropped = false;
-        if !dropped && self.engine.keep_end(&self.row.words.owes, &to) {
+        if let Some(group) = &self.group {
+            if group.notes.owes_end(&to) {
+                self.engine.answers_owed.mark_row(&self.row.words.owes);
+            }
+            return;
+        }
+        if self.engine.keep_end(&self.row.words.owes, &to) {
             return;
         }
         self.engine
             .answers_owed
-            .keep_refused(&self.row.words.owes, to, dropped);
+            .keep_refused(&self.row.words.owes, to);
     }
 
     /// Keep the Request `record` lends, read under `held`, for its dispatch later, where it waits
@@ -5298,7 +5301,7 @@ pub(super) fn send_final_reserved<C: ClockSource + 'static, D: ?Sized + DynSink>
     }
 }
 
-/// Send `on` the Err `parts`, which leaves before its query's Final: why the query was refused
+/// Send over `actions` the Err `parts`, which leaves before its query's Final: why the query was refused
 /// (`ReplyParts::refusal`), or that its answer was cut short (`ReplyParts::cut`), as a reply of it is
 /// sent, asking as `ask` says: what became of it. One whose bytes cannot be written is taken; one lost
 /// with its wait, or that its link did not take for another reason than room, has its Final left
@@ -5306,28 +5309,41 @@ pub(super) fn send_final_reserved<C: ClockSource + 'static, D: ?Sized + DynSink>
 #[cfg(wz_owes_answers)]
 #[cold]
 #[inline(never)]
-fn tell_err<L: CoopLinks + 'static, C: ClockSource + 'static>(
-    on: &OwedOn<'_, L, C>,
+fn tell_err<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
     parts: &ReplyParts<'_>,
     ask: RoomAsk,
 ) -> super::owed::Sent {
     use wz_session_core::query_sink::ReplyError;
-    match on {
-        OwedOn::Link(actions) => {
-            let before = actions.set_room_ask(ask);
-            // A refusal before this send was another send's, which its owner read or never will.
-            let _ = actions.take_room_refused();
-            let sent = actions.send_reply_or_err(parts);
-            let took = !still_owed(actions, ask);
-            actions.set_room_ask(before);
-            match sent {
-                Err(ReplyError::NoRoom) if took => super::owed::Sent::Lost,
-                _ => sent_of(took),
-            }
-        }
-        #[cfg(feature = "group")]
-        OwedOn::Group(group) => sent_of(group.refusal_taken(parts)),
+    let before = actions.set_room_ask(ask);
+    // A refusal before this send was another send's, which its owner read or never will.
+    let _ = actions.take_room_refused();
+    let sent = actions.send_reply_or_err(parts);
+    let took = !still_owed(actions, ask);
+    actions.set_room_ask(before);
+    match sent {
+        Err(ReplyError::NoRoom) if took => super::owed::Sent::Lost,
+        _ => sent_of(took),
     }
+}
+
+/// Have `group` owe the Final `of` of an answer that is over, behind the Err that says the answer was
+/// cut where that is `untold`: what became of it, one there is no place for left in its row
+/// (`GroupTx::owes_end`). A cut one that nothing can tell is ended with no Final, so its requester
+/// waits out its get rather than take the answer for whole.
+#[cfg(all(wz_owes_answers, feature = "group"))]
+fn end_on_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
+    group: &super::group::GroupTx<K, C>,
+    of: &wz_session_core::query_plane::UnsentFinal,
+    untold: bool,
+) -> super::owed::Sent {
+    if !untold {
+        return sent_of(group.owes_end(of));
+    }
+    if ReplyParts::cut(of.rid(), of.qos()).is_none() {
+        return super::owed::Sent::Lost;
+    }
+    sent_of(group.owes_end(&of.cut()))
 }
 
 /// Whether the owed answer just sent over `actions`, asking as `ask` says, found no room and is
@@ -22224,10 +22240,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(feature = "group")]
             RowTx::Group(group) => {
-                // What the group's read dropped for want of a slot is its congestion's drop.
-                for _ in 0..face.words.owes.take_drops() {
-                    group.count_reply_drop();
-                }
                 joined = Some(&*group);
                 Some(OwedOn::Group(&*group))
             }
@@ -22486,6 +22498,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         .unwrap_or_else(|| self.plane.with_holds(|holds| holds.row_final_at(at)))
                 });
             let Some(owed) = owed else {
+                // The ends the walk had the group owe leave together.
+                #[cfg(feature = "group")]
+                if on.as_ref().is_some_and(|on| !self.ends_left(on, at)) {
+                    return false;
+                }
                 // What a send that waits for the link's room was held back for left.
                 #[cfg(wz_behind_waiters)]
                 if mark.is_some_and(|mark| !mark.owes()) {
@@ -22572,19 +22589,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 sent
             } else {
+                let link = match on {
+                    Some(OwedOn::Link(actions)) => Some(*actions),
+                    _ => None,
+                };
                 // Why a query was refused, or that its answer was cut, leaves before its Final, asking
                 // for the room a reply does: in the share kept for a Final it could hold it with the
                 // Final behind it.
                 let err_ask = if in_row || on_link { asked } else { ask };
-                let told = match on {
-                    Some(on) if untold => match ReplyParts::cut(of.rid(), of.qos()) {
-                        Some(cut) => tell_err(on, &cut, err_ask),
+                let told = match link {
+                    Some(actions) if untold => match ReplyParts::cut(of.rid(), of.qos()) {
+                        Some(cut) => tell_err(actions, &cut, err_ask),
                         // Nothing can say so: it is ended with no Final, so its requester waits out
                         // its get rather than take the answer for whole.
                         None => owed::Sent::Lost,
                     },
-                    Some(on) if of.is_refusal() => ReplyParts::refusal(of.rid(), of.qos())
-                        .map_or(owed::Sent::Took, |why| tell_err(on, &why, err_ask)),
+                    Some(actions) if of.is_refusal() => ReplyParts::refusal(of.rid(), of.qos())
+                        .map_or(owed::Sent::Took, |why| tell_err(actions, &why, err_ask)),
                     _ => owed::Sent::Took,
                 };
                 if told == owed::Sent::Took {
@@ -22602,7 +22623,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         send_final_reserved(actions, of.rid(), of.qos(), asked)
                     }
                     #[cfg(feature = "group")]
-                    Some(OwedOn::Group(group)) => sent_of(group.final_taken(of.rid(), of.qos())),
+                    Some(OwedOn::Group(group)) => end_on_group(group, &of, untold),
                     None => owed::Sent::Gone,
                 };
                 // Told before its row goes, which is what the end of the answer is read from.
@@ -22640,6 +22661,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if sent != owed::Sent::NoRoom {
                 self.rooms.owed_left(at, || self.answers_owed.held_at(at));
             }
+            // The group owes it, and it leaves as this walk ends.
+            #[cfg(feature = "group")]
+            if matches!((on, sent), (Some(OwedOn::Group(_)), owed::Sent::Took)) {
+                continue;
+            }
             match sent {
                 owed::Sent::NoRoom => return false,
                 owed::Sent::Gone => {
@@ -22670,6 +22696,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 owed::Sent::Took => {}
             }
         }
+    }
+
+    /// Send the ends the group owes where `on` is one, that of place `at`, under its row's send place
+    /// (`GroupTx::send_finals`): whether none is left, the wait for its room over then. True on a link,
+    /// which owes none so.
+    #[cfg(all(wz_owes_answers, feature = "group"))]
+    fn ends_left(&self, on: &OwedOn<'_, L, C>, at: usize) -> bool {
+        let OwedOn::Group(group) = on else {
+            return true;
+        };
+        let all = group.send_finals();
+        #[cfg(not(wz_runtime_link_owes))]
+        if let Some(face) = self.direct.get(at).filter(|_| all) {
+            face.end_owed_wait();
+        }
+        #[cfg(wz_runtime_link_owes)]
+        let _ = at;
+        all
     }
 
     /// Whether the turn at the room of the link at place `at` is that of the sends in its line, and not
@@ -29756,7 +29800,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std", feature = "queryable", wz_one_lock))]
     pub(crate) fn keeps_refused_final(&self, to: wz_session_core::query_plane::UnsentFinal) {
         let face = self.direct.get(to.place()).expect("the Final's row");
-        self.answers_owed.keep_refused(&face.words.owes, to, false);
+        self.answers_owed.keep_refused(&face.words.owes, to);
     }
 
     /// The generation of the link the row at `at` holds, zero for none, and whether a Final of a
