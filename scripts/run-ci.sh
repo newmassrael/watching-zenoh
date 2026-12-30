@@ -659,6 +659,15 @@ UNREAD_LAYERS=()
 DECLINE_READ_OFF=""
 _runci_ts() { date +'%Y-%m-%dT%H:%M:%S%z'; }
 
+# The tier a sharded lane's times are said on (`scripts/lib/lane_times.py`), on a hosted runner, whose jobs those
+# times count; nothing on any other machine, whose times no record takes.
+_runci_timed_tier() {
+    [[ "${GITHUB_ACTIONS:-}" == true ]] || return 0
+    # shellcheck source=scripts/lib/host-tier.sh
+    source scripts/lib/host-tier.sh
+    wz_host_tier
+}
+
 # ─── resume checkpoint (--resume) ──────────────────────────────────
 # A fingerprint-gated per-layer pass ledger so a killed/failed sweep can be
 # re-run with --resume and SKIP the layers that already passed on the IDENTICAL
@@ -6174,6 +6183,8 @@ layer_c0_test_discipline() {
     # The census shards' plan: a partition of the members dealt by measured cost.
     # The selftest holds the partition property and reads the committed weights.
     _runci_leg census_shard_plan.selftest -- bash scripts/wz-verify.sh census_shard_plan --selftest
+    # What a sharded lane says of its time, and the count of jobs that gives.
+    _runci_leg lane_times.selftest -- python3 scripts/lib/lane_times.py --selftest
     # A sharded job's matrix lists exactly the shards its count names: a shard dropped from the
     # list leaves every job green and its part of the work run by nobody.
     _runci_leg shard_matrix_binding.selftest -- bash scripts/wz-verify.sh shard_matrix_binding --selftest
@@ -15847,20 +15858,23 @@ print(*(p["name"] for p in json.load(sys.stdin)["packages"] if any(t["test"] for
 # so that command is refused by design and is no gate.
 #
 # Hosted CI runs it in shards (`WZ_ALLFEAT_SHARD` of `WZ_ALLFEAT_SHARDS`),
-# balanced by the seconds `scripts/lib/allfeat_clippy_costs.txt` records
-# (`tools/wz-verify/wz-verify/src/gates/allfeat_clippy_plan.rs`); unsharded, a local run, it runs every
-# configuration. Every failing configuration is listed before the lane fails, so
-# one run names all of them, and each configuration's seconds are printed in the
-# cost table's row form.
+# dealt as the units of every sharded lane are (`census_shard_plan`), by the
+# seconds of the file `WZ_ALLFEAT_SECONDS` names (`test_sets.py --timed C1bf`:
+# read here from the tree, each filing of a time would run the lane again);
+# unsharded, a local run, it runs every configuration. Every failing
+# configuration is listed before the lane fails, so one run names all of them,
+# and each configuration's seconds are printed as it ends, on a hosted runner as
+# the line the lane's record of times is filed from (`lane_times.py`).
 #
 # On the leg ledger: the two selftests are independent gates (the feature-set
-# reader and the shard planner), so a red in the first must not hide the
-# second. The plan leans on the planner's selftest, and the clippy sweep on the
+# reader and the lister of configurations), so a red in the first must not hide the
+# second. The plan leans on the lister's selftest, and the clippy sweep on the
 # plan and on the reader's selftest, because the configurations it clippies are
 # the sets that reader returns.
 layer_c1bf_cargo_clippy_all_features() {
     local shards="${WZ_ALLFEAT_SHARDS:-1}" shard="${WZ_ALLFEAT_SHARD:-0}"
-    local plan=""
+    local plan="" tier seconds="${WZ_ALLFEAT_SECONDS:-/dev/null}"
+    tier="$(_runci_timed_tier)"
     _c1bf_plan() {
         local members
         members="$(_c1bz_members)"
@@ -15868,13 +15882,34 @@ layer_c1bf_cargo_clippy_all_features() {
             echo "  C1bf FAIL: cargo metadata listed no workspace member"
             return 1
         fi
-        plan="$(bash scripts/wz-verify.sh allfeat_clippy_plan plan --shard "$shard" --shards "$shards")" || {
-            echo "  C1bf FAIL: no plan for shard $shard of $shards (the line above says why)"
+        plan="$(bash scripts/wz-verify.sh allfeat_clippy_plan plan)" || {
+            echo "  C1bf FAIL: no plan of the configurations (the line above says why)"
             return 1
         }
+        [[ "$shards" != 1 ]] || return 0
+        local crate label args_line keys="" mine="" dealt
+        local -A held=()
+        while read -r crate label args_line; do
+            [[ -n "$crate" ]] && keys+="$crate/$label"$'\n'
+        done <<<"$plan"
+        dealt="$(bash scripts/wz-verify.sh census_shard_plan --weights "$seconds" --shards "$shards" \
+            --shard "$shard" <<<"$keys")" || {
+            echo "  C1bf FAIL: shard $shard of $shards was not dealt (the line above says why)"
+            return 1
+        }
+        while read -r label; do
+            [[ -n "$label" ]] && held["$label"]=1
+        done <<<"$dealt"
+        while read -r crate label args_line; do
+            [[ -n "$crate" && -n "${held["$crate/$label"]:-}" ]] && mine+="$crate $label $args_line"$'\n'
+        done <<<"$plan"
+        plan="$mine"
+        if [[ -n "$tier" ]]; then
+            python3 scripts/lib/lane_times.py --plan C1bf --tier "$tier" --seconds "$seconds" <<<"$keys" || return 1
+        fi
     }
     _c1bf_clippy() {
-        local crate label args_line started ran=0 standins
+        local crate label args_line started failed ran=0 standins
         local -a args failed_sets=() zephyr_values=()
         # A Zephyr image's configuration (`wz-capi-pico`'s `zephyr` set) reads values `west
         # build` passes from Kconfig, a tick rate among them, and is clippied with the stand-ins
@@ -15891,6 +15926,7 @@ layer_c1bf_cargo_clippy_all_features() {
             [[ -n "$crate" ]] || continue
             read -r -a args <<<"$args_line"
             started=$SECONDS
+            failed=${#failed_sets[@]}
             if [[ "$label" == consumer-* ]]; then
                 # A shape a consumer builds the crate in is built and linked as it builds it: its
                 # profile and features, alone. A clippy links nothing.
@@ -15905,7 +15941,11 @@ layer_c1bf_cargo_clippy_all_features() {
                     failed_sets+=("$crate ($label)")
                 fi
             fi
-            echo "  C1bf cost: $crate $label $((SECONDS - started))"
+            echo "  C1bf: $crate $label ran in $((SECONDS - started)) s"
+            # One that fails stops early, and its time says nothing of its weight.
+            if [[ -n "$tier" && ${#failed_sets[@]} -eq $failed ]]; then
+                echo "test-sets timed: C1bf $tier $crate/$label $(date -u +%Y-%m-%dT%H:%M:%SZ) $((SECONDS - started))"
+            fi
             ran=$((ran + 1))
         done <<<"$plan"
         if [[ $ran -eq 0 ]]; then
@@ -17073,8 +17113,8 @@ _c1bz_doc_errors() {
 # rising direction, and a job after them settles the shards' files together. `WZ_C1BZ_ONLY`
 # narrows it to those crates, as it narrows C1bz, and a narrowed run cannot settle either.
 layer_c1bzr_reduced_docs_resolve() {
-    local shards="${WZ_DOCS_SHARDS:-1}" shard="${WZ_DOCS_SHARD:-0}" part="${WZ_C1BZR_PART:-}" out
-    local -a only=()
+    local shards="${WZ_DOCS_SHARDS:-1}" shard="${WZ_DOCS_SHARD:-0}" part="${WZ_C1BZR_PART:-}" out tier
+    local -a only=() timed=()
     _c1bz_check_subset || return 1
     # A part (`runci_plan.py`, `<crate>.<feature>`) documents the crate's configurations that give
     # the feature up and judges the rising direction. Its key reads the crate's closure and only the
@@ -17092,6 +17132,12 @@ layer_c1bzr_reduced_docs_resolve() {
         return
     fi
     [[ -n "${WZ_C1BZ_ONLY:-}" ]] && only=(--only "$WZ_C1BZ_ONLY")
+    # The seconds the shards are cut by are the file `WZ_DOCS_SECONDS` names (`test_sets.py --timed
+    # C1bzr`): the record moves with every run that files a time, and read here from the tree each
+    # filing would run the lane again.
+    [[ -n "${WZ_DOCS_SECONDS:-}" ]] && timed+=(--seconds "$WZ_DOCS_SECONDS")
+    tier="$(_runci_timed_tier)"
+    [[ -n "$tier" ]] && timed+=(--timed-tier "$tier")
     mkdir -p "$WZ_ARTIFACTS/target/c1bzr" || return 1
     out="$WZ_ARTIFACTS/target/c1bzr/shard-$shard.json"
     # A leg ledger (open-debt item 938): the two selftests are independent, and
@@ -17104,7 +17150,7 @@ layer_c1bzr_reduced_docs_resolve() {
     # stays for it; the settling is the port's.
     _runci_leg reduced_docs_gate.measure --after doc_feature_sets.selftest,reduced_docs_gate.selftest -- \
         python3 scripts/lib/reduced_docs_gate.py measure --out "$out" \
-        --shard "$shard" --shards "$shards" "${only[@]}"
+        --shard "$shard" --shards "$shards" "${timed[@]}" "${only[@]}"
     if [[ "$shards" == 1 && ${#only[@]} -eq 0 ]]; then
         _runci_leg reduced_docs_gate.settle --after reduced_docs_gate.measure -- \
             bash scripts/wz-verify.sh reduced_docs_gate settle "$out"
@@ -30228,16 +30274,19 @@ layer_vmiri_interpreter() {
         ;;
     esac
     # A hosted matrix splits the lane by an index and a count (`WZ_VMIRI_SHARD` of
-    # `WZ_VMIRI_SHARDS`, held to the matrix by `shard_matrix_binding`): the parts at the positions
-    # `miri_units.py --shard` deals it, so the shards of one count run every part once.
+    # `WZ_VMIRI_SHARDS`, held to the matrix by `shard_matrix_binding`): the parts `miri_units.py
+    # --shard` deals it by the seconds of the file `WZ_VMIRI_SECONDS` names (`test_sets.py --timed
+    # Vmiri`), so the shards of one count run every part once.
     local -a shard_units=()
+    local tier=""
     if [[ -n "${WZ_VMIRI_SHARD:-}${WZ_VMIRI_SHARDS:-}" ]]; then
         if [[ -z "${WZ_VMIRI_SHARD:-}" || -z "${WZ_VMIRI_SHARDS:-}" ]]; then
             echo "  Layer Vmiri FAIL: WZ_VMIRI_SHARD and WZ_VMIRI_SHARDS name a shard together, and only one is set" >&2
             return 1
         fi
-        local dealt shard_part
-        if ! dealt="$(python3 scripts/lib/miri_units.py --parts miri --shard "$WZ_VMIRI_SHARD/$WZ_VMIRI_SHARDS")"; then
+        local dealt shard_part times="${WZ_VMIRI_SECONDS:-}"
+        if ! dealt="$(python3 scripts/lib/miri_units.py --parts miri --shard "$WZ_VMIRI_SHARD/$WZ_VMIRI_SHARDS" \
+            ${times:+--seconds "$times"})"; then
             echo "  Layer Vmiri FAIL: shard $WZ_VMIRI_SHARD of $WZ_VMIRI_SHARDS was not dealt (python3 scripts/lib/miri_units.py --parts miri --shard)" >&2
             return 1
         fi
@@ -30246,10 +30295,17 @@ layer_vmiri_interpreter() {
                 shard_units+=("${shard_part%%.*}/${shard_part#*.}")
             fi
         done <<<"$dealt"
+        tier="$(_runci_timed_tier)"
+        if [[ -n "$tier" && -n "$times" ]]; then
+            local parts
+            parts="$(python3 scripts/lib/miri_units.py --parts miri)" || return 1
+            python3 scripts/lib/lane_times.py --plan Vmiri --tier "$tier" --seconds "$times" <<<"$parts" || return 1
+        fi
     fi
     _runci_legs_open Vmiri || return 1
     _runci_leg miri_units.selftest -- python3 scripts/lib/miri_units.py --selftest
-    _runci_leg interpret --after miri_units.selftest -- bash scripts/verify-miri.sh ${shard_units[@]+"${shard_units[@]}"}
+    _runci_leg interpret --after miri_units.selftest -- env WZ_VERIFY_TIMED="${tier:+Vmiri $tier}" \
+        bash scripts/verify-miri.sh ${shard_units[@]+"${shard_units[@]}"}
     _runci_legs_close
 }
 
