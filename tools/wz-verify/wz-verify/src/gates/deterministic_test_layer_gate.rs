@@ -1591,6 +1591,26 @@ fn syntax_cases() -> Vec<Case> {
             thread(),
         ),
         (
+            "a name through a crate another `use` takes whole is that crate's",
+            of("use tokio::*;\nuse time::sleep;\n#[tokio::test]\nasync fn t() {\n    sleep(D).await;\n}\n"),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "an enum's variants taken whole hide no path of the host's",
+            of("enum Kind {\n    One,\n}\nuse Kind::*;\nfn t() {\n    std::thread::spawn(f);\n}\n"),
+            thread(),
+        ),
+        (
+            "two modules that take each other's names whole answer what either has",
+            of("mod a {\n    use super::b::*;\n    fn t() {\n        begin(f);\n    }\n}\nmod b {\n    use super::a::*;\n    use std::thread::spawn as begin;\n}\n"),
+            thread(),
+        ),
+        (
+            "CONTROL: a crate named as an item of its own ends where that item does",
+            of("use own::own;\nfn t() {\n    own::run();\n}\n"),
+            none(),
+        ),
+        (
             "CONTROL: an item of the module's own is what it is, whatever its name",
             of("mod os {\n    pub fn spawn() {}\n}\n#[test]\nfn t() {\n    os::spawn();\n}\n"),
             none(),
@@ -2707,6 +2727,44 @@ mod tests {
         assert!(read(&held, DIAL));
         assert!(read(&held, HEARS));
         assert!(!read(&held, ALONE));
+    }
+
+    /// Red when a path is asked again through each `use` that takes a crate's names whole, with that
+    /// crate's own path put before it: each more of those doubles what the reading holds.
+    #[test]
+    fn deterministic_test_layer_holds_no_more_for_a_name_no_module_answers() {
+        let at = vec!["crate".to_string()];
+        let read = |uses: &str| {
+            let text = format!("{uses}fn t() {{\n    own();\n    std::thread::spawn(f);\n}}\n");
+            let code = Code::read(&text).expect("the grammar reads it");
+            crate::held_bytes::peak(|| test_code::reached(&[(&at, &code)]))
+        };
+        let one = "use wz_one::given::*;\n";
+        let two = format!("{one}use wz_two::given::*;\n");
+        let ((one, least), (two, most)) = (read(one), read(&two));
+        assert_eq!((one, two), (vec![THREAD], vec![THREAD]));
+        assert!(most < 2 * least, "{least} bytes, then {most}");
+    }
+
+    /// Red when what the grammar reads of a module is held after the target it is of is judged: a tree
+    /// is then held by what its modules say, and not by what they reach.
+    #[test]
+    fn deterministic_test_layer_holds_what_a_module_reaches_and_not_what_it_says() {
+        let held = |said: usize| {
+            let body = "    own();\n".repeat(said);
+            let text = format!("fn t() {{\n{body}    std::thread::spawn(f);\n}}\n");
+            let corpus = Corpus::in_memory([
+                ("crates/a/Cargo.toml", "[package]\n"),
+                ("crates/b/Cargo.toml", "[package]\n"),
+                ("crates/a/tests/it/main.rs", "mod said;\n"),
+                ("crates/a/tests/it/said.rs", text.as_str()),
+            ]);
+            let mut held = Held::default();
+            let read = Reached::of(&corpus, &mut held).expect("read");
+            assert_eq!(read.reach["crates/a/tests/it/said.rs"], ["thread"]);
+            crate::held_bytes::of(held)
+        };
+        assert_eq!(held(1), held(100));
     }
 
     #[test]
