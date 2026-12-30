@@ -5385,7 +5385,7 @@ fn a_narrow_sessions_queries_are_asked_under_ids_of_the_agreed_size() {
     let second = begun_get(&mut wide, GetKind::Query, 2);
     assert_eq!((first.asked, second.asked), (1, 0x101), "CONTROL");
 
-    let mut tables = of_build::<Calls>();
+    let mut tables = counting_tables();
     tables.keep_requests_to(RequestIdBits::Eight);
     let waiting = begun_get(&mut tables, GetKind::Query, 1);
     assert_eq!(waiting.asked, 1);
@@ -5430,6 +5430,19 @@ fn roomy_keys() -> crate::key_arena::LentKeys {
             SessionLimits::defaults().max_keyexpr_bytes_held(),
         ))
     }
+}
+
+/// [`of_build`]'s tables, whose session counts its abandoned narrow ids: with [`roomy_keys`] where
+/// the build's tables keep their keys in an arena, as those of other policies need no room for it.
+fn counting_tables() -> Tables {
+    let tables = of_build::<Calls>();
+    #[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
+    let tables = {
+        let mut tables = tables;
+        tables.keep_keys_in(roomy_keys());
+        tables
+    };
+    tables
 }
 
 /// [`latched_tables`] whose keys lie in [`roomy_keys`].
@@ -5720,7 +5733,7 @@ fn a_request_id_is_given_while_one_of_the_size_is_free() {
 #[test]
 fn a_narrow_request_id_is_none_an_earlier_gets_row_makes() {
     use crate::wire_id::RequestIdBits;
-    let mut tables = of_build::<Calls>();
+    let mut tables = counting_tables();
     let earlier = begun_get(&mut tables, GetKind::Query, 1);
     assert_eq!(earlier.asked, 1, "CONTROL: the id its row makes");
     #[cfg(feature = "liveliness-get")]
