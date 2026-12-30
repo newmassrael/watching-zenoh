@@ -333,15 +333,15 @@ fn a_close_sends_what_another_thread_put_first() {
     }
 }
 
-/// How many calls another thread makes of each kind before a close: more than a batch of the link
-/// holds.
+/// How many tokens another thread declares before a close: more than a batch of the link holds, and
+/// no more than a peer keeps of one node.
 #[cfg(all(feature = "liveliness", feature = "query", feature = "queryable"))]
-const MANY: usize = 40;
+const MANY: usize = 28;
 
 /// The key of the message numbered `nth`, under [`EVERY`].
 #[cfg(all(feature = "liveliness", feature = "query", feature = "queryable"))]
 fn key_of(nth: usize) -> String {
-    format!("{KEY}/{}/{nth:04}", "k".repeat(40))
+    format!("{KEY}/{}/{nth:04}", "k".repeat(60))
 }
 
 /// What the peers ask and watch of the session.
@@ -426,7 +426,7 @@ fn a_close_tells_each_link_every_token_another_thread_declared() {
 fn a_close_sends_each_link_every_reply_it_took_and_the_end_of_its_answer() {
     use wz_capi_port::QueryRow;
     use wz_session_core::query_sink::{AnswerParts, ReplyFrom};
-    use wz_session_core::reply_sink::ReplyRef;
+    use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 
     /// More than a link holds and the session keeps for it.
     const REPLIES: usize = 400;
@@ -446,8 +446,9 @@ fn a_close_sends_each_link_every_reply_it_took_and_the_end_of_its_answer() {
         let issued = world.peers[0].engine.issue_get(
             &GetOrder::plain(EVERY, &WireKey::literal(), GetOf::Query(options.ask())),
             None,
-            ReplyCallback::shared(move |_: &ReplyRef<'_>| {
-                handed.fetch_add(1, Ordering::SeqCst);
+            // The refused one ends the answer with an error of its own.
+            ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                handed.fetch_add(usize::from(reply.kind == ReplyKind::Put), Ordering::SeqCst);
             }),
         );
         assert_eq!(issued, Ok(1), "{case}");
