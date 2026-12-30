@@ -4112,6 +4112,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 peer.paced.hold_refused(holds);
                 #[cfg(feature = "app-link")]
                 peer.paced.offer_by_room(by_room);
+                #[cfg(feature = "group")]
+                let peer = match reads_nothing {
+                    true => peer.of_group(),
+                    false => peer,
+                };
                 at.write(FlowKind::datagram(peer))
             }
         });

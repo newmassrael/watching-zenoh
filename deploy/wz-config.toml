@@ -3723,7 +3723,7 @@ os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
 implies = []
-help = "A group's send socket with no room for a datagram holds it in its slot and the send returns; the next send offers it first, waits for the socket within its own wait and is a congestion drop when the wait ends (wz-own). Off, a send waits on the socket until it takes the datagram, as zenoh-pico's group send blocks on its socket."
+help = "A group's send socket with no room for a datagram holds it in its slot and the send returns; the next send offers it first, waits for the socket within its own wait and is a congestion drop when the wait ends (wz-own). Off, a send waits for the socket to take the datagram within its own wait and is a congestion drop past it, where zenoh-pico's group send blocks on its socket for as long as that takes nothing."
 
 # zenoh-pico preset: zenoh-pico's group send writes the batch at each message outside a batch
 # window (`vendor/zenoh-pico/src/transport/common/tx.c` @
@@ -12638,8 +12638,9 @@ wire = "timing"
 on_node = "session"
 since = 2
 help = '''
-What a group's send does when its socket has no room for a datagram. Off, as
-zenoh-pico's group send, it waits on the socket until it takes the datagram.
+What a group's send does when its socket has no room for a datagram. Off, it
+waits for the socket to take the datagram, as zenoh-pico's group send does, but
+within its own wait, and is a congestion drop when the wait ends.
 On, the datagram is held in its slot and the send returns; the next send offers
 it first, waits for the socket within its own wait and is a congestion drop when
 the wait ends. A build without the multicast-send-hold capability has only off.

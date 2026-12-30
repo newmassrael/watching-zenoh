@@ -1430,7 +1430,7 @@ config WZ_CAP_MULTICAST_SEND_HOLD
 	bool "multicast-send-hold"
 	default n
 	help
-	  A group's send socket with no room for a datagram holds it in its slot and the send returns; the next send offers it first, waits for the socket within its own wait and is a congestion drop when the wait ends (wz-own). Off, a send waits on the socket until it takes the datagram, as zenoh-pico's group send blocks on its socket.
+	  A group's send socket with no room for a datagram holds it in its slot and the send returns; the next send offers it first, waits for the socket within its own wait and is a congestion drop when the wait ends (wz-own). Off, a send waits for the socket to take the datagram within its own wait and is a congestion drop past it, where zenoh-pico's group send blocks on its socket for as long as that takes nothing.
 	  Exported by: pico, c.
 
 config WZ_CAP_GROUP_TX_COALESCE

@@ -316,6 +316,7 @@ pub(crate) fn hold_for(timeout_us: u64) -> (bool, u64) {
 /// What `wait`, a wait for a socket's room, answers, and the microseconds it took on the host's
 /// monotonic clock (`wz_runtime_coop::udp_link::DatagramSocket::wait_to_send`).
 #[cfg(any(
+    feature = "host-multicast",
     feature = "multicast-send-hold",
     feature = "room-promises",
     all(feature = "raweth", not(feature = "session-slot"), target_os = "linux")

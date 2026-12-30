@@ -167,9 +167,10 @@ host-multicast = ["alloc", "dep:wz-dgram-dest"]
 # on a link that paces its fragments is held by (`wz-runtime-coop`'s `fragment-pacing`): a sleep
 # for the time, measured on the host's monotonic clock. Off by default.
 fragment-pacing = ["wz-runtime-coop/fragment-pacing"]
-# The host datagram sockets' measured wait for room (`wait_to_send`), which a sender behind a
-# datagram a group's socket refused waits by on a link that keeps it (`wz-runtime-coop`'s
-# `multicast-send-hold`). Off by default.
+# The host datagram sockets' wait for room named to a thread outside the session (`send_wait`), for
+# a sender behind a datagram a group's socket refused, on a link that keeps it
+# (`wz-runtime-coop`'s `multicast-send-hold`). Off by default: a group's link waits for that room
+# in the send itself, by the measured wait (`wait_to_send`) `host-multicast` holds.
 multicast-send-hold = ["fragment-pacing", "wz-runtime-coop/multicast-send-hold"]
 # The host datagram sockets' word of whether they take a datagram now (`wait_to_send` with no
 # wait), which a link asks before it promises a publish to all of its faces or none room
