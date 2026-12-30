@@ -4121,6 +4121,16 @@ mod sessions {
     /// listener otherwise, its `targeted-publication` stated `targeted`, which the test build's
     /// domain holds both values of, with room for a subscriber and two publishers.
     fn open(world: &Arc<World>, key: u8, targeted: &'static CStr) -> Node {
+        open_stating(world, key, targeted, &[])
+    }
+
+    /// [`open`]'s session with each policy of `also` stated too.
+    fn open_stating(
+        world: &Arc<World>,
+        key: u8,
+        targeted: &'static CStr,
+        also: &'static [(&'static CStr, &'static CStr)],
+    ) -> Node {
         world.configure_next_open(move |config| {
             // SAFETY: the config of the world's next open, loaned mutably.
             unsafe {
@@ -4141,15 +4151,13 @@ mod sessions {
                     Z_OK,
                     "the test build's domain of targeted-publication holds {targeted:?}"
                 );
-                #[cfg(feature = "publish-retry")]
-                assert_eq!(
-                    zext_config_set_policy(
-                        config,
-                        c"publisher-admission-retry".as_ptr(),
-                        c"on".as_ptr()
-                    ),
-                    Z_OK
-                );
+                for (policy, value) in also {
+                    assert_eq!(
+                        zext_config_set_policy(config, policy.as_ptr(), value.as_ptr()),
+                        Z_OK,
+                        "{policy:?} = {value:?}"
+                    );
+                }
             }
         });
         if key == Z_CONFIG_LISTEN_KEY {
@@ -5817,9 +5825,9 @@ mod sessions {
     }
 
     /// A write that asks its own report alone reads no route while no link is there to take it, a
-    /// session's put and delete, a put that states a retry and a publisher's put the filter lets
-    /// through alike, and is `Z_OK` as its upstream twin is. The CONTROL is the same writes with a
-    /// node linked: each reads sent. Turned red by a write that reads sent with no link up, and by
+    /// session's put and delete and a put that states a retry alike, and is `Z_OK` as its upstream
+    /// twin is; a publisher's put, which nothing matches, reads held back. The CONTROL is the same
+    /// writes with a node linked: each reads sent. Turned red by a write that reads sent with no link up, and by
     /// one refused for a report its program did not ask (`LinkReport::goes_without`).
     #[cfg(feature = "publication-fallback")]
     #[test]
@@ -5829,7 +5837,11 @@ mod sessions {
         // SAFETY: every pointer is to a live value of this frame; each owned block starts null
         // and is let go before the frame ends.
         unsafe {
-            let hub = open(&world, Z_CONFIG_LISTEN_KEY, c"off");
+            #[cfg(feature = "publish-retry")]
+            let also = &[(c"publisher-admission-retry", c"on")];
+            #[cfg(not(feature = "publish-retry"))]
+            let also = &[];
+            let hub = open_stating(&world, Z_CONFIG_LISTEN_KEY, c"off", also);
             let zs = z_session_loan(&*hub);
             let mut publisher: z_owned_publisher_t = core::mem::zeroed();
             assert_eq!(
@@ -5897,7 +5909,11 @@ mod sessions {
                 outcomes
             };
             for (write, code, outcome) in outcomes() {
-                assert_eq!((code, outcome), (Z_OK, ZEXT_SEND_NO_ROUTE), "{write}");
+                let expected = match write {
+                    "publisher's put" => ZEXT_SEND_HELD_BACK,
+                    _ => ZEXT_SEND_NO_ROUTE,
+                };
+                assert_eq!((code, outcome), (Z_OK, expected), "{write}");
             }
 
             let x = open(&world, Z_CONFIG_CONNECT_KEY, c"off");
