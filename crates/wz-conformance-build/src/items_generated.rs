@@ -206,6 +206,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("multicast-beside-unicast", &["core", "pico"]),
     ("connect-joins-group", &["core", "pico"]),
     ("group-link-once", &["core", "pico"]),
+    ("group-key-form", &["core", "pico"]),
     ("group-shared-port", &["core", "pico"]),
     ("session-groups", &["core", "pico"]),
     ("udp-listen", &["core", "pico"]),
@@ -1250,6 +1251,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "group-key-form",
+        "WZ_POLICY_GROUP_KEY_FORM",
+        &["whole", "shared"],
+        "whole",
+    ),
+    (
         "govern-multicast",
         "WZ_POLICY_GOVERN_MULTICAST",
         &["off", "on"],
@@ -1533,6 +1540,7 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_GROUP_TX_COALESCE", "group-tx-coalesce"),
     ("WZ_POLICY_CONNECT_JOINS_GROUP", "connect-joins-group"),
     ("WZ_POLICY_GROUP_LINK_ONCE", "group-link-once"),
+    ("WZ_POLICY_GROUP_KEY_FORM", "group-key-form"),
     ("WZ_POLICY_GOVERN_MULTICAST", "access-acl-multicast"),
     ("WZ_POLICY_LINK_ADMISSION", "link-admission"),
     ("WZ_POLICY_LINK_TAKEOVER", "link-takeover"),

@@ -820,6 +820,12 @@ zext_config_set_path(z_loaned_config_t *config, const char *name,
  * the node's other way still ran may be heard once more, and the value heard
  * last is the one put last.
  *
+ * With the policy group-key-form shared (config.h), the session names the keys
+ * of its list (zext_config_set_key_ids) to its groups by their numbers. Every
+ * member of such a group holds the same list: a zenoh-pico without it leaves the
+ * group and joins it again at each number it is sent, and hears little of what
+ * is named whole either.
+ *
  * What a row states of its group. The struct is sized by the program,
  * struct_size first, and zero is every member's default: the session's
  * loopback, every member MAX_GROUP_MEMBERS admits, and the session's multicast

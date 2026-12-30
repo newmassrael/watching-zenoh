@@ -872,6 +872,9 @@
     "group-join-retry": {
       "reason": "the retry is a pace of a few numbers in the group's link life (crates/wz-session-core/src/link_life.rs:571), whose bounds are read from the config (crates/wz-capi-coop/src/engine.rs:8946); each join it asks for is the join every group makes"
     },
+    "group-key-form": {
+      "reason": "a group takes a handle on the list the session was opened with as it is made (crates/wz-capi-coop/src/engine/group.rs:2183), and what a member's JOIN said of its list is one word of that member's row (crates/wz-session-core/src/multicast_dispatch.rs:1227); a number is read in the list in place, and only a router that holds the group is given the key composed"
+    },
     "group-link-once": {
       "reason": "the numbers of a session whose policy is on are kept in blocks made inside the open, one entry a face (crates/wz-capi-coop/src/engine.rs:18520); a put takes the next number and a copy heard marks one in place (crates/wz-session-core/src/way_number.rs)"
     },

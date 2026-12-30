@@ -118,19 +118,56 @@ pub fn multicast_tx_reply_parts<R>(
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> Option<R> {
     let writer = crate::lent_response::ResponseWriter::new(parts).ok()?;
+    Some(reply_of(parts, &writer, f))
+}
+
+/// [`multicast_tx_reply_parts`] of a reply whose key goes by the list `ids`, which the group's nodes
+/// share, where an entry of it names the key for less.
+#[cfg(all(
+    feature = "group-key-form",
+    feature = "alloc",
+    feature = "codec-response"
+))]
+pub fn multicast_tx_reply_named<R>(
+    parts: &crate::reply_stage::ReplyParts<'_>,
+    ids: &crate::shared_key_ids::KeyIds,
+    f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
+) -> Option<R> {
+    use crate::shared_key_ids::ReplyKey;
+    let writer = crate::lent_response::ResponseWriter::on_wire_by(
+        crate::reply_stage::WireReply::of(parts),
+        || match ids.group_key(parts.keyexpr) {
+            None => ReplyKey::Literal,
+            Some(key) => ReplyKey::Mirrored {
+                id: key.mapping_id,
+                suffix: key.suffix,
+                sender_mapping: true,
+            },
+        },
+    )
+    .ok()?;
+    Some(reply_of(parts, &writer, f))
+}
+
+#[cfg(all(feature = "alloc", feature = "codec-response"))]
+fn reply_of<R>(
+    parts: &crate::reply_stage::ReplyParts<'_>,
+    writer: &crate::lent_response::ResponseWriter<'_>,
+    f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
+) -> R {
     // Counted as the owned `Response` the same parts build is.
     #[cfg(feature = "transport-stats")]
     let class = crate::network_message::reply_parts_stats_class(parts.keyexpr, &parts.kind);
     #[cfg(not(feature = "transport-stats"))]
     let class = crate::stats::NetworkStatsClass::unread();
     let write = |out: &mut crate::tx_buf::Layout<'_>| writer.write_wire(out);
-    Some(f(&crate::transport_tx::OutboundMessage::reply(
+    f(&crate::transport_tx::OutboundMessage::reply(
         parts.qos,
         true,
         crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0)),
         class,
         crate::tx_buf::WireWriter::new(&write),
-    )))
+    ))
 }
 
 /// `f` handed the get `writer` writes from its borrowed parts

@@ -169,7 +169,8 @@ pub unsafe extern "C" fn zext_config_set_key_wire_form(
 /// door states no dictionary, so the document's stands.
 ///
 /// `Z_EINVAL` when the session's form, `policy`'s, or an endpoint's is `shared` and neither
-/// states a dictionary; `Z_ERR_OVERFLOW` when the dictionary has more entries than the session's
+/// states a dictionary; `ZEXT_ERR_UNSUPPORTED` when `policy`'s `group-key-form` is `shared` and
+/// neither does; `Z_ERR_OVERFLOW` when the dictionary has more entries than the session's
 /// `MAX_SHARED_KEY_IDS` in `limits` admits; `ZEXT_ERR_UNSUPPORTED` when a form is `on-use` in a
 /// build without the `keyexpr-declare-on-use` capability. A build of the forms alone holds no
 /// dictionary, so it reads no limit.
@@ -197,6 +198,8 @@ pub(crate) fn admit_at_open(
 /// [`admit_at_open`] of a config that states no key ids: the session's form alone is judged.
 #[cfg(feature = "key-wire-forms")]
 pub(crate) fn admit_none(policy: &SessionPolicy) -> Result<(), ZResult> {
+    #[cfg(feature = "group-key-form")]
+    wz_session_core::shared_key_ids::check_groups(policy, false).map_err(form_refused)?;
     wz_session_core::shared_key_ids::check_open(policy.key_wire_form(), false).map_err(form_refused)
 }
 
@@ -205,6 +208,11 @@ pub(crate) fn admit_none(policy: &SessionPolicy) -> Result<(), ZResult> {
 fn form_refused(refused: KeyIdsRefused) -> ZResult {
     match refused {
         KeyIdsRefused::OnUseNotCarried => ZEXT_ERR_UNSUPPORTED,
+        #[cfg(feature = "group-key-form")]
+        KeyIdsRefused::GroupsWithoutDictionary => {
+            wz_session_core::diag_warn!("z_open: the open refuses this config: {refused}");
+            ZEXT_ERR_UNSUPPORTED
+        }
         _ => Z_EINVAL,
     }
 }
@@ -401,6 +409,37 @@ mod tests {
                 "{form:?}"
             );
         }
+    }
+
+    /// A config whose `group-key-form` is `shared` opens only with a dictionary, and is refused by the
+    /// code of what the open does not support where it states none, whether it states other key ids or
+    /// nothing of them. The CONTROLs are the same config under `whole`, and with a dictionary. Turned
+    /// red by an open that names its groups' keys whole though told of a list
+    /// (`shared_key_ids::check_groups`).
+    #[cfg(feature = "group-key-form")]
+    #[test]
+    fn a_groups_shared_form_opens_only_with_a_dictionary() {
+        use wz_session_core::policy::GroupKeyForm;
+        let policy = |form: GroupKeyForm| {
+            let mut policy = policy_of(KeyWireForm::Declared);
+            policy
+                .select_group_key_form(form)
+                .expect("the build carries both");
+            policy
+        };
+        let limits = SessionLimits::defaults();
+        let mut state = ConfigState::default();
+        for (form, opens) in [
+            (GroupKeyForm::Whole, Ok(())),
+            (GroupKeyForm::Shared, Err(ZEXT_ERR_UNSUPPORTED)),
+        ] {
+            assert_eq!(admit_none(&policy(form)), opens, "{form:?}");
+            let judged = admit_at_open(&state, &policy(form), &limits).map(|_| ());
+            assert_eq!(judged, opens, "{form:?}");
+        }
+        state.beside_mut().key_ids.ids = Some(KeyIds::new([(40, "lab/rig")]).expect("valid"));
+        let judged = admit_at_open(&state, &policy(GroupKeyForm::Shared), &limits).map(|_| ());
+        assert_eq!(judged, Ok(()));
     }
 
     /// The dictionary is held to the session's `MAX_SHARED_KEY_IDS`: one entry past it is

@@ -4484,12 +4484,14 @@ impl OwedAnswer {
     /// Note `member` as the member whose Interest it answers, where the build keeps it.
     #[cfg(feature = "group")]
     pub(super) fn asked_by(&mut self, member: u64) {
-        self.asker.fill(member);
+        self.asker
+            .fill(wz_session_core::wire_id::sender_tag(member));
     }
 
     /// Whether it answers the Interest `id` of `member` ([`Self::asked_by`]).
     #[cfg(feature = "group")]
     pub(super) fn answers_member(&self, member: u64, id: u64) -> bool {
+        let member = wz_session_core::wire_id::sender_tag(member);
         self.id == id && self.asker.iter().all(|asker| *asker == member)
     }
 
