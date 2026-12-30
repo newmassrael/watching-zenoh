@@ -225,7 +225,7 @@ scouting socket to the wildcard, or leaving the option on, turns its arm red.
 |---|---|---|
 | responder-multicast | scouting_responder_multicast (wz-runtime-tokio) | multicast-loopback |
 | moved-scouting-socket-both-ends | scouting_socket_move_loopback (wz-runtime-tokio), `IP_MULTICAST_ALL` arm | multicast-loopback |
-| multicast-pubsub-loopback(.qos), compressing-group, router-group-face(-stats, -meter), multicast-iface, v6-multicast-membership | multicast_pubsub_loopback (wz-runtime-tokio) | multicast-loopback; IPv6 group; one case reads its device with `ip route get` and one builds a namespace (`+pairs`) |
+| multicast-pubsub-loopback, router-group-face(-stats, -meter), multicast-iface, v6-multicast-membership | multicast_pubsub_loopback (wz-runtime-tokio) | multicast-loopback; IPv6 group; one case reads its device with `ip route get` and one builds a namespace (`+pairs`) |
 | host-multicast-roundtrip, demo.scouting-active | multicast_host_roundtrip (wz-runtime-tokio) | multicast-loopback |
 | router-hat-answers-a-scout | wz_router_hat_answers_a_scout (wz-integration-tests) | multicast-loopback (`IP_MULTICAST_ALL`) |
 | zenohd-to-wz-config-router-scout, scout-to-zenohd, zenohd-to-wz-scout, zenohd-to-wz-router-scout | zenohd_scouts_wz_*_interop, wz_scout_zenohd_interop | multicast-loopback; zenohd is the test's child, so it is in the same stack |

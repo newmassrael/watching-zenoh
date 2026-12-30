@@ -3352,6 +3352,13 @@
 "wz-capi-coop:tests::group::a_bare_put_on_a_group_session:9ba04b48 group" = ""
 "wz-capi-coop:tests::group::a_bare_put_on_a_group_session:9ba04b48 std" = ""
 "wz-capi-coop:tests::group::a_bare_put_on_a_group_session:9ba04b48 threads" = ""
+
+# A group whose members each offer a conduit a priority (`transport-qos`): a put's frame is of its
+# band.
+"wz-capi-coop:tests::group::a_put_crosses_a_group_of_conduits:82cbebc9" = "wz-capi-coop|hook|tests::group::a_put_crosses_a_group_of_conduits|"
+"wz-capi-coop:tests::group::a_put_crosses_a_group_of_conduits:82cbebc9 app-transport" = ""
+"wz-capi-coop:tests::group::a_put_crosses_a_group_of_conduits:82cbebc9 group" = ""
+"wz-capi-coop:tests::group::a_put_crosses_a_group_of_conduits:82cbebc9 transport-qos" = ""
 "wz-capi-coop:tests::group::a_put_kept_for_the_groups:7932563d" = "wz-capi-coop|hook|tests::group::a_put_kept_for_the_groups|"
 "wz-capi-coop:tests::group::a_put_kept_for_the_groups:7932563d -default" = ""
 "wz-capi-coop:tests::group::a_put_kept_for_the_groups:7932563d app-transport" = ""

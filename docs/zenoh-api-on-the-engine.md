@@ -1387,8 +1387,8 @@ Each lands whole with its surface lines, tests and faults in one round.
   `transport_compression` refuses the open of a node that joins a group with the key set,
   `OpenRefusal::MulticastCompressionNotInBuild`; the profile with no allocator does not compress.
   The key is read by the C ABI session and its router node, `C_ABI_SESSION_HONOURED_KEYS`, and
-  the demo's groups state no such switch. Measured over a real UDP group by
-  `compressing_group_delivers_a_compressed_publish`, and against a stock zenohd built at 1.10.2
+  the demo's groups state no such switch. Held by `a_put_crosses_a_compressing_group_compressed`
+  of `wz-capi-coop` in the simulated world, and measured against a stock zenohd built at 1.10.2
   by `zenoh_multicast_compression_foreign_witness`: what that zenohd beacons on a compressing
   group is a batch wz unwraps and, without the key, the bare JOIN; a compressing wz member is
   listed in its admin space, a member that disagrees about the wrap is not, and a plain member

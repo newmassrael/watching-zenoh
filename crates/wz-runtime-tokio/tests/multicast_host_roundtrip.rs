@@ -62,8 +62,7 @@ const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 224);
 // A multicast group is machine-wide, so two tests on one (group, port) read each
 // other's datagrams whenever the scheduler overlaps them. This port is in the
 // 17xxx range the scouting tests moved to after exactly that collision, and no
-// other test binds it: `multicast_address_collision_gate.py` is what says so, and
-// it refused the first choice here (7453, already the qos test's).
+// other test binds it: `multicast_address_collision_gate.py` is what says so.
 const PORT: u16 = 17490;
 const PAYLOAD: &[u8] = b"wz-multicast-host-roundtrip";
 // The `#join=` witness: a locator group, the extra group it joins, and a port of their own, for
