@@ -489,7 +489,10 @@ fn a_silent_peer_is_asked_a_few_times_and_keeps_its_link() {
             says(&sim, &engine, &peer, by_number("push"));
             let warned = warnings::take();
             assert_eq!(warned.len(), 1, "{what}: {warned:?}");
-            assert!(warned[0].contains("key number 7"), "{what}: {warned:?}");
+            assert!(
+                warned[0].contains("the values of number 7"),
+                "{what}: {warned:?}"
+            );
             for _ in 0..24 {
                 passes(&sim, &engine, ROUTER_LEASE_MS / 2);
                 says(&sim, &engine, &peer, by_number("push"));
