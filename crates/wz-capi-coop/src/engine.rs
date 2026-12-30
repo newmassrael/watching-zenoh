@@ -20643,6 +20643,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_reads_out_beside)]
         engine.reading_out.set_open(true);
+        #[cfg(wz_place_waits)]
+        engine.know_dial_reader();
         EngineHold::of(engine)
     }
 
