@@ -22352,12 +22352,9 @@ layer_msr_measurements() {
 # deterministic FSM + encode/decode logic is covered without a socket
 # by Layer C1i's `scouting_glue` unit tests, so disabling Layer M loses
 # no logic coverage, only the real-socket transport leg.
-# A1c adds the `multicast_pubsub_loopback` two-node pub/sub e2e (a
-# publisher node's JOIN + framed Push reach a group-joined subscriber
-# node's registry over a real socket); its deterministic logic twin is
-# the C1q `multicast_glue` unit suite. R311ko widens that invocation
-# with transport-fragmentation for the oversize-put e2e (publisher
-# fragments at the group batch budget, subscriber reassembles).
+# `multicast_pubsub_loopback` is a router's face on a group and the memberships the group's
+# driver installs; what a group's members say to each other is Layer C1ax's and the engine's
+# `tests::group::` legs'.
 layer_m_scouting_multicast() {
     _runci_fixture_unless_named zenohd WZ_ZENOHD_BIN || return 1
     _runci_fixture zenoh-pico || return 1
@@ -22514,15 +22511,6 @@ PY
     _runci_leg multicast-pubsub-loopback -- _runci_guarded_test "M multicast-pubsub-loopback" cargo test -p wz-runtime-tokio \
         --features transport-multicast,transport-fragmentation \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
-    # `transport/multicast/compression/enabled` — a group whose members both carry
-    # their datagrams as batches: the beacon admits, a compressible publish is read
-    # back whole. The case is `transport-compression`-gated, which the build above
-    # does not select, so it has a line of its own.
-    wz_test_args wz-runtime-tokio multicast_pubsub_loopback compressing_group
-    _runci_leg compressing-group -- _runci_guarded_test "M compressing group" \
-        cargo test -p wz-runtime-tokio \
-        --features transport-multicast,transport-compression \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     # R2850 (open-debt item 821) — a router's GROUP face is one member: its
     # beacons and forwarded frames leave from one source address, its send
     # socket, and the same face reads what a member publishes. The face is
@@ -22553,21 +22541,6 @@ PY
         cargo test -p wz-runtime-tokio \
         --features transport-multicast,transport-fragmentation,routing-accept,resource-snapshot \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
-    # R311y232/y234 — the transport-qos ARM of the multicast e2e (BOTH qos tests, the
-    # `qos` filter): the POSITIVE arm (both-is_qos group, a direct
-    # TokioMulticastSession::publish_qos prioritized publish delivers -- the composed
-    # real-socket path + live publish_qos driver) AND the y234 NEGATIVE DISCRIMINATOR
-    # (a qos publisher meets a non-qos subscriber, which REFUSES the qos JOIN -> no
-    # admit, no delivery -- the config that actually exercises the is_qos wire gate).
-    # Separate invocation because the default set omits transport-qos; runs in THIS
-    # isolated (opt-in) multicast lane so it never contends for the multicast route
-    # under load (the --ignored no-flaky discipline). The deterministic per-priority
-    # band-survival proof runs unconditionally in default CI via C1bc's group_tx band leg.
-    wz_test_args wz-runtime-tokio multicast_pubsub_loopback qos
-    _runci_leg multicast-pubsub-loopback.qos -- _runci_guarded_test "M multicast-pubsub-loopback.qos" cargo test -p wz-runtime-tokio \
-        --features transport-multicast,transport-qos \
-        "${WZ_TEST_ARGS[@]}" \
-        -- --ignored --quiet
     # R311y454 — the `locator-iface` MULTICAST honor arm (IP_MULTICAST_IF on the
     # sender + imr_interface on the join). Its own invocation because the multicast
     # honor needs the `locator-iface` feature, which the sets above omit: without it
