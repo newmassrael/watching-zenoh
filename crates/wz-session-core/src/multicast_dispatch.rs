@@ -797,10 +797,9 @@ impl NodeDebt {
     }
 
     /// Whether what is owed may be tokens no ask is out for: something it sent was lost, or it said
-    /// some before this node read it, or its loss told them gone. They are asked for once for each:
-    /// again only of a member that then ends its answer to a later ask, which has not heard the one
-    /// for them ([`Self::answered`]), and never of one that answers none, as each ask is answered by
-    /// the whole group. A member that stood before this session joined is asked for them as the
+    /// some before this node read it, or its loss told them gone. They are asked for with each ask
+    /// until the member ended its answer to one for them ([`Self::asked_in_vain`],
+    /// [`Self::answered`]). A member that stood before this session joined is asked for them as the
     /// session's subscribers and gets ask theirs, and here only where it answered nothing by the next
     /// ask, having said something before ([`Self::asked_in_vain`]).
     fn owes_tokens(&self) -> bool {
@@ -869,11 +868,11 @@ impl NodeDebt {
         self.owed() && self.is(Self::NOW)
     }
 
-    /// A JOIN of the member was heard: what was lost of it is asked for at it.
+    /// A JOIN of the member was heard: what was lost of it is asked for at it, since the last ask too,
+    /// whose answer brings none of it, however far off the next by the lease is.
     fn join(&self) {
-        let lost = self.at() == Self::LOST;
         self.step(Self::LOST, Self::HOLED);
-        self.has(Self::NOW, lost);
+        self.has(Self::NOW, self.at() == Self::HOLED);
     }
 
     /// A number of the member's reliable channel was lost. It was said while this session stood, so
@@ -1214,6 +1213,11 @@ impl AskAgain {
         let first = if first { Self::FIRST } else { 0 };
         let beside = self.holds() & !Self::LEFT | first;
         self.0.store(beside | left.max(beats), Ordering::Relaxed);
+    }
+
+    /// Whether the JOIN ahead of the first ask has yet to leave.
+    fn is_first(&self) -> bool {
+        self.holds() & Self::FIRST != 0
     }
 
     /// Nothing is asked for any more.
@@ -3466,7 +3470,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 if counts {
                     debt.join();
                 }
-                let asks = counts && debt.asks();
+                // An ask behind a JOIN that has yet to leave is for all it lost by then.
+                let asks = counts && debt.asks() && !self.owes_join.again.is_first();
                 let began_again = opened_anew && !judges_rejoin;
                 // What its old life said ends with that life's lease at the latest.
                 let life_ends_ms = peer.rx.lapse_due_ms().filter(|_| began_again);
@@ -3475,9 +3480,16 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 }
                 let paused = pause_after(now_ms, &self.config);
                 if asks {
-                    self.begins(debt, NodeDebt::BEATS, false);
+                    let beats = self.owes_join.again.beats();
+                    // One whose time to answer is under way or over has no more of it for what it lost since.
+                    if debt.left() == 0 && !debt.is(NodeDebt::OVER) {
+                        let under_way = self.under_way(now_ms, paused);
+                        self.begins(debt, NodeDebt::BEATS.saturating_add(under_way), false);
+                    }
                     self.owes_join.asks = true;
-                    self.asks_from_ms = paused;
+                    if !beats {
+                        self.asks_from_ms = paused;
+                    }
                 }
                 if began_again {
                     self.owes_join.anew = true;
@@ -3593,14 +3605,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     let beats = self.owes_join.again.beats();
                     let owed = debt.owed();
                     let paused = pause_after(now_ms, &self.config);
-                    // One asked with another begins where part of that one's beat, or of the second of two,
-                    // is over.
-                    let under_way = if asks || !beats || self.asks_from_ms >= paused {
+                    let under_way = if asks {
                         0
-                    } else if now_ms <= self.asks_from_ms {
-                        1
                     } else {
-                        2
+                        self.under_way(now_ms, paused)
                     };
                     if owed {
                         self.begins(debt, NodeDebt::BEATS.saturating_add(under_way), false);
@@ -3999,6 +4007,18 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             self.owes_join.owe_ahead_of_ask(beats);
         } else {
             self.owes_join.again.asks(beats, false);
+        }
+    }
+
+    /// How many beats more a node asked at `now_ms` has than its own, asked with another at beats that
+    /// are under way: part of that one's, or of the second of two, is over. `paused_ms` is one beat on.
+    fn under_way(&self, now_ms: u64, paused_ms: u64) -> u8 {
+        if !self.owes_join.again.beats() || self.asks_from_ms >= paused_ms {
+            0
+        } else if now_ms <= self.asks_from_ms {
+            1
+        } else {
+            2
         }
     }
 
@@ -7700,6 +7720,36 @@ mod tests {
         assert!(d.returned_at(0), "it stays the one that returned");
     }
 
+    /// What was lost of a member since it was asked, which its answer to that ask brings none of, is
+    /// asked for at the first of its JOINs a beat later, whenever the next ask by the lease is, and
+    /// that one leaves as it was to, the time it has to answer no longer for it. The CONTROL is the
+    /// member that lost nothing. Turned red by an ask that waits for the lease (`NodeDebt::join`), or by
+    /// one that has the lease's begin again (`MulticastDispatcher::meet_join_seated`).
+    #[test]
+    fn what_is_lost_of_a_member_since_it_was_asked_is_asked_for_at_its_next_join() {
+        // A JOIN comes each second, so one is heard between the first two asks by the lease.
+        const LEASE_MS: u64 = 6_000;
+        let by_the_lease = [1, 3, 5, 7, 15].as_slice();
+        for (lost, expected) in [(false, by_the_lease), (true, &[1, 2, 3, 5, 7, 15])] {
+            let mut d = running_dispatcher::<2>(LEASE_MS);
+            d.ingest_join(ZID_A, SRC_A, sn0(), 0);
+            d.sweep(100_000);
+            let mut now_ms = 100_000;
+            d.ingest_join(ZID_A, SRC_A, sn0(), now_ms);
+            assert!(d.asks_returned());
+            d.note_asked(0, 0);
+            let mut asked = asks_for(&mut d, &mut now_ms, 1_500, 0);
+            let states = u64::from(lost);
+            asked.extend(
+                asks_for(&mut d, &mut now_ms, 14_000, states)
+                    .iter()
+                    .map(|at| at + 1_500),
+            );
+            asked.iter_mut().for_each(|at| *at /= LEASE_MS / 8);
+            assert_eq!(asked, expected, "in eighths of the lease, {lost}");
+        }
+    }
+
     /// A member met again goes on in the life it was let go of in where it stands at the address it did
     /// and numbers on from what was heard of it, however much of it was lost since, and is met in its
     /// own row then: not one that numbers from before it, that stands elsewhere, or that said it
@@ -8214,8 +8264,8 @@ mod tests {
     }
 
     /// What a member that stood before the session joined answers is news once a number of it was
-    /// lost, before it answered or after an answer with a hole in it, and it is asked at the JOINs it
-    /// is asked at with nothing lost. The CONTROLs are nothing lost, and a declaration by the number
+    /// lost, before it answered or after an answer with a hole in it, and it is asked once for it, at
+    /// its next JOIN, as nothing the asks before it are answered with brings it. The CONTROLs are nothing lost, and a declaration by the number
     /// of a key it said before the session joined, which is none lost. Turned red by a loss that
     /// leaves what it answers a history's (`NodeDebt::lost`), or by a number unknown read as a loss
     /// (`MulticastDispatcher::note_unread`).
@@ -8265,16 +8315,14 @@ mod tests {
             }
             (news, asks)
         };
-        let (news, asks) = run(Then::Nothing);
-        assert!(!news, "CONTROL: it stood");
+        let stood = run(Then::Nothing);
+        assert_eq!(stood, (false, 0), "CONTROL: no news, asked by the lease");
         for (then, told) in [
             (Then::Unread, false),
             (Then::Lost, true),
             (Then::LostInAnswer, true),
         ] {
-            let (news, again) = run(then);
-            assert_eq!(news, told, "{then:?}");
-            assert!(again <= asks, "{then:?}: {again} for {asks}");
+            assert_eq!(run(then), (told, 1), "{then:?}");
         }
     }
 
