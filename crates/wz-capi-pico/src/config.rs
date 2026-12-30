@@ -1463,36 +1463,6 @@ impl<'a> KeyValues<'a> {
     }
 }
 
-/// What a config holds on the heap, copied for its clone.
-struct HeapParts {
-    policies: crate::config_policy::PolicyStatements,
-    #[cfg(any(
-        feature = "key-wire-forms",
-        feature = "link-settings",
-        feature = "session-groups"
-    ))]
-    beside: crate::config_beside::BesideStated,
-    #[cfg(feature = "entity-link-table")]
-    link_sets: crate::link_table::LinkSets,
-}
-
-impl HeapParts {
-    /// Those of `from`, or `None` where the heap has no room for them.
-    fn of(from: &ConfigState) -> Option<Self> {
-        Some(Self {
-            policies: from.policies.try_copy()?,
-            #[cfg(any(
-                feature = "key-wire-forms",
-                feature = "link-settings",
-                feature = "session-groups"
-            ))]
-            beside: from.beside.try_copy()?,
-            #[cfg(feature = "entity-link-table")]
-            link_sets: from.link_sets.try_copy()?,
-        })
-    }
-}
-
 /// The payload behind a `z_owned_config_t` handle.
 ///
 /// Laid in the order of its fields (`repr(C)`), its table of keys last: a config's statements
@@ -1748,56 +1718,17 @@ impl ConfigState {
     /// pool of configs has no free slot, or the heap no room for what `from` holds there. Released
     /// by [`free_config`].
     fn place(from: Option<&ConfigState>) -> Option<*mut ConfigState> {
-        // Every refusal is answered before a slot is taken.
-        let from = match from {
-            Some(from) => Some((from, HeapParts::of(from)?)),
-            None => None,
-        };
-        let slot = crate::object_slot::Slot::<ConfigState>::take(crate::object_slot::Kind::Config)?;
-        // SAFETY: `write_at` writes every field of a config at the place it is handed.
-        Some(unsafe { slot.fill_in_place(|at| Self::write_at(at, from)) })
-    }
-
-    /// Writes a config at `at` field by field.
-    ///
-    /// # Safety
-    /// `at` is a place for a `ConfigState` that holds none.
-    unsafe fn write_at(at: *mut ConfigState, from: Option<(&ConfigState, HeapParts)>) {
-        let Some((from, copied)) = from else {
-            ConfigEntries::write_empty(addr_of_mut!((*at).entries));
-            addr_of_mut!((*at).policies).write(Default::default());
-            #[cfg(feature = "app-transport")]
-            addr_of_mut!((*at).transport).write(None);
-            #[cfg(any(
-                feature = "key-wire-forms",
-                feature = "link-settings",
-                feature = "session-groups"
-            ))]
-            addr_of_mut!((*at).beside).write(Default::default());
-            #[cfg(feature = "time-base")]
-            addr_of_mut!((*at).time_base).write(None);
-            #[cfg(feature = "entropy-source")]
-            addr_of_mut!((*at).entropy).write(None);
-            #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
-            addr_of_mut!((*at).drive).write(Default::default());
-            #[cfg(feature = "entity-link-table")]
-            addr_of_mut!((*at).link_sets).write(crate::link_table::LinkSets::EMPTY);
-            #[cfg(feature = "key-set-closed")]
-            addr_of_mut!((*at).key_set).write(None);
-            #[cfg(feature = "peer-slots")]
-            addr_of_mut!((*at).peer_slots).write(&[]);
-            #[cfg(feature = "object-pool-region")]
-            addr_of_mut!((*at).region).write(None);
-            #[cfg(feature = "listen-set")]
-            addr_of_mut!((*at).listen_shares).write(Default::default());
-            addr_of_mut!((*at).made_of_null).write(false);
-            return;
+        use crate::object_slot::{Kind, Slot};
+        let Some(from) = from else {
+            let slot = Slot::<ConfigState>::take(Kind::Config)?;
+            // SAFETY: `write_empty` writes every field of a config at the place it is handed.
+            return Some(unsafe { slot.fill_in_place(|at| Self::write_empty(at)) });
         };
         // Destructured whole, so a field added to the struct is refused here until it is written
-        // in both arms.
+        // here and in `write_empty`.
         let ConfigState {
             entries,
-            policies: _,
+            policies,
             #[cfg(feature = "app-transport")]
             transport,
             #[cfg(any(
@@ -1805,7 +1736,7 @@ impl ConfigState {
                 feature = "link-settings",
                 feature = "session-groups"
             ))]
-                beside: _,
+            beside,
             #[cfg(feature = "time-base")]
             time_base,
             #[cfg(feature = "entropy-source")]
@@ -1813,7 +1744,7 @@ impl ConfigState {
             #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
             drive,
             #[cfg(feature = "entity-link-table")]
-                link_sets: _,
+            link_sets,
             #[cfg(feature = "key-set-closed")]
             key_set,
             #[cfg(feature = "peer-slots")]
@@ -1824,33 +1755,86 @@ impl ConfigState {
             listen_shares,
             made_of_null,
         } = from;
-        addr_of_mut!((*at).made_of_null).write(*made_of_null);
-        entries.write_copy(addr_of_mut!((*at).entries));
-        addr_of_mut!((*at).policies).write(copied.policies);
-        #[cfg(feature = "app-transport")]
-        addr_of_mut!((*at).transport).write(transport.clone());
+        // The heap's refusals are answered before a slot is taken.
+        let policies = policies.try_copy()?;
         #[cfg(any(
             feature = "key-wire-forms",
             feature = "link-settings",
             feature = "session-groups"
         ))]
-        addr_of_mut!((*at).beside).write(copied.beside);
-        #[cfg(feature = "time-base")]
-        addr_of_mut!((*at).time_base).write(time_base.clone());
-        #[cfg(feature = "entropy-source")]
-        addr_of_mut!((*at).entropy).write(entropy.clone());
-        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
-        addr_of_mut!((*at).drive).write(*drive);
+        let beside = beside.try_copy()?;
         #[cfg(feature = "entity-link-table")]
-        addr_of_mut!((*at).link_sets).write(copied.link_sets);
+        let link_sets = link_sets.try_copy()?;
+        let slot = Slot::<ConfigState>::take(Kind::Config)?;
+        let write = |at: *mut ConfigState| {
+            // SAFETY: `at` is the slot's place for a config, which holds none, and every field of
+            // one is written there.
+            unsafe {
+                addr_of_mut!((*at).made_of_null).write(*made_of_null);
+                entries.write_copy(addr_of_mut!((*at).entries));
+                addr_of_mut!((*at).policies).write(policies);
+                #[cfg(feature = "app-transport")]
+                addr_of_mut!((*at).transport).write(transport.clone());
+                #[cfg(any(
+                    feature = "key-wire-forms",
+                    feature = "link-settings",
+                    feature = "session-groups"
+                ))]
+                addr_of_mut!((*at).beside).write(beside);
+                #[cfg(feature = "time-base")]
+                addr_of_mut!((*at).time_base).write(time_base.clone());
+                #[cfg(feature = "entropy-source")]
+                addr_of_mut!((*at).entropy).write(entropy.clone());
+                #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+                addr_of_mut!((*at).drive).write(*drive);
+                #[cfg(feature = "entity-link-table")]
+                addr_of_mut!((*at).link_sets).write(link_sets);
+                #[cfg(feature = "key-set-closed")]
+                addr_of_mut!((*at).key_set).write(*key_set);
+                #[cfg(feature = "peer-slots")]
+                addr_of_mut!((*at).peer_slots).write(*peer_slots);
+                #[cfg(feature = "object-pool-region")]
+                addr_of_mut!((*at).region).write(*region);
+                #[cfg(feature = "listen-set")]
+                addr_of_mut!((*at).listen_shares).write(*listen_shares);
+            }
+        };
+        // SAFETY: `write` writes every field of a config at the place it is handed.
+        Some(unsafe { slot.fill_in_place(write) })
+    }
+
+    /// Writes a config that holds no key at `at` field by field.
+    ///
+    /// # Safety
+    /// `at` is a place for a `ConfigState` that holds none.
+    unsafe fn write_empty(at: *mut ConfigState) {
+        ConfigEntries::write_empty(addr_of_mut!((*at).entries));
+        addr_of_mut!((*at).policies).write(Default::default());
+        #[cfg(feature = "app-transport")]
+        addr_of_mut!((*at).transport).write(None);
+        #[cfg(any(
+            feature = "key-wire-forms",
+            feature = "link-settings",
+            feature = "session-groups"
+        ))]
+        addr_of_mut!((*at).beside).write(Default::default());
+        #[cfg(feature = "time-base")]
+        addr_of_mut!((*at).time_base).write(None);
+        #[cfg(feature = "entropy-source")]
+        addr_of_mut!((*at).entropy).write(None);
+        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+        addr_of_mut!((*at).drive).write(Default::default());
+        #[cfg(feature = "entity-link-table")]
+        addr_of_mut!((*at).link_sets).write(crate::link_table::LinkSets::EMPTY);
         #[cfg(feature = "key-set-closed")]
-        addr_of_mut!((*at).key_set).write(*key_set);
+        addr_of_mut!((*at).key_set).write(None);
         #[cfg(feature = "peer-slots")]
-        addr_of_mut!((*at).peer_slots).write(*peer_slots);
+        addr_of_mut!((*at).peer_slots).write(&[]);
         #[cfg(feature = "object-pool-region")]
-        addr_of_mut!((*at).region).write(*region);
+        addr_of_mut!((*at).region).write(None);
         #[cfg(feature = "listen-set")]
-        addr_of_mut!((*at).listen_shares).write(*listen_shares);
+        addr_of_mut!((*at).listen_shares).write(Default::default());
+        addr_of_mut!((*at).made_of_null).write(false);
     }
 }
 
