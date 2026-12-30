@@ -616,10 +616,13 @@ derived from the declaration and never chosen by hand:
        link, which a symbol of the extension's own names.
      - Each extension is a case of its own, `pico-peer-all-with-<extension>`, a door (`budget`,
        rule 10) over the control with the extensions before it in that list, so one that rides on
-       another (`link-dtls` implies `link-tls-psk`) is read over the one it rides on and each row
+       another (`link-dtls` implies `link-tls-psk` and runs on the TLS 1.2 of
+       `link-tls-psk-legacy-suite`) is read over the ones it rides on and each row
        holds its own bytes alone: what it adds over the case it is over, read in the same run
        (`door_bytes`; a run that builds a door builds that case too). It requires its link's symbol,
-       which is the control's absence check's presence.
+       which is the control's absence check's presence. An extension left on that implies one told
+       apart would build it into the control, so a case whose features imply one it turns off is
+       refused before it is built.
      - Each starts unfilled, with no text budget and no row, and is filled from its first reading;
        until the owner approves a budget for it, its row is a ratchet at that reading.
      The extensions the control's reading of 2026-12-08 already holds stay in it: taking one apart
