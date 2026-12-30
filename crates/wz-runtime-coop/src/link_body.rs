@@ -436,6 +436,11 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.paced_due_us())
     }
 
+    #[cfg(feature = "fragment-pacing")]
+    fn keeps_paced(&self) -> bool {
+        on_flow!(self, flow => flow.keeps_paced())
+    }
+
     // A flow's ring never refuses a frame handed back, so no sender keeps one for it.
     fn tx_kept_none(&self) {
         if let LinkBody::Added(link) = self {

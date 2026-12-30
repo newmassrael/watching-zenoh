@@ -46,6 +46,7 @@
 
 use wz_test_panics as _;
 
+use std::ffi::{CStr, CString};
 use std::fmt::Write as _;
 use std::io::Read;
 use std::process::{Command, ExitStatus, Stdio};
@@ -59,11 +60,14 @@ use wz_capi_pico::result::{
     Z_ERR_TRANSPORT_RX_FAILED,
 };
 use wz_capi_pico::{
-    z_config_move, z_declare_publisher, z_open, z_owned_publisher_t, z_owned_queryable_t,
-    z_owned_session_t, z_owned_subscriber_t, z_publisher_move, z_queryable_move, z_session_loan,
-    z_subscriber_move, z_undeclare_publisher, z_undeclare_queryable, z_undeclare_subscriber,
-    z_view_keyexpr_loan, ZResult, Z_CONFIG_CONNECT_KEY, Z_OK,
+    z_close, z_config_default, z_config_loan_mut, z_config_move, z_declare_publisher, z_open,
+    z_owned_config_t, z_owned_publisher_t, z_owned_queryable_t, z_owned_session_t,
+    z_owned_subscriber_t, z_publisher_move, z_queryable_move, z_session_drop, z_session_loan,
+    z_session_loan_mut, z_session_move, z_subscriber_move, z_undeclare_publisher,
+    z_undeclare_queryable, z_undeclare_subscriber, z_view_keyexpr_loan, zp_config_insert, ZResult,
+    Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
+use wz_host_test_support::kept_port::KeptPort;
 
 #[path = "support/pipe_pair.rs"]
 mod pipe_pair;
@@ -72,7 +76,7 @@ use pipe_pair::{
     close_window, config_over, count_panics, declare_queryable, declare_subscriber, get,
     name_this_thread, open_window, payload, place_name, put, query_closure, reply_closure,
     sample_closure, trace_window, view, wait_for, window_blocks_live, window_blocks_unfollowed,
-    window_trace, Injecting, ListeningAnswer, Pair, Point, ANSWERED_GET_TIMEOUT_MS, DATA_KEY,
+    window_trace, Injecting, ListeningAnswer, Pair, Point, Seen, ANSWERED_GET_TIMEOUT_MS, DATA_KEY,
     DECLARED_KEY, GET_TIMEOUT_MS, PANICS, WAIT_BOUND,
 };
 
@@ -115,13 +119,13 @@ static ALLOCATOR: Injecting = Injecting;
 /// session's keepalive task ends at its next wake, within one lease (10 s by default).
 const SETTLE_BOUND: Duration = Duration::from_secs(10);
 
-/// The blocks of the last window still live once the process settled: none as soon as none are,
-/// or the fewest seen within `longest`. A thread or a task that is ending lets go of what it held
+/// The blocks of the last window still live once the process settled: `kept` as soon as no more
+/// are, or the fewest seen within `longest`. A thread or a task that is ending lets go of what it held
 /// as it ends, so a single reading taken at once would count it.
-fn settled_window_blocks(longest: Duration) -> u64 {
+fn settled_window_blocks(longest: Duration, kept: u64) -> u64 {
     let start = Instant::now();
     let mut lowest = window_blocks_live();
-    while lowest != 0 && start.elapsed() < longest {
+    while lowest > kept && start.elapsed() < longest {
         std::thread::sleep(Duration::from_millis(20));
         lowest = lowest.min(window_blocks_live());
     }
@@ -134,12 +138,161 @@ fn settled_window_blocks(longest: Duration) -> u64 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Call {
     Open,
+    /// `z_open` over the host's own sockets, the first of its process.
+    OpenHost(HostOpen),
     DeclareSubscriber,
     DeclareQueryable,
     DeclarePublisher,
     Put,
     Get,
 }
+
+/// How the session of [`Call::OpenHost`] reaches its peers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HostWay {
+    ListenTcp,
+    /// To a session that listens in the same process, opened before the call.
+    DialTcp,
+    ListenUdp,
+    Group,
+}
+
+/// An open over the host's own sockets: what the pipe of the other calls stands in for, the host's
+/// readiness sets and the pool of threads its links are read on, is made in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HostOpen {
+    way: HostWay,
+    /// Whether the config states a dictionary of key ids, and a path of the endpoint whose links a
+    /// receive, a lease and a dispatch task of its own turn.
+    stated: bool,
+}
+
+impl HostOpen {
+    const ALL: [Self; 8] = {
+        const fn of(way: HostWay, stated: bool) -> HostOpen {
+            HostOpen { way, stated }
+        }
+        [
+            of(HostWay::ListenTcp, false),
+            of(HostWay::ListenTcp, true),
+            of(HostWay::DialTcp, false),
+            of(HostWay::DialTcp, true),
+            of(HostWay::ListenUdp, false),
+            of(HostWay::ListenUdp, true),
+            of(HostWay::Group, false),
+            of(HostWay::Group, true),
+        ]
+    };
+
+    /// Whether the build opens it.
+    fn is_built(self) -> bool {
+        (match self.way {
+            HostWay::ListenTcp | HostWay::DialTcp => true,
+            HostWay::ListenUdp => cfg!(all(feature = "link-udp", feature = "udp-listen")),
+            HostWay::Group => cfg!(feature = "multicast-transport"),
+        }) && (!self.stated || cfg!(feature = "link-tasks"))
+    }
+
+    fn name(self) -> &'static str {
+        match (self.way, self.stated) {
+            (HostWay::ListenTcp, false) => "z_open/listen-tcp",
+            (HostWay::ListenTcp, true) => "z_open/listen-tcp/stated",
+            (HostWay::DialTcp, false) => "z_open/dial-tcp",
+            (HostWay::DialTcp, true) => "z_open/dial-tcp/stated",
+            (HostWay::ListenUdp, false) => "z_open/listen-udp",
+            (HostWay::ListenUdp, true) => "z_open/listen-udp/stated",
+            (HostWay::Group, false) => "z_open/group",
+            (HostWay::Group, true) => "z_open/group/stated",
+        }
+    }
+
+    /// The config of the open, its endpoint at `port` of the loopback.
+    #[cfg(feature = "link-tcp")]
+    unsafe fn config(self, port: u16) -> z_owned_config_t {
+        let (key, endpoint) = match self.way {
+            HostWay::ListenTcp => (Z_CONFIG_LISTEN_KEY, format!("tcp/127.0.0.1:{port}")),
+            HostWay::DialTcp => (Z_CONFIG_CONNECT_KEY, format!("tcp/127.0.0.1:{port}")),
+            HostWay::ListenUdp => (Z_CONFIG_LISTEN_KEY, format!("udp/127.0.0.1:{port}")),
+            HostWay::Group => (
+                Z_CONFIG_LISTEN_KEY,
+                format!("udp/224.0.0.231:{port}#iface=lo"),
+            ),
+        };
+        let endpoint = CString::new(endpoint).expect("a locator holds no NUL");
+        let mode = if self.way == HostWay::DialTcp {
+            c"client"
+        } else {
+            c"peer"
+        };
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        for (key, value) in [(Z_CONFIG_MODE_KEY, mode), (key, endpoint.as_c_str())] {
+            assert_eq!(
+                zp_config_insert(z_config_loan_mut(&mut cfg), key, value.as_ptr()),
+                Z_OK
+            );
+        }
+        if self.stated {
+            state_all(&mut cfg, &endpoint);
+        }
+        cfg
+    }
+}
+
+/// State a dictionary of key ids in `cfg`, and a path of `endpoint` that asks every task a path
+/// may have.
+#[cfg(all(feature = "link-tcp", feature = "link-tasks"))]
+unsafe fn state_all(cfg: &mut z_owned_config_t, endpoint: &CStr) {
+    use wz_capi_pico::link_settings::{zext_config_set_path, zext_path_tasks_t};
+    #[cfg(feature = "shared-key-ids")]
+    {
+        let (ids, keys) = ([1u16, 2], [c"rig/a".as_ptr(), c"rig/b".as_ptr()]);
+        assert_eq!(
+            wz_capi_pico::key_ids::zext_config_set_key_ids(
+                z_config_loan_mut(cfg),
+                ids.as_ptr(),
+                keys.as_ptr(),
+                ids.len(),
+            ),
+            Z_OK
+        );
+    }
+    // A path's receive task reads beside the session's own.
+    #[cfg(feature = "concurrent-reads")]
+    assert_eq!(
+        wz_capi_pico::config_policy::zext_config_set_policy(
+            z_config_loan_mut(cfg),
+            c"concurrent-reads".as_ptr(),
+            c"on".as_ptr(),
+        ),
+        Z_OK
+    );
+    let mut tasks: zext_path_tasks_t = std::mem::zeroed();
+    tasks.struct_size = size_of::<zext_path_tasks_t>();
+    tasks.receive = 1;
+    tasks.lease_apart = 1;
+    tasks.dispatch_bytes = if cfg!(feature = "link-dispatch") {
+        64 * 1024
+    } else {
+        0
+    };
+    let endpoints = [endpoint.as_ptr()];
+    assert_eq!(
+        zext_config_set_path(
+            z_config_loan_mut(cfg),
+            c"pair".as_ptr(),
+            endpoints.as_ptr(),
+            endpoints.len(),
+            std::ptr::null(),
+            &tasks,
+        ),
+        Z_OK
+    );
+}
+
+/// No build without paths asks it (`HostOpen::is_built`).
+#[cfg(all(feature = "link-tcp", not(feature = "link-tasks")))]
+unsafe fn state_all(_cfg: &mut z_owned_config_t, _endpoint: &CStr) {}
 
 impl Call {
     const ALL: [Call; 6] = [
@@ -153,12 +306,13 @@ impl Call {
 
     /// Whether the call runs on a session already open, so takes what the open reserved.
     fn after_open(self) -> bool {
-        !matches!(self, Call::Open)
+        !matches!(self, Call::Open | Call::OpenHost(_))
     }
 
     fn name(self) -> &'static str {
         match self {
             Call::Open => "z_open",
+            Call::OpenHost(open) => open.name(),
             Call::DeclareSubscriber => "z_declare_subscriber",
             Call::DeclareQueryable => "z_declare_queryable",
             Call::DeclarePublisher => "z_declare_publisher",
@@ -171,6 +325,9 @@ impl Call {
     fn test_name(self) -> &'static str {
         match self {
             Call::Open => "z_open_meets_a_failed_allocation_at_every_point_of_its_call",
+            Call::OpenHost(_) => {
+                "z_open_over_the_hosts_sockets_meets_a_failed_allocation_at_every_point"
+            }
             Call::DeclareSubscriber => {
                 "z_declare_subscriber_meets_a_failed_allocation_at_every_point_of_its_call"
             }
@@ -186,7 +343,10 @@ impl Call {
     }
 
     fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|call| call.name() == name)
+        Self::ALL
+            .into_iter()
+            .chain(HostOpen::ALL.map(Self::OpenHost))
+            .find(|call| call.name() == name)
     }
 }
 
@@ -202,6 +362,9 @@ const TRACE_VARIABLE: &str = "WZ_ALLOC_FAULT_TRACE";
 /// `<name>:<bytes>/<bytes>/...`, its allocations in its own order, by the name it held
 /// (`CALLING_THREAD` for the calling thread's).
 const TRACE_PREFIX: &str = "allocation-fault-trace:";
+/// Set beside `RUN_VARIABLE` for an open over the host's sockets: how many blocks the run with no
+/// failure left live, which the process keeps for its life from its first open.
+const KEPT_VARIABLE: &str = "WZ_ALLOC_FAULT_KEPT";
 /// Set for the test of a call in place of its sweep: `<call>:<point>:<times>`, the run of
 /// `point` made `times` times, each traced, and every run held to one verdict and to one
 /// order of the allocations of the thread the point names, up to it (`repeat`).
@@ -260,6 +423,10 @@ fn run_once(call: Call, point: Option<Point>) {
     name_this_thread(CALLING_THREAD);
     pipe_pair::name_failed_allocation(std::env::var_os(SITE_VARIABLE).is_some());
     trace_window(std::env::var_os(TRACE_VARIABLE).is_some());
+    if let Call::OpenHost(open) = call {
+        run_host_open(open, point);
+        return;
+    }
     unsafe {
         // For z_open, a pair opened and closed first: what the process makes once for its life at
         // a session's first dial (the runtime's threads for it, a lock table grown to their
@@ -278,6 +445,7 @@ fn run_once(call: Call, point: Option<Point>) {
         let counts = Arc::clone(&pair.counts);
         let mut answer = ListeningAnswer::default();
         let (rc, seen) = match call {
+            Call::OpenHost(_) => unreachable!("`run_host_open` runs it"),
             Call::Open => {
                 let mut cfg = config_over(Z_CONFIG_CONNECT_KEY, pair.dialling_transport);
                 let mut session: z_owned_session_t = std::mem::zeroed();
@@ -378,40 +546,120 @@ fn run_once(call: Call, point: Option<Point>) {
         passed(&format!("the call returned {rc}"));
         let (balanced, dropped) = pair.close();
         passed("the sessions closed");
-        // The blocks made in the call that are still live once everything is closed, read where
-        // they are judged: a run whose call returned after its failure, and the run with no failure.
-        let left = if seen.fired || point.is_none() {
-            settled_window_blocks(SETTLE_BOUND)
-        } else {
-            0
-        };
-        let places: Vec<String> = seen
-            .places
-            .iter()
-            .map(|(name, made)| format!("{}:{made}", word_of(name)))
-            .collect();
-        let shared: Vec<String> = seen.shared.iter().map(|name| word_of(name)).collect();
-        let list = |words: &[String]| {
-            if words.is_empty() {
-                "none".to_owned()
-            } else {
-                words.join(",")
-            }
-        };
-        println!(
-            "{VERDICT_PREFIX} fired={} rc={rc} allocations={} places={} shared={} \
-             opened={opened} left={left} unfollowed={} balanced={} dropped={} panics={} answer={}",
-            u8::from(seen.fired),
-            seen.allocations,
-            list(&places),
-            list(&shared),
-            window_blocks_unfollowed(),
-            u8::from(balanced),
-            u8::from(dropped),
-            PANICS.load(Ordering::SeqCst),
-            answer_word(answer),
-        );
+        let closed = (balanced, dropped);
+        say_verdict(rc, point.as_ref(), &seen, opened, 0, closed, answer);
     }
+}
+
+/// The open of `open` whose allocation at `point` fails (none for `None`), the first of this
+/// process: nothing the library makes once for the process is made before it. The open after it is
+/// refused nothing and must open, so what a refused open left of the process's own is whole.
+#[cfg(feature = "link-tcp")]
+fn run_host_open(open: HostOpen, point: Option<Point>) {
+    let port = KeptPort::take();
+    let port = port.port();
+    // What the run with no failure left: what the process keeps for its life from its first open.
+    let kept = std::env::var(KEPT_VARIABLE).map_or(0, |kept| {
+        kept.parse()
+            .unwrap_or_else(|_| panic!("{KEPT_VARIABLE}={kept:?} is not a number"))
+    });
+    unsafe {
+        let mut listener = (open.way == HostWay::DialTcp).then(|| {
+            let listens = HostOpen {
+                way: HostWay::ListenTcp,
+                stated: false,
+            };
+            let mut cfg = listens.config(port);
+            let mut session: z_owned_session_t = std::mem::zeroed();
+            let rc = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
+            assert_eq!(rc, Z_OK, "the session the dial reaches opens");
+            session
+        });
+        let opens = |point: Option<Option<&Point>>| {
+            let mut cfg = open.config(port);
+            let mut session: z_owned_session_t = std::mem::zeroed();
+            if let Some(point) = point {
+                open_window(point);
+            }
+            let rc = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
+            let seen = point.map(|_| close_window());
+            if rc == Z_OK {
+                close_session(&mut session);
+            }
+            (rc, seen)
+        };
+        let (rc, seen) = opens(Some(point.as_ref()));
+        let seen = seen.expect("the window was opened");
+        passed(&format!("the call returned {rc}"));
+        let (again, _) = opens(None);
+        assert_eq!(again, Z_OK, "the open after one that answered {rc} opens");
+        if let Some(listener) = &mut listener {
+            close_session(listener);
+        }
+        passed("the sessions closed");
+        let answer = ListeningAnswer::default();
+        say_verdict(rc, point.as_ref(), &seen, 0, kept, (true, true), answer);
+    }
+}
+
+/// Close `session` and drop it.
+#[cfg(feature = "link-tcp")]
+unsafe fn close_session(session: &mut z_owned_session_t) {
+    assert_eq!(
+        z_close(z_session_loan_mut(session), std::ptr::null()),
+        Z_OK,
+        "an open session closes"
+    );
+    z_session_drop(z_session_move(session));
+}
+
+/// Print the verdict of the run whose allocation at `point` failed, its sessions closed, for the
+/// process that started it (`parse_verdict`): the call's code, what its window saw, what opening the
+/// sessions before it allocated, what is left of it past the `kept` the process holds for its life,
+/// whether every closure and every transport was let go, and the listening side's answer.
+#[cfg(feature = "link-tcp")]
+fn say_verdict(
+    rc: ZResult,
+    point: Option<&Point>,
+    seen: &Seen,
+    opened: u64,
+    kept: u64,
+    (balanced, dropped): (bool, bool),
+    answer: ListeningAnswer,
+) {
+    // The blocks made in the call that are still live, read where they are judged: a run whose call
+    // returned after its failure, and the run with no failure.
+    let left = if seen.fired || point.is_none() {
+        settled_window_blocks(SETTLE_BOUND, kept)
+    } else {
+        kept
+    };
+    let places: Vec<String> = seen
+        .places
+        .iter()
+        .map(|(name, made)| format!("{}:{made}", word_of(name)))
+        .collect();
+    let shared: Vec<String> = seen.shared.iter().map(|name| word_of(name)).collect();
+    let list = |words: &[String]| {
+        if words.is_empty() {
+            "none".to_owned()
+        } else {
+            words.join(",")
+        }
+    };
+    println!(
+        "{VERDICT_PREFIX} fired={} rc={rc} allocations={} places={} shared={} \
+         opened={opened} left={left} unfollowed={} balanced={} dropped={} panics={} answer={}",
+        u8::from(seen.fired),
+        seen.allocations,
+        list(&places),
+        list(&shared),
+        window_blocks_unfollowed(),
+        u8::from(balanced),
+        u8::from(dropped),
+        PANICS.load(Ordering::SeqCst),
+        answer_word(answer),
+    );
 }
 
 /// What one run printed.
@@ -713,7 +961,14 @@ fn jobs() -> usize {
 /// What the runs of a sweep came to.
 #[derive(Default)]
 struct Tally {
+    /// The blocks the run with no failure left, which the process keeps for its life.
+    kept: u64,
     in_the_handler: usize,
+    /// Where the allocations that ended a run in the handler were asked for (`ending_site`), and
+    /// the points that ended there.
+    ending_sites: std::collections::BTreeMap<String, Vec<String>>,
+    /// Where the allocations a call was refused and returned `Z_OK` without were asked for.
+    absorbed_sites: std::collections::BTreeMap<String, Vec<String>>,
     named_errors: usize,
     /// Runs whose open answered the code of the listening side's end of the handshake.
     the_listeners_end: usize,
@@ -731,7 +986,13 @@ impl Tally {
             Outcome::EndedInTheHandler if MEMORY_TAKEN_AT_OPEN => {
                 broke.push("the process ended in the allocation-failure handler".to_owned());
             }
-            Outcome::EndedInTheHandler => self.in_the_handler += 1,
+            Outcome::EndedInTheHandler => {
+                self.in_the_handler += 1;
+                self.ending_sites
+                    .entry(ending_site(call, point))
+                    .or_default()
+                    .push(point.to_string());
+            }
             Outcome::Returned(verdict) => {
                 if !verdict.shared.is_empty() {
                     broke.push(format!(
@@ -777,13 +1038,18 @@ impl Tally {
                             verdict.rc, verdict.answer
                         ));
                     }
-                    if verdict.left != 0 {
+                    if verdict.left > self.kept {
                         broke.push(format!(
-                            "left {} block(s) made in the call live once closed",
-                            verdict.left
+                            "left {} block(s) made in the call live once closed, {} with no \
+                             failure",
+                            verdict.left, self.kept
                         ));
                     }
                     if verdict.rc == Z_OK {
+                        self.absorbed_sites
+                            .entry(ending_site(call, point))
+                            .or_default()
+                            .push(point.to_string());
                         self.absorbed += 1;
                     } else if the_listeners {
                         self.the_listeners_end += 1;
@@ -806,28 +1072,54 @@ impl Tally {
 /// thread was made at the open, before the window.
 const LEFT_RERUNS: usize = 2;
 
-/// The run of `call` whose allocation at `point` fails, a process of its own.
-fn run_point(call: Call, point: Option<&Point>) -> Outcome {
-    outcome(run_child(
-        call.test_name(),
-        &format!("{}:{}", call.name(), point_word(point)),
-        &[],
-    ))
+/// The run of `call` whose allocation at `point` fails, a process of its own with `variables`.
+fn run_at(call: Call, point: Option<&Point>, variables: &[(&str, &str)]) -> Ended {
+    let request = format!("{}:{}", call.name(), point_word(point));
+    run_child(call.test_name(), &request, variables)
 }
 
-/// `outcome`, the run of `call` at `point`, held to the fewest blocks of its call it left: a run
-/// that returned with some live is run again, up to `LEFT_RERUNS` times, and a rerun that met
+/// What the run of `call` at `point` came to, `kept` blocks its process's own.
+fn run_point(call: Call, point: Option<&Point>, kept: u64) -> Outcome {
+    outcome(run_at(call, point, &[(KEPT_VARIABLE, &kept.to_string())]))
+}
+
+/// The library's frames under the allocation of `call` at `point`, innermost first: what the run of the same point writes with `SITE_VARIABLE` set.
+fn ending_site(call: Call, point: &Point) -> String {
+    /// How many of the library's frames tell a site from the next that calls the same helper.
+    const FRAMES: usize = 4;
+    // No wait for what the call left: the run is read for its site alone.
+    let unread = u64::MAX.to_string();
+    let variables = [(SITE_VARIABLE, "1"), (KEPT_VARIABLE, unread.as_str())];
+    let ended = run_at(call, Some(point), &variables);
+    let frames: Vec<&str> = ended
+        .stderr
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("at "))
+        .filter_map(|at| at.find("crates/wz-").map(|from| &at[from..]))
+        .filter(|at| !at.contains("/tests/"))
+        .take(FRAMES)
+        .collect();
+    if frames.is_empty() {
+        "no frame of the library's".to_owned()
+    } else {
+        frames.join(" < ")
+    }
+}
+
+/// The run of `call` at `point`, held to the fewest blocks of its call it left: a run that returned
+/// with more live than `kept` is run again, up to `LEFT_RERUNS` times, and a rerun that met
 /// its failure as the first did gives its count when lower. Everything else of the first run
 /// stands as it was.
-fn fewest_left(call: Call, point: Option<&Point>, outcome: Outcome) -> Outcome {
+fn fewest_left(call: Call, point: Option<&Point>, kept: u64) -> Outcome {
+    let outcome = run_point(call, point, kept);
     let Outcome::Returned(mut verdict) = outcome else {
         return outcome;
     };
     for _ in 0..LEFT_RERUNS {
-        if verdict.left == 0 {
+        if verdict.left <= kept {
             break;
         }
-        if let Outcome::Returned(again) = run_point(call, point) {
+        if let Outcome::Returned(again) = run_point(call, point, kept) {
             if again.fired == verdict.fired {
                 verdict.left = verdict.left.min(again.left);
             }
@@ -963,9 +1255,11 @@ fn sweep(call: Call) {
         let started_as = Call::from_name(name)
             .unwrap_or_else(|| panic!("{RUN_VARIABLE}={request:?} names no call"));
         assert_eq!(
-            started_as, call,
+            started_as.test_name(),
+            call.test_name(),
             "a run of {name} was started as the test of {call:?}"
         );
+        let call = started_as;
         let point = parse_point(point).unwrap_or_else(|| {
             panic!("{RUN_VARIABLE}={request:?}: the point is not <thread>.<nth> nor 0")
         });
@@ -977,7 +1271,15 @@ fn sweep(call: Call) {
         return;
     }
 
-    let reference = match fewest_left(call, None, run_point(call, None)) {
+    let host = matches!(call, Call::OpenHost(_));
+    // What the first open of a process leaves is what the process keeps, so no rerun is asked for
+    // a lower count.
+    let first = if host {
+        run_point(call, None, 0)
+    } else {
+        fewest_left(call, None, 0)
+    };
+    let reference = match first {
         Outcome::Returned(verdict) => verdict,
         other => panic!(
             "{}: the run with no failure did not return: {other:?}",
@@ -1002,7 +1304,7 @@ fn sweep(call: Call) {
         call.name()
     );
     assert!(
-        reference.left == 0 && reference.unfollowed == 0,
+        (host || reference.left == 0) && reference.unfollowed == 0,
         "{}: the run with no failure leaves no block made in the call live once closed: \
          {reference:?}",
         call.name()
@@ -1041,7 +1343,11 @@ fn sweep(call: Call) {
     // past it until a run's thread makes fewer allocations than its point: a failure earlier in a
     // thread may end it sooner, or move it to a path that allocates more.
     let jobs = jobs();
-    let mut tally = Tally::default();
+    let kept = reference.left;
+    let mut tally = Tally {
+        kept,
+        ..Tally::default()
+    };
     let mut swept = Vec::new();
     for (thread, reach) in &reference.places {
         let reach = *reach;
@@ -1067,9 +1373,7 @@ fn sweep(call: Call) {
                 .into_iter()
                 .map(|point| {
                     let ran = point.clone();
-                    let run = std::thread::spawn(move || {
-                        fewest_left(call, Some(&ran), run_point(call, Some(&ran)))
-                    });
+                    let run = std::thread::spawn(move || fewest_left(call, Some(&ran), kept));
                     (point, run)
                 })
                 .collect();
@@ -1113,6 +1417,12 @@ fn sweep(call: Call) {
         tally.not_reached,
     );
     eprintln!("{report}");
+    for (site, points) in &tally.ending_sites {
+        eprintln!("  ended by {} point(s) at {site}", points.len());
+    }
+    for (site, points) in &tally.absorbed_sites {
+        eprintln!("  opened without {} at {site}", points.join(", "));
+    }
     assert!(
         tally.failures.is_empty(),
         "{} run(s) of {} broke the contract:\n  {}",
@@ -1421,6 +1731,26 @@ fn count_traffic(traffic: Traffic) {
 #[cfg(feature = "link-tcp")]
 fn z_open_meets_a_failed_allocation_at_every_point_of_its_call() {
     sweep(Call::Open);
+}
+
+/// Every open the host's sockets are made in: a stream and a datagram listener, a dial, a group,
+/// each plain and with all a config states of its links.
+#[test]
+#[ignore = "a run of a process per failing allocation; Layer S runs via --ignored"]
+#[cfg(feature = "link-tcp")]
+fn z_open_over_the_hosts_sockets_meets_a_failed_allocation_at_every_point() {
+    if std::env::var_os(RUN_VARIABLE).is_some() {
+        sweep(Call::OpenHost(HostOpen::ALL[0]));
+        return;
+    }
+    // Every open is swept before any is judged, so one run says what each does.
+    let broke: Vec<&str> = HostOpen::ALL
+        .into_iter()
+        .filter(|open| open.is_built())
+        .filter(|&open| std::panic::catch_unwind(|| sweep(Call::OpenHost(open))).is_err())
+        .map(HostOpen::name)
+        .collect();
+    assert!(broke.is_empty(), "the contract is broken by {broke:?}");
 }
 
 #[test]

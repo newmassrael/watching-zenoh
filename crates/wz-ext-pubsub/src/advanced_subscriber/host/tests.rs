@@ -187,6 +187,8 @@ pub(crate) struct Script {
     behind: Mutex<Vec<SessionZid>>,
     /// Whether a peer of the session is still telling what it declares.
     telling: AtomicBool,
+    /// The nodes that gave all of their answer to each get that is out.
+    answered: Mutex<Vec<SessionZid>>,
     /// Whether each cancellation of an owner's gets was asked to wait, in order.
     cancels: Mutex<Vec<bool>>,
     /// What was declared and retracted, in order.
@@ -331,7 +333,7 @@ impl Script {
         let script = Arc::clone(self);
         Box::new(
             move |sample: LivelinessSample<'_>| match sink.column_route() {
-                Some(row) => script.walk_column(row, Entry::Token(&sample)),
+                Some(row) => script.walk_column(row, Entry::Token(&sample, false)),
                 None => sink.call(sample),
             },
         )
@@ -925,6 +927,11 @@ impl wz_capi_port::SessionApi for Script {
             None if later || self.opens.load(Ordering::SeqCst) => NextNode::Awaited,
             None => NextNode::Over,
         }
+    }
+
+    fn node_answered(&self, _: wz_capi_port::GetsOwner, node: &[u8], _: u32) -> bool {
+        let answered = self.answered.lock().unwrap();
+        answered.iter().any(|one| one.as_slice() == node)
     }
 
     fn links_moved(&self) -> u64 {
@@ -5230,6 +5237,191 @@ fn the_histories_of_missed_tokens_are_asked_for_by_one_get() {
     assert_eq!(keys_asked(&script)[1..], ["demo/data/@adv/**"; 2]);
 }
 
+/// Tell `script`'s first subscription of the token `keyexpr`, which stood before it asked.
+fn token_stood(script: &Script, keyexpr: &str) {
+    let row = EntityRow::from_bits(script.columns.lock().unwrap()[0].0);
+    let token = LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr,
+        token_id: 1,
+    };
+    script.walk_column(row, Entry::Token(&token, true));
+}
+
+/// A publisher whose token stood is asked nothing while every publisher's history is out: an answer
+/// that brings a sample of it, before the token or after, brings all of it, and what is live after its
+/// end goes on at once. Turned red by a get of its own for its token, which brings the same samples again
+/// (`State::joins_every`).
+#[test]
+fn a_publisher_that_stood_is_asked_with_every_other_once() {
+    let token = format!("demo/data/@adv/pub/{}/7/_", publisher_hex());
+    for first in [true, false] {
+        let script = Script::new(1);
+        let (_subscriber, delivered, misses) = told_of_room(&script);
+        if first {
+            token_stood(&script, &token);
+            token_stood(&script, &token);
+        }
+        script.reply(0, 0, &reply(4, 14));
+        if !first {
+            token_stood(&script, &token);
+        }
+        script.reply(0, 0, &reply(5, 15));
+        script.end_leg(0, 0);
+        assert_eq!(*delivered.lock().unwrap(), [14, 15], "first {first}");
+        assert!(misses.lock().unwrap().is_empty());
+        assert_eq!(keys_asked(&script), ["demo/data/@adv/**"], "first {first}");
+        script.callback(0)(&sample(6, 16).record());
+        assert_eq!(*delivered.lock().unwrap(), [14, 15, 16], "nothing holds it");
+        // With none out it is asked by itself.
+        token_stood(&script, &token);
+        assert_eq!(script.get_count(), 2);
+    }
+}
+
+/// A publisher whose token stood and that no answer to every publisher's history brought a sample of
+/// is asked by itself at the end of that, numbered or not, and what is live of it waits for its
+/// answer. Turned red by a token taken for answered that no answer was of (`State::next_detected`).
+#[test]
+fn a_publisher_no_history_brought_is_asked_at_its_end() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, misses) = told_of_room(&script);
+    token_stood(
+        &script,
+        &format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+    );
+    script.callback(0)(&sample(5, 15).record());
+    assert_eq!(script.get_count(), 1, "CONTROL: the startup get is out");
+    script.end_leg(0, 0);
+    let own = crate::advanced_ke::recovery_get_ke("demo/data", &publisher_hex(), 7);
+    assert_eq!(keys_asked(&script)[1..], [own]);
+    assert!(delivered.lock().unwrap().is_empty(), "held for it");
+    script.reply(1, 0, &reply(4, 14));
+    script.end_leg(1, 0);
+    assert_eq!(*delivered.lock().unwrap(), [14, 15]);
+    assert!(misses.lock().unwrap().is_empty());
+    assert_eq!(script.get_count(), 2);
+
+    let script = Script::new(1);
+    let _recorded = told_of_room(&script);
+    token_stood(&script, &timestamped_token());
+    assert_eq!(script.get_count(), 1, "CONTROL: the startup get is out");
+    script.end_leg(0, 0);
+    let asked = keys_asked(&script);
+    assert_eq!(asked.len(), 2);
+    let node = format!("demo/data/@adv/*/{}/", publisher_hex());
+    assert!(asked[1].starts_with(&node), "{}", asked[1]);
+}
+
+/// A publisher is asked at once, every publisher's history out or not, where that may not reach it: one
+/// that came since, which a node that says nothing is not to hold up, and one whose node came since. One
+/// whose node may still be telling what stood is told as one that stood. Turned red by a token that waits
+/// for a get its node was not asked by.
+#[test]
+fn a_publisher_the_history_did_not_reach_is_asked_at_once() {
+    let token = format!("demo/data/@adv/pub/{}/7/_", publisher_hex());
+    let put = LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &token,
+        token_id: 1,
+    };
+    for (came, telling, gets) in [
+        (false, false, 2),
+        (false, true, 1),
+        (true, false, 2),
+        (true, true, 2),
+    ] {
+        let script = Script::new(1);
+        let _recorded = told_of_room(&script);
+        script.telling.store(telling, Ordering::SeqCst);
+        if came {
+            script.came.fetch_add(1, Ordering::SeqCst);
+        }
+        script.token_callback(0)(put);
+        assert_eq!(script.get_count(), gets, "came {came}, telling {telling}");
+    }
+}
+
+/// A publisher whose token stood is asked by itself at the end of every publisher's history though a get
+/// of its own for what came before its first live sample was out beside that, and its samples wait for
+/// both. Turned red by a wait that the end of the one get takes for the other's.
+#[test]
+fn a_publisher_asked_for_a_hole_waits_for_every_history_too() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, misses) = told_of_room(&script);
+    script.callback(0)(&sample(5, 15).record());
+    assert_eq!(script.get_count(), 2, "CONTROL: what came before it");
+    token_stood(
+        &script,
+        &format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+    );
+    assert_eq!(script.get_count(), 2);
+    script.end_leg(1, 0);
+    assert_eq!(script.get_count(), 2);
+    script.end_leg(0, 0);
+    assert!(delivered.lock().unwrap().is_empty(), "held for its history");
+    assert_eq!(script.get_count(), 3);
+    script.reply(2, 0, &reply(4, 14));
+    script.end_leg(2, 0);
+    assert_eq!(*delivered.lock().unwrap(), [14, 15]);
+    assert!(misses.lock().unwrap().is_empty());
+}
+
+/// A publisher's node that gave all of its answer ends the wait of its own publishers, numbered or not,
+/// while another node's answer to the same get is out: what they kept and put goes on, and one of them
+/// whose token stood and that brought nothing is asked by itself. The CONTROL is another node's answer,
+/// which ends none of it. Turned red by a wait that ends with the get.
+#[test]
+fn a_node_heard_whole_ends_its_own_publishers_wait() {
+    let [other, own] = [0x0C, 0x02].map(|zid| SessionZid::new(&[zid]).unwrap());
+    for numbered in [true, false] {
+        let script = Script::new(1);
+        let (_subscriber, delivered, misses) = told_of_room(&script);
+        let of = |at: u32| {
+            let mut sample = sample(at, at as u8);
+            if !numbered {
+                sample.source_info = None;
+                let time = u64::from(at) << 32;
+                sample.timestamp = wz_session_core::sample::TimestampHint::new(time, &[0x02]);
+            }
+            sample
+        };
+        script.callback(0)(&of(5).record());
+        let gets = script.get_count();
+        if numbered {
+            assert_eq!(gets, 2, "CONTROL: what came before it");
+            script.end_leg(1, 0);
+        }
+        script.answered.lock().unwrap().push(other);
+        tell_room(&script, false);
+        assert!(delivered.lock().unwrap().is_empty(), "another's answer");
+        script.answered.lock().unwrap().push(own);
+        tell_room(&script, false);
+        assert_eq!(*delivered.lock().unwrap(), [5], "numbered {numbered}");
+        script.callback(0)(&of(6).record());
+        assert_eq!(*delivered.lock().unwrap(), [5, 6], "nothing holds it");
+        assert_eq!(script.get_count(), gets);
+        script.end_leg(0, 0);
+        assert_eq!(*delivered.lock().unwrap(), [5, 6], "once");
+        assert!(misses.lock().unwrap().is_empty());
+    }
+
+    let script = Script::new(1);
+    let (_subscriber, delivered, _) = told_of_room(&script);
+    token_stood(
+        &script,
+        &format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+    );
+    assert_eq!(script.get_count(), 1, "CONTROL: it waits for every history");
+    script.answered.lock().unwrap().push(own);
+    tell_room(&script, false);
+    let own = crate::advanced_ke::recovery_get_ke("demo/data", &publisher_hex(), 7);
+    assert_eq!(keys_asked(&script)[1..], [own]);
+    script.reply(1, 0, &reply(4, 14));
+    script.end_leg(1, 0);
+    assert_eq!(*delivered.lock().unwrap(), [14]);
+}
+
 /// A source's job whose start its engine refuses is not taken as started: the next history end
 /// starts it, as each upstream's history end spawns the job of a source that has none (zenoh's
 /// spawns every source's). Turned red by a refused start that marks the source's job as running
@@ -7194,6 +7386,115 @@ fn live_samples_go_on_past_a_cache_that_gives_nothing_and_wait_for_one_that_does
             drop(subscriber);
             drop(script);
         }
+    }
+}
+
+/// A reply of `v` stamped as the `v`th second of its publisher, which numbers nothing.
+fn stamped(v: u8) -> InboundReply {
+    let mut kept = reply(0, v);
+    if let InboundReplyBody::Put {
+        source_info,
+        timestamp,
+        ..
+    } = &mut kept.body
+    {
+        *source_info = None;
+        *timestamp = Some(TimestampHint::new(u64::from(v) << 32, &[0x02]).unwrap());
+    }
+    kept
+}
+
+/// A subscriber of `options` on `script` that holds back in `room` bytes, driven by `runs` with what it
+/// is handed and what it counts as lost.
+fn counting_in(
+    room: usize,
+    options: &AdvancedSubscriberOptions,
+    runs: impl FnOnce(&Arc<Script>, &Mutex<Vec<u8>>, &AtomicU64),
+) {
+    let (given, losses) = (AtomicU64::new(0), AtomicU64::new(0));
+    let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+    let mut words = Vec::new();
+    let script = Script::new(1);
+    script.silence.store(SILENCE as u32, Ordering::SeqCst);
+    let overflow = crate::advanced_cache::Overflow::EvictOldest;
+    let lent = lent_core_over(&mut core, &mut words, room, overflow, &given);
+    // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after.
+    let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
+    let (subscriber, delivered) = asking_in(&script, lent, options);
+    runs(&script, &delivered, &losses);
+    drop(subscriber);
+    drop(script);
+}
+
+/// Samples too late to go on are counted each once, though the get of every publisher's history and that
+/// of a publisher that came since both bring them, one after the other or beside each other, and whichever
+/// is over first; a publisher that stood is asked once, and its late samples are counted so too. Turned red by a count of what each answer brings (`SourceState::late_is_new`), or by
+/// one that forgets what came late once a get is over (`SourceState::drained`).
+#[test]
+fn a_sample_two_answers_bring_too_late_is_counted_once() {
+    const ROOM: usize = 64 * 1024;
+    const KEPT: u8 = 10;
+    const PUT: u8 = 240;
+    let live_of = |v: u8| {
+        let mut live = sample(0, v);
+        live.payload = RxBytes::from(vec![v; 2000]);
+        live.source_info = None;
+        live.timestamp = Some(TimestampHint::new(u64::from(v) << 32, &[0x02]).unwrap());
+        live
+    };
+    let options = AdvancedSubscriberOptions::new()
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    counting_in(ROOM, &options, |script, delivered, losses| {
+        token_stood(script, &timestamped_token());
+        for v in KEPT + 1..=PUT {
+            script.callback(0)(&live_of(v).record());
+        }
+        for old in 1..=KEPT {
+            script.reply(0, 0, &stamped(old));
+        }
+        script.answer_leg(0, 0);
+        assert_eq!(script.get_count(), 1, "asked once");
+        assert_eq!(delivered.lock().unwrap().first(), Some(&(KEPT + 1)));
+        assert_eq!(losses.load(Ordering::SeqCst), u64::from(KEPT));
+    });
+    for (first, beside) in [(0, false), (1, false), (0, true), (1, true)] {
+        let run = format!("get {first} first, beside each other {beside}");
+        counting_in(ROOM, &options, |script, delivered, losses| {
+            let token = timestamped_token();
+            script.token_callback(0)(LivelinessSample {
+                kind: LivelinessSampleKind::Put,
+                keyexpr: &token,
+                token_id: 1,
+            });
+            assert_eq!(script.get_count(), 2, "CONTROL: a get of its own");
+            for v in KEPT + 1..=PUT {
+                script.callback(0)(&live_of(v).record());
+            }
+            assert!(!delivered.lock().unwrap().is_empty(), "CONTROL: it went on");
+            let second = 1 - first;
+            if beside {
+                for old in 1..=KEPT {
+                    script.reply(first, 0, &stamped(old));
+                    script.reply(second, 0, &stamped(old));
+                }
+                script.answer_leg(first, 0);
+            } else {
+                for old in 1..=KEPT {
+                    script.reply(first, 0, &stamped(old));
+                }
+                script.answer_leg(first, 0);
+                script.callback(0)(&live_of(PUT + 1).record());
+                for old in 1..=KEPT {
+                    script.reply(second, 0, &stamped(old));
+                }
+            }
+            script.answer_leg(second, 0);
+            script.callback(0)(&live_of(PUT + 2).record());
+            let heard = delivered.lock().unwrap().clone();
+            assert_eq!(heard.first(), Some(&(KEPT + 1)), "{run}");
+            assert_eq!(heard.last(), Some(&(PUT + 2)), "{run}");
+            assert_eq!(losses.load(Ordering::SeqCst), u64::from(KEPT), "{run}");
+        });
     }
 }
 

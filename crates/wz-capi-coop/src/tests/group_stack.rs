@@ -807,6 +807,10 @@ impl Turns {
     }
 
     /// Move the clock on by `ms`, no member stepped meanwhile.
+    #[cfg(all(
+        feature = "multicast-beside-unicast",
+        any(feature = "liveliness", feature = "router")
+    ))]
     pub(super) fn passes(&self, ms: u64) {
         self.sim.advance_ms(ms);
     }

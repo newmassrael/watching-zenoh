@@ -75,6 +75,10 @@ pub(in crate::engine) struct ReserveAsks<'a, C> {
     pub(in crate::engine) policy: &'a SessionPolicy,
     /// The clock the links are made over.
     pub(in crate::engine) clock: &'a C,
+    /// Whether a word outside the session tells its clock moved on, which wakes its reads: the one
+    /// thing that does in a build with no threads.
+    #[cfg(all(feature = "time-base", not(feature = "threads")))]
+    pub(in crate::engine) clock_told: bool,
     /// The handles the session's links may hold at once, which the stack's waits keep for.
     pub(in crate::engine) handles: usize,
     /// The block the config was read into, which the session lies in where it is the one the

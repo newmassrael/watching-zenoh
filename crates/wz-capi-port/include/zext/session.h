@@ -142,6 +142,33 @@ typedef struct zext_session_step_report_t {
  *                           over those it sleeps no longer than it can leave
  *                           input unread.
  *
+ * A step reads what is there for it, on every link and group, until nothing
+ * is left or its time is out. One that waits for nothing, with a timeout_ms of
+ * 0 or in a session the application drives, ends where input never runs out
+ * once a millisecond went by and it read 256 batches of a link or a group, so
+ * it returns however fast its peer sends. Input it may have left makes
+ * next_due_ms 0, and the next step goes on with it.
+ * @arm(single-threaded)
+ * zp_read and zp_spin_once read alike, their time the config's read wait; a
+ * zp_read asked for a single batch reads that one.
+ * @arm-end
+ *
+ * A program that sends a value at set times gives the step the milliseconds
+ * until the next one, 0 where one is due already (ZEXT_DRIVE_LIBRARY):
+ *
+ *   zext_session_step(z_loan(session), ms_until_next(), NULL);
+ *   while (ms_until_next() == 0) {
+ *       send_the_value();
+ *   }
+ * @arm(single-threaded)
+ * zp_spin_once is told no such time: with nothing to read it waits as long as
+ * the config has a read wait, 100 ms unless stated, and a value that falls due
+ * meanwhile is late by as much. Where several nodes of a group are stepped so,
+ * the first value of one wakes the others, and all send at once what each
+ * owes: more than a node's receive buffer may hold, and its system drops the
+ * rest.
+ * @arm-end
+ *
  * A reply its callbacks make waits for nothing under either drive: since
  * revision @abi-revision(callback-reply-waits)
  * one its link has no room for, past those the library keeps for that link, is
@@ -808,6 +835,17 @@ zext_session_start(const z_loaned_session_t *session);
  * session is over, one that runs on another thread too, except when called
  * from inside such a drop. So the caller must hold no lock that a drop waits
  * for.
+ * WHAT A CLOSE SENDS FIRST. All that was answered 0 (a put, a reply, a
+ * declaration) is written before the Close. The whole close waits for that
+ * room for the limit LINK_CLOSE_LINGER_US at most (10 seconds by default),
+ * over what the session holds and what its links were handed alike, and less
+ * where the peer says nothing for its lease or the link ends. That wait is not
+ * a put's own, transport/link/tx/queue/congestion_control/block/
+ * wait_before_close, which has no part in a close. What was not written then
+ * is said in the library's log, in one line of level WARN for the whole close:
+ * how many messages, and their bytes; none is said where nothing was left. No
+ * function reads that number once the session is closed. That a message
+ * arrived is known by an answer of the peer's alone.
  * ZEXT_ERR_NULL for a NULL session or a NULL array of a count; Z_EINVAL for an
  * ext whose struct_size is short of the struct (its base is the struct
  * before on_failure), a member no ZEXT_CLOSE_* of the build reads (in a build

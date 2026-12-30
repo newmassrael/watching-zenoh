@@ -421,7 +421,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The session's own leg is the last the issue asks, so its Final owed now may end the get,
         // which the delivery after the issue hands out.
         let ends = |core: &mut EngineState<L, C, Abi>| {
-            core.hand().end_local_leg(rid);
+            super::end_own_leg(core, rid);
             self.note_ended_gets(core, ended);
         };
         let mut turn = wz_session_core::query_plane::FinalTurn::default();

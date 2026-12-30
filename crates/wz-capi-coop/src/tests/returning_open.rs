@@ -1191,7 +1191,7 @@ fn asked<L: CoopLinks + 'static>(
     #[cfg(feature = "liveliness-get")]
     if tokens {
         let (answered, leg) = super::snapshot::ask(engine, "demo/g/**", 0, None);
-        let leg = leg.lock().unwrap();
+        let leg = leg.lock();
         return (answered, (errors(&leg.replies), leg.ended));
     }
     let _ = tokens;

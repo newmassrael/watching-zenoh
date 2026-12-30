@@ -28,7 +28,9 @@ use wz_ext_pubsub::advanced_subscriber::{AdvancedSubscriberOptions, EngineSubscr
     feature = "push",
     feature = "declare"
 ))]
-use wz_ext_pubsub::advanced_subscriber::{Callbacks, LentCore, Literal, OnSample, SubscriberCore};
+use wz_ext_pubsub::advanced_subscriber::{
+    Callbacks, LentCore, Literal, OnSample, SubscriberCore, SubscriberHost,
+};
 #[cfg(feature = "advanced")]
 use wz_ext_pubsub::advanced_subscriber::{HistoryConfig, RecoveryConfig};
 #[cfg(feature = "advanced")]
@@ -571,8 +573,9 @@ fn a_node_that_left_a_history_owing_is_named_and_asked_again_by_its_next_link() 
 /// publisher too, whose end is one more, in a peer and in a client. The CONTROL is the time before: what is
 /// ordered by time is held, and nothing is counted. Turned red by a wait whose instant the second get's end
 /// takes away with nothing to walk the subscriber after (`GetRoom::left`), which holds what came for
-/// good, by a history cut from its node that is counted by none (`State::history_cut`), or by a
-/// session whose columns no walk reaches once a step ended it (`Session::walk_hold`).
+/// good, by a history cut from its node that is counted by none (`State::history_cut`), by a
+/// session whose columns no walk reaches once a step ended it (`Session::walk_hold`), or by a holder
+/// that reaches none such (`EngineHolder::upgrade`).
 #[cfg(all(
     feature = "advanced",
     feature = "std",
@@ -581,7 +584,6 @@ fn a_node_that_left_a_history_owing_is_named_and_asked_again_by_its_next_link() 
 ))]
 #[test]
 fn what_a_history_brought_goes_on_and_is_counted_once_the_last_link_is_lost() {
-    use core::sync::atomic::{AtomicU64, Ordering};
     use wz_session_core::WhatAmI;
     each_seed(|seed| {
         for whatami in [WhatAmI::Peer, WhatAmI::Client] {
@@ -589,14 +591,6 @@ fn what_a_history_brought_goes_on_and_is_counted_once_the_last_link_is_lost() {
             {
                 // A client that dials no lost link again ends with it (`tests::ended_session`).
                 for redials in [true, false] {
-                    let lost = AtomicU64::new(0);
-                    let mut core = SubscriberCore::vacant();
-                    // SAFETY: both places outlive the session, whose close lets go of the column that
-                    // holds the subscriber's part, and neither takes anything back.
-                    let lent = unsafe {
-                        LentCore::new((&mut core).into(), |_| {}, core::ptr::null_mut())
-                            .counting_losses_in((&lost).into())
-                    };
                     let what = format!(
                         "{seed:#x}: {whatami:?}, numbered {numbered}, detects {detects}, redials {redials}"
                     );
@@ -605,11 +599,10 @@ fn what_a_history_brought_goes_on_and_is_counted_once_the_last_link_is_lost() {
                         numbered,
                         detects,
                         redials,
+                        #[cfg(feature = "local-queryable")]
                         keeps: false,
                     };
-                    cut.run(&Sim::new(seed), lent, &what, &|| {
-                        lost.load(Ordering::SeqCst)
-                    });
+                    cut.under_each_holder(seed, &what);
                 }
             }
         }
@@ -630,17 +623,8 @@ fn what_a_history_brought_goes_on_and_is_counted_once_the_last_link_is_lost() {
 ))]
 #[test]
 fn what_a_history_brought_goes_on_once_its_get_ends_after_its_session() {
-    use core::sync::atomic::{AtomicU64, Ordering};
     each_seed(|seed| {
         for (numbered, detects) in [(true, true), (true, false), (false, true), (false, false)] {
-            let lost = AtomicU64::new(0);
-            let mut core = SubscriberCore::vacant();
-            // SAFETY: both places outlive the session, whose close lets go of the column that holds
-            // the subscriber's part, and neither takes anything back.
-            let lent = unsafe {
-                LentCore::new((&mut core).into(), |_| {}, core::ptr::null_mut())
-                    .counting_losses_in((&lost).into())
-            };
             let what = format!("{seed:#x}: numbered {numbered}, detects {detects}");
             let cut = Cut {
                 whatami: wz_session_core::WhatAmI::Client,
@@ -649,9 +633,7 @@ fn what_a_history_brought_goes_on_once_its_get_ends_after_its_session() {
                 redials: false,
                 keeps: true,
             };
-            cut.run(&Sim::new(seed), lent, &what, &|| {
-                lost.load(Ordering::SeqCst)
-            });
+            cut.under_each_holder(seed, &what);
         }
     });
 }
@@ -689,6 +671,7 @@ struct Cut {
     detects: bool,
     redials: bool,
     /// Whether a queryable of the session keeps the query of each get, let go of past the loss.
+    #[cfg(feature = "local-queryable")]
     keeps: bool,
 }
 
@@ -723,11 +706,42 @@ impl Cut {
         }
     }
 
-    fn run(
+    /// [`Self::run`] of a subscriber that counts its hold of the engine, and of one in its session's
+    /// own place, which counts none.
+    fn under_each_holder(&self, seed: u64, what: &str) {
+        self.over(seed, what, EngineHold::clone);
+        // SAFETY: the subscriber is let go of before the session, whose close lets go of its part.
+        self.over(seed, &format!("{what}, uncounted"), |engine| unsafe {
+            wz_own::Under::of(EngineHold::address(engine))
+        });
+    }
+
+    fn over<E: SubscriberHost>(
+        &self,
+        seed: u64,
+        what: &str,
+        holds: impl FnOnce(&EngineHold<IpEngine>) -> E,
+    ) {
+        use core::sync::atomic::{AtomicU64, Ordering};
+        let lost = AtomicU64::new(0);
+        let mut core = SubscriberCore::vacant();
+        // SAFETY: both places outlive the session, whose close lets go of the column that holds the
+        // subscriber's part, and neither takes anything back.
+        let lent = unsafe {
+            LentCore::new((&mut core).into(), |_| {}, core::ptr::null_mut())
+                .counting_losses_in((&lost).into())
+        };
+        self.run(&Sim::new(seed), lent, what, holds, &|| {
+            lost.load(Ordering::SeqCst)
+        });
+    }
+
+    fn run<E: SubscriberHost>(
         &self,
         sim: &Sim,
-        lent: LentCore<EngineHold<IpEngine>>,
+        lent: LentCore<E>,
         what: &str,
+        holds: impl FnOnce(&EngineHold<IpEngine>) -> E,
         lost: &dyn Fn() -> u64,
     ) {
         use wz_capi_port::PeerLists as _;
@@ -772,7 +786,7 @@ impl Cut {
         let mut place = core::mem::MaybeUninit::uninit();
         EngineSubscriber::declare_in(
             &mut place,
-            &engine,
+            &holds(&engine),
             "demo/data",
             &options,
             &Literal,
@@ -832,8 +846,13 @@ impl Cut {
                 sim.rest(&engine);
             }
         };
+        // A get whose query is kept stands past the link.
+        #[cfg(all(feature = "connectivity", feature = "local-queryable"))]
+        let ends_with_the_link = !self.keeps;
+        #[cfg(all(feature = "connectivity", not(feature = "local-queryable")))]
+        let ends_with_the_link = true;
         #[cfg(feature = "connectivity")]
-        if ended && !self.keeps {
+        if ended && ends_with_the_link {
             assert_eq!(
                 *at_the_end.lock().unwrap(),
                 Some(vec![1, 2, 3]),

@@ -489,7 +489,8 @@ pub enum IterationEvent<'a, 'f> {
     MulticastPeerReturned,
     /// The group is to be named every key in full from here on: a member heard by a JOIN has not
     /// shown that it holds the list of keys the session names the group's by
-    /// (`crate::peer_list`). Told ahead of all else its JOIN brings, so that nothing the host
+    /// (`crate::peer_list`), or one the deployment states to hold it has shown that it does not.
+    /// Told ahead of all else its JOIN, or the frame that showed it, brings, so that nothing the host
     /// answers the member with names a key by number. Ungated, as the others. `Copy`.
     MulticastKeysInFull,
     /// A node's JOIN was turned away for want of a row in the group's member table
@@ -630,6 +631,11 @@ pub enum DictionaryRead {
     /// announces it names the key of a message as this node declared its own, which over such a link is
     /// whole (`LinkKeys::goes_whole`), so a number there is one of the peer's own.
     Said,
+    /// Every one, on the deployment's word that the peer holds the dictionary, over a link that loses no
+    /// declaration of a number. A reader that hears what the first such number shows of the peer
+    /// (`LinkKeys::hear_number`) reads them as `Self::Said` until then
+    /// ([`KeyTableReading::until_shown`]).
+    Vouched,
     /// Those of the peer's space too, as the peer holds the same dictionary.
     Every,
 }
@@ -673,6 +679,17 @@ impl KeyTableReading {
     #[cfg(feature = "shared-key-ids")]
     pub const fn with_dictionary(mut self, read: DictionaryRead) -> Self {
         self.dictionary = read;
+        self
+    }
+
+    /// This, for a reader that hears what a number the peer declared no key by shows of it: one the
+    /// deployment alone vouches for is left unread, which hands the message that names it to that
+    /// reader's hearing and costs no message the reader knows the key of anything.
+    #[cfg(feature = "shared-key-ids")]
+    pub const fn until_shown(mut self) -> Self {
+        if let DictionaryRead::Vouched = self.dictionary {
+            self.dictionary = DictionaryRead::Said;
+        }
         self
     }
 

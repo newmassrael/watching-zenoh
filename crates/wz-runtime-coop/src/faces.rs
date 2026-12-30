@@ -81,7 +81,7 @@ use ports::Ports;
 #[cfg(feature = "listen")]
 pub use wait::PortsFound;
 #[cfg(any(feature = "listen", feature = "group"))]
-pub use wait::{gather_faces, FacesNamed, QuietKept, RowRead};
+pub use wait::{gather_faces, EntryRead, FacesNamed, QuietKept};
 pub use wait::{
     put_face_entries, wait_bound, wait_rows, FaceEntry, LentRows, NoRowsLent, RowsLent, WaitRows,
     WaitedFaces,
@@ -269,6 +269,10 @@ pub trait MessageCount {
     #[cfg(feature = "link-loss-count")]
     fn count_lost(&self);
 
+    /// The messages the link answered as sent that never left it, since this was last asked.
+    #[cfg(feature = "link-loss-count")]
+    fn take_never_left(&self) -> wz_session_core::link::NeverLeft;
+
     /// `lifetime-counts` — the link's transport counters, in a build whose links keep them
     /// (`transport-stats` of `wz-session-core`). Required, so no link is left out of the session's
     /// totals by a provided zero.
@@ -382,6 +386,13 @@ pub trait LinkCounts {
     #[cfg(feature = "link-loss-count")]
     fn count_lost(&self) -> bool {
         false
+    }
+
+    /// The messages the link answered as sent that never left it, since this was last asked: provided
+    /// as none, for a record that keeps no such count.
+    #[cfg(feature = "link-loss-count")]
+    fn take_never_left(&self) -> wz_session_core::link::NeverLeft {
+        wz_session_core::link::NeverLeft::default()
     }
 
     /// `lifetime-counts` — what the link counted so far ([`LinkTotals`]),
@@ -2454,9 +2465,9 @@ impl SiteFacts {
     /// comes to rest would take from the sum what another row adds.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(always)]
-    pub fn at_rest(&self, at: usize) -> RowRead {
+    pub fn at_rest(&self, at: usize) -> EntryRead {
         let told = self.wait_seq.load(Ordering::Acquire);
-        RowRead {
+        EntryRead {
             at,
             told: (told & 1 == 0).then_some(told),
             entry: None,
@@ -2468,7 +2479,7 @@ impl SiteFacts {
     /// count is read first, so a link told anew while the entry is read leaves another count.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(always)]
-    fn read_counted(&self, at: usize, entry: impl FnOnce() -> Option<FaceEntry>) -> RowRead {
+    fn read_counted(&self, at: usize, entry: impl FnOnce() -> Option<FaceEntry>) -> EntryRead {
         let told = self.wait_seq.load(Ordering::Acquire);
         let entry = entry();
         let plain = match &entry {
@@ -2483,7 +2494,7 @@ impl SiteFacts {
             Some(_) => false,
         };
         let plain = plain && !self.keeps_timer();
-        RowRead {
+        EntryRead {
             at,
             told: plain.then_some(told),
             entry,
@@ -3150,6 +3161,11 @@ impl<R: SiteRow> LinkCounts for PlacedLink<R> {
         self.count.as_ref().map(MessageCount::count_lost).is_some()
     }
 
+    #[cfg(feature = "link-loss-count")]
+    fn take_never_left(&self) -> wz_session_core::link::NeverLeft {
+        (self.count.as_ref()).map_or_else(Default::default, MessageCount::take_never_left)
+    }
+
     /// Read through the count the record keeps, with no lend of the place; `None` for a link
     /// placed with none.
     #[cfg(feature = "lifetime-counts")]
@@ -3648,7 +3664,7 @@ fn row_entry<R: SiteRow>(
 /// entry ([`row_wait`]), and the count it was read after.
 #[cfg(any(feature = "listen", feature = "group"))]
 #[inline(always)]
-pub fn read_row<R: SiteRow>(row: &R, at: usize) -> RowRead {
+pub fn read_row<R: SiteRow>(row: &R, at: usize) -> EntryRead {
     row.site().facts().read_counted(at, || row_wait(row, at))
 }
 
@@ -3659,7 +3675,7 @@ pub fn read_row_by<R: SiteRow>(
     row: &R,
     at: usize,
     step_due_ms: impl FnOnce() -> Option<u64>,
-) -> RowRead {
+) -> EntryRead {
     row.site()
         .facts()
         .read_counted(at, || row_wait_by(row, at, step_due_ms))
@@ -4779,6 +4795,10 @@ pub struct LinkSupervisor<L: SessionLinks<N>, K, N: CountKind = OneTask, S: Stor
     /// to them after, saturating: what [`Self::messages_lost`] goes on from.
     #[cfg(feature = "link-loss-count")]
     ended_messages_lost: u64,
+    /// `link-loss-count` — of those, the messages answered as sent, until the log says them
+    /// ([`Self::take_never_left`]).
+    #[cfg(feature = "link-loss-count")]
+    never_left: wz_session_core::link::NeverLeft,
 }
 
 impl<L: SessionLinks<N>, K, N: CountKind, S: Storage> LinkSupervisor<L, K, N, S> {
@@ -4847,6 +4867,8 @@ impl<
                          retired_totals: _,
                      #[cfg(feature = "link-loss-count")]
                          ended_messages_lost: _,
+                     #[cfg(feature = "link-loss-count")]
+                         never_left: _,
                  }: &Self| {};
         // SAFETY: the caller's contract: each write is of one part of the place beside the links,
         // aligned and valid for it, written once; the two markers hold no byte.
@@ -4875,6 +4897,8 @@ impl<
             addr_of_mut!((*place).retired_totals).write(LinkTotals::default());
             #[cfg(feature = "link-loss-count")]
             addr_of_mut!((*place).ended_messages_lost).write(0);
+            #[cfg(feature = "link-loss-count")]
+            addr_of_mut!((*place).never_left).write(wz_session_core::link::NeverLeft::default());
         }
     }
 
@@ -5032,6 +5056,20 @@ impl<
         self.ended_messages_lost = self.ended_messages_lost.saturating_add(messages);
     }
 
+    /// `link-loss-count` — `left` beside what the links let go of were answered as sent for and never
+    /// sent ([`Self::take_never_left`]).
+    #[cfg(feature = "link-loss-count")]
+    pub fn retire_never_left(&mut self, left: wz_session_core::link::NeverLeft) {
+        self.never_left.add(left);
+    }
+
+    /// `link-loss-count` — the messages the links let go of answered as sent and never sent, since
+    /// this was last asked: what the log says of them, each once.
+    #[cfg(feature = "link-loss-count")]
+    pub fn take_never_left(&mut self) -> wz_session_core::link::NeverLeft {
+        core::mem::take(&mut self.never_left)
+    }
+
     /// The count of the reaches of a face or a port to change it, and of the ports that came to
     /// be asked, since the session began: equal at two reads, no face and no port was changed
     /// through the supervisor between them, and a face's link moved on only by its task, whose
@@ -5114,7 +5152,8 @@ impl<
         #[cfg(feature = "lifetime-counts")]
         let gone_totals = totaled(&place.link);
         #[cfg(feature = "link-loss-count")]
-        let gone_lost = lost_of(&place.link);
+        let gone_lost =
+            lost_of(&place.link).zip(place.link.placed().map(LinkCounts::take_never_left));
         // The face's dial, if it dialled, goes with it from its place's row.
         let freed = faces.free(at);
         #[cfg(feature = "resource-snapshot")]
@@ -5126,8 +5165,9 @@ impl<
             self.retired_totals.absorb(&gone);
         }
         #[cfg(feature = "link-loss-count")]
-        if let Some(lost) = gone_lost.filter(|_| freed) {
+        if let Some((lost, left)) = gone_lost.filter(|_| freed) {
             self.retire_lost(lost);
+            self.retire_never_left(left);
         }
         freed.then_some(id)
     }
@@ -5756,6 +5796,10 @@ impl<
         if let Some(loss) = place.link.placed().and_then(LinkCounts::link_loss) {
             self.retire_lost(loss.messages_this_life);
             K::life_lost(place, loss);
+        }
+        #[cfg(feature = "link-loss-count")]
+        if let Some(gone) = place.link.placed() {
+            self.retire_never_left(gone.take_never_left());
         }
         place.link = link;
     }
@@ -6746,16 +6790,16 @@ impl<
     /// wait by the next of them, which its next turn runs. The turn that finds no link owing ends
     /// every link ([`Self::finish_end`]), but for one `leaves` names, which it does not wait for: the
     /// link is left owing, and its session's caller gives it its further turns. One `once` names, of
-    /// its place and whether it is the program's ([`FaceWire::by_the_program`]), is offered what it
-    /// holds once: where it owes still, and `leaves` does not name it, it is ended by this turn as by one
-    /// past its due, what it owes counted lost.
+    /// whether it is the program's ([`FaceWire::by_the_program`]), is offered what it holds once: where
+    /// it owes still, and `leaves` does not name it, it is ended by this turn as by one past its due,
+    /// what it owes counted lost.
     #[inline(never)]
     pub fn close_turn<P: FacePlaces<K, N>>(
         &self,
         faces: &P,
         now: u64,
         on: &mut OwingWaits,
-        once: impl Fn(usize, bool) -> bool,
+        once: impl Fn(bool) -> bool,
         leaves: &impl LeavesOwing,
     ) -> DrainTurn {
         // Its one link's own end drains the close.
@@ -6768,12 +6812,11 @@ impl<
         let mut read_by = 0;
         #[cfg(wz_link_steps)]
         let mut step_us = None::<u64>;
-        let placed = faces.placed();
-        for (at, wire) in placed.filter_map(|(at, place)| Some((at, place.link.wire()?))) {
+        for wire in faces.placed().filter_map(|(_, place)| place.link.wire()) {
             match wire.close_turn(now) {
                 CloseTurn::Owes { due_us } if leaves.leaves(&wire) => read_by = read_by.max(due_us),
                 CloseTurn::Owes { due_us } => {
-                    if once(at, wire.by_the_program()) {
+                    if once(wire.by_the_program()) {
                         let _ = wire.close_turn(u64::MAX);
                         continue;
                     }
@@ -7612,7 +7655,7 @@ mod tests {
                     &self.table,
                     clock.at(now_us()),
                     on,
-                    |_, _| false,
+                    |_| false,
                     &WaitsForEach,
                 )
             });
@@ -10956,6 +10999,11 @@ mod tests {
         #[cfg(feature = "link-loss-count")]
         fn count_lost(&self) {
             self.fetch_add(1, Ordering::SeqCst);
+        }
+
+        #[cfg(feature = "link-loss-count")]
+        fn take_never_left(&self) -> wz_session_core::link::NeverLeft {
+            wz_session_core::link::NeverLeft::default()
         }
 
         #[cfg(wz_link_stats)]

@@ -254,16 +254,16 @@ pub(super) fn drawn_schedules_of_the_host(test: impl Fn() + Sync + Send + 'stati
 pub(super) fn in_one_order<T: Send + 'static>(test: impl FnOnce(&Sim) -> T + Send + 'static) -> T {
     use wz_host_test_support::seeds::SEEDS;
 
-    let answered = Arc::new(std::sync::Mutex::new(None));
+    let answered = Arc::new(wz_host_sync::Mutex::new(None));
     let answer = Arc::clone(&answered);
     wz_host_sync::model::simulate(move || {
         #[cfg(wz_owners)]
         search_owners();
         let sim = Sim::new(SEEDS[0]);
         wz_host_sync::model::in_one_order();
-        *answer.lock().unwrap() = Some(test(&sim));
+        *answer.lock() = Some(test(&sim));
     });
-    let answered = answered.lock().unwrap().take();
+    let answered = answered.lock().take();
     answered.expect("a run that ended answered")
 }
 
@@ -636,7 +636,7 @@ struct NetState {
             feature = "push",
             feature = "query",
             feature = "queryable",
-            feature = "threads",
+            any(feature = "threads", feature = "link-facts"),
             feature = "udp-listen"
         ),
         all(
@@ -3124,38 +3124,43 @@ impl LinkWaits for SimWaits {
 
     // A handle of the network's, found ready by a wait once woken; the world's allocation, as a
     // wait's is.
-    fn wake(&self) -> Option<StackWake> {
-        uncounted(|| {
+    fn wake(&self) -> Result<Option<StackWake>, wz_session_core::link::HeapRefused> {
+        let id = uncounted(|| {
             let mut state = self.net.state();
             let id = state.handle();
             state.wakes.insert(id, false);
-            drop(state);
-            Some(StackWake {
-                on: WaitOn::Wake(id),
-                waker: Waker::from(Arc::new(SimWake {
-                    net: self.net.clone(),
-                    id,
-                })),
-            })
-        })
+            id
+        });
+        // The session gives its block back, so the session's count takes it too.
+        let waker = super::redial_heap::unrefused(|| {
+            Waker::from(Arc::new(SimWake {
+                net: self.net.clone(),
+                id,
+            }))
+        });
+        Ok(Some(StackWake {
+            on: WaitOn::Wake(id),
+            waker,
+        }))
     }
 
     // A set of the network's, made where the world reads a session as a team; the world's
     // allocation, as a wake's is.
     #[cfg(all(wz_owners, feature = "driven-reader"))]
-    fn ready_set(&self) -> Option<AnySet> {
+    fn ready_set(&self) -> Result<Option<AnySet>, wz_session_core::link::HeapRefused> {
         uncounted(|| {
             let mut state = self.net.state();
             if !state.makes_sets {
-                return None;
+                return Ok(None);
             }
             let id = state.handle();
             state.sets.insert(id, SetHeld::default());
             drop(state);
-            Some(AnySet::new(SimSet {
+            AnySet::try_new(SimSet {
                 net: self.net.clone(),
                 id,
-            }))
+            })
+            .map(Some)
         })
     }
 
@@ -3873,7 +3878,7 @@ pub(super) enum SocketRefused {
             feature = "push",
             feature = "query",
             feature = "queryable",
-            feature = "threads",
+            any(feature = "threads", feature = "link-facts"),
             feature = "udp-listen"
         ),
         all(
@@ -3892,7 +3897,7 @@ pub(super) enum SocketRefused {
         feature = "push",
         feature = "query",
         feature = "queryable",
-        feature = "threads",
+        any(feature = "threads", feature = "link-facts"),
         feature = "udp-listen"
     ),
     all(
@@ -4002,7 +4007,7 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
                 feature = "push",
                 feature = "query",
                 feature = "queryable",
-                feature = "threads",
+                any(feature = "threads", feature = "link-facts"),
                 feature = "udp-listen"
             ),
             all(
@@ -4055,7 +4060,7 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
                     feature = "push",
                     feature = "query",
                     feature = "queryable",
-                    feature = "threads",
+                    any(feature = "threads", feature = "link-facts"),
                     feature = "udp-listen"
                 ),
                 all(
@@ -4075,7 +4080,7 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
                     feature = "push",
                     feature = "query",
                     feature = "queryable",
-                    feature = "threads",
+                    any(feature = "threads", feature = "link-facts"),
                     feature = "udp-listen"
                 ),
                 all(
@@ -7418,7 +7423,7 @@ impl Sim {
             feature = "push",
             feature = "query",
             feature = "queryable",
-            feature = "threads",
+            any(feature = "threads", feature = "link-facts"),
             feature = "udp-listen"
         ),
         all(
@@ -10791,7 +10796,11 @@ fn a_wake_of_the_world_is_found_once_and_a_hook_that_brings_nothing_spends_its_w
     let sim = Sim::new(0x5eed_3a6e);
     let clock = sim.clock();
     let waits = SimWaits::default();
-    let wake = waits.wake().expect("the world's stack makes a wake");
+    let wake = waits
+        .wake()
+        .ok()
+        .flatten()
+        .expect("the world's stack makes a wake");
     let mut asked = [LinkWait::input(wake.on)];
     sim.spend_idle_waits();
     let before = clock.now_us();
@@ -10878,7 +10887,11 @@ fn a_wait_is_at_rest_only_while_the_world_rests_by_its_facts() {
         sim.rest(&engine);
         let waits = SimWaits::default();
         // An input no one wakes: what the waits find is the world's rest alone.
-        let wake = waits.wake().expect("the world's stack makes a wake");
+        let wake = waits
+            .wake()
+            .ok()
+            .flatten()
+            .expect("the world's stack makes a wake");
         let mut asked = [LinkWait::input(wake.on)];
         sim.spend_idle_waits();
         let ran = Rc::new(Cell::new(0));

@@ -17,14 +17,20 @@ std::thread_local! {
     /// Whether every allocation this thread asks for is refused.
     static REFUSING: Cell<bool> = const { Cell::new(false) };
     /// The allocations this thread is still given before one is refused, while it asks for that.
-    #[cfg(all(feature = "e2e-supervision", feature = "multi-thread"))]
+    #[cfg(any(
+    feature = "shared-key-ids",
+    all(feature = "e2e-supervision", feature = "multi-thread")
+))]
     static GIVEN_BEFORE_ONE_REFUSED: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 /// `run`'s answer, the one allocation the calling thread asks for after `given` others refused
 /// and every other given, and whether `run` asked for that many: a caller that counts `given` up
 /// from 0 until it was not reached has met each allocation of `run` refused alone.
-#[cfg(all(feature = "e2e-supervision", feature = "multi-thread"))]
+#[cfg(any(
+    feature = "shared-key-ids",
+    all(feature = "e2e-supervision", feature = "multi-thread")
+))]
 pub(crate) fn refused_at<R>(given: usize, run: impl FnOnce() -> R) -> (R, bool) {
     GIVEN_BEFORE_ONE_REFUSED.with(|left| left.set(Some(given)));
     let answer = run();
@@ -77,7 +83,10 @@ unsafe impl GlobalAlloc for TestHeap {
         if REFUSING.try_with(Cell::get).unwrap_or(false) {
             return core::ptr::null_mut();
         }
-        #[cfg(all(feature = "e2e-supervision", feature = "multi-thread"))]
+        #[cfg(any(
+            feature = "shared-key-ids",
+            all(feature = "e2e-supervision", feature = "multi-thread")
+        ))]
         if GIVEN_BEFORE_ONE_REFUSED
             .try_with(|left| match left.get() {
                 Some(0) => {

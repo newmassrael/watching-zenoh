@@ -4954,6 +4954,19 @@ pub enum LegEnded {
     Over,
 }
 
+/// What the standing gets of one owner have of what a face was asked by them
+/// ([`SessionTables::heard_of_face`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaceHeard {
+    /// All of it, and each reply was handed.
+    Whole,
+    /// The face sent all of it, but a call of one of the gets runs or is waited for, and a reply of
+    /// the face may be in it or behind it.
+    BehindACall,
+    /// Not all of it, or nothing tells that it is all.
+    InPart,
+}
+
 /// What the tables made of a reply handed to a pending get (`SessionTables::admit_reply`).
 #[derive(Debug)]
 pub enum ReplyAdmitted<C> {
@@ -9335,7 +9348,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         return match kept {
                             Ok(()) => ReplyAdmitted::Held,
                             Err(_) => {
-                                row.cut(GetFate::Short);
+                                Self::cut_get(row, GetFate::Short);
                                 ReplyAdmitted::Lost
                             }
                         };
@@ -9405,7 +9418,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) {
         let get = self.get_answered(handle, answers, at, member);
         if let Some(row) = get.and_then(|get| self.kept_pending_get(get)) {
-            row.cut(GetFate::Short);
+            Self::cut_get(row, GetFate::Short);
         }
     }
 
@@ -9473,7 +9486,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             #[cfg(not(feature = "session-multicast"))]
             let over = false;
             if !over && row.owed.owes(at) && row.answered_by(member) {
-                row.cut(GetFate::Holed);
+                Self::cut_get(row, GetFate::Holed);
             }
         }
     }
@@ -9658,7 +9671,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return None;
         }
         if let Some(why) = cut {
-            row.cut(why);
+            Self::cut_get(row, why);
         }
         if !row.owed.is_empty() {
             return Some(LegEnded::Owed);
@@ -9813,6 +9826,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let mut cursor = 0;
         while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
             self.end_member(handle, at, sender);
+        }
+    }
+
+    /// A peer of the standing get `row` will send it no Final, or a reply of one was lost, for `why`
+    /// ([`GetRow::cut`]): kept apart too where a get of a column reads one face's answer alone
+    /// ([`Self::heard_of_face`]), but for a link that went or never came, which takes nothing from
+    /// another face's.
+    fn cut_get(row: &PendingGet<F, P>, why: GetFate) {
+        row.cut(why);
+        #[cfg(feature = "storage-profile")]
+        if F::PATIENCE_TICKS != 0 && !matches!(why, GetFate::Lost | GetFate::Unlinked) {
+            row.lack();
         }
     }
 
@@ -10018,6 +10043,43 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             let call = row.begin()?;
             return Some(WaitingReplies { handle, held, call });
         }
+    }
+
+    /// What the queries of `owner` have of the answer of the face at place `at`
+    /// ([`FaceHeard`]). Where a call holds it up, that call's end answers
+    /// [`Finish::Again`](crate::row_callback::Finish::Again), so its maker walks what waited
+    /// ([`Self::take_waiting`]) and the owner may ask again after. A get that ended but was not taken
+    /// yet has its end to come, which its owner is told.
+    #[cfg(feature = "storage-profile")]
+    #[cold]
+    #[inline(never)]
+    pub fn heard_of_face(&mut self, owner: GetsOwner, at: usize) -> FaceHeard {
+        use crate::get_legs::LegColumn;
+        let lend = self.held_lend();
+        let (mut cursor, mut heard) = (0, FaceHeard::Whole);
+        while let Some((_, row)) = self.next_kept_pending_get(&mut cursor) {
+            if row.owner != Some(owner) || !row.is_query() {
+                continue;
+            }
+            if row.fate() != GetFate::Standing || row.owed.owes(at) || row.lacks_some() {
+                return FaceHeard::InPart;
+            }
+            if <F::Latch as RowLatch>::OTHER_THREADS {
+                let (runs, chain) = (row.callback.leave(), row.held.get());
+                if runs || self.held.lend(lend, &self.keys).waits(&chain) {
+                    heard = FaceHeard::BehindACall;
+                }
+            }
+        }
+        heard
+    }
+
+    /// Whether the query `handle` names is one of a subscriber's column, which reads what each face
+    /// answered apart ([`Self::heard_of_face`]).
+    pub fn is_columns_query(&self, handle: PendingGetHandle) -> bool {
+        let row = (self.kept_pending_get(handle))
+            .or_else(|| self.kept_pending_get(self.narrow_get_of(handle)?));
+        row.is_some_and(|row| row.is_query() && row.owner.is_some_and(GetsOwner::asks_again))
     }
 
     /// Give each ended get whose end stands as `from` says `to` in its place: whether any did.

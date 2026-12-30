@@ -27,8 +27,6 @@
 //! link — [`SessionDatagramLink`] — and each network stack implements that
 //! seam (over lwIP, the engine's own link over `wz_session_lwip::datagram::LwipDatagram`).
 
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use alloc::boxed::Box;
 #[cfg(not(feature = "session-slot"))]
 use alloc::rc::Rc;
 #[cfg(feature = "session-slot")]
@@ -53,6 +51,8 @@ use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::driver_loop::{DriverOutcome, EventSink};
 use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, TakeEnd};
 use wz_session_core::link::BoxedLinkDriver;
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_session_core::link::HeapRefused;
 use wz_session_core::link::LostCause;
 #[cfg(feature = "serial")]
 use wz_session_core::locator_grammar::{
@@ -1244,9 +1244,10 @@ pub trait LinkWaits: Send + Sync {
     /// A wake of this stack's, made once for a session at its open: a handle a wait over the
     /// session's links names beside them ([`WaitOn::Wake`]), and the waker any thread makes it
     /// ready with. `None` for a stack that has none, whose waits a wake beside them bounds at a
-    /// look instead. The provided form has none.
-    fn wake(&self) -> Option<Self::Wake> {
-        None
+    /// look instead. Refused where the heap had no room for one the stack would have made. The
+    /// provided form has none.
+    fn wake(&self) -> Result<Option<Self::Wake>, HeapRefused> {
+        Ok(None)
     }
 
     /// Wait for `wake`, one of this stack's own ([`Self::wake`]), for at most `within_us`
@@ -1334,16 +1335,16 @@ pub trait LinkWaits: Send + Sync {
     /// and waits on them alone ([`ReadySet`]): each link registered once, for as long as the
     /// thread owns it, rather than gathered into a wait at every pass. `None` for a stack that
     /// has none, whose links the session's reader keeps waiting on as it gathers its waits; the
-    /// provided form has none.
-    fn ready_set(&self) -> Option<AnySet> {
-        None
+    /// provided form has none. Refused where the heap had no room for one the stack would have made.
+    fn ready_set(&self) -> Result<Option<AnySet>, HeapRefused> {
+        Ok(None)
     }
 
     /// Whether [`Self::ready_set`] makes a set, told without making one: what decides, at a start
     /// of a session's read task, whether its links go to threads that own them. The provided form
     /// makes one to tell.
     fn makes_ready_sets(&self) -> bool {
-        self.ready_set().is_some()
+        matches!(self.ready_set(), Ok(Some(_)))
     }
 }
 
@@ -1398,7 +1399,7 @@ pub trait ReadySet: Send + Sync {
 /// functions, which a library loaded at any address writes as it is loaded.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub struct AnySet {
-    /// The set, a box of its own ([`Self::new`]).
+    /// The set, a block of its own ([`Self::try_new`]).
     at: NonNull<()>,
     /// [`Self::answer`] of the set's type.
     answer: unsafe fn(NonNull<()>, SetAsk<'_>) -> Option<usize>,
@@ -1423,7 +1424,7 @@ enum SetAsk<'a> {
         budget_ns: u64,
     },
     Handle,
-    /// Drop the set and give its box back.
+    /// Drop the set and give its block back.
     End,
 }
 
@@ -1437,24 +1438,25 @@ unsafe impl Sync for AnySet {}
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 impl AnySet {
-    /// `set`, in a box of its own.
-    pub fn new<S: ReadySet + 'static>(set: S) -> Self {
-        Self {
-            at: NonNull::from(Box::leak(Box::new(set))).cast::<()>(),
+    /// `set`, in a block of its own, dropped where the heap refuses it.
+    pub fn try_new<S: ReadySet + 'static>(set: S) -> Result<Self, HeapRefused> {
+        let set = crate::kept::try_box(set).map_err(|_| HeapRefused)?;
+        Ok(Self {
+            at: crate::kept::Block::into_raw(set).cast::<()>(),
             answer: Self::answer::<S>,
-        }
+        })
     }
 
     /// The set at `at` asked `ask`: `Some` for a link held, for a wait's count and for a handle.
     ///
     /// # Safety
-    /// `at` is the box of an `S` that [`Self::new`] made, not given back, and nothing reaches it
+    /// `at` is the block of an `S` that [`Self::try_new`] made, not given back, and nothing reaches it
     /// during or after a [`SetAsk::End`].
     unsafe fn answer<S: ReadySet>(at: NonNull<()>, ask: SetAsk<'_>) -> Option<usize> {
         let at = at.cast::<S>();
         if let SetAsk::End = ask {
-            // SAFETY: the caller's contract: the box is given back once, reached by nothing else.
-            drop(unsafe { Box::from_raw(at.as_ptr()) });
+            // SAFETY: the caller's contract: the block is given back once, reached by nothing else.
+            drop(unsafe { crate::kept::Block::from_raw(at) });
             return None;
         }
         // SAFETY: the caller's contract: the set stands, reached by shared references alone.
@@ -1477,8 +1479,8 @@ impl AnySet {
     }
 
     fn ask(&self, ask: SetAsk<'_>) -> Option<usize> {
-        // SAFETY: `answer` is of the type `at` was made of (`Self::new` sets both and nothing else
-        // sets either), and the box stands until this value's drop, the one asker of an end.
+        // SAFETY: `answer` is of the type `at` was made of (`Self::try_new` sets both and nothing else
+        // sets either), and the block stands until this value's drop, the one asker of an end.
         unsafe { (self.answer)(self.at, ask) }
     }
 
@@ -4744,7 +4746,7 @@ where
 /// protocol of its own, whose set of links is open. Each call is the boxed listener's own.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 impl<B: LinkBody<N>, N: crate::link_cells::CountKind, T: LinkListener<B, N> + ?Sized>
-    LinkListener<B, N> for Box<T>
+    LinkListener<B, N> for alloc::boxed::Box<T>
 {
     fn local(&self) -> Locator {
         (**self).local()
@@ -5881,7 +5883,10 @@ impl<
     /// happens. `rest` holds it past the take, until the walk's next one or its end
     /// (`Self::over`) lets go of it, so the link is told of a unit and asked for the next at once
     /// ([`SessionDatagramLink::unit_after`]); one found behind another is taken only where the sink
-    /// reads on to it ([`EventSink::reads_on`]). A record the sink is left to hand
+    /// reads on to it ([`EventSink::reads_on`]), and while the clock stands at `now_ms`: the walk's
+    /// reader has the time of its other links and of its session to keep, and the callbacks of one unit
+    /// may run for long, so what is left is the next walk's, which begins with no wait. A record the
+    /// sink is left to hand
     /// ([`EventSink::ask_place`]) ends the take in its unit ([`TakeEnd::Record`]), and the next take reads
     /// on from there. `on` where the walk handed a unit before, whichever let go of it: what is read
     /// behind one is read at an instant of its own, and the sink told so
@@ -5902,20 +5907,20 @@ impl<
     ) -> TakeEnd {
         let actions = &self.actions().clone();
         let mut turn = transport.input_at(now_ms);
-        // The unit to read, and whether it lies behind something handed.
+        // The unit to read, and the clock where it lies behind something handed.
         let (unit, behind) = match rest.unit.take() {
             // Given behind the last one as a record in that was handed (`Self::ends_with`), and the
             // sink asked whether it reads on, by the walk.
             Some(unit) if rest.unread && turn.ready() => {
                 rest.unread = false;
-                (unit, true)
+                (unit, Some(actions.clock.now_monotonic_ms()))
             }
             Some(unit) => {
                 // Handed since and the sink asked whether it reads on, by the walk.
                 let left = core::mem::take(&mut rest.record);
                 let (short, ready) = (Self::is_short(&mut turn, unit), turn.ready());
                 if short && left && ready {
-                    (unit, true)
+                    (unit, Some(actions.clock.now_monotonic_ms()))
                 } else if short || !ready {
                     // Let go of at the walk's end, as short as it is.
                     core::hint::cold_path();
@@ -5925,11 +5930,14 @@ impl<
                     match self.link.unit_after(unit) {
                         // Asked of a unit the link found and not after the one before it: most walks
                         // find one unit, and those ask nothing.
-                        Ok(next) if left || on_event.reads_on() => (next, true),
                         Ok(next) => {
-                            core::hint::cold_path();
-                            (rest.unit, rest.unread) = (Some(next), true);
-                            return TakeEnd::Nothing;
+                            let read_ms = actions.clock.now_monotonic_ms();
+                            if read_ms > now_ms || !(left || on_event.reads_on()) {
+                                core::hint::cold_path();
+                                (rest.unit, rest.unread) = (Some(next), true);
+                                return TakeEnd::Nothing;
+                            }
+                            (next, Some(read_ms))
                         }
                         Err(more) => {
                             rest.more = Some(more);
@@ -5951,14 +5959,13 @@ impl<
                     return TakeEnd::Nothing;
                 };
                 // A walk that served the session's time let go of the unit it took before.
-                (unit, on)
+                (unit, on.then(|| actions.clock.now_monotonic_ms()))
             }
         };
         // What is read behind a record or a unit handed already is read at an instant of its own,
         // as the callbacks of what was handed may have run for long: a receipt stamped at the walk's
         // would be older than the peer's silence, and the next walk would end its link by it.
-        if behind {
-            let now_ms = actions.clock.now_monotonic_ms();
+        if let Some(now_ms) = behind {
             turn.read_at(now_ms);
             on_event.goes_on(Some(now_ms));
         }
@@ -9993,7 +10000,7 @@ mod any_set_tests {
     /// or dropped twice.
     #[test]
     fn an_owned_set_answers_as_the_set_it_was_made_of() {
-        let set = AnySet::new(Echo(7));
+        let set = AnySet::try_new(Echo(7)).expect("the heap has room");
         let on = WaitOn::AppLink(3);
         let mut keys = [0usize; 2];
         assert!(set.hold(on, 7, true));

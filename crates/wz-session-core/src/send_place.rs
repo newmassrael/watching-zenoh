@@ -268,6 +268,10 @@ pub struct LostMessages {
     /// the one whose push the place answered congested for that batch (`PlaceState::pushed`). A
     /// chain cut for want of room adds none: what was dropped for room is its sender's to count.
     pub all: u32,
+    /// Of those, the ones the send that lost them answers for: the rest was answered as sent.
+    pub own: u32,
+    /// The bytes of the frame they were given up with; none where they are told as carried.
+    pub bytes: usize,
     /// The data messages the place had taken into a frame: of a batch given up, each message that
     /// is no control message (a declaration, an interest), and a message sent in fragments once,
     /// whether a fragment of it was lost or its chain was cut with some of it gone.
@@ -983,6 +987,8 @@ impl BatchLoss {
         };
         LostMessages {
             all,
+            own: 0,
+            bytes: 0,
             #[cfg(feature = "link-loss-detail")]
             framed_data: if all == 0 { 0 } else { self.data },
         }
@@ -1583,7 +1589,7 @@ impl PlaceState {
         match self.offer_batch(io) {
             PlaceOffer::Full => true,
             offered => {
-                self.settle(io, offered);
+                self.settle(io, offered, 0);
                 self.pay_stop(io);
                 self.held()
             }
@@ -1725,11 +1731,12 @@ impl PlaceState {
         }
         #[cfg(not(all(wz_place_loss, wz_data_send)))]
         let _ = own;
-        self.settle(io, offered);
+        self.settle(io, offered, if given_up { 0 } else { own });
         given_up
     }
 
-    /// The batch of `lane`, whose frame holds `messages`, was done with as `offered` says: the
+    /// The batch of `lane`, whose frame of `len` bytes holds `messages`, `own` of them the push's
+    /// that sent it, was done with as `offered` says: the
     /// messages that loses are told its wire as lost, and, of a batch given up for want of room
     /// ([`PlaceOffer::NoRoom`]), charged to it as dropped, each once.
     #[cfg(wz_place_loss)]
@@ -1738,7 +1745,7 @@ impl PlaceState {
         io: &IoOf<'_, L, W>,
         lane: Lane,
         offered: PlaceOffer,
-        messages: u32,
+        (messages, own, len): (u32, u32, usize),
     ) {
         let all = self.loss.settled(offered == PlaceOffer::Sent, messages);
         if all == 0 {
@@ -1748,6 +1755,8 @@ impl PlaceState {
         io.wire.lost_messages(
             LostMessages {
                 all,
+                own: own.min(all),
+                bytes: len,
                 #[cfg(feature = "link-loss-detail")]
                 framed_data: self.loss.data,
             },
@@ -1755,7 +1764,7 @@ impl PlaceState {
             lane.reliable,
         );
         #[cfg(not(feature = "link-loss-count"))]
-        let _ = lane;
+        let _ = (lane, own, len);
         #[cfg(feature = "transport-stats")]
         if offered.let_go_for_room() {
             io.wire.dropped_for_room(all);
@@ -1766,11 +1775,12 @@ impl PlaceState {
     /// socket did not take is given up, and one the link failed is told to the push or the flush
     /// that sent it (`Self::pushed`). The wire's holder, which saw the stack fail it, counts
     /// it lost where readers that send nothing read it. A datagram the socket had no room for is
-    /// still claimed, and the claim goes with it.
+    /// still claimed, and the claim goes with it. `own` of its messages are the push's that sent it.
     fn settle<L: BatchLend<W>, W: PlaceWire + ?Sized>(
         &mut self,
         io: &mut IoOf<'_, L, W>,
         offered: PlaceOffer,
+        own: u32,
     ) {
         if matches!(offered, PlaceOffer::Failed | PlaceOffer::Closed) {
             self.lose(io);
@@ -1779,8 +1789,10 @@ impl PlaceState {
         {
             let messages = core::mem::take(&mut self.messages);
             let lane = self.lane();
-            self.settle_loss(io, lane, offered, messages);
+            self.settle_loss(io, lane, offered, (messages, own, self.len));
         }
+        #[cfg(not(wz_place_loss))]
+        let _ = own;
         if offered != PlaceOffer::Sent {
             io.wire.gave_up(self.len);
         }
@@ -1958,7 +1970,7 @@ impl PlaceState {
         if offered == PlaceOffer::Full {
             return self.send_batch(io, may_wait, 0);
         }
-        self.settle(io, offered);
+        self.settle(io, offered, 0);
         offered.let_go_for_room()
     }
 
@@ -2047,7 +2059,10 @@ impl PlaceState {
                 #[cfg(wz_place_loss)]
                 {
                     self.loss.opened();
-                    self.settle_loss(io, lane, PlaceOffer::Failed, message.rides.messages());
+                    self.settle_loss(io, lane, PlaceOffer::Failed, {
+                        let own = message.rides.messages();
+                        (own, own, 0)
+                    });
                 }
                 return Ok(PushOutcome::Lost);
             }
@@ -2173,6 +2188,8 @@ impl PlaceState {
         #[cfg(feature = "link-loss-count")]
         io.wire.carries(LostMessages {
             all: rides.messages(),
+            own: 0,
+            bytes: 0,
             #[cfg(feature = "link-loss-detail")]
             framed_data: u32::from(self.loss.writes_data),
         });
@@ -2231,7 +2248,7 @@ impl PlaceState {
             } else {
                 own
             };
-            self.settle_loss(io, lane, offered, messages);
+            self.settle_loss(io, lane, offered, (messages, own, len));
         }
         #[cfg(not(wz_place_loss))]
         let _ = (lane, rides);
@@ -2748,7 +2765,7 @@ impl PlaceState {
                 #[cfg(wz_place_loss)]
                 if span.more {
                     self.loss.fragment(false, false);
-                    self.settle_loss(io, lane, PlaceOffer::Failed, 0);
+                    self.settle_loss(io, lane, PlaceOffer::Failed, (0, 0, 0));
                 }
                 break;
             }
@@ -3002,6 +3019,8 @@ impl PlaceState {
         if self.loss.data != 0 {
             let cut = LostMessages {
                 all: 0,
+                own: 0,
+                bytes: 0,
                 framed_data: 1,
             };
             io.wire.lost_messages(cut, lane.priority, lane.reliable);

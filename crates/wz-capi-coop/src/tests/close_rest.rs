@@ -29,6 +29,8 @@ use super::sim::{
     is_turning, speak_beside, turn_beside, write_beside, Beside, IpEngine, SetClock, Sim, StandIn,
     SESSION_HOST, SPOKEN_KEEP_ALIVE, STAND_IN_AT,
 };
+#[cfg(feature = "link-facts")]
+use super::sim::{leave_stream_beside, Leaves};
 use super::{client_config, config_zid, warnings, CatchAll, ROUTER_ZID};
 use crate::{CoopConfig, EngineHold};
 
@@ -207,6 +209,19 @@ fn speaks_on(sim: &Sim, at: SocketAddr, every_ms: u64) -> Beside {
     })
 }
 
+/// The messages and the bytes the one line of `told` says never left.
+fn said_left(told: &[String]) -> (u64, u64) {
+    let [told] = told else {
+        panic!("one line: {told:?}");
+    };
+    let mut numbers = told.split(' ').filter_map(|word| word.parse().ok());
+    let (Some(messages), Some(bytes), None) = (numbers.next(), numbers.next(), numbers.next())
+    else {
+        panic!("the messages and their bytes: {told}");
+    };
+    (messages, bytes)
+}
+
 /// How long the close of `engine` took by the world's clock, in milliseconds.
 fn closed_in_ms(clock: &SetClock, engine: &IpEngine) -> u64 {
     let from = clock.now_us();
@@ -339,18 +354,24 @@ fn a_peer_that_stopped_before_the_close_is_waited_for_from_there() {
 /// Scene A of a close behind a full link: a put that may not be dropped waited in vain for a peer that
 /// takes nothing and says all the while that it lives, for longer than the lease the peer said and for
 /// less, and the close behind it waits for the peer all the same: every put the session took reaches
-/// it, and the Close behind them. The CONTROLs are that wait and the link, which stands after it.
+/// it, and the Close behind them, or the end of the stream alone in a build whose links keep no Close
+/// for a ring that is full (`close-tells-peers`). The CONTROLs are that wait and the link, which stands after it.
 /// The session opened long after its clock began to count, as on a host.
 /// Turned red by a close that reads when its peer last spoke on its clock's own epoch and not on its
-/// session's (`Session::tell_silences`), which counts the peer's silence from the last byte it took.
+/// session's (`Session::tell_silences`), which counts the peer's silence from the last byte it took, or
+/// by one that takes a peer for silent whose words the put's wait read ahead and no step read since.
 #[test]
 fn scene_a_a_close_behind_a_refused_put_waits_for_a_peer_that_speaks() {
     const HOST_UP_MS: u64 = 1_000_000;
     const PUT_MS: u64 = 5_000;
     const STOPS_MS: u64 = 2_000;
     const SPEAKS_EACH_MS: u64 = 200;
-    for lease_ms in [1_000, 4_000, 10_000] {
-        let case = format!("lease {lease_ms}");
+    let leases = [1_000, 4_000, 10_000];
+    for (lease_ms, steps) in leases
+        .iter()
+        .flat_map(|&lease| [(lease, true), (lease, false)])
+    {
+        let case = format!("lease {lease_ms}, steps {steps}");
         let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
         sim.clock().advance_ms(HOST_UP_MS);
         let (router, engine) = dialled_with(&sim, lease_ms, |config| {
@@ -361,6 +382,14 @@ fn scene_a_a_close_behind_a_refused_put_waits_for_a_peer_that_speaks() {
         sim.reset_takes_unread();
         sim.bound_streams(WINDOW);
         router.freeze();
+        if !steps {
+            // Inside the wait of the put that is refused, shortly before its end.
+            let within = sim.clock();
+            sim.beside_withheld_room(move || {
+                within.advance_ms(PUT_MS - SPEAKS_EACH_MS);
+                speak_beside(STAND_IN_AT);
+            });
+        }
         let clock = sim.clock();
         let from_us = clock.now_us();
         let took = (0..MOST)
@@ -369,10 +398,13 @@ fn scene_a_a_close_behind_a_refused_put_waits_for_a_peer_that_speaks() {
         assert!((1..MOST).contains(&took), "CONTROL {case}: {took} taken");
         let waited_ms = (clock.now_us() - from_us) / 1_000;
         assert_eq!(waited_ms, PUT_MS, "CONTROL {case}: the last put waited");
-        // The session's reader hears the peer as the put gives up.
+        // The session's reader hears the peer as the put gives up, or nothing reads before the close
+        // what the peer said in the put's wait but the wait itself.
         let _speaks = speaks_on(&sim, STAND_IN_AT, SPEAKS_EACH_MS);
-        turn_beside();
-        SessionDrive::step_once(&*engine, 0).expect("the session steps");
+        if steps {
+            turn_beside();
+            SessionDrive::step_once(&*engine, 0).expect("the session steps");
+        }
         assert_eq!(engine.faces_up(), 1, "CONTROL {case}: the link stands");
         let _reads = read_again(&sim, vec![Rc::clone(&router)], STOPS_MS);
         let took_ms = closed_in_ms(&clock, &engine);
@@ -380,14 +412,156 @@ fn scene_a_a_close_behind_a_refused_put_waits_for_a_peer_that_speaks() {
         sim.turns_to_rest();
         let sent: Vec<u32> = (0..).take(took).collect();
         assert_eq!(heard(&router), sent, "{case}, closed in {took_ms} ms");
-        assert!(
-            router.seen(|seen| seen.read_a_close),
-            "{case}, closed in {took_ms} ms"
-        );
+        if cfg!(feature = "close-tells-peers") {
+            assert!(
+                router.seen(|seen| seen.read_a_close),
+                "{case}, closed in {took_ms} ms"
+            );
+        } else {
+            assert!(router.ended(), "{case}, closed in {took_ms} ms");
+        }
         assert!(
             (STOPS_MS..LINGER_MS).contains(&took_ms),
             "{case}: closed in {took_ms} ms"
         );
+    }
+}
+
+/// The tokens of scene B: more than a link's batches hold.
+#[cfg(feature = "liveliness")]
+const TOKENS: usize = 60;
+
+/// The tokens the stand-in was told.
+#[cfg(feature = "liveliness")]
+fn tokens_told(peer: &StandIn) -> usize {
+    peer.seen(|seen| {
+        let changes = seen.entity_changes.iter();
+        changes.filter(|(change, _)| *change == "token").count()
+    })
+}
+
+/// Scene B: the session's link, whose peer said the lease `lease_ms`, takes no more, and [`TOKENS`]
+/// tokens declared behind it wait in the session, which its program's steps drive where `driven`. A
+/// send waits `wait_ms` for room, short beside every wait of the close. The peer, the session, and the puts the
+/// link took.
+#[cfg(feature = "liveliness")]
+fn tokens_behind_a_full_link(
+    sim: &Sim,
+    lease_ms: u64,
+    wait_ms: u64,
+    driven: bool,
+) -> (Rc<StandIn>, EngineHold<IpEngine>, Vec<u32>) {
+    let (router, engine) = dialled_with(sim, lease_ms, |config| {
+        let mut config = queued_for_slow_peers(config);
+        config.tx_queue.wait_before_close_us = wait_ms * 1_000;
+        config
+    });
+    if driven {
+        engine.driven_by_program();
+    }
+    sim.reset_takes_unread();
+    sim.bound_streams(WINDOW);
+    // The rests of the close between two looks at the link pass the time.
+    sim.spend_idle_waits();
+    router.freeze();
+    let took = (0..MOST)
+        .take_while(|&n| put(&engine, n, 700, &blocking()))
+        .count();
+    assert!((1..MOST).contains(&took), "CONTROL: {took} taken");
+    for nth in 0..TOKENS {
+        let key = format!("demo/close/token/{nth}");
+        engine
+            .declare_entity_on_wire(&key, WireKey::literal(), None, ListenerAsk::token(()))
+            .expect("a session refuses no token");
+    }
+    assert_eq!(engine.faces_up(), 1, "CONTROL: the link stands");
+    (router, engine, (0..).take(took).collect())
+}
+
+/// Scene B of a close behind a full link: the tokens declared behind it reach the peer once it reads
+/// again, and the Close behind them, though that is long past the wait of a send for room and, of a peer
+/// that says that it lives, past the lease it said: whoever drives the session, and with nothing said in
+/// the log, since nothing was lost.
+/// Turned red by a close that waits for what the session holds as long as a send does
+/// (`Session::close_wait_us`), by one that ends a link the last writes waited for
+/// (`Session::drain_links`), or by one that says it lost what it did not (`Session::leave_unwritten`).
+#[cfg(feature = "liveliness")]
+#[test]
+fn scene_b_a_close_tells_every_token_behind_a_full_link() {
+    // The lease the peer said, the wait of a send, when the peer reads again, and whether it says
+    // meanwhile that it lives.
+    let peers = [
+        (4_000, PUT_WAIT_MS, 2_000, false),
+        (1_000, 500, 3_000, true),
+    ];
+    for (peer, driven) in peers.iter().flat_map(|peer| [(peer, false), (peer, true)]) {
+        let &(lease_ms, wait_ms, stops_ms, speaks) = peer;
+        let case = format!("driven {driven}, lease {lease_ms}");
+        warnings::keep();
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        let (router, engine, puts) = tokens_behind_a_full_link(&sim, lease_ms, wait_ms, driven);
+        let _speaks = speaks.then(|| speaks_on(&sim, STAND_IN_AT, 200));
+        let _reads = read_again(&sim, vec![Rc::clone(&router)], stops_ms);
+        let _ = warnings::take_of_links();
+        let took_ms = closed_in_ms(&sim.clock(), &engine);
+        let told = warnings::take_of_links();
+        sim.turns_to_rest();
+        let of = format!("{case}, closed in {took_ms} ms");
+        assert_eq!(heard(&router), puts, "{of}");
+        assert_eq!(tokens_told(&router), TOKENS, "{of}");
+        assert!(router.seen(|seen| seen.read_a_close), "{of}");
+        assert!((stops_ms..LINGER_MS).contains(&took_ms), "{of}");
+        assert_eq!(told, Vec::<String>::new(), "{of}");
+    }
+}
+
+/// The whole close waits for its peer once, for the linger of a link's close, whatever the session holds
+/// for it past the link: a peer that says all the while that it lives and reads nothing is let go of
+/// then, and one that says nothing once the lease it said is over, sooner. Each time the log says what was
+/// left. Turned red by a drain that waits its linger past the last writes (`Session::drain_links`),
+/// by last writes that wait on for a silent peer (`Session::look_at_owed`), or by a drain that counts
+/// that silence anew (`Session::tell_owed_silent`).
+#[cfg(feature = "liveliness")]
+#[test]
+fn a_close_waits_once_for_what_the_session_and_its_link_hold() {
+    const LEASE_MS: u64 = 4_000;
+    /// The looks either wait ends in.
+    const LOOKS_MS: u64 = 20;
+    for (driven, speaks) in [(false, true), (true, true), (false, false), (true, false)] {
+        let case = format!("driven {driven}, speaks {speaks}");
+        warnings::keep();
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        let (router, engine, took) = tokens_behind_a_full_link(&sim, LEASE_MS, PUT_WAIT_MS, driven);
+        #[cfg(not(feature = "link-facts"))]
+        let _ = took;
+        let _speaks = speaks.then(|| speaks_on(&sim, STAND_IN_AT, 200));
+        let _runs = read_again(&sim, vec![], 0);
+        let _ = warnings::take_of_links();
+        let took_ms = closed_in_ms(&sim.clock(), &engine);
+        let told = warnings::take_of_links();
+        let of = format!("{case}, closed in {took_ms} ms, told {told:?}");
+        assert_eq!(tokens_told(&router), 0, "CONTROL: {of}");
+        let holds_ms = if speaks { LINGER_MS } else { LEASE_MS };
+        let waited = holds_ms - PUT_WAIT_MS..holds_ms + LOOKS_MS;
+        assert!(waited.contains(&took_ms), "{of}");
+        // A build whose links count nothing says apart what the session held and what the link did.
+        #[cfg(not(feature = "link-facts"))]
+        {
+            let left = told
+                .iter()
+                .filter(|line| line.contains("the close left 1 links"));
+            assert_eq!(left.count(), 1, "{of}");
+        }
+        #[cfg(feature = "link-facts")]
+        {
+            let (took, tokens) = (took.len() as u64, TOKENS as u64);
+            let reached = WINDOW as u64 / 700 + 1;
+            let (left, _) = said_left(&told);
+            assert!(
+                (tokens + took - reached..=tokens + took).contains(&left),
+                "{took} puts taken: {of}"
+            );
+        }
     }
 }
 
@@ -448,18 +622,144 @@ fn a_close_that_gives_up_says_how_much_never_left() {
             assert_eq!(told, Vec::<String>::new(), "a peer that read all");
             continue;
         }
-        let [told] = told.as_slice() else {
-            panic!("one warning for the one link, closed in {took_ms} ms: {told:?}");
-        };
-        let numbers: Vec<usize> = told
-            .split(' ')
-            .filter_map(|word| word.parse().ok())
-            .collect();
-        let [frames, bytes] = numbers[..] else {
-            panic!("the frames and their bytes: {told}");
-        };
-        assert!(frames > 0, "{told}");
-        assert!(bytes + WINDOW >= took * PUT, "{took} puts taken: {told}");
+        let (messages, bytes) = said_left(&told);
+        assert!(messages > 0, "closed in {took_ms} ms: {told:?}");
+        assert!(
+            bytes as usize + WINDOW >= took * PUT,
+            "{took} puts taken: {told:?}"
+        );
+    }
+}
+
+/// The lines of a close beside those of its links, and the messages the session's books count lost: once
+/// its close is over.
+#[cfg(feature = "link-facts")]
+fn closed_and_told(sim: &Sim, engine: &IpEngine) -> (Vec<String>, u64) {
+    let _ = warnings::take_of_links();
+    let before = engine.messages_lost_on_the_books();
+    SessionDrive::close(engine);
+    sim.turns_to_rest();
+    (
+        warnings::take_of_links(),
+        engine.messages_lost_on_the_books() - before,
+    )
+}
+
+/// How a close's wait for a peer that reads nothing comes to an end.
+#[cfg(all(feature = "link-facts", feature = "liveliness"))]
+#[derive(Clone, Copy, Debug)]
+enum WaitEnds {
+    /// The peer says nothing for the lease it said.
+    Lease,
+    /// The peer's stream ends in the close's first second.
+    Stream,
+    /// The peer says that it lives, for the whole of the linger.
+    Linger,
+}
+
+/// A close says in one line what never left, the puts its link took and the tokens the session held
+/// alike, each one message, as many as its books count lost with it, whatever ended its wait. Turned red
+/// by a link that ends within a close and says so apart (`Ending::end`), by a declaration owed that is
+/// counted nowhere (`Session::count_what_stays`), or by the line said before the last link went.
+#[cfg(all(feature = "link-facts", feature = "liveliness"))]
+#[test]
+fn a_close_says_once_what_never_left_however_its_wait_ends() {
+    const LEASE_MS: u64 = 4_000;
+    for driven in [false, true] {
+        for ends in [WaitEnds::Lease, WaitEnds::Stream, WaitEnds::Linger] {
+            warnings::keep();
+            let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+            let (router, engine, took) =
+                tokens_behind_a_full_link(&sim, LEASE_MS, PUT_WAIT_MS, driven);
+            let _runs = read_again(&sim, vec![], 0);
+            let clock = sim.clock();
+            let ends_us = clock.now_us() + 500_000;
+            let left = Cell::new(false);
+            let _beside = match ends {
+                WaitEnds::Lease => None,
+                WaitEnds::Linger => Some(speaks_on(&sim, STAND_IN_AT, 200)),
+                WaitEnds::Stream => Some(sim.beside_each_turn(move || {
+                    if clock.now_us() >= ends_us && !left.replace(true) {
+                        leave_stream_beside(STAND_IN_AT, Leaves::Reset);
+                    }
+                })),
+            };
+            let (told, counted) = closed_and_told(&sim, &engine);
+            let of = format!("driven {driven}, {ends:?}: counted {counted}, told {told:?}");
+            assert_eq!(tokens_told(&router), 0, "CONTROL: {of}");
+            let (messages, bytes) = said_left(&told);
+            // A declaration the stream's end refused is a send lost as well, and owed on.
+            let refused = u64::from(matches!(ends, WaitEnds::Stream));
+            assert!((messages..=messages + refused).contains(&counted), "{of}");
+            let (took, tokens) = (took.len() as u64, TOKENS as u64);
+            let reached = WINDOW as u64 / 700 + 1;
+            assert!(
+                (tokens + took - reached..=tokens + took).contains(&messages),
+                "{took} puts taken: {of}"
+            );
+            assert!(bytes > (took - reached) * 700, "{took} puts taken: {of}");
+        }
+    }
+}
+
+/// Two peers that read nothing, beside one that reads: the close says what neither was sent in one
+/// line, their messages together, and links that end one by one under a session that stands say it a
+/// line each, the close after them nothing. Turned red by a line of each link's own
+/// (`tell_peer_unread` in `wz-runtime-coop`), or by one that waits for the close (`Ending::end`).
+#[cfg(feature = "link-facts")]
+#[test]
+fn the_links_of_a_close_say_once_together_what_never_left() {
+    for closes in [true, false] {
+        warnings::keep();
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        let (peers, engine) = listening(&sim, queued);
+        sim.bound_streams(WINDOW);
+        sim.spend_idle_waits();
+        peers[0].freeze();
+        peers[1].freeze();
+        let clock = sim.clock();
+        let (from, mut took) = (clock.now_us(), 0_u64);
+        while clock.now_us() == from && put(&engine, took as usize, 700, &blocking()) {
+            took += 1;
+            sim.turns_to_rest();
+        }
+        assert!(took > 1, "CONTROL: {took} taken");
+        let mut said = Vec::new();
+        if !closes {
+            let before = engine.messages_lost_on_the_books();
+            let _ = warnings::take_of_links();
+            for host in [0, 1] {
+                let at = sim.dialled_from(PEER_HOSTS[host], LISTENS_AT);
+                leave_stream_beside(at.expect("the peer dialled"), Leaves::Reset);
+                sim.reads_until(&engine, "the stream's end", || {
+                    engine.faces_up() == 2 - host
+                });
+            }
+            said = warnings::take_of_links();
+            said.retain(|line| line.contains("never left"));
+            assert_eq!(said.len(), 2, "one for each link: {said:?}");
+            let left: Vec<u64> = (said.iter())
+                .map(|line| said_left(std::slice::from_ref(line)).0)
+                .collect();
+            assert!(left.iter().all(|left| *left <= took), "{took}: {said:?}");
+            let counted = engine.messages_lost_on_the_books() - before;
+            assert_eq!(left.iter().sum::<u64>(), counted, "{said:?}");
+        }
+        let _beside = read_again(&sim, vec![], 0);
+        let (told, counted) = closed_and_told(&sim, &engine);
+        if closes {
+            let (messages, _) = said_left(&told);
+            assert_eq!(messages, counted, "{told:?}");
+            // What their stacks took before is read still, and nothing else reaches them.
+            peers[0].thaw();
+            peers[1].thaw();
+            sim.turns_to_rest();
+            let came = heard(&peers[0]).len() + heard(&peers[1]).len();
+            assert_ne!(came, 0, "CONTROL: what the stacks took");
+            assert_eq!(messages, 2 * took - came as u64, "{took} taken: {told:?}");
+        } else {
+            assert_eq!((told, counted), (Vec::new(), 0), "after {said:?}");
+        }
     }
 }
 
