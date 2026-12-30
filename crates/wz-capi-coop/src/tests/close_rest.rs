@@ -29,6 +29,8 @@ use super::sim::{
     is_turning, speak_beside, turn_beside, write_beside, Beside, IpEngine, SetClock, Sim, StandIn,
     SESSION_HOST, SPOKEN_KEEP_ALIVE, STAND_IN_AT,
 };
+#[cfg(feature = "link-facts")]
+use super::sim::{leave_stream_beside, Leaves};
 use super::{client_config, config_zid, warnings, CatchAll, ROUTER_ZID};
 use crate::{CoopConfig, EngineHold};
 
@@ -205,6 +207,19 @@ fn speaks_on(sim: &Sim, at: SocketAddr, every_ms: u64) -> Beside {
             speak_beside(at);
         }
     })
+}
+
+/// The messages and the bytes the one line of `told` says never left.
+fn said_left(told: &[String]) -> (u64, u64) {
+    let [told] = told else {
+        panic!("one line: {told:?}");
+    };
+    let mut numbers = told.split(' ').filter_map(|word| word.parse().ok());
+    let (Some(messages), Some(bytes), None) = (numbers.next(), numbers.next(), numbers.next())
+    else {
+        panic!("the messages and their bytes: {told}");
+    };
+    (messages, bytes)
 }
 
 /// How long the close of `engine` took by the world's clock, in milliseconds.
@@ -511,7 +526,9 @@ fn a_close_waits_once_for_what_the_session_and_its_link_hold() {
         let case = format!("driven {driven}, speaks {speaks}");
         warnings::keep();
         let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
-        let (router, engine, _) = tokens_behind_a_full_link(&sim, LEASE_MS, PUT_WAIT_MS, driven);
+        let (router, engine, took) = tokens_behind_a_full_link(&sim, LEASE_MS, PUT_WAIT_MS, driven);
+        #[cfg(not(feature = "link-facts"))]
+        let _ = took;
         let _speaks = speaks.then(|| speaks_on(&sim, STAND_IN_AT, 200));
         let _runs = read_again(&sim, vec![], 0);
         let _ = warnings::take_of_links();
@@ -522,10 +539,24 @@ fn a_close_waits_once_for_what_the_session_and_its_link_hold() {
         let holds_ms = if speaks { LINGER_MS } else { LEASE_MS };
         let waited = holds_ms - PUT_WAIT_MS..holds_ms + LOOKS_MS;
         assert!(waited.contains(&took_ms), "{of}");
-        let left = told
-            .iter()
-            .filter(|line| line.contains("the close left 1 links"));
-        assert_eq!(left.count(), 1, "{of}");
+        // A build whose links count nothing says apart what the session held and what the link did.
+        #[cfg(not(feature = "link-facts"))]
+        {
+            let left = told
+                .iter()
+                .filter(|line| line.contains("the close left 1 links"));
+            assert_eq!(left.count(), 1, "{of}");
+        }
+        #[cfg(feature = "link-facts")]
+        {
+            let (took, tokens) = (took.len() as u64, TOKENS as u64);
+            let reached = WINDOW as u64 / 700 + 1;
+            let (left, _) = said_left(&told);
+            assert!(
+                (tokens + took - reached..=tokens + took).contains(&left),
+                "{took} puts taken: {of}"
+            );
+        }
     }
 }
 
@@ -586,18 +617,144 @@ fn a_close_that_gives_up_says_how_much_never_left() {
             assert_eq!(told, Vec::<String>::new(), "a peer that read all");
             continue;
         }
-        let [told] = told.as_slice() else {
-            panic!("one warning for the one link, closed in {took_ms} ms: {told:?}");
-        };
-        let numbers: Vec<usize> = told
-            .split(' ')
-            .filter_map(|word| word.parse().ok())
-            .collect();
-        let [frames, bytes] = numbers[..] else {
-            panic!("the frames and their bytes: {told}");
-        };
-        assert!(frames > 0, "{told}");
-        assert!(bytes + WINDOW >= took * PUT, "{took} puts taken: {told}");
+        let (messages, bytes) = said_left(&told);
+        assert!(messages > 0, "closed in {took_ms} ms: {told:?}");
+        assert!(
+            bytes as usize + WINDOW >= took * PUT,
+            "{took} puts taken: {told:?}"
+        );
+    }
+}
+
+/// The lines of a close beside those of its links, and the messages the session's books count lost: once
+/// its close is over.
+#[cfg(feature = "link-facts")]
+fn closed_and_told(sim: &Sim, engine: &IpEngine) -> (Vec<String>, u64) {
+    let _ = warnings::take_of_links();
+    let before = engine.messages_lost_on_the_books();
+    SessionDrive::close(engine);
+    sim.turns_to_rest();
+    (
+        warnings::take_of_links(),
+        engine.messages_lost_on_the_books() - before,
+    )
+}
+
+/// How a close's wait for a peer that reads nothing comes to an end.
+#[cfg(all(feature = "link-facts", feature = "liveliness"))]
+#[derive(Clone, Copy, Debug)]
+enum WaitEnds {
+    /// The peer says nothing for the lease it said.
+    Lease,
+    /// The peer's stream ends in the close's first second.
+    Stream,
+    /// The peer says that it lives, for the whole of the linger.
+    Linger,
+}
+
+/// A close says in one line what never left, the puts its link took and the tokens the session held
+/// alike, each one message, as many as its books count lost with it, whatever ended its wait. Turned red
+/// by a link that ends within a close and says so apart (`Ending::end`), by a declaration owed that is
+/// counted nowhere (`Session::count_what_stays`), or by the line said before the last link went.
+#[cfg(all(feature = "link-facts", feature = "liveliness"))]
+#[test]
+fn a_close_says_once_what_never_left_however_its_wait_ends() {
+    const LEASE_MS: u64 = 4_000;
+    for driven in [false, true] {
+        for ends in [WaitEnds::Lease, WaitEnds::Stream, WaitEnds::Linger] {
+            warnings::keep();
+            let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+            let (router, engine, took) =
+                tokens_behind_a_full_link(&sim, LEASE_MS, PUT_WAIT_MS, driven);
+            let _runs = read_again(&sim, vec![], 0);
+            let clock = sim.clock();
+            let ends_us = clock.now_us() + 500_000;
+            let left = Cell::new(false);
+            let _beside = match ends {
+                WaitEnds::Lease => None,
+                WaitEnds::Linger => Some(speaks_on(&sim, STAND_IN_AT, 200)),
+                WaitEnds::Stream => Some(sim.beside_each_turn(move || {
+                    if clock.now_us() >= ends_us && !left.replace(true) {
+                        leave_stream_beside(STAND_IN_AT, Leaves::Reset);
+                    }
+                })),
+            };
+            let (told, counted) = closed_and_told(&sim, &engine);
+            let of = format!("driven {driven}, {ends:?}: counted {counted}, told {told:?}");
+            assert_eq!(tokens_told(&router), 0, "CONTROL: {of}");
+            let (messages, bytes) = said_left(&told);
+            // A declaration the stream's end refused is a send lost as well, and owed on.
+            let refused = u64::from(matches!(ends, WaitEnds::Stream));
+            assert!((messages..=messages + refused).contains(&counted), "{of}");
+            let (took, tokens) = (took.len() as u64, TOKENS as u64);
+            let reached = WINDOW as u64 / 700 + 1;
+            assert!(
+                (tokens + took - reached..=tokens + took).contains(&messages),
+                "{took} puts taken: {of}"
+            );
+            assert!(bytes > (took - reached) * 700, "{took} puts taken: {of}");
+        }
+    }
+}
+
+/// Two peers that read nothing, beside one that reads: the close says what neither was sent in one
+/// line, their messages together, and links that end one by one under a session that stands say it a
+/// line each, the close after them nothing. Turned red by a line of each link's own
+/// (`tell_peer_unread` in `wz-runtime-coop`), or by one that waits for the close (`Ending::end`).
+#[cfg(feature = "link-facts")]
+#[test]
+fn the_links_of_a_close_say_once_together_what_never_left() {
+    for closes in [true, false] {
+        warnings::keep();
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        let (peers, engine) = listening(&sim, queued);
+        sim.bound_streams(WINDOW);
+        sim.spend_idle_waits();
+        peers[0].freeze();
+        peers[1].freeze();
+        let clock = sim.clock();
+        let (from, mut took) = (clock.now_us(), 0_u64);
+        while clock.now_us() == from && put(&engine, took as usize, 700, &blocking()) {
+            took += 1;
+            sim.turns_to_rest();
+        }
+        assert!(took > 1, "CONTROL: {took} taken");
+        let mut said = Vec::new();
+        if !closes {
+            let before = engine.messages_lost_on_the_books();
+            let _ = warnings::take_of_links();
+            for host in [0, 1] {
+                let at = sim.dialled_from(PEER_HOSTS[host], LISTENS_AT);
+                leave_stream_beside(at.expect("the peer dialled"), Leaves::Reset);
+                sim.reads_until(&engine, "the stream's end", || {
+                    engine.faces_up() == 2 - host
+                });
+            }
+            said = warnings::take_of_links();
+            said.retain(|line| line.contains("never left"));
+            assert_eq!(said.len(), 2, "one for each link: {said:?}");
+            let left: Vec<u64> = (said.iter())
+                .map(|line| said_left(std::slice::from_ref(line)).0)
+                .collect();
+            assert!(left.iter().all(|left| *left <= took), "{took}: {said:?}");
+            let counted = engine.messages_lost_on_the_books() - before;
+            assert_eq!(left.iter().sum::<u64>(), counted, "{said:?}");
+        }
+        let _beside = read_again(&sim, vec![], 0);
+        let (told, counted) = closed_and_told(&sim, &engine);
+        if closes {
+            let (messages, _) = said_left(&told);
+            assert_eq!(messages, counted, "{told:?}");
+            // What their stacks took before is read still, and nothing else reaches them.
+            peers[0].thaw();
+            peers[1].thaw();
+            sim.turns_to_rest();
+            let came = heard(&peers[0]).len() + heard(&peers[1]).len();
+            assert_ne!(came, 0, "CONTROL: what the stacks took");
+            assert_eq!(messages, 2 * took - came as u64, "{took} taken: {told:?}");
+        } else {
+            assert_eq!((told, counted), (Vec::new(), 0), "after {said:?}");
+        }
     }
 }
 
