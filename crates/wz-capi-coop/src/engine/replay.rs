@@ -5468,7 +5468,7 @@ impl<'w> MadeWalk<'w> {
                 return false;
             }
         }
-        let past = self.from.saturating_add(1 + usize::from(paired));
+        let past = self.from.saturating_add(if paired { 2 } else { 1 });
         for row in (self.from..past).map_while(|place| self.made.row(place)) {
             tables.settle_owed(at, row);
         }
