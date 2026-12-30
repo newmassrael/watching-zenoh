@@ -1997,7 +1997,11 @@ fn get_key<'k>(
     use crate::advanced_ke::{write_history_get_ke, write_node_get_ke, write_recovery_get_ke};
     // The one source whose cache is asked, by its zid and its entity id where it has one.
     let source = match on {
-        GetOn::Token(keyexpr) => return Ok(keyexpr),
+        GetOn::Token(keyexpr)
+        | GetOn::Again {
+            token: Some(keyexpr),
+            ..
+        } => return Ok(keyexpr),
         GetOn::Again {
             source,
             whole: true,
@@ -2026,7 +2030,8 @@ enum GetOn<'a> {
     /// One source's cache, `<base>/@adv/*/<zid>/<eid>/**`: a recovery get, or a sequenced late
     /// publisher's history get.
     Source(&'a [u8], u32),
-    /// A late publisher's token's own key expression, the one its cache queryable is declared on.
+    /// The token's own key expression of a late publisher that no source names, the one its cache
+    /// queryable is declared on.
     Token(&'a str),
     /// The startup get's key, asked of the node a link reaches alone.
     Peer(SessionZid),
@@ -2034,9 +2039,11 @@ enum GetOn<'a> {
     /// every cache of its node, `<base>/@adv/*/<zid>/**`, where one of every publisher's did
     /// (`whole`): asked of the node alone where a link reaches it (`to`), so no node that said
     /// nothing is asked again, and of every link where it lies behind another. Over within `within`
-    /// milliseconds.
+    /// milliseconds. A late publisher's first is asked so too, on its `token`'s own key expression
+    /// where its samples have no number.
     Again {
         source: &'a SourceKey,
+        token: Option<&'a str>,
         whole: bool,
         to: Option<SessionZid>,
         within: u32,
@@ -2050,10 +2057,8 @@ fn is_of_own<E: SubscriberHost>(shared: &Shared<E>, on: GetOn<'_>) -> bool {
         match on {
             GetOn::Source(zid, _) => zid == own.as_slice(),
             GetOn::Again { source, .. } => source.node() == own.as_slice(),
-            GetOn::Token(token) => parse_heartbeat_source(shared.contract, token)
-                .and_then(|source| SourceKey::of_publisher(&source))
-                .is_some_and(|source| source.node() == own.as_slice()),
-            GetOn::History | GetOn::Peer(_) => false,
+            // A token whose node its key does not say.
+            GetOn::History | GetOn::Token(_) | GetOn::Peer(_) => false,
         }
     })
 }
@@ -2415,10 +2420,26 @@ unsafe fn ask_begun<E: SubscriberHost>(
     finish: Finish,
     within: u32,
 ) -> Asked {
+    // SAFETY: the caller's.
+    unsafe { ask_node_of(shared, source, None, finish, within) }
+}
+
+/// [`ask_begun`], on the key `token` where it says one.
+///
+/// # Safety
+/// As [`decide`]'s.
+unsafe fn ask_node_of<E: SubscriberHost>(
+    shared: &Shared<E>,
+    source: &SourceKey,
+    token: Option<&str>,
+    finish: Finish,
+    within: u32,
+) -> Asked {
     let mut to = SessionZid::new(source.node()).ok();
     loop {
         let on = GetOn::Again {
             source,
+            token,
             whole: matches!(finish, Finish::Again(_)),
             to,
             within,
@@ -2619,12 +2640,19 @@ unsafe fn walk_late_publisher<E: SubscriberHost>(
         // SAFETY: the caller's.
         return unsafe { pay_history(shared, false) };
     };
-    let on = match &key {
-        Some(SourceKey::Sequenced(source)) => GetOn::Source(source.zid(), source.eid()),
-        _ => GetOn::Token(token.keyexpr),
-    };
+    // Of its node alone: another's cache holds none of it, and may be slow to say so.
     // SAFETY: the caller's.
-    unsafe { ask_history(shared, on, finish, false) };
+    unsafe {
+        let (Some(source), Finish::Source(tag)) = (&key, finish) else {
+            ask_history(shared, GetOn::Token(token.keyexpr), finish, false);
+            return;
+        };
+        let own_key = matches!(source, SourceKey::Timestamped(_)).then_some(token.keyexpr);
+        ask_node_of(shared, source, own_key, finish, shared.timeout_ms);
+        // The count of its asking is given back.
+        let run = decide(shared, |state| state.recovery_ended(tag));
+        hand_run(shared, run, None, now);
+    }
 }
 
 /// Ask for the history of the source `tag` names, if its token waits for every publisher's to bring
