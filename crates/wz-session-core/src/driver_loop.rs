@@ -1495,12 +1495,27 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     pub fn way_number(&self) -> Option<u32> {
         #[cfg(feature = "rx-push")]
         if let RecordView::Push(push) = self.record {
-            let entries = crate::ext_view::walked(push.view.extensions.as_option());
-            let number =
-                crate::ext_nodeid::read_z64_of(entries, crate::way_number::WAY_NUMBER_EXT_HEADER)?;
-            return u32::try_from(number).ok();
+            // Most have no chain to walk for one.
+            push.view.extensions.as_option()?;
+            return Self::number_in_chain(push);
         }
         None
+    }
+
+    /// [`Self::way_number`] of a Push with extensions.
+    // Out of line: the walk of the chain would lie in the frame its asker calls the subscribers under.
+    #[cfg(all(
+        feature = "group-link-once",
+        feature = "storage-profile",
+        feature = "rx-push",
+        any(feature = "pubsub-put", feature = "pubsub-delete")
+    ))]
+    #[inline(never)]
+    fn number_in_chain(push: &crate::network_message::PushRead<'_>) -> Option<u32> {
+        let entries = crate::ext_view::walked(push.view.extensions.as_option());
+        let number =
+            crate::ext_nodeid::read_z64_of(entries, crate::way_number::WAY_NUMBER_EXT_HEADER)?;
+        u32::try_from(number).ok()
     }
 
     /// The Request, as its view: its keyexpr and body ranges of the frame, and its extension chains as
