@@ -99,7 +99,7 @@ impl<R> RowCallback for GetSink<R> {
 fn hand<Abi: EngineCallbacks>(row: &CoopGet<Abi>, reply: &ReplyRef<'_>) {
     #[cfg(feature = "advanced")]
     if row.after_loss() {
-        return hand_after_loss::<Abi>(row, *reply);
+        return hand_after_loss::<Abi>(row, reply);
     }
     hand_by::<Abi>(row.callback(), row.fate(), row.exposes(), reply);
 }
@@ -108,7 +108,9 @@ fn hand<Abi: EngineCallbacks>(row: &CoopGet<Abi>, reply: &ReplyRef<'_>) {
 #[cfg(feature = "advanced")]
 #[cold]
 #[inline(never)]
-fn hand_after_loss<Abi: EngineCallbacks>(row: &CoopGet<Abi>, mut reply: ReplyRef<'_>) {
+// The reply is copied in this frame: a copy its caller made would lie under every reply's callback.
+fn hand_after_loss<Abi: EngineCallbacks>(row: &CoopGet<Abi>, reply: &ReplyRef<'_>) {
+    let mut reply = *reply;
     reply.after_loss = true;
     hand_by::<Abi>(row.callback(), row.fate(), row.exposes(), &reply);
 }

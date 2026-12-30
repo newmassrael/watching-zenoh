@@ -2560,8 +2560,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// The end of the walk a group's sink was the hand of (`Session::step_group`): the session's
     /// lock let go of, the records' run ended, and the router told what the step moved of the
     /// group's members, with the lock let go of, as the router's tables are never taken under it.
+    // Where the sink lies: one moved here would leave the step's frame room for two.
     #[cfg(feature = "group")]
-    fn group_walked(mut self) {
+    fn group_walked(&mut self) {
         #[cfg(feature = "threads")]
         self.let_go();
         self.end_records();
