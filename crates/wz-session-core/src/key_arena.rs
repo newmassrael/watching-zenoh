@@ -2593,14 +2593,16 @@ mod tests {
     /// A key a peer declared under an id is kept whatever its length where the session holds its own
     /// keys to the build's bound, past which none of them goes; one with no room is said to have none,
     /// counted, and a session that stated a bound under the build's holds the peer's keys to it too.
-    /// Turned red by an arena that keeps a peer's key to any bound but its room, or that takes the
-    /// longer one of either.
+    /// Beside it one of the session's own finds room, in an arena of near blocks alone as in any other.
+    /// Turned red by an arena that keeps a peer's key to any bound but its room, that takes the longer
+    /// one of either, or that leaves the session's own no quarter of so small a one.
     #[test]
     fn a_peers_key_is_kept_past_the_bound_of_the_sessions_own() {
         use crate::caps::{MAX_KEYEXPR_BYTES, PEER_KEYS_RUN_LONGER};
         const LONG: usize = 5_000;
         let block = block_bytes(LONG).expect("a key of the arena");
-        let keys = keys_of(block);
+        // Not one of the key alone, which would leave nothing to the session's own.
+        let keys = keys_of(block + block / 2);
         let lent = LentKeys::from(keys);
         let longest = "k".repeat(LONG);
         assert!(LONG > MAX_KEYEXPR_BYTES, "PREMISE");
@@ -2615,6 +2617,12 @@ mod tests {
         let other = "o".repeat(LONG);
         assert_eq!(lent.peer_key(&other).err(), Some(KeyUnkept::NoRoom));
         assert_eq!(keys.counts().refused, 1);
+        assert!(keys_of(block).key(&longest).is_ok(), "CONTROL: a whole key");
+        let own = lent.key(&"s".repeat(MAX_KEYEXPR_BYTES));
+        assert!(own.is_ok(), "one of the session's own beside it");
+        drop(own);
+        let tight = LentKeys::from(keys_of(block));
+        assert_eq!(tight.peer_key(&longest).err(), Some(KeyUnkept::NoRoom));
         drop(held);
         assert_eq!(lent.peer_key("k").map(|key| key.len()), Ok(1));
         assert_eq!(
