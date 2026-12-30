@@ -1,0 +1,7 @@
+summary = '''
+`zext_replay_subscriber_counts_t` appends `abandoned_no_progress`, `abandoned_round_time`,
+`abandoned_hold_full` and `abandoned_query_failed`: the rounds `abandoned` counts, each under what
+ended it, whose sum `abandoned` stays. Before, the four were told as one number. A program built
+before them states the size it was built with and is written no further; its struct is served as before.
+'''
+change = "addition"

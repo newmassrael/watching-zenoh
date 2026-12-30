@@ -63,9 +63,6 @@ use crate::option_defaults::{defaults, write_defaults, Defaults};
 // The list of the groups the config's rows join, the one value of the open the heap holds here.
 #[cfg(feature = "session-groups")]
 use crate::prelude::*;
-// The read-task doors' refusal, which only the multi-threaded arm has.
-#[cfg(feature = "multi-thread")]
-use crate::result::Z_ERR_SYSTEM_GENERIC;
 use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
     Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
@@ -10596,9 +10593,9 @@ unsafe fn tell_start_options(door: &str, options: *const c_void) {
 /// `_Z_ERR_INVALID` and changes nothing, as pico's does from its executor's
 /// thread. Made while another thread stops the task, it starts it anew once the
 /// stop has ended, as pico's waits for its executor; a build with
-/// `task-deadlines` answers `ZEXT_ERR_READ_TASK_RUNS` instead. A system that gives no thread answers `_Z_ERR_SYSTEM_GENERIC`, as
-/// pico's task creation does where `pthread_create` refuses, and the task is
-/// not running. A closed session answers `_Z_ERR_SESSION_CLOSED`, as its other
+/// `task-deadlines` answers `ZEXT_ERR_READ_TASK_RUNS` instead. A system that gives no thread
+/// answers `_Z_ERR_SYSTEM_TASK_FAILED`, as `z_task_init` does on every host
+/// (`crate::os::answers`), and the task is not running. A closed session answers `_Z_ERR_SESSION_CLOSED`, as its other
 /// doors do (cell `zp_start_read_task 1 live-empty`). The task of a session whose open returned before its links
 /// (`link-activation` `at-first-run`) opens them on its own thread, and the
 /// start does not wait for them: a refusal of them closes the session.
@@ -10651,7 +10648,9 @@ pub(crate) unsafe fn start_prepared(zs: *const z_loaned_session_t) -> ZResult {
     Z_OK
 }
 
-/// The code a start of the read task answers with, as zenoh-pico's start answers it.
+/// The code a start of the read task answers with, as zenoh-pico's start answers it, but for a
+/// thread the system did not give, whose code differs by host there and is one here
+/// (`crate::os::answers`).
 #[cfg(feature = "multi-thread")]
 fn read_task_start_code(started: Result<(), ReadTaskStartRefused>) -> ZResult {
     match started {
@@ -10659,11 +10658,10 @@ fn read_task_start_code(started: Result<(), ReadTaskStartRefused>) -> ZResult {
         Err(ReadTaskStartRefused::CalledFromReadTask) => Z_EINVAL,
         Err(ReadTaskStartRefused::Closed) => Z_ERR_SESSION_CLOSED,
         #[cfg(not(feature = "call-cause"))]
-        Err(ReadTaskStartRefused::NoThread) => Z_ERR_SYSTEM_GENERIC,
-        // A code the system's other refusals are answered with too.
+        Err(ReadTaskStartRefused::NoThread) => crate::os::answers::NO_THREAD,
         #[cfg(feature = "call-cause")]
         Err(ReadTaskStartRefused::NoThread) => crate::call_cause::because(
-            Z_ERR_SYSTEM_GENERIC,
+            crate::os::answers::NO_THREAD,
             crate::call_cause::Why::of(wz_session_core::link::LinkCauseKind::NoThread),
         ),
         Err(ReadTaskStartRefused::NoRoom) => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
@@ -12473,12 +12471,12 @@ mod build_numbers {
 mod read_task_start_codes {
     use super::*;
 
-    /// Each answer of a start of the read task is the code zenoh-pico's start answers: a start
-    /// made from the task's own thread `_Z_ERR_INVALID`, and a system that gave no thread
-    /// `_Z_ERR_SYSTEM_GENERIC`
-    /// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_SYSTEM_GENERIC = -80,`),
-    /// which is what `pthread_create`'s refusal becomes there, and a heap with no room for the
-    /// thread's record its out of memory.
+    /// Each answer of a start of the read task by zenoh-pico's own numbers: a start made from the
+    /// task's own thread `_Z_ERR_INVALID`, a system that gave no thread
+    /// `_Z_ERR_SYSTEM_TASK_FAILED`
+    /// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_SYSTEM_TASK_FAILED = -79,`),
+    /// as `z_task_init` answers it, and a heap with no room for the thread's record its out of
+    /// memory. Turned red by a refusal answered as another.
     #[test]
     fn each_answer_of_a_start_is_picos_code() {
         assert_eq!(read_task_start_code(Ok(())), Z_OK);
@@ -12488,7 +12486,7 @@ mod read_task_start_codes {
         );
         assert_eq!(
             read_task_start_code(Err(ReadTaskStartRefused::NoThread)),
-            -80
+            -79
         );
         assert_eq!(read_task_start_code(Err(ReadTaskStartRefused::Closed)), -73);
         assert_eq!(read_task_start_code(Err(ReadTaskStartRefused::NoRoom)), -78);
@@ -12504,15 +12502,15 @@ mod read_task_start_codes {
         );
     }
 
-    /// A start that got no thread is told apart from the system's other refusals, which its code is
-    /// answered for too. Turned red by a start whose cause is not said beside its code.
+    /// A start that got no thread says so to a program that asks the cause of its last call. Turned
+    /// red by a start whose cause is not said beside its code.
     #[cfg(feature = "call-cause")]
     #[test]
     fn a_start_that_got_no_thread_says_so() {
         let code =
             crate::ffi::guarded(|| read_task_start_code(Err(ReadTaskStartRefused::NoThread)));
         let told = crate::call_cause::last();
-        assert_eq!((code, told.result), (-80, -80));
+        assert_eq!((code, told.result), (-79, -79));
         assert_eq!(
             told.why.kind,
             wz_session_core::link::LinkCauseKind::NoThread

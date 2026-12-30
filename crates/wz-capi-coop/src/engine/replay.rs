@@ -92,6 +92,8 @@ use wz_session_core::extbound::{
     declaration_interest, DeclarationCause, DeclaredFace, INITIAL_INTEREST_ID,
 };
 #[cfg(feature = "group")]
+use wz_session_core::interest_build::InterestKinds;
+#[cfg(feature = "group")]
 use wz_session_core::lent_control::LentDeclaration;
 #[cfg(not(wz_told_at_once))]
 use wz_session_core::link_life::LinkPhase;
@@ -3864,34 +3866,76 @@ pub(super) fn answer_member<Abi: EngineCallbacks>(
     }
 }
 
+/// What a walk tells a group again ([`tell_group_again`]).
+#[cfg(feature = "group")]
+#[derive(Clone, Copy)]
+pub(super) struct ToldAgain {
+    /// The session's asks beside its declarations.
+    pub(super) asks: bool,
+    /// The kinds of declaration told, the bits of `InterestKinds`.
+    #[cfg(feature = "interest-answer")]
+    pub(super) kinds: u8,
+    /// The most told in one call.
+    #[cfg(feature = "interest-answer")]
+    pub(super) most: usize,
+}
+
+#[cfg(feature = "group")]
+impl ToldAgain {
+    /// The passes over the tables told of.
+    fn read(self) -> ToldPasses {
+        #[cfg(feature = "interest-answer")]
+        let tells = |kind: InterestKinds| self.kinds & kind.bits() != 0;
+        #[cfg(not(feature = "interest-answer"))]
+        let tells = |_: InterestKinds| true;
+        ToldPasses::NONE
+            .with(DeclaredTable::Keyexprs, tells(InterestKinds::KEYEXPRS))
+            .with(
+                DeclaredTable::Subscribers,
+                tells(InterestKinds::SUBSCRIBERS),
+            )
+            .with(DeclaredTable::Queryables, tells(InterestKinds::QUERYABLES))
+            .with(DeclaredTable::Tokens, tells(InterestKinds::TOKENS))
+            .with(DeclaredTable::LivelinessSubscribers, self.asks)
+            .with(DeclaredTable::Interests, self.asks)
+    }
+}
+
 /// Tell the group `group` names again, through `tell`, which answers whether it had room for one,
-/// what stands of the session's declarations, and of its asks where `asks`, that its links reach,
+/// what stands of what `again` names that its links reach,
 /// from the place `from` on in the order of the one walk of what a peer is told
-/// (`SessionTables::next_declared`): the place of the first there was no room for, which is told first as the walk goes on, or `None`
-/// once each was told.
+/// (`SessionTables::next_declared`): the place of the first there was no room for, or of the first
+/// past the most told in one call, which is told first as the walk goes on, or `None` once each was
+/// told.
 #[cfg(feature = "group")]
 #[inline(never)]
 pub(super) fn tell_group_again<Abi: EngineCallbacks>(
     tables: &super::CoopTables<Abi>,
     group: super::group::NthGroup,
-    asks: bool,
+    again: ToldAgain,
     from: usize,
     tell: &mut dyn FnMut(&Delta<'_>) -> bool,
 ) -> Option<usize> {
     let reach = AnswerReach::Group(group);
-    let read = ToldPasses::NONE
-        .with(DeclaredTable::Keyexprs, true)
-        .with(DeclaredTable::Subscribers, true)
-        .with(DeclaredTable::Queryables, true)
-        .with(DeclaredTable::Tokens, true)
-        .with(DeclaredTable::LivelinessSubscribers, asks)
-        .with(DeclaredTable::Interests, asks);
+    let read = again.read();
     let mut at = from;
+    #[cfg(feature = "interest-answer")]
+    let mut left = again.most;
     loop {
         let here = at;
         let mut said: Option<Delta<'_>> = None;
         reach.next_told(tables, &mut at, read, &mut said)?;
-        if said.is_some_and(|change| !tell(&change)) {
+        let Some(change) = said else {
+            continue;
+        };
+        #[cfg(feature = "interest-answer")]
+        {
+            let Some(rest) = left.checked_sub(1) else {
+                return Some(here);
+            };
+            left = rest;
+        }
+        if !tell(&change) {
             return Some(here);
         }
     }

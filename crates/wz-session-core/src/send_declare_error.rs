@@ -142,7 +142,7 @@ impl fmt::Display for SendDeclareError {
                  capacity while building owned mirror: {e:?}"
             ),
             Self::FeatureDisabled => f.write_str(
-                "send_declare: matching declare-* Cargo feature is OFF \
+                "send_declare: matching declare-* feature is OFF \
                  in this build; wire emit elided (signature-stability \
                  contract — caller observes build-time choice as \
                  runtime reject)",

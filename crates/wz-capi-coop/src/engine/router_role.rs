@@ -2587,7 +2587,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(why) = RouterInbound::refuses_face(router, held) else {
             return false;
         };
-        wz_session_core::diag_warn!("router: refusing face {} -- {why}", id.0);
+        wz_session_core::diag_warn!("router: refusing link {} -- {why}", id.0);
         let _ = held.read(|actions| actions.close_refused());
         true
     }

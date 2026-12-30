@@ -271,7 +271,7 @@ cells run on Windows (step 9) will meet these, and take that row there:
 | `z_condvar_wait_until` failed for no deadline | -80 | -80 | -128 |
 | `z_condvar_wait` failed | -80 | -80 | 0, the failure untold |
 | `z_task_join`, `z_task_detach` | -80 | -80 | 0, the failure untold |
-| `z_task_init` given no thread | -79 | -80 | -79 |
+| `z_task_init`, `zp_start_read_task`, or a `z_open` that starts the read task, given no thread | -79 | -80 | -79 |
 
 ### 4.5 When zenoh-pico is the defective side
 

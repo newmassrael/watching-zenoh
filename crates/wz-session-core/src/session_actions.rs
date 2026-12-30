@@ -12658,14 +12658,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// end: the node may have opened on the OpenSyn, and would hold that session until its lease
     /// beside the one the next dial makes. Told by a Close, as the machine tells the end of a
     /// handshake whose time ran out, and by none under `establishment-failure = fin`. Asked by the
-    /// owner of the link that ends it at a time of its own, before it lets the link go.
+    /// owner of the link that ends it at a time of its own, before it lets the link go. So too the
+    /// node whose Init this end passed over on a link it took: that link's time ends it with no word
+    /// of the machine's, where the time of a dialled one stages a Close.
     #[cfg(all(feature = "alloc", feature = "codec-frame", feature = "codec-close"))]
     pub fn tell_answer_given_up(&self) {
+        use crate::transport_refusal::HandshakeLoss;
         let asked = !self.link_accepted()
             && self.with_facts(|f| matches!(f.handshake.peer_said, PeerSaid::Init { .. }));
         if !asked
             || self.link.brings_each_once()
-            || self.handshake_loss().is_some()
+            || self.close_reason().is_some()
+            || self
+                .handshake_loss()
+                .is_some_and(|loss| loss != HandshakeLoss::Unanswered)
             || self.ends_establishment_silently()
         {
             return;

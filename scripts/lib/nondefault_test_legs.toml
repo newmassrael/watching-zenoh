@@ -6486,15 +6486,19 @@
 # The target `system`, whose tests' subject is the host itself, whole: its files, its harness and
 # the port it takes, in the build of the leg `link_settings::` below, whose door one file reads, with
 # `session-memory`: the pages an open writes are counted from where a session says its state ends.
-# That file is read in the leg `session_memory` too, whose build has no pool.
+# With `e2e-supervision` and `open-declared` the functions that start a task are all asked for one
+# while the host gives no thread. That file is read in the leg `session_memory` too, whose build has
+# no pool.
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4" = "wz-capi-pico|hook|--test-target=wz_capi_pico_system|"
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 app-transport" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 config-drive" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 config-policy" = ""
+"wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 e2e-supervision" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 link-settings" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 link-times" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 log-sink" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 object-pool" = ""
+"wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 open-declared" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 session-groups" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 session-memory" = ""
 "wz-capi-pico:--test-target=wz_capi_pico_system:efc138b4 session-step" = ""
@@ -6695,7 +6699,7 @@
 "wz-capi-pico:--test=log_sink:71b6ac6a time-base" = ""
 "wz-capi-pico:--test=log_sink:71b6ac6a transfer-endpoint" = ""
 
-# The same file in the library of one thread, whose full fifo says once that it drops.
+# The same file in the library of one thread, whose full fifo says how many it dropped.
 "wz-capi-pico:--test=log_sink:7256a6bc" = "wz-capi-pico|lane|--test=log_sink|"
 "wz-capi-pico:--test=log_sink:7256a6bc -default" = ""
 "wz-capi-pico:--test=log_sink:7256a6bc link-tcp" = ""
