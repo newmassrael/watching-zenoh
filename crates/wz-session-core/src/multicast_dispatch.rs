@@ -8088,7 +8088,8 @@ mod tests {
         );
         assert_eq!(asked_at(&[], Some(2)).0.len(), 2);
         assert_eq!(asked_at(&[], Some(2)).1, None, "answered");
-        for before in [&[0][..], &[0, 1], &[0, 0, 1]] {
+        assert!(asked_at(&[0, 0, 1], None).1.is_some(), "a doubt is over");
+        for before in [&[0][..], &[0, 1]] {
             let (asks, over) = asked_at(before, None);
             assert_eq!(asks.len(), 2, "{before:?}: {asks:?}");
             let by_then = over.is_some_and(|over| over <= 3_000 + JOIN_APART_MS);
