@@ -25,7 +25,7 @@ use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::wire_id::{EntityId, RequestNames};
 
 use super::group_stack::{member_config, Network, Turns, WorldMember, GROUP, TURN_MS};
-use super::group_wire::{beacon, beacon_at, hand_in, walk_datagram};
+use super::group_wire::{asks_what_stands, beacon, beacon_at, hand_in, walk_datagram};
 use super::sim::{each_seed, Sim};
 use super::{rejoined_after, CatchAll};
 use crate::EngineHold;
@@ -158,7 +158,7 @@ fn asks_of(network: &Network, member: u8) -> usize {
         }
         walk_datagram(datagram, |message| {
             if let Some(NetworkMessage::Interest(asked)) = message {
-                asks += usize::from(asked.c() && asked.f());
+                asks += usize::from(asks_what_stands(&asked));
             }
         });
     }
