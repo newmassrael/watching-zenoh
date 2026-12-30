@@ -228,7 +228,8 @@
 # `parity`, `perf` and `package-plan` pin the client side of a pair (z_ping, z_pub_thr, z_put, z_get) to
 # PICO_CMP_CLIENT_CPUS and the server side to PICO_CMP_SERVER_CPUS (unset, from the topology: two whole cores a
 # side where the host has them, because zenoh-c and zenoh run several threads a process and one SMT pair would
-# bind them where it binds pico's one); PICO_CMP_PINGS (default 20000), PICO_CMP_WARMUP_S (3) and
+# bind them where it binds pico's one; `package-plan`, which times nothing, both on every CPU of a host with no whole
+# core a side); PICO_CMP_PINGS (default 20000), PICO_CMP_WARMUP_S (3) and
 # PICO_CMP_WINDOW_S (10) set the round trips and the window of the free-running throughput pair (a diagnostic of
 # `parity`, not a cell), and PICO_CMP_NODROP_TRIAL_S (3) the seconds of a trial of parity's no-drop search.
 # PICO_CMP_TRANSPORT (`subprofile`, `opprofile`, `opcount`): tcp, the default, or multicast, the transport the pair
@@ -269,14 +270,17 @@ cd "$root" || exit 2
 # made with the machine's cc and are read again under it. The modes that build nothing do not ask.
 # A pair of counts is read by whatever instrument the machine has (THE PAIR OF COUNTS below): both its arms are built
 # and counted here with one compiler, no figure of it stands beside another machine's, and record.txt names the
-# compiler (cc=). So it takes the pinned one where there is one and this machine's where there is none.
+# compiler (cc=). So it takes the pinned one where there is one and this machine's where there is none. So does
+# package-plan, which reads no figure: its plan is the order a library built elsewhere runs its own functions in, and
+# the compiler here builds the program that calls them. A machine the pin is not laid on (a hosted runner, which makes
+# the plans of the Windows packages) has a plan of it all the same.
 case "${1:-}" in
     ''|selftest|subprofile-calls|run-text) ;;
-    opcount-pair)
+    opcount-pair | package-plan)
         if pinned_cc="$(python3 -I "$root/scripts/lib/pinned_cc.py" --exports)"; then
             eval "$pinned_cc"
         else
-            echo "pico-compare: both arms of the pair are built with this machine's C compiler, $(cc --version | sed -n 1p)"
+            echo "pico-compare: what $1 builds is built with this machine's C compiler, $(cc --version | sed -n 1p)"
         fi
         ;;
     *)
@@ -430,8 +434,13 @@ case "${1:-}" in
         pub_cpus="$client_cpus"
         sub_cpus="$server_cpus"
         ;;
-    parity | perf | perf-pair | package-plan | text-faults | heap-count)
+    parity | perf | perf-pair | text-faults | heap-count)
         pin_sides client PICO_CMP_CLIENT_CPUS server PICO_CMP_SERVER_CPUS
+        ;;
+    # The traced run places its own sides, together where this host has no cores apart (perf_matrix.py side_layout).
+    package-plan)
+        client_cpus="${PICO_CMP_CLIENT_CPUS:-}"
+        server_cpus="${PICO_CMP_SERVER_CPUS:-}"
         ;;
 esac
 
@@ -5503,6 +5512,9 @@ rc=2"
     selftest_check "package_plan_args: the old form's profile and platform, an option missing, named twice or without a value, and a relative path, are refused" \
         "$(package_plan_args --platform linux-x86_64-glibc --profile host-peer --first-link /f --out /o; echo "$plan_why")/$(package_plan_args --profile-file /c.conf; echo "$plan_why")/$(package_plan_args --first-link /f --out /o; echo "$plan_why")/$(package_plan_args --out /o --out /p; echo "$plan_why")/$(package_plan_args --include; echo "$plan_why")/$(package_plan_args --first-link /f --include i --out /o; echo "$plan_why")" \
         "'--platform' is no word of package-plan (package-plan --first-link LIB --include DIR --out LIST [--store DIR])/'--profile-file' is no word of package-plan (package-plan --first-link LIB --include DIR --out LIST [--store DIR])/no --include is named (package-plan --first-link LIB --include DIR --out LIST [--store DIR])/--out is named twice/--include names nothing/--include i is no absolute path (package-plan runs from the tree's root)"
+    selftest_check "package-plan reads its words on a machine the pinned C compiler is not laid on, and says which it takes" \
+        "$(HOME="$dir/no-home" bash "$root/scripts/pico-compare.sh" package-plan --first-link 2>/dev/null | sed 's/ C compiler, .*/ C compiler/' | paste -sd'|')" \
+        "pico-compare: what package-plan builds is built with this machine's C compiler|pico-compare: NOT-MEASURED, package-plan: --first-link names nothing"
     mkdir -p "$dir/include/zenoh-pico"
     : >"$dir/include/zenoh-pico.h"
     printf '\177ELF\002\001\001\000\000\000\000\000\000\000\000\000\003\000\010\000' >"$dir/foreign.so"
