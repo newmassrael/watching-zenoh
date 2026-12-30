@@ -7564,6 +7564,25 @@ impl Sim {
         state.full_groups.insert(group, until);
     }
 
+    /// [`Self::fill_group_for`], each datagram refused at once and none held in its send, as a host's
+    /// socket answers that it has no room (`EAGAIN`).
+    #[cfg(all(
+        feature = "group",
+        feature = "push",
+        feature = "listen",
+        feature = "multicast-beside-unicast",
+        wz_face_places,
+        wz_peer_progress
+    ))]
+    pub(super) fn fill_group_refusing(&self, group: SocketAddr, us: u64) {
+        self.fill_group_for(group, us);
+        let mut state = self.net.state();
+        let senders = state.senders.values_mut();
+        senders
+            .filter(|sender| sender.group == group)
+            .for_each(|sender| sender.refuses = true);
+    }
+
     /// [`Self::fill_group_for`], until the group is given its room back.
     #[cfg(all(feature = "group", feature = "multicast-send-hold"))]
     pub(super) fn fill_group(&self, group: SocketAddr) {
