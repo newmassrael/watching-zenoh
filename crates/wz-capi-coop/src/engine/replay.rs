@@ -132,9 +132,9 @@ use wz_session_core::session_tables::told::ToldFace;
 use wz_session_core::session_tables::told::ToldOn;
 #[cfg(any(feature = "interest-answer", feature = "group", not(wz_told_at_once)))]
 use wz_session_core::session_tables::told::ToldPasses;
+use wz_session_core::session_tables::told::{KeyBeside, MadeSays, Telling};
 #[cfg(not(wz_told_at_once))]
-use wz_session_core::session_tables::told::{KeyBeside, Owed, KEY_BESIDE};
-use wz_session_core::session_tables::told::{MadeSays, Telling};
+use wz_session_core::session_tables::told::{Owed, KEY_BESIDE};
 use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
 use wz_session_core::wire_id::EntityId;
 #[cfg(any(feature = "group", feature = "push", feature = "query"))]
