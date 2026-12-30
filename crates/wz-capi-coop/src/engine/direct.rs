@@ -4802,8 +4802,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    // Asked by a run of waits alone, which a read task makes (`Session::group_step`).
-    #[cfg(all(feature = "group", feature = "threads"))]
+    #[cfg(feature = "group")]
     fn owes_turn(&mut self, now_us: u64) -> bool {
         self.engine.read_owed(now_us)
     }
@@ -18199,8 +18198,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // run of a read task, which only reads again, reads one datagram after each wait: the next
         // is waited for in the receive, where the step's own receive would find none and cost a
         // system call that answers nothing. Any other read ends once its pass is done
-        // (`Self::pump`), whichever row it waited on: its one wait is read as a wait beside the
-        // links is, and it returns, for its program has its next thing to do.
+        // (`Self::pump`), whichever row it waited on: it waits once, reads all the group holds then,
+        // however much, within the time it was to wait for, and returns, for its program has its next
+        // thing to do and the socket may be full by the next step.
         let leaves = self.took_one(walk.took);
         #[cfg(not(feature = "threads"))]
         let single = self.deliveries.reads_one();
@@ -18618,7 +18618,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "threads"))]
         let goes_on = false;
         if !goes_on {
-            pump.waits_once();
+            // Only a read asked for one unit leaves the rest of what the wait found.
+            #[cfg(not(feature = "threads"))]
+            let drains = !self.deliveries.reads_one();
+            #[cfg(feature = "threads")]
+            let drains = true;
+            pump.waits_once(drains);
         }
         #[cfg(not(feature = "threads"))]
         if leaves {
@@ -18710,15 +18715,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// once a datagram with no take of the session's lock, as zenoh-pico's read task handles a
     /// datagram with no look at its session's timers, and the word owes a turn wherever the
     /// bookkeeping or a periodic job does.
-    ///
-    /// Asked by a run of waits, which a read task alone makes (`Self::group_step`).
-    #[cfg(all(feature = "group", feature = "threads"))]
+    #[cfg(feature = "group")]
     fn read_owed(&self, now_us: u64) -> bool {
-        self.shut().is_some()
-            || self
-                .due
-                .due_us(self.epoch_us)
-                .is_none_or(|due_us| now_us >= due_us)
+        #[cfg(feature = "threads")]
+        {
+            self.shut().is_some()
+                || self
+                    .due
+                    .due_us(self.epoch_us)
+                    .is_none_or(|due_us| now_us >= due_us)
+        }
+        #[cfg(not(feature = "threads"))]
+        {
+            let Some(held) = self.live() else {
+                return true;
+            };
+            held.0.engine.ledger.owes(now_us, held.0.links_moves())
+                || held.0.matching.owed()
+                || held.0.jobs_due_at(now_us).is_some()
+        }
     }
 
     /// Whether a read waiting in a group's receive owes the session a turn at `now_us`
