@@ -465,6 +465,9 @@ pub(crate) struct SessionHandle {
         feature = "transfer-endpoint"
     ))]
     policy: wz_session_core::policy::SessionPolicy,
+    /// What the session answers a put or a delete its link failed (`send-without-link`), as its open
+    /// resolved it: every build's doors read it, those that keep no `policy` too.
+    unsent: wz_session_core::policy::SendWithoutLink,
     /// The session's own provider of shared memory, as its configuration states it: made on its
     /// first ask, as upstream's is (`z_obtain_shm_provider`), and what a large payload the
     /// configuration names is copied into (`crate::shm::Promotion`).
@@ -541,6 +544,12 @@ impl SessionHandle {
     /// through, with no count taken.
     pub(crate) fn engine_ref(&self) -> &Engine {
         self.drive.engine_ref()
+    }
+
+    /// What the session answers a put or a delete its link failed: what a door's code for one is read
+    /// by (`crate::result::publish_refusal`).
+    pub(crate) fn unsent(&self) -> wz_session_core::policy::SendWithoutLink {
+        self.unsent
     }
 
     /// The policies the session runs under, as its open resolved them: what a door admits a
@@ -1615,6 +1624,7 @@ fn open_planned(
         feature = "transfer-endpoint"
     ))]
     let opened_policy = policy;
+    let unsent = policy.send_without_link();
     #[cfg(feature = "peer-scouting")]
     let scouting_policy = policy;
     // The time base the config names, which the session's clock reads and its word is watched
@@ -1772,6 +1782,7 @@ fn open_planned(
             feature = "transfer-endpoint"
         ))]
         policy: opened_policy,
+        unsent,
         #[cfg(all(
             feature = "zenoh-c-shared-memory",
             not(feature = "zenoh-c-no-unstable-api")

@@ -1089,7 +1089,11 @@ impl CoopSession {
                     handle,
                     &options,
                 );
-                return port_glue::publish_answer(answer, publication);
+                return port_glue::publish_answer(
+                    answer,
+                    self.policy.send_without_link(),
+                    publication,
+                );
             }
         }
         let payload = publication.payload.to_bytes();
@@ -1100,7 +1104,7 @@ impl CoopSession {
             &payload,
             &options,
         );
-        port_glue::publish_answer(answer, publication)
+        port_glue::publish_answer(answer, self.policy.send_without_link(), publication)
     }
 
     /// Take samples for what `subscription` says, through the port's one entry for an entity,

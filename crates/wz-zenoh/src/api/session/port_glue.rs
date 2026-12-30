@@ -28,6 +28,7 @@ use wz_capi_port::{FanoutError, FilterPlane, MatchingSink, SubscriberSink, WireK
 use wz_open_plan::session_defaults::PublicationQos;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::declare_form::InterestAsk;
+use wz_session_core::policy::SendWithoutLink;
 #[cfg(feature = "unstable")]
 use wz_session_core::reliability::Reliability as EngineReliability;
 #[cfg(feature = "unstable")]
@@ -663,16 +664,19 @@ pub(super) fn engine_stack_of(
 
 /// What the engine's answer to `publication` comes to for its caller: sent, or the error the engine
 /// refused it with (`publish_error`). A lost link that left the publication on none, a group's or a
-/// face's, is not told: upstream's put hands the message to its transports and is told nothing of a
-/// link that failed under one. Nor is a
+/// face's, is told where the session states `send-without-link = refuse` (`unsent`), and not under
+/// `accept`, the value this crate opens at: upstream's put hands the message to its transports and is
+/// told nothing of a link that failed under one. Nor is a
 /// retry spent with no link taking the message, which is the congestion drop upstream's put ends
 /// with and does not tell.
 pub(super) fn publish_answer(
     answer: Result<usize, FanoutError>,
+    unsent: SendWithoutLink,
     publication: &Publication<'_>,
 ) -> ZResult<()> {
     match answer {
-        Ok(_) | Err(FanoutError::LinkLost | FanoutError::RetrySpent) => Ok(()),
+        Ok(_) | Err(FanoutError::RetrySpent) => Ok(()),
+        Err(FanoutError::LinkLost) if !unsent.refuses_unlinked() => Ok(()),
         Err(refusal) => Err(publish_error(refusal, publication)),
     }
 }
@@ -750,7 +754,7 @@ pub(super) fn publish_error(
         )
         .into(),
         FanoutError::LinkLost => zerror!(
-            "the publication on {} was not sent: the link of a group it was for was lost",
+            "the publication on {} was not sent: no link took it, and one it was for was lost",
             publication.key
         )
         .into(),
