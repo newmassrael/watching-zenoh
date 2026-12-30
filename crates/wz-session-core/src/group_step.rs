@@ -137,6 +137,11 @@ pub trait GroupHost<L: GroupLink + ?Sized> {
     fn joined_beside(&mut self) -> Option<bool> {
         None
     }
+    /// How many liveliness subscribers asked the group for the tokens that stand since the last step
+    /// ([`MulticastDispatcher::note_history_asked`]), told once.
+    fn asked_beside(&mut self) -> u8 {
+        0
+    }
     /// Whether the group is named keys by the numbers of the session's list from here on
     /// (`crate::peer_list`), told at each step of a session that names any so, ahead of its sends.
     #[cfg(feature = "group-key-form")]
@@ -1113,6 +1118,14 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             let dispatcher = table.exclusive(held);
             dispatcher.note_joined(now, to_all);
             self.answer_due_ms = dispatcher.join_due_ms();
+        }
+        match host.asked_beside() {
+            0 => {}
+            asks => {
+                let dispatcher = table.exclusive(held);
+                dispatcher.note_history_asked(now, asks);
+                self.answer_due_ms = dispatcher.join_due_ms();
+            }
         }
         // The held due came: the deadlines are read anew at this step, the word marked as read so
         // a wait made meanwhile ends at no due already past. Before it nothing is read.

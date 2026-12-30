@@ -2851,7 +2851,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
-    /// Note `declare` where it is the end of the answer a member gives to the last ask of what the
+    /// Note `declare` where it is the end of the answer a member gives to the ask of a liveliness
+    /// subscriber (`GroupNotes::note_history_answered`), or to the last ask of what the
     /// members declared (`Self::ask_returned`): one heard whole lets go of what it did not say, at
     /// the end of the frame (`Self::let_go_unsaid`). Under the session's lock.
     #[cfg(feature = "group")]
@@ -2862,6 +2863,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         if let Some(id) = wz_session_core::declare::remote::ended_interest(declare.view()) {
             let sender = declare.sender();
+            #[cfg(feature = "liveliness")]
+            if (tables(&core.app).liveliness_subscribers().iter())
+                .any(|(_, row)| u64::from(row.id()) == id && row.history())
+            {
+                group.notes.note_history_answered(sender);
+                return;
+            }
             let at = self.records.face.at();
             let unsaid = || {
                 #[cfg(all(feature = "liveliness", wz_counts_others))]
