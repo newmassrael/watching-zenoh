@@ -168,9 +168,8 @@ pub unsafe extern "C" fn zext_config_set_key_wire_form(
 /// form stated for an endpoint replaces the document's for that endpoint. A `count` of 0 at the
 /// door states no dictionary, so the document's stands.
 ///
-/// `Z_EINVAL` when the session's form, `policy`'s, or an endpoint's is `shared` and neither
-/// states a dictionary; `ZEXT_ERR_UNSUPPORTED` when `policy`'s `group-key-form` is `shared` and
-/// neither does; `Z_ERR_OVERFLOW` when the dictionary has more entries than the session's
+/// `Z_EINVAL` when the session's form, `policy`'s, an endpoint's or that of its groups
+/// (`group-key-form`) is `shared` and neither states a dictionary; `Z_ERR_OVERFLOW` when the dictionary has more entries than the session's
 /// `MAX_SHARED_KEY_IDS` in `limits` admits; `ZEXT_ERR_UNSUPPORTED` when a form is `on-use` in a
 /// build without the `keyexpr-declare-on-use` capability. A build of the forms alone holds no
 /// dictionary, so it reads no limit.
@@ -211,7 +210,7 @@ fn form_refused(refused: KeyIdsRefused) -> ZResult {
         #[cfg(feature = "group-key-form")]
         KeyIdsRefused::GroupsWithoutDictionary => {
             wz_session_core::diag_warn!("z_open: the open refuses this config: {refused}");
-            ZEXT_ERR_UNSUPPORTED
+            Z_EINVAL
         }
         _ => Z_EINVAL,
     }
@@ -412,16 +411,17 @@ mod tests {
     }
 
     /// A config whose `group-key-form` is `shared` opens only with a dictionary, and is refused by the
-    /// code of what the open does not support where it states none, whether it states other key ids or
-    /// nothing of them. The CONTROLs are the same config under `whole`, and with a dictionary. Turned
-    /// red by an open that names its groups' keys whole though told of a list
-    /// (`shared_key_ids::check_groups`).
+    /// one code of a `shared` form with none, whether its links' form is `shared` too, and whether it
+    /// states other key ids or nothing of them. The CONTROLs are the same config under `whole`, and
+    /// with a dictionary. Turned red by an open that names its groups' keys whole though told of a list
+    /// (`shared_key_ids::check_groups`), or that answers a form of its groups as one the build lacks
+    /// (`form_refused`).
     #[cfg(feature = "group-key-form")]
     #[test]
     fn a_groups_shared_form_opens_only_with_a_dictionary() {
         use wz_session_core::policy::GroupKeyForm;
-        let policy = |form: GroupKeyForm| {
-            let mut policy = policy_of(KeyWireForm::Declared);
+        let policy = |links: KeyWireForm, form: GroupKeyForm| {
+            let mut policy = policy_of(links);
             policy
                 .select_group_key_form(form)
                 .expect("the build carries both");
@@ -429,17 +429,23 @@ mod tests {
         };
         let limits = SessionLimits::defaults();
         let mut state = ConfigState::default();
-        for (form, opens) in [
-            (GroupKeyForm::Whole, Ok(())),
-            (GroupKeyForm::Shared, Err(ZEXT_ERR_UNSUPPORTED)),
-        ] {
-            assert_eq!(admit_none(&policy(form)), opens, "{form:?}");
-            let judged = admit_at_open(&state, &policy(form), &limits).map(|_| ());
-            assert_eq!(judged, opens, "{form:?}");
+        let forms = [
+            (KeyWireForm::Declared, GroupKeyForm::Whole, Ok(())),
+            (KeyWireForm::Declared, GroupKeyForm::Shared, Err(Z_EINVAL)),
+            (KeyWireForm::Shared, GroupKeyForm::Whole, Err(Z_EINVAL)),
+            (KeyWireForm::Shared, GroupKeyForm::Shared, Err(Z_EINVAL)),
+        ];
+        for (links, form, opens) in forms {
+            let policy = policy(links, form);
+            assert_eq!(admit_none(&policy), opens, "{links:?} {form:?}");
+            let judged = admit_at_open(&state, &policy, &limits).map(|_| ());
+            assert_eq!(judged, opens, "{links:?} {form:?}");
         }
         state.beside_mut().key_ids.ids = Some(KeyIds::new([(40, "lab/rig")]).expect("valid"));
-        let judged = admit_at_open(&state, &policy(GroupKeyForm::Shared), &limits).map(|_| ());
-        assert_eq!(judged, Ok(()));
+        for (links, form, _) in forms {
+            let judged = admit_at_open(&state, &policy(links, form), &limits).map(|_| ());
+            assert_eq!(judged, Ok(()), "{links:?} {form:?}");
+        }
     }
 
     /// The dictionary is held to the session's `MAX_SHARED_KEY_IDS`: one entry past it is
