@@ -136,6 +136,25 @@ fn reads(link: &LinkAsk<'_>, leaves: &Cell<PutFaces>, generation: u64) -> bool {
     true
 }
 
+/// One of the calls [`Answered`] counts in its `rooms`, until it goes.
+#[cfg(wz_owes_answers)]
+pub(super) struct TakesRoom<'a>(&'a AtomicUsize);
+
+#[cfg(wz_owes_answers)]
+impl<'a> TakesRoom<'a> {
+    fn among(rooms: &'a AtomicUsize) -> Self {
+        rooms.fetch_add(1, Ordering::SeqCst);
+        Self(rooms)
+    }
+}
+
+#[cfg(wz_owes_answers)]
+impl Drop for TakesRoom<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// The nodes that wait for the Final of their queries.
 pub(super) struct Answered<Abi: EngineCallbacks> {
     /// Whether a node may wait, so an answer of a session with none costs one atomic read.
@@ -149,6 +168,10 @@ pub(super) struct Answered<Abi: EngineCallbacks> {
     /// (`AnswerWaits::keep_past`).
     #[cfg(wz_owes_answers)]
     looked: AtomicBool,
+    /// The calls that took a link's ask for its room and are to tell that it was looked at
+    /// ([`Self::takes_room`]), and those that run what that look brings of the nodes kept past the table.
+    #[cfg(wz_owes_answers)]
+    rooms: AtomicUsize,
     nodes: Mutex<AnswerWaits<RowsHeld>>,
     /// The thread that run is on ([`this_thread`]), 0 for none and while it is inside a call of the
     /// program's that is none of its own.
@@ -184,6 +207,8 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
             #[cfg(wz_owes_answers)]
             addr_of_mut!((*at).looked).write(AtomicBool::new(false));
             #[cfg(wz_owes_answers)]
+            addr_of_mut!((*at).rooms).write(AtomicUsize::new(0));
+            #[cfg(wz_owes_answers)]
             addr_of_mut!((*at).link).write(AtomicPtr::new(core::ptr::null_mut()));
             #[cfg(wz_owes_answers)]
             os::mutex_in(
@@ -210,6 +235,11 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         let mut nodes = self.nodes.lock();
         // Told before the row is read: an answer that ends after the read finds it told, and looks.
         self.waits.store(true, Ordering::SeqCst);
+        // A look before the node asks for its room below is not for it, and nobody may run for that one.
+        #[cfg(wz_owes_answers)]
+        if nodes.count_past() == 0 {
+            self.looked.store(false, Ordering::SeqCst);
+        }
         let kept = if awaited == wz_capi_port::Awaited::Turn {
             // SAFETY: the caller's, whose node stands as one kept for a query does.
             unsafe { nodes.keep_past(node) }.map(|()| false)
@@ -231,10 +261,29 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         kept
     }
 
+    /// The caller is about to take a link's ask for its room, and tells that it was looked at
+    /// ([`Self::room_looked`]) before it lets go of what it is handed.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn takes_room(&self) -> TakesRoom<'_> {
+        TakesRoom::among(&self.rooms)
+    }
+
     /// A link whose room was asked for was looked at, or went: a node kept past the table may wait for it.
     #[cfg(wz_owes_answers)]
     pub(super) fn room_looked(&self) {
         self.looked.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether a node kept past the table is to run for a room that came: which link's it waits for is not
+    /// known, so none of any link is answered before it ran.
+    #[cfg(wz_owes_answers)]
+    #[cold]
+    fn past_goes_on(&self) -> bool {
+        let taken = || self.rooms.load(Ordering::SeqCst) != 0;
+        // Each is written before the one before it is taken back, and read in that order: a room that
+        // is taken, told of, and run for.
+        (taken() || self.looked.load(Ordering::SeqCst) || taken())
+            && self.nodes.lock().count_past() != 0
     }
 
     /// Whether a node waits for the room to go on with the answer to the query `rid` of the link of
@@ -245,11 +294,12 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     }
 
     /// Whether an answer over the link of `generation` is to be gone on with before another query of that
-    /// link is answered (`AnswerWaits::goes_on`).
+    /// link is answered: of the table's (`AnswerWaits::goes_on`) or past it.
     #[cfg(wz_owes_answers)]
     #[inline(always)]
     pub(super) fn goes_on(&self, generation: u64) -> bool {
-        self.waits.load(Ordering::SeqCst) && self.nodes.lock().goes_on(generation)
+        self.waits.load(Ordering::SeqCst)
+            && (self.past_goes_on() || self.nodes.lock().goes_on(generation))
     }
 
     /// Have `node` stand for the link `of` names, `answers` saying whether its query is answered still
@@ -359,6 +409,8 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         // The runs left of the nodes kept past the table, and whether they were counted.
         #[cfg(wz_owes_answers)]
         let (mut past, mut counted) = (0_u32, !quiet);
+        #[cfg(wz_owes_answers)]
+        let mut passes = None;
         let mut runs = (!quiet).then_some(0);
         while self.waits.load(Ordering::SeqCst) {
             let mut nodes = self.nodes.lock();
@@ -387,10 +439,12 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
             #[cfg(wz_owes_answers)]
             let taken = taken.or_else(|| {
                 // Before their runs ask anew, which a look that comes then is for.
-                if !core::mem::replace(&mut counted, true)
-                    && self.looked.swap(false, Ordering::SeqCst)
-                {
-                    past = nodes.count_past();
+                if !core::mem::replace(&mut counted, true) {
+                    let pass = self.takes_room();
+                    if self.looked.swap(false, Ordering::SeqCst) {
+                        past = nodes.count_past();
+                        passes = Some(pass);
+                    }
                 }
                 past = past.checked_sub(1)?;
                 nodes.take_past()
@@ -417,7 +471,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
                 if !leaves.get().is_empty() {
                     ask(&leaves.get(), true);
                 }
-                return;
+                break;
             };
             let Some(turn) = after.puts() else {
                 *runs = runs.saturating_sub(1);
@@ -471,6 +525,10 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
                 // Looked at already, or its link went: no look comes.
                 rests |= !looked(&faces);
             }
+        }
+        #[cfg(wz_owes_answers)]
+        if passes.take().is_some() {
+            went_on();
         }
     }
 
@@ -1302,8 +1360,10 @@ mod tests {
     /// What waits for the room of a query a full table has no place for is kept past it and run once: by
     /// the call of a read that looked at a link whose room was asked for, and as the table goes. A place
     /// that is freed runs none of it, whether by the call of a put or of a read, and whether that query's
-    /// link stands: it is no room. Turned red by a wait refused for want of a place, by a run no look is
-    /// behind, or by a node nobody runs.
+    /// link stands: it is no room. From the taking of a link's ask for its room until that run, an answer
+    /// may be gone on with over any link, and over none before or after. Turned red by a wait refused for
+    /// want of a place, by a run no look is behind, by a node nobody runs, or by a room taken with nothing
+    /// to say so before its run.
     #[cfg(wz_owes_answers)]
     #[test]
     fn what_waits_past_the_table_runs_once_a_link_was_looked_at() {
@@ -1362,15 +1422,44 @@ mod tests {
         for rid in 1..MOST_QUERIES {
             assert_eq!(keep(&ends, of(1, rid)), Ok(true));
         }
+        table.room_looked();
         assert_eq!(keep(&room, ANOTHERS), Ok(false), "past the table");
         assert_eq!(keep(&room, ANOTHERS), Err(AfterRefused::Waits), "once");
+        assert!(!table.goes_on(9), "CONTROL: a look before it asked");
         assert_eq!(run(None, true), (0, 0), "CONTROL: no look");
         assert_eq!(run(Some(of(1, 1)), false), (1, 0), "a put's call");
         assert_eq!(run(Some(of(GONE, 0)), false), (2, 0), "of a link that went");
         assert_eq!(run(Some(of(1, 2)), true), (3, 0), "a read's");
+        let takes = table.takes_room();
+        assert!(table.goes_on(9), "its room is taken");
         table.room_looked();
+        drop(takes);
+        assert!(table.goes_on(9), "and looked at");
         assert_eq!(run(None, false), (3, 0), "left to the read");
-        assert_eq!(run(None, true), (3, 1), "looked at");
+        assert!(table.goes_on(9), "not run yet");
+        let behind = Cell::new(false);
+        table.run(
+            &|_, _| false,
+            &|after| {
+                behind.set(table.goes_on(9));
+                PortCallbacks::run_after(after);
+            },
+            FacesAsked {
+                looked: &|_| true,
+                ask: &|_, _| unreachable!("no look is asked for"),
+                leave: &|_, _| unreachable!("no link keeps a put"),
+                went_on: &|| assert!(!table.goes_on(9), "told once it ran"),
+            },
+            &LinkAsk {
+                over: &|_, _| unreachable!("no node stands for a link"),
+                stands: &|_, _| true,
+                asks: &|_| unreachable!("no node stands for a link"),
+                lost: &|_, _, _| unreachable!("no node stands for a link"),
+            },
+            true,
+        );
+        assert_eq!((ended.get(), ran.get()), (3, 1), "looked at");
+        assert!(behind.get(), "while it runs");
         assert_eq!(run(None, true), (3, 1), "once");
 
         for rid in 0..3 {
