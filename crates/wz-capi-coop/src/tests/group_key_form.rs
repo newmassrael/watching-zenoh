@@ -525,7 +525,8 @@ fn what_a_member_of_another_list_says_by_number_is_counted_unread() {
         told("a declaration", 4);
         let replies = ask(&reads, "lab/**");
         told("a reply", 5);
-        assert!(replies.lock().unwrap().is_empty(), "(seed {seed:#x})");
+        let lost = of("", b"Reply lost");
+        assert_eq!(*replies.lock().unwrap(), [lost], "(seed {seed:#x})");
         close(&[&reads, &same, &other]);
     });
 }

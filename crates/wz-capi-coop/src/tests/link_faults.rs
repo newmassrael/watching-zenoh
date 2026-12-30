@@ -1005,7 +1005,7 @@ fn what_ended_links_lost_stays_in_the_count_since_the_open() {
                 .dialled_from(DIALLER_HOST, LISTENER_AT)
                 .expect("the client dialled the listener");
             sim.end_stream_at(at);
-            sim.turns_until("the client to dial its link again", || {
+            sim.turns_with_time(10, "the client to dial its link again", || {
                 sim.dialled(DIALLER_HOST, LISTENER_AT).made == life as usize + 1
                     && both_up(&listener, &client)
             });

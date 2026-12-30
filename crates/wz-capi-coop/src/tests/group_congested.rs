@@ -283,14 +283,14 @@ fn what_a_group_lost_stays_in_the_count_since_the_open() {
         SessionDrive::close(&*other);
         sim.turns_with_time(10, "the other member to leave", || listed()[0] == 0);
         assert_eq!(counts(), (1, 1), "a member left (seed {seed:#x})");
+        let joins = sim.joins_of_group(GROUP_AT);
         sim.refuse_next_datagram_of(SESSION_HOST, 0, ENDS);
         let _ = put();
         let (_, at_its_end) = counts();
         assert!(at_its_end >= 1, "seed {seed:#x}");
-        sim.turns_with_time(10, "the group to go", || !sender.has_transport());
-        assert_eq!(counts().1, at_its_end, "its end read (seed {seed:#x})");
-        sim.turns_with_time(100, "the group to be joined again", || {
-            sender.has_transport()
+        sim.turns_with_time(10, "the group to be joined again", || {
+            assert_eq!(counts().1, at_its_end, "seed {seed:#x}");
+            sim.joins_of_group(GROUP_AT) > joins && sender.has_transport()
         });
         assert_eq!(counts(), (0, at_its_end), "joined again (seed {seed:#x})");
         SessionDrive::close(&*sender);
