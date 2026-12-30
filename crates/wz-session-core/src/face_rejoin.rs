@@ -35,10 +35,11 @@ use crate::chain_staging::ChainBytes;
 use crate::chain_staging::ChainClaims;
 use crate::chain_staging::ChainStaging;
 use crate::chain_staging::ReclaimsChains;
+use crate::driver_loop::IterationEvent;
 use crate::driver_loop::ReassemblyDropReason;
 use crate::extfragment::FragmentMarkers;
 use crate::member_row::MemberColumn;
-use crate::network_message::{answers_overlong, Answered};
+use crate::network_message::{answers_in_parts, Answered};
 use crate::qos::Priority;
 use crate::reassembly_dispatch::FirstAfterGap;
 use crate::sn::{Sn, PEER_CHANNELS};
@@ -103,11 +104,9 @@ pub struct Rejoined {
     pub rejoin: Rejoin,
     /// The drop to report, where one was made.
     pub dropped: Option<ReassemblyDropReason>,
-    /// What a message dropped past the bound answered, where its first bytes say so: told before the
-    /// drop, for whoever asked ([`IterationEvent::AnswerOverlong`]).
-    ///
-    /// [`IterationEvent::AnswerOverlong`]: crate::driver_loop::IterationEvent::AnswerOverlong
-    pub overlong: Option<Answered>,
+    /// What the message answers, where its first bytes say so, of one that waits for its next fragment
+    /// or was dropped past the bound: told whoever asked ([`Self::told`]).
+    pub answers: Option<Answered>,
 }
 
 impl Rejoined {
@@ -115,8 +114,17 @@ impl Rejoined {
         Self {
             rejoin,
             dropped,
-            overlong: None,
+            answers: None,
         }
+    }
+
+    /// What whoever asked is told of the message, before its drop: that a part of the answer came, or
+    /// that it was lost past the bound.
+    pub(crate) fn told(&self) -> Option<IterationEvent<'static, 'static>> {
+        self.answers.map(|answered| match self.rejoin {
+            Rejoin::Staged => IterationEvent::AnswerComes(answered),
+            _ => IterationEvent::AnswerOverlong(answered),
+        })
     }
 
     const fn dropped(why: ReassemblyDropReason) -> Self {
@@ -349,7 +357,10 @@ impl<C> PeerRejoin<C> {
             buf.overflow = !within || staging.append_fitted(chain, frag.payload).is_err();
         }
         if frag.more {
-            return FragmentRead::Answered(Rejoined::of(Rejoin::Staged, superseded));
+            return FragmentRead::Answered(Rejoined {
+                answers: answers_in_parts(staging.bytes(chain)),
+                ..Rejoined::of(Rejoin::Staged, superseded)
+            });
         }
         let overflow = buf.overflow;
         buf.overflow = false;
@@ -357,10 +368,10 @@ impl<C> PeerRejoin<C> {
             return FragmentRead::Answered(Rejoined::of(Rejoin::Dropped, superseded));
         };
         if overflow {
-            let overlong = answers_overlong(staging.bytes(&chain));
+            let answers = answers_in_parts(staging.bytes(&chain));
             staging.release(chain);
             return FragmentRead::Answered(Rejoined {
-                overlong,
+                answers,
                 ..Rejoined::dropped(ReassemblyDropReason::CapacityOverflow)
             });
         }
@@ -1207,33 +1218,41 @@ mod tests {
         }
     }
 
-    /// A reply past the bound names the request it answers as it is dropped, and any other message,
-    /// or a reply whose id the buffer had no room for, names none. Turned red by a buffer given back
-    /// before it is read, or a message under the bound that names one.
+    /// A reply names the request it answers with each part of it that waits for the next, and as it is
+    /// dropped past the bound, and any other message, or a reply whose id the buffer had no room for,
+    /// names none. Turned red by a buffer given back before it is read, by a reply under way or a
+    /// dropped one told as the other, or by a message that is no reply and names one.
     #[cfg(all(feature = "codec-response", feature = "codec-push"))]
     #[test]
-    fn a_reply_past_the_bound_names_its_request() {
+    fn a_reply_in_parts_names_its_request() {
         use wz_codecs::wire_const::{N_MID_PUSH, N_MID_RESPONSE};
         let mut table = Table::<2>::new();
         let cells = table.cells();
         let mut face = Face::new(LentStaging::over(&cells, 2));
-        let mut dropped = |parts: [&[u8]; 3]| {
+        let mut told = |parts: [&[u8]; 3]| {
+            let mut read = |more, part| {
+                let read = face.fragment(frag(true, more, part), CAP, |_| panic!("past the bound"));
+                (read.told(), read.dropped)
+            };
             let [head, body, last] = parts;
-            face.fragment(frag(true, true, head), CAP, |_| panic!("past the bound"));
-            face.fragment(frag(true, true, body), CAP, |_| panic!("past the bound"));
-            let read = face.fragment(frag(true, false, last), CAP, |_| panic!("past the bound"));
-            assert_eq!(read.dropped, Some(ReassemblyDropReason::CapacityOverflow));
-            read.overlong
+            let ((first, _), (next, _)) = (read(true, head), read(true, body));
+            let (over, dropped) = read(false, last);
+            assert_eq!(dropped, Some(ReassemblyDropReason::CapacityOverflow));
+            [first, next, over].map(|told| match told {
+                None => None,
+                Some(IterationEvent::AnswerComes(answered)) => Some((true, answered)),
+                Some(IterationEvent::AnswerOverlong(answered)) => Some((false, answered)),
+                Some(_) => panic!("no word of an answer"),
+            })
         };
-        let request = Some(Answered::Request(300));
-        let told = crate::session_tables::MAY_TELL_CUT
-            .then_some(request)
-            .flatten();
+        let request = Answered::Request(300);
+        let named = [true, true, false]
+            .map(|comes| crate::session_tables::MAY_TELL_CUT.then_some((comes, request)));
         // The id is a variable-length integer: 300 is these two bytes.
         let reply = [N_MID_RESPONSE, 0xac, 0x02, 0];
-        assert_eq!(dropped([&reply, &[0; CAP], b"e"]), told);
-        assert_eq!(dropped([&[N_MID_PUSH, 0], &[0; CAP], b"e"]), None);
-        assert_eq!(dropped([&[N_MID_RESPONSE; CAP + 1], &[0; 2], b"e"]), None);
+        assert_eq!(told([&reply, &[0; CAP], b"e"]), named);
+        assert_eq!(told([&[N_MID_PUSH, 0], &[0; CAP], b"e"]), [None; 3]);
+        assert_eq!(told([&[N_MID_RESPONSE; CAP + 1], &[0; 2], b"e"]), [None; 3]);
     }
 
     /// A message past the bound is read on to its last fragment and dropped there, its buffer

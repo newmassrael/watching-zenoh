@@ -1056,11 +1056,13 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * what is held of it meanwhile.
  *
  * The queries of an advanced subscriber end once no answer came for
- * query_timeout_ms, counted from the last answer that did: a history or a
- * recovery that goes on coming is heard whole, however long it takes. One its
+ * query_timeout_ms, counted from the last answer that did, or the last fragment
+ * of one: a history or a recovery that goes on coming is heard whole, however
+ * long it takes. One its
  * link was cut from is asked for again of the next node that comes, and a history
- * with an error among its replies, or on whose link or in whose group a message
- * was lost, at once, for as long as the answers bring a new sample. The timeout
+ * with an error among its replies, one of them longer than the longest message
+ * the session takes, or on whose link or in whose group a message was lost, at
+ * once, for as long as the answers bring a new sample. The timeout
  * of z_get stays the time of the whole query. Since revision
  * @abi-revision(history-past-its-time).
  *

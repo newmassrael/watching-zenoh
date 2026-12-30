@@ -75,6 +75,15 @@ impl Late {
         stops: None,
         live: 0,
     };
+
+    /// Each value comes in parts, each of them within the timeout and all of them past it.
+    const LONG: Self = Self {
+        kept: 3,
+        bytes: 3_900,
+        takes: 20,
+        timeout_ms: 600,
+        ..Self::PLAIN
+    };
 }
 
 /// What came of one run.
@@ -304,6 +313,19 @@ fn a_history_longer_than_its_timeout_is_heard_whole() {
     each_is_whole(forms(Late::PLAIN));
 }
 
+/// A history each value of which, sent in parts, takes longer than the subscriber's timeout to come is
+/// heard whole. The CONTROL is a timeout longer than all of it. Turned red by a wait counted from the
+/// last value that came whole (`DirectSink::answer_comes`).
+#[test]
+fn a_value_longer_than_the_timeout_is_heard_whole() {
+    for timeout_ms in [60_000, Late::LONG.timeout_ms] {
+        each_is_whole(forms(Late {
+            timeout_ms,
+            ..Late::LONG
+        }));
+    }
+}
+
 /// The history a subscriber asks of each publisher it is told of waits behind every one's, which the
 /// one link brings first: nothing is given up while that comes.
 #[test]
@@ -434,12 +456,18 @@ fn a_history_ends_while_its_publishers_put() {
 /// history given up with no word, or by one counted for each get, or beside its misses.
 #[test]
 fn a_history_that_stops_is_told_once() {
-    for (numbered, detects) in [(false, false), (false, true), (true, false), (true, true)] {
+    let forms = [(false, false), (false, true), (true, false), (true, true)];
+    // Between two values, and amid one that comes in parts.
+    let stops = [(Late::PLAIN, 60), (Late::LONG, 350)];
+    for ((numbered, detects), (of, turns)) in forms
+        .into_iter()
+        .flat_map(|form| stops.map(|stop| (form, stop)))
+    {
         let of = Late {
             numbered,
             detects,
-            stops: Some(60),
-            ..Late::PLAIN
+            stops: Some(turns),
+            ..of
         };
         // SAFETY: the handles are of that frame, over sessions of its world's.
         let came = unsafe { heard_of(of) };
@@ -454,6 +482,30 @@ fn a_history_that_stops_is_told_once() {
         };
         assert_eq!((came.told, came.lost), (told, lost), "{of:?}: {came:?}");
         assert_eq!((came.twice, came.back), (0, 0), "{of:?}");
+    }
+}
+
+/// A history of values longer than the longest message its subscriber's session takes is counted once,
+/// as nothing of it is heard. Turned red by a reply lost taken for one cut by its link, whose node is
+/// then waited for (`outcome_of`).
+#[test]
+fn a_history_of_values_too_long_to_take_is_told() {
+    for numbered in [false, true] {
+        let of = Late {
+            numbered,
+            kept: 3,
+            bytes: wz_session_core::caps::PICO_FRAG_MAX_BYTES + 1,
+            timeout_ms: 10_000,
+            ..Late::PLAIN
+        };
+        // SAFETY: the handles are of that frame, over sessions of its world's.
+        let came = unsafe { heard_of(of) };
+        let expected = Came {
+            missing: of.kept,
+            lost: 1,
+            ..Came::default()
+        };
+        assert_eq!(came, expected, "{of:?}");
     }
 }
 
