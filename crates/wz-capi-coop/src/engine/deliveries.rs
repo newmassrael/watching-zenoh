@@ -85,9 +85,8 @@ pub(super) type Deliveries = OneThreadDeliveries;
 pub(super) struct OneThreadDeliveries {
     /// [`IDLE`], [`DELIVERING`] or [`DELIVERED`].
     delivering: core::sync::atomic::AtomicU8,
-    /// How the read under way was asked for: [`WHOLE`], [`ONE_UNIT`] or [`STEP`], and whether its
-    /// link's step ends (`ENDS_STEP`). It lies here and not in the session, which it would make eight
-    /// bytes larger.
+    /// How the read under way was asked for: [`WHOLE`], [`ONE_UNIT`] or [`STEP`]. It lies here and not
+    /// in the session, which it would make eight bytes larger.
     #[cfg(not(feature = "threads"))]
     asked: core::sync::atomic::AtomicU8,
     /// How many of the rows the pass of the next read of one unit comes to last
@@ -119,10 +118,6 @@ const ONE_UNIT: u8 = 1;
 /// It takes what the links hold and is a step of the program's ([`OneThreadDeliveries::stepping`]).
 #[cfg(all(not(feature = "threads"), wz_replies_wait))]
 const STEP: u8 = 2;
-/// Beside any of them: the step of the link under way reads no further
-/// ([`OneThreadDeliveries::end_step`]).
-#[cfg(all(not(feature = "threads"), wz_long_calls_end_step))]
-const ENDS_STEP: u8 = 4;
 
 #[cfg(any(not(feature = "threads"), all(test, feature = "std")))]
 impl OneThreadDeliveries {
@@ -179,45 +174,13 @@ impl OneThreadDeliveries {
     #[cfg(not(feature = "threads"))]
     #[inline(always)]
     pub(super) fn reads_one(&self) -> bool {
-        self.asked_for() == ONE_UNIT
-    }
-
-    /// How the read under way was asked for, whatever its link's step does.
-    #[cfg(not(feature = "threads"))]
-    #[inline(always)]
-    fn asked_for(&self) -> u8 {
-        let asked = self.asked.load(Ordering::Relaxed);
-        #[cfg(wz_long_calls_end_step)]
-        let asked = asked & !ENDS_STEP;
-        asked
-    }
-
-    /// Have the step of the link under way read no further, till [`Self::step_ended`]. A read made
-    /// inside a callback leaves the word of the read around it as it was ([`Self::reading`]).
-    #[cfg(all(not(feature = "threads"), wz_long_calls_end_step))]
-    pub(super) fn end_step(&self) {
-        let asked = self.asked.load(Ordering::Relaxed);
-        self.asked.store(asked | ENDS_STEP, Ordering::Relaxed);
-    }
-
-    /// Whether the step of the link under way reads no further ([`Self::end_step`]).
-    #[cfg(all(not(feature = "threads"), wz_long_calls_end_step))]
-    #[inline(always)]
-    pub(super) fn ends_step(&self) -> bool {
-        self.asked.load(Ordering::Relaxed) & ENDS_STEP != 0
-    }
-
-    /// The step of the link is over, and the next link's reads as far as it may.
-    #[cfg(all(not(feature = "threads"), wz_long_calls_end_step))]
-    #[inline(always)]
-    pub(super) fn step_ended(&self) {
-        self.asked.store(self.asked_for(), Ordering::Relaxed);
+        self.asked.load(Ordering::Relaxed) == ONE_UNIT
     }
 
     /// Whether the read under way is a step of the program's ([`Self::stepping`]).
     #[cfg(all(not(feature = "threads"), wz_replies_wait))]
     pub(super) fn steps(&self) -> bool {
-        self.asked_for() == STEP
+        self.asked.load(Ordering::Relaxed) == STEP
     }
 
     /// How many rows the next read of one unit comes to last ([`Self::leave_past`]).

@@ -5190,6 +5190,18 @@ impl<
         }
     }
 
+    /// The tag of the member that sends from `addr`, of a node that stands at no other address: one
+    /// that does may owe the answers it was asked for there. Under the session's lock.
+    #[cfg(feature = "query")]
+    pub(super) fn met_at(&self, addr: core::net::SocketAddr) -> Option<u64> {
+        let table = self.member_table()?;
+        let row = table.row_of(addr)?;
+        table
+            .row_beside(row, None)
+            .is_none()
+            .then(|| member_tag(row))?
+    }
+
     /// The tags of the member that sends from `addr` and of the other address its node stands at,
     /// where it stands at one (`MulticastDispatcher::row_beside`). Under the session's lock.
     pub(super) fn beside(&self, addr: core::net::SocketAddr) -> Option<(u64, u64)> {
@@ -5310,8 +5322,7 @@ impl<
     }
 
     /// The member whose records are handed under the tag `sender` declared something by the number of
-    /// a key it was not heard to say, or holds what its node declared at an address that ended
-    /// (`MulticastDispatcher::note_unread`). Under the session's lock.
+    /// a key it was not heard to say (`MulticastDispatcher::note_unread`). Under the session's lock.
     #[cold]
     pub(super) fn note_unread(&self, sender: u64) {
         if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
@@ -5319,13 +5330,26 @@ impl<
         }
     }
 
+    /// The member whose records are handed under the tag `sender` holds what its node declared at an
+    /// address that ended, or took back a token by an id that names none: it is asked behind the JOIN
+    /// that is owed for it (`MulticastDispatcher::note_handed_on`). Under the session's lock.
+    #[cold]
+    pub(super) fn note_handed_on(&self, sender: u64) {
+        if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
+            table.note_handed_on(row);
+            self.await_join(AWAITS_OWN_ASK);
+        }
+    }
+
     /// The member whose records are handed under the tag `sender` declared a token by the id of
-    /// another it held, or goes on where its node said nothing of what it holds
-    /// (`MulticastDispatcher::note_owed`). Under the session's lock.
+    /// another it held: it is asked as [`Self::note_handed_on`] says, where nothing is asked of it
+    /// yet (`MulticastDispatcher::note_owed`). Under the session's lock.
     #[cold]
     pub(super) fn note_owed(&self, sender: u64) {
         if let Some((row, table)) = member_row(sender).zip(self.member_table()) {
-            table.note_owed(row);
+            if table.note_owed(row) {
+                self.await_join(AWAITS_OWN_ASK);
+            }
         }
     }
 
