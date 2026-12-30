@@ -153,9 +153,9 @@ const FIRST_EPHEMERAL_PORT: u16 = 49_152;
 /// brings the outcome about, which no outcome a test waits for comes near.
 const STEPS: usize = 4_096;
 
-/// The passes of its local set the stand-in makes in one turn at most. A turn ends once a pass
-/// made while the stand-in rested leaves it resting ([`StandInInner::rests`]); one that never
-/// does is a defect of the script.
+/// The passes of its local set the stand-in makes in one turn at most, past one for each datagram that
+/// waited for it as the turn began: a pass reads one. A turn ends once a pass made while the stand-in
+/// rested leaves it resting ([`StandInInner::rests`]); one that never does is a defect of the script.
 const TURN_PASSES: usize = 1_024;
 
 /// The waits in a row on a world that moved nothing, after which the session is waiting for
@@ -9811,7 +9811,8 @@ impl StandInInner {
         let StandInLink::Running(running) = &*link else {
             return accepted;
         };
-        for _ in 0..TURN_PASSES {
+        let passes = TURN_PASSES + self.net.waiting_on(self.at.ip());
+        for _ in 0..passes {
             let at_rest = self.rests();
             running.session.run_until_idle();
             if at_rest && self.rests() {
@@ -9823,7 +9824,7 @@ impl StandInInner {
                 return moved;
             }
         }
-        panic!("the stand-in did not rest within {TURN_PASSES} passes");
+        panic!("the stand-in did not rest within {passes} passes");
     }
 
     /// Start a listening stand-in's session over the stream its port holds, if one waits:
