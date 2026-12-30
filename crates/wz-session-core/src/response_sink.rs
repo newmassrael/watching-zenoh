@@ -289,6 +289,20 @@ impl<L: DeclareReplySink, G: DeclareReplySink> DeclareReplySink for FaceSink<L, 
             Self::Group(sink) => sink.send_undeclare_queryable_reply(queryable_id),
         }
     }
+    #[cfg(feature = "keyexpr-declare-on-use")]
+    fn send_reply_on_own_key(
+        &self,
+        kind: crate::declare_form::DeclaredKind,
+        id: u64,
+        key: crate::named_key::NamedKey<'_>,
+        complete: bool,
+        interest_id: u64,
+    ) -> Option<ReplySent> {
+        match self {
+            Self::Link(sink) => sink.send_reply_on_own_key(kind, id, key, complete, interest_id),
+            Self::Group(sink) => sink.send_reply_on_own_key(kind, id, key, complete, interest_id),
+        }
+    }
     fn begin_answer(&self) -> bool {
         match self {
             Self::Link(sink) => sink.begin_answer(),

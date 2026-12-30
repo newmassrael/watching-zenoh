@@ -78,6 +78,8 @@ use alloc::vec;
 
 use wz_session_core::close_confirm::CloseQuestion;
 use wz_session_core::close_reason::CLOSE_BYTES;
+#[cfg(feature = "transport-compression")]
+use wz_session_core::compression::BATCH_HEADER_BYTES;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::link::records::TxLane;
 #[cfg(wz_room_promises)]
@@ -2451,17 +2453,24 @@ enum PeerRead {
     More,
 }
 
-/// Whether a frame of `len` bytes at `priority` is the session's Close, which alone goes in
-/// `CLOSE_BYTES` at `Priority::Control` (`StreamFlow::tx_last`).
+/// Whether a frame of `len` bytes at `priority` is the session's Close, which alone is as long as
+/// one ([`is_close_len`]) at `Priority::Control` (`StreamFlow::tx_last`).
 const fn is_close(priority: Priority, len: usize) -> bool {
-    matches!(priority, Priority::Control) && len == CLOSE_BYTES
+    matches!(priority, Priority::Control) && is_close_len(len)
 }
 
 /// Whether a link's last write of `len` bytes is what its session asks its peer ahead of the Close
 /// (`StreamFlow::tx_last`): never, in a build that asks nothing.
 const fn is_question(len: usize) -> bool {
-    CLOSE_BYTES < len && CloseQuestion::takes(len)
+    CLOSE_MOST < len && CloseQuestion::takes(len)
 }
+
+/// The word a link keeps its Close in (`StreamState::kept_close`): of 32 bits where the link may
+/// compress, which has a bit past the Close's bytes for the header of its batch.
+#[cfg(all(feature = "close-tells-peers", not(feature = "transport-compression")))]
+type CloseWord = u16;
+#[cfg(all(feature = "close-tells-peers", feature = "transport-compression"))]
+type CloseWord = u32;
 
 /// What a link keeps of its close beside the Close it may keep, each a bit no Close's header has
 /// (`StreamState::kept_close`).
@@ -2481,15 +2490,18 @@ enum CloseMark {
 #[cfg(feature = "close-tells-peers")]
 impl CloseMark {
     /// The marks of the close's reader, which stay once made.
-    const READS: u16 = Self::ReadsUnits as u16 | Self::PassesOver as u16;
+    const READS: CloseWord = Self::ReadsUnits as CloseWord | Self::PassesOver as CloseWord;
     /// Every mark.
-    const ALL: u16 = Self::READS | Self::Question as u16;
+    const ALL: CloseWord = Self::READS | Self::Question as CloseWord;
+    /// Past the Close's two bytes: it goes behind its batch's header.
+    #[cfg(feature = "transport-compression")]
+    const WRAPPED: CloseWord = 1 << 16;
 }
 
 #[cfg(feature = "close-tells-peers")]
 const _: () = {
     use wz_session_core::wire_const::{FLAG_T_CLOSE_S, T_MID_CLOSE};
-    let header = u16::from_be_bytes([T_MID_CLOSE | FLAG_T_CLOSE_S, 0]);
+    let header = ((T_MID_CLOSE | FLAG_T_CLOSE_S) as CloseWord) << 8;
     assert!(header & CloseMark::ALL == 0);
 };
 
@@ -2626,6 +2638,20 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 }
 
+/// The most bytes of a Close as a link writes it: behind the header of its batch where the link
+/// compresses, which is no shorter for being compressed.
+#[cfg(feature = "transport-compression")]
+const CLOSE_MOST: usize = CLOSE_BYTES + BATCH_HEADER_BYTES;
+#[cfg(not(feature = "transport-compression"))]
+const CLOSE_MOST: usize = CLOSE_BYTES;
+
+/// Whether a frame of `len` bytes is as long as a Close: the bare message, or its batch on a link
+/// that compresses.
+#[inline(always)]
+const fn is_close_len(len: usize) -> bool {
+    matches!(len, CLOSE_BYTES..=CLOSE_MOST)
+}
+
 /// What a link over a stream or a serial line keeps beside what every link keeps
 /// (`FlowKind::Stream`), apart in a module of its own so that what its close keeps is reached
 /// only under a hold of the link's send half (`TxHold`), as the ring is.
@@ -2633,12 +2659,14 @@ mod stream_state {
     #[cfg(feature = "handshake-sieve")]
     use super::ReadingThrough;
     #[cfg(feature = "close-tells-peers")]
-    use super::{CloseMark, CLOSE_BYTES};
+    use super::{CloseMark, CloseWord, CLOSE_MOST};
     use super::{Lost, StreamFraming, TxHold, CLOSE_BEGINS_AT, CLOSE_UNTIMED};
     #[cfg(feature = "link-loss-count")]
     use super::{CLOSE_ENDED, CLOSE_ENDED_UNREAD};
-    #[cfg(feature = "close-tells-peers")]
-    use crate::atomic::AtomicU16;
+    #[cfg(all(feature = "close-tells-peers", not(feature = "transport-compression")))]
+    use crate::atomic::AtomicU16 as KeptClose;
+    #[cfg(all(feature = "close-tells-peers", feature = "transport-compression"))]
+    use crate::atomic::AtomicU32 as KeptClose;
     use crate::atomic::{AtomicU32, Ordering};
     use wz_session_core::byte_cells::CellFlag;
     use wz_session_core::runtime_cell::WordCell;
@@ -2695,7 +2723,7 @@ mod stream_state {
         /// the bits no Close's header has, what the link keeps of the question ahead of it
         /// ([`CloseMark`]). Written under a hold.
         #[cfg(feature = "close-tells-peers")]
-        kept_close: AtomicU16,
+        kept_close: KeptClose,
     }
 
     impl<C: CellFlag> StreamState<C> {
@@ -2738,7 +2766,7 @@ mod stream_state {
                 quiet: WordCell::new(0),
                 counted: AtomicU32::new(0),
                 #[cfg(feature = "close-tells-peers")]
-                kept_close: AtomicU16::new(0),
+                kept_close: KeptClose::new(0),
             }
         }
 
@@ -2935,45 +2963,67 @@ mod stream_state {
 
         /// Keep `close`, the link's last write, under `_tx`, until its ring has room for it.
         #[cfg(feature = "close-tells-peers")]
-        pub(in crate::stream_link) fn keep_close(
-            &self,
-            _tx: &TxHold<'_, C>,
-            close: [u8; CLOSE_BYTES],
-        ) {
+        pub(in crate::stream_link) fn keep_close(&self, _tx: &TxHold<'_, C>, close: &[u8]) {
+            let kept = match *close {
+                [header, reason] => (CloseWord::from(header) << 8) | CloseWord::from(reason),
+                // The header of a batch too short to compress is zero, so it is not kept.
+                #[cfg(feature = "transport-compression")]
+                [_, header, reason] => {
+                    CloseMark::WRAPPED | (CloseWord::from(header) << 8) | CloseWord::from(reason)
+                }
+                _ => return,
+            };
             let marks = self.kept_close.load(Ordering::Relaxed) & CloseMark::ALL;
-            self.kept_close
-                .store(marks | u16::from_be_bytes(close), Ordering::Relaxed);
+            self.kept_close.store(marks | kept, Ordering::Relaxed);
         }
 
-        /// The Close the link kept ([`Self::keep_close`]), of no bytes where it kept none, and
-        /// whether it kept the question ahead of it ([`CloseMark::Question`]), under `_tx`, each
-        /// kept no more; `None` where it kept neither.
+        /// The Close the link kept ([`Self::keep_close`]), the bytes from the place named with
+        /// them on, of which there are none where it kept none, and whether it kept the question
+        /// ahead of it ([`CloseMark::Question`]), under `_tx`, each kept no more; `None` where it
+        /// kept neither.
         #[cfg(feature = "close-tells-peers")]
         pub(in crate::stream_link) fn take_close(
             &self,
             _tx: &TxHold<'_, C>,
-        ) -> Option<([u8; CLOSE_BYTES], bool)> {
+        ) -> Option<([u8; CLOSE_MOST], usize, bool)> {
             let word = self.kept_close.load(Ordering::Relaxed);
             let kept = word & !CloseMark::READS;
-            (kept != 0).then(|| {
-                self.kept_close
-                    .store(word & CloseMark::READS, Ordering::Relaxed);
-                let asks = kept & CloseMark::Question as u16 != 0;
-                ((kept & !CloseMark::ALL).to_be_bytes(), asks)
-            })
+            if kept == 0 {
+                return None;
+            }
+            self.kept_close
+                .store(word & CloseMark::READS, Ordering::Relaxed);
+            let asks = kept & CloseMark::Question as CloseWord != 0;
+            let close = (kept & !CloseMark::ALL).to_be_bytes();
+            #[cfg(not(feature = "transport-compression"))]
+            {
+                let from = if close[0] == 0 { CLOSE_MOST } else { 0 };
+                Some((close, from, asks))
+            }
+            #[cfg(feature = "transport-compression")]
+            {
+                let [_, wrapped, header, reason] = close;
+                let from = match (header, wrapped) {
+                    (0, _) => CLOSE_MOST,
+                    (_, 0) => 1,
+                    _ => 0,
+                };
+                Some(([0, header, reason], from, asks))
+            }
         }
 
         /// Keep `mark` of the close, under `_tx`.
         #[cfg(feature = "close-tells-peers")]
         pub(in crate::stream_link) fn mark_close(&self, _tx: &TxHold<'_, C>, mark: CloseMark) {
             let word = self.kept_close.load(Ordering::Relaxed);
-            self.kept_close.store(word | mark as u16, Ordering::Relaxed);
+            self.kept_close
+                .store(word | mark as CloseWord, Ordering::Relaxed);
         }
 
         /// Whether the link keeps `mark` of its close ([`Self::mark_close`]).
         #[cfg(feature = "close-tells-peers")]
         pub(in crate::stream_link) fn close_marked(&self, mark: CloseMark) -> bool {
-            self.kept_close.load(Ordering::Relaxed) & mark as u16 != 0
+            self.kept_close.load(Ordering::Relaxed) & mark as CloseWord != 0
         }
 
         /// Whether the link keeps its Close ([`Self::keep_close`]) or the question ahead of it,
@@ -5875,7 +5925,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     // The Close is the link's last write: published behind every frame lent before it, the
-    // session's open batches too, which leave before it. A ring with no room for its two bytes,
+    // session's open batches too, which leave before it. A ring with no room for its bytes,
     // once what is published was written as far as the stream takes it, is a stream that takes
     // nothing: the Close is not written, as upstream writes none on a link it takes down as
     // unresponsive (`io/zenoh-transport/src/unicast/universal/tx.rs` @
@@ -5893,7 +5943,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     pub(crate) fn tx_last(&self, close: &[u8]) -> LinkSendOutcome {
         let len = close.len();
         let asks = is_question(len);
-        if len != CLOSE_BYTES && !asks {
+        if !is_close_len(len) && !asks {
             return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
         }
         if asks && !self.close_waits_for_peer() {
@@ -5914,9 +5964,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             #[cfg(feature = "close-tells-peers")]
             if let (false, Some(state)) = (self.refuses(Priority::Control, len), self.stream()) {
                 let tx = self.tx.hold();
-                match *close {
-                    [header, reason] => state.keep_close(&tx, [header, reason]),
-                    _ => state.mark_close(&tx, CloseMark::Question),
+                if asks {
+                    state.mark_close(&tx, CloseMark::Question);
+                } else {
+                    state.keep_close(&tx, close);
                 }
                 return LinkSendOutcome::Sent;
             }
@@ -6390,7 +6441,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if !wrote.done {
             return (tx, wrote);
         }
-        let Some((close, unasked)) = state.take_close(&tx) else {
+        let Some((close, from, unasked)) = state.take_close(&tx) else {
             return (tx, wrote);
         };
         // The send takes a hold of its own.
@@ -6402,8 +6453,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             }
         }
         let asked = unasked && !state.close_marked(CloseMark::Question);
-        if close[0] != 0 {
-            let _ = self.tx_last(&close);
+        let close = close.get(from..).unwrap_or_default();
+        if !close.is_empty() {
+            let _ = self.tx_last(close);
         }
         let tx = self.tx.hold();
         if asked && state.keeps_close(&tx) {
@@ -14127,10 +14179,10 @@ mod tests {
         assert_eq!(link.tx_last(&close), LinkSendOutcome::Sent, "published");
         assert_eq!(
             link.tx_last(
-                &[0; if CloseQuestion::MAX_BYTES > CLOSE_BYTES {
+                &[0; if CloseQuestion::MAX_BYTES > CLOSE_MOST {
                     CloseQuestion::MAX_BYTES + 1
                 } else {
-                    CLOSE_BYTES + 1
+                    CLOSE_MOST + 1
                 }]
             ),
             LinkSendOutcome::Dropped(LinkDropCause::Oversize),
@@ -14159,6 +14211,18 @@ mod tests {
         assert_eq!(clear.pipe().writes.borrow().concat(), batch(&close));
     }
 
+    /// A Close as each link of the build writes it: bare, and behind the header of its batch on one
+    /// that compresses.
+    #[cfg(feature = "keeps-rest")]
+    fn closes() -> Vec<Vec<u8>> {
+        let close = [wz_session_core::wire_const::T_MID_CLOSE | 0x20, 0x07];
+        Vec::from([
+            close.to_vec(),
+            #[cfg(feature = "transport-compression")]
+            wz_session_core::compression::compress_batch(&close),
+        ])
+    }
+
     /// A Close sent while the stream holds part of a frame leaves behind it, whole, once the stream
     /// takes the rest within the close's wait, in a ring with room for it (`RING_RECORDS`) and in
     /// one of one record whose build tells each session's end (`close-tells-peers`). One record
@@ -14171,31 +14235,32 @@ mod tests {
     fn a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is() {
         let told =
             wz_session_core::tx_ring::RING_RECORDS > 1 || cfg!(feature = "close-tells-peers");
-        let link = trying();
-        assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
-        let close = [wz_session_core::wire_const::T_MID_CLOSE | 0x20, 0x07];
-        let sent = if told {
-            LinkSendOutcome::Sent
-        } else {
-            LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot)
-        };
-        assert_eq!(link.tx_last(&close), sent);
-        assert_eq!(
-            link.pipe().writes.borrow().concat(),
-            batch(b"first")[..3],
-            "CONTROL: the frame's first bytes alone"
-        );
-        link.pipe().takes.set(None);
-        link.close(wz_session_core::link::CloseWait::Room);
-        let mut written = batch(b"first");
-        if told {
-            written.extend(batch(&close));
+        for close in closes() {
+            let link = trying();
+            assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
+            let sent = if told {
+                LinkSendOutcome::Sent
+            } else {
+                LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot)
+            };
+            assert_eq!(link.tx_last(&close), sent);
+            assert_eq!(
+                link.pipe().writes.borrow().concat(),
+                batch(b"first")[..3],
+                "CONTROL: the frame's first bytes alone"
+            );
+            link.pipe().takes.set(None);
+            link.close(wz_session_core::link::CloseWait::Room);
+            let mut written = batch(b"first");
+            if told {
+                written.extend(batch(&close));
+            }
+            assert_eq!(
+                link.pipe().writes.borrow().concat(),
+                written,
+                "the rest of the frame, then the Close where the link has a place for it"
+            );
         }
-        assert_eq!(
-            link.pipe().writes.borrow().concat(),
-            written,
-            "the rest of the frame, then the Close where the link has a place for it"
-        );
     }
 
     /// A Close sent while every record of the ring holds a frame the stream has yet to take is kept
@@ -14208,7 +14273,6 @@ mod tests {
     #[test]
     fn a_close_a_full_ring_has_no_room_for_is_written_once_its_frames_are() {
         let told = cfg!(feature = "close-tells-peers");
-        let close = [wz_session_core::wire_const::T_MID_CLOSE | 0x20, 0x07];
         let refused = LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot);
         let full = || {
             let link = trying();
@@ -14221,20 +14285,22 @@ mod tests {
             }
             (link, written)
         };
-        let (link, mut written) = full();
-        let sent = if told { LinkSendOutcome::Sent } else { refused };
-        assert_eq!(link.tx_last(&close), sent);
-        assert!(link.pipe().writes.borrow().concat().is_empty(), "CONTROL");
-        link.pipe().takes.set(None);
-        link.close(wz_session_core::link::CloseWait::Room);
-        if told {
-            written.extend(batch(&close));
-        }
-        assert_eq!(link.pipe().writes.borrow().concat(), written);
+        for close in closes() {
+            let (link, mut written) = full();
+            let sent = if told { LinkSendOutcome::Sent } else { refused };
+            assert_eq!(link.tx_last(&close), sent);
+            assert!(link.pipe().writes.borrow().concat().is_empty(), "CONTROL");
+            link.pipe().takes.set(None);
+            link.close(wz_session_core::link::CloseWait::Room);
+            if told {
+                written.extend(batch(&close));
+            }
+            assert_eq!(link.pipe().writes.borrow().concat(), written);
 
-        let (ended, _) = full();
-        ended.end(LostCause::ReliableGap);
-        assert_ne!(ended.tx_last(&close), LinkSendOutcome::Sent, "CONTROL");
+            let (ended, _) = full();
+            ended.end(LostCause::ReliableGap);
+            assert_ne!(ended.tx_last(&close), LinkSendOutcome::Sent, "CONTROL");
+        }
     }
 
     /// What a session asks the peer of a link, its bytes, and those of its answer in a frame of their
@@ -14352,7 +14418,10 @@ mod tests {
         let Some((question, asked, _)) = question() else {
             return;
         };
-        for takes_question in [None, Some(3)] {
+        let forms = closes()
+            .into_iter()
+            .flat_map(|close| [(close.clone(), None), (close, Some(3))]);
+        for (close, takes_question) in forms {
             let link = waiting();
             let mut written = Vec::new();
             link.pipe().takes.set(Some(0));
@@ -14362,7 +14431,7 @@ mod tests {
                 written.extend(batch(b"fr"));
             }
             assert_eq!(link.tx_last(&asked), LinkSendOutcome::Sent);
-            assert_eq!(link.tx_last(&CLOSE), LinkSendOutcome::Sent);
+            assert_eq!(link.tx_last(&close), LinkSendOutcome::Sent);
             assert!(link.pipe().writes.borrow().concat().is_empty(), "CONTROL");
             // The stream takes the frames and, in one form, a part of the question behind them.
             let takes = takes_question.map(|part| written.len() + part);
@@ -14372,7 +14441,7 @@ mod tests {
             for now_us in 6..9 {
                 let _ = link.asking_turn(&question, false, now_us);
             }
-            written.extend([batch(&asked), batch(&CLOSE)].concat());
+            written.extend([batch(&asked), batch(&close)].concat());
             assert_eq!(link.pipe().writes.borrow().concat(), written);
         }
     }

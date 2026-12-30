@@ -376,6 +376,7 @@ use group::GroupFaces;
 pub(crate) use group::GROUP_CHAINS;
 #[cfg(all(
     test,
+    feature = "std",
     feature = "group",
     feature = "app-transport",
     any(
@@ -440,6 +441,7 @@ mod face_stats;
 mod direct;
 #[cfg(all(
     test,
+    feature = "std",
     feature = "listen",
     feature = "threads",
     any(
@@ -10483,6 +10485,11 @@ struct UpFacts {
     /// its faces hands it the face as the link comes up, which is then.
     #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
     declared_to: bool,
+    /// Whether the session's gossip was dialling the link's peer as the link came up, whichever
+    /// end made it: an open waits for what that node tells as for one its own dial reached
+    /// (`AddedFaces::connectors_up`).
+    #[cfg(feature = "gossip")]
+    gossip_dials: bool,
     /// The link's generation, which the queries it carries are answered under: how an answer
     /// finds its link without a lend of it.
     #[cfg(feature = "queryable")]
@@ -10603,6 +10610,8 @@ impl UpFacts {
             accepted: actions.link_accepted(),
             #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
             declared_to: false,
+            #[cfg(feature = "gossip")]
+            gossip_dials: false,
             #[cfg(feature = "queryable")]
             generation,
             #[cfg(feature = "negotiated-axes")]
@@ -12987,6 +12996,11 @@ fn narrow_to_target<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engin
 /// (`zenoh/src/net/routing/hat/peer/queries.rs` @ `fn compute_query_route(`): what a peer that
 /// answers nothing owes the query is its Final alone, which one whose link is not read, as while a
 /// callback of it waits for the query's replies, keeps the query pending for until its deadline.
+///
+/// A query a subscriber's machine asks (`of_column`) goes to a client held south that told of none
+/// too, which upstream leaves out: a client never says that it told all, so one whose link is up and
+/// whose cache is not declared yet is told from one with none by its answer alone, and a history it
+/// was not asked for is asked of the next node that comes, which may be none.
 #[cfg(all(
     feature = "get-asks-answerers",
     any(feature = "listen", feature = "group")
@@ -12995,15 +13009,22 @@ fn narrow_to_target<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engin
 fn leave_out_the_silent<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     core: &EngineState<L, C, Abi>,
     keyexpr: &str,
+    #[cfg(feature = "advanced")] of_column: bool,
     asked: &mut AskedFaces,
 ) {
+    #[cfg(not(feature = "advanced"))]
+    let of_column = false;
     let _ = asked.narrow(false, |at| {
         core.faces.face(at).is_some_and(|face| {
             face.row
                 .peer
                 .remote_queryables()
                 .answers_query(keyexpr, false)
-                || !told_whole(face)
+                || !(if of_column {
+                    ended_its_declarations(face)
+                } else {
+                    told_whole(face)
+                })
         })
     });
 }
@@ -13017,11 +13038,22 @@ fn leave_out_the_silent<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: E
 fn told_whole<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     face: &FaceLocked<C, L, Abi>,
 ) -> bool {
+    ended_its_declarations(face) || face.facts.get().is_some_and(|facts| facts.client_south)
+}
+
+/// Whether the peer of `face` said that it told all it declared as its link came up.
+#[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
+fn ended_its_declarations<
+    L: CoopLinks + 'static,
+    C: ClockSource + 'static,
+    Abi: EngineCallbacks,
+>(
+    face: &FaceLocked<C, L, Abi>,
+) -> bool {
     face.row
         .peer
         .remote_subscribers()
         .initial_declarations_final()
-        || face.facts.get().is_some_and(|facts| facts.client_south)
 }
 
 #[cfg(all(test, feature = "query", feature = "std"))]
@@ -16884,6 +16916,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if self.holds.time.is_some() {
                 return None;
             }
+            // Nor a read that left something to the holder of a group's place, which wakes it.
+            #[cfg(wz_read_leaves)]
+            if (groups_of(&self.faces).joins()).any(GroupFace::read_left) {
+                return None;
+            }
             self.engine
                 .wake
                 .as_ref()
@@ -17906,6 +17943,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.note_besides_up(role);
         #[cfg(feature = "gossip")]
         if let (Some(id), Some(who)) = (self.faces.get(at).map(|place| place.id), gossip_identity) {
+            // Read before the gossip is told, which waits for a dial to the node no longer.
+            if self
+                .engine
+                .gossip
+                .as_ref()
+                .is_some_and(|gossip| gossip.dials(&who))
+            {
+                let place = self.engine.transport.links.face_mut(&mut self.faces, at);
+                if let Some(facts) = place.and_then(|place| place.facts.get_mut()) {
+                    facts.gossip_dials = true;
+                }
+            }
             self.engine.gossip_face_up(id, &who);
         }
         // The one link's first turn goes through its wire, which the read takes with the link's
@@ -21470,19 +21519,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether a face the session dialled to its own endpoint in `row` has a link that is up, whose
-    /// handshake has completed: the dial role's, or one dialled beside it. What an open that waits
-    /// for the endpoints it connects behind it asks of each.
+    /// handshake has completed: the dial role's, or one dialled beside it. One that stands by for
+    /// its node counts as up where the link another face holds to the node is. What an open that
+    /// waits for the endpoints it connects behind it asks of each.
     pub fn endpoint_up(&self, row: usize) -> bool {
         use wz_session_core::link_life::LinkRole;
         self.live().is_some_and(|core| {
-            core.0.faces.placed().any(|(_, place)| {
+            #[cfg(feature = "listen")]
+            let held_up = |at| core.0.holder_up(at);
+            // A session that takes no link off a port has no other face to hold a node.
+            #[cfg(not(feature = "listen"))]
+            let held_up = |_: usize| false;
+            core.0.faces.placed().any(|(at, place)| {
                 let life = &place.life;
                 let dialled = match life.role() {
                     LinkRole::Dial => life.endpoint_row() == row,
                     LinkRole::Added { row: added } => usize::from(added) == row,
                     LinkRole::Taken | LinkRole::Attached => false,
                 };
-                dialled && FaceRec::facts(place).is_some()
+                dialled && (FaceRec::facts(place).is_some() || held_up(at))
             })
         })
     }
@@ -22646,7 +22701,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The send place of the group whose row is `row`, waited for: after the session's send
+    /// The send place of the group whose row is `row`, waited for by `who`: after the session's send
     /// lock, which the hold keeps, where the faces share one (`SendHeld`). `None` while the
     /// place holds no send part. Not in the one-lock form, where the session's lock is taken
     /// before the place and outlives the hold of it (`direct::PlaceTurn`).
@@ -22654,16 +22709,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn group_row_place<'a>(
         &'a self,
         row: &'a direct::DirectFace<L, C, Abi>,
+        who: direct::Waiter,
     ) -> Option<direct::GroupRowHold<'a, L, C, Abi>> {
+        let key = direct::PlaceKey::unlocked().waiting(who);
         #[cfg(wz_send_lock)]
         {
             let send = self.send_held();
-            row.group_place(direct::PlaceKey::unlocked())
-                .map(|held| held.keeping(send))
+            row.group_place(key).map(|held| held.keeping(send))
         }
         #[cfg(not(wz_send_lock))]
         {
-            row.group_place(direct::PlaceKey::unlocked())
+            row.group_place(key)
         }
     }
 
@@ -22843,9 +22899,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut spent = FacesSpent::NONE;
         for (at, face) in self.direct.slots().enumerate() {
             if let Some(face) = face {
-                if direct::DirectRow::lend_actions(face, direct::PlaceKey::unlocked(), |actions| {
-                    room_waited(actions)
-                }) == Some(false)
+                if direct::DirectRow::lend_actions(
+                    face,
+                    direct::PlaceKey::unlocked().waiting(direct::Waiter::Program),
+                    |actions| room_waited(actions),
+                ) == Some(false)
                 {
                     spent.set(at);
                 }
@@ -24083,9 +24141,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
         self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
         // Read with the link lent: the place's hold orders a link's placing after its number.
-        direct::DirectRow::lend_actions(face, direct::PlaceKey::unlocked(), |actions| {
-            direct::SessionRow::reached_by(face, reached, at).then(|| step(actions))
-        })
+        direct::DirectRow::lend_actions(
+            face,
+            direct::PlaceKey::unlocked().waiting(direct::Waiter::Program),
+            |actions| direct::SessionRow::reached_by(face, reached, at).then(|| step(actions)),
+        )
         .flatten()
     }
 
@@ -26534,7 +26594,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                     #[cfg(feature = "get-asks-answerers")]
                     if !chosen {
-                        leave_out_the_silent(core, keyexpr, asked);
+                        leave_out_the_silent(
+                            core,
+                            keyexpr,
+                            #[cfg(feature = "advanced")]
+                            hold.is_some(),
+                            asked,
+                        );
                     }
                 }
                 #[cfg(all(feature = "listen", not(feature = "group")))]
@@ -27003,7 +27069,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let (key, mut session) = turn.split();
                 // A row whose place holds no send part is a group no join was seated in yet.
                 #[cfg(feature = "group")]
-                let mut place = row.and_then(|(_, row)| row.group_place(key));
+                let mut place =
+                    row.and_then(|(_, row)| row.group_place(key.waiting(direct::Waiter::Program)));
                 // Whether the round's group had no room for the get, which waits for it.
                 #[cfg(all(feature = "group", wz_send_waits, not(wz_one_link)))]
                 let mut again = false;
@@ -27771,10 +27838,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Holder::Sending(wz_session_core::face_send::mark_of_place(at)),
         );
         if let Some(face) = self.direct.get(at) {
-            let _ =
-                direct::DirectRow::lend_actions(face, direct::PlaceKey::unlocked(), |actions| {
-                    own.send_to(actions)
-                });
+            let _ = direct::DirectRow::lend_actions(
+                face,
+                direct::PlaceKey::unlocked().waiting(direct::Waiter::Program),
+                |actions| own.send_to(actions),
+            );
         }
         drop(sending);
         drop(send);
@@ -28237,8 +28305,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// here, its Final sent by this call. Without one, what waits for any query of a link whose
     /// answer is over: where a Final a link had no room for waits in its row, its row going is what
     /// says it left. A query no row says that of (the session's own get's, the router's) is named by
-    /// the call that ends it alone. What waits for the room to go on with an answer runs at either,
-    /// once its link was looked at again. Called with nothing of the session held.
+    /// the call that ends it alone, and once: a node of it that waits for another's turn then is taken
+    /// after that by any call (`OverAsk::Ended`). What waits for the room to go on with an answer runs
+    /// at either, once its link was looked at again. Called with nothing of the session held.
     #[cfg(feature = "replay-cache")]
     pub(crate) fn run_answered(&self, query: Option<wz_capi_port::QueryRow>) {
         self.run_waiting(query, true);
@@ -28249,6 +28318,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "replay-cache")]
     #[inline(never)]
     fn run_waiting(&self, query: Option<wz_capi_port::QueryRow>, quiet: bool) {
+        use wz_session_core::after_answer::OverAsk;
         let names = |row: wz_capi_port::QueryRow| match query {
             Some(query) => row == query,
             None => !is_of_no_link(row),
@@ -28257,8 +28327,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_owes_answers)]
         let roomed = core::cell::Cell::new(None);
         self.answered.run(
-            &|room, row| {
-                if room {
+            &|asks, row| match asks {
+                OverAsk::Room => {
                     #[cfg(wz_owes_answers)]
                     let asked = self.room_asked(row);
                     #[cfg(not(wz_owes_answers))]
@@ -28269,9 +28339,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         roomed.set(Some(row));
                     }
                     over
-                } else {
-                    names(row) && !self.answers(row)
                 }
+                OverAsk::End => names(row) && !self.answers(row),
+                OverAsk::Ended => true,
             },
             // As any call into the program: what it sends waits for no link's room, whatever thread
             // it is on, so an answer that goes on here holds up none behind it for a link that is
@@ -29950,16 +30020,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         retraction: Option<RetractionKey>,
         order: wz_capi_port::ListenerAsk<wz_capi_port::OrderCallback<Abi>>,
     ) -> Result<Declared<EntityRow>, Declined> {
+        // The policy is fixed for the session's life, so it is read under a hold of its own; a
+        // closed session refuses the declaration below whatever its key is stated as.
+        let keys = self.live().map_or_else(Default::default, |core| {
+            core.0.engine.policy.entity_key_declaration()
+        });
+        let stated = KeyStated::ruled(keys, order.kind(), wire.declared(), retraction.is_some());
         // A kind this build keeps no row of leaves the place empty, which the tables refuse.
         let mut place = built_ask::<Abi>(order);
-        self.declare_row(
-            keyexpr,
-            KeyStated::on_callers(wire.declared(), retraction.is_some()),
-            links,
-            RowAsk::Listener(&mut place),
-        )
-        .map(|(id, _)| Declared { id })
-        .map_err(declined)
+        self.declare_row(keyexpr, stated, links, RowAsk::Listener(&mut place))
+            .map(|(id, _)| Declared { id })
+            .map_err(declined)
     }
 
     /// The session's [`SessionApi::filter_key_loan`].
@@ -32613,13 +32684,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::node_after`]: the first of the faces whose links came up past the
-    /// `since`th node, while the session's opening stood or, `later`, whenever, that is up still. A
-    /// node that went meanwhile has nothing to ask.
+    /// `since`th node, or had room again past it, as `of` says, that is up still. A node that went
+    /// meanwhile has nothing to ask.
     // Read and noted under the lock a link comes up under.
     #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
     #[cold]
     #[inline(never)]
-    pub(crate) fn node_after(&self, since: u32, later: bool) -> wz_capi_port::NextNode {
+    pub(crate) fn node_after(
+        &self,
+        since: u32,
+        of: wz_capi_port::Comers,
+    ) -> wz_capi_port::NextNode {
         use wz_capi_port::NextNode;
         let Some(mut held) = self.live() else {
             return NextNode::Over;
@@ -32632,7 +32707,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .placed()
             .filter(|_| moved)
             .filter_map(|(_, place)| {
-                let count = place.facts.came(later);
+                let count = place.facts.came(of);
                 // The count wraps, so a node came after another where it is less than half of it on.
                 let after = count.wrapping_sub(since);
                 let comes = count != 0 && after != 0 && after <= u32::MAX / 2;
@@ -32646,7 +32721,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // A build that asks no one node by name asks every node it reaches again.
                 node: peer.filter(|_| cfg!(feature = "get-to-peer")),
             },
-            None if core.engine.get_room.awaits_next(later) => NextNode::Awaited,
+            None if core.engine.get_room.awaits_next(of) => NextNode::Awaited,
             None => NextNode::Over,
         }
     }
@@ -32656,12 +32731,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(feature = "advanced", feature = "query", not(feature = "listen")))]
     #[cold]
     #[inline(never)]
-    pub(crate) fn node_after(&self, since: u32, later: bool) -> wz_capi_port::NextNode {
-        use wz_capi_port::NextNode;
-        if !later {
+    pub(crate) fn node_after(
+        &self,
+        since: u32,
+        of: wz_capi_port::Comers,
+    ) -> wz_capi_port::NextNode {
+        use wz_capi_port::{Comers, NextNode};
+        if of == Comers::Opening {
             return NextNode::Over;
         }
         if self.awaits_node_after(since, None) || self.awaits_node() {
+            return NextNode::Awaited;
+        }
+        let is_one = self.live().is_some_and(|mut held| {
+            let room = &mut held.0.engine.get_room;
+            let is_one = room.last_is(of, since);
+            if !is_one {
+                room.awaits_node();
+            }
+            is_one
+        });
+        if !is_one {
             return NextNode::Awaited;
         }
         NextNode::Came {
@@ -32716,7 +32806,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             // The count wraps, so a node came after another where it is less than half of it on.
-            let count = place.facts.came(true);
+            let count = place.facts.came(wz_capi_port::Comers::Later);
             let after = count.wrapping_sub(since);
             let asked = count != 0 && (after == 0 || after > u32::MAX / 2);
             #[cfg(wz_asks_again)]
@@ -34277,8 +34367,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(all(feature = "advanced", feature = "query"))]
     #[inline(always)]
-    fn node_after(&self, since: u32, later: bool) -> wz_capi_port::NextNode {
-        Session::node_after(self, since, later)
+    fn node_after(&self, since: u32, of: wz_capi_port::Comers) -> wz_capi_port::NextNode {
+        Session::node_after(self, since, of)
     }
 
     #[cfg(all(feature = "advanced", feature = "query"))]
@@ -35582,6 +35672,8 @@ mod up_facts_tests {
             accepted: false,
             #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
             declared_to: false,
+            #[cfg(feature = "gossip")]
+            gossip_dials: false,
             #[cfg(feature = "queryable")]
             generation: 0,
             #[cfg(feature = "negotiated-axes")]

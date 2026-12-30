@@ -34,7 +34,7 @@ use super::queryable::declare;
 #[cfg(feature = "listen")]
 use super::sim::StandIn;
 use super::sim::{each_seed, IpEngine, Sim, STAND_IN_AT};
-use super::{config_zid, CatchAll, Command, ROUTER_ZID};
+use super::{config_zid, CatchAll, Command, Stated, ROUTER_ZID};
 use crate::{CoopConfig, EngineHold};
 
 /// What the program puts on.
@@ -212,16 +212,21 @@ struct Dialled {
 
 impl Dialled {
     fn new(seed: u64) -> Self {
+        Self::opened(seed, Sim::open_ip)
+    }
+
+    /// [`Self::new`] of the session `open` opens.
+    fn opened(seed: u64, open: impl FnOnce(&Sim, Stated) -> EngineHold<IpEngine>) -> Self {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-        let engine = sim.open_ip(
-            sim.config()
-                .with(|config| CoopConfig {
-                    zid: config_zid(0xf3),
-                    ..config
-                })
-                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
-        );
+        let config = sim
+            .config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xf3),
+                ..config
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]);
+        let engine = open(&sim, config);
         let kept = keeping(&engine);
         sim.steps_until(&engine, 0, "the router to see the queryable", || {
             router.seen(|seen| seen.declares) >= 1
@@ -353,6 +358,60 @@ fn a_run_with_more_to_put_leaves_the_thread_it_is_on() {
         program.assert_all_sent(&waits);
         assert!(world.heard() == waits, "seed {seed}");
         assert_eq!(sim.clock().now_us(), started, "no wait was made");
+    });
+}
+
+/// The puts held for the answer to the session's own get, over while those of another answer wait for
+/// their link's room, go out behind them, once each. The CONTROL is the get, which ended, and no run
+/// before the link has room. Turned red by an end only the call that told it knows
+/// (`Session::run_answered`), whose puts would wait for the session's close.
+#[cfg(feature = "local-queryable")]
+#[test]
+fn puts_held_for_an_own_get_go_behind_those_that_wait_for_room() {
+    use super::sim::SESSION_HOST;
+    use wz_session_core::query_options::QueryOptions;
+
+    each_seed(|seed| {
+        let world = Dialled::opened(seed, |sim, config| {
+            sim.open_delivering_on(SESSION_HOST, config)
+        });
+        let (sim, engine) = (&world.sim, &world.engine);
+        let waits = payloads(MANY, LONG);
+        let first = Program::holding(engine, waits.clone(), CongestionControl::Block);
+        let own = Program::holding(engine, [b"own".to_vec()], CongestionControl::Block);
+        let nodes = [first.node(), own.node()];
+        let _closes = Closes(engine);
+        // SAFETY: both stand until the session is closed.
+        let row = unsafe { asked(sim, engine, &world.kept, &nodes[0]) };
+        let kept: Kept = Arc::default();
+        let slot = kept.clone();
+        super::local_query::declare(
+            engine,
+            "demo/own",
+            Locality::SessionLocal,
+            move |engine, _query, row| {
+                *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+            },
+        );
+        let to_itself = QueryOptions::get().with_allowed_destination(Locality::SessionLocal);
+        let (issued, leg) = super::get::ask(engine, "demo/own", &to_itself, None);
+        assert_eq!(issued, Ok(1));
+        // SAFETY: as above.
+        let own_row = unsafe { asked(sim, engine, &kept, &nodes[1]) };
+        sim.cut_the_next_write(STAND_IN_AT, usize::MAX);
+        engine.release_query(row);
+        assert!(first.came_back() >= 1, "CONTROL: the link filled");
+        engine.release_query(own_row);
+        assert!(leg.lock().unwrap().ended, "CONTROL: the get is over");
+        world.steps();
+        assert_eq!(own.runs.get(), 0, "another's turn");
+        sim.give_room(STAND_IN_AT);
+        sim.rest(engine);
+        first.assert_all_sent(&waits);
+        own.assert_all_sent(&[b"own".to_vec()]);
+        let mut all = waits;
+        all.push(b"own".to_vec());
+        assert!(world.heard() == all, "in the order of their turns");
     });
 }
 

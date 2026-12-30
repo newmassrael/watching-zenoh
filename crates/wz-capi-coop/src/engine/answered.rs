@@ -43,7 +43,7 @@ use wz_capi_port::{AfterAnswer, AfterRefused, AfterRun, EngineCallbacks, FanoutE
 use wz_platform::os::{self, Mutex};
 #[cfg(wz_owes_answers)]
 use wz_session_core::after_answer::{AfterLink, LinkAsk, LinkOf, LinkRun, MOST_PUTS};
-use wz_session_core::after_answer::{AnswerWaits, LeftPut, MOST_QUERIES};
+use wz_session_core::after_answer::{AnswerWaits, LeftPut, OverAsk, MOST_QUERIES};
 #[cfg(wz_owes_answers)]
 use wz_session_core::wire_id::RequestId;
 
@@ -372,8 +372,8 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         }
     }
 
-    /// Run each node of a query `over` answers for, once for the query, asked with whether the node
-    /// waits for its room and not for its end. A run that puts and found links with no room has `ask`
+    /// Run each node of a query `over` answers for, once for the query, asked with what the node waits
+    /// for of it. A run that puts and found links with no room has `ask`
     /// mark their faces, and runs again once `looked` answers that each was looked at; so does one that
     /// made its count of puts, which `ask` is told, as its link's room brings no such look, and which
     /// whoever looks runs, not this call. One that came again and did not make that put has `leave` let go
@@ -396,7 +396,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     /// nothing of the session held.
     pub(super) fn run(
         &self,
-        over: &dyn Fn(bool, QueryRow) -> bool,
+        over: &dyn Fn(OverAsk, QueryRow) -> bool,
         call: &dyn Fn(AfterRun),
         #[cfg(wz_owes_answers)] asks: FacesAsked<'_>,
         #[cfg(wz_owes_answers)] link: &LinkAsk<'_>,
@@ -425,8 +425,10 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
             nodes.links_looked(&|place| looked(&one_face(place)));
             let runs = runs.get_or_insert_with(|| nodes.runs_kept());
             let taken = nodes.take_over(
-                &|room, generation, rid| {
-                    let over = over(room, QueryRow { generation, rid });
+                &|asks, generation, rid| {
+                    let over = over(asks, QueryRow { generation, rid });
+                    #[cfg(wz_owes_answers)]
+                    let room = asks == OverAsk::Room;
                     #[cfg(wz_owes_answers)]
                     let over = over && (room || ends != 0 || !reads(link, &leaves, generation));
                     over

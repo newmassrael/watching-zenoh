@@ -3855,6 +3855,7 @@
 "wz-capi-coop:tests::held_puts:::44be52f9 key-matching-listener" = ""
 "wz-capi-coop:tests::held_puts:::44be52f9 link-facts" = ""
 "wz-capi-coop:tests::held_puts:::44be52f9 listen" = ""
+"wz-capi-coop:tests::held_puts:::44be52f9 local-queryable" = ""
 "wz-capi-coop:tests::held_puts:::44be52f9 push" = ""
 "wz-capi-coop:tests::held_puts:::44be52f9 query" = ""
 "wz-capi-coop:tests::held_puts:::44be52f9 queryable" = ""
@@ -4279,6 +4280,13 @@
 "wz-capi-coop:tests::listen::a_link_refused_over_datagrams_reads_what_the_link_refusal_policy_says:c770dcb9 query" = ""
 "wz-capi-coop:tests::listen::a_link_refused_over_datagrams_reads_what_the_link_refusal_policy_says:c770dcb9 queryable" = ""
 "wz-capi-coop:tests::listen::a_link_refused_over_datagrams_reads_what_the_link_refusal_policy_says:c770dcb9 udp-listen" = ""
+
+# The handshake bound a listening port states for the links taken on it (`link-times`).
+"wz-capi-coop:tests::listen::a_silent_connection_is_let_go_at_the_handshake_bound_its_port_states:8d06015c" = "wz-capi-coop|hook|tests::listen::a_silent_connection_is_let_go_at_the_handshake_bound_its_port_states|"
+"wz-capi-coop:tests::listen::a_silent_connection_is_let_go_at_the_handshake_bound_its_port_states:8d06015c link-times" = ""
+"wz-capi-coop:tests::listen::a_silent_connection_is_let_go_at_the_handshake_bound_its_port_states:8d06015c listen" = ""
+"wz-capi-coop:tests::listen::a_silent_connection_is_let_go_at_the_handshake_bound_its_port_states:8d06015c query" = ""
+"wz-capi-coop:tests::listen::a_silent_connection_is_let_go_at_the_handshake_bound_its_port_states:8d06015c queryable" = ""
 
 # The listener on a `udp/` port read as a team under the concurrent-reads policy (`read-team`,
 # its owners a driver turns, `driven-reader`, on faces the session takes and joins,
@@ -6086,6 +6094,16 @@
 "wz-capi-coop:tests::unasked:::ffc859e8 queryable" = ""
 "wz-capi-coop:tests::unasked:::ffc859e8 transport-stats" = ""
 
+# An advanced subscriber's history get where a get is asked of the peers that may answer it alone
+# (`get-asks-answerers` with `advanced`): a client that told of no queryable is asked all the same.
+"wz-capi-coop:tests::unasked::a_columns_get_is_asked_of_clients_that_told_of_no_queryable:61470f6e" = "wz-capi-coop|hook|tests::unasked::a_columns_get_is_asked_of_clients_that_told_of_no_queryable|"
+"wz-capi-coop:tests::unasked::a_columns_get_is_asked_of_clients_that_told_of_no_queryable:61470f6e advanced" = ""
+"wz-capi-coop:tests::unasked::a_columns_get_is_asked_of_clients_that_told_of_no_queryable:61470f6e get-asks-answerers" = ""
+"wz-capi-coop:tests::unasked::a_columns_get_is_asked_of_clients_that_told_of_no_queryable:61470f6e listen" = ""
+"wz-capi-coop:tests::unasked::a_columns_get_is_asked_of_clients_that_told_of_no_queryable:61470f6e push" = ""
+"wz-capi-coop:tests::unasked::a_columns_get_is_asked_of_clients_that_told_of_no_queryable:61470f6e query" = ""
+"wz-capi-coop:tests::unasked::a_columns_get_is_asked_of_clients_that_told_of_no_queryable:61470f6e queryable" = ""
+
 # A peer that announces no dictionary of key ids beside a session that vouches for it
 # (`tests::vouched_peer::`): each kind of message that names a key, both ways, so the build carries
 # each kind the module's `cfg` names. Retractions may name what they are handed here, so the ones of
@@ -7178,20 +7196,21 @@
 "wz-capi-pico:cache_answer_world:::3019149d unstable-api" = ""
 
 # The same on a session of threads, whose program steps it.
-"wz-capi-pico:cache_answer_world:::5bf86a24" = "wz-capi-pico|hook|cache_answer_world::|"
-"wz-capi-pico:cache_answer_world:::5bf86a24 advanced" = ""
-"wz-capi-pico:cache_answer_world:::5bf86a24 app-transport" = ""
-"wz-capi-pico:cache_answer_world:::5bf86a24 config-drive" = ""
-"wz-capi-pico:cache_answer_world:::5bf86a24 config-limits" = ""
-"wz-capi-pico:cache_answer_world:::5bf86a24 config-policy" = ""
-"wz-capi-pico:cache_answer_world:::5bf86a24 connectivity" = ""
-"wz-capi-pico:cache_answer_world:::5bf86a24 replay-cache" = ""
-"wz-capi-pico:cache_answer_world:::5bf86a24 session-step" = ""
-"wz-capi-pico:cache_answer_world:::5bf86a24 time-base" = ""
+"wz-capi-pico:cache_answer_world:::9acc0f11" = "wz-capi-pico|hook|cache_answer_world::|"
+"wz-capi-pico:cache_answer_world:::9acc0f11 advanced" = ""
+"wz-capi-pico:cache_answer_world:::9acc0f11 app-transport" = ""
+"wz-capi-pico:cache_answer_world:::9acc0f11 config-drive" = ""
+"wz-capi-pico:cache_answer_world:::9acc0f11 config-limits" = ""
+"wz-capi-pico:cache_answer_world:::9acc0f11 config-policy" = ""
+"wz-capi-pico:cache_answer_world:::9acc0f11 connectivity" = ""
+"wz-capi-pico:cache_answer_world:::9acc0f11 local-queryable" = ""
+"wz-capi-pico:cache_answer_world:::9acc0f11 local-subscriber" = ""
+"wz-capi-pico:cache_answer_world:::9acc0f11 replay-cache" = ""
+"wz-capi-pico:cache_answer_world:::9acc0f11 session-step" = ""
+"wz-capi-pico:cache_answer_world:::9acc0f11 time-base" = ""
 
-# What a session's own publishers put beside another node's slow, silent or standing cache, where the
-# session's own entities answer it: a leg of its own, as the leg above is read with one send place
-# for every link.
+# What a session's own publishers put beside another node's slow, silent or standing cache once more,
+# each link with a send place of its own, where the leg above has one for them all.
 "wz-capi-pico:cache_answer_world::silent_beside::no_:36ef0174" = "wz-capi-pico|hook|cache_answer_world::silent_beside::no_|"
 "wz-capi-pico:cache_answer_world::silent_beside::no_:36ef0174 advanced" = ""
 "wz-capi-pico:cache_answer_world::silent_beside::no_:36ef0174 app-transport" = ""
@@ -10743,6 +10762,14 @@
 "wz-runtime-coop:stream_link::tests:::c4578ed0 alloc" = ""
 "wz-runtime-coop:stream_link::tests:::c4578ed0 session-unicast" = ""
 "wz-runtime-coop:stream_link::tests:::c4578ed0 transport-lowlatency" = ""
+
+# A Close behind the header of its batch, on a link that compresses, whose ring its frames fill or whose
+# stream holds part of one: kept as the bare one of the leg below is.
+"wz-runtime-coop:stream_link::tests::a_close_:66349932" = "wz-runtime-coop|hook|stream_link::tests::a_close_|"
+"wz-runtime-coop:stream_link::tests::a_close_:66349932 alloc" = ""
+"wz-runtime-coop:stream_link::tests::a_close_:66349932 close-tells-peers" = ""
+"wz-runtime-coop:stream_link::tests::a_close_:66349932 session-unicast" = ""
+"wz-runtime-coop:stream_link::tests::a_close_:66349932 transport-compression" = ""
 
 # A Close on a ring of several records whose frames fill it, in a build whose sessions tell their
 # end (`close-tells-peers`): kept behind them all. The leg below is the ring of one record.

@@ -544,8 +544,9 @@ fn upstream_examples_with_multicast_declarations_declare_on_a_group_as_the_real_
 /// With pico's `Z_FEATURE_MULTICAST_DECLARATIONS=1`, upstream's `z_pub` puts on the group on
 /// wz's drop-in as on the real library once a subscriber is on the group: each put names its key
 /// by the declaration the group was told (`vendor/zenoh-pico/src/session/keyexpr.c` @ `#if Z_FEATURE_MULTICAST_DECLARATIONS == 0`).
-/// With no subscriber heard of, wz puts the same and the real library nothing: its switch makes a
-/// multicast transport obey the filter (`vendor/zenoh-pico/src/api/api.c` @
+/// With no subscriber heard of, wz puts the same and the real library nothing (cell
+/// `z_publisher_put 0 scene-group-nobody-declared`): its switch makes a multicast transport obey
+/// the filter (`vendor/zenoh-pico/src/api/api.c` @
 /// `session->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE ||`, compiled only at the default), and a
 /// member's declaration lost on the group then costs that member every put with nobody told.
 ///
@@ -606,9 +607,18 @@ fn upstream_zpub_with_multicast_declarations_puts_on_a_group_as_the_real_library
         "z_pub on wz puts on the group otherwise than on the real library at \
          Z_FEATURE_MULTICAST_DECLARATIONS=1 with a subscriber on it"
     );
-    assert!(
-        real_alone.is_empty(),
-        "the real z_pub put with no subscriber on the group: {real_alone:?}"
+    each_its_own(
+        &[JudgedCell::named(
+            "z_publisher_put 0 scene-group-nobody-declared",
+        )],
+        Answer {
+            said: !real_alone.is_empty(),
+            own: false,
+        },
+        Answer {
+            said: !wz_alone.is_empty(),
+            own: true,
+        },
     );
     assert_eq!(
         wz_alone, wz_heard,

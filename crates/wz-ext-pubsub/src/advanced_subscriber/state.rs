@@ -2948,6 +2948,10 @@ pub struct State {
     /// The nodes its engine had come to reach as that get was last asked ([`Self::note_nodes`]).
     #[cfg(feature = "engine-host")]
     nodes_at_ask: u32,
+    /// That count as the last node was asked whose link had no room for a get at first
+    /// ([`Self::note_room`]).
+    #[cfg(feature = "engine-host")]
+    rooms_at_ask: u32,
     /// The histories that ran out of their time, told to the log ([`Self::out_of_time`]).
     #[cfg(feature = "engine-host")]
     late_histories: Doublings,
@@ -3168,6 +3172,8 @@ impl State {
             #[cfg(feature = "engine-host")]
             nodes_at_ask: 0,
             #[cfg(feature = "engine-host")]
+            rooms_at_ask: 0,
+            #[cfg(feature = "engine-host")]
             late_histories: Doublings::new(),
             #[cfg(feature = "engine-host")]
             links_at_first: 0,
@@ -3288,6 +3294,7 @@ impl State {
             core::ptr::addr_of_mut!((*at).marks).write(jobs);
             left_empty(core::ptr::addr_of_mut!((*at).rests));
             left_empty(core::ptr::addr_of_mut!((*at).nodes_at_ask));
+            left_empty(core::ptr::addr_of_mut!((*at).rooms_at_ask));
             core::ptr::addr_of_mut!((*at).late_histories).write(Doublings::new());
             left_empty(core::ptr::addr_of_mut!((*at).links_at_first));
             core::ptr::addr_of_mut!((*at).recoveries_owed).write(None);
@@ -3326,6 +3333,7 @@ impl State {
                 marks: _,
                 rests: _,
                 nodes_at_ask: _,
+                rooms_at_ask: _,
                 late_histories: _,
                 links_at_first: _,
                 recoveries_owed: _,
@@ -4630,6 +4638,23 @@ impl State {
         }
     }
 
+    /// The get that asked the node of the source `tag` names again did not reach it, its link having had
+    /// no room: what its sources hold back waits as it did before that was asked. The source, by which
+    /// its node is asked still, or none where it is let go of.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn node_unasked(&mut self, tag: SourceTag) -> Option<SourceKey> {
+        let (source, state) = self.sources.tagged_mut(tag)?;
+        state.marks.set(SourceState::ASKS_NODE, false);
+        let node = source.clone();
+        let mut slot = 0;
+        while let Some((_, source, state)) = self.sources.next_held(&mut slot) {
+            if wz_session_core::peer_target::names_node(source.node(), node.node()) {
+                state.marks.set(SourceState::AGAIN, false);
+            }
+        }
+        Some(node)
+    }
+
     /// The source `tag` names, if its history, whose get ran out of its time, is to be asked for
     /// once more: it began to come, and what is held back for it waited no get before.
     #[cfg(feature = "engine-host")]
@@ -5366,6 +5391,31 @@ impl State {
     #[cfg(feature = "engine-host")]
     pub(super) fn note_nodes(&mut self, nodes: u32) {
         self.nodes_at_ask = nodes;
+    }
+
+    /// As [`Self::note_nodes`], of a get that asks every node, one whose link had no room for another
+    /// get among them.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn note_every(&mut self, nodes: u32) {
+        (self.nodes_at_ask, self.rooms_at_ask) = (nodes, nodes);
+    }
+
+    /// The node counted `nodes` as its link had room again is asked what a get it lacked room for was
+    /// to ask. Beside the count of the nodes that came, which may be past it already: the word of that
+    /// room comes with the get's end, behind one that came since.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn note_room(&mut self, nodes: u32) {
+        self.rooms_at_ask = nodes;
+        // The count wraps.
+        if nodes.wrapping_sub(self.nodes_at_ask) <= u32::MAX / 2 {
+            self.nodes_at_ask = nodes;
+        }
+    }
+
+    /// What the last [`Self::note_room`] or [`Self::note_every`] noted.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn rooms_at_ask(&self) -> u32 {
+        self.rooms_at_ask
     }
 
     /// The get of every publisher's history asked at `noted` ([`Self::note_nodes`]) chose its links once

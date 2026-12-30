@@ -35,7 +35,7 @@ use core::ptr::NonNull;
 use alloc::sync::Arc;
 
 use wz_capi_port::column::Entry;
-use wz_capi_port::{EntityRow, GetOutcome, NextNode, Refusal, SessionApi};
+use wz_capi_port::{Comers, EntityRow, GetOutcome, NextNode, Refusal, SessionApi};
 use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
 use wz_session_core::link_gate::{Admission, GateKey, GateTicket, LinkGates};
 use wz_session_core::session_zid::SessionZid;
@@ -169,8 +169,8 @@ unsafe fn lacks_room<E: SubscriberHost>(shared: &Shared<E>) -> bool {
 }
 
 /// Ask the history of each node whose link had no room for its request and has some now, as the engine
-/// tells it: a node it came to reach since ([`SessionApi::node_after`]), any of them where it names
-/// none. One that came by a new link is asked as that is told.
+/// tells it: a node with room since ([`SessionApi::node_after`], [`Comers::Roomed`]), any of them where
+/// it names none. One that came by a new link is asked as that is told.
 ///
 /// # Safety
 /// In the column's turn; the gates are borrowed for no call of this.
@@ -179,7 +179,8 @@ pub(super) unsafe fn ask_lapsed<E: SubscriberHost>(shared: &Shared<E>) {
     while unsafe { lacks_room(shared) } {
         // SAFETY: the caller's.
         let since = unsafe { decide(shared, |state| state.nodes_at_ask()) };
-        let next = E::upgrade(&shared.engine).map(|engine| engine.node_after(since, true));
+        let next =
+            E::upgrade(&shared.engine).map(|engine| engine.node_after(since, Comers::Roomed));
         let Some(NextNode::Came { count, node }) = next else {
             return;
         };

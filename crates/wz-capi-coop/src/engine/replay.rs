@@ -3801,6 +3801,10 @@ struct Met<'t> {
     kind: DeclaredKind,
     id: EntityId,
     key: &'t str,
+    /// The key as the session names it, by the declaration of its own it stands on where it has one:
+    /// how a linked peer told a declaration just before its first use is answered.
+    #[cfg(all(feature = "interest-answer", feature = "keyexpr-declare-on-use"))]
+    named: NamedKey<'t>,
     /// Whether a queryable answers for the whole of its key.
     #[cfg(any(feature = "queryable", feature = "group"))]
     complete: bool,
@@ -3859,7 +3863,7 @@ impl AnswerReach {
 #[cfg(any(feature = "interest-answer", feature = "group"))]
 enum AnswerStep<'a> {
     /// The key expression declared as the id on the key, which the answer reaches: told a group's
-    /// member alone, as a linked peer's answer carries each entity's key whole.
+    /// member alone, as a linked peer's answer tells one with the first entity that names it, if any.
     #[cfg(feature = "group")]
     Keyexpr(ExprId, &'a str),
     /// An entity the answer reaches, told where the Interest's key meets its own.
@@ -3925,6 +3929,8 @@ fn answer_interest<Abi: EngineCallbacks>(
                     kind,
                     id,
                     key: key.text(),
+                    #[cfg(all(feature = "interest-answer", feature = "keyexpr-declare-on-use"))]
+                    named: key,
                     #[cfg(any(feature = "queryable", feature = "group"))]
                     complete,
                     #[cfg(feature = "group")]
@@ -4409,8 +4415,8 @@ pub(super) fn answer_link<
     let to = InterestAnswer::over(&mut answer, LinkAnswer::<'_, '_, S>::step);
     let reach = AnswerReach::Link(link);
     let ended = asked.by.is_ended();
-    // A linked peer's answer names each entity's key whole or by the dictionary both ends hold, so
-    // it is told no key expression.
+    // A linked peer is told no key expression as an answer: one its entities stand on goes just
+    // before the first that names it, and an entry of the dictionary both ends hold is known.
     let read = ToldPasses::NONE
         .with(DeclaredTable::Subscribers, asked.subscribers && !ended)
         // Aggregated, they are read whole as the answer ends.
@@ -5020,6 +5026,11 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_
     fn entity(&mut self, met: Met<'_>) {
         let asked = self.asked;
         let (id, key) = (u64::from(met.id), met.key);
+        #[cfg(feature = "keyexpr-declare-on-use")]
+        if let Some(sent) = self.on_own_key(&met) {
+            let _ = self.took(sent);
+            return;
+        }
         match met.kind {
             DeclaredKind::Subscriber => {
                 if asked.aggregate {
@@ -5067,6 +5078,26 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_
             let sent = self.sink.send_undeclare_queryable_reply(id);
             let _ = self.took(sent);
         }
+    }
+
+    /// Tell `met` by the declaration its key stands on, where the peer is told one before its first
+    /// use: what the send came to, or `None` for an entity told by its whole key. A token is, as
+    /// every other send of one names it (`entity_key_on_link`), and an aggregate is told by the key
+    /// that was asked.
+    #[cfg(feature = "keyexpr-declare-on-use")]
+    fn on_own_key(&self, met: &Met<'_>) -> Option<wz_session_core::response_sink::ReplySent> {
+        let (keyed, complete) = (met.kind == DeclaredKind::Subscriber, false);
+        #[cfg(feature = "queryable")]
+        let (keyed, complete) = match met.kind {
+            DeclaredKind::Queryable => (true, met.complete),
+            _ => (keyed, complete),
+        };
+        if !keyed || self.asked.aggregate {
+            return None;
+        }
+        let (id, asked) = (u64::from(met.id), self.asked.id);
+        self.sink
+            .send_reply_on_own_key(met.kind, id, met.named, complete, asked)
     }
 
     fn end(&mut self) {

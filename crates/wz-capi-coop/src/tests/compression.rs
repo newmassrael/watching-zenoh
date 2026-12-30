@@ -26,7 +26,9 @@ use super::sim::{each_seed, Sim};
     feature = "connectivity",
     not(feature = "tx-lend-only")
 ))]
-use super::transport_mode::{holds, tapped_exchange, two_sessions_exchange_puts};
+use super::transport_mode::{
+    dialler, holds, listener, tapped_exchange, two_sessions_exchange_puts,
+};
 use crate::{CoopConfig, OpenError, SessionCompression};
 
 /// The client's config, offering compression.
@@ -186,6 +188,50 @@ fn a_compressing_link_writes_each_batch_after_its_handshake_behind_its_header() 
                 .any(|unit| holds(unit, &payload)),
             "CONTROL: a link that does not compress carries the put's bytes as they are"
         );
+    });
+}
+
+/// A session that closes ends its link with its Close, behind the header of its batch where the link
+/// compresses, so its peer reads that the session ended and why and not only the stream's end. The
+/// CONTROL is the same close on a link that does not compress.
+#[cfg(all(
+    feature = "listen",
+    feature = "connectivity",
+    not(feature = "tx-lend-only")
+))]
+#[test]
+fn a_compressing_link_ends_with_the_batch_of_its_close() {
+    use wz_session_core::inbound::{parse_inbound, InboundFrame};
+    each_seed(|seed| {
+        for compresses in [false, true] {
+            let offers: fn() -> crate::tests::Stated = match compresses {
+                true => compressing,
+                false => client_config,
+            };
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = listener(&sim, offers());
+            let at: std::net::SocketAddr = endpoint
+                .strip_prefix("tcp/")
+                .and_then(|at| at.parse().ok())
+                .expect("the listener's address");
+            sim.tap_streams_at(at);
+            let client = dialler(&sim, &listener, &endpoint, offers());
+            drop(client);
+            sim.turns_until("the listener to hear of the end", || {
+                listener.faces_up() == 0
+            });
+            let towards = sim.tapped().towards;
+            let mut units = units(&towards).expect("each unit is behind its length");
+            let last = units.pop().expect("the client wrote");
+            let batch = match compresses {
+                true => decompress_batch(last, usize::from(u16::MAX)).expect("its last batch"),
+                false => last.to_vec(),
+            };
+            assert!(
+                matches!(parse_inbound(&batch), Ok(InboundFrame::Close { .. })),
+                "compresses {compresses}: the last unit is {batch:02x?}"
+            );
+        }
     });
 }
 

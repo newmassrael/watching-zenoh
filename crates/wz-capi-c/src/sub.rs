@@ -46,7 +46,6 @@ use crate::result::{ZResult, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::sample::MarshalCache;
 use crate::session::session_handle;
 
-use wz_capi_port::WireKey;
 use wz_capi_port::{EntityRow, ListenerAsk, Refusal, SubscriberSink};
 use wz_session_core::link_restriction::LinkRestriction;
 
@@ -429,7 +428,8 @@ pub(crate) unsafe fn declare_subscriber_delivered(
         let engine = held.engine();
         let row = match engine.declare_entity_on_link_set(
             ke,
-            WireKey::literal(),
+            // SAFETY: the caller's contract for `key_expr`, already read above.
+            unsafe { crate::keyexpr::keyexpr_wire(key_expr, &engine) },
             links,
             None,
             ListenerAsk::subscriber(allowed_origin, sink),
