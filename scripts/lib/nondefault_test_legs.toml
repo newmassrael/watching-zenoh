@@ -4198,6 +4198,13 @@
 "wz-capi-coop:tests::listen::an_owner_asks_once_for_a_link_that_ended:0eda59a7 query" = ""
 "wz-capi-coop:tests::listen::an_owner_asks_once_for_a_link_that_ended:0eda59a7 queryable" = ""
 "wz-capi-coop:tests::listen::an_owner_asks_once_for_a_link_that_ended:0eda59a7 read-team" = ""
+
+# A look of an owner of the read team at a face whose read slot is held elsewhere.
+"wz-capi-coop:tests::listen::an_owner_looks_once_at_a_face_whose_slot_is_held:0eda59a7" = "wz-capi-coop|hook|tests::listen::an_owner_looks_once_at_a_face_whose_slot_is_held|"
+"wz-capi-coop:tests::listen::an_owner_looks_once_at_a_face_whose_slot_is_held:0eda59a7 listen" = ""
+"wz-capi-coop:tests::listen::an_owner_looks_once_at_a_face_whose_slot_is_held:0eda59a7 query" = ""
+"wz-capi-coop:tests::listen::an_owner_looks_once_at_a_face_whose_slot_is_held:0eda59a7 queryable" = ""
+"wz-capi-coop:tests::listen::an_owner_looks_once_at_a_face_whose_slot_is_held:0eda59a7 read-team" = ""
 "wz-capi-coop:tests::listen::searches:::ce660b0f" = "wz-capi-coop|lane|tests::listen::searches::|"
 "wz-capi-coop:tests::listen::searches:::ce660b0f driven-reader" = ""
 "wz-capi-coop:tests::listen::searches:::ce660b0f interest-answer" = ""
@@ -6012,6 +6019,21 @@
 "wz-capi-coop:tests::world_group:::526fd415 group" = ""
 "wz-capi-coop:tests::world_group:::526fd415 multicast-beside-unicast" = ""
 "wz-capi-coop:tests::world_group:::526fd415 udp-listen" = ""
+
+# A group of a session whose driven read has owners (`read-team`, `driven-reader`), given to one that
+# is woken for it.
+"wz-capi-coop:tests::world_group::an_owner_woken_for_a_given_group_turns_it_in_that_turn:01e30c35" = "wz-capi-coop|hook|tests::world_group::an_owner_woken_for_a_given_group_turns_it_in_that_turn|"
+"wz-capi-coop:tests::world_group::an_owner_woken_for_a_given_group_turns_it_in_that_turn:01e30c35 driven-reader" = ""
+"wz-capi-coop:tests::world_group::an_owner_woken_for_a_given_group_turns_it_in_that_turn:01e30c35 group-host" = ""
+"wz-capi-coop:tests::world_group::an_owner_woken_for_a_given_group_turns_it_in_that_turn:01e30c35 listen" = ""
+"wz-capi-coop:tests::world_group::an_owner_woken_for_a_given_group_turns_it_in_that_turn:01e30c35 liveliness" = ""
+"wz-capi-coop:tests::world_group::an_owner_woken_for_a_given_group_turns_it_in_that_turn:01e30c35 liveliness-get" = ""
+"wz-capi-coop:tests::world_group::an_owner_woken_for_a_given_group_turns_it_in_that_turn:01e30c35 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::world_group::an_owner_woken_for_a_given_group_turns_it_in_that_turn:01e30c35 query" = ""
+"wz-capi-coop:tests::world_group::an_owner_woken_for_a_given_group_turns_it_in_that_turn:01e30c35 queryable" = ""
+"wz-capi-coop:tests::world_group::an_owner_woken_for_a_given_group_turns_it_in_that_turn:01e30c35 read-team" = ""
+"wz-capi-coop:tests::world_group::an_owner_woken_for_a_given_group_turns_it_in_that_turn:01e30c35 ticker" = ""
+"wz-capi-coop:tests::world_group::an_owner_woken_for_a_given_group_turns_it_in_that_turn:01e30c35 wz-session-core/limits-zenoh" = ""
 
 # The session's clock and word over a time base the program supplies (`time_base::tests::`,
 # 3, compiled with `time-base`): the clock reads the program's time, the word is the session's
@@ -9473,8 +9495,8 @@
 "wz-ext-pubsub:advanced_subscriber::host::tests:::0a162c36 pubsub-qos" = ""
 "wz-ext-pubsub:advanced_subscriber::host::tests:::0a162c36 transport-shm" = ""
 
-# An advanced subscriber's gate of each new link on its history (`link-history-gate`): the
-# link's own get, the drop of its live samples until that get ends, and the refusals.
+# An advanced subscriber's history of each new link (`link-history-gate`): the link's own get, its
+# live samples held until that is in, and the refusals.
 "wz-ext-pubsub:advanced_subscriber::host::tests::link_gates:::140143c2" = "wz-ext-pubsub|hook|advanced_subscriber::host::tests::link_gates::|"
 "wz-ext-pubsub:advanced_subscriber::host::tests::link_gates:::140143c2 link-history-gate" = ""
 

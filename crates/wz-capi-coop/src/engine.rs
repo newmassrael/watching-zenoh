@@ -4309,8 +4309,9 @@ pub(crate) struct GroupRead {
     /// The rows of the table of the group's members.
     pub(crate) rows: Vec<wz_session_core::multicast_dispatch::RowRead>,
     pub(crate) tokens: Vec<TokenRead>,
-    /// The word of the last ask, and how many members no row remembers left.
-    pub(crate) asked: (u8, u16),
+    /// The word of the last ask, that of the asks made by the lease, and how many members no row
+    /// remembers left.
+    pub(crate) asked: (u8, u8, u16),
 }
 
 /// A token of a group's member as [`GroupRead`] tells it.
@@ -30973,6 +30974,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The close waits as long as the task takes, what a stop that gave up left too.
             #[cfg(feature = "task-deadlines")]
             let _ = self.stop_reader(None);
+        }
+        #[cfg(feature = "group")]
+        if self.joins_groups {
+            self.write_group_rows();
         }
         // Whether the close may wait for a reader or for a close before it: one from inside a call of
         // the session's, or by the thread that sits in the reader's seat, may be what they wait for.

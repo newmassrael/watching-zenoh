@@ -139,6 +139,21 @@ impl MemberRows {
         }
     }
 
+    /// The tokens of the member tagged `sender` held under no name its node gave them
+    /// (`crate::declare::remote::NAMELESS`): said in a life or at an address that is over.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[cold]
+    pub const fn nameless_of(sender: u64) -> Self {
+        let start = (sender << TAG_SHIFT) | crate::declare::remote::NAMELESS;
+        Self {
+            kind: Some(DeclKind::Token),
+            from: start,
+            start,
+            end: start | u32::MAX as u64,
+            unheard: true,
+        }
+    }
+
     /// The rows of the member tagged `sender` (`MulticastPeerLost::sender`): none for 0, the tag
     /// of a group that keeps no member apart.
     pub const fn of(sender: u64) -> Self {

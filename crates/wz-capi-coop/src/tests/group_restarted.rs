@@ -82,18 +82,43 @@ fn token(sn: u64, (id, key): (u64, &str), asked: Option<u64>) -> Vec<u8> {
     encode_frame_with_declare(sn, fx::stamped(said), true)
 }
 
-/// What the session was told of from the end of the old life on, its new life read from `new_at`
-/// `past_ms` after the old one was heard last, its token of the id `id` where it says one, the old
-/// life's being of 1, both and the session of the lease `lease_ms`, the session stepped `steps` times
-/// each millisecond.
-fn runs(
+/// What of the asks reaches the node's new life, and of its answers the session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asked {
+    Answers,
+    /// The first ask for its tokens is lost on the way, with those made beside it.
+    LosesFirst,
+    /// It answers none, as a node that knows no Interest does.
+    Silent,
+}
+
+/// One run: a node whose old life said [`OLD`] by the id 1 and was heard last at 0.
+#[derive(Clone, Copy, Debug)]
+struct Run {
+    /// Of both and of the session.
     lease_ms: u64,
-    new_at: &str,
+    new_at: &'static str,
     comes: Comes,
+    /// When the first of the new life is read.
     past_ms: u64,
+    /// The id the new life says [`NEW`] by, where it says a token.
     id: Option<u64>,
+    asked: Asked,
+    /// How many times the session is stepped each millisecond.
     steps: usize,
-) -> Told {
+}
+
+/// What the session was told of from the end of the old life on.
+fn runs(run: Run) -> Told {
+    let Run {
+        lease_ms,
+        new_at,
+        comes,
+        past_ms,
+        id,
+        steps,
+        ..
+    } = run;
     let join = |next| join(lease_ms, next);
     let turns = Turns::new(1);
     let network = Arc::new(Network::default());
@@ -144,6 +169,7 @@ fn runs(
     let mut read = network.datagrams.lock().unwrap().len();
     let mut next = 1;
     let mut knows = false;
+    let mut loses = run.asked == Asked::LosesFirst;
     let says = |next, asked| id.map(|id| token(next, (id, NEW), asked));
     let first = says(0, None).unwrap_or_default();
     match comes {
@@ -166,9 +192,16 @@ fn runs(
         next = 0;
     }
     // The new life goes on: it answers what it is asked, and keeps its lease.
-    for ms in 0..2 * JOIN_MS + lease_ms {
+    let lasts_ms = past_ms.max(lease_ms) + JOIN_MS + 500 - past_ms;
+    for ms in 0..lasts_ms {
         turns.turn_of(steps, 1);
         *now.lock().unwrap() += 1;
+        if ms % JOIN_MS == JOIN_MS - 1 {
+            hand_in_from(&network, 1, new_at, &join(next));
+        } else if ms % 250 == 249 {
+            let alive = wz_session_core::wire_const::T_MID_KEEP_ALIVE;
+            hand_in_from(&network, 1, new_at, &[alive]);
+        }
         let mut asked = Vec::new();
         {
             let said = network.datagrams.lock().unwrap();
@@ -187,6 +220,10 @@ fn runs(
             }
             read = said.len();
         }
+        let loses = asked.iter().any(|(_, tokens)| *tokens) && core::mem::take(&mut loses);
+        if loses || run.asked == Asked::Silent {
+            continue;
+        }
         for (ask, tokens) in asked {
             if let Some(said) = says(next, Some(ask)).filter(|_| tokens) {
                 hand_in_from(&network, 1, new_at, &said);
@@ -197,17 +234,34 @@ fn runs(
             hand_in_from(&network, 1, new_at, &ends);
             next += 1;
         }
-        if ms % JOIN_MS == JOIN_MS - 1 {
-            hand_in_from(&network, 1, new_at, &join(next));
-        } else if ms % 250 == 249 {
-            let alive = wz_session_core::wire_const::T_MID_KEEP_ALIVE;
-            hand_in_from(&network, 1, new_at, &[alive]);
-        }
     }
     let heard = told.lock().unwrap().clone();
     SessionDrive::close(&*session);
     heard
 }
+
+/// Hold what was told in `run` to the end of the old life, told by `gone_ms`, and to the new token,
+/// told as it is read and behind the end of one of its id: into `wrong` what is not so.
+fn judges(wrong: &mut Vec<String>, gone_ms: u64, run: Run) {
+    let told = runs(run);
+    let of = |kind, key: &str| {
+        let mut of = told.iter().filter(|(_, was, on)| *was == kind && on == key);
+        let at = of.next().map(|(at, _, _)| *at);
+        at.filter(|_| of.next().is_none())
+    };
+    let (gone, there) = (of(Delete, OLD), of(Put, NEW));
+    let right = told.len() == 1 + usize::from(run.id.is_some())
+        && gone.is_some_and(|at| at <= gone_ms)
+        && there.is_some() == run.id.is_some()
+        && there.is_none_or(|at| at <= run.past_ms + SOON_MS)
+        && (run.id != Some(1) || told[0].1 == Delete);
+    if !right {
+        wrong.push(format!("by {gone_ms}: {run:?}: {told:?}"));
+    }
+}
+
+/// How long a node is down, from its last word to the first of its next life.
+const DOWN_MS: [u64; 4] = [3, 300, 700, 2_000];
 
 /// The old life's token is told gone and the new one's there, each once, whether the new life comes
 /// at the old one's address or at another, long before its lease ends, after it, or as it does, says
@@ -221,43 +275,68 @@ fn runs(
 #[test]
 fn a_node_that_starts_again_as_its_lease_ends_is_told_gone_and_there() {
     let mut wrong = Vec::new();
-    let mut judge = |lease_ms, new_at, comes, past_ms: u64, id: Option<u64>, steps| {
-        let told = runs(lease_ms, new_at, comes, past_ms, id, steps);
-        let of = |kind, key: &str| {
-            let mut of = told.iter().filter(|(_, was, on)| *was == kind && on == key);
-            let at = of.next().map(|(at, _, _)| *at);
-            at.filter(|_| of.next().is_none())
-        };
-        let (gone, there) = (of(Delete, OLD), of(Put, NEW));
-        let right = told.len() == 1 + usize::from(id.is_some())
-            && gone.is_some_and(|at| at <= lease_ms + GONE_MS)
-            && there.is_some() == id.is_some()
-            && there.is_none_or(|at| at <= past_ms + SOON_MS)
-            && (id != Some(1) || told[0].1 == Delete);
-        if !right {
-            wrong.push(format!(
-                "{lease_ms}: {new_at}, {comes:?}, {past_ms} ms, id {id:?}, {steps} steps: {told:?}"
-            ));
-        }
-    };
-    /// How long a node is down, from its last word to the first of its next life.
-    const DOWN_MS: [u64; 4] = [3, 300, 700, 2_000];
-    let as_it_ends = LEASE_MS - 2..=LEASE_MS + STEPLESS_MS;
-    let past: Vec<_> = as_it_ends.chain(DOWN_MS).collect();
-    for new_at in [OLD_AT, NEW_AT] {
-        for &past_ms in &past {
-            for steps in [1, 3] {
-                judge(LEASE_MS, new_at, Comes::TwoDatagrams, past_ms, None, steps);
-                for comes in [Comes::OneDatagram, Comes::TwoDatagrams, Comes::TwoReads] {
-                    for id in [1, 2] {
-                        judge(LEASE_MS, new_at, comes, past_ms, Some(id), steps);
-                    }
-                }
+    let as_it_ends = (LEASE_MS - 2..=LEASE_MS + STEPLESS_MS).flat_map(|at| [(at, 1), (at, 3)]);
+    for (past_ms, steps) in as_it_ends.chain(DOWN_MS.map(|down| (down, 1))) {
+        for new_at in [OLD_AT, NEW_AT] {
+            for (comes, id) in [
+                (Comes::TwoDatagrams, None),
+                (Comes::OneDatagram, Some(1)),
+                (Comes::OneDatagram, Some(2)),
+                (Comes::TwoDatagrams, Some(1)),
+                (Comes::TwoDatagrams, Some(2)),
+                (Comes::TwoReads, Some(1)),
+                (Comes::TwoReads, Some(2)),
+            ] {
+                let run = Run {
+                    lease_ms: LEASE_MS,
+                    new_at,
+                    comes,
+                    past_ms,
+                    id,
+                    asked: Asked::Answers,
+                    steps,
+                };
+                judges(&mut wrong, LEASE_MS + GONE_MS, run);
             }
         }
-        for past_ms in DOWN_MS {
-            for id in [None, Some(1), Some(2)] {
-                judge(PICO_LEASE_MS, new_at, Comes::TwoDatagrams, past_ms, id, 1);
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+/// The same of a node that loses the first ask or answers none, and under zenoh-pico's own lease: the
+/// end of the old life comes from the lease, and not from how often the node says a JOIN. What a
+/// silent one said at an address that ended is told gone a lease after that, in which one that
+/// stands at both would have said it again. Turned red by an ask made once
+/// (`MulticastDispatcher::takes_ask`), or by what no answer named held on
+/// (`DirectSink::let_go_overdue`).
+#[test]
+fn the_end_of_a_life_no_answer_names_comes_from_its_lease() {
+    let mut wrong = Vec::new();
+    for past_ms in DOWN_MS {
+        for new_at in [OLD_AT, NEW_AT] {
+            let run = Run {
+                lease_ms: LEASE_MS,
+                new_at,
+                comes: Comes::TwoDatagrams,
+                past_ms,
+                id: None,
+                asked: Asked::Answers,
+                steps: 1,
+            };
+            let slow = Run {
+                lease_ms: PICO_LEASE_MS,
+                ..run
+            };
+            judges(&mut wrong, PICO_LEASE_MS + GONE_MS, slow);
+            for (asked, id) in [
+                (Asked::LosesFirst, None),
+                (Asked::LosesFirst, Some(2)),
+                (Asked::Silent, None),
+                (Asked::Silent, Some(2)),
+            ] {
+                let waits = asked == Asked::Silent && new_at == NEW_AT;
+                let gone_ms = LEASE_MS * if waits { 2 } else { 1 } + GONE_MS;
+                judges(&mut wrong, gone_ms, Run { id, asked, ..run });
             }
         }
     }

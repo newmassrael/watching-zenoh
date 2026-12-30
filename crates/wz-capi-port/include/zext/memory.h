@@ -924,9 +924,8 @@ typedef struct zext_advanced_subscriber_options_t {
   zext_history_storage_t storage; /* bytes NULL: the library's span */
   bool link_history; /* true: each link that comes up after the declaration
                         has the history of its far node asked of that node
-                        alone, and its live samples are dropped until that
-                        get ends, unless another link reaches the node
-                        already (link-history-gate). Since revision
+                        alone, and its live samples are held until that
+                        history is in (link-history-gate). Since revision
                         @abi-revision(subscriber-link-history). */
   uint8_t reserved_link_history[7]; /* zero */
 } zext_advanced_subscriber_options_t;
@@ -1070,19 +1069,23 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * The queries of an advanced subscriber end once no answer came for
  * query_timeout_ms, counted from the last answer that did: a history or a
  * recovery that goes on coming is heard whole, however long it takes. One its
- * link was cut from is asked for again of the next node that comes. The
- * timeout of z_get stays the time of the whole query. Since revision
+ * link was cut from is asked for again of the next node that comes, and a history
+ * with an error among its replies, or on whose link or in whose group a message
+ * was lost, at once, for as long as the answers bring a new sample. The timeout
+ * of z_get stays the time of the whole query. Since revision
  * @abi-revision(history-past-its-time).
  *
  * With link_history, each link that comes up after the declaration has the
  * history of the node at its far end asked of that node alone, and the live
- * samples that link carries are DROPPED until that get ends, by its final or
- * its timeout; zenoh's own subscriber holds them while the history is out
- * and hands them on after. A sample dropped so is a hole of its source,
- * recovered or told as any other. A second link to a node another reaches has
- * the history asked again, for what the first may have lost unseen, and drops
- * nothing: the samples of both pass as the first's did. The links that stand at the declaration
- * are asked by the history's own get and are not gated.
+ * samples that link carries are held until that history is in and handed on
+ * after it, in the bytes and by the rules above: none is dropped for the link's
+ * sake. What the links whose history is in carry does not wait for another's,
+ * and of a publisher with numbers the next one waits for nothing. A second link
+ * to a node another reaches has the history asked again, for what the first may
+ * have lost unseen. The links that stand at the declaration, and one that comes
+ * up during it, are asked by the history's own get alone. That the samples are
+ * held and not dropped is since revision
+ * @abi-revision(link-history-holds-live).
  *
  * Z_OK; what ze_declare_advanced_subscriber answers; Z_EINVAL for an ext
  * whose struct_size is short of the struct, a storage with no bytes and
