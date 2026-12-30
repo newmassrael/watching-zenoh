@@ -228,7 +228,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
             let wrote = send_change(change, key, push_id, ask, ended, actions);
             #[cfg(feature = "link-facts")]
             if owed && *ended && wrote == Wrote::Refused {
-                let messages = 1 + u64::from(key.is_some());
+                let messages = if key.is_some() { 2 } else { 1 };
                 actions.link.tx.owes_still(lost, messages);
             }
             #[cfg(not(feature = "link-facts"))]
