@@ -2748,8 +2748,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// The member in row `row` said `record` on its reliable channel: what that shows of the list the
-    /// session names the group's keys by is kept. Whether the member is one that lacks it by this
-    /// alone, as the group is to be named every key in full from here on.
+    /// session names the group's keys by is kept. Whether the group is to be named every key in full
+    /// from here on by this alone: the member was held to the list on the deployment's word and shows
+    /// that it lacks it. Of any other its JOIN had that said already ([`Self::hear_list`]).
     #[cfg(wz_hears_lists)]
     #[cold]
     pub fn hear_shown(
@@ -2774,10 +2775,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             return false;
         }
         self.naming.moved();
-        if now != Shown::Lacks {
+        if now != Shown::Lacks || !slot.list.is_stated() {
             return false;
         }
-        if let Some(src) = slot.src.filter(|_| slot.list.is_stated()) {
+        if let Some(src) = slot.src {
             if let Some(nth) = self.naming.other_said() {
                 tell_unlike_stated(slot.rx.zid(), src, nth);
             }
