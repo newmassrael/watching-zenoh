@@ -32529,6 +32529,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "listen", feature = "local-queryable", wz_own_snapshot))]
         const LINK: u64 = 0;
         // None says that it was asked.
+        #[cfg_attr(
+            not(any(
+                feature = "listen",
+                feature = "group",
+                feature = "local-queryable",
+                wz_own_snapshot
+            )),
+            allow(unused_mut)
+        )]
         let mut heard = None;
         #[cfg(any(feature = "local-queryable", wz_own_snapshot))]
         if names_node(self.zid.as_slice(), node) {
