@@ -1272,19 +1272,35 @@ pub(crate) fn tell_lost(table: &mut CacheTable) {
     }
 }
 
-/// `queue`, a cache of `table`, had no room for a sample of `len` payload bytes, which goes out
-/// unkept: the log is told as [`tell_lost`] tells, with the share the sample is longer than.
-pub(crate) fn tell_unkept(table: &mut CacheTable, queue: &RecordQueue, len: usize) {
+/// `queue`, a cache of `table`, had no room for the sample of `body`, or lost the room its put was
+/// admitted to where `taken_back`, and the sample goes out unkept: the log is told as [`tell_lost`]
+/// tells, with why ([`RecordQueue::unkept`]).
+pub(crate) fn tell_unkept(
+    table: &mut CacheTable,
+    queue: &RecordQueue,
+    body: &SampleBody<'_>,
+    taken_back: bool,
+) {
     if let Some(unkept) = table.count_unkept() {
+        let need = bytes_for(body).unwrap_or(usize::MAX);
+        let (most, why) = queue.unkept(table, need, taken_back);
         wz_session_core::diag_warn!(
-            "advanced cache: {} sample(s) sent and not kept, the last of {} payload bytes: longer \
-             than its cache's share of {} bytes and what the other caches keep past theirs; raise \
-             ADVANCED_CACHE_BYTES or lend the cache more memory",
+            "advanced cache: {} sample(s) sent and not kept, the last of {} payload bytes, {} in the \
+             cache, which may have {}: {}; raise ADVANCED_CACHE_BYTES or lend the cache more memory",
             unkept,
-            len,
-            queue.share(table)
+            body.payload.len(),
+            need,
+            most,
+            why
         );
     }
+}
+
+/// The bytes the block of the sample of `body` needs with the stamps it will take; `None` past what a
+/// record can say.
+fn bytes_for(body: &SampleBody<'_>) -> Option<usize> {
+    Record::bytes(&sample_of("", body, None, None), shared_in(body))?
+        .checked_add(OWN_STAMPS + body.other_zid)
 }
 
 /// What the bytes a program lends a cache or a subscriber of its own are laid on.
@@ -1686,9 +1702,7 @@ impl RecordQueue {
         overflow: Overflow,
     ) -> Result<Reserved, PublishError> {
         let refused = PublishError::ExceedsCacheRoom;
-        let need = Record::bytes(&sample_of("", body, None, None), shared_in(body))
-            .and_then(|bytes| bytes.checked_add(OWN_STAMPS + body.other_zid))
-            .ok_or(refused)?;
+        let need = bytes_for(body).ok_or(refused)?;
         let queue = self.at(table);
         let keeps = overflow == Overflow::RefuseNew;
         if keeps && self.held(table) >= self.max_samples as usize {
@@ -1782,6 +1796,7 @@ impl RecordQueue {
     }
 
     /// The bytes of `table` that are the queue's share ([`Shares`]).
+    #[cfg(test)]
     pub(crate) fn share(&self, table: &CacheTable) -> usize {
         Shares::of(table, Asks::Put(self, 0)).share
     }
@@ -1885,6 +1900,30 @@ impl RecordQueue {
             .map_or(0, |block| unsafe { table.bytes_of(block) })
     }
 
+    /// Why a sample of `need` bytes is not kept, in the log's words, and the most the queue may have:
+    /// what is free, its own samples and what the other queues keep past their shares. The put lost its
+    /// room to a subscriber's place where `taken_back`.
+    pub(crate) fn unkept(
+        &self,
+        table: &CacheTable,
+        need: usize,
+        taken_back: bool,
+    ) -> (usize, &'static str) {
+        let share = Shares::of(table, Asks::Put(self, 0)).share;
+        let most = Self::all(table).fold(table.free_bytes(), |most, queue| {
+            let within = if queue.queue == self.queue { 0 } else { share };
+            most + queue.bytes(table).saturating_sub(within)
+        });
+        let why = if taken_back {
+            "a subscriber took its room back"
+        } else if most < need {
+            "too long"
+        } else {
+            "its room lies in pieces"
+        };
+        (most, why)
+    }
+
     /// Whether the arena would have a block of `need` bytes free with the samples gathered, every sample
     /// of the queue let go of and every other queue's past `share`. Where it keeps more samples than one
     /// put may read, whether it would have the bytes.
@@ -1966,7 +2005,7 @@ impl RecordQueue {
     ) {
         let Some(record) = block_of_put(table, &reserved) else {
             self.settle(table);
-            return tell_unkept(table, self, body.payload.len());
+            return tell_unkept(table, self, body, true);
         };
         reserved.record = record;
         let sample = sample_of("", body, source_info, Some(timestamp));
