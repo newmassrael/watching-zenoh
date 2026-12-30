@@ -8434,7 +8434,7 @@ mod tests {
         assert_ne!(group_asker(ours.into()), None);
         assert_ne!(group_asker(ours.into()), group_asker(theirs.into()));
         assert_eq!(group_ask_id(&ZID_A, 6), ours + 1);
-        let entity = crate::wire_id::RequestNames::entities_from(ZID_A.as_slice());
+        let entity = crate::wire_id::RequestNames::entities_from(ZID_A.as_slice(), 0);
         assert_eq!(group_asker(entity.into()), None, "an entity's");
         assert_eq!(group_asker(u64::MAX), None, "of no width an ask has");
     }

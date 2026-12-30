@@ -271,9 +271,14 @@ impl RequestNames {
     }
 
     /// The first id the session of `zid`, which joins a group, numbers its entities and its
-    /// Interests by. In the lower half of the ids, whose count ends at the last and does not wrap.
-    pub fn entities_from(zid: &[u8]) -> EntityId {
-        Self::on_group(zid).0 >> 1
+    /// Interests by, where its opening drew `drawn`. A node that opens again under its zid numbers
+    /// other entities, and a zenoh-pico member holds those of the session before by their ids, past
+    /// its lease (`vendor/zenoh-pico/src/session/liveliness.c` @
+    /// `const _z_keyexpr_t *pkeyexpr = _z_keyexpr_intmap_get(&zn->_remote_tokens, id);`). Nodes that
+    /// drew alike count as far apart as their zids put them. In the lower half of the ids, whose
+    /// count ends at the last and does not wrap.
+    pub fn entities_from(zid: &[u8], drawn: u32) -> EntityId {
+        Self::on_group(zid).0.wrapping_add(drawn) >> 1
     }
 
     /// The id the transport carries for the session's own `id`, and the session's own for one the
@@ -449,19 +454,24 @@ mod tests {
 
     /// Sessions whose zids differ in one byte, as a program that numbers its nodes gives them, count
     /// their entities from places further apart than a session declares: whichever byte it is, of a
-    /// zid of any length, and whatever the others are. Turned red by a word the bytes are xored
-    /// into, which leaves two bytes ahead of the last a few ids apart, or by a start past the lower
-    /// half of the ids.
+    /// zid of any length, and whatever the others are and each drew, where they drew alike. Turned
+    /// red by a word the bytes are xored into, which leaves two bytes ahead of the last a few ids
+    /// apart, or by a start past the lower half of the ids.
     #[test]
     fn sessions_named_by_number_count_their_entities_far_apart() {
-        for others in [0x00, 0x01, 0x5A, 0xA7, 0xFF] {
+        let drew = [0, 0x9E37_79B9, u32::MAX];
+        let others = [0x00, 0x01, 0x5A, 0xA7, 0xFF];
+        for (drawn, others) in drew
+            .into_iter()
+            .flat_map(|drawn| others.map(|of| (drawn, of)))
+        {
             for len in 1..=16 {
                 for at in 0..len {
                     let mut starts: alloc::vec::Vec<EntityId> = (0..=u8::MAX)
                         .map(|named| {
                             let mut zid = [others; 16];
                             zid[at] = named;
-                            RequestNames::entities_from(&zid[..len])
+                            RequestNames::entities_from(&zid[..len], drawn)
                         })
                         .collect();
                     starts.sort_unstable();
@@ -474,6 +484,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A node that opens again under its zid counts from as far from where it did as its draws are
+    /// apart. Turned red by a start that leaves the draw out.
+    #[test]
+    fn a_session_opened_again_counts_its_entities_from_another_place() {
+        let [before, again] =
+            [7, 7 + (1 << 21)].map(|drawn| RequestNames::entities_from(&[1; 4], drawn));
+        assert_eq!(before.abs_diff(again), 1 << 20);
     }
 
     /// A row of the low 255 is named in one byte at its first generation and in two until its
