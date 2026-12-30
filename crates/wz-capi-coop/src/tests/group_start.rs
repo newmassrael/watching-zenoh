@@ -366,6 +366,176 @@ fn an_ask_made_again_takes_no_join_ahead() {
     });
 }
 
+/// How the members of [`carried`] come to stand together.
+#[cfg(feature = "push")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Comes {
+    /// All at one time.
+    Together,
+    /// Half of them once the others stood.
+    Late,
+    /// One heard nothing of the others, nor they of it, for longer than a lease.
+    Returned,
+}
+
+/// What a group carried in a while.
+#[cfg(feature = "push")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Carried {
+    datagrams: usize,
+    joins: usize,
+    /// The Interests that ask, and those that end one.
+    asks: usize,
+    ends: usize,
+    /// The declarations, and the ends of answers.
+    declares: usize,
+    finals: usize,
+    values: usize,
+    /// How many the members' sockets had no room for.
+    dropped: usize,
+    /// How many tokens and values of the others the members heard nothing of.
+    unheard: usize,
+}
+
+/// What a group of `count` members that hold a token, a subscriber and a liveliness subscriber each,
+/// and put a value each twice, carries in the 6 s from where they come to stand together as `comes`
+/// says.
+#[cfg(feature = "push")]
+fn carried(seed: u64, count: u8, comes: Comes) -> Carried {
+    use wz_session_core::locality::Locality;
+    use wz_session_core::sink::SampleRef;
+    const JOIN_MS: u64 = 2_500;
+    /// What a socket holds where nothing asks for more (`net.core.rmem_default`).
+    const SOCKET_BYTES: usize = 212_992;
+    let turns = Turns::new(seed);
+    let network = Arc::new(Network::default());
+    network.keeps.store(true, Ordering::SeqCst);
+    network.socket_bytes.store(SOCKET_BYTES, Ordering::SeqCst);
+    let heard: Arc<Mutex<Vec<(u8, String)>>> = Arc::default();
+    let opens = |member: u8| {
+        let mut config = member_config(member, GROUP);
+        config.groups[0].profile.join_interval_ms = JOIN_MS;
+        let session = turns.open(&network, member, config).expect("it joins");
+        let into = Arc::clone(&heard);
+        let values = wz_capi_port::SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            into.lock()
+                .unwrap()
+                .push((member, sample.keyexpr.to_owned()));
+        });
+        let into = Arc::clone(&heard);
+        let alive = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+            into.lock()
+                .unwrap()
+                .push((member, sample.keyexpr.to_owned()));
+        });
+        for (key, ask) in [
+            (
+                "demo/value/**",
+                ListenerAsk::subscriber(Locality::Any, values),
+            ),
+            (
+                "demo/alive/**",
+                ListenerAsk::liveliness_subscriber(true, alive),
+            ),
+            (key_of(member).as_str(), ListenerAsk::token(())),
+        ] {
+            session
+                .declare_entity_on_wire(key, WireKey::literal(), None, ask)
+                .expect("a session with ids left declares");
+        }
+        session
+    };
+    let first = match comes {
+        Comes::Late => count / 2,
+        Comes::Together | Comes::Returned => count,
+    };
+    let mut members: Vec<_> = Vec::new();
+    if comes == Comes::Returned {
+        members.extend((1..=first).map(opens));
+        turns.for_ms(3 * JOIN_MS);
+        let cut = (2..=count).flat_map(|other| [(1, other), (other, 1)]);
+        *network.unheard.lock().unwrap() = cut.collect();
+        turns.for_ms(11_000);
+        network.unheard.lock().unwrap().clear();
+    } else if comes == Comes::Late {
+        members.extend((1..=first).map(opens));
+        turns.for_ms(3 * JOIN_MS);
+    }
+    let since = network.datagrams.lock().unwrap().len();
+    network.dropped.store(0, Ordering::SeqCst);
+    if comes != Comes::Returned {
+        heard.lock().unwrap().clear();
+        let from = if comes == Comes::Late { first + 1 } else { 1 };
+        members.extend((from..=count).map(opens));
+    }
+    let value_of = |member: u8| format!("demo/value/{member}");
+    let puts = || {
+        for (session, member) in members.iter().zip(1..) {
+            session
+                .publish_on_wire_all(
+                    &value_of(member),
+                    &WireKey::literal(),
+                    b"said",
+                    &wz_session_core::publish_options::PublishOptions::put(),
+                )
+                .expect("a put the group carries");
+        }
+    };
+    turns.for_ms(3_000);
+    puts();
+    turns.for_ms(3_000);
+    let mut carried = Carried {
+        dropped: network.dropped.load(Ordering::SeqCst),
+        ..Carried::default()
+    };
+    for (_, datagram) in &network.datagrams.lock().unwrap()[since..] {
+        carried.datagrams += 1;
+        walk_datagram(datagram, |message| {
+            let of = match message {
+                None => &mut carried.joins,
+                Some(NetworkMessage::Interest(asked)) if asked.c() || asked.f() => {
+                    &mut carried.asks
+                }
+                Some(NetworkMessage::Interest(_)) => &mut carried.ends,
+                Some(NetworkMessage::Declare(declare)) => match &declare.body {
+                    DeclareVariantIn::CodecZenohDeclFinal(_) => &mut carried.finals,
+                    _ => &mut carried.declares,
+                },
+                Some(_) => &mut carried.values,
+            };
+            *of += 1;
+        });
+    }
+    let heard = heard.lock().unwrap();
+    let known = |by: u8, of: u8| comes != Comes::Late || by > first || of > first;
+    for by in 1..=count {
+        for of in (1..=count).filter(|of| *of != by && comes != Comes::Returned) {
+            let hears = |key: String| heard.contains(&(by, key));
+            carried.unheard += usize::from(known(by, of) && !hears(key_of(of)));
+            carried.unheard += usize::from(!hears(value_of(of)));
+        }
+    }
+    for session in &members {
+        SessionDrive::close(&**session);
+    }
+    carried
+}
+
+/// XX
+#[cfg(feature = "push")]
+#[test]
+fn what_a_group_carries_as_its_members_come_goes_with_their_number() {
+    let counts = std::env::var("STORM").unwrap_or("2,10,20".into());
+    for count in counts.split(',').map(|count| count.parse().unwrap()) {
+        for comes in [Comes::Together, Comes::Late, Comes::Returned] {
+            println!(
+                "STORM {count} {comes:?} {:?}",
+                carried(0x5eed_0001, count, comes)
+            );
+        }
+    }
+}
+
 /// What a get heard: the kind and the payload of each reply, and whether it ended.
 #[cfg(all(feature = "query", feature = "queryable"))]
 type Heard = Arc<Mutex<(Vec<(wz_session_core::reply_sink::ReplyKind, Vec<u8>)>, bool)>>;
