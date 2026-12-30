@@ -18404,7 +18404,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The walk's tail arms the row's pump with what the step and the answer after it left, as
         // a link's walk arms its pump (`Self::walk`).
         if let Some(pump) = slot.rx().group() {
-            self.arm_pump(face, pump.due_us());
+            #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
+            let kept = if pump.keeps_frame() {
+                self.group_kept_due(face)
+            } else {
+                super::group::KeptDue::Nothing
+            };
+            let due_us = pump.due_us(
+                #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
+                kept,
+            );
+            self.arm_pump(face, due_us);
         }
         #[cfg(wz_replies_paced)]
         self.wait_for_turn(face);
@@ -18414,6 +18424,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.arm_pump_earlier(face, 0);
         }
         units != 0
+    }
+
+    /// When the first frame the link of the group's row `face` keeps is due, read through the row's
+    /// send place, by a try of it: the walk's tail waits for no send.
+    #[cfg(all(
+        feature = "group",
+        any(feature = "fragment-pacing", feature = "multicast-send-hold")
+    ))]
+    #[cold]
+    #[inline(never)]
+    fn group_kept_due(&self, face: &DirectFace<L, C, Abi>) -> super::group::KeptDue {
+        #[cfg(wz_one_lock)]
+        let core = self.lock();
+        #[cfg(wz_one_lock)]
+        let key = PlaceKey::under(&core.0);
+        #[cfg(not(wz_one_lock))]
+        let key = PlaceKey::unlocked();
+        match face.site.try_hold_send_under(key) {
+            Lend::Lent(send) => GroupRowHold::of(send)
+                .tx()
+                .map_or(super::group::KeptDue::Nothing, |tx| tx.kept_due()),
+            Lend::Held => super::group::KeptDue::Held,
+            Lend::Empty => super::group::KeptDue::Nothing,
+        }
     }
 
     /// Whether the session's store keeps datagrams of the group of the row `face`, which its next step
