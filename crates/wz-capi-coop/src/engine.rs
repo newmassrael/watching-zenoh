@@ -765,10 +765,15 @@ use {
     wz_session_core::reply_sink::ReplyRef,
     wz_session_core::session_tables::EndedGets,
     wz_session_core::session_tables::{
-        request_of, EndsGets, GetBegun, GetFate, GetKind, GetsPicked, LegEnded, PendingGetAsk,
-        PendingGetHandle,
+        EndsGets, GetBegun, GetFate, GetKind, GetsPicked, LegEnded, PendingGetAsk, PendingGetHandle,
     },
 };
+// What is asked beside the links is asked under the id the get's row makes.
+#[cfg(all(
+    feature = "query",
+    any(feature = "local-queryable", feature = "router", feature = "group")
+))]
+use wz_session_core::session_tables::request_of;
 
 /// How a session holds the endpoints it dials ([`CoopConfig::dial_set`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
