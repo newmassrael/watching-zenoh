@@ -5,6 +5,10 @@
 //! nothing to the same get of the history, over the simulated world.
 
 use super::*;
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
+use crate::pubsub::{z_timestamp_new, z_timestamp_t};
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
+use crate::query::{z_query_reply, z_query_reply_options_default, z_query_reply_options_t};
 use crate::session::{engine_held, session_handle};
 
 const EVERY: &CStr = c"demo/beside/*";
@@ -223,11 +227,11 @@ fn a_node_that_stopped_holds_back_nothing_of_another() {
 }
 
 /// What [`on_dated`] is told by: the world whose time it reads, and what each publisher's values were
-/// heard as, by their number, and when.
+/// heard as, by their number, and when, a slow cache's last.
 #[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
 struct Dated {
     world: Arc<World>,
-    heard: Mutex<[Vec<(usize, u64)>; 2]>,
+    heard: Mutex<[Vec<(usize, u64)>; 3]>,
 }
 
 #[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
@@ -250,6 +254,39 @@ enum Asked {
     /// Its session is not stepped for so long, as one whose callback stands, and its own publisher's
     /// cache answers after.
     StandsFor(u64),
+    /// Its program answers each query with one value every so often ([`DRIP_MS`]), so many of them, or
+    /// without end.
+    Drips(Option<usize>),
+    /// As above, so many of them, and never says that was all.
+    DripsAndKeeps(usize),
+}
+
+/// How often a slow cache gives a value: well within a get's limit.
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
+const DRIP_MS: u64 = 500;
+
+/// Answer `query` with the slow cache's value `nth`, put long before.
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
+unsafe fn drips(query: &z_owned_query_t, nth: usize, before: &z_timestamp_t) {
+    let mut stamp = z_timestamp_t {
+        time: before.time + ((nth as u64) << 32),
+        ..*before
+    };
+    let mut options: z_query_reply_options_t = core::mem::zeroed();
+    z_query_reply_options_default(&mut options);
+    options.timestamp = &mut stamp;
+    let bytes = (20_000 + nth as u64).to_le_bytes();
+    let mut payload: z_owned_bytes_t = core::mem::zeroed();
+    let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
+    assert_eq!(copied, Z_OK);
+    let key = view(c"mix/a/9");
+    let replied = z_query_reply(
+        z_query_loan(query),
+        z_view_keyexpr_loan(&key),
+        z_bytes_move(&mut payload),
+        &options,
+    );
+    assert_eq!(replied, Z_OK);
 }
 
 /// Whose the two publishers are, and what they put before the subscriber came.
@@ -272,15 +309,20 @@ enum Puts {
 #[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
 unsafe fn wrong_beside(
     (asked, whose, bytes, every_ms, within_ms): (Asked, Puts, usize, u64, u64),
+    numbered: bool,
 ) -> Vec<String> {
     const CACHED: usize = 10;
-    /// Longer than two limits of the subscriber's gets.
+    /// Longer than two limits of the subscriber's gets, and than a slow cache's answer to one.
     const PLAY_MS: u64 = 7_000;
+    let play_ms = match asked {
+        Asked::Drips(_) | Asked::DripsAndKeeps(_) => 12_000,
+        _ => PLAY_MS,
+    };
     const LIMIT_MS: u64 = 3_000;
     let kept = matches!(whose, Puts::OwnKept | Puts::Elsewhere);
     // The first value put once the subscriber came.
     let first = if kept { 3 * CACHED } else { 1 };
-    let puts = first + (PLAY_MS / every_ms) as usize;
+    let puts = first + (play_ms / every_ms) as usize;
     let world = World::moving(STEP_MS);
     crate::redial_world::policies_next_open(
         &world,
@@ -299,7 +341,7 @@ unsafe fn wrong_beside(
         world.dialling()
     });
     let of = third.as_ref().unwrap_or(&own);
-    let declares = || [c"mix/a/0", c"mix/a/1"].map(|key| publisher_on(of, key, CACHED, true));
+    let declares = || [c"mix/a/0", c"mix/a/1"].map(|key| publisher_on(of, key, CACHED, numbered));
     let mut publishers = Vec::new();
     if whose != Puts::OwnLater {
         publishers.extend(declares());
@@ -329,6 +371,12 @@ unsafe fn wrong_beside(
             z_query_drop(z_query_move(&mut query));
         }
     };
+    let mut before: z_timestamp_t = core::mem::zeroed();
+    let stamped = z_timestamp_new(&mut before, z_session_loan(other.place()));
+    assert_eq!(stamped, Z_OK);
+    before.time -= 1_000_000 << 32;
+    // What each query was given, and when the next is due.
+    let mut given: Vec<(usize, u64)> = Vec::new();
     let (mut asks, mut from_ms, mut stands) = (0, u64::MAX, false);
     let mut put_at = [const { Vec::new() }; 2];
     let mut refused = [const { Vec::new() }; 2];
@@ -337,6 +385,26 @@ unsafe fn wrong_beside(
         let since = world.now_ms().saturating_sub(from_ms);
         match asked {
             Asked::EndsAfter(ms) if since >= ms => let_go(),
+            Asked::Drips(_) | Asked::DripsAndKeeps(_) => {
+                let (most, ends) = match asked {
+                    Asked::DripsAndKeeps(most) => (Some(most), false),
+                    Asked::Drips(most) => (most, true),
+                    _ => (None, false),
+                };
+                let now = world.now_ms();
+                let mut queries = queries.lock().expect("no test failed in it");
+                given.resize(queries.len(), (0, now + DRIP_MS));
+                for (query, (nth, due)) in queries.iter_mut().zip(&mut given) {
+                    if now < *due || most.is_some_and(|most| *nth == most) {
+                        continue;
+                    }
+                    (*nth, *due) = (*nth + 1, *due + DRIP_MS);
+                    drips(query, *nth, &before);
+                    if ends && most == Some(*nth) {
+                        z_query_drop(z_query_move(query));
+                    }
+                }
+            }
             Asked::StandsFor(ms) if from_ms != u64::MAX && since < ms => {
                 if !core::mem::replace(&mut stands, true) {
                     world.stops(&other);
@@ -396,7 +464,11 @@ unsafe fn wrong_beside(
         goes_on(from_ms, by_ms);
     }
     let rests_ms = world.now_ms();
-    while world.now_ms() - rests_ms <= LIMIT_MS {
+    let rest_ms = match asked {
+        Asked::Drips(_) | Asked::DripsAndKeeps(_) => 2 * play_ms,
+        _ => LIMIT_MS,
+    };
+    while world.now_ms() - rests_ms <= rest_ms {
         goes_on(from_ms, world.now_ms() + every_ms);
     }
     let keeps = !matches!(asked, Asked::StandsFor(_));
@@ -410,7 +482,22 @@ unsafe fn wrong_beside(
     }
     world.end(third.into_iter().chain([other, own]));
     let mut wrong = Vec::new();
-    for (at, heard) in heard.iter().enumerate() {
+    let slow: Vec<usize> = heard[2].iter().map(|(nth, _)| *nth).collect();
+    let (whole, most_asks) = match asked {
+        // Every node's get alone is the slow cache's: a publisher's own is of its node.
+        Asked::Drips(Some(most)) => (slow.iter().copied().eq(1..=most), 1),
+        // Its own values wait for an end that never comes.
+        Asked::Drips(None) => (slow.is_empty(), 1),
+        // Asked once more, as its answer began and its end did not come.
+        Asked::DripsAndKeeps(most) => (slow.iter().copied().eq(1..=most), 2),
+        _ => (true, usize::MAX),
+    };
+    if !whole || asks > most_asks {
+        wrong.push(format!(
+            "{asked:?}, {whose:?}, numbered {numbered}: {asks} asked, the slow cache's {slow:?}"
+        ));
+    }
+    for (at, heard) in heard[..2].iter().enumerate() {
         let numbers: Vec<usize> = heard.iter().map(|(nth, _)| *nth).collect();
         // One elsewhere is asked once it put the first after the subscriber came.
         let asked_at = first + usize::from(whose == Puts::Elsewhere);
@@ -425,7 +512,7 @@ unsafe fn wrong_beside(
         if !lost.is_empty() || !in_order || longest >= within_ms {
             let (refused, first, last) = (refused[at].len(), lost.first(), lost.last());
             wrong.push(format!(
-                "{asked:?}, {whose:?}, {bytes} bytes every {every_ms} ms, publisher {at}: \
+                "{asked:?}, {whose:?}, numbered {numbered}, {bytes} bytes every {every_ms} ms, publisher {at}: \
                  {asks} asked, {refused} refused, one waited {longest} ms, in order {in_order}, \
                  {} of {puts} lost, {first:?} to {last:?}",
                 lost.len()
@@ -457,14 +544,47 @@ fn no_value_waits_for_two_limits_nor_an_own_one_for_another_node() {
         (EndsAfter(1_000), OwnKept, 1_000, 5, SOON_MS),
         (StandsFor(5_000), OwnKept, 1_000, 5, SOON_MS),
         (EndsAfter(0), OwnKept, 1_000, 5, SOON_MS),
-        (Keeps, OwnEmpty, 1_000, 5, ONE_LIMIT_MS),
-        (Keeps, OwnLater, 1_000, 5, ONE_LIMIT_MS),
+        (Keeps, OwnEmpty, 1_000, 5, SOON_MS),
+        (Keeps, OwnLater, 1_000, 5, SOON_MS),
         (Keeps, Elsewhere, 8, 100, ONE_LIMIT_MS),
         (Keeps, Elsewhere, 1_000, 5, ONE_LIMIT_MS),
     ]
     .into_iter()
     // SAFETY: the handles are of that frame, over sessions of its world's.
-    .flat_map(|scene| unsafe { wrong_beside(scene) })
+    .flat_map(|scene| unsafe { wrong_beside(scene, true) })
     .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Nor for a slow cache of another node, whose answer lasts for as long as it gives values: what the
+/// session's publishers put is heard soon, numbered or not, and what that cache gives is heard whole and
+/// once. One that falls silent with no end is asked once more, and one that gives on and on is asked
+/// once: its own values alone wait. Turned red by a get of the session's own publisher that asks another
+/// node too (`is_of_own`), by the second publisher of a node heard already that waits for the others
+/// (`State::next_unheard`), or by a history asked for again without end.
+#[cfg(all(feature = "local-queryable", feature = "local-subscriber"))]
+#[test]
+fn no_own_value_waits_for_a_slow_cache_nor_is_an_endless_one_asked_on_and_on() {
+    const SOON_MS: u64 = 500;
+    let mut wrong = Vec::new();
+    let slow = [
+        Asked::Drips(Some(20)),
+        Asked::DripsAndKeeps(3),
+        Asked::Drips(None),
+    ];
+    for asked in slow {
+        for whose in [
+            Puts::OwnKept,
+            Puts::OwnEmpty,
+            Puts::OwnLater,
+            Puts::Elsewhere,
+        ] {
+            for numbered in [true, false] {
+                let scene = (asked, whose, 1_000, 100, SOON_MS);
+                // SAFETY: the handles are of that frame, over sessions of its world's.
+                wrong.extend(unsafe { wrong_beside(scene, numbered) });
+            }
+        }
+    }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
