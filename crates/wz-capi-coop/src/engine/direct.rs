@@ -2638,7 +2638,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     false
                 }
             };
-            if group.notes.note_answered(sender, id, unsaid) {
+            if group
+                .notes
+                .note_answered(super::group::lock_held(core), sender, id, unsaid)
+            {
                 group.answered =
                     u32::try_from(wz_session_core::wire_id::sender_tag(sender)).unwrap_or_default();
             }
@@ -18640,7 +18643,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let core = self.lock();
         #[cfg(feature = "connectivity")]
         if let Some(from) = laid_again {
-            pump.sent_from(from);
+            // SAFETY: the session's lock was taken just above, or no other thread reaches the session.
+            let held = unsafe { wz_session_core::group_hold::Hold::assume() };
+            pump.sent_from(held, from);
         }
         #[cfg(not(feature = "connectivity"))]
         let _ = laid_again;
@@ -18713,8 +18718,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .unwrap_or(0);
         // What the step's end writes of the session (its end, the members' chains, the mark of
         // input) is written under the session's lock, which the hand holds again for it.
-        hand.hold();
         pump.walk_ends(
+            wz_session_core::group_hold::Held::of(&mut hand).hold(),
             #[cfg(feature = "reassembly-router")]
             router.as_mut(),
         );
