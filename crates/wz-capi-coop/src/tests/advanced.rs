@@ -1826,6 +1826,135 @@ fn a_history_over_a_lossy_group_is_counted_short_only_where_a_value_did_not_come
     }
 }
 
+/// A value whose datagram its own sender's stack refuses is brought back to a subscriber of its
+/// numbered publisher, in its place and once, whichever end of the `udp/` link sends, and the sender
+/// counts one frame and one message lost for each: the frame took no number of the link's, so the
+/// link's own numbers tell the peer of no gap, and the publisher's numbers alone do. The CONTROL is
+/// that each refusal met a datagram. Turned red by a recovery that waits for the link to tell of the
+/// gap, by a publisher's number given back with its frame's, or by a refused frame counted as it is
+/// refused and again as its number is not taken (`PlaceState::left`).
+#[cfg(all(
+    feature = "advanced",
+    feature = "listen",
+    feature = "push",
+    feature = "queryable",
+    feature = "threads",
+    feature = "udp-listen"
+))]
+#[test]
+fn a_value_its_own_stack_refuses_is_brought_back_by_its_publishers_number() {
+    use super::listen::{world_client, world_listening_on};
+    use super::sim::{host, SESSION_HOST};
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+    use wz_capi_port::{ListenerAsk, SessionApi, WireKey};
+    use wz_ext_pubsub::advanced_cache::{CacheConfig, CacheStore, SampleBody};
+    use wz_ext_pubsub::advanced_contract::AdvancedContract;
+    use wz_ext_pubsub::advanced_ke::publisher_adv_ke;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::sample::{SampleKind, SourceInfo, TimestampHint};
+    const PUBLISHER: [u8; 4] = [7; 4];
+    /// ENOBUFS and EMSGSIZE, as Linux numbers them, by the value whose datagram meets each.
+    const REFUSED: [(u8, i32); 2] = [(1, 105), (3, 90)];
+    const VALUES: [u8; 5] = [0, 1, 2, 3, 4];
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening_on(&sim, SESSION_HOST, |config| {
+            config.set_listen(vec![format!("udp/{SESSION_HOST}:0")]);
+        });
+        let client = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("the listener to hold the face", || listener.faces_up() == 1);
+        for (from, sender, hears) in [
+            (host(3), &client, &listener),
+            (SESSION_HOST, &listener, &client),
+        ] {
+            let store = CacheStore::new(CacheConfig {
+                max_samples: VALUES.len(),
+                ..CacheConfig::default()
+            });
+            let answers = store.query_handler(|| 0);
+            let answers =
+                crate::tests::answering(sender.holder(), move |query, out| answers(query, out));
+            let mut node = String::new();
+            AdvancedContract::default().write_zid(&PUBLISHER, &mut node);
+            sender
+                .declare_entity_on_wire(
+                    &publisher_adv_ke("demo/data", &node, "7", None),
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::queryable(Locality::Remote, false, false, answers),
+                )
+                .expect("the publisher declares its cache");
+            let heard: Delivered = Arc::default();
+            let missed = Arc::new(AtomicU32::new(0));
+            let (into, lost) = (heard.clone(), missed.clone());
+            let _subscriber = EngineSubscriber::declare_with_miss_listener(
+                hears.holder(),
+                "demo/data",
+                AdvancedSubscriberOptions::default().with_recovery(RecoveryConfig::new()),
+                move |sample| {
+                    into.lock()
+                        .unwrap()
+                        .push(sample.with_view(|view| view.payload[0]));
+                },
+                move |miss| {
+                    lost.fetch_add(miss.nb(), SeqCst);
+                },
+            )
+            .expect("the subscriber declares on the cooperative engine");
+            sim.turns_to_rest();
+            for value in VALUES {
+                let number = u32::from(value);
+                let source = SourceInfo::new(&PUBLISHER, 7, number);
+                store.retain(
+                    SampleBody::of("demo/data", &[value], SampleKind::Put),
+                    Some(source.view()),
+                    &TimestampHint::new(100 + u64::from(number), &PUBLISHER).expect("a short zid"),
+                );
+                let refused = REFUSED.iter().find(|(at, _)| *at == value);
+                if let Some((_, errno)) = refused {
+                    sim.refuse_next_datagram_of(from, 0, *errno);
+                }
+                let options = PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_source_info(source);
+                let told = sender.publish_on_wire_all(
+                    "demo/data",
+                    &WireKey::literal(),
+                    &[value],
+                    &options,
+                );
+                assert!(
+                    refused.is_some() || told.is_ok(),
+                    "seed {seed}: the put of {value}: {told:?}"
+                );
+                assert!(
+                    !sim.owes_a_refusal(from),
+                    "CONTROL: the put of {value} met the refusal"
+                );
+                let expected = if refused.is_some() { value } else { value + 1 };
+                sim.turns_with_time(10, "each value put before to be heard", || {
+                    heard.lock().unwrap().len() >= usize::from(expected)
+                });
+            }
+            sim.turns_to_rest();
+            assert_eq!(*heard.lock().unwrap(), VALUES, "seed {seed}: from {from}");
+            assert_eq!(missed.load(SeqCst), 0, "seed {seed}: from {from}");
+            #[cfg(feature = "link-facts")]
+            assert_eq!(
+                sender.face_link_facts_at(0).map(|(_, _, facts)| (
+                    facts.frames_lost_this_life,
+                    facts.messages_lost_this_life
+                )),
+                Some((Some(2), Some(2))),
+                "seed {seed}: from {from}: each refused put is counted once"
+            );
+        }
+        assert_eq!((client.faces_up(), listener.faces_up()), (1, 1));
+    });
+}
+
 /// A build without the advanced plane keeps no column for a subscriber's machine, so the host's
 /// declaration is refused by the name of what the engine lacks, and not taken as a subscriber that
 /// would recover nothing. Turned red by an engine that accepts the column it cannot walk, or a host
