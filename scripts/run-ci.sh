@@ -7026,6 +7026,12 @@ layer_c1mc_model_checked_sessions() {
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::dropping_a_publisher_waits_for_its_background_listeners_callback_and_its_drop --test-threads=1
     _runci_leg close-burst -- _runci_guarded_test "C1mc close-burst" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_burst_of_small_puts_before_a_close_is_not_left_in_the_open_frame --test-threads=1
+    _runci_leg shared-calls -- _runci_guarded_test "C1mc shared-calls" \
+        cargo test -p wz-capi-pico --features "$features,config-limits" --test model_sessions -- models::shared_session::two_calls_at_once_on_a_shared_session_each_come_to_what_they_would_alone --test-threads=1
+    _runci_leg shared-threads -- _runci_guarded_test "C1mc shared-threads" \
+        cargo test -p wz-capi-pico --features "$features,config-limits" --test model_sessions -- models::shared_session::threads_sharing_a_session_get_every_answer_they_ask_for --test-threads=1
+    _runci_leg overlapping-sends -- _runci_guarded_test "C1mc overlapping-sends" \
+        cargo test -p wz-capi-pico --features "$features,config-limits,reader-never-waits" --test model_sessions -- models::overlapping_sends::sends_that_overlap_on_a_sessions_faces_each_reach_their_peer --test-threads=1
     _runci_leg round-trips -- _runci_guarded_test "C1mc round-trips" \
         cargo test -p wz-capi-pico --features "$features,config-limits" --test model_sessions -- round_trip --test-threads=1
     _runci_leg close-refuses-writes -- _runci_guarded_test "C1mc close-refuses-writes" \
