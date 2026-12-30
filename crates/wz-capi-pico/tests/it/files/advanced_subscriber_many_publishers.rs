@@ -71,6 +71,9 @@ const KEY: &CStr = c"demo/many/publishers";
 const CACHES: &CStr = c"demo/many/publishers/@adv/**";
 /// The number every publisher skips.
 const SKIPPED: u32 = 1;
+/// The most publishers the subscriber hears, each asked of the caches at once where the session's gets
+/// allow: the queries the harness reserves for one test.
+const MOST_PUBLISHERS: u32 = crate::programs::QUERIES_OF_ONE_TEST as u32;
 /// World time by which what was sent has crossed the link and been walked.
 const CROSSED_MS: u64 = 50;
 
@@ -214,7 +217,7 @@ unsafe fn answer(
 #[test]
 fn many_publishers_that_skip_a_number_each_have_it_recovered_or_told() {
     let _program = crate::programs::admit();
-    for publishers in [17, 40, 300] {
+    for publishers in [17, 40, MOST_PUBLISHERS] {
         let told = Told::default();
         let context = &told as *const Told as *mut c_void;
         // SAFETY: fresh configs, sessions and handles, each released before `told` goes, which
