@@ -11691,6 +11691,29 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         })
     }
 
+    /// Whether the link whose InitSyn named the node `remote_zid` goes on to its InitAck; `true` for
+    /// one the node does not guard or that named none. See
+    /// [`crate::link_admission::LinkAdmission::arrives`].
+    // Called from the admission of a frame walk alone (`drive::decide_admitted`).
+    #[cfg(all(
+        feature = "link-capacity",
+        target_has_atomic = "ptr",
+        feature = "codec-init-body",
+        feature = "session-unicast-accept",
+        wz_frame_admission
+    ))]
+    pub(crate) fn link_arrives(&self, remote_zid: Option<&SessionZid>) -> bool {
+        #[cfg(feature = "transport-multilink")]
+        let joining = self.multilink_negotiated();
+        #[cfg(not(feature = "transport-multilink"))]
+        let joining = false;
+        R::with_mutex_mut(&self.link.link_lease, |slot| {
+            slot.as_ref()
+                .zip(remote_zid)
+                .is_none_or(|(lease, zid)| lease.arrives(zid, joining))
+        })
+    }
+
     /// [`Self::link_admitted`] for the zid the InitSyn named, which the acceptor holds from its
     /// InitSyn: the node is asked first, and a link it does not guard is answered `true` without
     /// the zid being read at all. A guarded link's zid is copied out by value (a `SessionZid`
