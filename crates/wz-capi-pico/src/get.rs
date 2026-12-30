@@ -2296,6 +2296,61 @@ mod tests {
         }
     }
 
+    /// The word that a reply was lost lies in the image, written by nobody: two channels' words, a
+    /// clone of one and the error taken out of another each hold it, and none of them counts itself
+    /// there. Each says what the session's own reply says, by every reader of an error. Turned red by
+    /// a hold or a release that writes the count of the one word (`Holders`), and by a word whose
+    /// parts are not the reply's (`LostParts::lying_at`).
+    #[test]
+    fn the_word_of_a_lost_reply_counts_none_of_its_holders() {
+        /// The payload and the packed encoding id of the error at `err`.
+        unsafe fn said(err: *const z_loaned_reply_err_t) -> (Vec<u8>, u32) {
+            use crate::lent_reply::{z_reply_err_encoding, z_reply_err_payload};
+            let payload = crate::bytes::bytes_ref(z_reply_err_payload(err)).expect("a payload");
+            let encoding = crate::encoding::encoding_view(z_reply_err_encoding(err));
+            (
+                payload.as_slice().to_vec(),
+                encoding.expect("an encoding").packed_id,
+            )
+        }
+        let view = wz_session_core::reply_sink::reply_lost_reply(0);
+        // SAFETY: a lent marshal's error, read while it is lent.
+        let own = lent_reply(&view, |lent| unsafe {
+            said(lent.err_cell.get().cast_const().cast())
+        });
+        // SAFETY: owned replies of this frame, null before they are written and dropped once each.
+        unsafe {
+            let mut words: [z_owned_reply_t; 2] = [core::mem::zeroed(), kept_for_test()];
+            for word in &mut words {
+                say_lost_in(core::ptr::from_mut(word).cast());
+            }
+            let marshal = reply_marshal(z_reply_loan(&words[0])).expect("a word");
+            let held = marshal.holders.held();
+            assert!(marshal.holders.shared(), "a part of it is never taken out");
+            let mut clone: z_owned_reply_t = core::mem::zeroed();
+            assert_eq!(z_reply_clone(&mut clone, z_reply_loan(&words[0])), Z_OK);
+            let mut err = z_owned_reply_err_t {
+                handle: core::ptr::null_mut(),
+                _pad: [0u8; REPLY_ERR_BYTES - core::mem::size_of::<*mut c_void>()],
+            };
+            let lent = z_reply_err(z_reply_loan(&words[1]));
+            assert_eq!(
+                z_reply_err_take_from_loaned(&mut err, lent.cast_mut()),
+                Z_OK
+            );
+            assert_eq!(marshal.holders.held(), held, "four hold it");
+            assert_eq!(said(z_reply_err_loan(&err)), own);
+            for word in words.iter_mut().chain([&mut clone]) {
+                let loaned = z_reply_loan(word);
+                assert!(!z_reply_is_ok(loaned));
+                assert_eq!(said(z_reply_err(loaned)), own);
+                z_reply_drop(z_reply_move(word));
+            }
+            z_reply_err_drop(z_reply_err_move(&mut err));
+            assert_eq!(marshal.holders.held(), held, "and none does");
+        }
+    }
+
     /// A kept reply's parts are written where they lie in the copy and read back as the reply lent
     /// them once the lent one is gone: its payload, its attachment and its timestamp. Turned red
     /// by a copy that writes its parts anywhere but its own field (`KeptReply::write_at`)
