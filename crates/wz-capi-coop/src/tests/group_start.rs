@@ -1528,6 +1528,90 @@ fn a_node_that_opens_again_within_its_lease_holds_its_tokens_on() {
     });
 }
 
+/// How many Interests on the group ask for the tokens that stand.
+fn standing_tokens_asks(network: &Network) -> usize {
+    let mut asks = 0;
+    for (_, datagram) in &*network.datagrams.lock().unwrap() {
+        walk_datagram(datagram, |message| {
+            if let Some(NetworkMessage::Interest(asked)) = message {
+                let body = wz_session_core::interest_build::interest_body(&asked.header_c_or_f);
+                asks += usize::from(asked.c() && body.is_some_and(|body| body.to()));
+            }
+        });
+    }
+    asks
+}
+
+/// A node that is stopped without a word and started again under its id past its lease says its
+/// tokens itself, so none asks the group for them: beside a session whose liveliness subscriber asked
+/// for no history and a node that listens and holds no token, which such an ask may end, no Interest
+/// for the tokens that stand leaves any of the three, at its return or later, and the subscriber is
+/// told the token gone and there again, once each. The CONTROLs are the ask for the rest at the return,
+/// and a subscriber that asks for the history, whose ask is one for them. Turned red by a node of
+/// another life read as one that said something unheard (`MulticastDispatcher::owes_tokens`). Run
+/// under each seed of `SEEDS`.
+#[test]
+fn a_node_started_again_under_its_id_is_asked_for_no_token() {
+    const JOIN_MS: u64 = 1_000;
+    const STARTED: u8 = 3;
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let opens = |member| {
+            let mut config = member_config(member, GROUP);
+            config.groups[0].profile.join_interval_ms = JOIN_MS;
+            config.groups[0].profile.lease_ms = JOIN_MS * 4;
+            turns
+                .open(&network, member, config)
+                .expect("the member joins")
+        };
+        let watcher = opens(1);
+        let told: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let into = Arc::clone(&told);
+        let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+            let alive = sample.kind == LivelinessSampleKind::Put;
+            into.lock().unwrap().push(alive);
+        });
+        watcher
+            .declare_entity_on_wire(
+                "demo/alive/**",
+                WireKey::literal(),
+                None,
+                ListenerAsk::liveliness_subscriber(false, sink),
+            )
+            .expect("the engine has liveliness");
+        let listens = opens(2);
+        let first = opens(STARTED);
+        says(&first, &key_of(STARTED));
+        turns.for_ms(3 * JOIN_MS);
+        assert_eq!(*told.lock().unwrap(), [true], "CONTROL: seed {seed:#x}");
+
+        *network.unheard.lock().unwrap() = vec![(STARTED, 1), (STARTED, 2)];
+        SessionDrive::close(&*first);
+        drop(first);
+        turns.for_ms(6 * JOIN_MS);
+        network.unheard.lock().unwrap().clear();
+        let gone = [true, false];
+        assert_eq!(*told.lock().unwrap(), gone, "CONTROL: seed {seed:#x}");
+
+        let asks = asks_of(&network, 1);
+        let again = opens(STARTED);
+        says(&again, &key_of(STARTED));
+        turns.for_ms(12 * JOIN_MS);
+        assert!(asks_of(&network, 1) > asks, "CONTROL: seed {seed:#x}");
+        assert_eq!(standing_tokens_asks(&network), 0, "seed {seed:#x}");
+        let there = [true, false, true];
+        assert_eq!(*told.lock().unwrap(), there, "seed {seed:#x}");
+
+        let _ = watch(&watcher);
+        turns.for_ms(JOIN_MS);
+        assert_eq!(standing_tokens_asks(&network), 1, "CONTROL: the program's");
+        for session in [&again, &listens, &watcher] {
+            SessionDrive::close(&**session);
+        }
+    });
+}
+
 /// A member whose interface went and came back within its lease is heard from another address and
 /// says none of its tokens again of itself: each is told gone once, with the lease of the address it
 /// left, whether or not its subscriber asked for history, and not there again, as in the session's
