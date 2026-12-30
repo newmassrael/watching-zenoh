@@ -363,8 +363,7 @@ mod threads {
     #[cfg(target_os = "macos")]
     use super::clock_now;
     use super::Clock;
-    use crate::result::{ZResult, Z_OK};
-    use crate::result::{Z_ERR_SYSTEM_GENERIC, Z_ETIMEDOUT};
+    use crate::os::answers::{Done, Refused, Waited};
 
     /// pico `_z_mutex_t`: `pthread_mutex_t`. 40 B on x86_64 Linux, measured; 24 B on 32-bit x86
     /// glibc; 64 B on macOS.
@@ -438,15 +437,13 @@ mod threads {
         assert!(core::mem::size_of::<RawCondvar>() == 8);
     };
 
-    /// pico's `_Z_CHECK_SYS_ERR`: 0 is `Z_OK`, anything else is the system-error code.
-    /// pico additionally logs the raw `errno`; the code handed to C is the same either
-    /// way.
+    /// pico's `_Z_CHECK_SYS_ERR`: 0 is done, anything else a refusal, whichever number it is.
     #[inline]
-    fn sys(rc: c_int) -> ZResult {
+    fn sys(rc: c_int) -> Done {
         if rc == 0 {
-            Z_OK
+            Ok(())
         } else {
-            Z_ERR_SYSTEM_GENERIC
+            Err(Refused)
         }
     }
 
@@ -458,7 +455,7 @@ mod threads {
     ///
     /// # Safety
     /// `m` must point at storage for a `RawMutex`.
-    pub unsafe fn mutex_init(m: *mut RawMutex) -> ZResult {
+    pub unsafe fn mutex_init(m: *mut RawMutex) -> Done {
         sys(libc::pthread_mutex_init(m, core::ptr::null()))
     }
 
@@ -466,7 +463,7 @@ mod threads {
     ///
     /// # Safety
     /// `m` must point at an initialised, unlocked `RawMutex`.
-    pub unsafe fn mutex_destroy(m: *mut RawMutex) -> ZResult {
+    pub unsafe fn mutex_destroy(m: *mut RawMutex) -> Done {
         sys(libc::pthread_mutex_destroy(m))
     }
 
@@ -474,7 +471,7 @@ mod threads {
     ///
     /// # Safety
     /// `m` must point at an initialised `RawMutex`.
-    pub unsafe fn mutex_lock(m: *mut RawMutex) -> ZResult {
+    pub unsafe fn mutex_lock(m: *mut RawMutex) -> Done {
         sys(libc::pthread_mutex_lock(m))
     }
 
@@ -482,7 +479,7 @@ mod threads {
     ///
     /// # Safety
     /// As `mutex_lock`.
-    pub unsafe fn mutex_try_lock(m: *mut RawMutex) -> ZResult {
+    pub unsafe fn mutex_try_lock(m: *mut RawMutex) -> Done {
         sys(libc::pthread_mutex_trylock(m))
     }
 
@@ -490,7 +487,7 @@ mod threads {
     ///
     /// # Safety
     /// As `mutex_lock`, and the caller holds the lock.
-    pub unsafe fn mutex_unlock(m: *mut RawMutex) -> ZResult {
+    pub unsafe fn mutex_unlock(m: *mut RawMutex) -> Done {
         sys(libc::pthread_mutex_unlock(m))
     }
 
@@ -511,7 +508,7 @@ mod threads {
     ///
     /// # Safety
     /// `cv` must point at storage for a `RawCondvar`.
-    pub unsafe fn condvar_init(cv: *mut RawCondvar) -> ZResult {
+    pub unsafe fn condvar_init(cv: *mut RawCondvar) -> Done {
         let mut attr: libc::pthread_condattr_t = core::mem::zeroed();
         let rc = libc::pthread_condattr_init(&mut attr);
         if rc != 0 {
@@ -545,7 +542,7 @@ mod threads {
     ///
     /// # Safety
     /// `cv` must point at an initialised `RawCondvar` nobody waits on.
-    pub unsafe fn condvar_destroy(cv: *mut RawCondvar) -> ZResult {
+    pub unsafe fn condvar_destroy(cv: *mut RawCondvar) -> Done {
         sys(libc::pthread_cond_destroy(cv))
     }
 
@@ -553,7 +550,7 @@ mod threads {
     ///
     /// # Safety
     /// `cv` must point at an initialised `RawCondvar`.
-    pub unsafe fn condvar_signal(cv: *mut RawCondvar) -> ZResult {
+    pub unsafe fn condvar_signal(cv: *mut RawCondvar) -> Done {
         sys(libc::pthread_cond_signal(cv))
     }
 
@@ -561,7 +558,7 @@ mod threads {
     ///
     /// # Safety
     /// `cv` and `m` must be initialised, and the caller holds `m`.
-    pub unsafe fn condvar_wait(cv: *mut RawCondvar, m: *mut RawMutex) -> ZResult {
+    pub unsafe fn condvar_wait(cv: *mut RawCondvar, m: *mut RawMutex) -> Done {
         sys(libc::pthread_cond_wait(cv, m))
     }
 
@@ -578,12 +575,15 @@ mod threads {
         cv: *mut RawCondvar,
         m: *mut RawMutex,
         abstime: &Clock,
-    ) -> ZResult {
+    ) -> Waited {
         let rc = cond_wait_until(cv, m, abstime);
         if rc == libc::ETIMEDOUT {
-            return Z_ETIMEDOUT;
+            return Waited::Deadline;
         }
-        sys(rc)
+        match sys(rc) {
+            Ok(()) => Waited::Woken,
+            Err(Refused) => Waited::Refused,
+        }
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -643,7 +643,7 @@ mod threads {
         attr: *mut TaskAttr,
         fun: extern "C" fn(*mut c_void) -> *mut c_void,
         arg: *mut c_void,
-    ) -> ZResult {
+    ) -> Done {
         sys(libc::pthread_create(task, attr, fun, arg))
     }
 
@@ -651,7 +651,7 @@ mod threads {
     ///
     /// # Safety
     /// `handle` must be a task `task_spawn` started and nothing has joined or detached.
-    pub unsafe fn task_join(handle: RawTask) -> ZResult {
+    pub unsafe fn task_join(handle: RawTask) -> Done {
         sys(libc::pthread_join(handle, core::ptr::null_mut()))
     }
 
@@ -659,7 +659,7 @@ mod threads {
     ///
     /// # Safety
     /// As `task_join`.
-    pub unsafe fn task_detach(handle: RawTask) -> ZResult {
+    pub unsafe fn task_detach(handle: RawTask) -> Done {
         sys(libc::pthread_detach(handle))
     }
 }
