@@ -138,7 +138,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (Some((kind, name)), Some(mut held)) = (said, self.live()) else {
             return;
         };
-        let core = &mut *held.0;
+        let core = &mut held.0;
         let keyexpr = match put.named {
             PutNamed::Given { keyexpr, .. } => Some(keyexpr),
             PutNamed::Row(filter) => row_of(filter)

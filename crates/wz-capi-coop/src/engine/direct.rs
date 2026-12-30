@@ -1407,6 +1407,9 @@ fn answer_awaited<
             notes.owe_newcomers();
         }
     }
+    // Such a build keeps no rest of an answer.
+    #[cfg(not(feature = "interest-answer"))]
+    let _ = reads;
 }
 
 /// The walk of the query `rid` of a face of `generation` at place `at` owes its Final, of `qos`

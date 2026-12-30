@@ -510,6 +510,7 @@ fn a_peer_that_speaks_without_pause_and_reads_late_loses_no_put_to_the_close() {
 /// that dialled it from `at` and does with its socket as zenoh-pico's does
 /// ([`Sim::keeps_its_socket`]): that peer has its turn in each wait from `reads_at_ms` on, behind
 /// `reads`.
+#[cfg(feature = "query")]
 fn closed_beside_a_kept_socket(
     sim: &Sim,
     engine: &EngineHold<IpEngine>,
