@@ -1670,18 +1670,20 @@ fn a_querier_get_before_the_steps_opened_the_links_is_told_as_a_get_is() {
     }
 }
 
-/// A session whose document has a datagram link's fragments paced (`datagram-fragment-pacing`) opens
-/// where it states both numbers they are paced by, and is refused as an invalid value where it leaves
-/// either at 0, which states none; a build whose links pace nothing refuses the policy whatever is
-/// stated. Turned red by an open that takes the policy and paces nothing under it.
+/// A session whose document has a datagram link's fragments paced (`datagram-fragment-pacing`) is
+/// refused as one the library cannot serve, whether or not it states the two numbers they would be
+/// paced by: the library sends only from the slots its links lend, so a sender that found a paced
+/// ring full would have no batch kept to send at the due (`wz_capi_coop::PacingRefused::LendOnly`).
+/// The CONTROL is the same document with the policy off, which reads neither number. Turned red by an
+/// open that takes the policy and paces nothing under it.
 #[cfg(all(
     feature = "config-policy",
     feature = "config-document",
     feature = "config-limits"
 ))]
 #[test]
-fn a_document_that_paces_fragments_by_no_number_is_refused_at_the_open() {
-    use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_CONFIG_INVALID_VALUE};
+fn a_document_that_paces_fragments_is_refused_at_the_open() {
+    use crate::result::ZEXT_ERR_UNSUPPORTED;
     let answered = |pacing: &str, burst: u32, gap_us: u32| {
         let world = World::new();
         let listening = world.listening();
@@ -1711,12 +1713,14 @@ fn a_document_that_paces_fragments_by_no_number_is_refused_at_the_open() {
             }
         }
     };
-    let paces = cfg!(feature = "multicast-send-hold");
-    let under = |code| if paces { code } else { ZEXT_ERR_UNSUPPORTED };
-    assert_eq!(answered("on", 4, 1_000), under(Z_OK));
-    assert_eq!(answered("on", 0, 1_000), under(Z_ERR_CONFIG_INVALID_VALUE));
-    assert_eq!(answered("on", 4, 0), under(Z_ERR_CONFIG_INVALID_VALUE));
-    assert_eq!(answered("off", 0, 0), Z_OK, "CONTROL");
+    for (burst, gap_us) in [(4, 1_000), (0, 1_000), (4, 0)] {
+        assert_eq!(
+            answered("on", burst, gap_us),
+            ZEXT_ERR_UNSUPPORTED,
+            "{burst} at once, {gap_us} us apart"
+        );
+        assert_eq!(answered("off", burst, gap_us), Z_OK, "CONTROL");
+    }
 }
 
 /// The waits of a write to a peer that reads nothing, against the build's and the document's: a

@@ -8155,9 +8155,11 @@ pub(crate) mod open_ahead_tests {
         read(&[PEER, LISTENS], 0, true);
     }
 
-    /// A session of limits of its own is read apart where they size its block, and into the block
-    /// taken ahead where they only bound what its tables admit or size nothing. Turned red by an open
-    /// that refuses the first or reads it twice, or by a limit that sizes no table and moves the block.
+    /// A session of limits of its own is read apart where they size its block, a count of a table's
+    /// rows as much as the bytes of its keys, and into the block taken ahead where they size nothing:
+    /// a bound asked as an entity is served (`QUERIER_MAX_PENDING_QUERIES`) or a wait. Turned red by
+    /// an open that refuses the first or reads it twice, or by a limit that sizes no table and moves
+    /// the block.
     #[cfg(all(feature = "link-tcp", feature = "config-limits"))]
     #[test]
     fn a_session_of_limits_of_its_own_is_read_apart_where_they_size_its_block() {
@@ -8165,7 +8167,11 @@ pub(crate) mod open_ahead_tests {
         const DIALS: (u8, &str) = (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447");
         let of_limits = |limits| placed(&[DIALS, (LIMITS, limits)]);
         assert_eq!(of_limits("PICO_SOCKET_TIMEOUT_MS=0"), (None, vec![true]));
-        assert_eq!(of_limits("MAX_SUBSCRIPTIONS=1"), (None, vec![true]));
+        assert_eq!(
+            of_limits("QUERIER_MAX_PENDING_QUERIES=1"),
+            (None, vec![true])
+        );
+        assert_eq!(of_limits("MAX_SUBSCRIPTIONS=1"), (None, vec![false]));
         let keys = alloc::format!("KEY_ARENA_BYTES={}", opening_limits().key_arena_bytes() / 2);
         assert_eq!(of_limits(&keys), (None, vec![false]), "{keys}");
     }
@@ -9666,8 +9672,9 @@ const fn handshake_code(how: wz_session_core::transport_refusal::HandshakeLoss) 
 /// What `z_open` answers for an endpoint the open came to no link on, by why: one table of the
 /// refusals pico's open answers apart, every other a failed transport, whichever endpoint it was
 /// (one to dial, to listen on, or a group to join), as pico's code names the error, not the
-/// locator. Handed the refusal where it lies, and read in [`coop_open_refusal`]'s frame alone.
-fn endpoint_code(why: &wz_capi_coop::Refusal) -> ZResult {
+/// locator. Handed the refusal where it lies, and read in [`coop_open_refusal`]'s frame and by the
+/// door that tells of an open it does not make (`crate::device_requires`).
+pub(crate) fn endpoint_code(why: &wz_capi_coop::Refusal) -> ZResult {
     use wz_capi_coop::Refusal;
     use wz_session_core::transport_refusal::LinkOpenError;
     match *why {
