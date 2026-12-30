@@ -242,7 +242,7 @@ fn a_pico_member_reads_two_members_that_number_alike_as_one() {
 /// session before by their ids, and lets go of none at its lease
 /// (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
 /// `_z_interest_peer_disconnected(s, &peer->common);`). It holds the new one beside the old, and
-/// ends the new one alone. Turned red by a session that counts from the place its zid gives it,
+/// ends the new one alone. Turned red by a session that counts from the place its zid alone gives,
 /// which is the one before's (`wz_session_core::wire_id::RequestNames::entities_from`). Run under
 /// each seed of `SEEDS`.
 #[test]

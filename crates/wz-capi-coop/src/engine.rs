@@ -19141,10 +19141,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // every member declared in one table, by the id alone
         // (`vendor/zenoh-pico/src/session/liveliness.c` @
         // `ret = _z_keyexpr_equals(pkeyexpr, &ke) ? _Z_RES_OK : _Z_ERR_KEYEXPR_NOT_MATCH;`), so the
-        // members' ids are to be apart. A session of links alone counts from 1.
+        // members' ids are to be apart, and those of a node that opens again under its zid from the
+        // ones it gave before. A source that gives nothing leaves the place the zid's alone. A
+        // session of links alone counts from 1.
         #[cfg(feature = "group")]
-        let entities_from = (!endpoints.groups.is_empty())
-            .then(|| wz_session_core::wire_id::RequestNames::entities_from(wire.as_slice()));
+        let entities_from = (!endpoints.groups.is_empty()).then(|| {
+            let drawn = entropy.try_next_u64().map_or(0, |drawn| drawn as u32);
+            wz_session_core::wire_id::RequestNames::entities_from(wire.as_slice(), drawn)
+        });
         // The keys every group's index of its members hashes under, drawn once of the session's
         // one source, after its zid, where the groups' tables keep an index; a build whose tables
         // keep none draws nothing for them and opens as it did before they had keys.

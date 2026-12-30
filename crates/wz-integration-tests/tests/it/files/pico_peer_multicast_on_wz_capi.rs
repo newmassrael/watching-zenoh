@@ -383,7 +383,7 @@ const PULLED_WITH_ASKED: &str = "Interest(1, [current,future,keyexprs,subscriber
 
 /// `declarations` with each entity and Interest numbered from `first` in place of the least id
 /// among them. Those ids are of one count, which a session of zenoh-pico starts at 1 and a session
-/// of wz that joins a group at a place its zid gives it, as a zenoh-pico member keeps what every
+/// of wz that joins a group at a place of its own, as a zenoh-pico member keeps what every
 /// member declared in one table by the id alone (`vendor/zenoh-pico/src/session/liveliness.c` @
 /// `ret = _z_keyexpr_equals(pkeyexpr, &ke) ? _Z_RES_OK : _Z_ERR_KEYEXPR_NOT_MATCH;`). A keyexpr's
 /// id is of a table of its own and stands as it is.
