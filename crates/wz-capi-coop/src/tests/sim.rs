@@ -538,6 +538,8 @@ struct GroupSends {
     refuses: bool,
     /// The bytes of the longest datagram a full one still takes.
     fits: usize,
+    /// The host the socket is on.
+    from: IpAddr,
 }
 
 /// The network's state: the datagrams waiting at each bound end, the handle each end is waited
@@ -3989,6 +3991,7 @@ impl<const RESOLVES: bool> WorldSocket<RESOLVES> {
                 group,
                 refuses,
                 fits: 0,
+                from: self.local.ip(),
             };
             state.senders.insert(self.id, sends);
         });
@@ -7586,7 +7589,7 @@ impl Sim {
         let mut state = self.net.state();
         let senders = state.senders.values_mut();
         senders
-            .filter(|sender| sender.group == group)
+            .filter(|sender| sender.group == group && sender.from == SESSION_HOST)
             .for_each(|sender| (sender.refuses, sender.fits) = (true, fits));
     }
 

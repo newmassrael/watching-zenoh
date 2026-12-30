@@ -8,7 +8,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 
-use wz_capi_port::{FanoutError, ListenerAsk, SessionDrive, SubscriberSink, WireKey};
+use wz_capi_port::{FanoutError, ListenerAsk, PeerLists, SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::sink::SampleRef;
@@ -16,7 +16,7 @@ use wz_session_core::WhatAmI;
 
 use super::{answer_on, answer_with, filling_member_of, CLOSE_WAIT, DROP_WAIT};
 use crate::tests::sim::{each_seed, Sim, StandIn, SESSION_HOST};
-use crate::tests::world_group::{MemberEngine, GROUP_AT};
+use crate::tests::world_group::{open_member_under, MemberEngine, GROUP_AT};
 use crate::tests::Stated;
 use crate::EngineHold;
 
@@ -96,7 +96,16 @@ impl Scene {
             From::Thread => {
                 // The threads that step the session go on beside the wait.
                 #[cfg(feature = "threads")]
-                let _steps = self.sim.beside(&self.member);
+                let _steps = {
+                    let member = self.member.clone();
+                    self.sim.beside_stepping(
+                        &self.member,
+                        std::rc::Rc::new(move || {
+                            let _ = member.path_lease_turn(0);
+                            let _ = member.read_as_its_own(0);
+                        }),
+                    )
+                };
                 self.put(CongestionControl::Block)
             }
             From::Step => {
@@ -170,6 +179,31 @@ fn no_step_of_the_session_holds_a_blocking_put_past_its_limit() {
                         config.groups[0].profile.join_interval_ms = join_ms;
                         config.groups[0].profile.lease_ms = lease_ms;
                     });
+                    let mate = open_member_under(
+                        &scene.sim,
+                        IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9)),
+                        0xb7,
+                        |config| {
+                            config.groups[0].profile.join_interval_ms = join_ms;
+                            config.groups[0].profile.lease_ms = lease_ms;
+                        },
+                        |_| {},
+                    );
+                    let sink = SubscriberSink::shared(|_: &SampleRef<'_>| {});
+                    mate.declare_entity_on_wire(
+                        "demo/group/full",
+                        WireKey::literal(),
+                        None,
+                        ListenerAsk::subscriber(Locality::Any, sink),
+                    )
+                    .expect("the mate declares its subscriber");
+                    let _mate = scene.sim.beside(&mate);
+                    scene
+                        .sim
+                        .reads_until(&scene.member, "the mate to be a member", || {
+                            scene.member.group_member_zids().len() == 1
+                        });
+                    scene.sim.reads_for_itself(true);
                     if link {
                         scene.fill_links();
                         for _ in 0..kept {
@@ -179,7 +213,14 @@ fn no_step_of_the_session_holds_a_blocking_put_past_its_limit() {
                     if let Some(fits) = group {
                         scene.sim.fill_group_refusing(GROUP_AT, fits, FULL_US);
                     }
+                    let before = scene.sim.sent_to_group(GROUP_AT);
                     let (sent, took) = scene.put_from(from);
+                    let joined = scene.sim.sent_to_group(GROUP_AT) - before;
+                    if from == From::Thread && !link && group.is_some() {
+                        eprintln!(
+                            "PROBE {limit_us} {join_ms} {group:?}: took {took}, sent {joined}"
+                        );
+                    }
                     let due = if from == From::Thread { limit_us } else { 0 };
                     if sent.is_ok() || !(due..=due + LOOK_US).contains(&took) {
                         red.push(format!(
