@@ -690,6 +690,38 @@ fn a_filter_that_finds_no_id_left_gives_its_row_back() {
     });
 }
 
+/// A node that opens again under the zid its config states numbers what it declares apart from what it
+/// declared before, so a peer that names an entity by the two takes neither for the other; one whose
+/// zid the opening drew, which no session had, numbers it from 1, as zenoh-pico does. Turned red by a
+/// session that counts from 1 under a zid it was given (`counts_apart`).
+#[cfg(any(feature = "group", feature = "advanced"))]
+#[test]
+fn a_node_that_opens_again_under_its_own_zid_numbers_its_entities_apart() {
+    /// More ids than an open and the first Interests of a session take.
+    const EARLY: u32 = 16;
+    each_seed(|seed| {
+        let first_id = |drawn_of: u64, zid| {
+            let sim = Sim::new(drawn_of);
+            let _router = sim.stand_in(CatchAll::None);
+            let mut config = sim.config();
+            config.zid = zid;
+            let engine = sim.open(config);
+            let row = declare_subscriber(&engine, "demo/n/1", &Arc::new(AtomicUsize::new(0)))
+                .expect("a row for the subscriber");
+            engine.entity_id_of(row).expect("the row stands")
+        };
+        let own = super::config_zid(0xa1);
+        let (first, again) = (first_id(seed, own), first_id(!seed, own));
+        assert!(first.abs_diff(again) > EARLY, "{first} and {again}");
+        assert!(first > EARLY && again > EARLY, "{first} and {again}");
+        let drawn = first_id(seed, None);
+        assert!(
+            (1..EARLY).contains(&drawn),
+            "{drawn}: a zid the opening drew"
+        );
+    });
+}
+
 /// A subscriber that finds no entity id left is refused for it, its sink let go of with the
 /// refusal and no row taken, so with ids again it is declared. Turned red by a refusal that keeps
 /// the sink, or answers it as a closed session's.
