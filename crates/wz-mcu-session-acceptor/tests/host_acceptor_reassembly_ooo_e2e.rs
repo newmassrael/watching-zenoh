@@ -13,8 +13,8 @@
 //! when the gap is seen — surfaced as
 //! `IterationEvent::ReassemblyDropped(OutOfOrder)`. This is the ingest-abort
 //! half of the reassembly path: `host_acceptor_reassembly_e2e` proves
-//! completion, `host_acceptor_reassembly_timeout_e2e` proves the deadline
-//! sweep, and this proves a malformed stream is dropped (not dispatched).
+//! completion, `host_acceptor_reassembly_timeout_e2e` that a stalled sender's
+//! chain completes, and this proves a malformed stream is dropped (not dispatched).
 //!
 //! No advancing clock is needed (the abort fires immediately on the second
 //! fragment, not on a deadline), so a frozen clock keeps the run

@@ -2,30 +2,17 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #![cfg(all(feature = "reassembly", not(feature = "fixed-memory")))]
 
-//! Stage 5 (reassembly axis) — host integration of the MCU acceptor session
-//! e2e driving a STALLED fragment chain to a DEADLINE TIMEOUT.
+//! Stage 5 (reassembly axis): the acceptor session rejoins a message whose sender stalled
+//! between two of its fragments for longer than any reassembly window.
 //!
-//! Same handshake topology as `host_acceptor_reassembly_e2e`, but post-
-//! `Established` the reactive peer sends ONLY the first fragment of a
-//! `T_MID_FRAGMENT` chain (`more=1`) and never the continuation. The acceptor
-//! arms a `ReassemblyDispatcher` slot; this test then advances a controllable
-//! clock past the chain's `reassembly_timeout_ms` (500ms) deadline, so the
-//! per-iteration sweep of the cooperative drive loop (`OwnedPump`) evicts the chain and
-//! raises `IterationEvent::ReassemblyTimeout` — the timeout-eviction half of
-//! the reassembly path that `host_acceptor_reassembly_e2e` (a chain that
-//! COMPLETES before any deadline) structurally cannot exercise.
+//! The handshake is `host_acceptor_reassembly_e2e`'s. The reactive peer then sends the first
+//! fragment of a chain, the test's clock moves on as the acceptor reads it, a whole iteration of
+//! the acceptor's loop passes at the moved clock, and the last fragment follows. A reliable
+//! fragment's sender was answered that its message left, so no time of the receiver's own ends the
+//! chain: its last fragment, a gap in its sequence, its sender's stop or the link's end does.
 //!
-//! This closes the R311iv carry: the sweep was wired + unit-tested
-//! (`sweep_times_out_expired_chains_only`) but never driven end-to-end,
-//! because the completion e2e uses a frozen clock so no deadline fires. The
-//! advancing clock that path needs lives ENTIRELY in this test (a tiny
-//! `AdvancingClock` + the `run_acceptor_e2e` fragment hook), so the shared
-//! harness and the deploy QEMU binary keep a pristine, advance-free clock
-//! path — the advancing-clock concern does not leak into production code.
-//!
-//! A SEPARATE test binary (lwIP NO_SYS=1 is a process-global single-init
-//! resource; each cargo integration-test file is its own process). Mirrors
-//! the per-file split of `host_acceptor_e2e` / `host_acceptor_reassembly_e2e`.
+//! The clock that moves lives in this file alone, so the shared harness and the QEMU images keep a
+//! clock nothing moves. A test binary of its own: lwIP's NO_SYS=1 init is once a process.
 
 use wz_test_panics as _;
 
@@ -33,85 +20,53 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use wz_mcu_session_acceptor::{
-    run_acceptor_e2e, AcceptorE2eOutcome, ClockSource, DataMode, FixtureEntropy,
+    run_acceptor_e2e, AcceptorE2eOutcome, ClockSource, DataMode, FixtureEntropy, LEASE_MS,
 };
 
-/// Milliseconds the clock jumps once the lone fragment is ingested, to cross
-/// the chain's `reassembly_timeout_ms` (500ms) deadline so the next sweep
-/// evicts it. Chosen in the window `reassembly_timeout_ms (500) < JUMP <
-/// lease (10_000)` so the sweep fires but the Established lease deadline does
-/// NOT — isolating the reassembly-timeout path. The handshake itself ran at
-/// offset 0, safely inside the 1_000ms `accepting_inactivity_ms` bound.
-const STALL_JUMP_MS: u32 = 2_000;
+/// How long the sender stalls, in milliseconds: past the pools' reassembly window
+/// (`reassembly_timeout_ms`, 500) and inside the session's lease, which ends no session here.
+const STALL_MS: u32 = 2_000;
 
-/// A host clock the test advances by writing a shared millisecond offset.
-/// `now_us` is `offset_ms * 1000` (the base epoch is 0). `Arc<AtomicU32>`
-/// because [`ClockSource`] is `Send + Sync`. The test holds a clone of the
-/// offset handle and bumps it from the fragment hook AFTER the chain is
-/// armed, so the arm lands at the pre-bump time and the next sweep evicts.
+const _: () = assert!(STALL_MS < LEASE_MS);
+
+/// A clock at the millisecond its test last wrote.
 #[derive(Clone, Default)]
-struct AdvancingClock {
-    offset_ms: Arc<AtomicU32>,
+struct MovedClock {
+    at_ms: Arc<AtomicU32>,
 }
 
-impl ClockSource for AdvancingClock {
+impl ClockSource for MovedClock {
     fn now_us(&self) -> u64 {
-        u64::from(self.offset_ms.load(Ordering::Relaxed)).saturating_mul(1000)
+        u64::from(self.at_ms.load(Ordering::Relaxed)).saturating_mul(1000)
     }
 }
 
+/// A message whose last fragment comes past the reassembly window is delivered whole, and no
+/// chain is ended by time or dropped. CONTROL: the clock did move while the chain was open. Turned
+/// red by a session whose receive ends an open reliable chain at a deadline.
 #[test]
-fn acceptor_evicts_stalled_fragment_chain_on_deadline_over_lwip() {
-    let offset_ms = Arc::new(AtomicU32::new(0));
-    let clock = AdvancingClock {
-        offset_ms: offset_ms.clone(),
-    };
-
-    // The fragment hook fires when the acceptor dispatches the lone fragment,
-    // BEFORE the ingest arms the chain (the arm reads the pre-bump now_ms).
-    // Bump once: the next loop iteration's sweep then sees now_ms past the
-    // chain deadline and evicts it.
-    let mut armed = false;
-    let on_fragment = move || {
-        if !armed {
-            offset_ms.store(STALL_JUMP_MS, Ordering::Relaxed);
-            armed = true;
-        }
-    };
-
+fn a_chain_whose_sender_stalled_past_the_window_is_rejoined_over_lwip() {
+    let clock = MovedClock::default();
+    let at_ms = Arc::clone(&clock.at_ms);
     let report = run_acceptor_e2e(
         clock,
         FixtureEntropy,
         DataMode::FragmentChainStalled,
-        on_fragment,
+        || at_ms.store(STALL_MS, Ordering::Relaxed),
     );
     assert_eq!(
-        report.outcome,
-        AcceptorE2eOutcome::ReassemblyTimedOut,
-        "acceptor must reach Established (cookie round-trip), arm a reassembly \
-         chain from the lone first fragment, then EVICT it when the advancing \
-         clock crosses the reassembly_timeout_ms deadline (sweep -> \
-         ReassemblyTimeout) — NOT dispatch a FramePayload; report = {report:#?}"
-    );
-    assert!(
-        report.reassembly_timed_out >= 1,
-        "the deadline sweep must have evicted at least one chain (the stalled \
-         FRAG_SN_0 chain); report = {report:#?}"
-    );
-    assert!(
-        report.peer_frame_sent,
-        "the peer must have sent the lone first fragment that armed the chain; \
-         report = {report:#?}"
+        at_ms.load(Ordering::Relaxed),
+        STALL_MS,
+        "CONTROL: the first fragment was read; {report:#?}"
     );
     assert_eq!(
-        report.frame_payload, 0,
-        "no reassembled FramePayload surfaced — the lone fragment dispatches as \
-         a `Fragment` outcome (which arms the chain) and the chain timed out \
-         before any completion; report = {report:#?}"
+        (report.reassembly_timed_out, report.reassembly_dropped),
+        (0, 0),
+        "(chains ended by time, chains dropped); {report:#?}"
     );
     assert_eq!(
-        report.data_dispatch_msg_count, 0,
-        "no message was dispatched — the chain timed out before completion; \
-         report = {report:#?}"
+        (report.outcome, report.data_dispatch_msg_count),
+        (AcceptorE2eOutcome::EstablishedAndDispatched, 1),
+        "(verdict, records of the rejoined message); {report:#?}"
     );
 }
