@@ -2550,6 +2550,63 @@ mod lent_tests {
         assert!(held[1] > OWN_ROWS, "{held:?}");
     }
 
+    /// A member of a group that declares all it can of a kind leaves some of the rows the peers share,
+    /// so another that declares after it is kept what it says, in the group's one table and beside a
+    /// link. Turned red by a table whose members are lent rows as one peer (`RawRows::past_of_one`): the
+    /// second is refused its first.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "declare-subscriber",
+        feature = "peer-row-pools"
+    ))]
+    #[test]
+    fn a_member_that_declares_all_it_can_leaves_shared_rows_to_the_next() {
+        use crate::row_pool::OWN_ROWS;
+        use crate::wire_id::sender_entity_id;
+
+        const SHARED: usize = 90;
+        if caps::MAX_REMOTE_DECLS <= OWN_ROWS + SHARED {
+            // A table's own bound refuses before the pool does.
+            return;
+        }
+        let keys = keys(65_536);
+        let rows = PeerPoolRows {
+            aliases: 1,
+            shared_aliases: 0,
+            remote_decls: 2 * OWN_ROWS,
+            shared_decls: SHARED,
+            interests: 1,
+            shared_interests: 0,
+        };
+        lend_peer_pools(
+            &mut arena(rows.arena_bytes().expect("small pools")),
+            keys,
+            rows,
+        )
+        .expect("the arena is the pools' span");
+        let mut faces = faces_sharing(2, keys);
+        let group = &mut faces[0];
+        let mut table = RemoteSubscribers::default();
+        let mut declare_all = |member: u64| {
+            let held = group.remote_subscribers().declared_count();
+            let refused = group.remote_subscribers().refusals();
+            for id in 1.. {
+                let id = sender_entity_id(member, id);
+                declare_subscriber(&mut table, group, id, &std::format!("demo/{id}"));
+                if group.remote_subscribers().refusals() != refused {
+                    break;
+                }
+            }
+            group.remote_subscribers().declared_count() - held
+        };
+        assert_eq!(
+            [1, 2].map(&mut declare_all),
+            [OWN_ROWS + 80, 10],
+            "eight times the ten left, and those"
+        );
+    }
+
     /// Each place of the directory is lent the rows of its own count, a place the build keeps no
     /// kind of none, and an arena a span short of the plan refuses the lend. Turned red by a place
     /// read with another place's count, or by a shape the build keeps left out of the plan.
