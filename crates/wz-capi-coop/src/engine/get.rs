@@ -171,7 +171,8 @@ pub(crate) type TakenGet<Abi> =
 
 /// Hand an ended get what it held, then that it was cut short, through `callback`, which its row
 /// left, as the fate it was taken with lets it, which no one writes after: nothing for a get its end
-/// stopped.
+/// stopped, and no word of the cut for an owner's, which is told its end (`outcome_of`) and reads an
+/// error as its answerer's.
 pub(crate) fn hand_ended<Abi: EngineCallbacks>(
     taken: &TakenGet<Abi>,
     callback: &super::GetLatched<Abi>,
@@ -183,7 +184,8 @@ pub(crate) fn hand_ended<Abi: EngineCallbacks>(
     // SAFETY: the tables stand and keep their rows apart from themselves (`ROWS_STAY_APART`),
     // and the rows of the chain are lent to this walk alone.
     unsafe { taken.held.each(|reply| hand(&reply.record(rid))) };
-    if let Some(reply) = taken.cut_reply(rid) {
+    let told = callback.reply.owned_context().is_none();
+    if let Some(reply) = taken.cut_reply(rid).filter(|_| told) {
         hand(&reply);
     }
 }
