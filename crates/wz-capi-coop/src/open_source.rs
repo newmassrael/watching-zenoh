@@ -247,7 +247,7 @@ impl OpenEndpoints<'_> {
             found.is_none()
         });
         for join in self.groups {
-            wz_session_core::group_locator::tell_unread_keys(join.endpoint);
+            wz_session_core::group_locator::tell_unread_keys(join.endpoint, false);
         }
         JudgedTexts(first)
     }
