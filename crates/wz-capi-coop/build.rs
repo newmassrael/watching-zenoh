@@ -252,6 +252,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_request_places)");
     println!("cargo:rustc-check-cfg=cfg(wz_request_planned)");
     println!("cargo:rustc-check-cfg=cfg(wz_issue_waits)");
+    println!("cargo:rustc-check-cfg=cfg(wz_request_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_dial_wire)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_passes_over)");
@@ -448,14 +449,11 @@ fn main() {
             println!("cargo:rustc-cfg=wz_leaves_declares");
         }
     }
-    // The one thread that reads the links hands their answers too: a step of a link whose get's call
-    // took long ends there, and the other links are read (`src/engine/direct.rs`, `CALLS_US`).
-    println!("cargo:rustc-check-cfg=cfg(wz_long_calls_end_step)");
-    if !threads
-        && set("CARGO_FEATURE_QUERY")
-        && (set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP"))
-    {
-        println!("cargo:rustc-cfg=wz_long_calls_end_step");
+    // A step of a row may end between two of the records it hands: for a call that took long, where
+    // the session has other rows, and for what waits for a call of a get (`StepCalls`).
+    println!("cargo:rustc-check-cfg=cfg(wz_step_ends)");
+    if takes_faces || (threads && set("CARGO_FEATURE_QUERY")) {
+        println!("cargo:rustc-cfg=wz_step_ends");
     }
     // A face's send place is a lock another thread may hold with nothing of the session held, so
     // a holder of the session's lock only tries it and a placing takes it before that lock. In
@@ -720,6 +718,11 @@ fn main() {
     let request_planned = queries && dial_alone && plans && !in_place;
     if ((request_passes || request_after_take) && !in_place) || request_planned {
         println!("cargo:rustc-cfg=wz_issue_waits");
+    }
+    // Such an issue waits by passes with nothing held, within the get's own deadline too
+    // (`SendWait::ends_by`): not one whose request is a plan's, nor one that waits on its one link.
+    if (request_passes || request_after_take) && !in_place && !one_link {
+        println!("cargo:rustc-cfg=wz_request_waits");
     }
     if request_planned {
         println!("cargo:rustc-cfg=wz_request_planned");

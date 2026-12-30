@@ -39,9 +39,6 @@ pub(super) struct StepAnswers<Abi: EngineCallbacks> {
     pub(super) taken: Option<registry::Reserved<Abi>>,
     /// Whether that is the call of its get.
     calls: bool,
-    /// Whether the step reads no more, of any kind: a call it made is over for which something waits,
-    /// which is handed before what the link brings next, or which took long (`CALLS_US`).
-    pub(super) ends_step: bool,
     /// Whether the step left an answer, the link marked.
     left: bool,
 }
@@ -50,7 +47,6 @@ impl<Abi: EngineCallbacks> StepAnswers<Abi> {
     pub(super) const NONE: Self = Self {
         taken: None,
         calls: false,
-        ends_step: false,
         left: false,
     };
 }
@@ -207,7 +203,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The answer read last, a Response or a Declare made for an Interest, was handed; or it needed
     /// nothing of what was taken for it, as the Final of a snapshot and one its get refused, which is let
-    /// go of here. After a call, the step is judged ([`StepAnswers::ends_step`]).
+    /// go of here. A call for which something waits ends the step ([`StepCalls`]): that is handed before
+    /// what the link brings next.
     #[inline(always)]
     pub(super) fn answer_handed(&mut self) {
         self.let_go_answer();
@@ -221,11 +218,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let engine = self.engine;
         let answers = &mut *self.records.answers;
         answers.calls = false;
-        answers.ends_step |= engine.waits_owed.load(Ordering::Acquire);
-        // The dial role's one link has no other beside it to wait for its step.
-        #[cfg(any(feature = "listen", feature = "group"))]
-        {
-            answers.ends_step |= engine.due.now_us().saturating_sub(self.read_us) >= CALLS_US;
+        if engine.waits_owed.load(Ordering::Acquire) {
+            self.calls.end();
         }
     }
 }
@@ -418,7 +412,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let answers = &mut records.answers;
         self.let_go_unused(&mut answers.taken);
-        answers.ends_step = false;
         core::mem::take(&mut answers.left)
     }
 

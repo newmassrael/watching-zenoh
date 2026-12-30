@@ -379,6 +379,12 @@ impl Script {
         self.end_leg(get, leg);
     }
 
+    /// End leg `leg` of get `get`, its last, as its Final does after a message of the node was lost.
+    fn hole_leg(&self, get: usize, leg: usize) {
+        self.calling(get, leg).note_end(GetOutcome::Holed);
+        self.end_leg(get, leg);
+    }
+
     /// End leg `leg` of get `get`, its last, as a node its link had no room to ask does once that
     /// has some.
     fn leave_unasked(&self, get: usize, leg: usize) {
@@ -6672,6 +6678,215 @@ fn a_history_that_goes_on_whole_is_asked_for_once() {
     }
 }
 
+/// A history of small samples of no number that is many times its hold-back is asked for once and
+/// comes whole, a long sample at its end, whichever publishers of the node hold it on one key, and what
+/// a cut one brings twice is handed on once. What each answer costs does not grow with how many came
+/// before it. Turned red by a history asked for again while an answer brings but a few of what is
+/// missing, or by a search of a note for each sample handed on.
+#[test]
+fn a_long_history_of_small_samples_costs_as_much_as_it_is_long() {
+    /// How many gets asked for `many` samples of each of `publishers`, how many blocks of notes were
+    /// read, and what was handed on; its link `cut` half way through the first, or the last `live` of
+    /// them of each heard live before it began.
+    fn heard(publishers: u32, many: u32, live: u32, cut: bool) -> (usize, usize, Vec<u32>) {
+        let brought = |publisher: u32, nth: u32| {
+            let at = nth * publishers + publisher;
+            let long = if nth + 1 == many { 1_000 } else { 16 };
+            let mut bytes = vec![0u8; long];
+            bytes[..4].copy_from_slice(&at.to_le_bytes());
+            let mut reply = reply(0, 0);
+            if let InboundReplyBody::Put {
+                payload,
+                source_info,
+                timestamp,
+                ..
+            } = &mut reply.body
+            {
+                *payload = RxBytes::from(bytes);
+                *source_info = None;
+                *timestamp = Some(TimestampHint::new(u64::from(at) + 1, &[0x02]).unwrap());
+            }
+            reply.responder = Some((vec![0x02], publisher + 1));
+            reply
+        };
+        let given = AtomicU64::new(0);
+        let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+        let mut words = Vec::new();
+        let script = Script::new(1);
+        let lent = lent_core_over(
+            &mut core,
+            &mut words,
+            64 * 1024,
+            crate::advanced_cache::Overflow::EvictOldest,
+            &given,
+        );
+        let delivered: Arc<Mutex<Vec<u32>>> = Arc::default();
+        let into = Arc::clone(&delivered);
+        let mut place = core::mem::MaybeUninit::uninit();
+        let subscriber = EngineSubscriber::declare_in(
+            &mut place,
+            &engine(&script),
+            "demo/data",
+            &AdvancedSubscriberOptions::new().with_history(HistoryConfig::new()),
+            &Literal,
+            Callbacks {
+                on_sample: OnSample::boxed(Box::new(move |s: Delivery<'_>| {
+                    s.with_view(|view| {
+                        let at = view.payload.first_chunk::<4>().expect("four bytes");
+                        into.lock().unwrap().push(u32::from_le_bytes(*at));
+                    });
+                })),
+                scope: None,
+            },
+            lent,
+        );
+        assert!(subscriber.is_ok());
+        for nth in many - live..many {
+            for publisher in 0..publishers {
+                let brought = brought(publisher, nth);
+                let InboundReplyBody::Put {
+                    payload, timestamp, ..
+                } = &brought.body
+                else {
+                    unreachable!("a sample");
+                };
+                let mut sample = Sample::new_put("demo/data", payload.to_vec());
+                sample.timestamp = timestamp.clone();
+                script.callback(0)(&sample.record());
+            }
+        }
+        let read_before = super::super::held::NOTES_READ.get();
+        let mut get = 0;
+        while get < script.get_count() && get < 200 {
+            let cut = cut && get == 0;
+            for publisher in 0..publishers {
+                for nth in 0..many {
+                    if !cut || publisher == 0 || nth < many / 2 {
+                        script.reply(get, 0, &brought(publisher, nth));
+                    }
+                }
+            }
+            if cut {
+                script.cut_leg(get, 0);
+                script.came.fetch_add(1, Ordering::SeqCst);
+                tell_room(&script, false);
+            } else {
+                script.answer_leg(get, 0);
+            }
+            get += 1;
+        }
+        let read = super::super::held::NOTES_READ.get() - read_before;
+        let heard = delivered.lock().unwrap().clone();
+        drop(subscriber);
+        // SAFETY: the subscriber declared there, dropped once.
+        unsafe { place.assume_init_drop() };
+        (script.get_count(), read, heard)
+    }
+    let mut wrong = Vec::new();
+    for (publishers, live, cut) in [
+        (1, 0, false),
+        (2, 0, false),
+        (1, 0, true),
+        (2, 0, true),
+        (3, 0, true),
+        (1, 1_000, false),
+        (2, 1_000, false),
+    ] {
+        for many in [2_000, 8_000] {
+            let (gets, read, mut heard) = heard(publishers, many, live, cut);
+            // Live samples there was no room for are asked for again, as many as there is room for a get.
+            let most = 1 + usize::from(cut) + (publishers * live) as usize / 200;
+            let all = publishers * many;
+            let came = heard.len();
+            heard.sort_unstable();
+            heard.dedup();
+            let whole = heard.len() as u32 == all && came == heard.len();
+            if !whole || gets > most || live == 0 && gets != most || read > 8 * came {
+                wrong.push(format!(
+                    "{publishers} of {many}, live {live}, cut {cut}: {gets} gets, {read} blocks read, {came} \
+                     came, {} of {all}",
+                    heard.len()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A full hold-back whose get says nothing for a second, its node gone, hands on all it holds in order
+/// and what is live after it as it comes, with none let go of. What is older and comes yet goes on no
+/// more: it is told as missed by its numbers, and by one history that came short where it has none.
+/// The CONTROL is the sample held before the room is short. Turned red by a sample let go of while
+/// nothing is on its way, by one held after the wait is over, or by an older one dropped with no word.
+#[test]
+fn a_full_hold_back_goes_on_once_nothing_is_on_its_way() {
+    const ROOM: usize = 4;
+    for numbered in [true, false] {
+        let live_of = |v: u8| {
+            let mut live = sample(u32::from(v), v);
+            live.timestamp = Some(TimestampHint::new(u64::from(v), &[0x02]).unwrap());
+            if !numbered {
+                live.source_info = None;
+            }
+            live
+        };
+        let (given, losses) = (AtomicU64::new(0), AtomicU64::new(0));
+        let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
+        let mut words = Vec::new();
+        let script = Script::new(1);
+        let lent = lent_core_over(
+            &mut core,
+            &mut words,
+            bytes_of_records(ROOM, &live_of(0).record()),
+            crate::advanced_cache::Overflow::EvictOldest,
+            &given,
+        );
+        // SAFETY: `losses` outlives the subscriber and every holder of its part, dropped after both.
+        let lent = unsafe { lent.counting_losses_in(core::ptr::NonNull::from(&losses)) };
+        script.time_comes(5_000);
+        let (subscriber, delivered) = asking_history_in(&script, lent);
+        let lost = || losses.load(Ordering::SeqCst);
+        script.time_comes(6_000);
+        script.callback(0)(&live_of(10).record());
+        assert!(delivered.lock().unwrap().is_empty(), "CONTROL: held");
+        for v in 11..=30 {
+            script.callback(0)(&live_of(v).record());
+        }
+        let (all, came) = (
+            (10..=30).collect::<Vec<u8>>(),
+            delivered.lock().unwrap().clone(),
+        );
+        assert_eq!(came, all, "numbered {numbered}");
+        assert_eq!(lost(), u64::from(!numbered), "numbered {numbered}");
+        for v in 7..=12 {
+            let mut old = reply(u32::from(v), v);
+            if let InboundReplyBody::Put {
+                source_info,
+                timestamp,
+                ..
+            } = &mut old.body
+            {
+                *timestamp = Some(TimestampHint::new(u64::from(v), &[0x02]).unwrap());
+                if !numbered {
+                    *source_info = None;
+                }
+            }
+            script.reply(0, 0, &old);
+        }
+        assert_eq!(*delivered.lock().unwrap(), all, "none goes back in time");
+        // 7, 8 and 9 by their numbers, or the history they are of.
+        assert_eq!(lost(), if numbered { 3 } else { 1 });
+        script.callback(0)(&live_of(31).record());
+        assert_eq!(delivered.lock().unwrap().last(), Some(&31), "it goes on");
+        script.answer_leg(0, 0);
+        assert_eq!(delivered.lock().unwrap().len(), all.len() + 1);
+        assert_eq!(lost(), if numbered { 3 } else { 1 });
+        assert_eq!(script.get_count(), 1, "nothing is asked again");
+        drop(subscriber);
+        drop(script);
+    }
+}
+
 /// What a full hold-back let go of a publisher's samples of no number is asked of its node's caches of
 /// such samples again and again, each get asked at the end of the one before, and handed on as the
 /// samples come; one of a node that answers no more, by its time or by its link, hands on what is held
@@ -7612,25 +7827,47 @@ fn a_lost_final_holds_a_first_sample_for_a_silence_and_not_for_the_gets_time() {
 
 /// A source whose own get is answered waits no longer for the get of every publisher's history,
 /// which one idle member's lost end holds out, and that get is asked again after a silence. Turned
-/// red by an answered source that waits for every member (`State::takes_end`), or by a history asked
-/// again by no silence (`State::silent_every`).
+/// red by an answered source that waits for every member (`State::takes_end`), one whose answer may have
+/// a hole too, or by a history asked again by no silence (`State::silent_every`).
 #[test]
 fn an_answered_source_waits_for_no_member_that_is_not_heard_to_the_end() {
+    for ends in [Script::answer_leg, Script::hole_leg] {
+        let script = Script::new(1);
+        let (_subscriber, delivered, _misses) = told_of_silence(&script);
+        script.callback(0)(&sample(5, 15).record());
+        assert!(delivered.lock().unwrap().is_empty(), "CONTROL: held");
+        script.reply(1, 0, &reply(4, 14));
+        ends(&script, 1, 0);
+        assert!(!script.get_over(0), "CONTROL: the history is out");
+        assert_eq!(*delivered.lock().unwrap(), [14, 15]);
+        silence_comes(&script, SILENCE);
+        assert_eq!(keys_asked(&script)[2..], ["demo/data/@adv/**"]);
+        script.answer_leg(2, 0);
+        silence_comes(&script, get_timeout());
+        assert_eq!(script.get_count(), 3, "answered, though the first never is");
+        script.callback(0)(&sample(6, 16).record());
+        assert_eq!(*delivered.lock().unwrap(), [14, 15, 16]);
+    }
+}
+
+/// Where a hole was asked for again, the first answer that may have a hole of its own leaves the need
+/// to the get out beside it, whose answer is waited for. Turned red by such an answer taken for a whole
+/// one (`Attempt::ended`), which gives the hole up.
+#[test]
+fn an_answer_that_may_have_a_hole_leaves_the_need_to_the_other_get() {
     let script = Script::new(1);
-    let (_subscriber, delivered, _misses) = told_of_silence(&script);
-    script.callback(0)(&sample(5, 15).record());
-    assert!(delivered.lock().unwrap().is_empty(), "CONTROL: held");
-    script.reply(1, 0, &reply(4, 14));
-    script.answer_leg(1, 0);
-    assert!(!script.get_over(0), "CONTROL: the history is out");
-    assert_eq!(*delivered.lock().unwrap(), [14, 15]);
+    let (_subscriber, delivered, misses) = told_of_silence(&script);
+    script.answer_leg(0, 0);
+    script.callback(0)(&sample(0, 10).record());
+    script.callback(0)(&sample(2, 12).record());
     silence_comes(&script, SILENCE);
-    assert_eq!(keys_asked(&script)[2..], ["demo/data/@adv/**"]);
+    assert_eq!(script.get_count(), 3, "CONTROL: asked again");
+    script.hole_leg(1, 0);
+    assert_eq!(*delivered.lock().unwrap(), [10], "held for the other");
+    script.reply(2, 0, &reply(1, 11));
     script.answer_leg(2, 0);
-    silence_comes(&script, get_timeout());
-    assert_eq!(script.get_count(), 3, "answered, though the first never is");
-    script.callback(0)(&sample(6, 16).record());
-    assert_eq!(*delivered.lock().unwrap(), [14, 15, 16]);
+    assert_eq!(*delivered.lock().unwrap(), [10, 11, 12]);
+    assert!(misses.lock().unwrap().is_empty());
 }
 
 /// A hole whose query or answer is lost is asked for again by its number after a silence, and what

@@ -96,7 +96,7 @@ use super::plans::{
 #[cfg(any(test, feature = "cache-heap"))]
 use super::state::PendingSpan;
 use super::state::{
-    place_of, rows_of, AskedMore, Delivery, Drain, EverySilent, HoldBack, HoldFrom, HoldIn,
+    place_of, rows_of, AskedMore, Came, Delivery, Drain, EverySilent, HoldBack, HoldFrom, HoldIn,
     HostOut, Miss, OnSample, Owed, RecoveryRequest, RoomWord, Run, SampleMissListener, SourceKey,
     SourceTag, State, BLOCKS, NEED_BITS, OWN_ROWS,
 };
@@ -2527,12 +2527,12 @@ unsafe fn walk_late_publisher<E: SubscriberHost>(
 unsafe fn step_of<E: SubscriberHost>(
     shared: &Shared<E>,
     sample: Delivery<'_>,
-    live: bool,
+    came: Came,
     now: u64,
 ) -> Run {
     loop {
         // SAFETY: the caller's.
-        let mut run = unsafe { decide(shared, |state| state.admit(sample, live, now)) };
+        let mut run = unsafe { decide(shared, |state| state.admit(sample, came, now)) };
         if !run.begins_again() {
             return run;
         }
@@ -3006,7 +3006,7 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
     match entry {
         Entry::Sample(view) => {
             // SAFETY: as above.
-            let mut run = unsafe { step_of(shared, Delivery::of(view), true, now) };
+            let mut run = unsafe { step_of(shared, Delivery::of(view), Came::Live, now) };
             if run.stopped_at_first() {
                 // SAFETY: as above.
                 run = unsafe { admit_first(shared, view, now) };
@@ -3111,8 +3111,12 @@ unsafe fn walk_reply<E: SubscriberHost>(shared: &Shared<E>, reply: &ReplyRef<'_>
     let Some(sample) = super::plans::recovered_record(reply) else {
         return;
     };
+    #[cfg(feature = "advanced-history")]
+    let by = reply.responder.map_or(0, super::held::answerer_of_notes);
+    #[cfg(not(feature = "advanced-history"))]
+    let by = 0;
     // SAFETY: the caller's.
-    let run = unsafe { step_of(shared, Delivery::of(&sample), false, now) };
+    let run = unsafe { step_of(shared, Delivery::of(&sample), Came::Answer(by), now) };
     // SAFETY: the caller's.
     unsafe { hand_run(shared, run, Some(Delivery::of(&sample)), now) };
 }
