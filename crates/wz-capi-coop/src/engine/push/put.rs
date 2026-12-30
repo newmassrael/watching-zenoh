@@ -2425,7 +2425,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// alone can be told of.
     #[cfg(wz_peer_puts_go_on)]
     #[inline(always)]
-    fn past_its_drop(
+    pub(in crate::engine) fn past_its_drop(
         &self,
         droppable: bool,
         sent: Result<usize, FanoutError>,

@@ -114,6 +114,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.comes_back() {
             return self.answered.settle(answered);
         }
+        #[cfg(wz_peer_puts_go_on)]
+        let answered = self.past_its_drop(droppable, answered, || wait.dropped_as_one());
         answered
     }
 
