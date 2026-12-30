@@ -4294,7 +4294,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// otherwise, as a group whose session tells it its entities, or less, is. Written from its
     /// parts by the session core's publication writer, as a link's is, framed with the sequence
     /// number of its channel and written by this call.
-    /// A group whose first JOIN did not leave yet, or whose session ended, is sent nothing. A group whose link was lost, before the put
+    /// A group whose first JOIN did not leave yet, or whose session ended, is sent nothing: one joined
+    /// again answers as its row does (`Session::lost_group`). A group whose link was lost, before the put
     /// or by its send, answers so (`FanoutError::LinkLost`) in a session that tells of a write its
     /// link failed (`SessionLinkActions::fails_unsent`), as zenoh-pico's put answers a send its
     /// link failed (`vendor/zenoh-pico/src/transport/common/tx.c` @
@@ -4586,6 +4587,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// session ended, takes no part, and one whose rules refuse the put none either; one whose link
     /// was lost ends the put before anything of it is sent where the session tells of the loss, and
     /// takes no part in it where it does not, as every put on it is answered ([`Self::publish`]).
+    /// One joined again is asked once its first JOIN left (`Session::group_part`).
     #[cfg(wz_atomic_tx)]
     #[inline(never)]
     pub(super) fn promise_put(
@@ -4736,6 +4738,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// session did not end.
     pub(super) fn is_live(&self) -> bool {
         carries::<C, K>(&self.actions)
+    }
+
+    /// Whether the join's first JOIN is yet to leave, so nothing sent on the group leaves.
+    #[inline(always)]
+    pub(super) fn awaits_first_join(&self) -> bool {
+        !self.is_live() && !self.actions.is_established()
     }
 
     /// Send `send`, what the session's router routes to the group (`CoopHost::group_push`),
