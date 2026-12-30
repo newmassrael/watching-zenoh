@@ -6681,7 +6681,7 @@
 "wz-capi-pico:--test=log_sink:71b6ac6a time-base" = ""
 "wz-capi-pico:--test=log_sink:71b6ac6a transfer-endpoint" = ""
 
-# The same file in the library of one thread, whose full fifo says once that it drops.
+# The same file in the library of one thread, whose full fifo says how many it dropped.
 "wz-capi-pico:--test=log_sink:7256a6bc" = "wz-capi-pico|lane|--test=log_sink|"
 "wz-capi-pico:--test=log_sink:7256a6bc -default" = ""
 "wz-capi-pico:--test=log_sink:7256a6bc link-tcp" = ""
