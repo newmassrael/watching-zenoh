@@ -816,10 +816,12 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         now_ms >= self.sends_due_ms()
     }
 
-    /// Whether a step at `now_ms` is due the session's beacon, whether it sends it or finds that a
-    /// sender beside the steps did ([`GroupHost::dues_beside`]): once for each beacon.
+    /// Whether a step at `now_ms` is due the session's beacon by its cadence, whether it sends it or
+    /// finds that a sender beside the steps did ([`GroupHost::dues_beside`]): once for each beacon. A
+    /// JOIN owed at once ([`Self::ask_join`]) is none: one the socket has no room for is owed anew
+    /// after each try, and stays owed over the steps that find another sender at the send path.
     pub fn owes_beacon(&self, now_ms: u64) -> bool {
-        now_ms >= self.beacon_due_ms
+        self.beacon_due_ms != 0 && now_ms >= self.beacon_due_ms
     }
 
     /// When the step's next send of its own is due: its beacon, or the end of its keep-alive tick.
@@ -3166,6 +3168,36 @@ mod tests {
         assert!(step.owes_sends(100), "an asked JOIN at once");
         assert!(step_at(&mut dispatcher, &mut wire, &mut step, 100, 1, &mut quiet).is_none());
         assert_eq!(wire.sent.len(), 3, "CONTROL: the asked JOIN left");
+    }
+
+    /// A beacon is owed by its cadence at its time, and once: a JOIN owed at once, as one asked or one
+    /// the socket refused is, is no beacon of it, at whatever step it leaves. The CONTROL is that the
+    /// step owes that JOIN. Turned red by a JOIN owed at once read as a beacon that came due
+    /// (`GroupStep::owes_beacon`), for which a holder asks its host for the group's interface.
+    #[test]
+    fn a_join_owed_at_once_is_no_beacon_that_came_due() {
+        let interval_ms = params([0xAA, 0xBB, 0xCC, 0xDD]).join_interval_ms;
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let mut wire = Wire::default();
+        let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+            GroupStep::opened(&mut dispatcher, &mut wire, None);
+        let mut quiet = |_: IterationEvent<'_, '_>| {};
+        assert!(step_at(&mut dispatcher, &mut wire, &mut step, 0, 1, &mut quiet).is_none());
+        assert!(!step.owes_beacon(interval_ms - 1), "none before its time");
+        assert!(step.owes_beacon(interval_ms), "one at it");
+        assert!(step_at(
+            &mut dispatcher,
+            &mut wire,
+            &mut step,
+            interval_ms,
+            1,
+            &mut quiet
+        )
+        .is_none());
+        assert!(!step.owes_beacon(interval_ms), "and once");
+        step.ask_join();
+        assert!(step.owes_sends(interval_ms), "CONTROL: a JOIN is owed");
+        assert!(!step.owes_beacon(interval_ms), "and no beacon");
     }
 
     /// The members met in the reads of one step are answered with one JOIN at the next step, however
