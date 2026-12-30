@@ -1143,6 +1143,19 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         NextNode::Over
     }
 
+    /// Whether the node `node` gave all of its answer to each get of `owner` that is in flight
+    /// (`QueryAsk::owner`), each of its replies handed, while other nodes still owe theirs: what lets a
+    /// machine that asked every node hand on what that node's publishers put, however long another says
+    /// nothing. A node the session reached since [`Self::nodes_came`] answered `since` was not asked by
+    /// what was asked then, and did not. Where it answers later than this is asked, the machines held as
+    /// columns are told, as of room for a get ([`crate::column::Entry::GetRoom`]). The provided answer is
+    /// no, for an engine that does not tell one node's answer from another's: its machine waits for the
+    /// get's end.
+    fn node_answered(&self, owner: crate::GetsOwner, node: &[u8], since: u32) -> bool {
+        let _ = (owner, node, since);
+        false
+    }
+
     /// How long, in milliseconds, an answer to a get of this session may say nothing before the
     /// machine that asked takes it for silent and asks once more for what is missing, or zero where
     /// none falls silent: a link that carries every datagram loses no Final, and a get over it ends

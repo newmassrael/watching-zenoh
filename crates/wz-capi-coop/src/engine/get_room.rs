@@ -31,6 +31,9 @@ pub(super) struct GetRoom {
     nodes: u32,
     /// Whether a column waits for a node to ask.
     awaits_node: bool,
+    /// Whether a column waits for the end of a call of its gets ([`Self::awaits_call`]).
+    #[cfg(wz_leaves_answers)]
+    awaits_call: bool,
     /// Whether what an open that waits for its links waits for has not come yet, whether or not
     /// this session's open waited for it ([`Self::opened`]). Once it came it never stands again:
     /// a dial made anew is not of the opening.
@@ -51,6 +54,8 @@ impl GetRoom {
             tells_by_us: Self::NONE,
             nodes: 0,
             awaits_node: false,
+            #[cfg(wz_leaves_answers)]
+            awaits_call: false,
             #[cfg(feature = "listen")]
             opening: true,
         }
@@ -137,6 +142,31 @@ impl GetRoom {
         {
             Self::NONE
         }
+    }
+
+    /// The columns are told at the next bookkeeping, as of a get that left: what one of them waits for
+    /// may have come.
+    pub(super) fn tells_now(&mut self) {
+        self.due_us = Self::CAME;
+    }
+
+    /// A node a column asks of gave all of its answer, some of which a call that runs may still hand:
+    /// the columns are told once that call and what waits for it are over.
+    pub(super) fn awaits_call(&mut self) {
+        #[cfg(wz_leaves_answers)]
+        {
+            self.awaits_call = true;
+        }
+    }
+
+    /// Nothing waits for a call of a get: whether a column waited for that, which is told now.
+    #[cfg(wz_leaves_answers)]
+    pub(super) fn calls_over(&mut self) -> bool {
+        let waits = core::mem::take(&mut self.awaits_call);
+        if waits {
+            self.tells_now();
+        }
+        waits
     }
 
     /// A get left the table: whether a column waits for that.

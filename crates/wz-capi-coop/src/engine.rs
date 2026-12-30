@@ -11986,6 +11986,22 @@ fn may_reach_a_node<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engin
         || (core.faces.placed()).any(|(_, place)| place.life.phase() != LinkPhase::Closed)
 }
 
+/// The session's own queryables owe the leg `rid` names no more (`Hand::end_local_leg`): the columns
+/// are told where one's get is left to other faces by it.
+#[cfg(feature = "local-queryable")]
+fn end_own_leg<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    core: &mut EngineState<L, C, Abi>,
+    rid: wz_session_core::wire_id::RequestId,
+) {
+    let left = core.hand().end_local_leg(rid);
+    #[cfg(feature = "advanced")]
+    if left {
+        core.engine.face_answered();
+    }
+    #[cfg(not(feature = "advanced"))]
+    let _ = left;
+}
+
 #[cfg(all(feature = "advanced", feature = "query"))]
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> EngineHalf<L, C, Abi> {
     /// A column's get, which would have ended by `due_us`, found no row: its machine is told once
@@ -12008,6 +12024,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
     /// The session reaches a node more: the bookkeeping tells the columns that wait for one.
     fn node_came(&mut self) {
         if self.get_room.node_came() {
+            self.owe_get_room();
+        }
+    }
+
+    /// A face gave all of its answer to a column's get that others still owe theirs: the bookkeeping
+    /// tells the columns, which ask whose it was ([`SessionApi::node_answered`]).
+    #[cold]
+    #[inline(never)]
+    fn face_answered(&mut self) {
+        self.get_room.tells_now();
+        self.owe_get_room();
+    }
+
+    /// Nothing waits for a call of a get any more: the columns one held up are told
+    /// (`GetRoom::awaits_call`).
+    #[cfg(wz_leaves_answers)]
+    fn calls_over(&mut self) {
+        if self.get_room.calls_over() {
             self.owe_get_room();
         }
     }
@@ -27552,7 +27586,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if generation == query::LOCAL_QUERY {
             let (mut cut, mut whole) = (None, false);
             let end = |core: &mut EngineState<L, C, Abi>| {
-                core.hand().end_local_leg(rid);
+                end_own_leg(core, rid);
                 self.ended_gets(core)
             };
             // The Final may have ended its get, which this release hands out once the lock is
@@ -32249,6 +32283,60 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// The session's [`SessionApi::node_answered`]: of this session's own node by the leg of its own
+    /// queryables, of another by the leg of each face whose link reaches it. None is told of a member of
+    /// a group, whose Finals its group's leg counts together, nor of a node behind another.
+    // Read under the lock a Final is read and a call of a get is begun under.
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn node_answered(
+        &self,
+        owner: wz_capi_port::GetsOwner,
+        node: &[u8],
+        since: u32,
+    ) -> bool {
+        use wz_session_core::peer_target::names_node;
+        use wz_session_core::session_tables::FaceHeard;
+        let Some(mut held) = self.live() else {
+            return false;
+        };
+        let core = &mut held.0;
+        // None says that it was asked.
+        let mut heard = FaceHeard::InPart;
+        #[cfg(any(feature = "local-queryable", wz_own_snapshot))]
+        if names_node(self.zid.as_slice(), node) {
+            heard = tables_mut(&mut core.app).heard_of_face(owner, registry::LOCAL_PLACE);
+        }
+        #[cfg(feature = "listen")]
+        for (at, place) in core.faces.placed() {
+            let peer = FaceRec::facts(place).and_then(|facts| facts.peer);
+            if !peer.is_some_and(|peer| names_node(peer.as_slice(), node)) {
+                continue;
+            }
+            // The count wraps, so a node came after another where it is less than half of it on.
+            let count = place.facts.came(true);
+            let after = count.wrapping_sub(since);
+            let asked = count != 0 && (after == 0 || after > u32::MAX / 2);
+            #[cfg(wz_asks_again)]
+            let asked = asked && !place.facts.is_unasked();
+            heard = if asked {
+                tables_mut(&mut core.app).heard_of_face(owner, at)
+            } else {
+                FaceHeard::InPart
+            };
+            if heard != FaceHeard::Whole {
+                break;
+            }
+        }
+        #[cfg(not(any(feature = "listen", feature = "local-queryable", wz_own_snapshot)))]
+        let _ = (owner, node, since, names_node);
+        if heard == FaceHeard::BehindACall {
+            core.engine.get_room.awaits_call();
+        }
+        heard == FaceHeard::Whole
+    }
+
     /// The session's [`SessionApi::links_moved`]: the links' own count above, and below it the
     /// nodes the session came to reach, which a group's member moves alone.
     #[cfg(all(
@@ -33708,6 +33796,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn node_after(&self, since: u32, later: bool) -> wz_capi_port::NextNode {
         Session::node_after(self, since, later)
+    }
+
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    #[inline(always)]
+    fn node_answered(&self, owner: wz_capi_port::GetsOwner, node: &[u8], since: u32) -> bool {
+        Session::node_answered(self, owner, node, since)
     }
 
     #[cfg(all(feature = "advanced", feature = "query", feature = "group"))]

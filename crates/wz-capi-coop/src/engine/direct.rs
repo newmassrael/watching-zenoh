@@ -3152,7 +3152,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     }
                     self.engine.end_gets(ended);
                 } else {
-                    held.0.hand().dispatch_reply(
+                    let left = held.0.hand().dispatch_reply(
                         face,
                         #[cfg(wz_group_senders)]
                         sender,
@@ -3160,6 +3160,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                         names,
                         record,
                     );
+                    #[cfg(feature = "advanced")]
+                    if left {
+                        held.0.engine.face_answered();
+                    }
+                    #[cfg(not(feature = "advanced"))]
+                    let _ = left;
                     self.engine.end_held(held);
                 }
                 false
