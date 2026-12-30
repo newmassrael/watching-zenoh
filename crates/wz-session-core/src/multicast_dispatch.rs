@@ -1052,10 +1052,10 @@ fn join_due_ms(owes: &JoinDebt, paused_ms: u64, lease_ms: u64) -> u64 {
     }
 }
 
-#[cfg(feature = "interest-answer")]
 /// The kinds of this session's declarations a member is yet to be told
 /// ([`MulticastDispatcher::owe_kinds`]), the bits of `crate::interest_build::InterestKinds`. A word
 /// shared for writes, as the member's debt is; zero in a row no member holds.
+#[cfg(feature = "interest-answer")]
 struct Untold(AtomicU8);
 
 #[cfg(feature = "interest-answer")]
@@ -1813,16 +1813,13 @@ impl<W: MemberRow> PeerSlot<W> {
             *self.remote_subs.get_mut() = hashbrown::HashMap::new();
         }
         // The next member of the row is read by no list before its own JOIN says which.
-        #[cfg(any(feature = "group-key-form", feature = "interest-answer"))]
+        #[cfg(feature = "group-key-form")]
         {
-            #[cfg(feature = "group-key-form")]
-            {
-                self.list = PeerList::free();
-            }
-            #[cfg(feature = "interest-answer")]
-            {
-                self.untold = Untold::none();
-            }
+            self.list = PeerList::free();
+        }
+        #[cfg(feature = "interest-answer")]
+        {
+            self.untold = Untold::none();
         }
         owed
     }
@@ -2752,10 +2749,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// them by.
     #[cfg(feature = "group-key-form")]
     pub fn shares_list(&self, row: usize) -> bool {
-        self.key_list.is_some()
-            && self
-                .standing_at(row)
-                .is_some_and(|peer| peer.list.is_read(list.forms().reads_silent))
+        (self.key_list.as_ref())
+            .zip(self.standing_at(row))
+            .is_some_and(|(list, peer)| peer.list.is_read(list.forms().reads_silent))
     }
 
     /// Install the admission gate over this group's inbound messages (call on the owned
@@ -3883,7 +3879,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     #[cfg(feature = "interest-answer")]
     pub fn owe_kinds(&self, row: usize, kinds: u8) {
         if let Some(peer) = self.standing_at(row) {
-            peer.said.owe(kinds);
+            peer.untold.owe(kinds);
         }
     }
 
@@ -3892,7 +3888,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     #[cfg(feature = "interest-answer")]
     pub fn owe_kinds_no_more(&self, row: usize, kinds: u8) {
         if let Some(peer) = self.standing_at(row) {
-            peer.said.owe_no_more(kinds);
+            peer.untold.owe_no_more(kinds);
         }
     }
 
@@ -3908,7 +3904,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         let kinds = self.owed_kinds();
         if self.owes_join.is(JoinDebt::NONE) {
             for peer in self.peers.iter() {
-                peer.said.owe_no_more(kinds);
+                peer.untold.owe_no_more(kinds);
             }
         }
         Some(kinds)
@@ -3918,7 +3914,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     #[cfg(feature = "interest-answer")]
     pub fn owed_kinds(&self) -> u8 {
         let standing = self.peers.iter().filter(|peer| peer.stands());
-        standing.fold(0, |kinds, peer| kinds | peer.said.owes())
+        standing.fold(0, |kinds, peer| kinds | peer.untold.owes())
     }
 
     /// The session's JOIN left by `now_ms`, and whether to every member met by now (`to_all`), or
