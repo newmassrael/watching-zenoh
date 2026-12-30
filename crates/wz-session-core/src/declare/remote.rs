@@ -2769,7 +2769,7 @@ impl RowSaid {
     /// Of a token told gone as a group's member that never took it back was let go of: its row stands
     /// for the member to be met again in the life it said it in, and says nothing till then. Kept as
     /// [`Self::TAKEN_BACK`] is, with no mark, past [`LAST_GIVEN`] too.
-    pub const LET_GO: Self = Self([u16::MAX, u16::MAX & !UNHEARD]);
+    pub const LET_GO: Self = Self([u16::MAX, !UNHEARD]);
 
     /// Whether the token was told gone, whichever way: its row stands for no token that is alive.
     pub fn is_gone(self) -> bool {

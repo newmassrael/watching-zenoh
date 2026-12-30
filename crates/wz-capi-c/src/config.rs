@@ -1020,7 +1020,7 @@ fn read_file_text(path: &str) -> Result<SecretText, ZResult> {
     use wz_platform::file::{read, ReadRefused};
     let text = read(path, usize::MAX).map_err(|refused| match refused {
         ReadRefused::NoMemory => Z_EINVAL,
-        ReadRefused::Unreadable | ReadRefused::PastBound => Z_EIO,
+        ReadRefused::Unreadable(_) | ReadRefused::PastBound => Z_EIO,
     })?;
     String::from_utf8(text)
         .map(SecretText::new)
