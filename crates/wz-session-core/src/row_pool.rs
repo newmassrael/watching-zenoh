@@ -648,14 +648,13 @@ impl RawRows {
         }
         let space = lent_raw_space(keys, slot, shape);
         // SAFETY: the caller's.
-        unsafe { self.take_id(space, shape, id) }
+        unsafe { self.take_id_in(space, shape, id) }
     }
 
     /// [`Self::take_id`] in a space its caller reached.
     ///
     /// # Safety
     /// As [`Self::take_id`]'s.
-    #[inline(never)]
     unsafe fn take_id_in(
         &mut self,
         space: RawSpace,

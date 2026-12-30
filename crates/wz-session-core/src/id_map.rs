@@ -1002,23 +1002,41 @@ pub(crate) fn least_bound<'a, V: 'a>(
     rows: impl IdRead<'a, V>,
     ids: core::ops::RangeInclusive<u64>,
 ) -> Option<u64> {
-    if let Some(near) = ids
-        .clone()
-        .take(NEAR_IDS)
-        .find(|&id| rows.find(id).is_some())
-    {
-        return Some(near);
+    least_told(ids, &|id| rows.find(id).is_some(), &|each| {
+        for (id, _) in rows.into_entries() {
+            each(id);
+        }
+    })
+}
+
+/// [`least_bound`] of a table that says whether it binds an id, `bound`, and hands each id it binds,
+/// `walk`: one body for the tables of every row.
+#[cfg(all(
+    feature = "session-multicast",
+    feature = "alloc",
+    feature = "codec-declare",
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close",
+    feature = "storage-profile"
+))]
+fn least_told(
+    ids: core::ops::RangeInclusive<u64>,
+    bound: &dyn Fn(u64) -> bool,
+    walk: &dyn Fn(&mut dyn FnMut(u64)),
+) -> Option<u64> {
+    let near = ids.clone().take(NEAR_IDS).find(|&id| bound(id));
+    if near.is_some() {
+        return near;
     }
     #[cfg(test)]
     crate::slot_map::finds::one();
-    // Not `Iterator::min`, which lays the walk of the table out twice: once to the first id, once
-    // past it.
     let mut least = None;
-    for (id, _) in rows.into_entries() {
+    walk(&mut |id| {
         if ids.contains(&id) && least.is_none_or(|least| id < least) {
             least = Some(id);
         }
-    }
+    });
     least
 }
 
