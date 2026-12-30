@@ -286,7 +286,7 @@ mod held {
     /// a group has room for and waits for no more (`Session::write_rows_left`), or that waits with no end.
     #[test]
     fn a_close_waits_for_the_room_of_a_full_group_owed_declarations() {
-        use super::super::{CLOSE_WAIT, FULL_FOR};
+        use super::super::FULL_FOR;
         use crate::tests::sim::SimUdpSocket;
         use std::net::SocketAddr;
         use wz_runtime_coop::udp_link::DatagramSocket;
@@ -297,7 +297,9 @@ mod held {
             "demo/untold/c",
             "demo/untold/d",
         ];
-        for (full_us, left) in [(FULL_FOR, TOLD.len()), (4 * CLOSE_WAIT, 0)] {
+        /// The close's one bound (`Session::close_wait_us`).
+        const LINGER_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
+        for (full_us, left) in [(FULL_FOR, TOLD.len()), (2 * LINGER_US, 0)] {
             each_seed(|seed| {
                 let sim = Sim::new(seed);
                 let member = hold_member_of(&sim);
@@ -331,11 +333,11 @@ mod held {
                 );
                 if left == 0 {
                     assert!(
-                        (CLOSE_WAIT..full_us).contains(&took_us),
+                        (LINGER_US..full_us).contains(&took_us),
                         "closed in {took_us} us"
                     );
                 } else {
-                    assert!(took_us < CLOSE_WAIT, "closed in {took_us} us");
+                    assert!(took_us < LINGER_US, "closed in {took_us} us");
                 }
             });
         }
