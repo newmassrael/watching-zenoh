@@ -23163,8 +23163,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         owed.turn = if waits {
             super::replay::AnswerTurn::TO_COME
         } else {
-            held.0.answer_turn()
+            held.0.answer_turn(face.at())
         };
+        let turn = owed.turn;
         let keeps = held.0.engine.asks_faces() && answer.holds_client_south();
         // Put off out of line where the session answers an id once while its answer is owed; one
         // no row could keep owed is answered as it is read, by the step every session makes.
@@ -23180,8 +23181,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .hand()
                 .step_link_answer(face, read, owed, keeps, sink)
         });
-        if !waits && owed.owes() && owed.turn.waits() {
-            held.0.answer_waits_a_turn(face.at());
+        // Only what was told, or found no place left, spends it: nothing does with no `sink`.
+        if owed.turn != turn {
+            held.0.answers_left(face.at(), owed.turn);
         }
         if wz_session_core::dropped::DroppedLog::WRITES && first_past {
             cold_path();

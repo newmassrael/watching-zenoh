@@ -2237,6 +2237,8 @@ impl<'s> RepliesInTurns<'s> {
         let before = sent();
         self.sim.advance_ms(super::declaration_pace::INTERVAL_MS);
         self.sim.rest(&self.engine);
+        // The step after the replay's last turn, due as that one was, begins the answer.
+        self.sim.rest(&self.engine);
         let after = sent();
         (after.0 - before.0, after.1 - before.1)
     }
@@ -2511,6 +2513,125 @@ fn a_paced_turn_whose_datagram_is_lost_is_told_again_alone() {
     });
 }
 
+/// Two Interests asked while the replay goes on are answered in what its last turn leaves of its
+/// burst, and the second in what the first leaves of its own: no interval tells more than a burst,
+/// and none less while something is owed. Turned red by an answer that begins a turn of its own
+/// (`Replays::answer_turn`), which tells two bursts at one instant, or one that waits out a turn that
+/// was not spent.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+#[test]
+fn an_answer_takes_what_the_turn_before_it_left_of_its_burst() {
+    use wz_session_core::policy::DeclarationSyncPacing;
+
+    // Of the last kind told, none of them told yet.
+    const GONE: usize = 5;
+    if !wz_session_core::replay_pacing::ReplayPacing::REACHABLE {
+        return;
+    }
+    each_seed(|seed| {
+        for over in [LinkedOver::Datagrams, LinkedOver::Stream] {
+            let sim = Sim::new(seed);
+            let mut told = RepliesInTurns::begun(&sim, over, DeclarationSyncPacing::On);
+            let case = format!("seed {seed:#x}, {over:?}");
+            let tokens = &mut told.rows[AskedKind::Token as usize];
+            for row in tokens.split_off(OF_EACH - GONE) {
+                told.engine.undeclare_entity(row);
+            }
+            told.ask(7, AskedKind::Token);
+            told.ask(8, AskedKind::Subscriber);
+            let mut left = (TOLD_IN - 1) * A_TURN - GONE + 2 * OF_EACH - GONE;
+            while left > 0 {
+                let (declared, datagrams) = told.turn();
+                assert_eq!(declared, left.min(A_TURN), "{case}: {left} left");
+                assert!(datagrams <= 4, "{case}: {datagrams} datagrams");
+                left -= declared;
+            }
+            assert_eq!(told.finals(), [0, 7, 8], "{case}");
+            for (asked, kind) in [(7, AskedKind::Token), (8, AskedKind::Subscriber)] {
+                assert_eq!(
+                    told.answered(kind, asked),
+                    told.ids(kind),
+                    "{case}: {kind:?}"
+                );
+            }
+        }
+    });
+}
+
+/// Have a session of this engine under `limits` and `policy` ask a paced one, a burst of [`A_TURN`]
+/// every interval, for its tokens as soon as it is up: how many it had as its get ended, within the
+/// time the turns take, the replay's and then the answer's; how many the paced one holds; how many
+/// intervals passed; and how many links it dialled.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "liveliness-get"
+))]
+fn gets_the_tokens_of_a_paced_session(
+    seed: u64,
+    policy: SessionPolicy,
+    limits: SessionLimits,
+) -> (usize, usize, usize, usize) {
+    use wz_session_core::policy::{DeclarationSyncFinalInBurst, DeclarationSyncPacing};
+
+    let held = caps::MAX_LOCAL_TOKENS.min(1000);
+    let (mut paced, mut pace) = super::declaration_pace::snapshots(
+        DeclarationSyncPacing::On,
+        DeclarationSyncFinalInBurst::Off,
+    );
+    paced
+        .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
+        .expect("a build carrying interest-answer admits it on");
+    pace.select_declaration_sync_burst_messages(A_TURN)
+        .expect("a test build takes the burst");
+    let sim = Sim::new(seed);
+    // The end of the replay is what settles it for the asker, which asks for no declarations.
+    let ends = crate::InitialFinal::EVERY_PEER_LINK;
+    let (_listener, _stand_in, _heard) =
+        a_client_dials_the_listener_that(&sim, paced, pace, ends, |listener| {
+            for n in 0..held {
+                let _ = hold_token(listener, &format!("live/{n}"));
+            }
+        });
+    let client = sim.open_handed_under(
+        CLIENT_HOST_COOP,
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc2),
+                redial_ms: core::num::NonZeroU64::new(50),
+                ..config
+            })
+            .dial(vec![format!("tcp/{LISTENER_AT}")])
+            .under(limits),
+        policy,
+    );
+    let (issued, leg) = super::snapshot::ask(&client, "live/*", 10_000, None);
+    assert_eq!(issued, Ok(1), "one leg: the listener");
+    let mut turns = 0;
+    sim.turns_to_rest();
+    while !leg.lock().unwrap().ended {
+        assert!(
+            turns <= 2 * held.div_ceil(A_TURN),
+            "seed {seed:#x}: {turns} turns, {} heard",
+            super::snapshot::keys(&leg).len()
+        );
+        sim.advance_ms(super::declaration_pace::INTERVAL_MS);
+        sim.turns_to_rest();
+        turns += 1;
+    }
+    let had = super::snapshot::keys(&leg).len();
+    // Past what a lost link waits before it is dialled again.
+    sim.advance_ms(60);
+    sim.turns_to_rest();
+    let dialled = sim.dialled(CLIENT_HOST_COOP, LISTENER_AT).begun;
+    (had, held, turns, dialled)
+}
+
 /// A session of this engine that asks a paced one for its tokens as soon as it is up has them all
 /// within the time the turns take: the replay's and then the answer's, whatever it was told of them
 /// before. Turned red by an answer whose turns come later than the pace has them, or one that waits
@@ -2523,54 +2644,58 @@ fn a_paced_turn_whose_datagram_is_lost_is_told_again_alone() {
 ))]
 #[test]
 fn a_liveliness_get_of_a_paced_session_ends_as_its_last_turn_does() {
-    use wz_session_core::policy::{DeclarationSyncFinalInBurst, DeclarationSyncPacing};
+    if !wz_session_core::replay_pacing::ReplayPacing::REACHABLE {
+        return;
+    }
+    each_seed(|seed| {
+        let (policy, limits) = (SessionPolicy::defaults(), SessionLimits::defaults());
+        let (had, held, _, dialled) = gets_the_tokens_of_a_paced_session(seed, policy, limits);
+        assert_eq!((had, dialled), (held, 1), "seed {seed:#x}");
+    });
+}
+
+/// A session that loses a link whose peer's first declarations make no progress in
+/// DECLARATION_SYNC_FINAL_TIMEOUT_MS keeps the link of a paced peer through its replay and its answer,
+/// under the time a build takes by default and under one of three intervals, which the turns together
+/// outlast: each turn is progress. The CONTROL is a time shorter than an interval, which loses the
+/// link amid the replay. Turned red by an interval of the pace that tells nothing
+/// while something is owed, or by a time counted from the link's coming up.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "liveliness-get",
+    feature = "declaration-sync-lose-link"
+))]
+#[test]
+fn a_paced_replay_and_its_answer_outlast_no_sync_timeout() {
+    use wz_session_core::policy::DeclarationSyncTimeout;
 
     if !wz_session_core::replay_pacing::ReplayPacing::REACHABLE {
         return;
     }
-    let held = caps::MAX_LOCAL_TOKENS.min(1000);
-    let (mut policy, mut limits) = super::declaration_pace::snapshots(
-        DeclarationSyncPacing::On,
-        DeclarationSyncFinalInBurst::Off,
-    );
+    let mut policy = SessionPolicy::defaults();
     policy
-        .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
-        .expect("a build carrying interest-answer admits it on");
-    limits
-        .select_declaration_sync_burst_messages(A_TURN)
-        .expect("a test build takes the burst");
+        .select_declaration_sync_timeout(DeclarationSyncTimeout::LoseLink)
+        .expect("a build with declaration-sync-lose-link allows both values");
+    let interval_ms = super::declaration_pace::INTERVAL_MS as usize;
+    let within = |wait_ms: usize| {
+        let mut limits = SessionLimits::defaults();
+        limits
+            .select_declaration_sync_final_timeout_ms(wait_ms)
+            .expect("a test build's domain holds every wait");
+        limits
+    };
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (_listener, _stand_in, _heard) =
-            a_client_dials_the_listener_of(&sim, policy, limits, |listener| {
-                for n in 0..held {
-                    let _ = hold_token(listener, &format!("live/{n}"));
-                }
-            });
-        let client = sim.open_handed(
-            CLIENT_HOST_COOP,
-            client_config()
-                .with(|config| CoopConfig {
-                    zid: config_zid(0xc2),
-                    ..config
-                })
-                .dial(vec![format!("tcp/{LISTENER_AT}")]),
-        );
-        let (issued, leg) = super::snapshot::ask(&client, "live/*", 10_000, None);
-        assert_eq!(issued, Ok(1), "one leg: the listener");
-        let mut turns = 0;
-        sim.turns_to_rest();
-        while !leg.lock().unwrap().ended {
-            assert!(
-                turns <= 2 * held.div_ceil(A_TURN),
-                "seed {seed:#x}: {turns} turns, {} heard",
-                super::snapshot::keys(&leg).len()
-            );
-            sim.advance_ms(super::declaration_pace::INTERVAL_MS);
-            sim.turns_to_rest();
-            turns += 1;
+        for limits in [SessionLimits::defaults(), within(3 * interval_ms)] {
+            let (had, held, turns, dialled) =
+                gets_the_tokens_of_a_paced_session(seed, policy, limits);
+            assert_eq!((had, dialled), (held, 1), "seed {seed:#x}");
+            assert!(turns > 3, "CONTROL: seed {seed:#x}: {turns} intervals");
         }
-        assert_eq!(super::snapshot::keys(&leg).len(), held, "seed {seed:#x}");
+        let (_, _, _, dialled) =
+            gets_the_tokens_of_a_paced_session(seed, policy, within(interval_ms / 2));
+        assert!(dialled > 1, "CONTROL: seed {seed:#x}: the link was lost");
     });
 }
 
