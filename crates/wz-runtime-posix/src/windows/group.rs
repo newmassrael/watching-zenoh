@@ -129,6 +129,25 @@ impl MulticastSocket for WindowsUdpSocket {
             WindowsUdpSocket::room_wait(self)
         }
 
+        #[cfg(feature = "host-multicast")]
+        fn number(&self) -> Option<crate::group::SocketNumber> {
+            Some(self.handle())
+        }
+
+        // Measured, as Winsock's documents do not say it: a socket that is a member of the group on
+        // that interface is refused so, and one whose interface was taken off and put back joins.
+        #[cfg(feature = "host-multicast")]
+        fn is_member_already(error: &WindowsNetError) -> bool {
+            matches!(error, WindowsNetError::Membership(ws::WSAEINVAL))
+        }
+
+        #[cfg(feature = "host-multicast")]
+        unsafe fn leave_by(
+            number: crate::group::SocketNumber,
+            interface: GroupInterface,
+        ) -> Result<(), WindowsNetError> {
+            WindowsUdpSocket::leave_by(number, interface)
+        }
     }
 }
 
