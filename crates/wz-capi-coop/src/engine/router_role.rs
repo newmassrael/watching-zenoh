@@ -1896,7 +1896,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.call_pinned(
                     &mut calls,
                     FirstPin::Made(true),
-                    &mut Walk::Token(sample, None),
+                    &mut Walk::Token(sample, None, false),
                     false,
                 );
             });

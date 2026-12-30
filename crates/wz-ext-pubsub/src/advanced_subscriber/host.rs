@@ -2512,18 +2512,33 @@ unsafe fn ask_awaited<E: SubscriberHost>(shared: &Shared<E>) {
 /// otherwise, which the walk is lent for as long as it runs. A publisher no row is left for has its
 /// history asked for with every other's ([`State::owe_history`]).
 ///
+/// One that `stood` before the subscriber heard of it, told for the asking or as its node's link came
+/// up, may be in the history asked of every publisher already ([`State::joins_every`]). Any other is
+/// asked at once: its cache holds little, and a node that says nothing holds up every one's.
+///
 /// # Safety
 /// As [`decide`]'s.
 unsafe fn walk_late_publisher<E: SubscriberHost>(
     shared: &Shared<E>,
     token: &LivelinessSample<'_>,
     now: u64,
+    stood: bool,
     missed: bool,
 ) {
     let Some(source) = parse_heartbeat_source(shared.contract, token.keyexpr) else {
         return;
     };
     let key = SourceKey::of_publisher(&source);
+    // SAFETY: the caller's.
+    let links = unsafe { decide(shared, |state| state.links_at_first()) };
+    let nodes = E::upgrade(&shared.engine).and_then(|engine| {
+        let told = |node: &[u8]| {
+            node != engine.session_zid().as_slice() && engine.may_declare(node, links)
+        };
+        let stands = token.kind == LivelinessSampleKind::Put
+            && (stood || key.as_ref().is_some_and(|key| told(key.node())));
+        stands.then(|| engine.nodes_came())
+    });
     // SAFETY: the caller's.
     let finish = unsafe {
         decide(shared, |state| {
@@ -2540,6 +2555,7 @@ unsafe fn walk_late_publisher<E: SubscriberHost>(
                 return None;
             }
             let finish = match &key {
+                Some(key) if nodes.is_some_and(|nodes| state.joins_every(key, nodes, now)) => None,
                 Some(key) => {
                     let row = state.late_source(key, now);
                     if row.is_none() {
@@ -2567,6 +2583,26 @@ unsafe fn walk_late_publisher<E: SubscriberHost>(
     };
     // SAFETY: the caller's.
     unsafe { ask_history(shared, on, finish, false) };
+}
+
+/// Ask for the history of the source `tag` names, if its token waits for every publisher's to bring
+/// it ([`State::joins_every`]).
+///
+/// # Safety
+/// As [`decide`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn ask_detected<E: SubscriberHost>(shared: &Shared<E>, tag: SourceTag, now: u64) {
+    // SAFETY: the caller's.
+    unsafe {
+        let Some(source) = decide(shared, |state| state.take_detected(tag)) else {
+            return;
+        };
+        ask_begun(shared, &source, Finish::Source(tag));
+        // The count of its asking is given back.
+        let run = decide(shared, |state| state.recovery_ended(tag));
+        hand_run(shared, run, None, now);
+    }
 }
 
 /// Admit `sample`, a live one or a get's: what its step hands on is its caller's to hand. What
@@ -3056,6 +3092,12 @@ unsafe fn get_ended<E: SubscriberHost>(
     if of_every {
         let mut from = 0;
         // SAFETY: the caller's.
+        while let Some(tag) = unsafe { decide(shared, |state| state.next_detected(&mut from)) } {
+            // SAFETY: the caller's.
+            unsafe { ask_detected(shared, tag, now) };
+        }
+        from = 0;
+        // SAFETY: the caller's.
         while let Some(request) = unsafe { decide(shared, |state| state.next_hole(&mut from)) } {
             // SAFETY: the caller's.
             unsafe { ask_recovery(shared, request, now, shared.timeout_ms) };
@@ -3152,8 +3194,12 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
         Entry::Side(Side::Heartbeat, view) => unsafe { walk_heartbeat(shared, view, now) },
         Entry::Side(Side::LatePublishers, _) => {}
         // SAFETY: as above.
-        Entry::Token(token) | Entry::TokenMissed(token) => unsafe {
-            walk_late_publisher(shared, token, now, matches!(entry, Entry::TokenMissed(_)));
+        Entry::Token(token, stood) => unsafe {
+            walk_late_publisher(shared, token, now, stood, false);
+        },
+        // SAFETY: as above.
+        Entry::TokenMissed(token) => unsafe {
+            walk_late_publisher(shared, token, now, true, true);
         },
         Entry::Reply { reply, .. } => {
             // `_anyke` opts out of the responder's reply-keyexpr guard, and this is the local half
