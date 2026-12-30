@@ -17340,9 +17340,10 @@ trait FaceLinks<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     fn note_link_lost(&mut self, at: usize, told: wz_session_core::link::LinkCause);
 
     /// Say in the log what the links and the groups that were let go of were answered as sent for and
-    /// never sent, and whether a close gave up on a peer that lived and had not read to the end, which
-    /// no count tells, since it was last said: nothing where there is neither. The one line a close says of
-    /// it, and each link that ends under a session that stands. The record is kept, not handed on.
+    /// never sent, and what of the rest the host of a peer that lived had not acknowledged as a close
+    /// gave up on it, since it was last said (`CloseLeft`): nothing where there is neither. The one line a
+    /// close says of it, and each link that ends under a session that stands. The record is kept, not
+    /// handed on.
     #[cfg(feature = "link-facts")]
     fn say_never_left(&mut self);
 
@@ -17637,37 +17638,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for group in groups_of(&self.faces).joins() {
             left.add(group.take_never_left());
         }
-        let wz_session_core::link::NeverLeft {
-            messages,
-            bytes,
-            unread,
-        } = left;
-        if messages == 0 && !unread {
-            return;
-        }
-        let limit_us = match wz_session_core::caps::LINK_CLOSE_LINGER_US as u64 {
-            0 => self.engine.config.tx_queue.wait_before_close_us,
-            linger_us => linger_us,
+        let left = wz_session_core::link::CloseLeft {
+            never_left: left.messages,
+            of: "messages",
+            bytes: left.bytes,
+            unacknowledged: left.unacknowledged,
+            limit_us: match wz_session_core::caps::LINK_CLOSE_LINGER_US as u64 {
+                0 => self.engine.config.tx_queue.wait_before_close_us,
+                linger_us => linger_us,
+            },
         };
-        let line = core::fmt::from_fn(|f| {
-            if messages != 0 {
-                write!(
-                    f,
-                    "{messages} messages of {bytes} bytes, taken to be sent, never left: \
-                     their link ended first{}",
-                    if unread { "; " } else { "" }
-                )?;
-            }
-            if unread {
-                write!(
-                    f,
-                    "the peer did not read to the end within {} ms: what it had not read may be lost",
-                    limit_us / 1_000
-                )?;
-            }
-            Ok(())
-        });
-        wz_session_core::diag_warn!(target: wz_session_core::diag::LINK_TARGET, "{line}");
+        if !left.is_none() {
+            wz_session_core::diag_warn!(target: wz_session_core::diag::LINK_TARGET, "{left}");
+        }
     }
 
     fn note_link_lost(&mut self, at: usize, told: wz_session_core::link::LinkCause) {
