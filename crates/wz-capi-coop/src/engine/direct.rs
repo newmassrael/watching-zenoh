@@ -18975,6 +18975,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cold]
     #[inline(never)]
     fn group_kept_due(&self, face: &DirectFace<L, C, Abi>) -> super::group::KeptDue {
+        // A send under that lock that found the place held here could write nothing.
+        #[cfg(wz_send_lock)]
+        let Some(_sends) = self.try_send_held() else {
+            return super::group::KeptDue::Held;
+        };
         #[cfg(wz_one_lock)]
         let core = self.lock();
         #[cfg(wz_one_lock)]
