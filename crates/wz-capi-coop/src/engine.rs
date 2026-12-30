@@ -4521,6 +4521,11 @@ pub(crate) struct Takes {
     /// row's send place for its own sends before it took the session (`direct`).
     #[cfg(feature = "group")]
     pub(crate) group_step_waits: core::sync::atomic::AtomicUsize,
+    /// Set by a test: what a step of a group's session runs once, after it read whether it owes a
+    /// send and before it takes the session's lock (`Session::step_group`), as a close of another
+    /// thread may come then.
+    #[cfg(all(feature = "group", feature = "std"))]
+    pub(crate) group_step_begun: crate::engine::once_call::OnceCall<Box<dyn FnOnce() + Send>>,
     /// The waits a read made in a group's receive within one step of the group's session, each
     /// counted before it with the session's lock let go of (`direct::DirectSink::waits`).
     #[cfg(feature = "group")]
@@ -16767,10 +16772,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
         self.engine
             .links_let_go
             .set(self.engine.links_let_go.get() + 1);
-        // Each group's session is asked to stop, and its next step, taken here, tells the group it
-        // leaves and lets the group's link go; its tables go with the other faces' below.
+        // Each group's session is told to leave by the row that steps it (`Session::leave_group_row`),
+        // before this or once the read that holds the row ends; its tables go with the other faces'
+        // below.
         #[cfg(feature = "group")]
-        if TransportState::<L, C, Abi>::stop_groups(groups_of(&self.faces).joins()) {
+        {
             #[cfg(feature = "resource-snapshot")]
             for group in groups_of(&self.faces).joins() {
                 self.engine.retired_groups.retire(&group.message_reading());
