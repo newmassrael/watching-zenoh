@@ -6743,30 +6743,22 @@ mod alive {
                 }
                 asked
             };
-            let is_beside = |&(_, _, tokens): &(u64, bool, bool)| !tokens;
             turns.until("the ask as the session joins", || {
                 !asks_of(&network, 1, true).is_empty()
             });
-            // Met past its first number, so it may hold tokens said before.
-            let (mut next, mut ended) = (1, 0);
+            // Let go of at its lease and met past the number it had, so what it sent is unheard.
+            hand_in(&network, 1, MEMBER, &beacon(MEMBER));
+            turns.for_ms(11_000);
             for _ in 0..BEACONS {
-                hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, next));
+                hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, 1));
                 turns.for_ms(BEAT_MS);
-                let beside: Vec<_> = asked().into_iter().filter(is_beside).collect();
-                for (id, ..) in &beside[ended..] {
-                    let end = fx::declare_envelope_decl_final_with_interest(*id);
-                    let end = encode_frame_with_declare(next.into(), fx::stamped(end), true);
-                    hand_in(&network, 1, MEMBER, &end);
-                    next += 1;
-                }
-                ended = beside.len();
             }
             let asked = asked();
             let of_tokens = asked
                 .iter()
                 .filter(|(_, future, tokens)| !future && *tokens);
             let of_tokens = of_tokens.count();
-            assert!(of_tokens > 4 && ended > 4, "CONTROL: {asked:?}");
+            assert!(of_tokens > 4, "CONTROL: {asked:?}");
             let to_come = asked.iter().filter(|(_, future, _)| *future);
             let to_come: Vec<_> = to_come.map(|(_, _, tokens)| *tokens).collect();
             assert_eq!(to_come, [true], "the subscriber's own alone: {asked:?}");
@@ -7174,13 +7166,12 @@ mod alive {
         });
     }
 
-    /// What a member did not say again as it opened its transport anew is told gone once its answer at
-    /// its new address says none of it, and nothing else of it: one of its tokens that this node did
-    /// not hear it say again is asked for and stands. Of a member that answers nothing it is told gone
-    /// too, a lease after the address it said it at ended, and what it did say again stands until the
+    /// What a member did not say again as it opened its transport anew is told gone by a lease after the
+    /// address it said it at ended, and nothing else of it, whether or not it answers what it is asked:
+    /// it is asked for no token, as in the session's first release. What it did say again stands until the
     /// member goes. The CONTROLs are nothing told gone while the address it left is within
     /// its lease, and what stands told gone at last. Turned red by what a member declared taken for
-    /// said at each of its addresses (`registry::leaves_unsaid`), or by what it said at the one it
+    /// said at each of its addresses (`DirectSink::end_former_tokens`), or by what it said at the one it
     /// left told gone with it (`DirectSink::retract_member`). Run under each seed of `SEEDS`.
     #[test]
     fn what_a_member_does_not_say_again_as_it_opens_anew_is_told_gone() {
@@ -7189,7 +7180,7 @@ mod alive {
         /// Four JOINs in the lease the member states.
         const JOIN_MS: u64 = 2_500;
         each_seed(|seed| {
-            for (answers, lost) in [(false, false), (true, false), (true, true)] {
+            for answers in [false, true] {
                 let turns = Turns::new(seed);
                 let network = Arc::new(Network::default());
                 let session = turns
@@ -7209,48 +7200,25 @@ mod alive {
                     asks_of(&network, 1, true).len() > before
                 });
                 turns.for_ms(WITHIN_BEAT_MS);
-                let asked = token_asks_of(&network, 1);
-                assert_eq!(asked, [], "its tokens: it may say them");
                 assert_eq!(taken(&heard), [], "CONTROL: within its lease, {answers}");
                 let from = moved_to(MEMBER, 1);
                 let mut next = 1;
                 if answers {
-                    let asks = || asks_of(&network, 1, true);
-                    let end = fx::declare_envelope_decl_final_with_interest;
-                    let mut says = |said| {
-                        let said = fx::stamped(said);
-                        let datagram = encode_frame_with_declare(next.into(), said, true);
-                        hand_in_from(&network, 1, &from, &datagram);
-                        next += 1;
-                    };
-                    says(end(asks()[before]));
-                    while asks().len() == before + 1 {
-                        turns.for_ms(BEAT_MS);
-                        hand_in_from(&network, 1, &from, &beacon_at(MEMBER, 2));
-                    }
-                    let ask = asks()[before + 1];
-                    assert_eq!(token_asks_of(&network, 1), [ask - 1]);
-                    for (id, key) in [(4, SHARED), (5, OF_TWO)] {
-                        if id == 4 || lost {
-                            let token = fx::decl_token(id, 0, Some(key));
-                            says(fx::declare_envelope_decl_token_with_interest(
-                                token,
-                                ask - 1,
-                            ));
-                        }
-                    }
-                    says(end(ask - 1));
-                    says(end(ask));
+                    let ask = asks_of(&network, 1, true)[before];
+                    let end = fx::declare_envelope_decl_final_with_interest(ask);
+                    let end = encode_frame_with_declare(next.into(), fx::stamped(end), true);
+                    hand_in_from(&network, 1, &from, &end);
+                    next += 1;
                 }
                 for _ in 0..8 {
                     hand_in_from(&network, 1, &from, &beacon_at(MEMBER, next));
                     turns.for_ms(JOIN_MS);
                 }
-                let mut stands = vec![(Delete, SHARED.to_owned()), (Delete, OF_TWO.to_owned())];
-                let gone = stands.split_off(if lost { 2 } else { 1 });
-                assert_eq!(taken(&heard), gone, "{answers}, {lost}");
+                assert_eq!(taken(&heard), [(Delete, OF_TWO.to_owned())], "{answers}");
+                assert_eq!(token_asks_of(&network, 1), [], "{answers}");
                 turns.for_ms(8 * JOIN_MS);
-                assert_eq!(taken(&heard), stands, "CONTROL: {answers}, {lost}");
+                let gone = [(Delete, SHARED.to_owned())];
+                assert_eq!(taken(&heard), gone, "CONTROL: {answers}");
                 SessionDrive::close(&*session);
             }
         });
@@ -7495,12 +7463,12 @@ mod alive {
             );
             // The number of the member's next frame, which its JOINs state.
             let next = std::cell::Cell::new(0);
-            // The frames 0 to 2 answer the ask for tokens right ahead of `id`, the last ends it.
+            // The frames 0 and 1 answer the ask `id`, the last ends it.
             let answer = |id: u64, frames: &[u8]| {
                 let token = |of, key| {
                     fx::declare_envelope_decl_token_with_interest(
                         fx::decl_token(of, 0, Some(key)),
-                        id - 1,
+                        id,
                     )
                 };
                 let end = fx::declare_envelope_decl_final_with_interest;
@@ -7508,7 +7476,6 @@ mod alive {
                     let declare = match frame {
                         0 => token(4, SHARED),
                         1 => token(5, OF_TWO),
-                        2 => end(id - 1),
                         _ => end(id),
                     };
                     let number = u64::from(next.get() + frame);
@@ -7520,7 +7487,7 @@ mod alive {
             };
             hand_in(&network, 1, MEMBER, &beacon(MEMBER));
             turns.until("CONTROL: the ask at the return", || asked().len() == 1);
-            answer(asked()[0], &[0, 2, 3]);
+            answer(asked()[0], &[0, 2]);
             turns.until("the token that came", || !heard.lock().unwrap().is_empty());
             assert_eq!(taken(&heard), [(Put, SHARED.to_owned())]);
             let beats = |joins: usize| {
@@ -7539,20 +7506,14 @@ mod alive {
             // The end of the first ask's answer ends none of the second's.
             ends(asked()[0]);
             turns.until("the ask past another's end", || asked().len() == 3);
-            answer(asked()[2], &[0]);
-            ends(asked()[2]);
-            turns.until("the ask past an answer to no token's", || {
-                asked().len() == 4
-            });
-            let with_each: Vec<_> = asked().iter().map(|ask| ask - 1).collect();
-            assert_eq!(token_asks_of(&network, 1), with_each, "its tokens too");
-            answer(asked()[3], &[0, 1, 2, 3]);
+            assert_eq!(token_asks_of(&network, 1), asked(), "its tokens too");
+            answer(asked()[2], &[0, 1, 2]);
             turns.until("the token that was lost", || {
                 !heard.lock().unwrap().is_empty()
             });
             beats(8);
             assert_eq!(taken(&heard), [(Put, OF_TWO.to_owned())]);
-            assert_eq!(asked().len(), 4, "heard whole, asked no more");
+            assert_eq!(asked().len(), 3, "heard whole, asked no more");
             SessionDrive::close(&*session);
         });
     }
