@@ -501,8 +501,9 @@ choice WZ_POLICY_RELIABLE_GAP_RECONNECT
 	  from then on the peer is read as one that may have
 	  declared any key: it is sent every put, delete and query, and a matching
 	  listener is told that something may match. A node that meets it as a peer asks
-	  it to say again what it declares, one KeepAlive interval after the loss, and
-	  once it answered whole, what it did not say again is taken as undeclared and it
+	  it to say again what it declares, one KeepAlive interval after the loss, or
+	  within DECLARATION_SYNC_FINAL_TIMEOUT_MS of the ask for the key of a number that a
+	  message named and no declaration did, and once it answered whole, what it did not say again is taken as undeclared and it
 	  is read by what it declares, as before. An ask it does not answer is made again
 	  after twice the wait, up to the lease, and not after four at that pace; a router
 	  or a client is not asked. There the peer is read as above while the link
