@@ -32685,7 +32685,11 @@ fn close_unplaced<
         && core.engine.policy.link_refusal()
             == wz_session_core::policy::LinkRefusal::CloseWithReason
     {
-        refuse_with_reason(opened);
+        refuse_with_reason(
+            opened,
+            #[cfg(feature = "datagram-close-tag")]
+            core.engine.policy.datagram_close_tag(),
+        );
     }
 }
 
@@ -32781,31 +32785,47 @@ fn tell_taken_ended<
 /// in place of its answer. The link is closed behind it as any is, its stream ended and what came
 /// meanwhile read once: a socket let go of over unread bytes answers with a reset, which may take
 /// the Close from the peer. Nothing here waits for the peer, as the link was given no wait of a
-/// session's.
+/// session's. Where the session gives its datagram links a tag (`tagged`), the Close says the one the
+/// peer's InitSyn said (`wz_session_core::link_tag`), so no later try of that peer's reads it as its own.
 #[cfg(feature = "listen")]
 fn refuse_with_reason<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>(
     opened: &PlacedBody<B, N>,
+    #[cfg(feature = "datagram-close-tag")] tagged: bool,
 ) {
     use wz_runtime_coop::session_drive::SessionDatagramLink as _;
     use wz_session_core::link::BoxedLinkDriver as _;
     let sink = opened.sink();
+    #[cfg(feature = "datagram-close-tag")]
+    let mut tag = None;
     // SAFETY: the pump is read in this call alone, while `opened` holds the link.
     let pump = unsafe { opened.pump() };
     // A peer that dials writes its first message and waits: a few reads take what it sent, and
     // answer the opening of a framing that has one, behind which alone the Close leaves.
     const READS: usize = 4;
     for _ in 0..READS {
-        if !pump.recv_with(&mut |_| {}) {
+        #[cfg(not(feature = "datagram-close-tag"))]
+        let read = pump.recv_with(&mut |_| {});
+        #[cfg(feature = "datagram-close-tag")]
+        let read = pump.recv_with(&mut |unit| {
+            if tagged {
+                tag = wz_session_core::link_tag::said(unit).or(tag);
+            }
+        });
+        if !read {
             break;
         }
     }
+    #[cfg(not(feature = "datagram-close-tag"))]
     let mut storage = [0u8; 4];
+    #[cfg(feature = "datagram-close-tag")]
+    let mut storage = [0u8; wz_session_core::close_reason::CLOSE_BYTES
+        + wz_session_core::link_tag::LINK_TAG_MAX_BYTES];
     let written = wz_session_core::tx_buf::over_slice(&mut storage, |out| {
-        wz_session_core::handshake_encode::write_close(
-            out,
-            wz_session_core::close_reason::CloseReason::MaxLinks as u8,
-            false,
-        );
+        let reason = wz_session_core::close_reason::CloseReason::MaxLinks as u8;
+        #[cfg(not(feature = "datagram-close-tag"))]
+        wz_session_core::handshake_encode::write_close(out, reason, false);
+        #[cfg(feature = "datagram-close-tag")]
+        wz_session_core::handshake_encode::write_close_of_link(out, reason, false, tag);
         Ok(())
     });
     let Some(close) = written.ok().and_then(|len| storage.get(..len)) else {
