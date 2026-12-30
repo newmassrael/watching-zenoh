@@ -260,8 +260,9 @@ impl StepCalls {
     }
 
     /// The records of a frame come next: the calls are judged behind its first, whatever was asked
-    /// between two frames, where no call was made since.
-    #[cfg(any(feature = "listen", feature = "group"))]
+    /// between two frames, where no call was made since. Told by a group's step of each of its frames
+    /// and by the walk of a build whose Pushes come as runs.
+    #[cfg(any(feature = "group", all(feature = "listen", wz_push_runs)))]
     fn frame_begins(&self) {
         if !self.ended() {
             self.say(Self::JUDGES);

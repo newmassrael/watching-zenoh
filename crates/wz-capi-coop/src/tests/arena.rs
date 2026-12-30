@@ -3188,36 +3188,31 @@ fn preset_of(presets: &[(&str, usize)], id: &str) -> Option<usize> {
 }
 
 /// Limits of entity tables the pico preset states no value of, so a session of it holds the build's
-/// default of each: zenoh-pico bounds its entities by no count.
-const HELD_AT_THE_DEFAULT: [&str; 3] = ["MAX_SUBSCRIPTIONS", "MAX_QUERYABLES", "MAX_PUBLISHERS"];
+/// value of each: zenoh-pico bounds its entities by no count.
+const HELD_AT_THE_BUILDS: [&str; 3] = ["MAX_SUBSCRIPTIONS", "MAX_QUERYABLES", "MAX_PUBLISHERS"];
 
-/// The value a session of the pico preset holds of `id`, as the generated Kconfig states it: the
-/// preset's where it states one, and the limit's default where it does not, as for every limit
-/// zenoh-pico bounds by no count.
+/// The value a session of the pico preset holds of `id`: the preset's where the generated Kconfig
+/// states one, and the build's where it does not, as for every limit zenoh-pico bounds by no count.
+/// The build's is its default or what the build was told, as a profile states its own.
 fn pico_value(id: &str) -> usize {
-    const KCONFIG: &str = include_str!("../../../../deploy/Kconfig.limits");
-    let mut within = false;
-    let mut default = None;
-    for line in KCONFIG.lines() {
-        if let Some(limit) = line.strip_prefix("config WZ_LIMIT_") {
-            if within {
-                break;
-            }
-            within = limit == id;
-        } else if within {
-            if let Some(value) = line.trim().strip_prefix("default ") {
-                match value.strip_suffix(" if WZ_LIMITS_ZENOH_PICO") {
-                    Some(preset) => return preset.parse().expect("a preset is a number"),
-                    None => default = default.or_else(|| value.parse().ok()),
-                }
-            }
-        }
-    }
-    default.unwrap_or_else(|| panic!("the generated Kconfig states {id}"))
+    preset_of(&pico_preset(), id).unwrap_or_else(|| match id {
+        "MAX_SUBSCRIPTIONS" => caps::MAX_SUBSCRIPTIONS,
+        "MAX_QUERYABLES" => caps::MAX_QUERYABLES,
+        "MAX_PUBLISHERS" => caps::MAX_PUBLISHERS,
+        "MAX_QUERIERS" => caps::MAX_QUERIERS,
+        "MAX_MATCHING_LISTENERS" => caps::MAX_MATCHING_LISTENERS,
+        "MAX_DECLARED_KEYEXPRS" => caps::MAX_DECLARED_KEYEXPRS,
+        "MAX_PENDING_QUERIES" => caps::MAX_PENDING_QUERIES,
+        "KEY_ARENA_BYTES" => caps::KEY_ARENA_BYTES,
+        "SESSION_MAX_REMOTE_DECLS" => caps::SESSION_MAX_REMOTE_DECLS,
+        "SESSION_MAX_PEER_KEYEXPR_ALIASES" => caps::SESSION_MAX_PEER_KEYEXPR_ALIASES,
+        "SESSION_MAX_INBOUND_SUB_INTERESTS" => caps::SESSION_MAX_INBOUND_SUB_INTERESTS,
+        _ => panic!("{id}: name the build's value of it here"),
+    })
 }
 
 /// A session at the pico preset's limits lends each table the preset sizes as many rows as the
-/// preset states, every other table as many as the build's default, the tables that share a
+/// preset states, every other table as many as the build's value, the tables that share a
 /// limit's rows as many as their limits add up to, and an arena that is the sum of its rows'
 /// spans and no larger than the build's: smaller where the open lends the rows of the faces the
 /// build takes beside its dial role's, which the preset's client does not. The preset states the
@@ -3267,10 +3262,10 @@ fn the_pico_presets_arena_lends_the_presets_rows() {
         {
             continue;
         }
-        // A table of a limit the preset leaves at its default, as many as zenoh-pico's own tests
-        // hold, is as many rows as that default; any other limit is counted where it has a preset.
+        // A table of a limit the preset leaves at the build's value is as many rows as that value;
+        // any other limit is counted where it has a preset.
         let value = preset_of(&presets, row.basis()).or_else(|| {
-            HELD_AT_THE_DEFAULT
+            HELD_AT_THE_BUILDS
                 .contains(&row.basis())
                 .then(|| pico_value(row.basis()))
         });
