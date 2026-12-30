@@ -26348,7 +26348,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 #[cfg(not(all(wz_send_waits, not(wz_one_link))))]
                                 let asked = ask();
                                 #[cfg(all(wz_send_waits, not(wz_one_link)))]
-                                if asked == group::GroupAsked::NoRoom {
+                                if asked == group::GroupAsked::NoRoom && room == RoomAsk::Tries {
                                     again = true;
                                     if asking.is_none() {
                                         let qos = request.map(|request| request.qos);
@@ -26383,7 +26383,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         } else if owed {
                             // A get the rules keep from the group is told of no peer left out, as one
                             // a link's gate refused is not.
-                            if made == group::GroupAsked::Unwritten {
+                            #[cfg(all(wz_send_waits, not(wz_one_link)))]
+                            let full = made == group::GroupAsked::NoRoom && !again;
+                            #[cfg(not(all(wz_send_waits, not(wz_one_link))))]
+                            let full = made == group::GroupAsked::NoRoom;
+                            if full {
+                                // Refused where no other leg goes out, as a link with no room
+                                // refuses it.
+                                unsent = Some(unsent_refusal(None));
+                            }
+                            if full || made == group::GroupAsked::Unwritten {
                                 send.cut_by(GetFate::Unasked);
                             }
                             // Nothing was queued: the leg goes back with the hold's others, and with it

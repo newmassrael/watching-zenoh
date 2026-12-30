@@ -2004,12 +2004,29 @@ mod shared_transport_tests {
             assert_eq!(report.faces_up, 1, "the group is joined");
             report.sends_not_made
         }
+
+        /// How many messages `session`'s group lost.
+        #[cfg(feature = "link-facts")]
+        pub(super) fn lost(session: &z_owned_session_t) -> u64 {
+            use crate::link_facts::{zext_session_get_links, zext_session_links_t};
+
+            let mut links = zext_session_links_t::default();
+            // SAFETY: the test's session, and a struct of this frame.
+            let read = unsafe { zext_session_get_links(z_session_loan(session), &mut links) };
+            assert_eq!(read, Z_OK);
+            links.counts.messages_lost_this_life
+        }
     }
 
-    /// The puts a session took off its drive thread for a group leave in that session's next step, two
-    /// sessions over one transport stepped in either order, and no report tells a datagram lost.
-    /// CONTROL: none leaves before that step, and what the session did not take it refused. Turned
-    /// red by a group's link that keeps nothing for the step (`AppGroupSocket::new`).
+    /// More puts of a byte than a batch of a group holds.
+    #[cfg(feature = "multicast-transport")]
+    const PAST_A_BATCH: usize = 400;
+
+    /// The puts a session took off its drive thread for a group, more than its link holds, leave in
+    /// that session's next step, two sessions over one transport stepped in either order: no report
+    /// tells a datagram lost, and the puts it refused are lost in its own count alone. CONTROL: none
+    /// leaves before that step, and some are refused. Turned red by a group's link that keeps nothing
+    /// for the step (`AppGroupSocket::new`), or by a loss counted for the transport's every session.
     #[cfg(feature = "multicast-transport")]
     #[test]
     #[cfg_attr(
@@ -2032,13 +2049,13 @@ mod shared_transport_tests {
             let at = Place(&puts);
             let answers: Vec<_> = std::thread::scope(|scope| {
                 let puts = scope.spawn(move || {
-                    let answers = (0..PUTS).map(|_| put_at(at));
+                    let answers = (0..PAST_A_BATCH).map(|_| put_at(at));
                     answers.collect()
                 });
                 puts.join().expect("the other thread")
             });
             let took = answers.iter().filter(|answer| **answer == Z_OK).count();
-            assert!(took > 0, "{answers:?}");
+            assert!((1..PAST_A_BATCH).contains(&took), "CONTROL: {took}");
             let refused = crate::result::Z_ERR_TRANSPORT_TX_FAILED;
             assert!(
                 answers[took..].iter().all(|answer| *answer == refused),
@@ -2058,6 +2075,11 @@ mod shared_transport_tests {
                 "{puts_first}: {answers:?}"
             );
             assert_eq!(sessions.map(groups::not_made), [0, 0], "CONTROL");
+            #[cfg(feature = "link-facts")]
+            {
+                let refused = u64::try_from(PAST_A_BATCH - took).expect("a count of the test's");
+                assert_eq!(sessions.map(groups::lost), [refused, 0]);
+            }
             // SAFETY: the test's sessions and its own reference, each dropped once.
             unsafe {
                 z_session_drop(z_session_move(&mut other));
