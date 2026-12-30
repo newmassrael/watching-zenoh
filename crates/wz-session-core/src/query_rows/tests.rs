@@ -488,6 +488,30 @@ fn the_replies_refused_of_a_query_move_and_go_with_its_row() {
     assert!(holds.refused_replies.is_empty(), "as the rows");
 }
 
+/// The replies refused of a link's queries are counted as it ends, once, those of a query its program
+/// keeps and of one whose Final is owed alike, and those of another link's stay to be made again. The
+/// CONTROL is a link refused none. Turned red by a count of one link's queries alone that are owed a
+/// Final, or by one that leaves what it counted to be counted again.
+#[cfg(feature = "link-loss-count")]
+#[test]
+fn the_replies_refused_of_a_link_are_counted_once_as_it_ends() {
+    let mut holds = holds(3);
+    for (link, rid) in [(1, 7), (1, 8), (2, 9)] {
+        assert!(holds.arrive(link, rid, 3));
+        holds.owe(link, rid, QosLevel::DEFAULT);
+        assert!(!holds.say_refused(link, rid, print(rid), true));
+        holds.refuse_reply(link, rid, Some(print(rid)));
+    }
+    let _ = holds.end_turn(1, 8, Some(false), true);
+    assert_eq!(holds.refused_lost_with(3), 0, "CONTROL");
+    assert_eq!(
+        [1, 1, 2].map(|link| holds.refused_lost_with(link)),
+        [2, 0, 1]
+    );
+    let owed = holds.row_final_at(3).expect("the Final of the one owed");
+    assert_eq!((owed.of.rid(), owed.unsaid), (8, 0));
+}
+
 /// The replies refused of a query and counted lost nowhere are read of its own row once those before it
 /// went, its Final owed. Turned red by a count read of the place the row left.
 #[cfg(all(feature = "link-loss-count", feature = "query-reply-err"))]

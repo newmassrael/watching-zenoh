@@ -437,10 +437,11 @@ mod tests {
     #[test]
     fn a_column_alone_asks_again() {
         let place = 7u32;
-        let column = GetsOwner::of_column(&place);
-        assert_eq!(column, GetsOwner::of_column(&place));
+        let column = GetsOwner::of_column(&place, 9);
+        assert_eq!(column, GetsOwner::of_column(&place, 9));
         assert_ne!(column, GetsOwner::of_place(&place));
         assert!(column.asks_again() && !column.is_querier());
+        assert!(column.is_column_at(&place) && !GetsOwner::of_place(&place).is_column_at(&place));
         for other in [
             GetsOwner::of_place(&place),
             GetsOwner::of_querier(&place),

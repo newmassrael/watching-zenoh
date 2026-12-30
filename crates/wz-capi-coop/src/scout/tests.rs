@@ -260,7 +260,7 @@ fn datagram_answers(ask: ScoutAsk, bytes: &mut [u8]) -> Vec<(u8, Vec<String>)> {
         longest,
         |hello, _past| seen.push(read(hello)),
     );
-    assert!(opened, "a socket of the loopback opens");
+    assert_eq!(opened, Ok(()), "a socket of the loopback opens");
     seen
 }
 
@@ -511,6 +511,7 @@ fn no_member_is_no_window() {
 fn auto() -> AskSockets<'static> {
     AskSockets {
         interface: None,
+        of_locator: false,
         ttl: None,
         loopback: MulticastLoopback::OsDefault,
     }
@@ -534,7 +535,7 @@ fn a_window_with_no_list_to_walk_asks_by_the_wildcard() {
         ..pico
     };
     let over = |asked: &ScoutAsk, walked: Option<&[Ipv4Addr]>| {
-        members_walked::<host::UdpSocket>(asked, &auto(), |v6, ask_by| {
+        let walk = |v6, ask_by: &mut dyn FnMut(MulticastInterface)| {
             assert_eq!(
                 v6,
                 asked.group.is_ipv6(),
@@ -544,7 +545,8 @@ fn a_window_with_no_list_to_walk_asks_by_the_wildcard() {
                 ask_by((*local).into());
             }
             walked.is_some()
-        })
+        };
+        members_walked::<host::UdpSocket>(asked, &auto(), walk, &mut LinkOpenError::Refused)
     };
     for asked in [&pico, &zenoh] {
         assert_eq!(
@@ -915,18 +917,63 @@ fn a_survey_names_its_interfaces_by_address_and_leaves_out_what_names_none() {
     };
     let none = AskSockets {
         interface: Some("wz-no-such-interface"),
+        of_locator: false,
         ..auto()
     };
     assert!(
-        members_by::<host::UdpSocket>(&zenoh, &none).is_empty(),
+        members_by::<host::UdpSocket>(&zenoh, &none, &mut LinkOpenError::Refused).is_empty(),
         "a name that names none is not the wildcard"
     );
+    // Why, as a program that scouts by it is told: a node it cannot reach now, and an address of
+    // the other family than the group's a fault of the locator's.
+    #[cfg(feature = "call-cause")]
+    for (interface, kind) in [
+        ("wz-no-such-interface", LinkCauseKind::Unreachable),
+        ("::1", LinkCauseKind::Endpoint),
+    ] {
+        let named = AskSockets {
+            interface: Some(interface),
+            of_locator: false,
+            ..auto()
+        };
+        let refused = <LookMembers<host::UdpSocket> as crate::scout_port::LookupSockets>::open(
+            &zenoh, &named,
+        )
+        .err()
+        .map(LinkOpenError::link_cause);
+        assert_eq!(refused, Some(LinkCause::new(kind, 0)), "{interface}");
+    }
     #[cfg(target_os = "linux")]
     assert_eq!(
         addresses("lo", false),
         [IpAddr::V4(Ipv4Addr::LOCALHOST)],
         "a name is its interface's first IPv4 address"
     );
+}
+
+/// The word `auto` of a locator's `#iface=` is the interface a group of the locator is joined on,
+/// whichever the host has, or none where it has none; of the config's list it is a name, as zenoh
+/// reads it beside other names. Turned red by a word read as a name in both, or as the group's
+/// interface in both.
+#[test]
+fn auto_is_the_groups_interface_in_a_locator_and_a_name_in_a_list() {
+    use wz_runtime_posix::interfaces::name_group_interface;
+    use wz_runtime_posix::multicast::named_interface;
+    for v6 in [false, true] {
+        let asked_by = |of_locator| {
+            let mut asked = Vec::new();
+            each_named_interface(IFACE_AUTO, of_locator, v6, &mut |interface| {
+                asked.push(interface);
+            });
+            asked
+        };
+        let as_a_name = named_interface(IFACE_AUTO, v6);
+        let mut groups = None;
+        name_group_interface(IFACE_AUTO, v6, &mut |name| groups = Some(name.to_owned()));
+        let groups = groups.map_or(as_a_name, |name| named_interface(&name, v6));
+        assert_eq!(asked_by(true), [groups], "of a locator, IPv6 {v6}");
+        assert_eq!(asked_by(false), [as_a_name], "of a list, IPv6 {v6}");
+    }
 }
 
 /// A survey of an IPv6 group named by the IPv6 address of an interface asks by that interface and
@@ -942,21 +989,29 @@ fn a_survey_asks_an_ipv6_group_by_the_interface_named_by_its_address() {
     );
     let sockets = |interface| AskSockets {
         interface: Some(interface),
+        of_locator: false,
         ttl: None,
         loopback: MulticastLoopback::OsDefault,
     };
     let scout = ask(responder.at, None, 300);
     assert_eq!(
-        members_by::<host::UdpSocket>(&scout, &sockets("127.0.0.1")).askers(),
+        members_by::<host::UdpSocket>(&scout, &sockets("127.0.0.1"), &mut LinkOpenError::Refused)
+            .askers(),
         0,
         "an IPv4 address asks no IPv6 group"
     );
     assert_eq!(
-        members_by::<host::UdpSocket>(&scout, &sockets("127.0.0.1, ::1")).askers(),
+        members_by::<host::UdpSocket>(
+            &scout,
+            &sockets("127.0.0.1, ::1"),
+            &mut LinkOpenError::Refused
+        )
+        .askers(),
         1,
         "the IPv6 address of the two asks"
     );
-    let members = members_by::<host::UdpSocket>(&scout, &sockets("::1"));
+    let members =
+        members_by::<host::UdpSocket>(&scout, &sockets("::1"), &mut LinkOpenError::Refused);
     assert_eq!(members.askers(), 1);
     let mut lent = Vec::new();
     survey_over(
@@ -1002,6 +1057,7 @@ fn an_ask_sockets_loopback_is_the_policys() {
 fn an_ask_socket_takes_the_hop_limit_and_loopback_it_is_set() {
     let options = |ttl| AskSockets {
         interface: None,
+        of_locator: false,
         ttl,
         loopback: MulticastLoopback::OsDefault,
     };
@@ -1069,6 +1125,7 @@ fn an_ask_socket_is_looped_back_as_its_sessions_policy_says() {
         let socket = member_socket();
         let sockets = AskSockets {
             interface: None,
+            of_locator: false,
             ttl: None,
             loopback: policy.multicast_loopback(),
         };

@@ -744,6 +744,14 @@ pub trait StreamSocket: Sized {
         self.input_wait()
     }
 
+    /// Whether what the calling thread writes waits for a step of the program's, which drives the
+    /// stream's session on another thread and is called for the stream on that one alone: `None`,
+    /// the provided form, for a stream any thread writes.
+    #[cfg(feature = "app-link")]
+    fn left_to_step(&self) -> Option<bool> {
+        None
+    }
+
     /// How long, in milliseconds and rounded up, until the stream is to be read whatever comes in:
     /// a stream over a protocol with timers of its own (a QUIC connection's acknowledgement, loss
     /// and idle timers) runs them in its calls, so an owner that waits on its input
@@ -3244,7 +3252,8 @@ mod tx_half {
         /// under it moved the ring ([`MOVED`]), and whether the stream took bytes of what it was
         /// owed since that was last asked ([`TOOK`]), and, where a send waits in the link, whether the
         /// link ended in such a wait ([`ENDED_A_WAIT`]), and, over the program's transport, whether a
-        /// datagram link keeps a frame for its socket's room ([`FOR_ROOM`]): the ring is reached only under a hold, so
+        /// datagram link keeps a frame for its socket's room ([`FOR_ROOM`]) and whether the link keeps
+        /// what the program's next step writes ([`FOR_STEP`]): the ring is reached only under a hold, so
         /// what a let-go read of it stands until the next hold, and a teller of what the link owes
         /// reads it with no hold ([`TxHalf::owed_if_free`]).
         #[cfg(feature = "keeps-rest")]
@@ -3354,9 +3363,14 @@ mod tx_half {
     #[cfg(feature = "app-link")]
     const FOR_ROOM: u8 = 1 << 5;
 
+    /// The link keeps what another thread than the program's sent for the program's next step, which
+    /// writes it (`TxHold::note_for_step`).
+    #[cfg(feature = "app-link")]
+    const FOR_STEP: u8 = 1 << 7;
+
     /// What says of a half let go of that the link owes its stack (`TxHalf::owed_if_free`).
     #[cfg(feature = "app-link")]
-    const OWES: u8 = OWED | FOR_ROOM;
+    const OWES: u8 = OWED | FOR_ROOM | FOR_STEP;
     #[cfg(all(feature = "keeps-rest", not(feature = "app-link")))]
     const OWES: u8 = OWED;
 
@@ -3368,7 +3382,7 @@ mod tx_half {
 
     /// What a let-go of the half keeps of its word (`TxHalf::let_go`).
     #[cfg(feature = "app-link")]
-    const KEPT: u8 = ASKED | FOR_ROOM;
+    const KEPT: u8 = ASKED | FOR_ROOM | FOR_STEP;
     #[cfg(all(feature = "keeps-rest", not(feature = "app-link")))]
     const KEPT: u8 = ASKED;
 
@@ -3490,6 +3504,12 @@ mod tx_half {
         #[cfg(feature = "app-link")]
         pub(super) fn keeps_for_room(&self) -> bool {
             self.word.load(Ordering::Acquire) & FOR_ROOM != 0
+        }
+
+        /// Whether the link keeps what the program's next step writes ([`TxHold::note_for_step`]).
+        #[cfg(feature = "app-link")]
+        pub(super) fn keeps_for_step(&self) -> bool {
+            self.word.load(Ordering::Acquire) & FOR_STEP != 0
         }
 
         /// The half, held, once a holder that has it now lets go ([`TxHalf`]). No reach of the
@@ -3689,6 +3709,15 @@ mod tx_half {
         pub(super) fn note_for_room(&self, kept: bool) {
             let word = self.half.word.load(Ordering::Relaxed) & !FOR_ROOM;
             let kept = if kept { FOR_ROOM } else { 0 };
+            self.half.word.store(word | kept, Ordering::Relaxed);
+        }
+
+        /// Note whether the link keeps what the program's next step writes, published in its ring or
+        /// in a frame its session still has open: what it owes its stack then.
+        #[cfg(feature = "app-link")]
+        pub(super) fn note_for_step(&self, kept: bool) {
+            let word = self.half.word.load(Ordering::Relaxed) & !FOR_STEP;
+            let kept = if kept { FOR_STEP } else { 0 };
             self.half.word.store(word | kept, Ordering::Relaxed);
         }
 
@@ -5518,14 +5547,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     // A frame whose room its sender holds a promise of (`Self::try_reserve_rooms_for`) is lent the
-    // room the promise holds, asking it of no one. A datagram's socket is told to hold the send,
-    // since the message it is of cannot be taken back once its other links were sent it.
+    // room the promise holds, asking it of no one. A datagram's socket may refuse it still: its
+    // sender offers it again, as the message it is of cannot be taken back once its other links were
+    // sent it.
     #[cfg(wz_room_promises)]
     #[inline(never)]
     pub(crate) fn tx_lend_promised(&self, want: usize, priority: Priority) -> Option<TxLent> {
         if self.datagram().is_some() {
-            #[cfg(feature = "app-link")]
-            self.datagram_socket().hold_next_send();
             return self.lend_datagram(want, priority);
         }
         self.lend_in(want, TxLane::of(priority))
@@ -6756,6 +6784,44 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.stream_socket().expiry_left_ms()
     }
 
+    /// The socket's answer of a step of the program's (`StreamSocket::left_to_step`).
+    #[cfg(feature = "app-link")]
+    fn steps_elsewhere(&self) -> Option<bool> {
+        match self.datagram() {
+            Some(_) => self.datagram_socket().left_to_step(),
+            None => self.stream_socket().left_to_step(),
+        }
+    }
+
+    #[cfg(feature = "app-link")]
+    pub(crate) fn is_stepped(&self) -> bool {
+        self.steps_elsewhere().is_some()
+    }
+
+    // Noted before the message is written: its sender holds the place its step sends under, so the
+    // note stands beside the message before any step reads either.
+    #[cfg(feature = "app-link")]
+    pub(crate) fn left_to_step(&self) -> bool {
+        let left = self.steps_elsewhere() == Some(true);
+        if left {
+            self.tx.hold().note_for_step(true);
+        }
+        left
+    }
+
+    // What the ring parked is written too, whatever the let-go before found it to owe.
+    #[cfg(feature = "app-link")]
+    pub(crate) fn step_writes(&self) {
+        let tx = self.tx.hold();
+        tx.note_for_step(false);
+        let Some(peer) = self.datagram() else {
+            self.write_owed(&tx);
+            return;
+        };
+        drop(tx);
+        self.write_due(peer);
+    }
+
     // Whoever waits for input, room is the socket's alone: the driver queues nothing of its own
     // ahead of it (`wait_for_room` asks the socket too, unless the last write already said the
     // stream had room), so a wait on the socket from outside answers what the session's own wait
@@ -6768,6 +6834,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if let Some(_peer) = self.datagram() {
             #[cfg(feature = "multicast-send-hold")]
             if _peer.paced.refused() {
+                return self.datagram_socket().room_wait();
+            }
+            #[cfg(feature = "app-link")]
+            if self.tx.keeps_for_step() {
                 return self.datagram_socket().room_wait();
             }
             return None;

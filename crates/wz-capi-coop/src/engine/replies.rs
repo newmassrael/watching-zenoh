@@ -203,10 +203,9 @@ fn reply_unread<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
 
 /// Whether a token of the session's own answered the snapshot `get`, asked under `interest_id`, on
 /// the key `keyexpr` a peer's now answers it on, so that a session told each token
-/// (`LivelinessToSelf::EachToken`) hands its get the key once. The session's own answer before the
-/// links are asked where the request is written after the take that decided the get. Where that
-/// take wrote it, a peer's answer that comes while the session's own are still owed is handed, as
-/// one of those may be retracted before it is read. A session told of keys is handed the peer's
+/// (`LivelinessToSelf::EachToken`) hands its get the key once. The session's own answer once its links
+/// were asked, so that a get its links refuse is handed none, and a peer's answer that comes while
+/// they are still owed is handed, as one of them may be retracted before it is read. A session told of keys is handed the peer's
 /// whatever it holds itself, as upstream notes no token told to an interest in the current ones
 /// alone (`zenoh/src/net/routing/hat/broker/interests.rs` @
 /// `let id = if interest.mode.is_future() {`).
@@ -219,27 +218,18 @@ fn own_answered<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     ),
     keyexpr: &str,
 ) -> bool {
-    #[cfg(not(wz_request_after_take))]
     use wz_session_core::get_legs::LegColumn;
     if tables(&core.app).tokens().is_empty()
         || core.engine.config.liveliness_to_self != Some(LivelinessToSelf::EachToken)
     {
         return false;
     }
-    #[cfg(any(feature = "get-to-peer", not(wz_request_after_take)))]
     let answered = tables(&core.app).kept_pending_get(get).is_some_and(|row| {
         #[cfg(feature = "get-to-peer")]
         let answered = row.answered_by_own_tokens();
         #[cfg(not(feature = "get-to-peer"))]
         let answered = true;
-        #[cfg(not(wz_request_after_take))]
-        let answered = answered && !row.owed().owes(registry::LOCAL_PLACE);
-        answered
+        answered && !row.owed().owes(registry::LOCAL_PLACE)
     });
-    #[cfg(not(any(feature = "get-to-peer", not(wz_request_after_take))))]
-    let answered = {
-        let _ = get;
-        true
-    };
     answered && registry::own_token_stood(&core.app, interest_id, keyexpr)
 }

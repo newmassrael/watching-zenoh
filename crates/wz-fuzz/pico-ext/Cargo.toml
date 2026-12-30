@@ -10,8 +10,9 @@
 # (`scripts/lib/fuzz_seeds.py --features-of`) and names the result on cargo's command line, each
 # name a feature of this package that forwards to the library's own feature of that name, so the
 # build follows the profile without a second copy of it to drift. A capability the profile comes
-# to name that no row below forwards is refused by name there; the rows are the capabilities a
-# host library on the cooperative engine may name, which the lock file is resolved over.
+# to name that no row below forwards is refused by name there, and before the landing by
+# `scripts/lib/leg_filter_gate.py`, which builds nothing; the rows are the capabilities a host
+# library on the cooperative engine may name, which the lock file is resolved over.
 #
 # `default` names every row, so a plain build (`cargo fuzz run` inside crates/wz-fuzz) has a
 # system to run its sessions on and every door the targets call; the profile's own build is made
@@ -184,6 +185,15 @@ default = [
     "peer-slots",
     "publication-fallback",
     "publication-reached-targets",
+    "call-cause",
+    "link-tls-psk",
+    "link-tls-psk-legacy-suite",
+    "link-dtls",
+    "link-times",
+    "link-write-filter",
+    "link-capacity",
+    "entity-link-rules",
+    "listen-set",
 ]
 os-host = ["wz-capi-pico/os-host"]
 peer = ["wz-capi-pico/peer"]
@@ -340,6 +350,15 @@ entropy-source = ["wz-capi-pico/entropy-source"]
 peer-slots = ["wz-capi-pico/peer-slots"]
 publication-fallback = ["wz-capi-pico/publication-fallback"]
 publication-reached-targets = ["wz-capi-pico/publication-reached-targets"]
+call-cause = ["wz-capi-pico/call-cause"]
+link-tls-psk = ["wz-capi-pico/link-tls-psk"]
+link-tls-psk-legacy-suite = ["wz-capi-pico/link-tls-psk-legacy-suite"]
+link-dtls = ["wz-capi-pico/link-dtls"]
+link-times = ["wz-capi-pico/link-times"]
+link-write-filter = ["wz-capi-pico/link-write-filter"]
+link-capacity = ["wz-capi-pico/link-capacity"]
+entity-link-rules = ["wz-capi-pico/entity-link-rules"]
+listen-set = ["wz-capi-pico/listen-set"]
 
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
@@ -347,6 +366,15 @@ keep-alive-after-send = "upstream: zenoh's link writer sends a KeepAlive an inte
 lease-beside-read = "upstream: zenoh sends a link's keep-alives from a task apart from the one that receives, which a slow callback does not hold (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message: TransportMessage = KeepAlive.into();`)"
 group-link-once = "use: A program that hears a node on a link and in a group gets each value that node sends both ways once."
 group-key-form = "use: Nodes that hold one list of keys name each key of a message to their group by its number, so a datagram of the group carries more messages."
+call-cause = "use: A program that is told a call failed learns which of its causes it was (a link that ended, no room to send, a table that is full, no thread) without reading a log, and answers each its own way."
+link-tls-psk = "use: Two nodes that hold one pre-shared key and no certificates open a TLS link that each knows the other on."
+link-tls-psk-legacy-suite = "use: A node with a pre-shared key meets a peer whose TLS stack has no TLS 1.3 on TLS 1.2, where its endpoint takes that version."
+link-dtls = "use: Two nodes that hold one pre-shared key seal the datagrams of a link over UDP, which a TLS link cannot carry."
+link-times = "use: A session with a slow link beside a fast one opens each with waits of its own, so the slow one's are not the fast one's."
+link-write-filter = "use: A session with a slow link beside a fast one keeps the slow one free of writes its peer did not ask for, and sends every write on a link whose peer declares nothing."
+link-capacity = "use: A node that listens for a known number of peers on one address keeps the places of its session for the peers of its other addresses."
+entity-link-rules = "use: A program of several links says of each entity whether its link and its peer are two conditions or one, and which of its links it hears."
+listen-set = "upstream: zenoh binds every endpoint of listen/endpoints (`zenoh/src/net/runtime/orchestrator.rs` @ `async fn bind_listeners_impl(&self, listeners: &[EndPoint]) -> ZResult<()> {`)"
 
 [dependencies]
 libfuzzer-sys = "0.4.10"

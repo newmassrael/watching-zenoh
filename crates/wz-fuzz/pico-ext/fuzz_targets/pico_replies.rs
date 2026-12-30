@@ -30,7 +30,8 @@
 //! reply after its drop or after its end was told; its end is told once, before its drop, and only
 //! when the program asked for it with options the door could read; a get the door refused is told
 //! `ZEXT_GET_REFUSED` and one it took is told any end but that; every get's drop has run once
-//! the session is closed; a reply that names a node names the far end. A replay subscriber's
+//! the session is closed; an ok reply names the far end as its link's node, and the error a get ends
+//! with without it names none (`contract::reply_link_peer`). A replay subscriber's
 //! refusal runs its `drop(context)` before the door returns, and so does its drop, once; it hands on
 //! nothing after; each sample it hands on states its own size, flags that are 0 or 1, no node for a
 //! live sample and the far end for a reply; its phase is one the header names, and
@@ -48,7 +49,6 @@ use wz_capi_pico::closures::{
 };
 use wz_capi_pico::e2e_receiver::*;
 use wz_capi_pico::get_end::*;
-use wz_capi_pico::link_peer::zext_reply_get_link_peer;
 use wz_capi_pico::liveliness::{z_liveliness_get_options_default, z_liveliness_get_options_t};
 use wz_capi_pico::replay_subscriber::*;
 use wz_capi_pico::result::{
@@ -61,6 +61,7 @@ use wz_capi_pico::{
     z_loaned_reply_t, z_owned_closure_reply_t, z_reply_is_ok, z_reply_ok, z_sample_payload,
     z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
 };
+use wz_fuzz_pico_ext::contract::reply_link_peer;
 use wz_fuzz_pico_ext::far_end::{far_zid, FarEnd};
 use wz_fuzz_pico_ext::{empty_string, stated, take_string, Reader};
 use wz_host_test_support::fed_input::units;
@@ -120,22 +121,7 @@ unsafe extern "C" fn on_reply(reply: *mut z_loaned_reply_t, context: *mut c_void
             "an ok reply's sample has no payload"
         );
     }
-    let mut id = z_id_t { id: [0xEE; 16] };
-    let rc = zext_reply_get_link_peer(reply, &mut id);
-    stated(
-        "reply_get_link_peer",
-        rc,
-        &[Z_OK, Z_EINVAL, ZEXT_ERR_UNSUPPORTED],
-    );
-    if rc == Z_OK {
-        assert_eq!(
-            id.id,
-            far_zid().id,
-            "a reply names a node other than the far end"
-        );
-    } else {
-        assert_eq!(id.id, [0xEE; 16], "reply_link_peer wrote its out with {rc}");
-    }
+    reply_link_peer(reply);
     asked.replies.set(asked.replies.get() + 1);
 }
 

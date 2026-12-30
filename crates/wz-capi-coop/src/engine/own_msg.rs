@@ -157,9 +157,9 @@ where
     }
 
     #[cfg(wz_request_planned)]
-    fn on_wait(&self) {
+    fn on_wait(&self, no_room: &super::DroppedOn) {
         if let Self::Through(send) = self {
-            send.on_wait();
+            send.on_wait(no_room);
         }
     }
 

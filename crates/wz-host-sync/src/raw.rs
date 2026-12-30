@@ -40,7 +40,8 @@ pub unsafe trait RawMutex: Sized {
     fn try_lock(&self) -> bool;
 
     /// Take the lock within `wait_ns` of waiting, in its line beside the threads that wait for it:
-    /// whether it was taken. A lock that keeps no line tries once, as a lock whose every take comes
+    /// whether it was taken; a lock with a line may answer later than that (`RawLock`'s
+    /// `try_lock_for`). A lock that keeps no line tries once, as a lock whose every take comes
     /// from one thread at a time finds nobody to wait for.
     fn try_lock_for(&self, wait_ns: u64) -> bool {
         let _ = wait_ns;

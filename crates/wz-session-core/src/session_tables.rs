@@ -568,10 +568,17 @@ pub trait RowCallbacks {
     /// Final ([`crate::get_legs::OwedLegs`]), a bit for each place of the engine's face table, of no
     /// word for tables that hold no get's legs.
     type GetLegs: crate::get_legs::LegColumn;
+    /// How many of that column's places, from the first, are links': whoever holds one of the others
+    /// is asked under no narrow id ([`SessionTables::keep_requests_to`]).
+    const LINK_PLACES: usize = usize::MAX;
     /// Where the tables tell of each subscriber's row as it is written and before it goes, for a
     /// reader that walks a message's fan while another holds the tables
     /// ([`PinnedFanOut::pin_published`]): [`Unpublished`] for tables read by their holder alone.
     type Published<Row>: RowsPublished<Row>;
+    /// The ticks of the driver's clock in a millisecond, on tables a subscriber's column may ask gets
+    /// of ([`GetsOwner::of_column`]), whose time counts from their last answer; 0 on tables with
+    /// none, where every get is over at its deadline.
+    const PATIENCE_TICKS: u64 = 0;
 }
 
 /// Where a session's tables tell of each subscriber's row as it is written and before it goes,
@@ -5071,6 +5078,8 @@ pub struct GetSlot<'a, F: RowCallbacks, P: Storage> {
     ask: &'a PendingGetAsk<'a>,
     /// The request id its legs carry in place of its handle's, 0 for the handle's.
     narrow: u16,
+    /// Its place in the order gets are asked in.
+    asked: u16,
     #[cfg(feature = "liveliness-get")]
     interest: crate::wire_id::InterestId,
 }
@@ -5107,6 +5116,8 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
             fate: get_row::FateCell::standing(),
             expose,
             narrow: self.narrow,
+            asked: self.asked,
+            heard: 0,
             #[cfg(feature = "liveliness-get")]
             interest: self.interest,
             #[cfg(feature = "storage-profile")]
@@ -5300,6 +5311,11 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// ([`Self::time_out_gets`]), so a driver's wait reads it with no walk
     /// ([`Self::next_get_deadline`]).
     get_due: u64,
+    /// The millisecond the gets' deadlines were last read at, which an answer admitted after came at
+    /// ([`Self::waits_on`]).
+    read_ms: u32,
+    /// How many gets were asked, which wraps.
+    gets_asked: u16,
     /// The claim the gets that end now are of, as its word ([`EndedGets`]): what a hold that may
     /// have ended one reads with no walk ([`Self::take_ended_gets`]).
     ending: u32,
@@ -5308,6 +5324,8 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// The request ids its queries carry while a link of the session keeps them narrow
     /// ([`Self::keep_requests_to`]).
     requests: crate::wire_id::NarrowRequests,
+    /// Those of them an answer may still come under though their query is over.
+    abandoned: abandoned::Abandoned,
     /// What the consolidating gets hold back (`admit_reply`).
     #[cfg(feature = "storage-profile")]
     held: crate::reply_hold::HeldReplies<P>,
@@ -5788,9 +5806,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             #[cfg(feature = "liveliness-get")]
             snapshot_at: core::cell::Cell::new(0),
             get_due: 0,
+            read_ms: 0,
+            gets_asked: 0,
             ending: 0,
             last_ended: None,
             requests: crate::wire_id::NarrowRequests::default(),
+            abandoned: Default::default(),
             #[cfg(feature = "storage-profile")]
             held: crate::reply_hold::HeldReplies::default(),
             rows: Default::default(),
@@ -8415,13 +8436,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Whether the Interest a write filter asks the peer on `link`, the one `interest` names where it
     /// names one, asks for a declaration of `kind` on `key`: each on a key the filter's meets, or, for
-    /// an aggregated answer, the one on the filter's own key.
+    /// an aggregated answer of a peer that `aggregates`, the one on the filter's own key.
     pub fn asks_peers_for(
         &self,
         interest: Option<crate::wire_id::InterestId>,
         kind: crate::declare::remote::DeclKind,
         key: &str,
         link: crate::link_restriction::FaceLink,
+        aggregates: bool,
     ) -> bool {
         use crate::declare::remote::DeclKind;
         self.any_filter(|row| {
@@ -8435,7 +8457,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         | (DeclKind::Queryable, Plane::Queryables { .. })
                 )
                 && row.links().admits(link)
-                && if aggregate {
+                && if aggregate && aggregates {
                     text(&row.key) == key
                 } else {
                     row.meets(key)
@@ -8940,8 +8962,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         #[cfg(not(feature = "liveliness-get"))]
         let asked = request;
+        self.gets_asked = self.gets_asked.wrapping_add(1);
         Ok(GetSlot {
             vacant,
+            asked: self.gets_asked,
             get_due: &mut self.get_due,
             begun: GetBegun { handle, asked },
             gate,
@@ -8952,28 +8976,46 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         })
     }
 
+    /// How many places of a get's column are links'.
+    const LINK_PLACES: usize = {
+        let column = <F::GetLegs as crate::get_legs::LegColumn>::PLACES;
+        if F::LINK_PLACES < column {
+            F::LINK_PLACES
+        } else {
+            column
+        }
+    };
+
     /// A link of the session came up whose ends agreed on a request id of `bits`: every query begun
-    /// from here on is asked under an id within it, whatever faces it is asked of.
+    /// from here on is asked under an id within it, whatever links it is asked of. What is asked
+    /// beside them, a group or the session's own queryables, is asked under the id the get's row makes
+    /// ([`request_of`]), which finds the get too.
     pub fn keep_requests_to(&mut self, bits: crate::wire_id::RequestIdBits) {
         self.requests.keep_to(bits);
     }
 
     /// The request id the get about to begin carries in place of its handle's, where a link keeps
     /// the session's requests narrow: 0 for a snapshot, which no request asks. Refused as a full
-    /// table is once a query waits under every id of the size.
+    /// table is once a query waits under every id of the size or an answer may still come under it to
+    /// one that is over (`abandoned`), and where the session has no room to count those.
     #[cold]
     #[inline(never)]
     fn narrow_request(&mut self, kind: GetKind) -> Result<u16, RegisterError> {
         if kind != GetKind::Query {
             return Ok(0);
         }
+        if !self.abandoned.lay::<P>(&self.keys, Self::LINK_PLACES) {
+            return Err(RegisterError::TableFull);
+        }
         let mut requests = self.requests;
         // A row begun before the session's requests were narrow is found by its handle's id.
         let given = requests.next(|id| {
-            self.pending_get_where(|handle, row| {
-                RequestId::from(row.narrow) == id || request_of(handle) == id
-            })
-            .is_some()
+            self.abandoned.holds(Self::LINK_PLACES, id)
+                || self
+                    .pending_get_where(|handle, row| {
+                        RequestId::from(row.narrow) == id || request_of(handle) == id
+                    })
+                    .is_some()
         });
         self.requests = requests;
         given.ok_or(RegisterError::TableFull)
@@ -9183,7 +9225,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             assert!(row_may_lie_in::<P>(ReplyCallback::<F>::READS_ROW_IN_PLACE), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
         let (lend, held) = (self.pending_gets_lend(), self.held_lend());
-        let tie = self.consolidation_tie.get();
+        let (tie, read_ms) = (self.consolidation_tie.get(), self.read_ms);
         let Some(row) =
             <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)
                 .and_then(|gets| gets.get_mut_in(lend, handle))
@@ -9204,6 +9246,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return ReplyAdmitted::Dropped;
         }
         row.answered();
+        if F::PATIENCE_TICKS != 0 {
+            row.heard = read_ms;
+        }
         let consolidated = crate::reply_hold::consolidate(
             row.mode,
             tie,
@@ -9362,6 +9407,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let entry = Self::get_entry(&mut self.pending_gets, lend, handle)?;
         Self::retire_entry(
             entry,
+            &mut self.abandoned,
             #[cfg(feature = "storage-profile")]
             self.held.lend(held, &self.keys),
             mark,
@@ -9381,16 +9427,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Retire the get of `entry`, `mark` run on its callback first, and let go of what its row
-    /// still holds back in `held` ([`Self::cancel_get`]).
+    /// still holds back in `held` ([`Self::cancel_get`]). The narrow id it was asked under is counted
+    /// in `abandoned` for each link that owes it a Final still: until here the row held it.
     // Compiled into the take that found the row (`Self::take_get`), which looks it up once.
     #[inline]
     fn retire_entry(
         mut entry: Entry<'_, kind::PendingGet, PendingGet<F, P>>,
+        abandoned: &mut abandoned::Abandoned,
         #[cfg(feature = "storage-profile")] mut held: crate::reply_hold::HeldView<'_, P>,
         mark: impl FnOnce(&ReplyCallback<F>),
     ) -> Option<Removal<PendingGet<F, P>>> {
         let row = entry.get()?;
         mark(&row.callback);
+        if row.narrow != 0 {
+            abandoned.count(Self::LINK_PLACES, row.narrow, &row.owed);
+        }
         // The row may stay pinned for a call that runs on; nothing reads its chain after this.
         #[cfg(feature = "storage-profile")]
         let mut chain = row.held.get();
@@ -9427,10 +9478,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             // A Final's handle is read off the id it carries, which a query asked under a narrow
             // id does not make: every other change names its get by the get's own handle.
             return match settle {
-                LegSettle::Final { .. } => {
-                    let get = self.narrow_get_of(handle)?;
-                    self.settle_leg(get, settle)
-                }
+                LegSettle::Final { at, .. } => match self.narrow_get_of(handle) {
+                    Some(get) => self.settle_leg(get, settle),
+                    None => {
+                        if self.requests.is_narrow() {
+                            let links = Self::LINK_PLACES;
+                            self.abandoned.answered(links, request_of(handle), at);
+                        }
+                        None
+                    }
+                },
                 _ => None,
             };
         };
@@ -9445,6 +9502,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             // A loss takes the face's bit whatever the get's end, so the face that takes the place
             // next is owed nothing of it.
             LegSettle::Lost { at } | LegSettle::Moved { at } => (Some(at), true),
+            // So does what an ended get's links send or never were sent: what it owes as its row
+            // goes is what may still come (`Self::retire_entry`).
+            LegSettle::Final { at, member } if !stands && row.answered_by(member) => {
+                (Some(at), false)
+            }
+            LegSettle::TakeBack { links, .. } if !stands => {
+                row.owed.take_links(links);
+                return None;
+            }
             _ if !stands => return None,
             LegSettle::Owe { at, leg } => {
                 row.owed.owe(at, leg)?;
@@ -9472,8 +9538,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         row.give_fate(row.over());
         row.until = EndedGets::number(ending);
+        let of = (row.asked, row.heard);
         self.ending = EndedGets::with_one(ending);
         self.last_ended = Some(handle);
+        self.hear_behind(of);
         Some(LegEnded::Over)
     }
 
@@ -9525,6 +9593,23 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         cut: Option<GetFate>,
     ) -> Option<LegEnded> {
         self.settle_leg(handle, LegSettle::TakeBack { links, cut })
+    }
+
+    /// The request of a query that is over and whose row went while its issue ran (`begun`) went out to
+    /// none of the faces whose bit `links` sets: no Final comes from them for the id it was asked
+    /// under. Nothing for a get whose row stands, whose own legs say so ([`Self::settle_get_issue`]).
+    #[cold]
+    #[inline(never)]
+    pub fn never_asked(&mut self, begun: GetBegun, links: &[u64]) {
+        if !self.requests.is_narrow() || self.kept_pending_get(begun.handle).is_some() {
+            return;
+        }
+        let mut at = 0;
+        while let Some(link) = crate::get_legs::first_bit_from(links, at) {
+            self.abandoned
+                .answered(Self::LINK_PLACES, begun.asked, link);
+            at = link.saturating_add(1);
+        }
     }
 
     /// Take, for the get `handle` names, only the replies and the Final of the node `node`, by
@@ -9580,6 +9665,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// count), the last ending a get answered, and no get keeps its bit, standing or ended
     /// ([`LegSettle::Lost`]).
     pub fn lose_face_legs(&mut self, at: usize) {
+        self.abandoned.link_ended(Self::LINK_PLACES, at);
         let mut cursor = 0;
         while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
             let _ = self.settle_leg(handle, LegSettle::Lost { at });
@@ -9647,9 +9733,56 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         row.give_fate(GetFate::TimedOut);
         row.until = EndedGets::number(ending);
+        let of = (row.asked, row.heard);
         self.ending = EndedGets::with_one(ending);
         self.last_ended = Some(handle);
+        self.hear_behind(of);
         true
+    }
+
+    /// The millisecond of `now`, never the 0 that is none.
+    fn ms_of(now: u64) -> u32 {
+        (now.checked_div(F::PATIENCE_TICKS).unwrap_or(0) as u32).max(1)
+    }
+
+    /// The standing get of `row` is due at `now`: the instant it is over at instead, where its owner
+    /// waits as long on every answer (`GetsOwner::of_column`) and one came since. An answer for a get
+    /// asked before it is one for it too, as a link brings the answers in the order they were asked.
+    pub fn waits_on(&self, row: &PendingGet<F, P>, now: u64) -> Option<u64> {
+        if F::PATIENCE_TICKS == 0 {
+            return None;
+        }
+        let mut left = 0;
+        let patience = row.owner?.patience_ms()?;
+        let mut cursor = 0;
+        while let Some((_, other)) = self.next_kept_pending_get(&mut cursor) {
+            let before = row.asked.wrapping_sub(other.asked) as i16 >= 0;
+            if before && other.heard != 0 && other.fate() == GetFate::Standing {
+                // An answer read past `now` came as late as one read at it.
+                let age = Self::ms_of(now).wrapping_sub(other.heard) as i32;
+                left = left.max(patience.saturating_sub(age.max(0) as u32));
+            }
+        }
+        (left != 0)
+            .then(|| now.checked_add(u64::from(left).saturating_mul(F::PATIENCE_TICKS)))
+            .flatten()
+    }
+
+    /// A get that is over, the `asked`th, had its last answer at `heard`: those asked after it
+    /// waited behind that.
+    fn hear_behind(&mut self, (asked, heard): (u16, u32)) {
+        if F::PATIENCE_TICKS == 0 || heard == 0 {
+            return;
+        }
+        let mut cursor = 0;
+        while let Some((handle, row)) = self.next_kept_pending_get(&mut cursor) {
+            let later = row.heard == 0 || heard.wrapping_sub(row.heard) as i32 > 0;
+            if later && row.asked.wrapping_sub(asked) as i16 > 0 {
+                if let Some(row) = self.kept_pending_get_mut(handle) {
+                    row.heard = heard;
+                }
+            }
+        }
     }
 
     /// Take the gets that ended since the last claim, for the caller to hand out once it lets go of
@@ -9754,10 +9887,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Time out every standing get whose deadline is at or before `now`, whatever its legs still
-    /// owe ([`Self::time_out_get`]), and settle the gets' due time on the earliest deadline of a
+    /// owe ([`Self::time_out_get`]), but for one that waits on ([`Self::waits_on`]), and settle the gets' due time on the earliest deadline of a
     /// get that still stands, in one walk of the table. No walk while the due time is ahead of
     /// `now`: no get is due then, and as a lower bound the due time is still a true one.
     pub fn time_out_gets(&mut self, now: u64) {
+        if F::PATIENCE_TICKS != 0 {
+            self.read_ms = Self::ms_of(now);
+        }
         if !self.next_get_deadline().is_some_and(|due| due <= now) {
             return;
         }
@@ -9768,10 +9904,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 continue;
             }
             let deadline = row.until;
-            if deadline <= now {
-                self.time_out_get(handle);
-            } else {
+            if deadline > now {
                 self.lower_get_due(deadline);
+            } else if let Some(until) = self.waits_on(row, now) {
+                if let Some(row) = self.kept_pending_get_mut(handle) {
+                    row.until = until;
+                }
+                self.lower_get_due(until);
+            } else {
+                self.time_out_get(handle);
             }
         }
     }
@@ -10828,7 +10969,7 @@ impl<F: RowCallbacks, P: Storage> fmt::Debug for SessionTables<F, P> {
 // first value, upstream's, or no byte where the build fixes it (`KeyexprRules`,
 // `own_key::DeclareRules`),
 // the request id, the epochs and the filters' moves are counts, the gets' due time of zero is none; the key gate of zero
-// is the open one; the handle the rows are published to tells no one at zero (`RowsPublished`); the match memory and the held replies are `ZeroEmpty` of such a policy; every
+// is the open one; no room is laid to count abandoned ids in (`Abandoned`); the handle the rows are published to tells no one at zero (`RowsPublished`); the match memory and the held replies are `ZeroEmpty` of such a policy; every
 // table is a `SlotMap` of it (`ZeroEmpty`) or, absent, no bytes (`Presence` is sealed to the two);
 // the plane bounds, the subscribers' bounds and the gets' bounds of zero are none. Nothing drops a
 // value, every sequence holding none.
@@ -12240,6 +12381,7 @@ impl<F: RowCallbacks, P: Storage> crate::declare::liveliness_subscriber::LocalLi
     }
 }
 
+mod abandoned;
 #[cfg(feature = "entity-change")]
 pub mod change;
 mod get_end;

@@ -18,7 +18,9 @@ use crate::pubsub::{
     z_publisher_put, z_undeclare_subscriber,
 };
 use crate::result::{ZResult, ZEXT_ERR_STEP_REENTERED, Z_ERR_TRANSPORT_TX_FAILED, Z_OK};
-use crate::session::{engine_held, session_handle, z_session_is_closed};
+use crate::session::{
+    engine_held, session_handle, z_session_is_closed, zp_batch_start, zp_batch_stop,
+};
 use crate::session_step::zext_session_step;
 use crate::sim_world::{Node, World};
 use crate::{
@@ -114,14 +116,39 @@ impl AtHeld {
 /// A step that waits for nothing, by its name among the answers.
 const STEP_OF_NO_WAIT: &str = "zext_session_step of no wait";
 
-/// Each function by its name, and what it answered on `held`'s session.
-unsafe fn calls(held: *mut Held) -> Vec<(&'static str, ZResult)> {
+/// Each function by its name, and what it answered.
+#[derive(Default)]
+struct Answers {
+    answered: Vec<(&'static str, ZResult)>,
+    /// The functions refused as a send that failed whose record tells another cause than the state
+    /// the session is in, by that cause.
+    #[cfg(feature = "call-cause")]
+    told_otherwise: Vec<(&'static str, wz_session_core::link::LinkCauseKind)>,
+}
+
+impl Answers {
+    /// The function `name` answered `code`, the last the thread called.
+    fn push(&mut self, (name, code): (&'static str, ZResult)) {
+        self.answered.push((name, code));
+        #[cfg(feature = "call-cause")]
+        if code == Z_ERR_TRANSPORT_TX_FAILED {
+            let why = crate::call_cause::last().why;
+            if why != crate::call_cause::Why::of(wz_session_core::link::LinkCauseKind::WrongState) {
+                self.told_otherwise.push((name, why.kind));
+            }
+        }
+    }
+}
+
+/// What each function answered on `held`'s session.
+unsafe fn calls(held: *mut Held) -> Answers {
     let zs = z_session_loan((*held).session);
     let dropped = &(*held).dropped_inside;
-    let mut answers = vec![
-        ("z_put", put(zs)),
-        ("z_delete", z_delete(zs, &key(), core::ptr::null())),
-    ];
+    let mut answers = Answers::default();
+    answers.push(("z_put", put(zs)));
+    answers.push(("z_delete", z_delete(zs, &key(), core::ptr::null())));
+    answers.push(("zp_batch_start", zp_batch_start(zs)));
+    answers.push(("zp_batch_stop", zp_batch_stop(zs)));
     let mut bytes = payload();
     answers.push((
         "z_publisher_put",
@@ -197,6 +224,18 @@ unsafe fn token_state(held: *mut Held) -> ZResult {
     answered
 }
 
+/// A close of `session` that is refused while the session owes its program anything.
+#[cfg(feature = "open-declared")]
+unsafe fn close_of_no_wait(session: *mut z_owned_session_t) -> ZResult {
+    use crate::open_declared::{zext_close, zext_close_options_t, ZEXT_CLOSE_PENDING_REFUSE};
+    let ext = zext_close_options_t {
+        struct_size: size_of::<zext_close_options_t>(),
+        pending: ZEXT_CLOSE_PENDING_REFUSE,
+        ..core::mem::zeroed()
+    };
+    zext_close(z_session_loan_mut(session), core::ptr::null(), &ext)
+}
+
 /// How many links of `node`'s session are up.
 fn faces_up(node: &Node) -> usize {
     // SAFETY: a session of the world's, whose handle stands while the test holds the node.
@@ -258,7 +297,7 @@ fn a_function_called_inside_the_transports_own_send_waits_for_nothing() {
             };
             world.turns_to_rest();
 
-            type Told = (Vec<(&'static str, ZResult)>, bool, usize);
+            type Told = (Answers, bool, usize);
             let told: Arc<Mutex<Option<Told>>> = Arc::default();
             let into = Arc::clone(&told);
             world.call_inside_next_send(&node, move || {
@@ -271,6 +310,8 @@ fn a_function_called_inside_the_transports_own_send_waits_for_nothing() {
                         "z_undeclare_subscriber",
                         z_undeclare_subscriber(z_subscriber_move(&raw mut (*held).subscriber)),
                     ));
+                    #[cfg(feature = "open-declared")]
+                    answers.push(("zext_close", close_of_no_wait(session.cast_mut())));
                     answers.push((
                         "z_close",
                         z_close(z_session_loan_mut(session.cast_mut()), core::ptr::null()),
@@ -292,7 +333,13 @@ fn a_function_called_inside_the_transports_own_send_waits_for_nothing() {
             }
             let (answers, closed, dropped) =
                 told.lock().unwrap().take().expect("the send was made");
-            for (name, code) in answers {
+            #[cfg(feature = "call-cause")]
+            assert_eq!(
+                answers.told_otherwise,
+                [],
+                "{what}: a refusal tells the state"
+            );
+            for (name, code) in answers.answered {
                 // One with nothing to do waits for nothing, and does nothing.
                 if name == STEP_OF_NO_WAIT && !driven && code == Z_OK {
                     continue;
@@ -315,7 +362,7 @@ fn a_function_called_inside_the_transports_own_send_waits_for_nothing() {
                 world.turns_until("the undeclared subscriber's closure to be dropped", || {
                     (*held.get()).dropped.load(Ordering::SeqCst) == 1
                 });
-                for (name, code) in calls(held.get()) {
+                for (name, code) in calls(held.get()).answered {
                     assert_eq!(code, Z_OK, "CONTROL: {name}: {what}");
                 }
                 z_publisher_drop(z_publisher_move(&raw mut (*held.get()).publisher));

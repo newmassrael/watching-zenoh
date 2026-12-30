@@ -35,7 +35,7 @@ use wz_session_core::text_out::AddrText;
 
 use crate::group::{Arrival, CallFailure, CallText, MulticastSocket};
 use crate::interfaces::MulticastInterface;
-use crate::multicast::{bind_scout_asker, Destinations};
+use crate::multicast::{bind_scout_asker, Destinations, MulticastError};
 #[cfg(feature = "scout-group-socket")]
 use crate::multicast::{bind_scout_group, ScoutGroupSocket};
 
@@ -149,24 +149,30 @@ impl<S: MulticastSocket + ReadableAmong> ScoutMembers<S> {
     ) -> Self {
         let mut members = Self::empty();
         for interface in interfaces {
-            members.open_asker(group, port, interface);
+            // A refusal is the interface's alone: it is left out and the others stand.
+            let _ = members.open_asker(group, port, interface);
         }
         members.opened(group, port, on_group)
     }
 
-    /// Open one more ask socket of the window, by `interface`, as [`Self::open`] opens each.
+    /// Open one more ask socket of the window, by `interface`, as [`Self::open`] opens each: why it
+    /// did not open, the window as it was. One past the bound is counted and no refusal.
     ///
     /// Out of line: a window opens one by each interface of a walk and by the system's.
     #[inline(never)]
-    pub fn open_asker(&mut self, group: IpAddr, port: u16, interface: MulticastInterface) {
+    pub fn open_asker(
+        &mut self,
+        group: IpAddr,
+        port: u16,
+        interface: MulticastInterface,
+    ) -> Result<(), MulticastError<S::Error>> {
         if !self.room_to_ask() {
             self.left_out = self.left_out.saturating_add(1);
-            return;
+            return Ok(());
         }
-        // A refusal is the interface's alone: it is left out and the others stand.
-        if let Ok(bound) = bind_scout_asker::<S>(group, port, interface) {
-            self.ask_by(ScoutMember::new(bound.socket, bound.peer));
-        }
+        let bound = bind_scout_asker::<S>(group, port, interface)?;
+        self.ask_by(ScoutMember::new(bound.socket, bound.peer));
+        Ok(())
     }
 
     /// The window whose ask sockets were opened ([`Self::open_asker`]), with the group socket

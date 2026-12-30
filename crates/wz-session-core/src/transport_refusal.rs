@@ -592,6 +592,18 @@ pub enum DialRefused {
     Unsupported,
     /// The address could not be read as one this link can reach.
     BadAddress,
+    /// The endpoint's address may be reached and a key of its config or its metadata states a value
+    /// the key does not take. Told apart from [`Self::BadAddress`], which names no link: this one's
+    /// is known and cannot open as it was stated.
+    BadValue,
+    /// The endpoint states a port and a host no resolver is handed: one that is neither an address
+    /// nor a name, or past what a name may hold. Decided by the reader of an endpoint's text over
+    /// a network that resolves names.
+    NoHost {
+        /// Whether the link looks its host up as it opens (`tls/`) and not as it is made, which
+        /// zenoh-pico answers apart.
+        as_it_opens: bool,
+    },
     /// One locator of a `{ strategy, locators }` group of several: one session over several
     /// links, which a session of this runtime cannot hold. Decided by a connection manager from
     /// the list, before any dial.
@@ -614,6 +626,8 @@ impl DialRefused {
         match self {
             DialRefused::Unsupported => "unsupported",
             DialRefused::BadAddress => "bad_address",
+            DialRefused::BadValue => "bad_value",
+            DialRefused::NoHost { .. } => "no_host",
             DialRefused::MultiLinkGroup => "multi_link_group",
             DialRefused::SnResolution => "sn_resolution",
             DialRefused::NoResolver => "no_resolver",
@@ -952,6 +966,8 @@ mod tests {
             [
                 DialRefused::Unsupported,
                 DialRefused::BadAddress,
+                DialRefused::BadValue,
+                DialRefused::NoHost { as_it_opens: false },
                 DialRefused::MultiLinkGroup,
                 DialRefused::SnResolution,
                 DialRefused::NoResolver,
@@ -1046,6 +1062,8 @@ mod tests {
             Refusal::Link(LinkOpenError::Unsupported),
             Refusal::Link(LinkOpenError::GroupPortShared),
             Refusal::Locator(DialRefused::BadAddress),
+            Refusal::Locator(DialRefused::BadValue),
+            Refusal::Locator(DialRefused::NoHost { as_it_opens: true }),
             Refusal::KeyUnread,
             Refusal::TextTooLong,
             Refusal::ListeningNotBuilt,

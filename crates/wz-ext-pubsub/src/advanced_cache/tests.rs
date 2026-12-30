@@ -1193,6 +1193,10 @@ fn a_sample_longer_than_its_caches_share_is_told() {
     for rows in [&first, &second] {
         assert_eq!(sns(&rows_answered(rows, &mut span, None)), vec![3, 4]);
     }
+    assert_eq!(
+        second.queue.unkept(span.table(), 2 * PLAIN + 1, false),
+        (2 * PLAIN, "too long")
+    );
     // The ask counts one more: the second, told as such.
     let told = records::CacheTable::TELLS.then_some(2);
     assert_eq!(span.table().count_unkept(), told);

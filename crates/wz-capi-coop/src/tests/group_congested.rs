@@ -44,6 +44,8 @@ use crate::EngineHold;
 
 #[cfg(all(feature = "app-transport", feature = "multicast-send-hold"))]
 mod owed;
+#[cfg(all(feature = "app-transport", feature = "push", wz_face_places))]
+mod program_wait;
 #[cfg(all(
     wz_place_turns,
     not(wz_put_marks),
@@ -295,9 +297,10 @@ fn read_until(sim: &Sim, member: &MemberEngine, what: &str, done: impl Fn() -> b
 }
 
 /// On a full socket the first put's frame is held in the driver's slot and the put returns, no
-/// drop and no wait; each droppable put after it offers the held frame first, waits its
-/// `wait_before_drop` for the socket, all of it and no more, and is dropped, told and counted. Once
-/// the socket takes datagrams again, the group's step, moved by the session's read, offers the held
+/// drop and no wait; the droppable put after it offers the held frame first, waits its
+/// `wait_before_drop` for the socket, all of it and no more, and is dropped, told and counted. So is
+/// the one behind it, which waits as long only where nothing marks a link that was waited for in vain
+/// (`Session::is_behind`). Once the socket takes datagrams again, the group's step, moved by the session's read, offers the held
 /// frame and it leaves. Turned red, in either form, by a held frame counted as a drop, a droppable
 /// put dropped uncounted or before its wait, or a held frame the group's step never offers again,
 /// and by a session that holds nothing under the policy on.
@@ -323,7 +326,12 @@ fn a_droppable_put_behind_a_held_frame_is_dropped_within_its_wait_and_counted() 
                 counted(dropped),
                 "a droppable put behind the held frame is dropped and counted"
             );
-            assert_eq!(took, DROP_WAIT, "dropped at the end of its wait");
+            let marked = cfg!(all(wz_drop_marks, wz_face_places)) && dropped > 1;
+            assert_eq!(
+                took,
+                if marked { 0 } else { DROP_WAIT },
+                "{dropped}: a socket that rests is waited for once"
+            );
         }
         #[cfg(feature = "transport-stats")]
         assert_eq!(

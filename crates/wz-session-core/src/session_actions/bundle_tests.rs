@@ -14569,8 +14569,9 @@ mod unicast_transport {
     /// A link this node's admission refuses in its handshake is told so by a Close written under
     /// the hold of the driver's sends, as a peer's Close is answered: the read writes it as one
     /// writer of the link, never beside another thread's send. The Close is one write, and none is
-    /// made under `fin` on a stream, whose end says it. This side ends the link at once under either
-    /// value, as a link that went and not as one unanswered. Turned red by the refusal written in the
+    /// made under `fin` on a stream, whose end says it, nor on datagrams for a link past the count
+    /// of its address (`past`), which is let go of in silence. This side ends the link at once under
+    /// either value, as a link that went and not as one unanswered. Turned red by the refusal written in the
     /// judgement of the handshake message, with no hold (`decide_admitted` calling `refuse_link`
     /// itself), by no Close written, or by a refused link left standing.
     #[cfg(all(
@@ -14588,8 +14589,12 @@ mod unicast_transport {
         use core::sync::atomic::Ordering;
         use wz_codecs::wire_const::{FLAG_T_INIT_A, PROTOCOL_VERSION, T_MID_INIT};
 
-        /// A node's admission that refuses every link.
-        struct RefusesEvery;
+        /// A node's admission that refuses every link: as past the count of its address, or as a
+        /// second one to a node held.
+        struct RefusesEvery {
+            #[cfg(feature = "link-capacity")]
+            past: bool,
+        }
 
         impl crate::link_admission::LinkAdmission for RefusesEvery {
             fn open(&self, _dialled: bool) -> u64 {
@@ -14602,6 +14607,10 @@ mod unicast_transport {
                 false
             }
             fn release(&self, _token: u64) {}
+            #[cfg(feature = "link-capacity")]
+            fn port_refused(&self, _token: u64) -> bool {
+                self.past
+            }
         }
 
         /// What the link had written round each step held for the driver's sends, and whether the
@@ -14633,8 +14642,12 @@ mod unicast_transport {
         // A build whose domain leaves a value out runs the other alone.
         let cases = [LinkRefusal::CloseWithReason, LinkRefusal::Fin]
             .into_iter()
-            .flat_map(|value| [(value, false), (value, true)]);
-        for (value, streamed) in cases {
+            .flat_map(|value| [(value, false), (value, true)])
+            .flat_map(|(value, streamed)| [(value, streamed, false), (value, streamed, true)]);
+        for (value, streamed, past) in cases {
+            if past && cfg!(not(feature = "link-capacity")) {
+                continue;
+            }
             let mut params = super::params();
             if params.policy.select_link_refusal(value).is_err() {
                 continue;
@@ -14649,7 +14662,13 @@ mod unicast_transport {
             )
             .expect("the heap has room");
             let mut engine = engine(&actions, DIALLED);
-            actions.install_link_admission(Arc::new(RefusesEvery), true);
+            actions.install_link_admission(
+                Arc::new(RefusesEvery {
+                    #[cfg(feature = "link-capacity")]
+                    past,
+                }),
+                true,
+            );
             // An InitAck that names a 2-byte zid and carries a 3-byte cookie.
             let init_ack = [
                 T_MID_INIT | FLAG_T_INIT_A,
@@ -14678,13 +14697,12 @@ mod unicast_transport {
                 0,
                 &mut holds,
             );
-            let fin = value == LinkRefusal::Fin;
-            let of = alloc::format!("{value:?}, streamed {streamed}");
+            let of = alloc::format!("{value:?}, streamed {streamed}, past {past}");
             assert!(holds.refused, "{of}: the node refused the link");
             let written = link.written.load(Ordering::SeqCst) - before;
             assert_eq!(
                 written,
-                usize::from(!(fin && streamed)),
+                usize::from(value == LinkRefusal::CloseWithReason || !(streamed || past)),
                 "{of}: the refusal's Close"
             );
             assert_eq!(
@@ -18232,9 +18250,14 @@ mod room_ask {
         );
         for keeps in [true, false] {
             for at_once in [false, true] {
+                let ask = if at_once {
+                    RoomAsk::Tries
+                } else {
+                    RoomAsk::Waits
+                };
                 let (link, actions) = untaken(keeps, HeldDrop::WaitThenTell);
                 assert_eq!(
-                    actions.send_message(&message, at_once),
+                    actions.send_message(&message, ask),
                     PushOutcome::Congested,
                     "keeps: {keeps}, at once: {at_once}"
                 );
@@ -18267,7 +18290,7 @@ mod room_ask {
                     "keeps: {keeps}, at once: {at_once}"
                 );
                 link.untaken.store(false, Ordering::SeqCst);
-                assert_eq!(actions.send_message(&message, at_once), PushOutcome::Pushed);
+                assert_eq!(actions.send_message(&message, ask), PushOutcome::Pushed);
                 let sent = link.sent();
                 assert_eq!(sent.len(), 1, "the message behind it left");
                 // The second byte of a frame is its SN while it is below 128.

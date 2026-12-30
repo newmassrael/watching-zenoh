@@ -467,10 +467,10 @@ impl<R: SessionRuntime> TransportTx<R> {
     /// What the link made of a frame of `wire_len` bytes handed to it: charged on the side the
     /// outcome puts it, the line's speech marked for the keepalive's tick, and a link whose writer
     /// went closed to the sends behind. What the sender's place makes of it: sent, lost to the
-    /// link, or, let go for want of room on a group's route ([`RouteGroup::gives_up_room`]), or
-    /// refused there by the host as one datagram, given
-    /// up as one the place found no room for, which is charged message by message, by the sender
-    /// its push answers congested and by the place for the rest, so one message is one drop.
+    /// link, or, let go on a group's route for a cause it reads as want of room
+    /// ([`RouteGroup::gives_up`]), given up as one the place found no room for, which is charged
+    /// message by message, by the sender its push answers congested and by the place for the rest,
+    /// so one message is one drop.
     #[cfg(any(wz_emits_bytes, wz_ring_place))]
     fn told(
         &self,
@@ -488,13 +488,10 @@ impl<R: SessionRuntime> TransportTx<R> {
         }
         #[cfg(not(feature = "transport-keepalive"))]
         let _ = (reliability, priority);
-        let given_up = group.gives_up_room()
-            && matches!(
-                outcome,
-                crate::link::LinkSendOutcome::Dropped(
-                    crate::link::LinkDropCause::NoRoom | crate::link::LinkDropCause::Refused
-                )
-            );
+        let given_up = matches!(
+            outcome,
+            crate::link::LinkSendOutcome::Dropped(cause) if group.gives_up(cause)
+        );
         #[cfg(not(any(feature = "transport-stats", feature = "session-multicast")))]
         let _ = given_up;
         #[cfg(feature = "transport-stats")]
@@ -1339,6 +1336,18 @@ impl<R: SessionRuntime> LinkTx<R> {
         self.facts.words()
     }
 
+    /// Whether a message the calling thread sends on the link waits for the program's next step
+    /// ([`crate::link::BoxedLinkDriver::left_to_step`]): one load of the link's facts where no
+    /// program steps it.
+    #[cfg(all(feature = "app-link", feature = "transport-batching", wz_data_send))]
+    #[inline]
+    fn left_to_step(&self) -> bool {
+        self.facts().is_stepped()
+            && self
+                .hold()
+                .is_some_and(|link| crate::link::BoxedLinkDriver::left_to_step(&*link))
+    }
+
     /// The link's slot in the registry partition that records on it, `None` where it has none:
     /// one load of its word.
     #[cfg(feature = "transport-stats")]
@@ -1584,7 +1593,7 @@ pub(crate) enum Took {
     Sent,
     /// The link did not, and the frame is lost to it.
     Lost,
-    /// A group's frame its link let go for want of room ([`RouteGroup::gives_up_room`]).
+    /// A group's frame its link let go for want of room ([`RouteGroup::gives_up`]).
     #[cfg(feature = "session-multicast")]
     GivenUp,
 }
@@ -1628,9 +1637,11 @@ pub(crate) struct RouteGroup {
 enum GroupWay {
     #[default]
     Not = 0,
-    #[cfg(all(feature = "alloc", wz_data_send))]
+    #[cfg(all(feature = "session-unicast", feature = "alloc", wz_data_send))]
     InPlace = 1,
     AtOnce = 2,
+    #[cfg(all(feature = "session-unicast", feature = "alloc", wz_data_send))]
+    Tried = 3,
 }
 
 #[cfg(any(wz_emits_bytes, wz_ring_place))]
@@ -1642,35 +1653,45 @@ impl RouteGroup {
         of: GroupWay::AtOnce,
     };
 
-    /// The route of a message dispatched as a group's where `group`, else a unicast session's: a
-    /// unicast session's dispatch is its one caller.
+    /// The route of a message dispatched as a group's where `group`, else a unicast session's, which
+    /// `tries` for its room and is offered again where there was none: a unicast session's dispatch is
+    /// its one caller.
     #[cfg(all(
         feature = "session-multicast",
         feature = "session-unicast",
         feature = "alloc",
         wz_data_send
     ))]
-    pub(crate) const fn of_message(group: bool) -> Self {
+    pub(crate) const fn of_message(group: bool, tries: bool) -> Self {
         Self {
-            of: if group {
-                GroupWay::InPlace
-            } else {
-                GroupWay::Not
+            of: match (group, tries) {
+                (true, false) => GroupWay::InPlace,
+                (true, true) => GroupWay::Tried,
+                (false, _) => GroupWay::Not,
             },
         }
     }
 
-    /// Whether the route's send places give up a frame their link let go for want of room: a
-    /// group's do.
+    /// Whether the route's send places give up, as one they found no room for, a frame their link
+    /// let go for `cause`: a group's do for want of room, and where its host refused the one
+    /// datagram, whose message its sender then owes. A message offered again until there is room is
+    /// lost where its host refused it, since no wait has the host take it.
     #[cfg(any(wz_emits_bytes, wz_ring_place))]
     #[inline(always)]
-    pub(crate) const fn gives_up_room(self) -> bool {
+    pub(crate) const fn gives_up(self, cause: crate::link::LinkDropCause) -> bool {
         #[cfg(feature = "session-multicast")]
         {
-            !matches!(self.of, GroupWay::Not)
+            use crate::link::LinkDropCause;
+            match self.of {
+                GroupWay::Not => false,
+                #[cfg(all(feature = "session-unicast", feature = "alloc", wz_data_send))]
+                GroupWay::Tried => matches!(cause, LinkDropCause::NoRoom),
+                _ => matches!(cause, LinkDropCause::NoRoom | LinkDropCause::Refused),
+            }
         }
         #[cfg(not(feature = "session-multicast"))]
         {
+            let _ = cause;
             false
         }
     }
@@ -2787,8 +2808,12 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     #[cfg(wz_data_send)]
     #[inline(always)]
     pub(crate) fn links_wait(&self) -> bool {
-        #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-        if self.group.of == GroupWay::InPlace {
+        #[cfg(all(
+            feature = "session-multicast",
+            feature = "session-unicast",
+            feature = "alloc"
+        ))]
+        if matches!(self.group.of, GroupWay::InPlace | GroupWay::Tried) {
             return true;
         }
         R::LINKS_WAIT_FOR_ROOM
@@ -2886,6 +2911,17 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         #[cfg(not(all(feature = "transport-multilink", feature = "session-unicast")))]
         let _ = (reliability, priority);
         LentOn::Own(self.own)
+    }
+
+    /// Whether a message sent now on `link` stays in its conduit's batch for the program's next step
+    /// ([`LinkTx::left_to_step`]): not on a link whose every message is a frame of its own.
+    #[cfg(all(feature = "app-link", feature = "transport-batching", wz_data_send))]
+    fn leaves_to_step(&self, link: &LinkTx<R>) -> bool {
+        #[cfg(feature = "link-settings")]
+        if self.tx.conduits.unbatched() {
+            return false;
+        }
+        link.left_to_step()
     }
 
     /// The answer of a send whose link is gone ([`Self::room_within`]): nothing is written and
@@ -2997,6 +3033,24 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             };
             #[cfg(not(all(feature = "transport-multilink", feature = "session-unicast")))]
             let (route, link) = (self, self.own);
+            // What may not be written on this thread is a message of a window the program's next step
+            // closes: it fills the batch the link holds for that step, however urgent it is, as
+            // nothing leaves sooner.
+            #[cfg(all(feature = "app-link", feature = "transport-batching"))]
+            let left_to_step = self.leaves_to_step(link);
+            #[cfg(all(feature = "app-link", feature = "transport-batching"))]
+            let in_window = in_window || left_to_step;
+            #[cfg(not(any(
+                feature = "transport-qos",
+                all(feature = "app-link", feature = "transport-batching")
+            )))]
+            let left_to_step = false;
+            // The batch of another conduit stands in front of this one's in the ring, whoever sends.
+            #[cfg(all(feature = "app-link", wz_bands_share_ring))]
+            if link.facts().is_stepped() && !batch.place.holds_batch() {
+                let own = TxConduits::<R>::conduit_index(priority);
+                let _ = self.drain_conduits(&|idx| idx != own, false);
+            }
             let (budget, ring) = link.limits.frame(class);
             let place = &mut batch.place;
             place.frame_by(budget, ring);
@@ -3007,7 +3061,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 priority,
                 reliable: class.is_reliable(),
                 #[cfg(not(feature = "transport-qos"))]
-                express: on.express,
+                express: on.express && !left_to_step,
                 #[cfg(feature = "transport-qos")]
                 express: false,
                 droppable: deadline.droppable(),
@@ -3925,7 +3979,7 @@ impl<R: SessionRuntime> GroupTx<R> {
         // The group's walk is the unicast one, whose wire tells a loss, and a group's sender counts
         // what it handed its socket as sent, as a group's own wire tells none
         // (`send_place::PlaceWire::TELLS_LOSS`); one its socket let go for want of room the place
-        // answers congested (`RouteGroup::gives_up_room`).
+        // answers congested (`RouteGroup::gives_up`).
         pushed.map(|outcome| match outcome {
             PushOutcome::Lost => PushOutcome::Pushed,
             outcome => outcome,
@@ -4810,16 +4864,6 @@ impl<R: SessionRuntime> TxConduits<R> {
                 batch.numbers().numbered()
             }))
         })
-    }
-
-    /// Whether the conduit `priority` rides keeps a chain that goes to its end
-    /// (`SendPlace::keeps_chain_to_end`), a conduit another holds now answering no.
-    #[cfg(all(wz_chain_to_end, wz_group_promises))]
-    pub(crate) fn keeps_chain_to_end(&self, priority: Priority) -> bool {
-        try_conduit::<R, _>(conduit_row(&self.conduits, priority), |batch| {
-            batch.place.keeps_chain_to_end()
-        })
-        .unwrap_or(false)
     }
 
     /// How many fragments left of the chain a conduit's place keeps for `sender`
@@ -5929,17 +5973,27 @@ mod group_conduit_tests {
     /// Only a group's route gives up a frame its link let go for want of room, a group's message
     /// dispatched in place as much as its own drive's, and a build that sends to no group holds no
     /// byte of what a route is to a group, which reads `false` for every route there: nothing of a
-    /// give-up is compiled into its sends. Turned red by a unicast session's route that gives one
-    /// up, a group's that does not, or a build with no group that holds the answer.
+    /// give-up is compiled into its sends. A datagram the host refused is given up so too, but that
+    /// of a message offered again until there is room, which is lost. Turned red by a unicast
+    /// session's route that gives one up, a group's that does not, a refused datagram whose sender
+    /// waits for the host to take it, or a build with no group that holds the answer.
     #[cfg(any(wz_emits_bytes, wz_ring_place))]
     #[test]
     fn only_a_group_gives_up_a_frame_its_link_let_go_for_room() {
         use super::RouteGroup;
-        assert!(!RouteGroup::default().gives_up_room());
-        assert_eq!(
-            RouteGroup::GROUP.gives_up_room(),
-            cfg!(feature = "session-multicast")
-        );
+        use crate::link::LinkDropCause;
+        let gives_up = |route: RouteGroup| {
+            [
+                LinkDropCause::NoRoom,
+                LinkDropCause::Refused,
+                LinkDropCause::Oversize,
+                LinkDropCause::WriterGone,
+            ]
+            .map(|cause| route.gives_up(cause))
+        };
+        let group = cfg!(feature = "session-multicast");
+        assert_eq!(gives_up(RouteGroup::default()), [false; 4]);
+        assert_eq!(gives_up(RouteGroup::GROUP), [group, group, false, false]);
         #[cfg(all(
             feature = "session-multicast",
             feature = "session-unicast",
@@ -5947,8 +6001,17 @@ mod group_conduit_tests {
             wz_data_send
         ))]
         {
-            assert!(RouteGroup::of_message(true).gives_up_room());
-            assert_eq!(RouteGroup::of_message(false), RouteGroup::default());
+            assert_eq!(
+                gives_up(RouteGroup::of_message(true, false)),
+                [true, true, false, false]
+            );
+            assert_eq!(
+                gives_up(RouteGroup::of_message(true, true)),
+                [true, false, false, false]
+            );
+            for tries in [false, true] {
+                assert_eq!(RouteGroup::of_message(false, tries), RouteGroup::default());
+            }
         }
         let groups = cfg!(feature = "session-multicast");
         assert_eq!(core::mem::size_of::<RouteGroup>(), usize::from(groups));

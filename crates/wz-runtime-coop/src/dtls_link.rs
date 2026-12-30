@@ -42,6 +42,8 @@ where
     /// The link of a session begun with the peer at `at` under the keys of the endpoint `peer`
     /// names, written in `place` as the stack these wrap places one of its datagram links. It is
     /// made before its handshake is done, which the session opening over it waits for.
+    // Out of line: the session is made on this frame, which no dial of the stack beside stands on.
+    #[inline(never)]
     fn dial_dtls_in(
         &self,
         at: SocketAddr,
@@ -360,6 +362,18 @@ where
         place: &mut dyn BodyPlace<S::Body>,
     ) -> Result<(), LinkOpenError> {
         self.links.group_link_in(sender, holds, place)
+    }
+
+    fn choose_group_interface(
+        &self,
+        group: &mut wz_session_core::group_locator::UdpGroup,
+        #[cfg(feature = "link-settings")] carrier: wz_session_core::link_settings::LinkCarrier,
+    ) -> bool {
+        self.links.choose_group_interface(
+            group,
+            #[cfg(feature = "link-settings")]
+            carrier,
+        )
     }
 
     fn groups_apart(&self) -> crate::group_transport::GroupsApart {

@@ -2817,23 +2817,25 @@ impl DispatchStage {
     #[cfg(wz_group_promises)]
     const GROUP_OVER: Self = Self(Self::GROUP | Self::WAITED);
 
-    /// A message of the group this link sends to. Its sender holds the group's send place and no
-    /// other lock, so a message that may wait (`waits`) has its link wait for the room in place
-    /// whatever the links of its runtime do (`SessionRuntime::LINKS_WAIT_FOR_ROOM`), as
-    /// zenoh-pico's multicast put blocks on its socket, and one that may not is sent as one whose
-    /// wait was spent; where every send ends in its call, each waits for its room there, as
-    /// zenoh-pico's group send waits in its socket's write. A message that finds no room is told
-    /// its sender and closes nothing, blocking or not, as a multicast transport deletes nothing for
-    /// one
+    /// A message of the group this link sends to, its sender asking for room as `ask` says. It holds
+    /// the group's send place and no other lock, so one that waits has its link wait for the room in
+    /// place whatever the links of its runtime do (`SessionRuntime::LINKS_WAIT_FOR_ROOM`), as
+    /// zenoh-pico's multicast put blocks on its socket. One that tries is a probe where its sender is
+    /// `named` and so comes back for a chain cut (`SessionLinkActions::set_chain_sender`), else sent
+    /// as one whose wait was spent, since a probe that names none begins no chain. Where every send
+    /// ends in its call, each waits for its room there, as zenoh-pico's group send waits in its
+    /// socket's write. A message that finds no room is told its sender and closes nothing, blocking
+    /// or not, as a multicast transport deletes nothing for one
     /// (`io/zenoh-transport/src/multicast/tx.rs` @ `fn schedule_on_link(&self, msg: NetworkMessageRef) -> ZResult<bool> {`).
     #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-    const fn of_group(waits: bool) -> Self {
-        let tried = if waits {
-            0
-        } else {
-            Self::WAITED | Self::COMES_BACK
+    const fn of_group(ask: RoomAsk, named: bool) -> Self {
+        let asks = match ask {
+            RoomAsk::Waits => Self::COUNTS,
+            RoomAsk::Tries if named => Self::PROBE.0,
+            RoomAsk::Tries => Self::COUNTS | Self::WAITED | Self::COMES_BACK,
+            RoomAsk::Spent => Self::SPENT.0,
         };
-        Self(Self::GROUP | Self::COUNTS | tried)
+        Self(Self::GROUP | asks)
     }
 
     /// This stage, of a message sent under promised room to the group this link sends to
@@ -2941,14 +2943,12 @@ impl DispatchStage {
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     #[inline(always)]
     const fn counts_pushed(self) -> bool {
+        let sent = self.0;
         #[cfg(wz_first_waits)]
-        {
-            self.0 & !(Self::JUDGED | Self::FIRST_PLACE) == Self::PROBE.0
-        }
-        #[cfg(not(wz_first_waits))]
-        {
-            self.0 == Self::PROBE.0
-        }
+        let sent = sent & !(Self::JUDGED | Self::FIRST_PLACE);
+        #[cfg(feature = "session-multicast")]
+        let sent = sent & !Self::GROUP;
+        sent == Self::PROBE.0
     }
 
     /// The stage a send asked at this one is made at in a session of `R`. A send that ends in its
@@ -11880,9 +11880,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// it already holds (`MAX_LINKS`); under `fin` the link's end is all the peer reads, as
     /// zenoh-pico writes nothing on a link it refuses
     /// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
-    /// `_Z_INFO("Refusing connection as max connections currently reached");`). A link whose peer
-    /// reads no end ([`LinkState::brings_each_once`]) is told why under either: with
-    /// nothing written, its peer waits for the answer until the end of its own handshake's time.
+    /// `_Z_INFO("Refusing connection as max connections currently reached");`). Of a link whose peer
+    /// reads no end ([`LinkState::brings_each_once`]) it is what refused it that says, under `fin`:
+    /// past the count of its listening address the peer is told nothing, and dials again once its
+    /// handshake's time is over, where a Close is the last word to a client of zenoh-pico
+    /// (`vendor/zenoh-pico/src/net/session.c` @ `_Z_ERROR("Reopen failed, will not retry");`); a
+    /// second link to a node held is told why, so that a node started again as itself is back as
+    /// soon as its old link is gone.
     /// This side ends the link at once under either, which its machine is told of as a link lost:
     /// one left to its peer to end would hold its place for as long as that peer keeps it, or until
     /// its handshake's deadline. Upstream writes the Close on every link it refuses and ends it
@@ -11897,7 +11901,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ))]
     pub(crate) fn refuse_link(&self) {
         let fin = self.params.policy.link_refusal() == crate::policy::LinkRefusal::Fin;
-        if !(fin && self.link.brings_each_once()) {
+        #[cfg(feature = "link-capacity")]
+        let past_count = || {
+            R::with_mutex_mut(&self.link.link_lease, |slot| {
+                slot.as_ref()
+                    .is_some_and(crate::link_admission::LinkLease::port_refused)
+            })
+        };
+        // No address of this build states a count.
+        #[cfg(not(feature = "link-capacity"))]
+        let past_count = || false;
+        if !(fin && (self.link.brings_each_once() || past_count())) {
             self.send_close_with_reason(CloseReason::MaxLinks);
         }
         // A dial its own node refused is a link that went, not one its peer left unanswered.
@@ -12532,10 +12546,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Whether the node dialled would answer a second dial otherwise than it did the handshake that
     /// ended (`HandshakeLoss::answers_anew`): so too where it let the link go with no word, over one
-    /// that may lose what either end sends. A node that refuses a dial says so there
-    /// (`Self::refuse_link`), and one that heard nothing more within its own time says nothing:
-    /// its answer was lost. And so too where the link went with a Close that ended one try alone
-    /// (`Self::hears_past_close`).
+    /// that may lose what either end sends: it heard nothing more within its own time, its answer
+    /// lost, or had no room for the dial and said no reason (`Self::refuse_link`). And so too where
+    /// the link went with a Close that ended one try alone (`Self::hears_past_close`).
     #[cfg(feature = "codec-frame")]
     pub fn answers_anew(&self) -> bool {
         use crate::link::LinkCauseKind;
@@ -13105,7 +13118,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let _ = stage;
         crate::transport_tx::TxRoute {
             #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-            group: crate::transport_tx::RouteGroup::of_message(stage.is_group()),
+            group: crate::transport_tx::RouteGroup::of_message(stage.is_group(), stage.probes()),
             #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
             chosen: Some(chosen),
             ..self.route()
@@ -13848,21 +13861,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Send `message`, written from its parts and lent for the call, to the group this binding's
-    /// link sends to, waiting for room as the message's class does, or not at all where `at_once`
-    /// (`DispatchStage::of_group`). A message that found no room is [`PushOutcome::Congested`]:
-    /// counted on the link where it waited, and its sender's to count or to offer again where
-    /// `at_once`. An express message takes what its conduit and the more urgent ones hold open
-    /// with it.
+    /// link sends to, asking for its room as `ask` says (`DispatchStage::of_group`). A message that
+    /// found no room is [`PushOutcome::Congested`]: counted on the link where its wait is spent, here
+    /// or before, and its sender's to count or to offer again under [`RoomAsk::Tries`]. An express
+    /// message takes what its conduit and the more urgent ones hold open with it.
     ///
     /// [`PushOutcome::Congested`]: crate::tx_deadline::PushOutcome::Congested
     #[cfg(all(wz_data_send, feature = "alloc", feature = "session-multicast"))]
     pub fn send_message(
         &self,
         message: &crate::transport_tx::OutboundMessage<'_>,
-        at_once: bool,
+        ask: RoomAsk,
     ) -> crate::tx_deadline::PushOutcome {
         use crate::tx_deadline::PushOutcome;
-        let sent = self.dispatch_network_message_in(DispatchStage::of_group(!at_once), message);
+        #[cfg(feature = "tx-kept-chain")]
+        let named = self.chain_sender() != 0;
+        #[cfg(not(feature = "tx-kept-chain"))]
+        let named = false;
+        let stage = DispatchStage::of_group(ask, named);
+        let sent = self.dispatch_network_message_in(stage, message);
         #[cfg(all(feature = "transport-batching", feature = "codec-push"))]
         let sent = match sent {
             Ok(Dispatched::Sent) if message.outbound.qos.is_express() => self
@@ -14278,6 +14295,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         if let Some(link) = self.link.tx.hold() {
             link.pace_to(self.clock.now_monotonic_us());
+        }
+    }
+
+    /// Send what other threads left the program's step on a link it steps
+    /// ([`crate::link::BoxedLinkDriver::left_to_step`]): the batches their messages lie in, in the
+    /// order of the conduits, behind what the link kept before them. Made under the hold the link's
+    /// sends are made under, on the thread the program steps the session on. A window the caller
+    /// holds open is its stop's to send.
+    #[cfg(all(feature = "app-link", feature = "transport-batching"))]
+    #[cold]
+    #[inline(never)]
+    pub fn step_writes(&self) {
+        if !self.tx.conduits.caller_window_open() {
+            self.flush_open_batch();
+        }
+        if let Some(link) = self.link.tx.hold() {
+            crate::link::BoxedLinkDriver::step_writes(&*link);
         }
     }
 
@@ -15351,28 +15385,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(wz_group_promises)]
                 to: PromisedTo::Peer,
             }))
-    }
-
-    /// Whether the room the next frame of a message of `reliable` and `priority` needs is another
-    /// sender's now: a conduit's place keeps a chain that goes to its end, or the link, some of
-    /// whose room is `promised`, has none past its promises. A message sent then is refused with
-    /// nothing of its wait spent, since the other needs what this sender holds to use that room: so
-    /// a sender that waits lets go of it first, and asks again.
-    #[cfg(wz_group_promises)]
-    pub fn room_is_anothers(&self, reliable: bool, priority: Priority, promised: bool) -> bool {
-        #[cfg(wz_chain_to_end)]
-        if self
-            .tx
-            .conduits
-            .keeps_chain_to_end(self.conduit_priority(priority))
-        {
-            return true;
-        }
-        promised
-            && matches!(
-                self.try_reserve_wire_frames(reliable, priority, 1),
-                Ok(None)
-            )
     }
 
     /// [`Self::send_promised_push`] for a Push its link is sent as the owned message `msg`, as the

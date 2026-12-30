@@ -133,6 +133,21 @@ impl Route {
         )
     }
 
+    /// The code of a reply its link did not take, told as that link ended or for want of its room, or
+    /// as the session's state where the reply was made inside its own transport's send.
+    #[cfg(feature = "call-cause")]
+    #[cold]
+    #[inline(never)]
+    fn unsent(&self) -> ZResult {
+        if let Some(engine) = self.session.upgrade() {
+            if engine.is_in_program_call() {
+                return crate::session::refused_in_call();
+            }
+            engine.note_refused_reply(self.row);
+        }
+        Z_ERR_TRANSPORT_TX_FAILED
+    }
+
     /// Keep the query past its call, its Final held until the keep is released: the row of the
     /// keep, or `None` where the engine finds no call of the query to keep
     /// ([`wz_capi_port::SessionApi::keep_query`]). A session gone is closed.
@@ -668,7 +683,12 @@ impl QueryMarshal {
         let Some(route) = self.route() else {
             return crate::result::Z_ERR_GENERIC;
         };
-        reply_code(route.reply(self.key_text(), answer))
+        let told = route.reply(self.key_text(), answer);
+        #[cfg(feature = "call-cause")]
+        if told == Err(wz_session_core::query_sink::ReplyError::NoRoom) {
+            return route.unsent();
+        }
+        reply_code(told)
     }
 }
 

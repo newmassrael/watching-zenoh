@@ -445,19 +445,20 @@ pub trait GroupReceive {
         false
     }
 
-    /// Ask what became of the interface the half was joined by, which `iface` names where the
-    /// group's endpoint names one, and end the link where a join now would stand on another, as a
-    /// failed receive ends it ([`Self::failed`]): the name on another device, or the address the
-    /// group is sent from no longer that device's. Whether it is away: gone, down or without an
-    /// address, with none to join in its place, so the link is kept for its return.
+    /// Ask what became of the interface the half was joined by. Where a join now would stand on
+    /// another (the name on another device, or the address the group is sent from no longer that
+    /// device's), the link is laid there again beneath the session, both of its sockets opened anew
+    /// under the names the old ones were waited on and sent by; one that cannot be is ended, as a
+    /// failed receive ends it ([`Self::failed`]).
     ///
     /// Asked at each beacon of a group whose endpoint names an interface, where it takes no memory
-    /// and waits for nothing while the interface stands, and of any group once the host `refused`
-    /// it a send, until the interface is back. The provided form asks nothing, for a stack whose
-    /// groups are joined by no interface of a host.
-    fn look_at_interface(&mut self, iface: Option<&str>, refused: bool) -> bool {
-        let _ = (iface, refused);
-        false
+    /// and waits for nothing while the interface stands, and of any group once the host refused it a
+    /// send, until the interface is back. Its asker keeps the group's link, whose sender's socket is
+    /// replaced here, for the call. The provided form asks nothing, for a stack whose groups are
+    /// joined by no interface of a host.
+    fn look_at_interface(&mut self, look: InterfaceLook<'_>) -> LookedAt {
+        let _ = look;
+        LookedAt::Stands
     }
 
     /// Whether [`Self::await_input`] waits: a half whose socket's receive itself waits, for at
@@ -550,8 +551,8 @@ impl<T: GroupReceive + ?Sized> GroupReceive for alloc::boxed::Box<T> {
         (**self).failed()
     }
 
-    fn look_at_interface(&mut self, iface: Option<&str>, refused: bool) -> bool {
-        (**self).look_at_interface(iface, refused)
+    fn look_at_interface(&mut self, look: InterfaceLook<'_>) -> LookedAt {
+        (**self).look_at_interface(look)
     }
 
     fn carrier_up(&self) -> bool {
@@ -586,6 +587,40 @@ impl<T: GroupReceive + ?Sized> GroupReceive for alloc::boxed::Box<T> {
     fn close(&mut self) {
         (**self).close();
     }
+}
+
+/// What a half is asked of its interface with ([`GroupReceive::look_at_interface`]).
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+#[derive(Debug, Clone, Copy)]
+pub struct InterfaceLook<'a> {
+    /// The group as its endpoint names it, by which it was joined and is laid again.
+    pub group: Option<&'a wz_session_core::group_locator::UdpGroup>,
+    /// Whether the host refused the group a send since the half was last asked.
+    pub refused: bool,
+    /// Whether the link may be laid again beneath its session, which one judged by the interface it
+    /// was joined on may not: its next join is judged anew.
+    pub lays_again: bool,
+}
+
+/// What a half found of its interface ([`GroupReceive::look_at_interface`]).
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookedAt {
+    /// It stands, or nothing was asked, or the link ended with it.
+    Stands,
+    /// It is gone, down or without an address, with none to lay the link on in its place: the link
+    /// is kept for its return.
+    Away,
+    /// The link was laid again on the interface that is there now, and sends from this address.
+    LaidAgain(SocketAddr),
 }
 
 /// Where a stack's join of a group stands ([`GroupReceive::opening`]).
@@ -1187,8 +1222,8 @@ impl<A: GroupReceive, B: GroupReceive> GroupReceive for EitherGroup<A, B> {
         on_group!(self, half => half.failed())
     }
 
-    fn look_at_interface(&mut self, iface: Option<&str>, refused: bool) -> bool {
-        on_group!(self, half => half.look_at_interface(iface, refused))
+    fn look_at_interface(&mut self, look: InterfaceLook<'_>) -> LookedAt {
+        on_group!(self, half => half.look_at_interface(look))
     }
 
     fn carrier_up(&self) -> bool {
@@ -1307,6 +1342,16 @@ pub trait GroupJoiner<L: RxBytes = ByteBuf> {
         joined: &JoinedGroup<'_>,
     ) -> Result<GroupHalves<Self::Transport>, wz_session_core::transport_refusal::LinkOpenError>;
 
+    /// Name in `group`, whose endpoint leaves its interface to the joiner (`#iface=auto`,
+    /// [`UdpGroup::iface_is_auto`](wz_session_core::group_locator::UdpGroup::iface_is_auto)), the
+    /// interface it is joined on: whether one was named. Asked ahead of a group's join until one was
+    /// joined. Where none is, the join that follows is of an interface called `auto`. The provided
+    /// form names none, for a joiner whose interfaces are not a host's.
+    fn choose_interface(&self, group: &mut wz_session_core::group_locator::UdpGroup) -> bool {
+        let _ = group;
+        false
+    }
+
     /// By what each group this joiner joins is handed its own datagrams alone, so groups that share
     /// a port may be joined side by side ([`GroupsApart`]). The provided form tells nothing, and a
     /// session over it is refused two groups on one port.
@@ -1381,8 +1426,9 @@ pub enum GroupsApart {
 impl GroupsApart {
     /// What `one` and `other`, two groups on one port, take to be told apart. Two that share an
     /// address, a group's own or one of its `#join=` list, are told apart by their interfaces alone,
-    /// where both name one, each by its name or each by an address of it: an interface not named is
-    /// the host's to choose, and a name and an address may be of one interface.
+    /// where both name one, each by its name or each by an address of it: an interface not named, and
+    /// one left to the joiner (`#iface=auto`), is chosen later, and a name and an address may be of
+    /// one interface.
     pub fn of_pair(
         one: &wz_session_core::group_locator::UdpGroup,
         other: &wz_session_core::group_locator::UdpGroup,
@@ -1394,6 +1440,10 @@ impl GroupsApart {
             hears(other, one.group().ip()) || one.joins().iter().any(|at| hears(other, *at));
         if !shares {
             return Self::ByAddress;
+        }
+        // Either may come to be joined on the interface the other names.
+        if one.iface_is_auto() || other.iface_is_auto() {
+            return Self::Never;
         }
         let by_address = |iface: &str| iface.parse::<core::net::IpAddr>().is_ok();
         match (one.iface(), other.iface()) {
@@ -1545,6 +1595,12 @@ mod tests {
                 "udp/239.1.1.1:7447#iface=192.0.2.1",
                 KEPT,
                 GroupsApart::Never,
+            ),
+            ("udp/239.1.1.1:7447#iface=auto", KEPT, GroupsApart::Never),
+            (
+                "udp/239.1.1.2:7447#iface=auto",
+                KEPT,
+                GroupsApart::ByAddress,
             ),
             (
                 "udp/239.1.1.1:7447#iface=192.0.2.1",
