@@ -245,11 +245,19 @@ pub(super) fn drawn_schedules_of_the_host(test: impl Fn() + Sync + Send + 'stati
 
 /// Run `test` in a world once, its threads' turns in the one order it names
 /// (`wz_host_sync::model::stand_back_after`): what it answered.
+/// Built where its one user is (`close_told::calls::orders`).
 #[cfg(all(
-    feature = "push",
-    feature = "listen",
+    feature = "app-transport",
+    feature = "declare",
+    feature = "interest-answer",
     feature = "lease-beside-read",
-    feature = "model"
+    feature = "listen",
+    feature = "liveliness",
+    feature = "model",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
 ))]
 pub(super) fn in_one_order<T: Send + 'static>(test: impl FnOnce(&Sim) -> T + Send + 'static) -> T {
     use wz_host_test_support::seeds::SEEDS;
