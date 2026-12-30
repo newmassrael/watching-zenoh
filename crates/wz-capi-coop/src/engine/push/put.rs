@@ -3553,7 +3553,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_face_places)]
         let sent = {
             let droppable = self.kept_drops(&kept, way);
-            self.put_on_group_rows(&group_put, droppable, None).answer()
+            self.put_on_group_rows(&group_put, droppable, None, &mut DroppedOn::none(0))
+                .answer()
         };
         #[cfg(wz_send_lock)]
         let sent = self.put_on_group_rows_after_take(group_put, None).answer();
@@ -3819,7 +3820,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             drop(core);
             return (
                 Some(Answer::Through(keyexpr)),
-                self.put_on_group_rows(&group_put, droppable, groups_to)
+                self.put_on_group_rows(&group_put, droppable, groups_to, &mut DroppedOn::none(0))
                     .answer(),
             );
         }
@@ -3924,8 +3925,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // so the put is decided once for faces and groups alike. Where the session's transport is
         // its links or its group, a put that reached the faces is no group's.
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+        let mut refused = DroppedOn::none(0);
+        #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         let groups = if joins_groups {
-            wait.beside(self.put_on_group_rows(&group_put, droppable, groups_to))
+            wait.beside(self.put_on_group_rows(&group_put, droppable, groups_to, &mut refused))
         } else {
             Ok(0)
         };
@@ -3961,12 +3964,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     late.map_or(first, |late| first.and(late))
                 }
             };
+            #[cfg(all(feature = "group", feature = "multicast-beside-unicast", wz_send_waits))]
+            self.count_groups_refused(wait.took(), &mut refused);
             return told(Answer::Through(keyexpr), wait.answer(groups.and(offered)));
         }
         // Every put waits for a face's room with none of the face's send place held, within its
         // own wait (`Self::legs_unheld`). A group that failed answers the put, as the faces'
         // failure would, a drop told answered as sent where a face or a group took the put.
         let faces = self.legs_unheld(Leg::Taken(&leg), &reached, &wait);
+        #[cfg(all(feature = "group", feature = "multicast-beside-unicast", wz_send_waits))]
+        self.count_groups_refused(wait.took(), &mut refused);
         let sent = wait.answer(groups.and(faces.map_or(Ok(0), Err)));
         told(Answer::Through(keyexpr), sent)
     }

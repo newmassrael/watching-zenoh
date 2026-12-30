@@ -45,9 +45,16 @@ type Sends<'a> = &'a dyn Fn(&Engine, usize) -> bool;
 
 /// Have another thread send `many` messages by `sends` between two steps, and hold the session to
 /// its word: each message it answered it took leaves in the next step, in their order and with
-/// nothing of the others, and those it refused are the last ones, each counted lost once. CONTROL:
-/// more than one batch was sent, so some are refused, and none leaves before the step.
-fn what_was_taken_leaves(member: &Member, many: usize, case: &str, sends: Sends<'_>) {
+/// nothing of the others, and those it refused are the last ones, each counted lost once where
+/// `counted` and never otherwise. CONTROL: more than one batch was sent, so some are refused, and none
+/// leaves before the step.
+fn what_was_taken_leaves(
+    member: &Member,
+    many: usize,
+    case: &str,
+    counted: bool,
+    sends: Sends<'_>,
+) {
     let step = || {
         let _ = member.engine.step_reported(0).expect("the member steps");
     };
@@ -74,7 +81,8 @@ fn what_was_taken_leaves(member: &Member, many: usize, case: &str, sends: Sends<
         let whole: Vec<usize> = numbers.take(held).collect();
         assert_eq!(left, whole, "{case}: {held} were taken");
         assert!(held < many, "CONTROL: {case}: the batch fills");
-        let refused = u64::try_from(many - held).expect("a count of the test's");
+        let refused = if counted { many - held } else { 0 };
+        let refused = u64::try_from(refused).expect("a count of the test's");
         assert_eq!(member.lost() - lost, refused, "{case}: {held} were taken");
         for _ in 0..4 {
             step();
@@ -122,6 +130,12 @@ fn publishes(
         .is_ok()
 }
 
+/// Whether a put under `congestion` that no link took is counted lost: one that may not be dropped is
+/// its program's to make again.
+fn counts(congestion: CongestionControl) -> bool {
+    matches!(congestion, CongestionControl::Drop)
+}
+
 /// Two puts of a thousand bytes, five of three hundred, four hundred of five and a dozen under long
 /// keys, more than a batch each: those the session took leave in the next step, and the ones past the batch alone are
 /// refused. Turned red by a put refused for want of room that lets go of the batch its link holds
@@ -133,7 +147,7 @@ fn puts_of_another_thread_past_a_batch_leave_the_group_what_it_took() {
             stepped(|member| {
                 let case = format!("{many} of {bytes} bytes, {congestion:?}");
                 let payload = vec![0x2e; bytes];
-                what_was_taken_leaves(member, many, &case, &|engine, nth| {
+                what_was_taken_leaves(member, many, &case, counts(congestion), &|engine, nth| {
                     publishes(
                         engine,
                         nth,
@@ -145,6 +159,74 @@ fn puts_of_another_thread_past_a_batch_leave_the_group_what_it_took() {
                 });
             });
         }
+    }
+}
+
+/// The bytes of a put its group's link holds no more than a part of at once, and how many times it is
+/// made again at most, a step after each.
+const PAST_THE_RING: usize = 5_000;
+const AGAIN: usize = 8;
+
+/// Hold `datagrams` to one put of [`PAST_THE_RING`] bytes `byte`, sent in fragments once and whole: one
+/// number after another, the last of them alone the end.
+fn one_put_in_fragments(case: &str, byte: u8, datagrams: &[Vec<u8>]) {
+    let (mut numbers, mut goes_on, mut bytes) = (Vec::new(), Vec::new(), 0);
+    for datagram in datagrams {
+        if let Ok(InboundFrame::Fragment {
+            sn, more, payload, ..
+        }) = parse_inbound(datagram)
+        {
+            numbers.push(sn);
+            goes_on.push(more);
+            bytes += payload.iter().filter(|at| **at == byte).count();
+        }
+    }
+    assert!(
+        numbers.windows(2).all(|pair| pair[1] == pair[0] + 1),
+        "{case}: {numbers:?}"
+    );
+    let end = goes_on.iter().position(|more| !more);
+    assert_eq!(end, goes_on.len().checked_sub(1), "{case}: {goes_on:?}");
+    assert_eq!(bytes, PAST_THE_RING, "{case}");
+}
+
+/// A put of another thread that no batch holds is refused at the fragment its group's link has no room
+/// for, and the same put made again after a step goes on from there, so it leaves once and whole over
+/// the steps it takes; each refusal is counted where the put may be dropped. One its program gives up
+/// holds nothing up: a short put after it is taken, and leaves a long one after that whole. CONTROL: the
+/// first was refused before it was taken. Turned red by a refusal that cuts the chain the group's link
+/// keeps (`Session::groups_until_room` making its last pass at once), under which no step ends the put.
+#[test]
+fn a_put_past_the_ring_of_another_thread_goes_on_to_the_group_where_it_stopped() {
+    for (congestion, ..) in CLASSES {
+        stepped(|member| {
+            let step = || {
+                let _ = member.engine.step_reported(0).expect("the member steps");
+            };
+            let took = |from: usize| member.stack.took.lock().unwrap()[from..].to_vec();
+            let put = |byte: u8, len: usize| {
+                let said = elsewhere(|| put_by(&member.engine, &vec![byte; len], congestion));
+                step();
+                said.is_ok()
+            };
+            let refusals = |byte: u8| (0..AGAIN).position(|_| put(byte, PAST_THE_RING));
+            step();
+            let case = format!("{congestion:?}");
+            let (before, lost) = (took(0).len(), member.lost());
+            let refused = refusals(0xa7).expect("the steps end the put");
+            assert_ne!(refused, 0, "CONTROL: {case}");
+            one_put_in_fragments(&case, 0xa7, &took(before));
+            let counted = if counts(congestion) { refused } else { 0 };
+            let counted = u64::try_from(counted).expect("a count of the test's");
+            assert_eq!(member.lost() - lost, counted, "{case}");
+
+            assert!(!put(0xb8, PAST_THE_RING), "CONTROL: {case}: given up");
+            assert!(put(0xc9, 5), "{case}: a short put behind it");
+            let before = took(0).len();
+            refusals(0xda).expect("the steps end the put after it");
+            let case = format!("{case}, after one given up");
+            one_put_in_fragments(&case, 0xda, &took(before));
+        });
     }
 }
 
@@ -188,13 +270,13 @@ fn deletes_and_gets_of_another_thread_past_a_batch_leave_the_group_what_it_took(
     for (congestion, ..) in CLASSES {
         stepped(|member| {
             let case = format!("deletes, {congestion:?}");
-            what_was_taken_leaves(member, MANY, &case, &|engine, nth| {
+            what_was_taken_leaves(member, MANY, &case, counts(congestion), &|engine, nth| {
                 publishes(engine, nth, LONG, &[], PublishOptions::del(), congestion)
             });
         });
     }
     stepped(|member| {
-        what_was_taken_leaves(member, MANY, "gets", &|engine, nth| {
+        what_was_taken_leaves(member, MANY, "gets", true, &|engine, nth| {
             let options = crate::tests::get::remote_get();
             let (key, literal) = (key_of(nth, LONG), WireKey::literal());
             let order = GetOrder::plain(&key, &literal, GetOf::Query(options.ask()));
@@ -245,7 +327,7 @@ fn replies_of_another_thread_past_a_batch_leave_the_group_what_it_took() {
         let asked = build_request_query(5, key.expect("a key")).expect("a query");
         hears(member, &encode_frame_with_request(0, asked, true));
         let row = kept.lock().unwrap().take().expect("the kept query");
-        what_was_taken_leaves(member, MANY, "replies", &|engine, nth| {
+        what_was_taken_leaves(member, MANY, "replies", true, &|engine, nth| {
             let key = key_of(nth, LONG);
             let answer = AnswerParts::keyed(&key, b"reply");
             let answer = (&answer).into();
