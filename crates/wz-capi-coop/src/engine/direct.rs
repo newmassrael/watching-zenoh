@@ -18149,7 +18149,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// [`Self::row_wait`] with the count it was read after (`wz_runtime_coop::faces::read_row`).
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(always)]
-    fn read_row(&self, face: &DirectFace<L, C, Abi>) -> wz_runtime_coop::faces::RowRead {
+    fn read_row(&self, face: &DirectFace<L, C, Abi>) -> wz_runtime_coop::faces::EntryRead {
         #[cfg(all(wz_send_lock, wz_runtime_link_steps))]
         {
             wz_runtime_coop::faces::read_row_by(face, face.at(), || self.stack_due_ms(face))
@@ -20688,7 +20688,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         lent: impl RowsLent + 's,
         due_us: &'s mut u64,
         owes: &'s mut bool,
-    ) -> impl Iterator<Item = wz_runtime_coop::faces::RowRead> + 's {
+    ) -> impl Iterator<Item = wz_runtime_coop::faces::EntryRead> + 's {
         use wz_runtime_coop::faces::FaceEntry;
         #[cfg(test)]
         self.takes

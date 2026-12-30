@@ -81,7 +81,7 @@ use ports::Ports;
 #[cfg(feature = "listen")]
 pub use wait::PortsFound;
 #[cfg(any(feature = "listen", feature = "group"))]
-pub use wait::{gather_faces, FacesNamed, QuietKept, RowRead};
+pub use wait::{gather_faces, EntryRead, FacesNamed, QuietKept};
 pub use wait::{
     put_face_entries, wait_bound, wait_rows, FaceEntry, LentRows, NoRowsLent, RowsLent, WaitRows,
     WaitedFaces,
@@ -2465,9 +2465,9 @@ impl SiteFacts {
     /// comes to rest would take from the sum what another row adds.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(always)]
-    pub fn at_rest(&self, at: usize) -> RowRead {
+    pub fn at_rest(&self, at: usize) -> EntryRead {
         let told = self.wait_seq.load(Ordering::Acquire);
-        RowRead {
+        EntryRead {
             at,
             told: (told & 1 == 0).then_some(told),
             entry: None,
@@ -2479,7 +2479,7 @@ impl SiteFacts {
     /// count is read first, so a link told anew while the entry is read leaves another count.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(always)]
-    fn read_counted(&self, at: usize, entry: impl FnOnce() -> Option<FaceEntry>) -> RowRead {
+    fn read_counted(&self, at: usize, entry: impl FnOnce() -> Option<FaceEntry>) -> EntryRead {
         let told = self.wait_seq.load(Ordering::Acquire);
         let entry = entry();
         let plain = match &entry {
@@ -2494,7 +2494,7 @@ impl SiteFacts {
             Some(_) => false,
         };
         let plain = plain && !self.keeps_timer();
-        RowRead {
+        EntryRead {
             at,
             told: plain.then_some(told),
             entry,
@@ -3664,7 +3664,7 @@ fn row_entry<R: SiteRow>(
 /// entry ([`row_wait`]), and the count it was read after.
 #[cfg(any(feature = "listen", feature = "group"))]
 #[inline(always)]
-pub fn read_row<R: SiteRow>(row: &R, at: usize) -> RowRead {
+pub fn read_row<R: SiteRow>(row: &R, at: usize) -> EntryRead {
     row.site().facts().read_counted(at, || row_wait(row, at))
 }
 
@@ -3675,7 +3675,7 @@ pub fn read_row_by<R: SiteRow>(
     row: &R,
     at: usize,
     step_due_ms: impl FnOnce() -> Option<u64>,
-) -> RowRead {
+) -> EntryRead {
     row.site()
         .facts()
         .read_counted(at, || row_wait_by(row, at, step_due_ms))

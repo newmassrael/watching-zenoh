@@ -314,7 +314,7 @@ pub enum FaceEntry {
 /// What a walk that puts the faces' entries reads of a row ([`super::read_row`]).
 #[cfg(any(feature = "listen", feature = "group"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RowRead {
+pub struct EntryRead {
     /// The row's place in the face table.
     pub at: usize,
     /// How often the row had told what its link waits on before its entry was read, where that alone
@@ -472,7 +472,7 @@ impl FacesNamed {
 /// ([`super::read_row`]), so a link told anew meanwhile leaves a count the next look does not find.
 #[cfg(any(feature = "listen", feature = "group"))]
 #[inline(always)]
-pub fn gather_faces<I: IntoIterator<Item = RowRead>>(
+pub fn gather_faces<I: IntoIterator<Item = EntryRead>>(
     rows: &mut WaitRows,
     kept: &mut FacesNamed,
     look: Option<FacesNamed>,
@@ -1015,12 +1015,12 @@ mod tests {
         let mut kept = FacesNamed::UNTOLD;
         let mut rows = WaitRows::reserved(4).expect("the test's heap");
         let reads = core::cell::Cell::new(0);
-        let row = |at, told, entry| RowRead {
+        let row = |at, told, entry| EntryRead {
             at,
             told,
             entry: Some(entry),
         };
-        let mut gather = |rows: &mut WaitRows, look, faces: &[RowRead]| {
+        let mut gather = |rows: &mut WaitRows, look, faces: &[EntryRead]| {
             gather_faces(rows, &mut kept, look, || {
                 reads.set(reads.get() + 1);
                 faces.to_vec()
