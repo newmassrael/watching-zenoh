@@ -12,7 +12,7 @@
 //! Its application is the tokio mesh's: `--publish` puts a marker on its key each tick,
 //! `--subscribe` declares a subscriber whose samples it counts, and `--unsubscribe-after-data`
 //! retracts that subscriber once a sample came. `--session-lifecycle` hosts the node's lifecycle
-//! queries through that API ([`wz::ext::session_lifecycle`]). The lines are the tokio mesh's where the zenoh API
+//! queries through that API (`wz::ext::session_lifecycle`). The lines are the tokio mesh's where the zenoh API
 //! answers the same question; what only the tokio forwarder counts (link-states, graph edges, the
 //! peers a publisher learned) has no line here.
 //!

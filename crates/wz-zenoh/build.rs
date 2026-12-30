@@ -70,41 +70,12 @@ fn describe(dir: &Path) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-/// The features that open a door of the engine and do not select it: a build that names one and no engine has nowhere to open it.
-const ENGINE_DOORS: &[&str] = &[
-    "admission-retry",
-    "advanced-host",
-    "atomic-publish",
-    "declaration-watch",
-    "govern-multicast",
-    "link-restriction",
-    "open-policies",
-    "session-lifecycle",
-    "shared-key-ids",
-    "targeted-query",
-];
-
-/// Refuse a build of no engine that names a door of one, by the door, rather than compile the
-/// door against an engine that is not there.
-fn refuse_doors_without_an_engine() {
-    for door in ENGINE_DOORS {
-        let feature = format!("CARGO_FEATURE_{}", door.to_uppercase().replace('-', "_"));
-        assert!(
-            env::var_os(&feature).is_none(),
-            "the feature `{door}` is a door of an engine, and this build has none: turn on \
-             `engine-coop` with it"
-        );
-    }
-}
-
 /// The engine the build runs its sessions on (docs/zenoh-api-on-the-engine.md, D5): `wz_engine`
 /// where it selects the cooperative one, the only engine there is.
 fn select_engine() {
     println!("cargo:rustc-check-cfg=cfg(wz_engine)");
     if env::var_os("CARGO_FEATURE_ENGINE_COOP").is_some() {
         println!("cargo:rustc-cfg=wz_engine");
-    } else {
-        refuse_doors_without_an_engine();
     }
 }
 

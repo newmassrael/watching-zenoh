@@ -240,7 +240,7 @@ impl<const SET: usize> Marks<SET> {
 /// even, so the block a session's open takes zeroed holds puts of which none is kept and the open
 /// writes none of them (`crate::bounded::left_empty`). The slots lie in the puts ([`PutSlots`]), or
 /// where `S` reaches them ([`Self::lie_over`]): apart ([`FilterRows`]), they are no hole among the
-/// fields an open writes. The marks of the filters past the first ones ([`NEAR_ROWS`]) lie with
+/// fields an open writes. The marks of the filters past the first ones (`NEAR_ROWS`) lie with
 /// them. Laid out
 /// as declared (`repr(C)`), the marks and the word first, so slots that lie here are not touched
 /// until a put is kept.
@@ -340,13 +340,13 @@ struct FarGroup<const WORDS: usize> {
 }
 
 /// What a session keeps of its write filters apart from the fields its open writes: the slots of
-/// their prepared puts ([`HeldPuts`]), and of the filters past the first ones ([`NEAR_ROWS`]) the
+/// their prepared puts ([`HeldPuts`]), and of the filters past the first ones (`NEAR_ROWS`) the
 /// verdicts, the plain ways and the sets of their places. Laid out as declared (`repr(C)`) and
 /// taken from its end, before the rows an open writes: the first filters' slots, then the words
-/// and the slots of the next [`NAMED`], and so on, each filter's beside those of the filter before
+/// and the slots of the next `NAMED`, and so on, each filter's beside those of the filter before
 /// it. So what `n` filters keep lies in the last bytes, about as many as they take, and a filter
 /// past the first ones takes no page of its own for a word. The sets, which a walk reads whole,
-/// lie together, past the words of the first [`NAMED`] far filters.
+/// lie together, past the words of the first `NAMED` far filters.
 #[repr(C)]
 pub struct FilterRows<const WORDS: usize> {
     groups: [FarGroup<WORDS>; FAR_SET],

@@ -515,7 +515,7 @@ pub struct RowLend<'g, T: TransportFaces> {
 }
 
 /// The place of the parameters of the kernel of the session a row lends at `session`
-/// ([`RowLend::session`]), the rest of the kernel zero: the making of the row's link writes them
+/// (`RowLend::session`), the rest of the kernel zero: the making of the row's link writes them
 /// there, as its one value of them, and its statements over them where they lie; the kernel is made
 /// around them ([`TransportState::place_actions`]).
 ///

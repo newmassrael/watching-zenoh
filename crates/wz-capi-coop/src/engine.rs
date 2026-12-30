@@ -30372,7 +30372,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::write_filter_holds_back`]. A querier's get is not held back
-    /// where a get of the session is told that a node is ahead ([`Self::tells_links_ahead`]): the
+    /// where a get of the session is told that a node is ahead (`Self::tells_links_ahead`): the
     /// filter judges by the peers it has, and one that is to come may match, so the get goes on to
     /// the issue that tells it.
     pub fn write_filter_holds_back(&self, id: FilterId) -> bool {

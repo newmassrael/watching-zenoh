@@ -808,10 +808,8 @@ pub(crate) fn whole_name_len(text: &str) -> usize {
         .saturating_add(2)
 }
 
-/// Whether a write may be sent of its body's bytes alone ([`KeptBody::Laid`]): not in a build whose
+/// Whether a write may be sent of its body's bytes alone (`KeptBody::Laid`): not in a build whose
 /// links judge a write or count it, which read its fields.
-///
-/// [`KeptBody::Laid`]: crate::publish_options::KeptBody::Laid
 pub const SENDS_LAID_BODIES: bool = cfg!(not(any(wz_egress_gate, feature = "transport-stats")));
 
 /// The bytes [`lay_put_fields`] writes at most beside its encoding's schema and its attachment: the header; an encoding's id and its schema's length; the source's
@@ -830,12 +828,10 @@ pub struct LaidFields {
 }
 
 /// Lay the body of a Put with `body`'s fields into `into`, all of it before the payload's length, for
-/// an entity whose puts copy it ([`KeptBody::Laid`]) and which reads its schema and its attachment
+/// an entity whose puts copy it (`KeptBody::Laid`) and which reads its schema and its attachment
 /// back from there. `None` for a body with a timestamp, which is each put's own, for a field past its
 /// bound, as [`write_publication`] refuses it, for one of those two that the build writes none of, and
 /// where `into` has no room for them.
-///
-/// [`KeptBody::Laid`]: crate::publish_options::KeptBody::Laid
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 pub fn lay_put_fields(
     into: &mut [u8],

@@ -2079,7 +2079,7 @@ impl UnicastLink {
     }
 
     /// The dial under way passed at `now_us` to another address of the host it dials, which is
-    /// given its share of what is left of the open's time ([`Self::dial_addresses`]), or, where
+    /// given its share of what is left of the open's time (`Self::dial_addresses`), or, where
     /// the handshake has a time of its own, the open's timeout again, as the first was. Nothing
     /// for a link with no dial under way.
     pub fn dial_passed(&mut self, now_us: u64) {
@@ -2237,7 +2237,7 @@ impl UnicastLink {
     /// dial was given: what an open that waits for the link asks where the node would answer its next
     /// dial otherwise (`HandshakeLoss::answers_anew`): its OpenAck was lost, or it held a session with
     /// this end's address, which the Close of the handshake ended. At once the first time, and after
-    /// a wait that grows each time after ([`Anew::wait_us`]), as often as that time holds. But a node
+    /// a wait that grows each time after (`Anew::wait_us`), as often as that time holds. But a node
     /// whose link went with a Close of this try alone (`closed`) is dialled when the turn under way is over
     /// ([`Self::ask_in_turns`]), as one that answered nothing is, while a turn comes after it, and in the
     /// last after a wait each time, the first among them: it may close the next as well. Told by the
@@ -2269,7 +2269,7 @@ impl UnicastLink {
 
     /// The link the last dial made, whose handshake begins at `now_us`, is over a network that may
     /// lose what either end sends with nothing told to either: where its answers have not all come
-    /// within its turn ([`FIRST_ASK_US`]), the endpoint is dialled again, over and over within the
+    /// within its turn (`FIRST_ASK_US`), the endpoint is dialled again, over and over within the
     /// time its first dial was given. Told once the dial is reported made and before
     /// [`LinkInput::HandshakeBegun`]; nothing for a link that was taken.
     ///

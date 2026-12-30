@@ -171,7 +171,7 @@ impl<'w> Layout<'w> {
 
     /// `value` as the codec runtime writes a VLE, encoded by the codec crate's one encoder where it
     /// lies in the window. The room is asked for once, for the longest encoding: a window with
-    /// less left takes the value as one store ([`Self::vle_apart`]).
+    /// less left takes the value as one store (`Self::vle_apart`).
     ///
     /// Out of line: a message writes several, and each inlined copy cost more than the call.
     #[inline(never)]
@@ -228,7 +228,7 @@ impl<'w> Layout<'w> {
     /// length, the zid and the numbers, a responder's entity id (`[eid]`) or a source's entity id
     /// and its message's number ([`Self::source`]): `[(zid_len - 1) << 4 | zid | VLE(number)...]`.
     /// The room is asked for once, for the longest body: a window with less left takes the body
-    /// store by store ([`Self::identity_apart`]). The body is laid before its length: at most 27
+    /// store by store (`Self::identity_apart`). The body is laid before its length: at most 27
     /// bytes, so that length is the one byte before it. The caller has checked that `zid` is 1 to
     /// 16 bytes.
     // Out of line where a source is written too: a replier's body and three messages' share it.

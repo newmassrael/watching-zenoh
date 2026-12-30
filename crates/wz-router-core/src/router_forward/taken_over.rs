@@ -176,7 +176,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     }
 
     /// Hold the interest `id` the node's session has out on `faces` for the tokens alive now, as one
-    /// the session asked this router under `id` ([`OnTables::ask_routers_current_tokens`]): each
+    /// the session asked this router under `id` (`OnTables::ask_routers_current_tokens`): each
     /// token those faces answer it with reaches the session's local face, and its end once each
     /// ended it or `left` is over. No interest the router asks later takes its id. Called once those
     /// faces are taken over.

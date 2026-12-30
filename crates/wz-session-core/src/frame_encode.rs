@@ -1276,7 +1276,7 @@ pub fn write_fragment(
 
 /// Lay a fragment at `sn` that carries nothing out next in `out`: a head alone, M set, under the
 /// `0x2 First` marker where `first` says so, and else the stop fragment's `0x3 Drop` (the bytes
-/// [`build_fragment_drop_wire`] composes).
+/// `build_fragment_drop_wire` composes).
 #[cfg(feature = "transport-fragmentation")]
 pub fn write_empty_fragment(
     out: &mut Layout<'_>,

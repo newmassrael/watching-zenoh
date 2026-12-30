@@ -1012,7 +1012,7 @@ pub fn endpoint_interface(endpoint: &str) -> Option<&str> {
 ///
 /// Where the endpoint names the address the socket is bound to (`link-socket-place`,
 /// [`SocketPlace::dialled`]) it is bound there in place of [`dial_bind`]'s, and where it states a
-/// mark the socket's packets carry it ([`DatagramSocket::mark_packets`]). Where it states a buffer
+/// mark the socket's packets carry it (`DatagramSocket::mark_packets`). Where it states a buffer
 /// of the socket (`stream-socket-buffers`) the socket is sized before it connects
 /// ([`DatagramSocket::size_buffers`]).
 pub fn dial_socket<S: DatagramSocket>(
@@ -2000,7 +2000,7 @@ impl<H> PortRows<H> {
 }
 
 /// The first `len` bytes of a slot a session lent: a datagram a port over lent slots holds
-/// ([`LentRx`]), which gives the slot back to its table as it is dropped.
+/// (`LentRx`), which gives the slot back to its table as it is dropped.
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 pub struct LentHeld<F: CellFlag = Cell<bool>>(ByteBuf<F>, usize);
 
@@ -2332,7 +2332,7 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
         })
     }
 
-    /// The share of the port of the next source that waits ([`Self::next_fresh`]), taken with no room
+    /// The share of the port of the next source that waits (`Self::next_fresh`), taken with no room
     /// made for its link first.
     pub fn take_fresh(port: &CellRc<Self, N>) -> Result<Option<PortPeer<S, N>>, S::Error> {
         let next = port.next_fresh()?;

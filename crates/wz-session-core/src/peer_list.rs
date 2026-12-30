@@ -4,7 +4,7 @@
 //! What each peer has shown of the list of keys this node names keys by: the peer of a link
 //! (`shared-key-ids`), and each member of a group (`group-key-form`). What is sent to a peer and how
 //! what it sends is read both ask this one word of it ([`PeerList`]), and from the words of a group's
-//! members it follows whether the group is named keys by their numbers ([`GroupNaming`]).
+//! members it follows whether the group is named keys by their numbers (`GroupNaming`).
 //!
 //! A number of the list is read by a node that holds the list and by no other: a zenoh-pico that
 //! hears one it was not told leaves its group. So the group is named a key by its number only while

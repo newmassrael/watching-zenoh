@@ -958,7 +958,7 @@ impl<P: Storage> FinalHolds<P> {
     }
 
     /// Whether a row is free: a Request that arrives with none takes one where the Finals owed, joined
-    /// ([`Self::join_ends`]), leave one.
+    /// (`Self::join_ends`), leave one.
     pub fn has_room(&self) -> bool {
         self.has_rooms(1)
     }
@@ -1951,7 +1951,7 @@ impl<P: Storage> FinalHolds<P> {
     /// the Final is sent again rather than lost and the row stays the query's one reservation until
     /// it leaves. A row so kept counts against the table's quota as a held one does, which is what
     /// bounds the Finals owed: those numbered near one another share a row once few are free
-    /// ([`Self::join_ends`]).
+    /// (`Self::join_ends`).
     pub fn keeping_finals<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let before = core::mem::replace(&mut self.keeps, true);
         let answer = f(self);

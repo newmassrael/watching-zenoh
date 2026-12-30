@@ -1577,7 +1577,7 @@ impl<'h, P: Storage> HeldView<'h, P> {
     }
 
     /// Keep in `chain` that its snapshot was handed `reply`, the token `told` names. Of the rows only
-    /// one half is taken so, and one is given up for a reply that has to wait ([`Self::queue`]): the
+    /// one half is taken so, and one is given up for a reply that has to wait (`Self::queue`): the
     /// other gets' replies are lost without a row, and a token not kept is only handed twice.
     #[cfg(feature = "liveliness-get")]
     #[cold]

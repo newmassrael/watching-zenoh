@@ -34,7 +34,7 @@
 //! Nor does the ask for what the peer declares wait for a number's. A link that loses a frame while a
 //! number is all that is asked for, or whose peer names one before the first ask after a loss, makes
 //! that ask once the first wait for the key of the number is over, and no later loss puts it off
-//! ([`Reask::widens`]): a zenoh node answers for no number, and its link is closed for a new one no
+//! (`Reask::widens`): a zenoh node answers for no number, and its link is closed for a new one no
 //! later for the messages that named one.
 //!
 //! Only the steps are here, with no clock, link or table of their own: a dispatch says what the read

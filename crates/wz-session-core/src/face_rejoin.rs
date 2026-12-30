@@ -108,7 +108,7 @@ pub struct Rejoined {
     /// The drop to report, where one was made.
     pub dropped: Option<ReassemblyDropReason>,
     /// What the message answers, where its first bytes say so, of one that waits for its next fragment
-    /// or was dropped past the bound: told whoever asked ([`Self::told`]).
+    /// or was dropped past the bound: told whoever asked (`Self::told`).
     pub answers: Option<Answered>,
 }
 

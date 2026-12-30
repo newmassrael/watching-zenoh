@@ -4547,7 +4547,7 @@ pub enum TakenRow<F: RowCallbacks> {
     /// A matching listener's callback.
     Matching(F::Matching),
     /// A write filter, which calls nothing: only its refused declaration hands it back, a filter
-    /// standing going with the Interest it held ([`RowGone::interest`]).
+    /// standing going with the Interest it held, whose id it answers ([`RowGone::id`]).
     WriteFilter,
     /// The declaration an aggregate's subscribers stand on, which calls nothing.
     #[cfg(feature = "declaration-aggregation")]
@@ -9475,8 +9475,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// says what they were
     /// ([`IterationEvent::AnswersMissed`](crate::driver_loop::IterationEvent)): every standing get
     /// that peer still owes an answer is told at its end that its answer may be cut
-    /// ([`GetFate::Holed`]). One whose Final the peer said ([`Self::end_member`]), or that was asked
-    /// before it came ([`Self::member_came`]), is told nothing.
+    /// ([`GetFate::Holed`]). One whose Final the peer said (`Self::end_member`), or that was asked
+    /// before it came (`Self::member_came`), is told nothing.
     #[cfg(feature = "storage-profile")]
     #[cold]
     #[inline(never)]

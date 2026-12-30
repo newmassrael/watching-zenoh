@@ -403,7 +403,7 @@ impl AfterUnit {
 }
 
 /// What a stream's stack counts of its peer, each a count that wraps
-/// ([`SessionDatagramLink::peer_counts`]).
+/// (`SessionDatagramLink::peer_counts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PeerCounts {
     /// The bytes sent that the peer's stack acknowledged.
@@ -1029,7 +1029,7 @@ impl SessionWake for StackWake {
 
 /// One entry of a wait over several links ([`LinkWaits::wait`]): the link, and whether the wait
 /// ends on its input, on its room, or on either. A link that owes its stack the rest of a frame
-/// ([`SessionDatagramLink::owes_write`]) is waited on for both, so the rest is written as soon as
+/// (`SessionDatagramLink::owes_write`) is waited on for both, so the rest is written as soon as
 /// the stack takes it; one that owes nothing for its input alone, so a link with room does not
 /// wake its owner; one whose close drains it for its room alone
 /// ([`SessionDatagramLink::close_turn`]), so input its peer still sends, which nothing reads any

@@ -691,7 +691,7 @@ impl<T: AsRef<[u8]> + AsMut<[u8]> + ?Sized + 'static> RxBytes for T {}
 /// the heap, so a build that links no allocator here (`session-slot`) has the type too. `L` is
 /// the buffer its session lends, the one its links' kind's source of groups lends
 /// (`GroupSource::Lent`): a cell of a table of the flag the kind's links claim theirs by, or
-/// [`NoneLent`] where the kind lends its groups none.
+/// `NoneLent` where the kind lends its groups none.
 #[cfg(all(feature = "alloc", feature = "session-unicast"))]
 pub enum GroupRx<O, L = ByteBuf> {
     /// The transport's own, made when the group was joined.
@@ -1314,7 +1314,7 @@ pub struct GroupOptions {
 /// and egress options), so the links that dial and listen on the host are given it as a value,
 /// as they are given the dial of their streams. A joiner that joins no group, or not the one
 /// named, is [`LinkOpenError::Unsupported`](wz_session_core::transport_refusal::LinkOpenError::Unsupported).
-/// `L` is the buffer the session lends a group ([`GroupSource::Lent`]): a joiner joins for links
+/// `L` is the buffer the session lends a group (`GroupSource::Lent`): a joiner joins for links
 /// of one kind at a time.
 #[cfg(all(
     feature = "session-unicast",
