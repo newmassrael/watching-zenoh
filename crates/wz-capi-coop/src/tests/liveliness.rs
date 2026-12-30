@@ -351,6 +351,22 @@ fn on_its_own_key() -> wz_session_core::session_tables::own_key::KeyStated {
 #[cfg(all(feature = "listen", feature = "push", not(wz_told_at_once)))]
 #[test]
 fn an_entity_and_its_own_key_are_told_in_one_frame() {
+    tell_an_entity_and_its_own_key(wz_session_core::WhatAmI::Peer);
+}
+
+/// A client tells an entity and its key as a peer does, though a refusal of its one link takes the
+/// declaration back. Turned red by a client whose key is written as it is decided, ahead of its
+/// entity (`Replays::announce`).
+#[cfg(all(feature = "listen", feature = "push", not(wz_told_at_once)))]
+#[test]
+fn a_clients_entity_and_its_own_key_are_told_in_one_frame() {
+    tell_an_entity_and_its_own_key(wz_session_core::WhatAmI::Client);
+}
+
+/// The declarations [`an_entity_and_its_own_key_are_told_in_one_frame`] reads, of a session of role
+/// `whatami`.
+#[cfg(all(feature = "listen", feature = "push", not(wz_told_at_once)))]
+fn tell_an_entity_and_its_own_key(whatami: wz_session_core::WhatAmI) {
     use super::sim::{SESSION_HOST, STAND_IN_AT};
     use super::{client_config, config_zid, ROUTER_ZID};
     use wz_capi_port::SubscriberSink;
@@ -371,7 +387,7 @@ fn an_entity_and_its_own_key_are_told_in_one_frame() {
             SESSION_HOST,
             client_config()
                 .with(|config| CoopConfig {
-                    whatami: WhatAmI::Peer,
+                    whatami,
                     zid: config_zid(0xa7),
                     ..config
                 })
@@ -441,10 +457,12 @@ fn an_entity_and_its_own_key_are_told_in_one_frame() {
         sim.turns_to_rest();
         watch(true);
         assert_eq!(*heard.lock(), [put("demo/watched")], "its history");
-        told(
-            "a watcher handed its history",
-            frames_of("keyexpr", "interest"),
-        );
+        // A client tells the key ahead of the history (`a_client_tells_the_key_of_a_history_ahead_of_it`).
+        let handed = match whatami {
+            WhatAmI::Client => vec![vec!["keyexpr"], vec!["interest"]],
+            _ => frames_of("keyexpr", "interest"),
+        };
+        told("a watcher handed its history", handed);
     });
 }
 

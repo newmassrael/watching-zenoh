@@ -365,7 +365,7 @@ use wz_session_core::extbound::{Bound, Region, INITIAL_INTEREST_ID};
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
 use wz_session_core::keyexpr_canon::{into_canon_form, is_canon};
 use wz_session_core::keyexpr_match::keyexpr_intersects;
-use wz_session_core::lent_control::{LentDeclaration, LiteralKeyexpr};
+use wz_session_core::lent_control::{KeyexprExt, LentDeclaration};
 use wz_session_core::linkstate_oam::{
     build_linkstate_oam_owned, try_parse_linkstate_oam, LinkstateOam,
 };
@@ -1913,7 +1913,7 @@ impl DeclPlane for SubPlane {
     fn undeclare(form: DeclareQosExt, keyexpr: &str) -> Result<DeclareOwned, CodecError> {
         LentDeclaration::UndeclareSubscriber {
             id: 0,
-            key: Some(LiteralKeyexpr::new(keyexpr).ext()),
+            key: Some(KeyexprExt::literal(keyexpr)),
         }
         .written_as(form)
         .read_back()
@@ -1992,7 +1992,7 @@ impl DeclPlane for QablPlane {
     fn undeclare(form: DeclareQosExt, keyexpr: &str) -> Result<DeclareOwned, CodecError> {
         LentDeclaration::UndeclareQueryable {
             id: 0,
-            key: Some(LiteralKeyexpr::new(keyexpr).ext()),
+            key: Some(KeyexprExt::literal(keyexpr)),
         }
         .written_as(form)
         .read_back()
@@ -2057,7 +2057,7 @@ impl DeclPlane for TokenPlane {
     fn undeclare(form: DeclareQosExt, keyexpr: &str) -> Result<DeclareOwned, CodecError> {
         LentDeclaration::UndeclareToken {
             id: 0,
-            key: Some(LiteralKeyexpr::new(keyexpr).ext()),
+            key: Some(KeyexprExt::literal(keyexpr)),
         }
         .written_as(form)
         .read_back()
@@ -9423,7 +9423,7 @@ impl<
                 |ke| {
                     LentDeclaration::UndeclareSubscriber {
                         id: 0,
-                        key: Some(LiteralKeyexpr::new(ke).ext()),
+                        key: Some(KeyexprExt::literal(ke)),
                     }
                     .written_as(form)
                     .read_back()
@@ -9596,7 +9596,7 @@ impl<
                 |ke| {
                     LentDeclaration::UndeclareQueryable {
                         id: 0,
-                        key: Some(LiteralKeyexpr::new(ke).ext()),
+                        key: Some(KeyexprExt::literal(ke)),
                     }
                     .written_as(form)
                     .read_back()
@@ -9859,7 +9859,7 @@ impl<
                 |ke| {
                     LentDeclaration::UndeclareToken {
                         id: 0,
-                        key: Some(LiteralKeyexpr::new(ke).ext()),
+                        key: Some(KeyexprExt::literal(ke)),
                     }
                     .written_as(form)
                     .read_back()
@@ -12800,7 +12800,7 @@ impl<
         for (face, reply_ke) in withdrawals {
             if let Ok(undeclare) = (LentDeclaration::UndeclareToken {
                 id: 0,
-                key: Some(LiteralKeyexpr::new(&reply_ke).ext()),
+                key: Some(KeyexprExt::literal(&reply_ke)),
             })
             .written_as(form)
             .read_back()
@@ -13157,7 +13157,7 @@ impl<
         for face in told {
             if let Ok(undeclare) = (LentDeclaration::UndeclareToken {
                 id: 0,
-                key: Some(LiteralKeyexpr::new(withdrawn_ke).ext()),
+                key: Some(KeyexprExt::literal(withdrawn_ke)),
             })
             .written_as(form)
             .read_back()
@@ -16829,9 +16829,9 @@ impl<
     /// ([`RetractionKeys`]) and the key is known. The id is what the face holds the entity by
     /// either way.
     fn retract_from_face(&self, face: FaceId, kind: EntityKind, id: u64, key: Option<&str>) {
-        let named = key.filter(|_| self.fwd.retraction_keys.names(kind));
-        let literal = named.map(LiteralKeyexpr::new);
-        let named = literal.as_ref().map(LiteralKeyexpr::ext);
+        let named = key
+            .filter(|_| self.fwd.retraction_keys.names(kind))
+            .map(KeyexprExt::literal);
         let retraction = match kind {
             EntityKind::Subscriber => LentDeclaration::UndeclareSubscriber { id, key: named },
             EntityKind::Queryable => LentDeclaration::UndeclareQueryable { id, key: named },
@@ -28733,7 +28733,7 @@ mod tests {
         NetworkMessage::Declare(Box::new(
             wz_session_core::lent_control::LentDeclaration::UndeclareSubscriber {
                 id: 0,
-                key: Some(wz_session_core::lent_control::LiteralKeyexpr::new(keyexpr).ext()),
+                key: Some(wz_session_core::lent_control::KeyexprExt::literal(keyexpr)),
             }
             .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
             .read_back()
@@ -30668,7 +30668,9 @@ mod tests {
         let undecl = NetworkMessage::Declare(Box::new(
             wz_session_core::lent_control::LentDeclaration::UndeclareSubscriber {
                 id: 0,
-                key: Some(wz_session_core::lent_control::LiteralKeyexpr::new("demo/data").ext()),
+                key: Some(wz_session_core::lent_control::KeyexprExt::literal(
+                    "demo/data",
+                )),
             }
             .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
             .read_back()
@@ -30783,7 +30785,7 @@ mod tests {
             NetworkMessage::Declare(Box::new(
                 wz_session_core::lent_control::LentDeclaration::UndeclareToken {
                     id: 7,
-                    key: Some(wz_session_core::lent_control::LiteralKeyexpr::new("").ext()),
+                    key: Some(wz_session_core::lent_control::KeyexprExt::literal("")),
                 }
                 .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
                 .read_back()
@@ -30796,7 +30798,7 @@ mod tests {
             NetworkMessage::Declare(Box::new(
                 wz_session_core::lent_control::LentDeclaration::UndeclareSubscriber {
                     id: 8,
-                    key: Some(wz_session_core::lent_control::LiteralKeyexpr::new("").ext()),
+                    key: Some(wz_session_core::lent_control::KeyexprExt::literal("")),
                 }
                 .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
                 .read_back()
@@ -30935,7 +30937,7 @@ mod tests {
         NetworkMessage::Declare(Box::new(
             wz_session_core::lent_control::LentDeclaration::UndeclareToken {
                 id: 0,
-                key: Some(wz_session_core::lent_control::LiteralKeyexpr::new(keyexpr).ext()),
+                key: Some(wz_session_core::lent_control::KeyexprExt::literal(keyexpr)),
             }
             .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
             .read_back()
@@ -32534,7 +32536,7 @@ mod tests {
         NetworkMessage::Declare(Box::new(
             wz_session_core::lent_control::LentDeclaration::UndeclareQueryable {
                 id: 0,
-                key: Some(wz_session_core::lent_control::LiteralKeyexpr::new(keyexpr).ext()),
+                key: Some(wz_session_core::lent_control::KeyexprExt::literal(keyexpr)),
             }
             .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
             .read_back()
@@ -32628,7 +32630,7 @@ mod tests {
             NetworkMessage::Declare(Box::new(
                 wz_session_core::lent_control::LentDeclaration::UndeclareQueryable {
                     id: 0,
-                    key: Some(wz_session_core::lent_control::LiteralKeyexpr::new("demo/q").ext()),
+                    key: Some(wz_session_core::lent_control::KeyexprExt::literal("demo/q")),
                 }
                 .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
                 .read_back()
@@ -33057,7 +33059,7 @@ mod tests {
         let undecl = NetworkMessage::Declare(Box::new(
             wz_session_core::lent_control::LentDeclaration::UndeclareQueryable {
                 id: 0,
-                key: Some(wz_session_core::lent_control::LiteralKeyexpr::new("demo/q").ext()),
+                key: Some(wz_session_core::lent_control::KeyexprExt::literal("demo/q")),
             }
             .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
             .read_back()
@@ -33394,7 +33396,9 @@ mod tests {
         let undecl = NetworkMessage::Declare(Box::new(
             wz_session_core::lent_control::LentDeclaration::UndeclareSubscriber {
                 id: 0,
-                key: Some(wz_session_core::lent_control::LiteralKeyexpr::new("demo/sub").ext()),
+                key: Some(wz_session_core::lent_control::KeyexprExt::literal(
+                    "demo/sub",
+                )),
             }
             .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
             .read_back()
@@ -33461,9 +33465,9 @@ mod tests {
         let undecl = NetworkMessage::Declare(Box::new(
             wz_session_core::lent_control::LentDeclaration::UndeclareSubscriber {
                 id: 0,
-                key: Some(
-                    wz_session_core::lent_control::LiteralKeyexpr::new("never/declared").ext(),
-                ),
+                key: Some(wz_session_core::lent_control::KeyexprExt::literal(
+                    "never/declared",
+                )),
             }
             .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
             .read_back()

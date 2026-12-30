@@ -14,7 +14,9 @@ use wz_session_core::bounded::Storage;
 use wz_session_core::declare_form::DeclaredKind;
 use wz_session_core::locality::Locality;
 use wz_session_core::named_key::NamedKey;
-use wz_session_core::session_tables::told::{Owed, OwedAs, Telling, ToldFace, KEY_BESIDE};
+use wz_session_core::session_tables::told::{
+    KeyBeside, Owed, OwedAs, Telling, ToldFace, KEY_BESIDE,
+};
 use wz_session_core::session_tables::{
     DeclaredRow, FilterInterest, Plane, RowCallbacks, SessionTables, WireForm,
 };
@@ -181,16 +183,6 @@ impl<'t> OwedAs<'t> for Change<&'t str, NamedKey<'t>> {
 /// A change as the walk hands it: its texts borrowed from the tables.
 pub type Told<'t> = Change<&'t str, NamedKey<'t>>;
 
-/// The message of a key expression that goes in one frame with the change next to it. Its own
-/// form and no [`Change`], so a walk holds one whole change, the one it hands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KeyMessage<'t> {
-    /// The declaration of the key the change is made on, told ahead of it.
-    Declared(ExprId, &'t str),
-    /// The retraction of the key the change let go of, told behind it.
-    Retracted(ExprId),
-}
-
 impl<T, K> Change<T, K> {
     /// Whether it is a message made on a key expression, which that key's declaration goes with in
     /// one frame where the build's links send the two in one ([`KEY_BESIDE`]).
@@ -301,7 +293,7 @@ impl OwedWalk {
         &mut self,
         tables: &'t SessionTables<F, P>,
         change: &mut Option<Told<'t>>,
-    ) -> Result<(Owed, Option<KeyMessage<'t>>), WriteEnd> {
+    ) -> Result<(Owed, Option<KeyBeside<'t>>), WriteEnd> {
         let owed = loop {
             self.read_from = self.from;
             let owed = tables.next_owed(self.at, self.face, self.telling, &mut self.from, change);
@@ -343,8 +335,8 @@ impl OwedWalk {
             ) = (&*change, owed)
             {
                 if let Some((row, id)) = tables.key_retraction_after(self.at, row) {
-                    self.pair = Some(Owed::Retraction(row));
-                    key = Some(KeyMessage::Retracted(id));
+                    key = KeyBeside::retracted(id);
+                    self.pair = key.map(|_| Owed::Retraction(row));
                 }
             }
         }

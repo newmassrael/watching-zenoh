@@ -69,6 +69,16 @@ pub(crate) const INNER_IS_LOCAL: u8 = 0x02;
 /// Inner-body flag (zenoh `kelen != 0`): a suffix string follows the id.
 pub(crate) const INNER_HAS_SUFFIX: u8 = 0x01;
 
+/// The inner header of the body naming a key of the sender's space whose text past the id is
+/// `suffix` bytes long.
+pub const fn inner_header(suffix: usize) -> u8 {
+    if suffix == 0 {
+        INNER_IS_LOCAL
+    } else {
+        INNER_IS_LOCAL | INNER_HAS_SUFFIX
+    }
+}
+
 /// Build the `ext_keyexpr` extension entry for a LITERAL keyexpr — the keyexpr
 /// a sourced `UndeclareSubscriber` retracts. Mirrors zenoh-pico
 /// `_z_decl_ext_keyexpr_encode` for a local literal (mapping id 0): the ZBuf
@@ -110,39 +120,22 @@ pub fn build_ext_wireexpr(
 }
 
 /// The `ZBuf` body of the extension [`build_ext_wireexpr`] makes, `[inner header | VLE(id) |
-/// suffix]`, on the heap: [`ext_wireexpr_body_into`]'s bytes.
+/// suffix]`, on the heap: the bytes a retraction written from its parts carries
+/// (`crate::lent_control`).
 #[cfg(feature = "alloc")]
 pub fn ext_wireexpr_body(mapping_id: crate::wire_id::ExprId, suffix: &str) -> Vec<u8> {
     // The header, an id of at most ten VLE bytes, and the suffix: the body always fits.
-    let mut body = alloc::vec![0u8; suffix.len().saturating_add(11)];
-    let len = ext_wireexpr_body_into(mapping_id, suffix, &mut body).unwrap_or(0);
-    body.truncate(len);
-    body
-}
-
-/// The `ZBuf` body of the extension `build_ext_wireexpr` makes, `[inner header | VLE(id) |
-/// suffix]`, written into `out`: how many bytes it took, or `None` when `out` is too short for
-/// it. The one writer of the body: the owned entry's (`ext_wireexpr_body`) and a retraction
-/// written from its parts into storage of its own (`crate::lent_control`) are its bytes.
-pub fn ext_wireexpr_body_into(
-    mapping_id: crate::wire_id::ExprId,
-    suffix: &str,
-    out: &mut [u8],
-) -> Option<usize> {
-    let has_suffix = if suffix.is_empty() {
-        0
-    } else {
-        INNER_HAS_SUFFIX
-    };
+    let room = suffix.len().saturating_add(11);
+    let mut body = alloc::vec![0u8; room];
     // Laid out over the session's one sink, whose VLE is the one every codec writer laid out
     // over it writes.
-    let room = out.len();
-    let mut body = crate::lent_layout::Layout::window(out);
-    body.byte(INNER_IS_LOCAL | has_suffix);
-    body.vle(u64::from(mapping_id));
-    body.bytes(suffix.as_bytes());
-    let left = body.left()?;
-    Some(room.wrapping_sub(left))
+    let mut out = crate::lent_layout::Layout::window(&mut body);
+    out.byte(inner_header(suffix.len()));
+    out.vle(u64::from(mapping_id));
+    out.bytes(suffix.as_bytes());
+    let len = out.left().map_or(0, |left| room.wrapping_sub(left));
+    body.truncate(len);
+    body
 }
 
 /// The key an undeclaration names in its `ext_keyexpr` extension: its id (0 for a literal), the space
@@ -438,22 +431,6 @@ mod tests {
         );
     }
 
-    /// The body written into storage of the caller's is the owned body's bytes, and storage one
-    /// byte short of it takes none.
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn the_body_written_into_storage_is_the_owned_body_and_short_storage_takes_none() {
-        let mut buf = [0u8; 32];
-        let len = ext_wireexpr_body_into(300, "demo/k", &mut buf).expect("it fits");
-        assert_eq!(&buf[..len], ext_wireexpr_body(300, "demo/k").as_slice());
-        assert_eq!(
-            ext_wireexpr_body_into(300, "demo/k", &mut buf[..len - 1]),
-            None
-        );
-        let mut small = [0u8; 4];
-        let len = ext_wireexpr_body_into(5, "", &mut small).expect("it fits");
-        assert_eq!(&small[..len], ext_wireexpr_body(5, "").as_slice());
-    }
     use alloc::vec;
     use hashbrown::HashMap;
 

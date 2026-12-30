@@ -333,9 +333,7 @@ image's own crate, which `wz_key_set.py` writes, turns a refusal into the build 
 SCE's forge runtime makes a list whose bounds the build checks with constructors that cannot
 fail: `Bounded::one` for a list of one entry, `Bounded::proven` for an array, and
 `Bounded::widened` for a list held within bounds as narrow or narrower, each checking its bounds
-in a `const`. `held_list::one_entry` and its fixed-capacity twin `lent_control::chain_of` are `Bounded::one`,
-and `NamedKeyexpr` holds its body as a buffer within `NAMED_KEYEXPR_BYTES`, which
-`Bounded::widened` lends to the `ZBuf`'s u32 bound.
+in a `const`. `held_list::one_entry` and its fixed-capacity twin `lent_control::chain_of` are `Bounded::one`.
 The one QoS entry of a Push's outer chain (`lent_push::put_with_qos`) is `Bounded::one` too.
 A `SessionZid` holds its bytes within one to sixteen, the bounds of the codec's zid field, and
 lends them through `Bounded::as_bytes` (`SessionZid::as_field`), so the Scout's zid

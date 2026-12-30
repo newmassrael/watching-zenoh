@@ -23141,9 +23141,9 @@ mod retraction_naming {
     use crate::reliability::Reliability;
     #[cfg(all(wz_key_beside, feature = "declare-interest"))]
     use crate::session_actions::InterestAsk;
-    #[cfg(wz_key_beside)]
-    use crate::session_actions::KeyBeside;
     use crate::session_actions::{DeclaredKind, SessionLinkActions};
+    #[cfg(wz_key_beside)]
+    use crate::session_tables::told::KeyBeside;
     use alloc::sync::Arc;
     use alloc::vec::Vec;
     use std::sync::Mutex;
@@ -23369,11 +23369,8 @@ mod retraction_naming {
             let (apart, two) = session();
             let from = taken(&two);
             match key {
-                KeyBeside::Declared { id, key, interest } => {
-                    assert_eq!(
-                        apart.send_declare_keyexpr_in(id.get(), key, interest),
-                        Ok(())
-                    );
+                KeyBeside::Declared { id, key } => {
+                    assert_eq!(apart.send_declare_keyexpr_in(id.get(), key, None), Ok(()));
                     send(&apart, None);
                 }
                 KeyBeside::Retracted { id } => {
@@ -23389,7 +23386,7 @@ mod retraction_naming {
                 "{what}"
             );
         };
-        let declared = || KeyBeside::declared(6, KEY, None);
+        let declared = || KeyBeside::declared(6, KEY);
         let retracted = || KeyBeside::retracted(6);
         for kind in KINDS {
             judge("a declaration", declared(), &|actions, beside| {
@@ -23455,7 +23452,7 @@ mod retraction_naming {
         };
         for kind in KINDS {
             heads("a declaration", most, &|| {
-                let beside = KeyBeside::declared(id, &key, widest);
+                let beside = KeyBeside::declared(id, &key);
                 let sent = actions.send_declare_entity_in(
                     kind,
                     crate::wire_id::EntityId::MAX,
@@ -23477,7 +23474,7 @@ mod retraction_naming {
         #[cfg(feature = "declare-interest")]
         heads("an interest", most, &|| {
             let ask = InterestAsk::tokens(true, true);
-            let beside = KeyBeside::declared(id, &key, widest);
+            let beside = KeyBeside::declared(id, &key);
             let sent = actions.send_interest(u64::MAX, ask, id, Some(rest), beside.as_ref());
             assert_eq!(sent, Ok(()));
         });
@@ -23533,7 +23530,7 @@ mod retraction_naming {
             }
             actions.link_messages_lost_at(0).expect("one link") - before
         };
-        let pair = || KeyBeside::declared(6, KEY, None);
+        let pair = || KeyBeside::declared(6, KEY);
         for window in [false, cfg!(feature = "transport-batching")] {
             assert_eq!(lost_of(false, window, pair()), 0, "written");
             assert_eq!(lost_of(true, window, None), 1, "CONTROL: one message");
@@ -23552,7 +23549,7 @@ mod retraction_naming {
     #[test]
     fn a_pair_a_session_holds_back_is_two_messages_lost() {
         let named = crate::named_key::NamedKey::literal("lab/six").expect("a key");
-        for (beside, lost) in [(None, 1), (KeyBeside::declared(6, "lab/six", None), 2)] {
+        for (beside, lost) in [(None, 1), (KeyBeside::declared(6, "lab/six"), 2)] {
             // An expiry that keeps the session tells the sender of it.
             let mut params = params();
             params.tx_queue.expiry_keeps_session = false;
@@ -23586,7 +23583,7 @@ mod retraction_naming {
         let ask = InterestAsk::tokens(true, true);
         assert_eq!(actions.send_interest(7, ask, 6, Some("/x"), None), Ok(()));
         assert_eq!(taken(&link), from, "CONTROL: the interest is not carried");
-        let beside = KeyBeside::declared(6, "lab/six", None);
+        let beside = KeyBeside::declared(6, "lab/six");
         let sent = actions.send_interest(7, ask, 6, Some("/x"), beside.as_ref());
         assert_eq!(sent, Ok(()));
         assert_eq!(actions.send_declare_keyexpr(6, "lab/six"), Ok(()));

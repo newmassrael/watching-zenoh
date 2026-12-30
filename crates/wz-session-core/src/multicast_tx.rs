@@ -1177,7 +1177,7 @@ mod group_declarations_written_from_parts {
                         Ok(())
                     },
                 ));
-                let named = crate::lent_control::NamedKeyexpr::new(
+                let named = crate::lent_control::KeyexprExt::held(
                     key.mapping_id,
                     key.suffix.unwrap_or(""),
                     crate::limits::MaxKeyexprBytesHeld::default(),
@@ -1185,7 +1185,7 @@ mod group_declarations_written_from_parts {
                 .expect("a key within the bound");
                 let (bytes, framing) = multicast_tx_declaration(
                     crate::policy::DeclareQosExt::Stamped,
-                    &kind.retracted(5, Some(named.ext())),
+                    &kind.retracted(5, Some(named)),
                     |m| (written(m.body), m.outbound),
                 );
                 assert_eq!(bytes, expected, "{kind:?} on {key:?}");

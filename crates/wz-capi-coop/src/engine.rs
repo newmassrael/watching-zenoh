@@ -11644,7 +11644,7 @@ fn key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// `beside` goes in its frame, where it has one.
 fn send_interest<C: ClockSource + 'static, D: ?Sized + DynSink>(
     interest: FilterInterest<'_>,
-    beside: Option<&wz_session_core::session_actions::KeyBeside<'_>>,
+    beside: Option<&wz_session_core::session_tables::told::KeyBeside<'_>>,
     actions: &LinkActions<C, D>,
 ) -> bool {
     let own = (interest.mapping_id, interest.suffix);
@@ -22830,8 +22830,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// [`Self::planned_with`] of an operation on `key` whose declaration fails whole where a link
-    /// refuses it (`Replays::announce`), and whether a write after the lock refused it: never, where no
-    /// plan is written, as each refusal is found under the hold as the face is sent to.
+    /// refuses it (`Replays::announce`), and whether the write of what it decided was refused it.
     #[cfg(not(wz_plans))]
     #[inline(always)]
     fn planned_in<U>(

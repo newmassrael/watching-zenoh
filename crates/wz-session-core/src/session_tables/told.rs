@@ -1336,8 +1336,107 @@ pub enum Owed {
 
 /// Whether a writer of what a face is owed hands its sink a key expression's declaration and the
 /// message of the entity made on it as one, and an entity's retraction and its key's
-/// (`session_actions::KeyBeside`): a build whose links send the two in one frame.
+/// ([`KeyBeside`]): a build whose links send the two in one frame.
 pub const KEY_BESIDE: bool = cfg!(wz_key_beside);
+
+/// The message of a key expression the session declared, sent in one frame with that of the entity
+/// made on it: its declaration ahead of the message that names the key by it, its retraction behind
+/// the one that let go of it, as each goes where the two are sent apart. It is an id and a text and
+/// no change of the tables' whole, so a walk that holds it holds one whole change, the one it hands,
+/// and the send takes it as the walk made it. A build whose senders do more for each message than
+/// write it makes none ([`KEY_BESIDE`]), and sends each apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyBeside<'k> {
+    /// The declaration of `key` under `id`, which answers no interest.
+    #[cfg(wz_key_beside)]
+    Declared {
+        /// The id it is declared under.
+        id: core::num::NonZero<ExprId>,
+        /// The key expression.
+        key: &'k str,
+    },
+    /// The retraction of the declaration under `id`.
+    #[cfg(wz_key_beside)]
+    Retracted {
+        /// The id it was declared under.
+        id: ExprId,
+    },
+    /// Never made.
+    #[cfg(not(wz_key_beside))]
+    Apart(core::convert::Infallible, core::marker::PhantomData<&'k ()>),
+}
+
+impl<'k> KeyBeside<'k> {
+    /// The declaration of `key` under `id`: `None` where the build sends it apart, or for `0`,
+    /// which names no declaration.
+    #[inline(always)]
+    pub fn declared(id: ExprId, key: &'k str) -> Option<Self> {
+        #[cfg(wz_key_beside)]
+        {
+            let id = core::num::NonZero::new(id)?;
+            Some(Self::Declared { id, key })
+        }
+        #[cfg(not(wz_key_beside))]
+        {
+            let _ = (id, key);
+            None
+        }
+    }
+
+    /// The retraction of the declaration under `id`: `None` where the build sends it apart.
+    #[inline(always)]
+    pub fn retracted(id: ExprId) -> Option<Self> {
+        #[cfg(wz_key_beside)]
+        {
+            Some(Self::Retracted { id })
+        }
+        #[cfg(not(wz_key_beside))]
+        {
+            let _ = id;
+            None
+        }
+    }
+
+    /// Whether it goes ahead of the message it is sent with: the declaration does.
+    #[inline(always)]
+    pub fn goes_ahead(self) -> bool {
+        match self {
+            #[cfg(wz_key_beside)]
+            Self::Declared { .. } => true,
+            #[cfg(wz_key_beside)]
+            Self::Retracted { .. } => false,
+            #[cfg(not(wz_key_beside))]
+            Self::Apart(never, _) => match never {},
+        }
+    }
+
+    /// The bytes its text takes.
+    #[inline(always)]
+    pub fn text_len(self) -> usize {
+        match self {
+            #[cfg(wz_key_beside)]
+            Self::Declared { key, .. } => key.len(),
+            #[cfg(wz_key_beside)]
+            Self::Retracted { .. } => 0,
+            #[cfg(not(wz_key_beside))]
+            Self::Apart(never, _) => match never {},
+        }
+    }
+
+    /// The message as its writer takes it.
+    #[cfg(wz_key_beside)]
+    #[inline(always)]
+    pub(crate) fn declaration(self) -> crate::lent_control::LentDeclaration<'k> {
+        use crate::lent_control::LentDeclaration;
+        match self {
+            Self::Declared { id, key } => LentDeclaration::Keyexpr {
+                mapping_id: id,
+                suffix: key,
+            },
+            Self::Retracted { id } => LentDeclaration::UndeclareKeyexpr { mapping_id: id },
+        }
+    }
+}
 
 /// The faces a row of the tables of `F` and `P` is told to.
 pub type FacesOf<F> = <<F as RowCallbacks>::Told as ToldState>::Faces;

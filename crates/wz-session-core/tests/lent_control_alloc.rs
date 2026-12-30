@@ -210,20 +210,12 @@ fn every_declaration_the_one_writer_writes_costs_the_heap_nothing() {
     use wz_session_core_test_support as fx;
     let mut wrong: Vec<String> = Vec::new();
     let key = "demo/control/key";
-    // The retraction that names its key makes its body where its caller keeps it.
-    let (named, named_allocations) = allocations_during(|| {
-        lent::NamedKeyexpr::new(
-            7,
-            "tail",
-            wz_session_core::limits::SessionLimits::BUILD.max_keyexpr_bytes_held(),
-        )
-        .unwrap()
-    });
-    if named_allocations != 0 {
-        wrong.push(format!(
-            "the named key made {named_allocations} allocation(s)"
-        ));
-    }
+    let named = lent::KeyexprExt::held(
+        7,
+        "tail",
+        wz_session_core::limits::SessionLimits::BUILD.max_keyexpr_bytes_held(),
+    );
+    assert!(named.is_some(), "a short key");
     let cases = [
         (
             "keyexpr",
@@ -292,10 +284,7 @@ fn every_declaration_the_one_writer_writes_costs_the_heap_nothing() {
         ),
         (
             "subscriber retraction naming its key",
-            LentDeclaration::UndeclareSubscriber {
-                id: 1,
-                key: Some(named.ext()),
-            },
+            LentDeclaration::UndeclareSubscriber { id: 1, key: named },
             fx::declare(fx::undecl_subscriber_naming(1, 7, "tail")),
         ),
         (

@@ -81,7 +81,7 @@ use wz_runtime_coop::faces::LinkWire;
 use wz_runtime_coop::faces::{FacePlaces, PeerLink};
 use wz_runtime_coop::ClockSource;
 #[cfg(not(wz_told_at_once))]
-use wz_session_control::owed::{KeyMessage, OwedWalk, WriteEnd};
+use wz_session_control::owed::{OwedWalk, WriteEnd};
 #[cfg(all(wz_plans, feature = "group"))]
 use wz_session_control::Texts;
 use wz_session_control::{owed::Wrote, Change};
@@ -125,16 +125,16 @@ use wz_session_core::response_sink::DeclareReplySink;
 use wz_session_core::response_sink::ResponseSink;
 #[cfg(any(wz_told_at_once, feature = "interest-answer", feature = "group", test))]
 use wz_session_core::session_actions::DeclaredKind;
-use wz_session_core::session_actions::{InterestAsk, KeyBeside, RoomAsk};
+use wz_session_core::session_actions::{InterestAsk, RoomAsk};
 #[cfg(not(wz_told_at_once))]
 use wz_session_core::session_tables::told::ToldFace;
 #[cfg(any(wz_told_at_once, test))]
 use wz_session_core::session_tables::told::ToldOn;
 #[cfg(any(feature = "interest-answer", feature = "group", not(wz_told_at_once)))]
 use wz_session_core::session_tables::told::ToldPasses;
-use wz_session_core::session_tables::told::{MadeSays, Telling};
 #[cfg(not(wz_told_at_once))]
-use wz_session_core::session_tables::told::{Owed, KEY_BESIDE};
+use wz_session_core::session_tables::told::{KeyBeside, Owed, KEY_BESIDE};
+use wz_session_core::session_tables::told::{MadeSays, Telling};
 use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
 use wz_session_core::wire_id::EntityId;
 #[cfg(any(feature = "group", feature = "push", feature = "query"))]
@@ -216,7 +216,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
         &self,
         wire: &super::FaceLink<'_, C, L, Abi>,
         change: Option<&Delta<'_>>,
-        key: Option<&KeyMessage<'_>>,
+        key: Option<&KeyBeside<'_>>,
         push_id: PushId,
         owed: bool,
         ended: &mut bool,
@@ -1111,10 +1111,10 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `static z_result_t _z_transport_tx_flush_buffer(`); only where the session is a client,
     /// whose one link is every destination it has, does a refusal fail it ([`fails_whole`]), where
-    /// its caller takes back a declaration that fails (`whole`): whether it failed under the lock,
-    /// no group told of it then. A refusal a write finds after the lock fails such a one too, which
-    /// the write reports to the caller (`Session::planned_whole`): a plan's, and one of a change a
-    /// link had no room for. Call it once for each declaration.
+    /// its caller takes back a declaration that fails (`whole`). The write of what the operation
+    /// decided finds that refusal and reports it to the caller (`Session::planned_whole`). Whether
+    /// it failed before that, no group told of it then: in a build that tells each change as it is
+    /// made, and where the link was lost to what it was owed. Call it once for each declaration.
     fn announce(
         &mut self,
         declared: DeclaredRow,
@@ -1745,12 +1745,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // One no face is told is refused by none, and what the operation declared before it is
         // written before the operation ends.
         if (handed || legs.made_some()) && self.engine.fails_whole(whole) {
+            // Its write, and what a link's refusal of it comes to, is the operation's once it has
+            // decided, so what it was decided in lies under no send.
             legs.fails_whole_at_write(declared);
-            // Written now where the sends are made under the take, so its refusal takes it back
-            // under the same take: left to a later one, the row would stand owed, and a write that
-            // fails no declaration whole would be refused it and exclude the face.
             #[cfg(not(wz_plans))]
-            if legs.left_view() || self.tell_rows(legs) || self.tell_owed_faces(legs) {
+            if legs.left_view() {
                 return true;
             }
         }
@@ -1805,10 +1804,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.tell_faces_again(declared, legs);
         if self.engine.fails_whole(whole) {
             legs.fails_whole_at_write(declared);
-            // Written now, as [`Self::announce`] writes one made now. One the link was owed was
-            // written before this decision.
+            // One the link was owed was written before this decision.
             #[cfg(not(wz_plans))]
-            if legs.link_failed || self.tell_rows(legs) || self.tell_owed_faces(legs) {
+            if legs.link_failed {
                 return true;
             }
         }
@@ -1981,7 +1979,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The key the row at `from` declares, held as its message while the entity made on it is
         // read, which goes in the key's frame: one whole change is held at a time, and a key whose
         // entity goes apart is read again to go alone.
-        let mut key: Option<KeyMessage<'_>> = None;
+        let mut key: Option<KeyBeside<'_>> = None;
         let (ended, whole) = loop {
             let next = from.saturating_add(1);
             let Some(row) = made.row(from) else {
@@ -2028,21 +2026,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if key.is_none() && pairs {
                 match (&*change, made.row(next)) {
                     (Delta::Keyexpr(id, text), Some(Owed::Declared(_))) => {
-                        key = Some(KeyMessage::Declared(*id, text));
-                        continue;
+                        key = KeyBeside::declared(*id, text);
+                        if key.is_some() {
+                            continue;
+                        }
                     }
                     (
                         Delta::EntityGone { .. } | Delta::InterestEnds { .. },
                         Some(Owed::Retraction(gone)),
-                    ) => key = read.key_gone(at, gone).map(KeyMessage::Retracted),
+                    ) => key = read.key_gone(at, gone).and_then(KeyBeside::retracted),
                     _ => {}
                 }
             }
             let paired = key.is_some();
             let wrote = match (&*change, peer_asks.asked(named, change)) {
-                _ if matches!(key, Some(KeyMessage::Declared(..)))
-                    && !change.goes_with_its_key() =>
-                {
+                _ if key.is_some_and(KeyBeside::goes_ahead) && !change.goes_with_its_key() => {
                     Wrote::Apart
                 }
                 (Delta::Unnamed, _) | (_, false) if paired => Wrote::Apart,
@@ -3393,20 +3391,16 @@ fn tells_nothing<C: ClockSource + 'static, D: ?Sized + DynSink>(
     nothing
 }
 
-/// The key expression's message `key` a face is owed next to `change` (`wz_session_control::owed`) as
-/// the send of the change over `actions` takes it, a declaration in the envelope of the interest
-/// `push_id` names: `None` where one frame of the link does not hold the two.
+/// Whether one frame of the link of `actions` holds the key expression's message `key` and that of
+/// `change`, which it is owed next to: a change made on no key goes with none.
+// Out of line: what it reads lies under no send.
 #[cfg(not(wz_told_at_once))]
-fn key_beside<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
-    key: &'k KeyMessage<'_>,
+#[inline(never)]
+fn goes_beside<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    key: &KeyBeside<'_>,
     change: &Delta<'_>,
-    push_id: PushId,
     actions: &LinkActions<C, D>,
-) -> Option<KeyBeside<'k>> {
-    let (key, declared) = match key {
-        KeyMessage::Declared(id, key) => (KeyBeside::declared(*id, key, push_id.get())?, key.len()),
-        KeyMessage::Retracted(id) => (KeyBeside::retracted(*id)?, 0),
-    };
+) -> bool {
     let rest = |suffix: Option<&str>| suffix.map_or(0, str::len);
     let named = match change {
         Delta::Entity { key, .. } => rest(key.wire().suffix()),
@@ -3415,14 +3409,14 @@ fn key_beside<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
         #[cfg(not(feature = "group"))]
         Delta::Interest(interest) => rest(interest.suffix),
         #[cfg(feature = "group")]
-        Delta::Filter { links, .. } => rest(links.as_ref()?.suffix),
+        Delta::Filter {
+            links: Some(links), ..
+        } => rest(links.suffix),
         Delta::EntityGone { kind, names, .. } => actions.retraction_text(*kind, *names),
         Delta::InterestEnds { .. } => 0,
-        _ => return None,
+        _ => return false,
     };
-    actions
-        .keeps_together(declared.checked_add(named)?)
-        .then_some(key)
+    (key.text_len().checked_add(named)).is_some_and(|text| actions.keeps_together(text))
 }
 
 /// What `send`, made over `actions` with room asked for as `ask` says, as the link's other sends ask
@@ -3520,41 +3514,25 @@ pub(super) fn answer_key<C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// two in no frame of its own. A change the link is told nothing of ([`tells_nothing`]) is
 /// [`Wrote::Untold`], which a paced replay spends no part of a turn's burst on. `push_id`, `ask` and
 /// `ended` are as [`write_change`] and [`tried`] read them.
-// In the caller's body, which holds none of it under the send: a change with a key's message in its
-// frame and one alone are each sent by a function of their own.
+// In the caller's body, which holds none of it under the send.
 #[inline(always)]
 fn send_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
     change: Option<&Delta<'_>>,
-    #[cfg(not(wz_told_at_once))] key: Option<&KeyMessage<'_>>,
+    #[cfg(not(wz_told_at_once))] key: Option<&KeyBeside<'_>>,
     push_id: PushId,
     ask: Option<RoomAsk>,
     ended: &mut bool,
     actions: &LinkActions<C, D>,
 ) -> Wrote {
+    #[cfg(wz_told_at_once)]
+    let key = None;
     #[cfg(not(wz_told_at_once))]
     if let (Some(key), Some(change)) = (key, change) {
-        return send_with_key(change, key, push_id, ask, ended, actions);
+        if !goes_beside(key, change, actions) {
+            return Wrote::Apart;
+        }
     }
-    send_told(change, None, push_id, ask, ended, actions)
-}
-
-/// [`send_change`] of a change that goes with `key`, the message of the key expression it is made
-/// on, in its frame.
-// Out of line: the key's message as the send takes it lies under no change that goes alone.
-#[cfg(not(wz_told_at_once))]
-#[inline(never)]
-fn send_with_key<C: ClockSource + 'static, D: ?Sized + DynSink>(
-    change: &Delta<'_>,
-    key: &KeyMessage<'_>,
-    push_id: PushId,
-    ask: Option<RoomAsk>,
-    ended: &mut bool,
-    actions: &LinkActions<C, D>,
-) -> Wrote {
-    let Some(beside) = key_beside(key, change, push_id, actions) else {
-        return Wrote::Apart;
-    };
-    send_told(Some(change), Some(&beside), push_id, ask, ended, actions)
+    send_told(change, key, push_id, ask, ended, actions)
 }
 
 /// [`send_change`] with `beside`, the message of a key expression, in the change's frame where there
@@ -3622,7 +3600,7 @@ pub(super) fn leaves_link<C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// Send `change`, which its link is told ([`tells_nothing`]), over `actions`, a declaration in the
 /// envelope of the interest `push_id` names (`SessionLinkActions::send_declare_entity_in`): whether the link took it, by the session's one
 /// send of each kind. `beside` is the key expression's message that goes in its frame, which only a
-/// change made on a key has ([`key_beside`]). With no change it is the end of the link's transfer, the
+/// change made on a key has ([`goes_beside`]). With no change it is the end of the link's transfer, the
 /// `DeclareFinal` of the initial interest.
 // In `send_told`, the one send of a change of the fan-out's and the transfer's alike, and its end.
 // Each kind is written by a function of its own, so what one is made of lies under no other.
@@ -5285,7 +5263,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         read: &super::CoopTables<Abi>,
         row: DeclaredRow,
         change: &mut Delta<'_>,
-        key: Option<&KeyMessage<'_>>,
+        key: Option<&KeyBeside<'_>>,
         named: bool,
     ) -> Wrote {
         // An Interest names its key by the declaration told ahead of it, or in its frame: the

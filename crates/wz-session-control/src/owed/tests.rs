@@ -134,7 +134,7 @@ impl Link {
         &mut self,
         owed: Owed,
         change: &Change<&str, NamedKey<'_>>,
-        beside: Option<&KeyMessage<'_>>,
+        beside: Option<&KeyBeside<'_>>,
     ) -> Wrote {
         if beside.is_some() && !self.holds_two {
             return Wrote::Apart;
@@ -162,8 +162,8 @@ impl Link {
             _ => "other",
         });
         match beside {
-            Some(KeyMessage::Retracted(_)) => self.written.push("keyexpr gone"),
-            Some(KeyMessage::Declared(..)) => self.written.push("keyexpr beside"),
+            Some(key) if key.goes_ahead() => self.written.push("keyexpr beside"),
+            Some(_) => self.written.push("keyexpr gone"),
             None => {}
         }
         Wrote::Took
@@ -332,13 +332,10 @@ fn a_debts_key_goes_in_a_frame_ahead_of_the_entity_on_it() {
 }
 
 /// A key expression's message is held in its text and its id, not in the room of a whole change: a
-/// walk holds one of those. Turned red by a `KeyMessage` that holds a [`Change`].
+/// walk holds one of those. Turned red by a `KeyBeside` that holds a [`Change`].
 #[test]
 fn a_keys_message_takes_no_room_of_a_change() {
-    assert_eq!(
-        core::mem::size_of::<Option<KeyMessage<'_>>>(),
-        3 * core::mem::size_of::<usize>()
-    );
+    assert!(core::mem::size_of::<Option<KeyBeside<'_>>>() <= 3 * core::mem::size_of::<usize>());
 }
 
 /// An entity's retraction and that of the key expression it let go of are handed the link as one,
