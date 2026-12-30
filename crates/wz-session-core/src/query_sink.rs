@@ -324,9 +324,11 @@ pub enum ReplyError {
     /// The query's link did not take the reply: asked for room by a send that may not wait for it (a
     /// reply made by the thread that reads the session's links, which a wait would keep from reading
     /// the very peer whose reads make room), still with none once the reply's wait was spent, or
-    /// lost, its session closed among them. Nothing was sent, and the query's Final still leaves
+    /// lost. Nothing was sent, and the query's Final still leaves
     /// where the link stands.
     NoRoom,
+    /// The reply's session was closed before a link took it: it is sent to nobody, now or later.
+    SessionClosed,
     /// The query the reply names has no route to answer on: no callback of it runs on the calling
     /// thread and no program keeps it, or its row was let go of already.
     NoQuery,
@@ -349,6 +351,7 @@ impl core::fmt::Display for ReplyError {
             }
             Self::StagingFull => f.write_str("the writer of the reply has no room for it now"),
             Self::NoRoom => f.write_str("the query's link had no room for the reply"),
+            Self::SessionClosed => f.write_str("the reply's session is closed"),
             Self::NoQuery => f.write_str("no callback answers the query and no program keeps it"),
             Self::Unwritable => f.write_str("the reply could not be written"),
         }

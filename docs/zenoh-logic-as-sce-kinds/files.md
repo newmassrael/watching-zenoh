@@ -666,6 +666,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/c_enum.rs` | S7 | |
 | `crates/wz-capi-pico/src/cache_answer_world.rs` | excluded: test | The answers of the library's history caches to a peer of the simulated world that stops reading; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/cache_answer_world/past_time.rs` | excluded: test | The history of an advanced subscriber that outlasts its timeout or is cut with its link, over the simulated world; compiled only under `#[cfg(test)]` (`lib.rs`). |
+| `crates/wz-capi-pico/src/cache_answer_world/unanswered.rs` | excluded: test | The live samples of an advanced subscriber whose history comes late or not at all, over the simulated world; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/call_cause.rs` | S7 | |
 | `crates/wz-capi-pico/src/call_cause_world.rs` | excluded: test | Why a call of a session of the simulated world failed: a limit, a state, a key, a link lost; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/callbacks.rs` | S7 | |
@@ -1601,6 +1602,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/joined_names.rs` | S3 | |
 | `crates/wz-session-core/src/listen_shares.rs` | S1 | |
 | `crates/wz-session-core/src/message_name.rs` | S2 | |
+| `crates/wz-session-core/src/peer_list.rs` | S1 | |
 | `crates/wz-session-core/src/peer_row.rs` | S10 | |
 | `crates/wz-session-core/src/promise_word.rs` | S1 | |
 | `crates/wz-session-core/src/promises.rs` | S1 | |

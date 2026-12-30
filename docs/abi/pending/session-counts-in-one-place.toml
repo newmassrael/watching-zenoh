@@ -5,11 +5,14 @@ Stable, and `zext_session_counts_t` is laid out by what its counts say: `tx_byte
 `messages_lost`, `frames_lost`; what was not received, `messages_dropped`, `dispatch_dropped`,
 `unread_key_dropped`, `frames_missed`, `frames_refused`; and of a history, `history_dropped`,
 `history_not_kept`. It is 128 bytes on every target, and a struct sized short of it is refused. In its
-names lost is not sent, dropped is received and let go of, missed never arrived and refused turned away.
+names lost is not sent, dropped is received, or of a history kept, and let go of, missed never arrived and refused turned away.
 
 `messages_dropped` counts each message the session received and let go of, once, whatever let go of it,
 where `rx_n_dropped` counted those sent in fragments alone. `dispatch_dropped` and `unread_key_dropped`
-hold none of its messages: the sum of the three is all that was received and let go of. `tx_n_dropped` is
+hold none of its messages: the sum of the three is all that was received and let go of. The two of a history
+are of what was sent: `history_dropped` counts the samples a cache of the session's advanced publishers kept
+and let go of for want of room below its `max_samples`, and `history_not_kept` those no cache had room to
+keep; they hold nothing in common with the others. `tx_n_dropped` is
 gone: `messages_lost` counts what it counted. The first four counts are the transport's, and
 `session-counts` no longer brings them with it.
 

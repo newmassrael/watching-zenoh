@@ -1054,6 +1054,7 @@
 "off_axis wz-ext-pubsub ext-pubsub-sample-miss-detection" = ""
 "off_axis wz-ext-pubsub group-events" = ""
 "off_axis wz-ext-pubsub group-membership" = ""
+"off_axis wz-ext-pubsub history-counts" = ""
 "off_axis wz-ext-pubsub host-sync" = ""
 "off_axis wz-ext-pubsub link-history-gate" = ""
 "off_axis wz-ext-pubsub owed-answers" = ""

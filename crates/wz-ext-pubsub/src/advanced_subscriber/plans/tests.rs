@@ -451,6 +451,34 @@ fn zenoh_picos_parameters_open_with_the_flag_and_write_the_age_as_printf_does() 
     );
 }
 
+/// The rest of a history is asked for from a time in both texts a cache may read: the word itself, and
+/// the instant, which is no later than the word's and within a nanosecond of it, whatever the day. Turned
+/// red by a leap day misplaced, an instant past the word's, or a longest text cut.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn the_rest_of_a_history_is_asked_from_an_instant_every_cache_can_read() {
+    use wz_session_core::selector_params::param_value;
+    use wz_session_core::time_range::parse_rfc3339_weak;
+    let fractions = [0, 1, 1 << 31, u64::from(u32::MAX)];
+    // Each day a word names, at a moment that moves through it.
+    for day in 0..=u64::from(u32::MAX) / 86_400 {
+        let secs = (day * 86_400 + day * 7_919 % 86_400).min(u64::from(u32::MAX));
+        let word = secs << 32 | fractions[day as usize % fractions.len()];
+        let asked = GetParameters::rest(AdvancedContract::default(), Some(usize::MAX), word);
+        assert_eq!(
+            param_value(asked.as_str(), "_since"),
+            Some(word.to_string().as_str())
+        );
+        let range = param_value(asked.as_str(), "_time").expect("a range");
+        let instant = (range.strip_prefix('['))
+            .and_then(|range| range.strip_suffix("..]"))
+            .expect("from an instant on");
+        let read = parse_rfc3339_weak(instant).expect("zenoh reads it");
+        let word_ns = (u128::from(word) * 1_000_000_000) >> 32;
+        assert_eq!(read.as_nanos(), word_ns, "{instant}");
+    }
+}
+
 /// Under zenoh's contract the parameters leave the flag to the get and write the age as the
 /// seconds it is. Turned red by zenoh's parameters written in zenoh-pico's text.
 #[cfg(feature = "advanced-history")]

@@ -814,10 +814,14 @@ zext_config_set_path(z_loaned_config_t *config, const char *name,
  * last is the one put last.
  *
  * With the policy group-key-form shared (config.h), the session names the keys
- * of its list (zext_config_set_key_ids) to its groups by their numbers. Every
- * member of such a group holds the same list: a zenoh-pico without it leaves the
- * group and joins it again at each number it is sent, and hears little of what
- * is named whole either.
+ * of its list (zext_config_set_key_ids) to a group by their numbers while every
+ * member of it has shown that it holds the same list, and in full otherwise, so a
+ * node without the list hears each key. A key outside the list always goes in
+ * full. A member shows the list in its JOIN, or by naming a key by a number of the
+ * list it did not declare; a group just joined is named keys in full for two JOIN
+ * intervals and 5.5 seconds at the least. A node whose JOIN says no list is held
+ * to have the same one from the first such number on: that its list is another, or
+ * a shorter one, cannot be told.
  *
  * What a row states of its group. The struct is sized by the program,
  * struct_size first, and zero is every member's default: the session's
@@ -1146,8 +1150,8 @@ zext_session_get_links(const z_loaned_session_t *session,
  * lost, each cause apart. Read with no callback; nothing is sent and nothing
  * waits.
  *
- * THE NAMES. lost: not sent. dropped: received and let go of. missed: never
- * arrived. refused: turned away. A put, a delete, a query, a reply, a
+ * THE NAMES. lost: not sent. dropped: received and let go of, or, of a history,
+ * kept and let go of. missed: never arrived. refused: turned away. A put, a delete, a query, a reply, a
  * liveliness token and another declaration are one message each.
  *
  * NOT KEPT. A count the library does not keep reads ZEXT_COUNT_UNREAD, never 0:
@@ -1251,20 +1255,35 @@ typedef struct zext_session_counts_t {
                                   waits for (messages_dropped), and what a
                                   session that routes hands its router */
   uint64_t frames_missed; /* the frames of the session's peers and of its
-                             groups' members that never arrived, read off the
-                             gap in their numbers the next one left. A frame
-                             carries one message or more; a message sent in
-                             fragments takes a frame for each, so it counts as
-                             many as its fragments that did not arrive */
-  uint64_t frames_refused; /* the frames received of a group's nodes the session
-                              turned away, its table of members full */
+                             groups' members that did not arrive before a later
+                             one did, read off the gap in their numbers: by the
+                             next frame, by a group member's JOIN, or, on a
+                             datagram link, by the keep-alive of a peer that
+                             says its last number again in it. One that comes
+                             behind that is not read, and is counted here alone. A frame carries one message or more; a
+                             message sent in fragments takes a frame for each,
+                             so it counts as many as its fragments that did not
+                             arrive. NOT counted: the last frames of a peer that
+                             says nothing after them, and a number its sender
+                             says it left out */
+  uint64_t frames_refused; /* the frames, and the fragments, received of a
+                              group's nodes the session turned away, its table
+                              of members full, until they are members; the
+                              frames of a node whose JOIN has not come are none,
+                              as the session has not met it */
 
-  /* Of a history. */
-  uint64_t history_dropped;  /* the samples of a history let go of before the
-                                subscriber that asked for them was handed
-                                them */
-  uint64_t history_not_kept; /* the puts an advanced publisher sent and its
-                                cache did not keep */
+  /* Of a history: what the caches of the session's advanced publishers, those
+     undeclared since too, no longer have or never had for a subscriber that asks
+     later. The samples themselves were sent as any other; none is a message
+     received. Neither moves where the caches' memory has room, and both are 0 in
+     a library without advanced publishers. */
+  uint64_t history_dropped;  /* the samples a cache kept and let go of for want
+                                of room, below its max_samples. NOT counted:
+                                those let go of at max_samples, and with their
+                                publisher */
+  uint64_t history_not_kept; /* the samples sent that no cache had room to keep
+                                at all. NOT counted: a put refused, as one of a
+                                cache that refuses new samples */
 } zext_session_counts_t;
 
 #if defined(ZEXT_FEATURE_SESSION_COUNTS) && ZEXT_FEATURE_SESSION_COUNTS == 1

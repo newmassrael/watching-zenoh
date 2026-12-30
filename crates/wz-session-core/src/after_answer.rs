@@ -193,6 +193,7 @@ impl AfterAnswer {
             run: self.run,
             context: self.context,
             puts: if self.puts() { self } else { core::ptr::null() },
+            goes_on: (core::ptr::null(), 0),
         }
     }
 
@@ -208,6 +209,20 @@ pub struct AfterRun {
     context: *mut c_void,
     /// The node where its run puts, null for one that does not.
     puts: *const AfterAnswer,
+    /// The node where its run goes on with an answer its link has room for, null for one that does not,
+    /// and the link of that answer, 0 where the node does not say which ([`AnswerWaits::take_past`]).
+    goes_on: (*const AfterAnswer, u64),
+}
+
+/// A run that goes on with an answer, under way: from the hold that takes it ([`AnswerWaits::begin_room`])
+/// until it returned ([`AnswerWaits::end_room`]) the answer waits for no room any more and is not sent on
+/// yet. It lies in its caller's memory, and its node may be gone meanwhile.
+pub struct RoomRun {
+    node: *const AfterAnswer,
+    /// The link of the answer, 0 for any: written under the table's lock.
+    generation: Cell<u64>,
+    /// The next run of the list. Read and written under the table's lock.
+    next: Cell<*const RoomRun>,
 }
 
 /// A node whose run puts, which has its turn until its session says how the run ended
@@ -219,6 +234,16 @@ impl AfterRun {
     /// The turn this run has where its node puts.
     pub fn puts(&self) -> Option<PutsRun> {
         (!self.puts.is_null()).then_some(PutsRun(self.puts))
+    }
+
+    /// This run as one under way where it goes on with an answer.
+    pub fn goes_on(&self) -> Option<RoomRun> {
+        let (node, generation) = self.goes_on;
+        (!node.is_null()).then_some(RoomRun {
+            node,
+            generation: Cell::new(generation),
+            next: Cell::new(core::ptr::null()),
+        })
     }
 
     /// Call the node's function with its context, which may free the node.
@@ -282,6 +307,8 @@ pub struct AnswerWaits<P: SeqsGrow = Static> {
     putting: bool,
     /// The session closed: a node kept from here would wait for good.
     closed: bool,
+    /// The runs under way that go on with an answer ([`Self::begin_room`]), null for none.
+    going_on: *const RoomRun,
 }
 
 // SAFETY: the nodes are reached through the table alone, and each may be run on any thread
@@ -301,12 +328,17 @@ impl<P: SeqsGrow> AnswerWaits<P> {
             comes_again: core::ptr::null(),
             putting: false,
             closed: false,
+            going_on: core::ptr::null(),
         }
     }
 
-    /// Whether no node waits, nor a query whose nodes all ran is still to be let go of.
+    /// Whether no node waits, nor a query whose nodes all ran is still to be let go of, nor a run goes on
+    /// with an answer.
     pub const fn is_empty(&self) -> bool {
-        self.used == 0 && self.comes_again.is_null() && self.last.is_null()
+        self.used == 0
+            && self.comes_again.is_null()
+            && self.last.is_null()
+            && self.going_on.is_null()
     }
 
     /// The query of the place `mask` names, where one is waited for there.
@@ -492,7 +524,11 @@ impl<P: SeqsGrow> AnswerWaits<P> {
             node.next.set(self.last);
             self.last = node;
         }
-        Some(node.taken())
+        let mut run = node.taken();
+        if !puts {
+            run.goes_on = (node, 0);
+        }
+        Some(run)
     }
 
     /// Take one run of a node that waits for a query `over` answers for, asked with whether the node
@@ -587,6 +623,50 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         false
     }
 
+    /// Whether an answer over the link of `generation` is not gone on with yet though its program will: a
+    /// node waits for its room ([`Self::awaits_room`]), or the run that room brought is under way. What is
+    /// answered over that link meanwhile goes before the rest of it.
+    pub fn goes_on(&self, generation: u64) -> bool {
+        self.awaits_room(generation, None)
+            || self
+                .runs_on()
+                .any(|run| matches!(run.generation.get(), 0) || run.generation.get() == generation)
+    }
+
+    /// Every run under way that goes on with an answer.
+    fn runs_on(&self) -> impl Iterator<Item = &RoomRun> {
+        // SAFETY: a run in the list stands until it is told to have ended (`Self::begin_room`).
+        let run = |at: *const RoomRun| unsafe { at.as_ref() };
+        core::iter::successors(run(self.going_on), move |of| run(of.next.get()))
+    }
+
+    /// Have `run`, taken under this hold ([`AfterRun::goes_on`]), be under way.
+    ///
+    /// # Safety
+    /// `run` is not moved, nor dropped, until [`Self::end_room`] is told of it.
+    pub unsafe fn begin_room(&mut self, run: &RoomRun) {
+        run.next.set(self.going_on);
+        self.going_on = run;
+    }
+
+    /// The run returned. It may have left its answer to another run of its node under way
+    /// ([`RoomTurn`]), which from here on may go on with one over any link.
+    pub fn end_room(&mut self, run: &RoomRun) {
+        let before = self
+            .runs_on()
+            .find(|before| core::ptr::eq(before.next.get(), run));
+        match before {
+            Some(before) => before.next.set(run.next.get()),
+            None => self.going_on = run.next.get(),
+        }
+        if let Some(other) = self
+            .runs_on()
+            .find(|other| core::ptr::eq(other.node, run.node))
+        {
+            other.generation.set(0);
+        }
+    }
+
     /// Take one run of any node, as [`Self::take_over`], which from here on takes each whatever it is
     /// asked, and keep none from here on. A node passed over for another's turn is left to who ends
     /// that turn.
@@ -626,7 +706,11 @@ impl<P: SeqsGrow> AnswerWaits<P> {
                 node.awaited
                     .store(node.number() & !CUT | cut, Ordering::Relaxed);
             }
-            let run = node.taken();
+            let mut run = node.taken();
+            if self.rooms & mask != 0 {
+                let generation = self.query(mask).map_or(0, |query| query.generation);
+                run.goes_on = (node, generation);
+            }
             if !self.is_waited_for(mask) {
                 self.used &= !mask;
             }
@@ -1002,6 +1086,50 @@ mod tests {
         assert!(waits.awaits_room(1, None), "the other query's still");
         run_over(&mut waits, &|_, _| true);
         assert!(!waits.awaits_room(1, Some(8)) && !waits.awaits_room(1, None));
+    }
+
+    /// An answer over a link is gone on with from the wait for its room until the run that room brought
+    /// returned, and one that run left to another of its node until that one did; a run of a node kept past
+    /// the table may be of any link's. The answer of another link is not said to be, nor the wait for an
+    /// end. Turned red by a run no longer known of once it was taken, or by one forgotten as another of its
+    /// node leaves it an answer.
+    #[test]
+    fn an_answer_is_gone_on_with_until_its_run_returned() {
+        let ran = Cell::new(0);
+        let context = core::ptr::from_ref(&ran).cast_mut().cast();
+        let room = AfterAnswer::awaiting(count, context, Awaited::Room);
+        let end = node(&ran);
+        let mut waits = table();
+        assert_eq!(keep(&mut waits, &end, (3, 7)), Ok(()));
+        assert_eq!(keep(&mut waits, &room, (1, 7)), Ok(()));
+        assert_eq!(keep(&mut waits, &room, (2, 7)), Ok(()));
+        assert!(waits.goes_on(1) && waits.goes_on(2) && !waits.goes_on(3));
+        let take = |waits: &mut AnswerWaits, of: u64| {
+            let run = waits.take_over(&|_, generation, _| generation == of, &|| false, true);
+            run.expect("a run")
+        };
+        let first = take(&mut waits, 1).goes_on().expect("of a room");
+        // SAFETY: the run stays here until its end is told below, as the next does.
+        unsafe { waits.begin_room(&first) };
+        assert!(waits.goes_on(1) && waits.goes_on(2), "taken, not returned");
+        let second = take(&mut waits, 2).goes_on().expect("of a room");
+        // SAFETY: as above.
+        unsafe { waits.begin_room(&second) };
+        waits.end_room(&second);
+        assert!(waits.goes_on(2), "left to the run under way");
+        waits.end_room(&first);
+        assert!(!waits.goes_on(1) && !waits.goes_on(2));
+        assert!(take(&mut waits, 3).goes_on().is_none(), "of an end");
+        assert!(waits.is_empty());
+        // SAFETY: the node outlives the table.
+        assert_eq!(unsafe { waits.keep_past(NonNull::from(&room)) }, Ok(()));
+        let past = waits.take_past().and_then(|run| run.goes_on());
+        let past = past.expect("of a room");
+        // SAFETY: as above.
+        unsafe { waits.begin_room(&past) };
+        assert!(waits.goes_on(9) && !waits.is_empty(), "of any link");
+        waits.end_room(&past);
+        assert!(!waits.goes_on(9) && waits.is_empty());
     }
 
     /// Every node that waits for one query runs once it is over, and one node that waits for two runs

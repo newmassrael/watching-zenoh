@@ -9911,6 +9911,14 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// [`Self::received_dropped`].
     #[cfg(feature = "session-counts")]
     unread_key_dropped: u64,
+    /// The frames of the session's links and groups that never arrived or came behind a later one,
+    /// each number once, saturating (`SessionCounts::frames_missed`).
+    #[cfg(feature = "session-counts")]
+    frames_missed: u64,
+    /// The frames received of nodes a group's table turned away, saturating
+    /// (`SessionCounts::frames_refused`).
+    #[cfg(feature = "session-counts")]
+    frames_refused: u64,
     /// What the joins of the groups had counted when their ends were read or they were let go of
     /// at the close (`session-counts`), so the session's totals never fall when one ends.
     #[cfg(all(feature = "session-counts", feature = "group"))]
@@ -14806,7 +14814,7 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// whose links reach it, each read off its row as a link is told it (`SessionTables::declared_as`)
     /// and told in the group's own words (`GroupFace::tell`): what a group that came up is asked. A
     /// subscriber limited to a set asks the groups whose slots it names alone.
-    #[cfg(all(feature = "group", feature = "liveliness"))]
+    #[cfg(all(feature = "group", feature = "liveliness", wz_told_at_once))]
     fn ask_liveliness_of(
         &self,
         group: &GroupFace<SinkOf<L>, C, GroupOf<L>, Abi>,
@@ -15102,10 +15110,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                 group.ask_keyexprs(push, u64::from(interest_id));
             }
         }
-        #[cfg(feature = "liveliness")]
+        #[cfg(all(feature = "liveliness", wz_told_at_once))]
         self.ask_liveliness_of(group, push);
+        // What the session asks of the group is left owed by the hold, and asked here.
         #[cfg(not(wz_told_at_once))]
-        self.hold_on_group(at, nth);
+        {
+            self.hold_on_group(at, nth);
+            if let Some(group) = group_at(&self.faces, at) {
+                group.tell_held(push, tables_mut(&mut self.app));
+            }
+        }
     }
 
     #[cfg(feature = "group")]
@@ -15163,7 +15177,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         asked
     }
 
-    #[cfg(all(feature = "group", feature = "liveliness"))]
+    #[cfg(all(feature = "group", feature = "liveliness", wz_told_at_once))]
     fn ask_liveliness_of(
         &self,
         group: &GroupFace<SinkOf<L>, C, GroupOf<L>, Abi>,
@@ -17020,12 +17034,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .key_forms
                     .form_of(Some(EndpointAt::Group(at)));
                 let holds = tables(&self.app).shared_key_ids().is_some();
-                #[cfg(feature = "group-key-form")]
-                let by_list = self.engine.policy.group_key_form()
-                    == wz_session_core::policy::GroupKeyForm::Shared;
-                #[cfg(not(feature = "group-key-form"))]
-                let by_list = false;
-                Some(match (by_list || form == KeyWireForm::Shared) && holds {
+                // Where a member's JOIN says its list, each member is marked with whether its numbers
+                // are read in the session's (`GroupList`), whatever form names the group's keys.
+                let by_member = cfg!(feature = "group-key-form");
+                Some(match (by_member || form == KeyWireForm::Shared) && holds {
                     true => DictionaryRead::Every,
                     // An id of its reader's space is of no one member's on a group.
                     false => DictionaryRead::Unread,
@@ -19394,7 +19406,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(any(feature = "session-counts", feature = "transport-stats"))]
             left_empty(addr_of_mut!((*at).engine.received_dropped));
             #[cfg(feature = "session-counts")]
-            left_empty(addr_of_mut!((*at).engine.unread_key_dropped));
+            {
+                left_empty(addr_of_mut!((*at).engine.unread_key_dropped));
+                left_empty(addr_of_mut!((*at).engine.frames_missed));
+                left_empty(addr_of_mut!((*at).engine.frames_refused));
+            }
             #[cfg(all(feature = "session-counts", feature = "group"))]
             addr_of_mut!((*at).engine.retired_group_totals)
                 .write(wz_runtime_coop::faces::LinkTotals::default());
@@ -19552,6 +19568,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             received_dropped: _,
                         #[cfg(feature = "session-counts")]
                             unread_key_dropped: _,
+                        #[cfg(feature = "session-counts")]
+                            frames_missed: _,
+                        #[cfg(feature = "session-counts")]
+                            frames_refused: _,
                         #[cfg(all(feature = "session-counts", feature = "group"))]
                             retired_group_totals: _,
                         #[cfg(all(feature = "session-counts", feature = "link-loss-detail"))]
@@ -20915,6 +20935,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// then on is refused as on a closed session.
     pub(crate) fn is_closing(&self) -> bool {
         self.closing.load(Ordering::Acquire)
+    }
+
+    /// Whether the program's close marked the session closed: a link its call found gone was ended
+    /// by that close, which marks the session before it ends one. A session that ended with its last
+    /// link was closed by nobody, and a call in it is one its link lost.
+    #[cfg(any(wz_puts_let_go, all(wz_dial_alone, not(wz_one_link))))]
+    pub(crate) fn closed_meanwhile(&self) -> bool {
+        self.is_closing() && self.shut() == Some(Shut::Closed)
     }
 
     /// Whether the session begins a dial now: the one question every dial of its faces asks, the
@@ -27749,7 +27777,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the call that ends it alone. What waits for the room to go on with an answer runs at either,
     /// once its link was looked at again. Called with nothing of the session held.
     #[cfg(feature = "replay-cache")]
-    fn run_answered(&self, query: Option<wz_capi_port::QueryRow>) {
+    pub(crate) fn run_answered(&self, query: Option<wz_capi_port::QueryRow>) {
         self.run_waiting(query, true);
     }
 
@@ -27797,6 +27825,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 looked: &|faces| self.puts_looked(faces),
                 ask: &|faces, at_once| self.ask_puts(faces, at_once),
                 leave: &|faces, sender| self.leave_puts(faces, sender),
+                went_on: &|| self.wake_kept(),
             },
             #[cfg(wz_owes_answers)]
             &wz_capi_port::LinkAsk {
@@ -32641,7 +32670,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`LinkSupervisor::link_totals`), and its groups', those joined and those whose joins
     /// ended (`EngineHalf::retired_group_totals`), are read under the session's lock, the one a
     /// link or a join is let go of under, so one that goes meanwhile is counted once. What the
-    /// dispatch lanes let go of is read past that lock, as every task of a path is. What the build
+    /// dispatch lanes let go of is read past that lock, as every task of a path is. What the caches of
+    /// a history lost is the ABI's to write (`AbiPlaces::write_counts`). What the build
     /// keeps no count of is said so (`SessionCounts::NONE_KEPT`): the transport counters without
     /// `transport-stats`, the links told the declarations without `link-loss-detail`.
     #[cfg(feature = "session-counts")]
@@ -32668,6 +32698,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .received_dropped
                 .saturating_sub(engine.unread_key_dropped),
             unread_key_dropped: engine.unread_key_dropped,
+            frames_missed: engine.frames_missed,
+            frames_refused: engine.frames_refused,
             ..wz_capi_port::SessionCounts::NONE_KEPT
         };
         #[cfg(feature = "transport-stats")]
@@ -32676,6 +32708,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             write_transport_counts(&mut counts, &totals.stats);
             counts
         };
+        let mut counts = counts;
+        wz_capi_port::AbiPlaces::write_counts(&core.0.holds.places, &mut counts);
         drop(core);
         Some(wz_capi_port::SessionCounts {
             #[cfg(feature = "link-dispatch")]

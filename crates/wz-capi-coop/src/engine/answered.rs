@@ -71,6 +71,8 @@ pub(super) struct FacesAsked<'a> {
     pub(super) ask: &'a dyn Fn(&PutFaces, bool),
     /// Give up the chain each may keep of a put that is not made again, its sender the number.
     pub(super) leave: &'a dyn Fn(&PutFaces, u64),
+    /// A run that went on with an answer returned: a Request that waited behind it may be handed.
+    pub(super) went_on: &'a dyn Fn(),
 }
 
 /// The faces a put waits for to come again, the set a write names of them.
@@ -242,6 +244,14 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         self.waits.load(Ordering::SeqCst) && self.nodes.lock().awaits_room(generation, rid)
     }
 
+    /// Whether an answer over the link of `generation` is to be gone on with before another query of that
+    /// link is answered (`AnswerWaits::goes_on`).
+    #[cfg(wz_owes_answers)]
+    #[inline(always)]
+    pub(super) fn goes_on(&self, generation: u64) -> bool {
+        self.waits.load(Ordering::SeqCst) && self.nodes.lock().goes_on(generation)
+    }
+
     /// Have `node` stand for the link `of` names, `answers` saying whether its query is answered still
     /// (`AnswerWaits::keep_link`).
     ///
@@ -336,7 +346,12 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         quiet: bool,
     ) {
         #[cfg(wz_owes_answers)]
-        let FacesAsked { looked, ask, leave } = asks;
+        let FacesAsked {
+            looked,
+            ask,
+            leave,
+            went_on,
+        } = asks;
         #[cfg(wz_owes_answers)]
         let (mut left, mut rests) = (MOST_PUTS, false);
         #[cfg(wz_owes_answers)]
@@ -380,6 +395,15 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
                 past = past.checked_sub(1)?;
                 nodes.take_past()
             });
+            // Known of from under the hold that took it, so no Request read meanwhile finds neither the
+            // wait nor the run.
+            #[cfg(wz_owes_answers)]
+            let room = taken.as_ref().and_then(wz_capi_port::AfterRun::goes_on);
+            #[cfg(wz_owes_answers)]
+            if let Some(room) = &room {
+                // SAFETY: the run stays in its place until this call ends it below.
+                unsafe { nodes.begin_room(room) };
+            }
             self.tell(&nodes);
             #[cfg(wz_owes_answers)]
             let links = taken.is_none() && nodes.stands_for_links();
@@ -398,6 +422,14 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
             let Some(turn) = after.puts() else {
                 *runs = runs.saturating_sub(1);
                 self.outside_run(|| call(after));
+                #[cfg(wz_owes_answers)]
+                if let Some(room) = &room {
+                    let mut nodes = self.nodes.lock();
+                    nodes.end_room(room);
+                    self.tell(&nodes);
+                    drop(nodes);
+                    went_on();
+                }
                 continue;
             };
             #[cfg(wz_owes_answers)]
@@ -905,6 +937,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
                         looked: &|_| true,
                         ask: &|_, _| {},
                         leave: &|_, _| {},
+                        went_on: &|| {},
                     },
                     &mut 0,
                 ) {
@@ -977,6 +1010,7 @@ mod tests {
                     looked: &|_| true,
                     ask: &|_, _| unreachable!("no run of the table puts"),
                     leave: &|_, _| unreachable!("no run of the table puts"),
+                    went_on: &|| {},
                 },
                 #[cfg(wz_owes_answers)]
                 &LinkAsk {
@@ -1055,6 +1089,7 @@ mod tests {
                     looked: &|_| true,
                     ask: &|_, _| unreachable!("no run of the table puts"),
                     leave: &|_, _| unreachable!("no run of the table puts"),
+                    went_on: &|| {},
                 },
                 #[cfg(wz_owes_answers)]
                 &LinkAsk {
@@ -1153,6 +1188,7 @@ mod tests {
                         asked.set(asked.get() + 1);
                     },
                     leave: &|_, _| unreachable!("no link keeps a put"),
+                    went_on: &|| {},
                 },
                 &LinkAsk {
                     over: &|_, _| false,
@@ -1241,6 +1277,7 @@ mod tests {
                         asked.set(asked.get() + 1);
                     },
                     leave: &|_, _| unreachable!("no link keeps a put"),
+                    went_on: &|| {},
                 },
                 &LinkAsk {
                     over: &|_, _| unreachable!("no node stands for a link"),
@@ -1309,6 +1346,7 @@ mod tests {
                     looked: &|_| true,
                     ask: &|_, _| unreachable!("no look is asked for"),
                     leave: &|_, _| unreachable!("no link keeps a put"),
+                    went_on: &|| {},
                 },
                 &LinkAsk {
                     over: &|_, _| unreachable!("no node stands for a link"),
@@ -1388,6 +1426,7 @@ mod tests {
                     looked: &|_| true,
                     ask: &|_, _| {},
                     leave: &|_, _| unreachable!("no link keeps a put"),
+                    went_on: &|| {},
                 },
                 &LinkAsk {
                     over: &|_, _| false,
@@ -1506,6 +1545,7 @@ mod tests {
                         looked: &|_| true,
                         ask: &|_, _| {},
                         leave: &|_, _| unreachable!("no link keeps a put"),
+                        went_on: &|| {},
                     },
                     &LinkAsk {
                         over: &|_, _| false,

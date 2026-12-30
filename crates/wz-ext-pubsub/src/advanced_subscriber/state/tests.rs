@@ -2384,30 +2384,30 @@ fn an_answer_before_the_first_handed_on_is_told_missed() {
     assert_eq!(*misses.lock().unwrap(), told, "7 to 9, then 5 and 6");
 }
 
-/// Live samples that fill the hold-back while their publisher's history is out leave that history
+/// Live samples that fill the hold-back behind the first of their publisher's history leave that history
 /// whole: the newest but the last go for the room, brought back where the answer holds them and told by
-/// their numbers where it does not, whether it came whole, was cut short, or never came, recovery on or
-/// off. Turned red by the oldest live one handed on for the room, which drops the history behind it.
+/// their numbers where it does not, whether it came whole or was cut short, recovery on or off. Turned red
+/// by the oldest live one handed on for the room, which drops the history behind it.
 #[cfg(feature = "engine-host")]
 #[test]
 fn a_history_is_handed_on_whole_though_live_samples_fill_the_hold_back() {
-    let cases: [(core::ops::Range<u32>, &[u32], &[u32]); 4] = [
+    let cases: [(core::ops::Range<u32>, &[u32], &[u32]); 3] = [
         (7..16, &[7, 8, 9, 10, 11, 12, 13, 14, 15], &[]),
         (7..13, &[7, 8, 9, 10, 11, 12, 15], &[2]),
         (7..9, &[7, 8, 10, 11, 15], &[1, 3]),
-        (0..0, &[10, 11, 15], &[3]),
     ];
     for (answered, handed, missed) in cases {
         for recovers in [false, true] {
             full_of(3, &sequenced(0, 0), |state, delivered, misses| {
                 state.global_pending_queries = 1;
                 state.retransmission = recovers;
+                let _ = state.ingest(sequenced(answered.start, 0), false, NOW);
                 let mut asked = None;
                 for sn in 10..16 {
                     asked = asked.or(state.ingest(sequenced(sn, 0), true, NOW));
                 }
-                assert!(delivered.lock().unwrap().is_empty(), "{answered:?}");
-                for sn in answered.clone() {
+                assert_eq!(*delivered.lock().unwrap(), handed[..1], "{answered:?}");
+                for sn in answered.clone().skip(1) {
                     let _ = state.ingest(sequenced(sn, 0), false, NOW);
                 }
                 state.finish_history();
@@ -2432,10 +2432,11 @@ fn a_history_is_handed_on_whole_though_live_samples_fill_the_hold_back() {
 fn what_went_for_room_while_a_history_was_out_is_recovered() {
     full_of(3, &sequenced(0, 0), |state, delivered, misses| {
         state.global_pending_queries = 1;
+        let _ = state.ingest(sequenced(7, 0), false, NOW);
         let asked = (10..16).fold(None, |asked, sn| {
             asked.or(state.ingest(sequenced(sn, 0), true, NOW))
         });
-        for sn in 7..13 {
+        for sn in 8..13 {
             let _ = state.ingest(sequenced(sn, 0), false, NOW);
         }
         state.finish_history();
@@ -2479,7 +2480,7 @@ fn heard_from(heard: &Told<(u32, u64)>, eid: u32) -> Vec<u64> {
         .collect()
 }
 
-/// Of four publishers whose histories are out, one of whose samples is long, each is handed on from its
+/// Of four publishers whose histories began to come, one of whose samples is long, each is handed on from its
 /// history's first sample to its last live one, in order, all that lie between counted once, handed on or
 /// told missed; and the long one takes no more of the hold-back than the others leave it. Turned red by
 /// one publisher let go of for the others' room, or by the room taken by how many each holds.
@@ -2492,19 +2493,24 @@ fn a_publisher_of_long_samples_takes_no_others_history() {
         state.global_pending_queries = 1;
         state.retransmission = false;
         let heard = heard_of(state);
+        for eid in 7..=10 {
+            let _ = state.ingest(of(eid, 0), false, NOW);
+        }
         for sn in 10..PUT {
             for eid in 7..=10 {
                 let _ = state.ingest(of(eid, sn), true, NOW);
             }
         }
-        assert!(heard.lock().unwrap().is_empty(), "each waits");
+        for eid in 7..=10 {
+            assert_eq!(heard_from(&heard, eid), [0], "each waits");
+        }
         let holds = |state: &State, eid| seq(state, &src(&[0x02], eid)).held.len();
         assert!(holds(state, 10) >= 2, "its first and its last");
         for eid in 7..10 {
             assert!(holds(state, eid) > 2 * holds(state, 10), "{eid}");
         }
         for eid in 7..=10 {
-            for sn in 0..30 {
+            for sn in 1..30 {
                 let _ = state.ingest(of(eid, sn), false, NOW);
             }
         }
@@ -2615,13 +2621,14 @@ fn numbered_samples_let_go_of_are_asked_for_until_none_is() {
                     state.global_pending_queries = 1;
                     (state.overflow, state.retransmission) = (overflow, recovers);
                     let heard = heard_of(state);
+                    // Of what the cache held as it was asked, the first before any live one.
+                    let _ = state.ingest(sequenced(0, 0), false, NOW);
                     let mut early = None;
                     for sn in HISTORY..LIVE {
                         let asks = state.ingest(sequenced(sn, 0), true, NOW);
                         early = early.or(asks);
                     }
-                    // Of what the cache held as it was asked.
-                    for sn in 0..HISTORY {
+                    for sn in 1..HISTORY {
                         let _ = state.ingest(sequenced(sn, 0), false, NOW);
                     }
                     state.finish_history();
@@ -2648,10 +2655,11 @@ fn numbered_samples_let_go_of_are_asked_for_until_none_is() {
                     assert!(heard.is_sorted_by(|one, next| one < next), "{of}");
                     assert_eq!(heard.last(), Some(&u64::from(put - 1)), "{of}");
                     assert_eq!(heard.len() as u32 + missed, put, "{of}: {missed} missed");
-                    let gone = if room == 64 {
-                        0
-                    } else {
-                        kept.saturating_sub(HISTORY)
+                    // What is held stays under the second, so the answer behind it is refused too.
+                    let gone = match overflow {
+                        _ if room == 64 => 0,
+                        Overflow::EvictOldest => kept.saturating_sub(HISTORY),
+                        Overflow::RefuseNew => kept.saturating_sub(1),
                     };
                     assert!(missed <= gone, "{of}: {missed} missed, {gone} gone");
                 });
@@ -2697,11 +2705,12 @@ fn samples_of_no_number_that_went_for_room_are_counted_once() {
     full_of(2, &timestamped(0, 0), |state, _, _| {
         state.global_pending_queries = 1;
         let heard = heard_of(state);
+        let _ = state.ingest(timestamped(50, 0), false, NOW);
         for time in [100, 200, 300, 400, 500, 600] {
             let _ = state.ingest(timestamped(time, 0), true, NOW);
         }
-        assert!(heard.lock().unwrap().is_empty(), "each waits");
-        for time in [50, 100, 200, 300] {
+        assert!(heard_from(&heard, 0).len() <= 1, "each waits");
+        for time in [100, 200, 300] {
             let _ = state.ingest(timestamped(time, 0), false, NOW);
         }
         assert_eq!(state.unattributed_losses(), 0, "an answer may bring more");
@@ -2763,10 +2772,11 @@ fn histories_longer_than_the_hold_back_are_whole_for_every_publisher_of_a_node()
                 state.global_pending_queries = 1;
                 (state.overflow, state.max_history_depth) = (overflow, depth);
                 let heard = heard_of(state);
+                let _ = state.ingest(timestamped(time(0, 0), 0), false, NOW);
                 for nth in PUT - 10..PUT {
                     live(state, nth);
                 }
-                assert!(heard.lock().unwrap().is_empty(), "each waits, {depth}");
+                assert!(heard_from(&heard, 0).len() <= 1, "each waits, {depth}");
                 answer(state, PUT);
                 let mut put = PUT;
                 let asked = asked_for_the_rest(state, |state, asked| {
@@ -2995,17 +3005,20 @@ fn a_history_of_more_keys_than_can_be_noted_is_asked_for_by_the_room_it_takes() 
 #[test]
 fn what_no_answer_brings_back_is_counted_lost_and_all_else_goes_on() {
     const PUT: u64 = 40;
+    // The first of its history came before any live one.
+    const FIRST: u64 = 5;
     let whole = (1..=PUT).map(|nth| nth * 10).collect::<Vec<u64>>();
     type Brings = fn(u64, u64) -> bool;
     let answers: [(&str, Brings); 3] = [
         ("the newest alone", |_, nth| nth > PUT - 15),
-        ("nothing", |_, _| false),
+        ("no more", |_, _| false),
         ("cut short", |asked, nth| asked == 0 && nth < 20),
     ];
     for (named, brings) in answers {
         full_of(8, &timestamped(0, 0), |state, _, _| {
             state.global_pending_queries = 1;
             let heard = heard_of(state);
+            let _ = state.ingest(timestamped(FIRST, 0), false, NOW);
             for &time in &whole {
                 let _ = state.ingest(timestamped(time, 0), true, NOW);
             }
@@ -3018,7 +3031,8 @@ fn what_no_answer_brings_back_is_counted_lost_and_all_else_goes_on() {
             assert!(heard.is_sorted_by(|one, next| one < next), "{named}");
             assert_eq!(heard.last(), Some(&(PUT * 10)), "{named}: the newest");
             let lost = state.unattributed_losses();
-            assert_eq!(heard.len() as u64 + lost, PUT, "{named}: asked {asked}");
+            assert_eq!(heard.first(), Some(&FIRST), "{named}: the oldest");
+            assert_eq!(heard.len() as u64 + lost, PUT + 1, "{named}: asked {asked}");
             assert!(lost != 0 && asked <= 10, "{named}: {lost}, {asked}");
         });
     }
@@ -3039,6 +3053,8 @@ fn a_sample_no_hold_back_holds_goes_on_in_its_place_once_it_is_asked_for_again()
     full_of(4, &timestamped(0, 0), |state, _, _| {
         state.global_pending_queries = 1;
         let heard = heard_of(state);
+        // The history begins to come.
+        let _ = state.ingest(of(100), false, NOW);
         for time in [300, 400] {
             let _ = state.ingest(of(time), true, NOW);
         }
@@ -3404,6 +3420,8 @@ fn a_timestamped_sample_a_full_ring_has_no_room_for_is_counted_lost() {
             .push(s.timestamp.expect("a timestamped sample").time)
     })));
     state.global_pending_queries = 1;
+    // The history begins to come.
+    let _ = state.ingest(timestamped(50, 0), false, NOW);
 
     for time in [100, 200, 300] {
         assert!(state.ingest(timestamped(time, 0), true, NOW).is_none());
@@ -3411,8 +3429,8 @@ fn a_timestamped_sample_a_full_ring_has_no_room_for_is_counted_lost() {
     assert!(times.lock().unwrap().is_empty(), "nothing goes on early");
     assert_eq!(state.unattributed_losses(), 0, "an answer may bring it");
     state.finish_history();
-    assert_eq!(state.unattributed_losses(), 1, "the second");
-    assert_eq!(*times.lock().unwrap(), [100, 300]);
+    assert_eq!(state.unattributed_losses(), 2, "all but the last");
+    assert_eq!(*times.lock().unwrap(), [50, 300]);
     assert!(misses.lock().unwrap().is_empty());
     // SAFETY: as the test above's.
     unsafe { place.assume_init_drop() };

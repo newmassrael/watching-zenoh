@@ -312,6 +312,49 @@ mod models {
         });
     }
 
+    /// A run in one order is one schedule: a thread that stands back amid its steps lets the other
+    /// make its own, and goes on once that one sleeps; of two that stood back the first to have done
+    /// it goes on first. CONTROL: a thread asked to stand back past its steps never does. Turned red
+    /// by a pick that keeps to the thread that reached the point, or one that takes the last back.
+    #[test]
+    fn a_thread_that_stands_back_goes_on_behind_the_others() {
+        model::simulate(|| {
+            model::in_one_order();
+            let order = Arc::new(Mutex::new(Vec::new()));
+            let first = {
+                let order = Arc::clone(&order);
+                spawn_fn(move || {
+                    model::stand_back_after(0, 0);
+                    model::switch_point();
+                    assert!(model::stood_back());
+                    order.lock().push("first");
+                })
+                .expect("a thread of the model")
+            };
+            let other = {
+                let order = Arc::clone(&order);
+                spawn_fn(move || {
+                    model::stand_back_after(1_000, 0);
+                    model::switch_point();
+                    assert!(!model::stood_back());
+                    order.lock().push("other");
+                })
+                .expect("a thread of the model")
+            };
+            model::switch_point();
+            order.lock().push("starter");
+            model::stand_back_after(0, 0);
+            model::switch_point();
+            order.lock().push("starter, back");
+            first.join();
+            other.join();
+            assert_eq!(
+                *order.lock(),
+                ["starter", "other", "starter, back", "first"]
+            );
+        });
+    }
+
     #[test]
     fn the_shorter_of_two_sleeps_ends_first_in_every_schedule() {
         check(|| {

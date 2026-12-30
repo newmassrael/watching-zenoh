@@ -3905,7 +3905,7 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["multicast-transport", "shared-key-ids"]
 basis = "use: Nodes that hold one list of keys name each key of a message to their group by its number, so a datagram of the group carries more messages."
-help = "The shared value of the group-key-form policy (wz-own): what a session says to its groups names a key of the list its nodes share by its number, with no declaration ahead of it, and its JOIN says which list the session holds, by which a member of another list reads no number of its. Off, a session opened with shared is refused, and a group is named each key whole or by a declaration, as zenoh-pico names it there."
+help = "The shared value of the group-key-form policy (wz-own): what a session says to its groups names a key of the list its nodes share by its number, with no declaration ahead of it, while every member has shown that it holds the same list, and in full otherwise; its JOIN says which list the session holds. Off, a session opened with shared is refused, and a group is named each key whole or by a declaration, as zenoh-pico names it there."
 
 # Two groups of a session on one port, told apart by where each datagram was sent. A host that
 # binds each group's socket on the port's wildcard hands it the datagrams of every group joined on
@@ -7106,8 +7106,9 @@ block as long as its header, key, encoding schema, payload and attachment. The r
 (MAX_ADVANCED_SOURCES) lie there too. A sample that finds no room has the
 oldest wait given up for it: the hole that the publisher holding the most waits on
 is reported as a miss and what follows it goes on, in order, until there is room.
-A publisher whose history is still on its way gives up its newest samples
-instead, but for the last.
+A publisher whose history began to come gives up its newest samples instead,
+but for the last. One none of whose history came by then is waited for no
+more: all that is held of it goes on, and that history is lost.
 An open reserves the addresses of as many as the
 session admits subscribers (MAX_ADVANCED_SUBSCRIBERS) and writes none of them,
 and a declaration writes the first page alone: the others are taken as samples
@@ -10258,8 +10259,9 @@ new link would lose as this one does. What was lost may be a declaration, so
 from then on the peer is read as one that may have
 declared any key: it is sent every put, delete and query, and a matching
 listener is told that something may match. A node that meets it as a peer asks
-it to say again what it declares, one KeepAlive interval after the loss, and
-once it answered whole, what it did not say again is taken as undeclared and it
+it to say again what it declares, one KeepAlive interval after the loss, or
+within DECLARATION_SYNC_FINAL_TIMEOUT_MS of the ask for the key of a number that a
+message named and no declaration did, and once it answered whole, what it did not say again is taken as undeclared and it
 is read by what it declares, as before. An ask it does not answer is made again
 after twice the wait, up to the lease, and not after four at that pace; a router
 or a client is not asked. There the peer is read as above while the link
@@ -12671,24 +12673,32 @@ since = 2
 help = '''
 How a session names its keys to the groups it holds. `whole` names each whole,
 or by the declaration the group was told where multicast declarations are on, as
-zenoh-pico does. `shared` names it by the list of keys every node of the
-deployment holds (the shared-key-ids capability): a put, a get, a reply, an
-Interest and a declaration name a key of the list by its number, or by the
-number of the entry it goes on from and the rest, whichever is shorter than the
-whole key, and no declaration of a key of the list goes ahead of them, so a
-member that joins late reads them too. A key outside the list is named as under
-`whole`, and what a routing node hands on to a group names its keys whole. The
-session's JOIN says which list it holds. A member that says another in its own
-is still sent the numbers, reads none of them, and none of its numbers is read
-in this session's list; one that says none is held to share the list, and its
-numbers are read by it. The log names each such member once. Every member of the
-group holds the list: a zenoh-pico without it leaves the group and joins it
-again at each number it is sent, and hears little of what is named whole either,
-and a zenoh drops what is named by a number. A JOIN does not tell either from a
-node that holds the list and does not say so. A session opened with `shared` and
-no list is refused, and so is one in a build without the group-key-form
-capability, which has only `whole`. A link is named keys as key-wire-form says,
-whatever this one.
+zenoh-pico does. `shared` names it by the list of keys the nodes of the
+deployment hold (the shared-key-ids capability) while every member of the group
+has shown that it holds the same list, and whole otherwise, which every node
+reads. By the list, a put, a get, a reply, an Interest and a declaration name a
+key of it by its number, or by the number of the entry it goes on from and the
+rest, whichever is shorter than the whole key. A key outside the list always
+goes whole, no declaration of a key goes to the group, and what a routing node
+hands on to a group names its keys whole.
+The session's JOIN says which list it holds. A member shows that it holds the
+list by saying it in its own, or, where its JOIN says none, by naming a key by a
+number of the list that it did not declare. It shows that it does not by saying
+another list, by declaring a key of its own, or by declaring something on a key
+of the list with the key whole, and that wins over what it showed before, until
+it starts again. While a member has shown neither, as a zenoh-pico or a zenoh
+without the list, or a node that says nothing, the group is named keys whole.
+So is a group just joined or joined again, for two of the session's JOIN
+intervals and 5.5 seconds at the least, in which the nodes that stood there are
+met. A node whose JOIN says no list is held to have the same one from the first
+such number on: that its list is another, or a shorter one, cannot be told. No
+number of a member that says another list is read.
+The log says when the group goes over to numbers or back, with how many members
+hold it back and the first of them, and warns of a member that says another
+list, each at the first, the second, the fourth and each doubling of the times.
+A session opened with `shared` and no list is refused, and so is one in a build
+without the group-key-form capability, which has only `whole`. A link is named
+keys as key-wire-form says, whatever this one.
 '''
 
 [policy.basis]
