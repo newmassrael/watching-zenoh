@@ -306,7 +306,7 @@ fn every_declaration_the_one_writer_writes_costs_the_heap_nothing() {
             LentDeclaration::TokenReply {
                 token_id: 0,
                 keyexpr: key,
-                interest_id: 9,
+                interest_id: Some(9),
             },
             fx::answering(fx::declare(fx::decl_token(0, 0, Some(key))), 9),
         ),

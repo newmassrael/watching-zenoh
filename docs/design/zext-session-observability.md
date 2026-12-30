@@ -236,8 +236,9 @@ z_result_t zext_declare_declaration_listener(const z_loaned_session_t *session,
                                              zext_moved_closure_declaration_event_t *callback,
                                              const zext_declaration_listener_options_t *options);
 
-#define ZEXT_DECLARATION_PHASE_UNSTATED 0 /* a _LOST, which may span both */
-#define ZEXT_DECLARATION_PHASE_INITIAL 1  /* held by the peer when the listener was declared */
+#define ZEXT_DECLARATION_PHASE_UNSTATED 0 /* a _LOST of events, which may span both */
+#define ZEXT_DECLARATION_PHASE_INITIAL 1  /* held by the peer when the listener was declared; of a
+                                             _LOST: declarations the tables miss */
 #define ZEXT_DECLARATION_PHASE_LIVE 2     /* declared or retracted after, and every _SYNCED */
 /* appended to zext_declaration_event_t: */
   uint8_t phase;

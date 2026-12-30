@@ -737,7 +737,8 @@ zext_memory_provide(zext_memory_area_t area, const zext_memory_t *memory);
  * among them (KEY_ARENA_BYTES). It bounds how many subscribers, queryables and
  * liveliness tokens of its peers a session knows beside the limits that count
  * them (MAX_REMOTE_DECLS, SESSION_MAX_REMOTE_DECLS): one whose key finds no
- * room is not held, which the library's log tells and no callback does. Where
+ * room is not held, which the library's log tells and, of a subscriber or a
+ * queryable, a declaration listener (ZEXT_DECLARATION_LOST). Where
  * the peers' keys fill it, a declaration of the program's own on another key is
  * refused, ZEXT_ERR_SYSTEM_OUT_OF_MEMORY.
  *

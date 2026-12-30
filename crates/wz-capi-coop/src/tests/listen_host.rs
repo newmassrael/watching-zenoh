@@ -2248,7 +2248,7 @@ fn a_slow_watch_is_told_each_of(count: usize) {
             DeclWatchSink::shared(move |event: DeclWatchEvent<'_>| {
                 into.lock().unwrap().push(match event {
                     DeclWatchEvent::Declared { keyexpr, .. } => keyexpr.to_owned(),
-                    DeclWatchEvent::Lost { count } => format!("lost {count}"),
+                    DeclWatchEvent::Lost { count, .. } => format!("lost {count}"),
                     _ => return,
                 });
                 if let Some(engine) = session.upgrade() {
@@ -2383,7 +2383,7 @@ fn told_beside_a_catch_up(
                 (format!("declared {keyexpr}"), keyexpr == first)
             }
             DeclWatchEvent::Undeclared { keyexpr, .. } => (format!("undeclared {keyexpr}"), false),
-            DeclWatchEvent::Lost { count } => (format!("lost {count}"), false),
+            DeclWatchEvent::Lost { count, .. } => (format!("lost {count}"), false),
             DeclWatchEvent::Synced { .. } => return,
         };
         into.lock().unwrap().push(what);
