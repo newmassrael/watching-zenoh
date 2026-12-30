@@ -38,11 +38,10 @@ pub struct FinalHold {
     holds: u16,
     /// How many of `holds` are keeps of programs, at most the most a byte counts: what tells a
     /// keep's hold from a call's, so a keep given back twice lets go of no call's hold. Of a row
-    /// nothing holds, how many queries numbered next after `rid` owe their Finals by it too
-    /// ([`FinalHolds::join_ends`]).
+    /// nothing holds, one byte of what it says of the queries past its own ([`Self::past`]).
     keeps: u8,
     /// The query's QoS, which each reply to it takes, written as its queryables are about to be
-    /// asked ([`FinalHolds::answering`]).
+    /// asked ([`FinalHolds::answering`]). Of a row nothing holds, the other byte of [`Self::past`].
     qos: QosLevel,
     /// The QoS of the Final the query owes, where `marks` says it owes one.
     due: QosLevel,
@@ -68,10 +67,6 @@ pub struct RefusedReplies {
 /// The bit of `RefusedReplies::unsaid` that says the others are a count.
 #[cfg(feature = "link-loss-count")]
 const COUNTED: u16 = 1 << 15;
-
-// The count of a row that joined as many queries as it can, each refused as many as are kept.
-#[cfg(feature = "link-loss-count")]
-const _: () = assert!((u8::MAX as usize + 1) * REFUSED_KEPT < COUNTED as usize);
 
 /// The replies refused for want of room a query knows as they are made again: as many as the queryables
 /// that answer it may each be refused one of at once. One more ends its answer with an Err though each
@@ -122,27 +117,52 @@ impl FinalHold {
         self.holds > 0
     }
 
-    /// How many queries numbered next after the row's own owe their Finals by it too.
-    const fn more(&self) -> u8 {
+    /// What a row nothing holds says of the queries numbered past its own that owe their Finals by it
+    /// too, none of a held one, in the two bytes only a held one needs: how many of those numbered next
+    /// end as its own does, or, of a row with a map ([`Marks::MAPPED`]), how each of the next [`MAP`]
+    /// ends, two bits each from the lowest ([`Went::in_map`]), none of which it does not stand for.
+    const fn past(&self) -> u16 {
         if self.is_live() {
             0
         } else {
-            self.keeps
+            u16::from_le_bytes([self.keeps, self.qos.raw])
         }
     }
 
-    /// The request id next after those of the queries the row stands for.
-    const fn next_rid(&self) -> RequestId {
-        self.rid.wrapping_add(self.more() as u32).wrapping_add(1)
+    /// Say `past` of a row nothing holds ([`Self::past`]), a map or not.
+    fn set_past(&mut self, past: u16, map: bool) {
+        let [keeps, raw] = past.to_le_bytes();
+        self.keeps = keeps;
+        self.qos = QosLevel { raw };
+        self.marks.set(Marks::MAPPED, map);
+    }
+
+    /// Whether the row says of each query past its own how it ends.
+    const fn has_map(&self) -> bool {
+        !self.is_live() && self.marks.has(Marks::MAPPED)
+    }
+
+    /// How the answer of the query `past` numbers after the row's own went: `None` for one the row does
+    /// not stand for.
+    fn went_at(&self, past: u32) -> Option<Went> {
+        let went = self.marks.went();
+        if past == 0 {
+            return Some(if self.first_told() { Went::Told } else { went });
+        }
+        if !self.has_map() {
+            return (past <= u32::from(self.past())).then_some(went);
+        }
+        let at = past.checked_sub(1).filter(|&at| at < MAP)?;
+        Went::of_map(self.past().wrapping_shr(at.wrapping_mul(2)) & 0b11)
     }
 
     /// Whether the row is of the query `rid` of the link `generation` keys, its Final left or not.
-    const fn stands_for(&self, generation: u32, rid: RequestId) -> bool {
-        self.generation == generation && rid.wrapping_sub(self.rid) <= self.more() as u32
+    fn stands_for(&self, generation: u32, rid: RequestId) -> bool {
+        self.generation == generation && self.went_at(rid.wrapping_sub(self.rid)).is_some()
     }
 
     /// Whether the row is of the query `of` names, its Final left or not.
-    const fn answers(&self, of: &UnsentFinal) -> bool {
+    fn answers(&self, of: &UnsentFinal) -> bool {
         self.stands_for(of.generation, of.rid)
     }
 
@@ -154,14 +174,34 @@ impl FinalHold {
             && self.at == other.at
     }
 
-    /// The Finals of `self` and `other` owed by one row, where they are the same but for their
-    /// numbers, which follow one another, and for the Err of the very first, which may have left:
-    /// `None` where they are not, or are more than a row counts, and where a reply of either waits in
-    /// a held frame, which only its own Final is told of.
+    /// The Finals of `self` and `other` owed by one row, each as its own query ends: `None` where a row
+    /// has no way to say so, and where a reply of either waits in a held frame, which only its own Final
+    /// is told of.
     fn joined(&self, other: &Self) -> Option<Self> {
-        let (first, next) = if self.next_rid() == other.rid {
+        let beside = self.owes_beside(other)
+            && self.owed() == other.owed()
+            && !self.marks.waits_held()
+            && !other.marks.waits_held();
+        if !beside {
+            return None;
+        }
+        self.run_with(other).or_else(|| self.map_with(other))
+    }
+
+    /// [`Self::joined`] of Finals that are the same but for their numbers, which follow one another,
+    /// and for the Err of the very first, which may have left: `None` where they are not, or are more
+    /// than a row counts.
+    fn run_with(&self, other: &Self) -> Option<Self> {
+        if self.has_map() || other.has_map() {
+            return None;
+        }
+        let next_rid = |row: &Self| {
+            let last = row.rid.wrapping_add(u32::from(row.past()));
+            last.wrapping_add(1)
+        };
+        let (first, next) = if next_rid(self) == other.rid {
             (self, other)
-        } else if other.next_rid() == self.rid {
+        } else if next_rid(other) == self.rid {
             (other, self)
         } else {
             return None;
@@ -169,30 +209,91 @@ impl FinalHold {
         let (went, behind) = (first.marks.went(), next.marks.went());
         // A link takes an Err and not the Final behind it, so the ends past it are owed theirs still.
         let told = went == Went::Told
-            && first.more() == 0
+            && first.past() == 0
             && matches!(behind.ends_as(), Went::Cut | Went::Unasked);
-        let alike = self.owes_beside(other)
-            && self.owed() == other.owed()
-            && (told || went.ends_as() == behind.ends_as())
-            && !self.marks.waits_held()
-            && !other.marks.waits_held()
-            && !next.first_told();
-        let keeps = first.more().checked_add(next.more())?.checked_add(1)?;
-        let mut marks = first.marks;
-        if told {
-            marks.set_went(behind);
+        if next.first_told() || !(told || went.ends_as() == behind.ends_as()) {
+            return None;
         }
-        marks.set(Marks::FIRST_TOLD, told || first.first_told());
-        alike.then_some(Self {
-            keeps,
-            marks,
-            ..*first
-        })
+        let past = first.past().checked_add(next.past())?.checked_add(1)?;
+        let mut one = Self { ..*first };
+        if told {
+            one.marks.set_went(behind);
+        }
+        one.marks.set(Marks::FIRST_TOLD, told || first.first_told());
+        one.set_past(past, false);
+        Some(one)
+    }
+
+    /// [`Self::joined`] of Finals numbered within a map of one another, however each ends:
+    /// `None` where they lie further apart, where the Err of any but the very first left, and where
+    /// two of them have one number.
+    fn map_with(&self, other: &Self) -> Option<Self> {
+        let past = other.rid.wrapping_sub(self.rid);
+        let (first, next, past) = if past <= MAP {
+            (self, other, past)
+        } else {
+            (other, self, self.rid.wrapping_sub(other.rid))
+        };
+        let before = past.checked_sub(1).filter(|&before| before < MAP)?;
+        if next.first_told() {
+            return None;
+        }
+        // Of the next row's own query and those past it, moved up to where they lie past the first.
+        let behind =
+            u32::from(next.map()?).wrapping_shl(2) | u32::from(next.marks.went().in_map()?);
+        let behind = u16::try_from(behind.wrapping_shl(before.wrapping_mul(2))).ok()?;
+        let map = first.map()?;
+        let taken = |map: u16| (map | map.wrapping_shr(1)) & EACH_IN_MAP;
+        if taken(map) & taken(behind) != 0 {
+            return None;
+        }
+        let mut one = Self { ..*first };
+        if first.first_told() {
+            one.marks.set_went(Went::Told);
+        }
+        one.marks.set(Marks::FIRST_TOLD, false);
+        one.set_past(map | behind, true);
+        Some(one)
+    }
+
+    /// What the row says of the queries past its own, as a map: `None` where they are more than one
+    /// holds, and where their Errs left.
+    fn map(&self) -> Option<u16> {
+        let past = self.past();
+        if self.has_map() || past == 0 {
+            return Some(past);
+        }
+        let unused = MAP.checked_sub(u32::from(past))?;
+        let every = EACH_IN_MAP.wrapping_mul(self.marks.went().in_map()?);
+        Some(every.wrapping_shr(unused.wrapping_mul(2)))
+    }
+
+    /// The Final of the row's own query left: whether the row owes another, which is its own from here.
+    fn next_ends(&mut self) -> bool {
+        let past = self.past();
+        if past == 0 {
+            return false;
+        }
+        if self.has_map() {
+            let at = past.trailing_zeros().wrapping_shr(1);
+            let left = past.wrapping_shr(at.wrapping_mul(2));
+            self.rid = self.rid.wrapping_add(at).wrapping_add(1);
+            if let Some(went) = Went::of_map(left & 0b11) {
+                self.marks.set_went(went);
+            }
+            let left = left.wrapping_shr(2);
+            self.set_past(left, left != 0);
+        } else {
+            self.rid = self.rid.wrapping_add(1);
+            self.set_past(past.saturating_sub(1), false);
+        }
+        self.marks.set(Marks::FIRST_TOLD, false);
+        true
     }
 
     /// Whether the Err of the first query of several the row stands for left.
     const fn first_told(&self) -> bool {
-        self.more() > 0 && self.marks.has(Marks::FIRST_TOLD)
+        self.past() > 0 && self.marks.has(Marks::FIRST_TOLD)
     }
 
     /// The QoS of the Final the query owes, once it owes one.
@@ -206,6 +307,12 @@ impl FinalHold {
         self.marks.set(Marks::OWES, due.is_some());
     }
 }
+
+/// How many of the numbers past its own query's a row says each of in a map ([`FinalHold::past`]).
+const MAP: u32 = 8;
+
+/// The low bit of the two each number of a map has.
+const EACH_IN_MAP: u16 = 0x5555;
 
 /// The bits a row keeps beside its counts and its QoS, in one byte of it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -222,6 +329,9 @@ impl Marks {
     /// A reply made while a call of the query ran raised the hold on its link's replies, which the
     /// end of that call lets go of ([`FinalHolds::take_raised`]). Set only with [`Self::CALLING`].
     const RAISED: u8 = 1 << 2;
+    /// Of a row nothing holds, no call of which runs: it says of each query past its own how it ends
+    /// ([`FinalHold::past`]).
+    const MAPPED: u8 = Self::RAISED;
     /// A call of a queryable runs on the query now ([`FinalHolds::calling`]), up to its end
     /// ([`FinalHolds::take_raised`]): the end that lets go of a hold a reply marks
     /// ([`FinalHolds::raise`]).
@@ -297,6 +407,27 @@ impl Went {
         match self {
             Self::Refused | Self::Short => Self::Cut,
             other => other,
+        }
+    }
+
+    /// The two bits a map says it by ([`FinalHold::past`]): `None` for one whose Err left, which only a
+    /// row's own query is said of.
+    const fn in_map(self) -> Option<u16> {
+        match self.ends_as() {
+            Self::Whole => Some(1),
+            Self::Unasked => Some(3),
+            Self::Told => None,
+            Self::Refused | Self::Short | Self::Cut => Some(2),
+        }
+    }
+
+    /// What two bits of a map say: `None` of a number the row does not stand for.
+    const fn of_map(bits: u16) -> Option<Self> {
+        match bits {
+            1 => Some(Self::Whole),
+            2 => Some(Self::Cut),
+            3 => Some(Self::Unasked),
+            _ => None,
         }
     }
 }
@@ -664,10 +795,33 @@ impl<P: Storage> FinalHolds<P> {
     /// Whether a row is free: a Request that arrives with none takes one where the Finals owed, joined
     /// ([`Self::join_ends`]), leave one.
     pub fn has_room(&self) -> bool {
-        self.holds.free_slots() > 0
+        self.has_rooms(1)
+    }
+
+    /// Whether `rows` are free.
+    fn has_rooms(&self, rows: usize) -> bool {
+        self.holds.free_slots() >= rows
             && self
                 .quota
-                .admits_in::<P>(self.holds.len().saturating_add(1))
+                .admits_in::<P>(self.holds.len().saturating_add(rows))
+    }
+
+    /// Whether a query may take a row: the last one free is left, while a Final is owed, to the Finals of
+    /// the queries refused from here on, which share it as they follow one another. A link whose peer
+    /// reads nothing is read on so, and two sessions that owe each other more than their rows hold do
+    /// not wait each for the other's read.
+    fn admits_query(&mut self) -> bool {
+        self.has_rooms(2) || self.admits_last_query()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn admits_last_query(&mut self) -> bool {
+        if !self.has_unsent() {
+            return true;
+        }
+        self.join_ends();
+        self.has_rooms(2)
     }
 
     /// The queries of link `generation` that come by place `at` of the engine, as a dispatch that
@@ -739,16 +893,17 @@ impl<P: Storage> FinalHolds<P> {
         marks.set(Marks::ANY_KEY, any_key);
         // Where the policy's tables hold no values (the region policy's, whose tables keep no
         // stage of a peer's) no row is taken, as where every row is.
-        let taken = self.put(FinalHold {
-            generation: generation_key(generation),
-            rid,
-            at: u16::try_from(at).unwrap_or(u16::MAX),
-            holds: 1,
-            keeps: 0,
-            qos,
-            due: QosLevel::DEFAULT,
-            marks,
-        });
+        let taken = self.admits_query()
+            && self.put(FinalHold {
+                generation: generation_key(generation),
+                rid,
+                at: u16::try_from(at).unwrap_or(u16::MAX),
+                holds: 1,
+                keeps: 0,
+                qos,
+                due: QosLevel::DEFAULT,
+                marks,
+            });
         if !taken {
             self.refused = self.refused.saturating_add(1);
         }
@@ -768,9 +923,9 @@ impl<P: Storage> FinalHolds<P> {
             )
     }
 
-    /// Owe the Finals of queries numbered one after another by one row each run, where they are the
-    /// same but for their numbers: a peer that asks on and reads nothing is owed many, and each needs a
-    /// row of its own only while its query is answered. Whether a row is free then.
+    /// Owe the Finals of queries numbered near one another by one row, where a row can say how each ends
+    /// ([`FinalHold::joined`]): a peer that asks on and reads nothing is owed many, and each needs a row
+    /// of its own only while its query is answered. Whether a row is free then.
     #[cold]
     #[inline(never)]
     fn join_ends(&mut self) -> bool {
@@ -806,7 +961,9 @@ impl<P: Storage> FinalHolds<P> {
                 );
                 if let (Some(refused), Ok(row)) = (kept, row) {
                     refused.row = row;
-                    refused.unsaid = u16::try_from(unsaid).unwrap_or(!COUNTED) | COUNTED;
+                    // As many as the count holds, past which it says too few.
+                    let unsaid = u16::try_from(unsaid).unwrap_or(u16::MAX);
+                    refused.unsaid = unsaid.min(!COUNTED) | COUNTED;
                 }
             }
         }
@@ -818,7 +975,7 @@ impl<P: Storage> FinalHolds<P> {
 
     /// Owe the Final `of`, of a query no row holds, as the Final a row keeps is
     /// ([`Self::row_final_at`]): whether there is a place for it, in a row of its own or in one of a
-    /// Final it follows or goes before.
+    /// Final near it in number.
     pub fn keep_end(&mut self, of: &UnsentFinal) -> bool {
         let mut marks = Marks::default();
         marks.set(Marks::OWES, true);
@@ -834,7 +991,7 @@ impl<P: Storage> FinalHolds<P> {
             at: of.at,
             holds: 0,
             keeps: 0,
-            qos: QosLevel::DEFAULT,
+            qos: QosLevel { raw: 0 },
             due: of.qos,
             marks,
         };
@@ -1109,12 +1266,49 @@ impl<P: Storage> FinalHolds<P> {
     }
 
     /// A reply of the query `of` names, told as sent, was lost: the query takes no other reply and its
-    /// Final leaves behind an Err ([`Self::is_short`]), its row kept or let go of as before. The Finals
-    /// owed by one row with it leave behind one too: it says too much of them and loses nothing.
+    /// Final leaves behind an Err ([`Self::is_short`]), its row kept or let go of as before. Those owed
+    /// by one row with it end as they did, but where they are more than a map holds and no rows are free
+    /// to part them: they leave behind an Err too, which says too much of them and loses nothing.
     pub fn fall_short(&mut self, of: &UnsentFinal) {
-        if let Some(row) = self.holds.iter_mut().find(|row| row.answers(of)) {
-            row.marks.set_went(row.marks.went().max(Went::Short));
+        let Some(at) = self.holds.iter().position(|row| row.answers(of)) else {
+            return;
+        };
+        let parts = self.has_rooms(2);
+        let Some(row) = self.holds.get_mut(at) else {
+            return;
+        };
+        let past = of.rid.wrapping_sub(row.rid);
+        let own = row.marks.went();
+        if row.past() > 0 && (row.has_map() || own == Went::Whole) {
+            if let Some(map) = row.map() {
+                if past > 0 {
+                    // Whole, or cut already, which both bits of an unasked one say too.
+                    let bits = past.saturating_sub(1).wrapping_mul(2);
+                    let whole = map.wrapping_shr(bits) & 0b11 == 1;
+                    let turned = if whole { 0b11u16.wrapping_shl(bits) } else { 0 };
+                    row.set_past(map ^ turned, true);
+                    return;
+                }
+                row.set_past(map, true);
+            } else if parts {
+                let run = |rid: RequestId, past: u32| {
+                    let past = u16::try_from(past.checked_sub(1)?).ok()?;
+                    let mut run = FinalHold { rid, ..*row };
+                    run.set_past(past, false);
+                    Some(run)
+                };
+                let left = u32::from(row.past()).saturating_sub(past);
+                let runs = [run(row.rid, past), run(of.rid.wrapping_add(1), left)];
+                row.rid = of.rid;
+                row.set_past(0, false);
+                row.marks.set_went(Went::Short);
+                for run in runs.into_iter().flatten() {
+                    let _ = self.put(run);
+                }
+                return;
+            }
         }
+        row.marks.set_went(own.max(Went::Short));
     }
 
     /// The program gave up the answer to the query of `rid` on link `generation` before its end: as
@@ -1132,7 +1326,7 @@ impl<P: Storage> FinalHolds<P> {
     pub fn cut_told(&mut self, of: &UnsentFinal) {
         let mut owed = self.holds.iter_mut().filter(|row| !row.is_live());
         if let Some(row) = owed.find(|row| row.answers(of)) {
-            if row.more() > 0 {
+            if row.past() > 0 && !row.has_map() {
                 row.marks.set(Marks::FIRST_TOLD, true);
             } else {
                 row.marks.set_went(Went::Told);
@@ -1142,9 +1336,10 @@ impl<P: Storage> FinalHolds<P> {
 
     /// Whether the query `of` names lost a reply its program was told went (`Self::fall_short`).
     pub fn is_short(&self, of: &UnsentFinal) -> bool {
-        self.holds
-            .iter()
-            .any(|row| row.answers(of) && row.marks.went() >= Went::Short)
+        self.holds.iter().any(|row| {
+            let past = of.rid.wrapping_sub(row.rid);
+            row.answers(of) && row.went_at(past).is_some_and(|went| went >= Went::Short)
+        })
     }
 
     /// Whether a reply of the query of `rid` on link `generation` did not go, refused or lost, so its
@@ -1433,8 +1628,8 @@ impl<P: Storage> FinalHolds<P> {
         if hold.is_live() {
             return None;
         }
-        // A row nothing holds counts its keeps no more, but the queries it stands for.
-        hold.keeps = 0;
+        // A row nothing holds says of the queries past its own where it kept its keeps and its QoS.
+        hold.set_past(0, false);
         let due = hold.owed();
         // No Err says that an answer was cut in a build that writes none.
         #[cfg(not(feature = "query-reply-err"))]
@@ -1450,7 +1645,7 @@ impl<P: Storage> FinalHolds<P> {
     /// it ([`Self::final_left`]): what an engine whose link may have no room for a Final does, so
     /// the Final is sent again rather than lost and the row stays the query's one reservation until
     /// it leaves. A row so kept counts against the table's quota as a held one does, which is what
-    /// bounds the Finals owed: those numbered one after another share a row once none is free
+    /// bounds the Finals owed: those numbered near one another share a row once few are free
     /// ([`Self::join_ends`]).
     pub fn keeping_finals<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let before = core::mem::replace(&mut self.keeps, true);
@@ -1509,15 +1704,7 @@ impl<P: Storage> FinalHolds<P> {
     /// The first Final the row at `at` owes left, and the row with it where it owes no other: whether
     /// there was one.
     fn end_goes(&mut self, at: usize) -> bool {
-        match self.holds.get_mut(at) {
-            Some(row) if row.more() > 0 => {
-                row.rid = row.rid.wrapping_add(1);
-                row.keeps = row.keeps.saturating_sub(1);
-                row.marks.set(Marks::FIRST_TOLD, false);
-                true
-            }
-            _ => self.drop_row(at),
-        }
+        self.holds.get_mut(at).is_some_and(FinalHold::next_ends) || self.drop_row(at)
     }
 
     /// The rows whose Final is owed.
