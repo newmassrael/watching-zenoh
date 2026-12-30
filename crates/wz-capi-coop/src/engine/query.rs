@@ -171,6 +171,10 @@ pub(super) struct Answer {
 struct ReplyTo<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> {
     engine: &'a Session<L, C, Abi>,
     answer: &'a Answer,
+    /// The reply's payload as a buffer its maker gave ([`ReplyFrom::buffer`]), which the session's own
+    /// get is given on and every other place is lent.
+    #[cfg(feature = "transport-shm")]
+    buffer: Option<wz_session_core::extshm::ShmSendHandle>,
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> StagesReplies
@@ -179,7 +183,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Its one staging body is made in the reply's own frame, over which the link writes.
     #[inline(always)]
     fn stage_reply(&mut self, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
-        self.engine.send_reply(self.answer, parts)
+        let (engine, answer) = (self.engine, self.answer);
+        #[cfg(all(feature = "transport-shm", feature = "local-queryable"))]
+        if let Some(told) = engine.give_own_get(answer, parts, &mut self.buffer) {
+            return told;
+        }
+        #[cfg(feature = "transport-shm")]
+        {
+            parts.over(self.buffer.as_ref(), |parts| {
+                engine.send_reply(answer, parts)
+            })
+        }
+        #[cfg(not(feature = "transport-shm"))]
+        {
+            engine.send_reply(answer, parts)
+        }
     }
 }
 
@@ -415,6 +433,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &mut ReplyTo {
                 engine: self,
                 answer: &record,
+                #[cfg(feature = "transport-shm")]
+                buffer: from.buffer,
             },
         );
         // Refused, so no turn of the answer is left to end, and none ends under the locks of the call.

@@ -271,7 +271,7 @@ struct PollTally {
     /// Fragments read where the datagram lies
     /// (`IterationEvent::InPlaceFragment`).
     fragment_in_place: usize,
-    /// Chains the Router aborted or refused (`ReassemblyDropped`).
+    /// Messages ended before their last fragment, or past the slot (`ReassemblyDropped`).
     dropped: usize,
     sn_rejected: usize,
     parse_error: usize,
@@ -1067,19 +1067,21 @@ mod fragments {
         (costs, tally, delivered, at)
     }
 
-    /// The table's slots are all home and the Router holds no chain: the slot
+    /// Whether a reliable message of the default priority is under way.
+    fn under_way(pair: &Pair) -> bool {
+        pair.acceptor.reassembly().holds(true, Priority::DEFAULT)
+    }
+
+    /// The table's slots are all home and no message is under way: the slot
     /// accounting identity at a quiescent point.
     fn all_slots_home(pair: &Pair) {
-        let router = pair.acceptor.reassembly();
-        let arena = router.staging();
         assert_eq!(
             (
-                router.active_chains(),
-                arena.free_count(),
-                router.staging_available()
+                under_way(pair),
+                pair.acceptor.reassembly().staging().free_count()
             ),
-            (0, 4, 4),
-            "(chains open, slots on the pool's freelist, slots the arena serves)"
+            (false, 4),
+            "(a message under way, slots on the pool's freelist)"
         );
     }
 
@@ -1141,9 +1143,9 @@ mod fragments {
         }
     }
 
-    /// The largest message one slot holds is reassembled; one Put more is
-    /// refused at the fragment that crosses the slot, COUNTED, and its slot goes
-    /// home; the next message is reassembled as if nothing had happened.
+    /// The largest message one slot holds is reassembled; one Put more is dropped once, at its
+    /// last fragment, COUNTED, and its slot goes home, the link kept, as zenoh-pico drops one past
+    /// its buffer; the next message is reassembled as if nothing had happened.
     #[test]
     fn a_message_past_its_slot_is_refused_and_counted() {
         let (_serial, link) = wz_link_lwip::lwip_test_link();
@@ -1165,9 +1167,7 @@ mod fragments {
         let (_, body) = frame_of(0, fits + 1);
         assert!(body.len() > 4096, "one Put more does not fit a slot");
         let chain = chain_of(&pair, &body, chunk);
-        // Up to the fragment that crosses the slot's end.
-        let crossing = 4096 / chunk + 1;
-        let (_, tally, delivered, _) = send(&mut pair, &chain[..crossing]);
+        let (_, tally, delivered, _) = send(&mut pair, &chain);
         assert_eq!(
             (delivered.len(), tally.dropped),
             (0, 1),
@@ -1184,9 +1184,9 @@ mod fragments {
 
     /// A duplicate fragment is refused by the channel's SN gate alone, and the message it
     /// repeats a part of is reassembled from the rest of its fragments; a skipped fragment passes
-    /// the gate and the Router aborts the chain, counted. Either way the slot goes home and the
+    /// the gate and ends the message, counted. Either way the slot goes home and the
     /// next message reassembles. Turned red by a gate whose refusal ends the chain under way
-    /// (`drive::fragment_in_place`), and by a gap that leaves it open.
+    /// (`drive::fragment_in_face`), and by a gap that leaves it open.
     #[test]
     fn a_duplicate_leaves_the_chain_and_a_gap_ends_it_and_gives_its_slot_back() {
         let (_serial, link) = wz_link_lwip::lwip_test_link();
@@ -1204,11 +1204,7 @@ mod fragments {
             (0, 1, 2),
             "(Puts delivered, SN rejections, fragments staged)"
         );
-        assert_eq!(
-            pair.acceptor.reassembly().active_chains(),
-            1,
-            "the chain stands past its duplicate"
-        );
+        assert!(under_way(&pair), "the chain stands past its duplicate");
         let (_, tally, delivered, _) = send(&mut pair, &chain[2..]);
         assert_eq!(delivered, expected, "the message is whole");
         assert_eq!((tally.sn_rejected, tally.dropped), (0, 0));
@@ -1250,11 +1246,7 @@ mod fragments {
             (0, 0, 1),
             "(Puts delivered, SN rejections, fragments staged)"
         );
-        assert_eq!(
-            pair.acceptor.reassembly().active_chains(),
-            1,
-            "a chain is open"
-        );
+        assert!(under_way(&pair), "a chain is open");
 
         // The first fragment again: its SN is the one the gate last took.
         let before = pair.acceptor.receive().path_counts();
@@ -1270,11 +1262,7 @@ mod fragments {
             1,
             "the refused unit was read in place"
         );
-        assert_eq!(
-            pair.acceptor.reassembly().active_chains(),
-            1,
-            "the chain stands past the refusal"
-        );
+        assert!(under_way(&pair), "the chain stands past the refusal");
 
         let (_, _, delivered, _) = send(&mut pair, &chain[1..]);
         assert_eq!(delivered, expected, "the message is whole");

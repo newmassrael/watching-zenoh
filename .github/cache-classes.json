@@ -27,6 +27,7 @@
         "nightly.yml:capi-c-arms",
         "nightly.yml:e2e-demo",
         "nightly.yml:e2e-demo-pico",
+        "nightly.yml:e2e-pico-library",
         "nightly.yml:e2e-router-scale",
         "nightly.yml:upper-testers",
         "nightly.yml:each-feature"
@@ -184,6 +185,7 @@
         "nightly.yml:capi-c-arms",
         "nightly.yml:e2e-demo",
         "nightly.yml:e2e-demo-pico",
+        "nightly.yml:e2e-pico-library",
         "nightly.yml:e2e-router-scale",
         "nightly.yml:upper-testers",
         "ci.yml:pico-i686",

@@ -309,8 +309,7 @@ this lane's classification, for that lane to append under its next free ids.
   place. A Router is a slot machine for each of its slots, kilobytes: no frame of a join holds it,
   and it is not copied.
 - Tests: `place_tests::each_session_built_in_its_place_writes_its_router_there_with_the_groups_bound`
-  (red for a build that keeps the last session's Router or its bound),
-  `reassembly_rx::tests::a_router_built_in_its_place_is_the_one_built_as_a_value`.
+  (red for a build that keeps the last session's Router or its bound).
 - Bytes, expected: -300 to -1,000, and kilobytes of the join's stack; receive Ir: none.
 - **The rest of F5, `Core::join_group` (17,669 in the earlier tree), waits for the line
   reading.** Read from the code, a join moves its parts by value through four frames:

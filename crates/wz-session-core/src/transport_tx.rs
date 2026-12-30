@@ -1390,15 +1390,17 @@ impl<R: SessionRuntime> LinkTx<R> {
     }
 
     /// What was counted as never left since this was last asked ([`Self::count_never_left`]), what
-    /// the link dropped unwritten among it, and whether its close gave up on a peer that lived.
+    /// the link dropped unwritten among it, and what of the rest its peer's host had not acknowledged as
+    /// its close gave up on it.
     #[cfg(feature = "link-loss-count")]
     pub fn take_never_left(&self) -> crate::link::NeverLeft {
         use crate::runtime_cell::WordCell;
         use core::sync::atomic::Ordering::Relaxed;
 
         self.count_unwritten();
-        let unread =
-            (self.hold()).is_some_and(|driver| crate::link::BoxedLinkDriver::take_unread(&*driver));
+        let unacknowledged = (self.hold()).map_or(crate::link::Unacknowledged::NONE, |driver| {
+            crate::link::BoxedLinkDriver::take_unacknowledged(&*driver)
+        });
         let [messages, bytes] = self.never_left.each_ref().map(|word| {
             let counted = WordCell::load(word, Relaxed);
             WordCell::fetch_sub(word, counted, Relaxed);
@@ -1407,7 +1409,7 @@ impl<R: SessionRuntime> LinkTx<R> {
         crate::link::NeverLeft {
             messages,
             bytes,
-            unread,
+            unacknowledged,
         }
     }
 
@@ -2604,7 +2606,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // A build that sends no network message opens no frame.
         #[cfg(wz_data_send)]
         {
-            batch.place.flush(&LinkWire::new(self))
+            // A link's place keeps what its link cannot begin, and waits for none under its lock.
+            batch.place.flush(&LinkWire::new(self), 0)
         }
         #[cfg(not(wz_data_send))]
         {

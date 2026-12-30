@@ -3145,6 +3145,8 @@ pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     let walk = walk.with_frame(frame);
     #[cfg(not(feature = "rx-shared-bytes"))]
     let _ = frame;
+    #[cfg(wz_tells_undecoded)]
+    let walk = walk.ending_link();
     let mut walk = walk;
     on_event.walk_lent(&mut walk)
 }

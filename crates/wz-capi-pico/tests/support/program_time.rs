@@ -9,9 +9,9 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use wz_capi_pico::time_base::{
-    zext_config_set_time_base, zext_owned_time_base_t, zext_time_base_advanced,
-    zext_time_base_drop, zext_time_base_loan, zext_time_base_move, zext_time_base_new,
-    zext_time_base_storage_t, zext_time_base_t,
+    zext_config_set_time_base, zext_loaned_time_base_t, zext_owned_time_base_t,
+    zext_time_base_advanced, zext_time_base_drop, zext_time_base_loan, zext_time_base_move,
+    zext_time_base_new, zext_time_base_storage_t, zext_time_base_t,
 };
 use wz_capi_pico::{z_config_loan_mut, z_owned_config_t, Z_OK};
 
@@ -56,6 +56,12 @@ impl ProgramTime {
             zext_config_set_time_base(z_config_loan_mut(config), zext_time_base_loan(&self.base))
         };
         assert_eq!(ruled, Z_OK);
+    }
+
+    /// The loan of the time base, for a door that is handed one beside its config.
+    pub(crate) fn loan(&self) -> *const zext_loaned_time_base_t {
+        // SAFETY: this time's own base, live.
+        unsafe { zext_time_base_loan(&self.base) }
     }
 
     /// Move the time on by `ms` and tell every wait on it.

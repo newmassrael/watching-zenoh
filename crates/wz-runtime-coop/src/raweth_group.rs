@@ -96,9 +96,6 @@ pub trait RawEthOpen {
     fn open(&self, interface: &str) -> Result<Self::Device, LinkOpenError>;
 }
 
-/// How long one wait of a blocking send for the device's room lasts before it is made again.
-const ROOM_WAIT_US: u64 = 1_000_000;
-
 /// The sending end of a raw Ethernet group on a device `D`: a datagram goes behind pico's header
 /// to the destination the endpoint's `mapping` gives its message's key. Its one peer is the group,
 /// so the address a datagram is sent to names nothing here, and it receives nothing: the
@@ -107,9 +104,6 @@ pub struct RawEthSocket<D> {
     device: Arc<D>,
     endpoint: RethLocator,
     out: <Shared as LockKind>::Mutex<FrameOut>,
-    /// Whether a send a full device refuses waits for its room, as pico's send blocks on its
-    /// socket; one that does not answers that there was none.
-    waits: bool,
 }
 
 /// What each frame is made with: the routes the fragment chains under way go by, and the buffer
@@ -129,7 +123,6 @@ impl<D: RawEthDevice> RawEthSocket<D> {
                 routes: RethRoutes::default(),
                 frame,
             }),
-            waits: false,
         })
     }
 
@@ -187,13 +180,7 @@ impl<D: RawEthDevice + Send + Sync + 'static> DatagramSocket for RawEthSocket<D>
     }
 
     fn send_to(&self, _to: SocketAddr, bytes: &[u8]) -> Result<(), GroupSend> {
-        let mut sent = self.offer(bytes);
-        if sent == GroupSend::Full && self.waits {
-            // The device has one writer, so the room a wait found is this datagram's.
-            while !self.device.wait_to_send(ROOM_WAIT_US).0 {}
-            sent = self.offer(bytes);
-        }
-        match sent {
+        match self.offer(bytes) {
             GroupSend::Sent => Ok(()),
             refused => Err(refused),
         }
@@ -298,15 +285,8 @@ impl<D: RawEthDevice + Send + Sync + 'static, L: RxBytes> RawEthGroup<D, L> {
 }
 
 impl<U, D: RawEthDevice + Send + Sync + 'static, L: RxBytes> GroupSocket<U> for RawEthGroup<D, L> {
-    fn open_link<O: OverGroup<U>>(self, holds: bool, over: O) -> Result<(), LinkOpenError> {
-        let socket = self.socket.ok_or(LinkOpenError::Unsupported)?;
-        over.other(
-            RawEthSocket {
-                waits: !holds,
-                ..socket
-            },
-            GROUP,
-        )
+    fn open_link<O: OverGroup<U>>(self, over: O) -> Result<(), LinkOpenError> {
+        over.other(self.socket.ok_or(LinkOpenError::Unsupported)?, GROUP)
     }
 }
 
@@ -868,30 +848,30 @@ mod tests {
         }
     }
 
-    /// The socket a group's link is opened over waits for a full device's room on a link that
-    /// keeps nothing, as pico's send blocks, and answers at once that there was none on one that
-    /// keeps the datagram. A group left opens no link. Turned red by a socket that drops the
-    /// datagram of the first, or holds the sender of the second.
+    /// The socket a group's link is opened over answers a datagram a full device does not take at
+    /// once, that there was no room, and waits for none: the wait is the link's, whose sender says
+    /// how long. The CONTROL is the same datagram once the device has room. A group left opens no
+    /// link. Turned red by a socket that holds its sender until the device has room.
     #[test]
-    fn a_full_device_is_waited_for_unless_the_link_holds() {
-        for (holds, waits, loss, left) in [
-            (false, 1, None, 1),
-            (true, 0, Some(DatagramLoss::NoRoom), 0),
-        ] {
-            let medium: Arc<Mutex<Medium>> = Arc::default();
-            let group = own_group(&medium);
-            let over = Kept::default();
-            group.open_link(holds, &over).expect("a link");
-            let send = over.0.take().expect("a socket");
-            medium.lock().expect("the medium").full = true;
-            assert_eq!(send(b"datagram"), loss, "holds: {holds}");
-            let medium = medium.lock().expect("the medium");
-            assert_eq!((medium.waits, medium.sent.len()), (waits, left));
+    fn a_full_device_refuses_a_datagram_and_holds_no_sender() {
+        let medium: Arc<Mutex<Medium>> = Arc::default();
+        let over = Kept::default();
+        own_group(&medium).open_link(&over).expect("a link");
+        let send = over.0.take().expect("a socket");
+        medium.lock().expect("the medium").full = true;
+        assert_eq!(send(b"datagram"), Some(DatagramLoss::NoRoom));
+        {
+            let mut medium = medium.lock().expect("the medium");
+            assert_eq!((medium.waits, medium.sent.len()), (0, 0));
+            medium.full = false;
         }
+        assert_eq!(send(b"datagram"), None, "CONTROL: a device with room");
+        assert_eq!(medium.lock().expect("the medium").sent.len(), 1);
+
         let mut group = own_group(&Arc::default());
         group.close();
         assert_eq!(
-            group.open_link(false, &Kept::default()),
+            group.open_link(&Kept::default()),
             Err(LinkOpenError::Unsupported)
         );
     }

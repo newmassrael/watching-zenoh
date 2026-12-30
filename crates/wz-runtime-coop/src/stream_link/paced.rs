@@ -20,6 +20,7 @@ use wz_session_core::link::records::TxLane;
 #[cfg(wz_room_promises)]
 use wz_session_core::qos::Priority;
 
+use super::datagram::most_us;
 use super::{DatagramPeer, StreamFlow};
 use crate::atomic::{AtomicU8, Ordering};
 use crate::erased_socket::PlacedSockets;
@@ -138,7 +139,7 @@ impl Paced {
         self.pacer.get().is_some() || self.holds()
     }
 
-    fn holds(&self) -> bool {
+    pub(super) fn holds(&self) -> bool {
         #[cfg(feature = "multicast-send-hold")]
         {
             self.holds.get()
@@ -224,6 +225,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let told_us = peer.paced.told_us.get().max(now_us);
         peer.paced.told_us.set(told_us);
         self.write_due(peer);
+        // What the last sender let the frames kept wait is none of a frame's no sender asked for.
+        #[cfg(wz_group_links)]
+        if !peer.paced.keeps_any() {
+            peer.let_wait(0);
+        }
     }
 
     /// When the first frame kept is due (`BoxedLinkDriver::paced_due_us`): one the socket had no
@@ -456,12 +462,19 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if !peer.paced.keeps() {
             return None;
         }
-        let budget_us = match wait {
-            RoomWait::Drop { wait_us } | RoomWait::Block { wait_us } => wait_us,
-        };
+        let budget_us = most_us(wait);
         let mut waited_us = 0u64;
         let room = loop {
+            // A kept frame of a group's link that holds none for its socket waits in its write, of
+            // the wait asked here.
+            #[cfg(wz_group_links)]
+            let let_us = peer.let_wait(budget_us.saturating_sub(waited_us));
             self.write_due(peer);
+            #[cfg(wz_group_links)]
+            {
+                let in_writes_us = let_us.saturating_sub(peer.may_wait_us());
+                waited_us = waited_us.saturating_add(u64::from(in_writes_us));
+            }
             if peer.paced.gone.get() {
                 break LinkRoom::Gone;
             }

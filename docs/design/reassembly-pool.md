@@ -77,17 +77,17 @@ for want of a buffer; a best-effort one may be.
 - **Best-effort: dropped and counted.** Its first fragment is refused as pool exhaustion
   (`RefuseReason::PoolExhausted`), the face's staging counts it, and the session counts it in
   its received drops (section 7).
-- **Timeout.** A chain held past its own deadline is ended by the Router's sweep and its buffer
-  returned, as before, which bounds how long a holder keeps a buffer.
+- **Timeout.** A best-effort chain held past its own deadline is ended by the Router's sweep and its
+  buffer returned; a reliable one has no deadline, and its link's end returns its buffer.
 
 Liveness. A face waits only when it would open a chain; a fragment that continues an open chain
 needs no new buffer. With one chain per reliability on a face (`LENT_CHAINS`), a face held at a
 reliable first fragment has no reliable chain open on that channel, so the holders of the
 buffers are faces whose next fragments are continuations or ends, which take no new buffer:
 they are read, complete and give their buffers back, and the held face then goes on. No cycle of
-waits forms. Two cases the argument does not cover, each bounded by the chain timeout
-(`reassembly_timeout_ms`, when the sweep ends the chain and frees its buffer) rather than ruled
-out: a face that holds a chain of another channel (its best-effort chain, or a
+waits forms. Two cases the argument does not cover, a best-effort holder's bounded by the chain timeout
+(`reassembly_timeout_ms`, when the sweep ends the chain and frees its buffer) and a reliable
+one's by its link's lease, rather than ruled out: a face that holds a chain of another channel (its best-effort chain, or a
 reliable chain of another priority, since a chain's key carries its priority) while it waits,
 whose own continuation lies behind the held fragment; and a rejoined message kept past its
 delivery, whose buffer stays out of the pool while it is kept.

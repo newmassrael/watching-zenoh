@@ -299,7 +299,7 @@ fn whatever_another_thread_sends_leaves_in_the_next_step() {
 #[test]
 fn a_reply_another_thread_makes_leaves_in_the_next_step() {
     for speaks in [false, true] {
-        let (world, row, replies) = asked();
+        let (world, row, replies) = asked(false);
         if speaks {
             world.peers[0].put(b"value");
         }

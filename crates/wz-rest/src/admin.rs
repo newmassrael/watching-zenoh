@@ -28,7 +28,7 @@ pub(crate) use started::Started;
 mod started {
     use std::net::SocketAddr;
 
-    use zenoh::internal::plugins::{Response, RunningPluginTrait};
+    use zenoh::internal::plugins::{PluginControl, Response, RunningPluginTrait};
     use zenoh::key_expr::{keyexpr, KeyExpr};
     use zenoh::Session;
 
@@ -110,6 +110,10 @@ mod started {
             ]
         }
     }
+
+    /// The bridge runs no plugin of its own and has nothing to report, as upstream's
+    /// (`plugins/zenoh-plugin-rest/src/lib.rs` @ `impl PluginControl for RunningPlugin {}`).
+    impl PluginControl for RestPlugin {}
 
     /// Upstream's REST plugin checks no change of its configuration, so the node refuses one while
     /// the bridge runs (the trait's `config_checker`), as upstream's refuses it.

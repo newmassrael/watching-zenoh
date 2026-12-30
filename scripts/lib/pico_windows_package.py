@@ -11084,19 +11084,20 @@ def selftest() -> int:
     trimmed = built_statement([THREAD_SWITCH, "multicast-transport", "time-base", "session-step", "app-transport",
                                "config-document", "config-policy", "query", "queryable"])
     trimmed_shipped, trimmed_left = build_examples(True, trimmed)
-    expect("a build without end-to-end protection, supervision, instances and the replay cache leaves out "
-           "the examples of them, each with the capabilities it lacks, and carries the rest",
+    expect("a build without end-to-end protection, supervision, instances, the replay cache and open tables "
+           "leaves out the examples of them, each with the capabilities it lacks, and carries the rest",
            trimmed_left == {"e2e.c": ["e2e-receiver", "e2e-sender"],
                             "history.c": ["e2e-receiver", "e2e-sender", "replay-cache"],
-                            "keyed.c": ["instance-key"], "supervision.c": ["e2e-supervision"]}
+                            "keyed.c": ["instance-key"], "open_table.c": ["open-table", "open-table-tool"],
+                            "supervision.c": ["e2e-supervision"]}
            and sorted(path.name for path in trimmed_shipped)
            == sorted(path.name for path in shipped_multi
-                     if path.name not in ("e2e.c", "history.c", "keyed.c", "supervision.c")))
+                     if path.name not in ("e2e.c", "history.c", "keyed.c", "open_table.c", "supervision.c")))
     expect("a build of every capability the examples call leaves none out",
            build_examples(True, built_statement(
                [THREAD_SWITCH, "time-base", "session-step", "app-transport", "config-document", "config-policy",
                 "query", "queryable", "e2e-sender", "e2e-receiver", "e2e-supervision", "instance-key",
-                "replay-cache"]))[1] == {})
+                "replay-cache", "open-table", "open-table-tool"]))[1] == {})
     expect("one example of the single-threaded arm needs nothing a build of that arm may lack, and a build with "
            "the step carries the group's beside it, with the headers it includes",
            build_examples(False, built_statement([]))

@@ -566,15 +566,18 @@ int wz_net_socket_family_refused(void)
 	return errno == EPFNOSUPPORT || errno == EAFNOSUPPORT;
 }
 
-/* The numbers `zephyr_sys::errno` holds, which the Rust side reads a refused datagram send in:
- * an image whose C library numbers them otherwise does not build. */
+/* The numbers `zephyr_sys::errno` holds, which the Rust side reads a failed call's errno in: an
+ * image whose C library numbers them otherwise does not build. */
 BUILD_ASSERT(EAGAIN == 11 && ENOBUFS == 105 && EMSGSIZE == 122 && EINPROGRESS == 119 &&
-		     EBADF == 9 && ENODEV == 19 && EPIPE == 32 && ENOTSOCK == 108,
+		     EBADF == 9 && ENODEV == 19 && EPIPE == 32 && ENOTSOCK == 108 &&
+		     ECONNRESET == 104 && ECONNREFUSED == 111 && ECONNABORTED == 113 &&
+		     ENETUNREACH == 114 && ENETDOWN == 115 && ETIMEDOUT == 116 && EHOSTDOWN == 117 &&
+		     EHOSTUNREACH == 118 && ENETRESET == 126,
 	     "zephyr_sys::errno holds other numbers than this image's C library");
 BUILD_ASSERT(ZSOCK_SO_ERROR == 4, "zephyr_sys::socket::SO_ERROR is not this image's");
 
 /* The calling thread's errno, read right after the call that set it: whether a refused datagram
- * send lost that datagram alone or the socket is read from it. errno is a macro Rust cannot
+ * send lost that datagram alone or the socket, and why a stream was lost, are read from it. errno is a macro Rust cannot
  * read. */
 int wz_net_errno(void)
 {
