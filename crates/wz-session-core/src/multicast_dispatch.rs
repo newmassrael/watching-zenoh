@@ -2317,7 +2317,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// what each member declared apart ([`MulticastConfig::scope_members`]): the row's place,
     /// counted from one, so no two members that stand have one tag. 0 where the group's members
     /// are not kept apart.
-    fn sender_at(&self, idx: usize) -> u64 {
+    pub(crate) fn sender_at(&self, idx: usize) -> u64 {
         if self.config.scope_members {
             // A usize fits 64 bits on every target.
             (idx as u64).saturating_add(1)
@@ -2539,6 +2539,32 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// The row of the member that sends from `src`; `None` where none stands there.
     pub fn row_of(&self, src: SocketAddr) -> Option<usize> {
         self.find_by_src(src)
+    }
+
+    /// Whether a JOIN of `terms` from `src` says that a reliable message of the member there was
+    /// lost: the number it sends next is past one this node did not hear. Asked before the JOIN is
+    /// met, which moves the member's numbers to those it states.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "codec-join",
+        feature = "codec-frame",
+        feature = "codec-close"
+    ))]
+    pub(crate) fn join_shows_loss(&self, src: SocketAddr, terms: &JoinTerms) -> bool {
+        let (JoinTerms::Agreed {
+            baseline,
+            qos_next_sns,
+        }
+        | JoinTerms::OfMember {
+            baseline,
+            qos_next_sns,
+        }) = terms
+        else {
+            return false;
+        };
+        let member = self.find_by_src(src).and_then(|row| self.peers.get(row));
+        let next = next_reliable(baseline, qos_next_sns.as_ref());
+        member.is_some_and(|member| member.rx.gates().lost_before(next))
     }
 
     /// What each row of the table holds of its member, standing or gone, and what of its node's debt:
@@ -4076,7 +4102,7 @@ pub(crate) fn ingest_multicast_fragment_in_place<
     reasm: &mut M,
     fragment: GroupFragment<'_>,
     now_ms: u64,
-    on_event: crate::group_hold::Held<'_, F>,
+    mut on_event: crate::group_hold::Held<'_, F>,
     #[cfg(all(feature = "transport-stats", feature = "alloc"))] counted: &mut dyn FnMut(
         &[u8],
         &crate::network_message::RecordClass<'_>,
@@ -4119,6 +4145,11 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         ),
         HeadIngest::UnknownPeer | HeadIngest::SessionNotRunning => return,
     };
+    if crate::session_tables::MAY_TELL_CUT && reliable && missing != 0 {
+        let table = dispatcher.get(on_event.hold());
+        let (member, sender) = (table.peer_zid(peer_idx).copied(), table.sender_at(peer_idx));
+        on_event.miss_answers(member, sender);
+    }
     let (honours_markers, first_after_gap) = {
         let table = dispatcher.get(on_event.hold());
         (
@@ -4564,6 +4595,7 @@ where
         use crate::driver_loop::ReassemblyDropReason;
         use crate::face_rejoin::Rejoin;
         let mut dropped_by_decode = None;
+        let (source, sender) = (face.source(), face.sender());
         let rejoined = crate::face_rejoin::MemberRejoin::hand(self, read, |chain| {
             dropped_by_decode = crate::driver_loop::walk_rejoined(chain, channel, face, &mut *sink);
         });
@@ -4582,8 +4614,23 @@ where
                 &crate::driver_loop::DriverLoopOutcome::ParseError(parse_err),
             ));
         }
-        if let Some(answered) = rejoined.overlong {
-            sink.event(crate::driver_loop::IterationEvent::AnswerOverlong(answered));
+        // What a message no buffer was found for answers is not read, so it is lost as one unheard.
+        let lost = match rejoined.overlong {
+            Some(answered) => Some(crate::driver_loop::IterationEvent::AnswerOverlong(answered)),
+            None if crate::session_tables::MAY_TELL_CUT
+                && channel.0
+                && rejoined.rejoin == Rejoin::NoBuffer =>
+            {
+                Some(crate::driver_loop::IterationEvent::AnswersMissed(sender))
+            }
+            None => None,
+        };
+        if let Some(lost) = lost {
+            // Named first: no record of the message was handed, which names its member.
+            if let Some(member) = source {
+                sink.event(crate::driver_loop::IterationEvent::MulticastSource(member));
+            }
+            sink.event(lost);
         }
         if let Some(dropped) = dropped {
             sink.event(crate::driver_loop::IterationEvent::ReassemblyDropped(
@@ -8568,6 +8615,9 @@ mod tests {
             payloads: Vec<(bool, u64, usize)>,
             drops: Vec<ReassemblyDropReason>,
             overlong: Vec<crate::network_message::Answered>,
+            /// The members whose answers may have been lost, and the last one named.
+            missed: Vec<Option<SessionZid>>,
+            named: Option<SessionZid>,
             open: Option<(bool, u64, usize)>,
         }
 
@@ -8579,6 +8629,8 @@ mod tests {
                     }) => self.payloads.push((*reliable, *sn, 0)),
                     IterationEvent::ReassemblyDropped(reason) => self.drops.push(reason),
                     IterationEvent::AnswerOverlong(answered) => self.overlong.push(answered),
+                    IterationEvent::AnswersMissed(_) => self.missed.push(self.named),
+                    IterationEvent::MulticastSource(member) => self.named = Some(member),
                     _ => {}
                 }
             }
@@ -8677,8 +8729,9 @@ mod tests {
         }
 
         /// A member's reply past the group's bound names the request it answers, ahead of the drop, as
-        /// a link's does. The CONTROL is its Push past the bound, which names none. Turned red by a
-        /// member's drop that hands nothing of what it answered (`MemberChains::hand`).
+        /// a link's does, and the member first, whose answer a get of one node waits for. The CONTROL is
+        /// its Push past the bound, which names none. Turned red by a member's drop that hands nothing
+        /// of what it answered, or not whose it was (`MemberChains::hand`).
         #[cfg(all(feature = "alloc", feature = "codec-response"))]
         #[test]
         fn a_members_reply_past_the_bound_names_its_request() {
@@ -8706,6 +8759,36 @@ mod tests {
             assert_eq!(cap.drops, [ReassemblyDropReason::CapacityOverflow; 2]);
             let told = usize::from(crate::session_tables::MAY_TELL_CUT);
             assert_eq!(cap.overlong[..], [Answered::Request(300)][..told]);
+            assert_eq!(cap.named, [ZID_B].into_iter().take(told).next());
+        }
+
+        /// A member's message that finds no buffer free is told as one that may have carried an
+        /// answer, its member named, and not where it came best-effort, as no answer does unless it is
+        /// asked to. Turned red by a drop for want of a buffer that the log alone is told of
+        /// (`MemberChains::hand`).
+        #[cfg(feature = "alloc")]
+        #[test]
+        fn a_members_message_no_buffer_is_free_for_may_have_answered() {
+            let mut d = two_own_members();
+            let mut chains = crate::face_rejoin::MemberRejoin::<
+                1,
+                4096,
+                crate::chain_staging::HeapStaging<1, 4096>,
+            >::new(crate::chain_staging::BuildsOwnStorage::new());
+            let mut cap = Captured::default();
+            for (src, reliable) in [(SRC_A, true), (SRC_B, false), (SRC_B, true)] {
+                assert!(cap.missed.is_empty(), "a buffer free, or best-effort");
+                ingest_multicast_fragment(
+                    &mut d,
+                    &mut chains,
+                    frag(src, reliable, 0, true, b"ab"),
+                    0,
+                    &mut cap,
+                );
+            }
+            assert_eq!(cap.drops, [ReassemblyDropReason::PoolExhausted; 2]);
+            let told = usize::from(crate::session_tables::MAY_TELL_CUT);
+            assert_eq!(cap.missed[..], [Some(ZID_B)][..told]);
         }
 
         /// A frame a member sends between two fragments of its message on their channel ends the

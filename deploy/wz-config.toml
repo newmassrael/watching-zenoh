@@ -13590,14 +13590,17 @@ that came while the callback ran for another had no room to be kept, and came by
 no link whose read could stop before it: of the session's own queryables or
 tokens, of a member of a group, or passed on by a router; or where a reply was
 longer than the longest message the session rejoins, or named its key by an id
-the session holds no key of, and "Not linked yet" where
+the session holds no key of, and "the answer was cut short" where a datagram link or
+a group lost a message of a node that still owed the end of its answer, as the node's
+next one shows, or a group's message in fragments found no buffer free: nothing says
+what it carried, so the replies may be all there are, and "Not linked yet" where
 the get was made while the session's links were still to be opened, as an open
 that returned before them leaves them (`link-activation`): until its first dials
 were answered or refused, and after that where no link or group was there to ask
 and an endpoint that never answered is still dialled, and in each case only of a
 get nobody answered, the session's own queryables and tokens among them. One is
 told: the deadline's where it ended the get, else the first of "Link lost", "Link
-full" and "Reply lost" that came, else "Not linked yet".
+full", "Reply lost" and "the answer was cut short" that came, else "Not linked yet".
 A liveliness get is told so too. Off, as in zenoh-pico, the end comes
 alone and a program that counts what came cannot tell a cut answer from a
 whole one. A get the program ended itself, by its cancellation token, its
