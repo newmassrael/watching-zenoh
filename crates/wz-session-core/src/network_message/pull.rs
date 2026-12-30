@@ -205,7 +205,7 @@ fn lend_next<'f, E: EachRecord<'f>>(
             cursor
                 .advance(bytes)
                 .map_err(crate::parse_error::InboundParseError::Codec)?;
-            #[cfg(feature = "log")]
+            #[cfg(wz_tells_undecoded)]
             each.leave_undecoded(crate::dropped::Undecoded { kind: mid, bytes });
             each.take_record(WalkedRecord::Skipped)
         }

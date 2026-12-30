@@ -580,10 +580,11 @@ pub enum IterationEvent<'a, 'f> {
     KeyTable(KeyTableReading),
     /// A message of a kind this build reads nothing of, passed over with the rest of its frame
     /// ([`crate::dropped`]): told by the walk of the frame's records where it found the message,
-    /// after the records before it, for a host that says so in its log. A host that reads it sends
-    /// nothing there, as the frame is still under the walk. Gated with the log, as a build without
-    /// it has nobody to tell ([`IterationEvent::undecoded`] reads it in any build). `Copy`.
-    #[cfg(feature = "log")]
+    /// after the records before it, for a host that says so in its log or counts what it let go of. A
+    /// host that reads it sends nothing there, as the frame is still under the walk. Gated with the
+    /// two (`wz_tells_undecoded` of the build script), as a build of neither has nobody to tell
+    /// ([`IterationEvent::undecoded`] reads it in any build). `Copy`.
+    #[cfg(wz_tells_undecoded)]
     Undecoded(crate::dropped::Undecoded),
     /// An answer sent in fragments was longer than the longest message the session rejoins, and is
     /// lost, by what its first bytes say it answers: told ahead of the drop
@@ -1972,11 +1973,11 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
 
 impl IterationEvent<'_, '_> {
     /// The message of a kind the build does not read that the event tells of, if it is one
-    /// (`IterationEvent::Undecoded`): none in a build without the `log` feature, which tells of
-    /// none.
+    /// (`IterationEvent::Undecoded`): none in a build that writes no log and counts nothing received
+    /// and let go of, which tells of none.
     #[inline(always)]
     pub fn undecoded(&self) -> Option<crate::dropped::Undecoded> {
-        #[cfg(feature = "log")]
+        #[cfg(wz_tells_undecoded)]
         if let IterationEvent::Undecoded(undecoded) = self {
             return Some(*undecoded);
         }
@@ -2004,7 +2005,7 @@ impl IterationEvent<'_, '_> {
 /// of the sink it was handed, so what `record` reaches is what a stack bound adds to the
 /// frame of the receive, and what only `event` reaches is not. The one event a walk raises under
 /// its frame for a message it passed over, `IterationEvent::Undecoded`, is a build's that writes
-/// a log, and asks for one line of it.
+/// a log or counts what it let go of, and asks for one line and one count of it.
 ///
 /// The unicast receive (`drive`, `unicast_rx`, `transport_timers`) takes its sink as a type
 /// parameter and not as a trait object: a build drives its sessions through one sink, so the
@@ -3540,7 +3541,7 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
     }
 
     // A walk that lends nothing steps over a frame its session dropped whole, and tells nothing.
-    #[cfg(feature = "log")]
+    #[cfg(wz_tells_undecoded)]
     fn leave_undecoded(&mut self, undecoded: crate::dropped::Undecoded) {
         if self.lends {
             self.on_event.event(IterationEvent::Undecoded(undecoded));
@@ -5635,8 +5636,13 @@ mod repeats_tests {
     /// its kind and the bytes of the frame from it on, and nothing after it is lent; a walk that
     /// lends nothing tells nothing. Turned red by a walk that passes over it in silence
     /// (`EachRecord::leave_undecoded`), that counts the records before it, or that tells it of a
-    /// frame its session dropped.
-    #[cfg(feature = "log")]
+    /// frame its session dropped, and by a build that counts what it let go of and tells it in its
+    /// log alone.
+    #[cfg(any(
+        feature = "log",
+        feature = "received-loss-count",
+        feature = "transport-stats"
+    ))]
     #[test]
     fn a_message_of_a_kind_not_read_is_told_with_the_bytes_passed_over() {
         struct Told(usize, Vec<(usize, crate::dropped::Undecoded)>);
